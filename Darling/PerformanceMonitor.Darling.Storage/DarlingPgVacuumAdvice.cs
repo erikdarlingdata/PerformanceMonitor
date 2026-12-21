@@ -74,14 +74,15 @@ WHERE server_id = $1";
         var named = behind.Take(TableCap).ToList();
 
         /* #12362 part B: the table's own automatic vacuum runs from the server log. A log that is not read, or has no run for these tables, leaves
-           the advice on the statistics views, and the basis says so. */
+           the advice on the statistics views, and the basis says so. Vacuum runs only, one more than the cap: analyze runs would use up the cap, and
+           the extra run is what tells "at least the cap" from an exact count. */
         var runsByTable = new Dictionary<(string? Database, string Relation), List<PgVacuumRecommendations.LogRun>>();
         try
         {
             var runs = await DarlingPgLogEventReader.GetAutovacuumRunsAsync(
                 postgres, serverId, start, end,
                 named.Select(r => $"{r.SchemaName}.{r.TableName}").Distinct(StringComparer.Ordinal).ToList(),
-                PgVacuumRecommendations.LogRunsReadPerTable, cancellationToken);
+                PgVacuumRecommendations.LogRunsReadPerTable + 1, cancellationToken, vacuumOnly: true);
             foreach (var run in runs)
             {
                 var key = (run.DatabaseName, run.RelationName);

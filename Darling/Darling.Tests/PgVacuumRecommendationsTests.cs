@@ -78,6 +78,42 @@ public sealed class PgVacuumRecommendationsTests
         Assert.Null(top.Sql);
     }
 
+    /// <summary>
+    /// #12362 part B review: a run started by the insert trigger finds few dead tuples by design, so few tuples per run says nothing about an
+    /// insert-heavy table. It gets no raise (its insert trigger would otherwise be raised on a comparison against the dead-tuple trigger), and a
+    /// dead-trigger table's raise names the dead-tuple trigger's figure in its sentence.
+    /// </summary>
+    [Fact]
+    public void TheRaise_AppliesOnlyToTheDeadTupleTrigger_NeverToAnInsertHeavyTable()
+    {
+        /* Insert trigger 20,000, dead trigger 1,000,000, 20 runs removing 50,000 each (under 10% of the dead trigger, over the insert trigger). */
+        var insertHeavy = Build([Table(threshold: 1_000_000, inserts: 5_000_000, insertThreshold: 20_000, runs: Runs(20, 50_000))]).Items.Single();
+        Assert.Equal("per_table_trigger", insertHeavy.Kind);
+        Assert.Contains("autovacuum_vacuum_insert_scale_factor", insertHeavy.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("trigger to about", insertHeavy.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("the log confirms", insertHeavy.Summary, StringComparison.Ordinal);
+
+        var dead = Build([Table(threshold: 50_050, runs: Runs(20, 5_000))]).Items.Single();
+        Assert.Equal("per_table_trigger_raise", dead.Kind);
+        Assert.Contains("of its dead-tuple trigger (50,050 rows)", dead.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("insert", dead.Summary, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12362 part B review: 101 vacuum runs (the read hands over one past the cap) summarize as the newest 100 and "at least"; exactly 100 is exact.</summary>
+    [Fact]
+    public void OneVacuumRunPastTheCap_IsAtLeastTheCap_AndExactlyTheCapIsExact()
+    {
+        var past = PgVacuumRecommendations.SummarizeVacuumLogRuns(Runs(PgVacuumRecommendations.LogRunsReadPerTable + 1, 5_000));
+        Assert.NotNull(past);
+        Assert.True(past.AtCap);
+        Assert.Equal(PgVacuumRecommendations.LogRunsReadPerTable, past.VacuumRuns);
+
+        var exact = PgVacuumRecommendations.SummarizeVacuumLogRuns(Runs(PgVacuumRecommendations.LogRunsReadPerTable, 5_000));
+        Assert.NotNull(exact);
+        Assert.False(exact.AtCap);
+        Assert.Equal(PgVacuumRecommendations.LogRunsReadPerTable, exact.VacuumRuns);
+    }
+
     /// <summary>#12362 part B: runs that each remove most of the trigger's worth, on a table still behind, confirm the lower trigger the statistics views give.</summary>
     [Fact]
     public void ManyLogRunsThatRemoveManyTuples_ConfirmTheLowerTrigger()

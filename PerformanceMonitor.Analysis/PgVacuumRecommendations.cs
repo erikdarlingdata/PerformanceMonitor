@@ -79,7 +79,7 @@ public static class PgVacuumRecommendations
     /// <summary>How far the raised trigger goes past the current one. Unmeasured: one doubling, so the effect shows in the next windows and is easy to undo.</summary>
     public const double RaiseMultiple = 2;
 
-    /// <summary>The runs read per table, newest first. A table whose count reaches it ran at least that often in the window.</summary>
+    /// <summary>The vacuum runs kept per table, newest first. The read asks for one more: a table with more than this ran at least this often in the window (#12362).</summary>
     public const int LogRunsReadPerTable = 100;
 
     /// <summary>Why the advice has no log runs behind it. One reason: the store cannot tell a log that is not read from a logging threshold that no run reached.</summary>
@@ -97,7 +97,7 @@ public static class PgVacuumRecommendations
 
     /// <summary>What a table's automatic vacuum runs in the window say. Means are over the runs that carried the figure.</summary>
     /// <param name="VacuumRuns">Automatic vacuum runs (analyze runs are not counted).</param>
-    /// <param name="AtCap">The read stopped at <see cref="LogRunsReadPerTable"/>: the table ran at least that often.</param>
+    /// <param name="AtCap">The table had more vacuum runs than <see cref="LogRunsReadPerTable"/>: only the newest that many are summarized, and it ran at least that often.</param>
     public sealed record LogRunSummary(
         int VacuumRuns, int RunsWithTuples, double? MeanDurationMs, double? MeanTuplesRemoved, double? MeanWalBytes, bool AtCap);
 
@@ -111,6 +111,11 @@ public static class PgVacuumRecommendations
         if (vacuums.Count == 0)
             return null;
 
+        /* The read hands over one run more than the cap, newest first: that extra run is how the cap is told from an exact count. */
+        var atCap = vacuums.Count > LogRunsReadPerTable;
+        if (atCap)
+            vacuums = vacuums.Take(LogRunsReadPerTable).ToList();
+
         static double? AverageOfPresent(IEnumerable<long?> values)
         {
             var present = values.Where(v => v.HasValue).Select(v => v!.Value).ToList();
@@ -119,7 +124,7 @@ public static class PgVacuumRecommendations
 
         return new LogRunSummary(
             vacuums.Count, vacuums.Count(r => r.TuplesRemoved.HasValue), AverageOfPresent(vacuums.Select(r => r.DurationMs)),
-            AverageOfPresent(vacuums.Select(r => r.TuplesRemoved)), AverageOfPresent(vacuums.Select(r => r.WalBytes)), vacuums.Count >= LogRunsReadPerTable);
+            AverageOfPresent(vacuums.Select(r => r.TuplesRemoved)), AverageOfPresent(vacuums.Select(r => r.WalBytes)), atCap);
     }
 
     /// <param name="Samples">Stored samples of the table in the window.</param>
@@ -286,13 +291,15 @@ public static class PgVacuumRecommendations
         }
 
         /* #12362 part B: autovacuum already visits this table often and each run removes little. Starting it earlier would only add runs that find
-           little, so the trigger is RAISED (or, when it cannot go higher, left alone with the reason), where the statistics views alone would lower it. */
-        if (log is not null && current > 0 && log.VacuumRuns >= OftenRuns && meanTuples is { } few && few < FewTuplesShareOfTrigger * reference)
+           little, so the trigger is RAISED (or, when it cannot go higher, left alone with the reason), where the statistics views alone would lower it.
+           Only a table whose advice sits on the dead-tuple trigger: a run started by the insert trigger finds few dead tuples by design, so few tuples
+           per run says nothing about an insert-heavy table. */
+        if (log is not null && !insertHeavy && current > 0 && log.VacuumRuns >= OftenRuns && meanTuples is { } few && few < FewTuplesShareOfTrigger * reference)
         {
             var raised = Math.Clamp(Math.Round((RaiseMultiple * current - SizedThreshold) / live, 4, MidpointRounding.AwayFromZero), ScaleFactorMin, ScaleFactorMax);
             var raisedTrigger = SizedThreshold + raised * live;
             var why = string.Create(CultureInfo.InvariantCulture,
-                $"{logSentence}That is under {FewTuplesShareOfTrigger:P0} of its {(insertHeavy ? "insert " : string.Empty)}trigger ({current:N0} rows), so these runs are not short of triggers and a lower setting would only add more of them. ");
+                $"{logSentence}That is under {FewTuplesShareOfTrigger:P0} of its dead-tuple trigger ({current:N0} rows), so these runs are not short of triggers and a lower setting would only add more of them. ");
             if (raisedTrigger > current)
             {
                 var raiseNumbers = new Dictionary<string, double>(numbers, StringComparer.Ordinal)
@@ -302,7 +309,7 @@ public static class PgVacuumRecommendations
                 };
                 return new Recommendation("per_table_trigger_raise", "table", t.Database, qualified,
                     behind + why + string.Create(CultureInfo.InvariantCulture,
-                        $"Raise the trigger to about {raisedTrigger:N0} {(insertHeavy ? "inserted" : "dead")} rows instead of {current:N0}. Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon)."),
+                        $"Raise the trigger to about {raisedTrigger:N0} dead rows instead of {current:N0}. Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon)."),
                     string.Create(CultureInfo.InvariantCulture,
                         $"ALTER TABLE {qualified} SET ({scaleName} = {raised.ToString("0.####", CultureInfo.InvariantCulture)}, {thresholdName} = {SizedThreshold});"),
                     logBasis, raiseNumbers);
@@ -326,8 +333,9 @@ public static class PgVacuumRecommendations
             $"ALTER TABLE {qualified} SET ({scaleName} = {scale.ToString("0.####", CultureInfo.InvariantCulture)}, {thresholdName} = {SizedThreshold});");
         var summary = behind + string.Create(CultureInfo.InvariantCulture,
             $"{(insertHeavy ? "It is insert-heavy (inserts since its last vacuum are over 10 times its dead rows), so the insert trigger is sized. " : string.Empty)}Start autovacuum at about {resulting:N0} {(insertHeavy ? "inserted" : "dead")} rows instead of {(current > 0 ? current.ToString("N0", CultureInfo.InvariantCulture) : "the current trigger")}. Cost: more frequent, smaller vacuum runs on this table, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock.");
-        /* #12362 part B: runs that each remove a real share of the trigger and a table that is still behind: the log confirms the statistics views. */
-        if (meanTuples is { } many && many >= ManyTuplesShareOfTrigger * reference)
+        /* #12362 part B: runs that each remove a real share of the trigger and a table that is still behind: the log confirms the statistics views.
+           Measured against the dead-tuple trigger, so an insert-heavy table (sized on the insert trigger) keeps its advice as it was. */
+        if (!insertHeavy && meanTuples is { } many && many >= ManyTuplesShareOfTrigger * reference)
         {
             summary += string.Create(CultureInfo.InvariantCulture,
                 $" {logSentence}Each run removes at least {ManyTuplesShareOfTrigger:P0} of the trigger and the table is still behind, so the log confirms that earlier runs are the lever.");

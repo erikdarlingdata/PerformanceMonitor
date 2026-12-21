@@ -232,7 +232,9 @@ public static class DarlingPgLogEventReader
     /// matched exactly against <c>relation_name</c>); <c>$5</c> caps the rows PER RELATION, applied after
     /// the dedupe and the newest-first order, so a table that ran two hundred times in the window does not
     /// starve the others of their history on one page. Same chunk-excluding <c>collection_time</c> bound
-    /// as the events read, same identity dedupe, same deadline.
+    /// as the events read, same identity dedupe, same deadline. <c>$6</c> true keeps only vacuum runs, ahead of the
+    /// per-relation cap (#12362: the advice ranks vacuum runs, so analyze runs do not use up the cap). A null
+    /// <c>is_analyze</c> is a vacuum run, as the row reader says.
     /// </summary>
     public const string AutovacuumRunsSql = """
         WITH distinct_runs AS (
@@ -258,6 +260,7 @@ public static class DarlingPgLogEventReader
             AND   e.collection_time >= $2
             AND   e.family = 'autovacuum'
             AND   e.relation_name = ANY($4::text[])
+            AND   (NOT $6::boolean OR coalesce(e.is_analyze, false) = false)
             AND   e.raw_line_hash IS NOT NULL
             ORDER BY e.raw_line_hash, e.collection_time
         ),
@@ -294,7 +297,8 @@ public static class DarlingPgLogEventReader
         DateTime endUtc,
         IReadOnlyList<string> relationNames,
         int runsPerRelation,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool vacuumOnly = false)
     {
         var rows = new List<PgAutovacuumRunRow>();
 
@@ -314,6 +318,7 @@ public static class DarlingPgLogEventReader
             NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
         });
         command.Parameters.AddWithValue(runsPerRelation);
+        command.Parameters.AddWithValue(vacuumOnly);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
