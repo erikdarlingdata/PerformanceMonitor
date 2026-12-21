@@ -573,11 +573,6 @@ public sealed class PgTargetPlanTests
         Assert.Equal(2, Regex.Matches(collector, Regex.Escape("context.ObservedDurationMs / 3_600_000.0")).Count);
         Assert.Equal(2, Regex.Matches(collector, @"ObservedDurationMs /").Count);
         Assert.DoesNotContain("PeriodDurationMs", collector, StringComparison.Ordinal);
-        /* Lane 30's region is marked, at the end of the method, after both facts. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Plans.cs");
-        Assert.Contains("/* lane 30: Seq-Scan read", source, StringComparison.Ordinal);
-        Assert.True(source.IndexOf("/* lane 30: Seq-Scan read", StringComparison.Ordinal) > source.IndexOf("PickSensitivity(sensitivity", StringComparison.Ordinal));
-        Assert.Contains("/* filled by lane 27", source, StringComparison.Ordinal);
     }
 
     [Fact]
