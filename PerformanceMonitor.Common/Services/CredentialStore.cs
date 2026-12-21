@@ -15,15 +15,13 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Secure credential storage backed by Windows Credential Manager. Credentials are
-/// encrypted by Windows using DPAPI and stored per-user. NEVER stores passwords in plain text.
+/// Secure credential storage backed by Windows Credential Manager (DPAPI, per user). NEVER stores passwords in plain
+/// text.
 ///
 /// <para>
-/// Shared by Dashboard and Lite. The <c>credentialPrefix</c> namespaces each app's stored
-/// secrets so they never collide in Windows Credential Manager: Dashboard uses
-/// <c>"PerformanceMonitor_"</c>, Lite uses <c>"PerformanceMonitorLite_"</c>. Those prefixes
-/// are LOAD-BEARING and must stay distinct — unifying them would let one app read the other's
-/// credentials. Each app wraps this type in a thin adapter that supplies its own prefix.
+/// Shared by Dashboard and Lite. The <c>credentialPrefix</c> namespaces each app's secrets: Dashboard uses
+/// <c>"PerformanceMonitor_"</c>, Lite <c>"PerformanceMonitorLite_"</c>. The prefixes are LOAD-BEARING and must stay
+/// distinct, or one app could read the other's credentials. Each app wraps this type in a thin adapter.
 /// </para>
 /// </summary>
 public class CredentialStore : ICredentialStore
@@ -34,10 +32,8 @@ public class CredentialStore : ICredentialStore
     public const int MaxSecretBytes = 2560;
 
     /// <summary>
-    /// The longest secret this store can save: <see cref="MaxSecretBytes"/> divided by the two bytes each
-    /// UTF-16 character takes (1,280 characters). The CredentialManagement package this store used to write
-    /// through stopped at 512 characters (<c>Password.Length &gt; 512</c>), which is below the Windows limit
-    /// (#5772).
+    /// The longest secret this store can save: <see cref="MaxSecretBytes"/> over the two bytes each UTF-16 character
+    /// takes. The CredentialManagement package stopped at 512 characters, below the Windows limit (#5772).
     /// </summary>
     public const int MaxSecretLength = MaxSecretBytes / 2;
 
@@ -51,8 +47,7 @@ public class CredentialStore : ICredentialStore
     /// Creates a credential store for the given prefix using the default credential description.
     /// </summary>
     /// <param name="credentialPrefix">
-    /// Per-app prefix prepended to every credential target (e.g. <c>"PerformanceMonitor_"</c>).
-    /// Must be non-empty and distinct per app.
+    /// Per-app prefix prepended to every credential target. Must be non-empty and distinct per app.
     /// </param>
     /// <param name="logger">Optional logger; failures are logged as warnings.</param>
     public CredentialStore(string credentialPrefix, ILogger? logger = null)
@@ -64,8 +59,7 @@ public class CredentialStore : ICredentialStore
     /// Creates a credential store for the given prefix and credential description.
     /// </summary>
     /// <param name="credentialPrefix">
-    /// Per-app prefix prepended to every credential target (e.g. <c>"PerformanceMonitor_"</c>).
-    /// Must be non-empty and distinct per app.
+    /// Per-app prefix prepended to every credential target. Must be non-empty and distinct per app.
     /// </param>
     /// <param name="description">Description stored on each credential entry in Credential Manager.</param>
     /// <param name="logger">Optional logger; failures are logged as warnings.</param>
@@ -82,10 +76,9 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Saves SQL Server credentials to Windows Credential Manager.
-    /// Credentials are encrypted automatically by Windows. A secret of up to
-    /// <see cref="MaxSecretLength"/> characters is saved; use <see cref="TrySaveCredential"/> when the
-    /// caller needs to tell the user why a save failed.
+    /// Saves SQL Server credentials to Windows Credential Manager. A secret of up to
+    /// <see cref="MaxSecretLength"/> characters is saved. Use <see cref="TrySaveCredential"/> to tell the user why a
+    /// save failed.
     /// </summary>
     /// <param name="serverId">Unique server identifier</param>
     /// <param name="username">SQL Server username</param>
@@ -95,16 +88,11 @@ public class CredentialStore : ICredentialStore
         => TrySaveCredential(serverId, username, password).Succeeded;
 
     /// <summary>
-    /// Saves a credential through CredWriteW and reports why it failed, so a caller can show the user the
-    /// reason instead of a bare false (#5772). The entry is laid out exactly as the CredentialManagement
-    /// package's <c>Credential.Save()</c> lays it out - target <c>{prefix}{serverId}</c>, type Generic,
-    /// persistence LocalComputer, this store's description as the comment, and the secret as UTF-16LE with no
-    /// terminating null (blob size = 2 * length) - so entries written by older builds read back here and
-    /// entries written here read back through the package. The only difference is the length ceiling:
-    /// <see cref="MaxSecretLength"/> characters instead of 512.
-    /// <para>
+    /// Saves a credential through CredWriteW and reports why it failed, so a caller can show the reason instead of a
+    /// bare false (#5772). The entry layout matches the CredentialManagement package's <c>Credential.Save()</c>: target
+    /// <c>{prefix}{serverId}</c>, type Generic, persistence LocalComputer, this store's description as the comment, and
+    /// the secret as UTF-16LE with no terminating null. Entries written by older builds read back here and the reverse.
     /// The failure text never contains the secret: it names the length and the Windows error only.
-    /// </para>
     /// </summary>
     /// <param name="serverId">Unique key; the Credential Manager target is the prefix plus this.</param>
     /// <param name="username">User name stored on the entry (not secret).</param>
@@ -138,9 +126,8 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// The CredWriteW call itself, with no length guard, so a test can ask Windows whether it accepts a
-    /// secret longer than <see cref="MaxSecretLength"/> instead of asking the guard (#5772). Production
-    /// callers go through <see cref="TrySaveCredential"/>.
+    /// The CredWriteW call itself, with no length guard, so a test can ask Windows whether it accepts a secret longer
+    /// than <see cref="MaxSecretLength"/> (#5772). Production callers use <see cref="TrySaveCredential"/>.
     /// </summary>
     internal CredentialSaveResult WriteCredentialRaw(string serverId, string username, string password)
     {
@@ -187,9 +174,9 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Retrieves SQL Server credentials from Windows Credential Manager, reading the entry with CredReadW
-    /// and decoding the blob as UTF-16LE exactly as the CredentialManagement package's
-    /// <c>Credential.Load()</c> does, so entries written by either writer come back (#5772).
+    /// Retrieves SQL Server credentials from Windows Credential Manager with CredReadW, decoding the blob as UTF-16LE
+    /// as the CredentialManagement package's <c>Credential.Load()</c> does, so entries from either writer come back
+    /// (#5772).
     /// </summary>
     /// <param name="serverId">Unique server identifier</param>
     /// <returns>Tuple of (username, password) or null if not found</returns>
@@ -235,10 +222,10 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Reads one entry and says why it could not be read (#6066): <see cref="CredentialReadOutcome.NotFound"/> (Windows says there is
-    /// no such entry) is told apart from <see cref="CredentialReadOutcome.Unreadable"/> (any other failure), which
-    /// <see cref="GetCredential"/> folds into one null. A caller that must never replace an entry it merely failed to read (the Lite
-    /// pseudonym key) needs the difference. The failure text names the Windows error only; it never holds the secret.
+    /// Reads one entry and says why it could not be read (#6066): <see cref="CredentialReadOutcome.NotFound"/> is told
+    /// apart from <see cref="CredentialReadOutcome.Unreadable"/> (any other failure), which <see cref="GetCredential"/>
+    /// folds into one null. A caller that must never replace an entry it merely failed to read (the Lite pseudonym key)
+    /// needs the difference. The failure text names the Windows error only, never the secret.
     /// </summary>
     public CredentialReadOutcome TryReadCredential(string serverId, out (string Username, string Password)? credential, out string? failure)
     {
@@ -285,8 +272,7 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Deletes SQL Server credentials from Windows Credential Manager.
-    /// Should be called when a server is removed.
+    /// Deletes SQL Server credentials from Windows Credential Manager, when a server is removed.
     /// </summary>
     /// <param name="serverId">Unique server identifier</param>
     /// <returns>True if deleted or didn't exist, false on error</returns>
@@ -315,10 +301,9 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Deletes a credential through CredDeleteW and reports why it failed, so a caller can tell the user
-    /// when an entry could not be removed (#5772). An entry that is not there counts as success, because
-    /// there was nothing to delete (ERROR_NOT_FOUND); any other Windows error is a failure. Unlike
-    /// <see cref="DeleteCredential"/>, which keeps returning a bare bool, this never hides the reason.
+    /// Deletes a credential through CredDeleteW and reports why it failed (#5772). An entry that is not there counts as
+    /// success (ERROR_NOT_FOUND), any other Windows error is a failure. <see cref="DeleteCredential"/> returns a bare
+    /// bool.
     /// </summary>
     /// <param name="serverId">Unique key; the Credential Manager target is the prefix plus this.</param>
     public CredentialSaveResult TryDeleteCredential(string serverId)
@@ -382,7 +367,7 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Updates existing credentials. If credentials don't exist, creates them.
+    /// Updates existing credentials, creating them if absent.
     /// </summary>
     /// <param name="serverId">Unique server identifier</param>
     /// <param name="username">SQL Server username</param>
@@ -404,12 +389,11 @@ public class CredentialStore : ICredentialStore
     }
 
     /// <summary>
-    /// Lists the keys of this store's Generic credentials whose key starts with <paramref name="keyPrefix"/> (#5775). A key is
-    /// what <see cref="SaveCredential"/> took as <c>serverId</c>: the Credential Manager target without this store's prefix, so
-    /// the result feeds <see cref="DeleteCredential"/> and <see cref="GetCredential"/> as it is. Only this store's own prefix is
-    /// searched, so another app's credentials (Dashboard's <c>PerformanceMonitor_</c> against Lite's
-    /// <c>PerformanceMonitorLite_</c>) never appear. A failure to enumerate is logged and returns an empty list: the caller
-    /// then does nothing, which is the safe outcome for a cleanup.
+    /// Lists the keys of this store's Generic credentials whose key starts with <paramref name="keyPrefix"/> (#5775).
+    /// A key is what <see cref="SaveCredential"/> took as <c>serverId</c> (the target without this store's prefix), so
+    /// the result feeds <see cref="DeleteCredential"/> and <see cref="GetCredential"/>. Only this store's own prefix is
+    /// searched, so the other app's credentials never appear. A failure to enumerate is logged and returns an empty
+    /// list, so a cleanup caller does nothing.
     /// </summary>
     /// <param name="keyPrefix">The start of the key to look for; may not be empty.</param>
     public System.Collections.Generic.IReadOnlyList<string> ListKeys(string keyPrefix)

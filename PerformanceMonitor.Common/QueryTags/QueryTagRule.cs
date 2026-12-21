@@ -12,9 +12,9 @@ namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>
 /// What a rule matches on. <see cref="Application"/>, <see cref="Login"/>, <see cref="Host"/>,
-/// <see cref="Database"/> and <see cref="Object"/> match the whole value; <see cref="Text"/> matches anywhere
-/// in the first <see cref="QueryTagLimits.TextSampleCap"/> characters of the query text; <see cref="TextTag"/>
-/// reads a <c>/* tag:NAME */</c> or <c>-- tag:NAME</c> comment in that text and uses NAME as the tag.
+/// <see cref="Database"/> and <see cref="Object"/> match the whole value. <see cref="Text"/> matches anywhere in the
+/// first <see cref="QueryTagLimits.TextSampleCap"/> characters of the query text. <see cref="TextTag"/> reads a
+/// <c>/* tag:NAME */</c> or <c>-- tag:NAME</c> comment there and uses NAME as the tag.
 /// </summary>
 public enum QueryTagRuleField
 {
@@ -32,9 +32,8 @@ public enum QueryTagRuleField
 }
 
 /// <summary>
-/// A tag rule. A pattern ignores case and treats <c>*</c> as the only wildcard; it is never a regular
-/// expression. A <see cref="QueryTagRuleField.TextTag"/> rule carries no <paramref name="TagId"/>; every other
-/// rule names the tag it applies.
+/// A tag rule. A pattern ignores case and treats <c>*</c> as the only wildcard, never a regular expression.
+/// A <see cref="QueryTagRuleField.TextTag"/> rule carries no <paramref name="TagId"/>.
 /// </summary>
 /// <param name="Id">The rule id, the tie-break between rules of equal priority (lower wins).</param>
 /// <param name="Field">What the rule matches on.</param>
@@ -53,9 +52,8 @@ public sealed record QueryTagRule(
     int? ServerId = null);
 
 /// <summary>
-/// A hand assignment: a tag a user put on one query_hash (<see cref="QueryTagKeyKind.Hash"/>, by
-/// <paramref name="Key"/>) or on one object (<see cref="QueryTagKeyKind.Object"/>, by
-/// <paramref name="ObjectRef"/>). A caller key cannot be assigned by hand.
+/// A tag a user put on one query_hash (<paramref name="Key"/>) or one object (<paramref name="ObjectRef"/>).
+/// A caller key cannot be assigned by hand.
 /// </summary>
 /// <param name="TagId">The tag assigned.</param>
 /// <param name="KeyKind">Hash or Object.</param>

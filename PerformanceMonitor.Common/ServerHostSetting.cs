@@ -14,22 +14,18 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The one rule every path that takes a SQL Server host for a NEW or EDITED registration applies to the text (#6352):
-/// the web add and edit routes, the MCP <c>add_servers</c> and <c>edit_server</c> tools, the command-line add, the Darling
-/// Viewer's dialogs and server store, and Lite's dialogs and server manager.
+/// the web routes, the MCP <c>add_servers</c> and <c>edit_server</c> tools, the command-line add, and the Viewer's
+/// and Lite's dialogs.
 ///
-/// <para>SqlClient reads a protocol prefix at the start of a Data Source (<c>np:</c>, <c>lpc:</c>, <c>admin:</c> and the
-/// like) and a path-looking one (<c>\\host\pipe\...</c>, <c>\host</c>, <c>//host/...</c>) as a named pipe, shared
-/// memory or a dedicated admin connection instead of TCP. A named pipe is opened over SMB with the Windows credentials
-/// of the process that connects, even for a registration that uses SQL authentication. So a host is refused when it
-/// starts with <c>\</c> or <c>/</c>, or with letters followed by <c>:</c>, except <c>tcp:</c>, which only
-/// names the protocol the connection uses anyway and which existing registrations may carry. An IPv6 literal is
-/// not a prefix (<c>fe80::1</c>, <c>2001:db8::1</c>, <c>::1</c>, and <c>abcd::1</c>, whose first word is all letters):
-/// text that parses as an IP address is allowed as it is. Plain names, <c>host,port</c>, <c>host\instance</c>,
-/// listener names and IPv4 literals pass.</para>
+/// <para>SqlClient reads a protocol prefix (<c>np:</c>, <c>lpc:</c>, <c>admin:</c>) or a path-looking host
+/// (<c>\\host\pipe\...</c>, <c>\host</c>, <c>//host/...</c>) as a named pipe, shared memory or a dedicated admin
+/// connection instead of TCP. A named pipe is opened over SMB with the Windows credentials of the process, even for a
+/// registration that uses SQL authentication. So a host is refused when it starts with <c>\</c> or <c>/</c>, or with
+/// letters followed by <c>:</c>, except <c>tcp:</c>, which names the protocol the connection uses anyway. An IPv6
+/// literal is not a prefix (<c>abcd::1</c> starts with letters), so text that parses as an IP address is allowed.</para>
 ///
-/// <para>Existing rows are never rewritten, and collecting from an existing registration is not blocked: callers apply
-/// this to what a person types into a new or changed host field. #6254's replica field can call <see cref="Refusal"/>
-/// too.</para>
+/// <para>Existing rows are never rewritten and collecting from them is not blocked. #6254's replica field can call
+/// <see cref="Refusal"/> too.</para>
 /// </summary>
 public static class ServerHostSetting
 {
@@ -38,9 +34,9 @@ public static class ServerHostSetting
     private static readonly SearchValues<char> HostTailChars = SearchValues.Create("\\,");
 
     /// <summary>
-    /// Null when <paramref name="host"/> may be saved as a SQL Server host; otherwise the plain sentence to refuse
-    /// with, naming the value and the reason. Null or blank text is not this rule's business (callers refuse a
-    /// missing host themselves), so it returns null.
+    /// Null when <paramref name="host"/> may be saved as a SQL Server host, otherwise the plain sentence to refuse
+    /// with, naming the value and the reason. Null or blank text returns null (callers refuse a missing host
+    /// themselves).
     /// </summary>
     public static string? Refusal(string? host)
     {
@@ -142,19 +138,16 @@ public static class ServerHostSetting
     /// in front, so the connection is TCP and never falls back to a named pipe.
     ///
     /// <para>With no protocol prefix and no port, Microsoft.Data.SqlClient tries TCP and, when that fails, a named pipe
-    /// (measured on 7.1.1: for <c>192.0.2.1</c> it opened 1433, then 445). A named pipe is opened over SMB with the
-    /// Windows credentials of the process, even for a registration that uses SQL authentication, so a host with 1433
-    /// closed would still receive them. <c>tcp:</c> opens only the TCP port. Every place that builds a SqlClient
-    /// connection to a monitored server takes its Data Source from here. The stored host is never rewritten: the prefix is
-    /// added only when the connection string is built.</para>
+    /// (opened over SMB with the process's Windows credentials, even for SQL authentication). <c>tcp:</c> opens only the
+    /// TCP port. Every SqlClient connection to a monitored server takes its Data Source from here. The stored host is
+    /// never rewritten, the prefix is added when the connection string is built.</para>
     ///
-    /// <para>Two kinds of host are returned as typed. One that already starts with a protocol prefix (<c>tcp:</c>,
-    /// <c>np:</c>, <c>lpc:</c>, <c>admin:</c>, any letters followed by <c>:</c>, or a leading slash), matched the way
-    /// <see cref="Refusal"/> matches them: an existing row with an explicit protocol keeps working as it does today, and a new
-    /// one cannot be saved because <see cref="Refusal"/> refuses it. And a host on this machine, which cannot send
-    /// credentials off the machine and which should keep reaching a local instance over shared memory, where TCP is off by
-    /// default (Developer and Express): <c>(localdb)\...</c>, <c>.</c>, <c>(local)</c>, <c>localhost</c>, <c>127.0.0.1</c>,
-    /// <c>::1</c> and this machine's own name, each with or without <c>\instance</c> or <c>,port</c>, in any case.</para>
+    /// <para>Two kinds of host are returned as typed. One that already starts with a protocol prefix (matched the way
+    /// <see cref="Refusal"/> matches them), so an existing explicit-protocol row keeps working. And a host on this
+    /// machine, which cannot send credentials off the machine and should keep reaching a local instance over shared
+    /// memory, where TCP is off by default (Developer and Express): <c>(localdb)\...</c>, <c>.</c>, <c>(local)</c>,
+    /// <c>localhost</c>, <c>127.0.0.1</c>, <c>::1</c> and this machine's own name, with or without <c>\instance</c> or
+    /// <c>,port</c>, in any case.</para>
     /// </summary>
     public static string TcpDataSource(string host)
     {
