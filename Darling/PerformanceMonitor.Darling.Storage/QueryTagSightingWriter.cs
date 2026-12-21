@@ -19,43 +19,35 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Writes query-tag sightings to <c>collect.query_tag_sightings</c> (#5985, part of #5971): the record of every query
-/// key and caller a collector saw, which the map builder (<see cref="QueryTagMapBuilder"/>) resolves. The collectors do
-/// not call this per batch: they append to a <see cref="QueryTagSightingBuffer"/> in memory, and the map step flushes it
-/// here once a minute, so the hot per-batch write path makes no store round trip.
+/// Writes query-tag sightings to <c>collect.query_tag_sightings</c> (#5985): the record of every query key and caller a collector
+/// saw, which the map builder (<see cref="QueryTagMapBuilder"/>) resolves. The collectors append to a
+/// <see cref="QueryTagSightingBuffer"/> and the map step flushes it here once a minute, so the per-batch path makes no store round trip.
 ///
-/// <para><b>Two statements per batch of a flush, and no connection for an empty one.</b> The same identity sighted twice is
-/// collapsed first (a single <c>INSERT ... ON CONFLICT DO UPDATE</c> cannot touch one row twice), with the occurrences
-/// added to <c>seen_count</c>. The conflict target is the table's own unique index (V194). A key seen under the same
-/// caller in the same database again keeps its first text sample and leaves its sighting row alone: its last-seen stamp moves
-/// in <c>collect.query_tag_sighting_stamps</c> (#10099, <see cref="QueryTagSightingStamps"/>), at most once every
-/// <see cref="ReSightingRefreshWidth"/> (#8716), to a stamp behind the map's extend window (<see cref="ReSightingBackdate"/>).
-/// A re-sighting that fills nothing and is not due for that move writes no row at all (#8979), so <c>seen_count</c> is a lower bound (see
+/// <para>Two statements per batch of a flush, and no connection for an empty one. The same identity sighted twice is collapsed first
+/// (one <c>INSERT ... ON CONFLICT DO UPDATE</c> cannot touch a row twice), with the occurrences added to <c>seen_count</c>. A key seen
+/// again under the same caller and database keeps its first text sample and leaves its sighting row alone: its last-seen stamp moves in
+/// <c>collect.query_tag_sighting_stamps</c> (#10099, <see cref="QueryTagSightingStamps"/>), at most once every
+/// <see cref="ReSightingRefreshWidth"/> (#8716), to a stamp behind the map's extend window (<see cref="ReSightingBackdate"/>). A
+/// re-sighting that fills nothing and is not due writes no row (#8979), so <c>seen_count</c> is a lower bound (see
 /// <see cref="UpsertSql"/>).</para>
 ///
-/// <para><b>The probe is skipped for what the writer already knows.</b> Both statements decide per identity by reading the sighting row
-/// through the seven-part index, and nearly every identity of a flush is a re-sighting that neither fills nor is due. With a
-/// <see cref="QueryTagSightingSeenCache"/> (#10224) a flush sends the store only the identities the cache does not cover, opens no
-/// connection when it covers all of them, and learns the identities it did send from one read after their writes.</para>
+/// <para>Both statements decide per identity by reading the sighting row through the seven-part index. With a
+/// <see cref="QueryTagSightingSeenCache"/> (#10224) a flush sends the store only the identities the cache does not cover.</para>
 ///
-/// <para><b>The database is part of the identity (V194).</b> One hash seen in two databases is two rows, so the map
-/// builder, which resolves a key against every sighting row it has, tests a database rule against each of them. An
-/// empty caller field, an empty database and a missing one are the same identity, as the unique index reads them.</para>
+/// <para>The database is part of the identity (V194): one hash seen in two databases is two rows, so a database rule is tested against
+/// each. An empty caller field, an empty database and a missing one are the same identity, as the unique index reads them.</para>
 ///
-/// <para><b>Never throws.</b> A sighting that cannot be written is a key the next pass tags a little later, never a
-/// reason to fail a collection cycle that stored every row it read (the shape of
-/// <see cref="OversizedPlanBacklog.RecordSightingsAsync"/>).</para>
+/// <para>Never throws. A sighting that cannot be written is a key the next pass tags a little later, never a reason to fail a
+/// collection cycle (the shape of <see cref="OversizedPlanBacklog.RecordSightingsAsync"/>).</para>
 /// </summary>
 public static class QueryTagSightingWriter
 {
     public const int CommandTimeoutSeconds = 30;
 
     /// <summary>
-    /// The longest text sample kept, in characters. A sample is the first text a key was sighted with and the upsert keeps
-    /// only that one, so every later sighting's text is thrown away. Text rules and <c>/* tag:NAME */</c> comments read this
-    /// sample, so they see the first 4,000 characters of the first-sighted text, the same text they saw before sightings were
-    /// buffered and the same cut Lite keeps. This is the table's CHECK length itself (#3684): a separate literal that fell behind a lowered CHECK would fail every flush holding a long sample. The buffer is bounded by entry count instead, see
-    /// <see cref="QueryTagSightingBuffer.SightingBufferCap"/>.
+    /// The longest text sample kept, in characters. The upsert keeps only the first text a key was sighted with. Text rules and
+    /// <c>/* tag:NAME */</c> comments read it, as Lite's cut does. It is the table's CHECK length itself (#3684): a separate literal that fell
+    /// behind a lowered CHECK would fail every flush holding a long sample.
     /// </summary>
     public const int TextSampleChars = QueryTagSchema.TextSampleMaxLength;
 
@@ -66,24 +58,21 @@ public static class QueryTagSightingWriter
     public const int RowsPerStatement = 10_000;
 
     /// <summary>
-    /// How far behind its statement's <c>now()</c> a plain re-sighting stamps <c>last_seen</c>. A plain re-sighting
-    /// changes nothing the map resolver reads, so the map's extend never needs to read it, and the extend reads every
-    /// sighting row of each key it finds (<see cref="QueryTagMapStore.SightingsOfKeysSql"/>). The extend finds keys from
-    /// the previous pass's clock less <see cref="QueryTagMapBuilder.ExtendOverlap"/>, and a flush runs at a pass's start or
-    /// between passes a minute apart, so a stamp this far back is below the cursor of every extend that can see it while
-    /// passes start within three minutes of each other. When they do not, the extend reads the key again and the map write
-    /// skips a row that already says the same. Inserts and fills keep <c>now()</c>, so the extend still reads them. The
-    /// value is threaded into the SQL as a parameter (#3684), never written there.
+    /// How far behind its statement's <c>now()</c> a plain re-sighting stamps <c>last_seen</c>. A plain re-sighting changes nothing the map
+    /// resolver reads, so the extend need not read it (it reads every sighting row of each key it finds, <see cref="QueryTagMapStore.SightingsOfKeysSql"/>).
+    /// The extend finds keys from the previous pass's clock less <see cref="QueryTagMapBuilder.ExtendOverlap"/>, so a stamp this far back
+    /// is below the cursor of every extend that can see it while passes start within three minutes of each other. When they do not, the
+    /// extend reads the key again and the map write skips a row that already says the same. Inserts and fills keep <c>now()</c>. The value
+    /// is a SQL parameter (#3684).
     /// </summary>
     public static readonly TimeSpan ReSightingBackdate = QueryTagMapBuilder.ExtendOverlap + TimeSpan.FromMinutes(3);
 
     /// <summary>
-    /// The least time between two moves of a re-sighted key's stamp (#9456), which lives in the narrow stamp table
+    /// The least time between two moves of a re-sighted key's stamp (#9456), kept in the narrow stamp table
     /// (<see cref="QueryTagSightingStamps"/>). Nothing reads the stamp more finely: the map's changed-keys read needs the stamp to move on an
-    /// insert or a fill, which still take <c>now()</c>, and retention purges on a cutoff at least a day back. Six hours is the
-    /// width the plan and text dimension tables already use for the same reason (#4503), and it leaves a live key's stamp at most
-    /// this width plus <see cref="ReSightingBackdate"/> behind. The one reader that sees the difference is the rule test read, whose
-    /// window never goes under <see cref="MinTestWindowHours"/>. The value is threaded into the SQL as a parameter (#3684).
+    /// insert or a fill, which still take <c>now()</c>, and retention cuts off at least a day back. Six hours matches the plan and text
+    /// dimension tables (#4503). The one reader that sees the difference is the rule test read, whose window never goes under
+    /// <see cref="MinTestWindowHours"/>. The value is a SQL parameter (#3684).
     /// </summary>
     public static readonly TimeSpan ReSightingRefreshWidth = TimeSpan.FromHours(6);
 
@@ -95,29 +84,23 @@ public static class QueryTagSightingWriter
 
     /// <summary>
     /// Statement parameters: $1..$10, the ten columns of the flush as arrays (server id first, the count last).
-    /// <para><b>A plain re-sighting never writes the sighting row (#10099).</b> <c>last_seen</c> is indexed, so a move of it on
-    /// this row is never HOT: it writes a whole new row version with its text sample and all four indexes. The row's
-    /// <c>last_seen</c> moves to <c>now()</c> only when the conflict fills an object name or text sample the row lacked, because
-    /// those are what the map resolver reads and the map's changed-keys read (<see cref="QueryTagMapStore.ChangedKeysSql"/>)
-    /// finds a key by this column. The stamp of a key that is only seen again moves in the narrow stamp table, at most once every
-    /// <see cref="ReSightingRefreshWidth"/> and to <c>now()</c> less <see cref="ReSightingBackdate"/>, by the batch's second
-    /// statement (<see cref="QueryTagSightingStamps.StampSql"/>), which runs in a transaction after the gate that keeps it from
-    /// stamping a row the purge is moving (<see cref="QueryTagSightingStamps.StampGateSql"/>). So a batch is two statements and the
-    /// gate, and a sighting was last seen at the later of the two stamps.</para>
-    /// <para><b>A conflict writes only on a fill (#8979).</b> A changed count alone would make PostgreSQL write a new heap
-    /// version of every re-sighted row. The same test sits twice: as a <c>NOT EXISTS</c> filter in the select
-    /// list, so an unchanged row never reaches the insert and takes no row lock, and in the conflict arm's <c>WHERE</c>, which
-    /// decides when a concurrent writer got there first. <c>ORDER BY</c> the ordinal keeps the rows in the caller's identity order
-    /// (<see cref="SortByIdentity"/>), which the filter's join could otherwise change.</para>
-    /// <para><b>The text samples stay out of every work area (#9038).</b> A flush can carry thousands of samples of up to
-    /// <see cref="TextSampleChars"/> characters, and a multi-argument <c>unnest</c> in <c>FROM</c> is always held in a tuple store that
-    /// spills to temporary files past <c>work_mem</c>, as would a sort of the filtered rows with their text. The scan and
-    /// the sort here carry only the narrow columns, a <c>has_text</c> flag (built by a streaming <c>unnest</c> in the select
-    /// list, which holds nothing) and the ordinal. The filter probes the unique index once per flushed row, and a row that
-    /// survives it takes its sample from the parameter array by ordinal.</para>
-    /// <para><b><c>seen_count</c> is a lower bound.</b> It adds the flush's buffered count only on a write that happens
-    /// anyway. A flush whose re-sighting writes nothing drops its count. Nothing reads the column.</para>
-    /// <para>The time source is the statement's own <c>now()</c>, reached through the column default and read as <c>EXCLUDED.last_seen</c> on a fill (the insert list leaves <c>last_seen</c> out), the same clock as the stored value.</para>
+    /// <para>A plain re-sighting never writes the sighting row (#10099). <c>last_seen</c> is indexed, so moving it is never HOT: it writes
+    /// a whole new row version with its text sample and all four indexes. The row's <c>last_seen</c> moves to <c>now()</c> only when the
+    /// conflict fills an object name or text sample the row lacked, because the map resolver reads those and the changed-keys read
+    /// (<see cref="QueryTagMapStore.ChangedKeysSql"/>) finds a key by this column. A key only seen again moves its stamp in the narrow stamp
+    /// table, at most once every <see cref="ReSightingRefreshWidth"/>, to <c>now()</c> less <see cref="ReSightingBackdate"/>, by the batch's
+    /// second statement (<see cref="QueryTagSightingStamps.StampSql"/>), which runs after a gate that keeps it from stamping a row the purge
+    /// is moving (<see cref="QueryTagSightingStamps.StampGateSql"/>).</para>
+    /// <para>A conflict writes only on a fill (#8979): a changed count alone would make PostgreSQL write a new heap version of every
+    /// re-sighted row. The same test sits twice: as a <c>NOT EXISTS</c> filter in the select list, so an unchanged row takes no row lock,
+    /// and in the conflict arm's <c>WHERE</c>, which decides when a concurrent writer got there first. <c>ORDER BY</c> the ordinal keeps the
+    /// caller's identity order (<see cref="SortByIdentity"/>), which the filter's join could otherwise change.</para>
+    /// <para>The text samples stay out of every work area (#9038): a multi-argument <c>unnest</c> in <c>FROM</c> is held in a tuple store
+    /// that spills past <c>work_mem</c>, as would a sort of the filtered rows with their text. The scan and sort carry only narrow columns,
+    /// a <c>has_text</c> flag (from a streaming <c>unnest</c> in the select list) and the ordinal, and a surviving row takes its sample from
+    /// the parameter array by ordinal.</para>
+    /// <para><c>seen_count</c> is a lower bound: it adds the flush's count only on a write that happens anyway. Nothing reads the column.</para>
+    /// <para>The time source is the statement's own <c>now()</c>, through the column default, read as <c>EXCLUDED.last_seen</c> on a fill.</para>
     /// </summary>
     internal const string UpsertSql = """
 INSERT INTO collect.query_tag_sightings AS t
@@ -160,9 +143,8 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
     };
 
     /// <summary>
-    /// Collapses sightings to one entry per stored identity (kind, key, application, login, host, database; an empty
-    /// field and a missing one are the same, as the unique index reads them), counting occurrences and keeping the first
-    /// non-empty object and text sample.
+    /// Collapses sightings to one entry per stored identity (kind, key, application, login, host, database; an empty field and a missing
+    /// one are the same, as the unique index reads them), counting occurrences and keeping the first non-empty object and text sample.
     /// </summary>
     internal static List<CollapsedSighting> Collapse(int serverId, IReadOnlyList<QueryTagSighting> sightings)
     {
@@ -176,11 +158,9 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
     }
 
     /// <summary>
-    /// Records <paramref name="sightings"/> for one server straight to the store. Opens no connection for an empty list.
-    /// The collectors do not use this per batch (they buffer, <see cref="QueryTagSightingBuffer"/>); it is the write the
-    /// buffer's flush makes, for one server.
+    /// Records <paramref name="sightings"/> for one server straight to the store. Opens no connection for an empty list. The collectors
+    /// buffer instead (<see cref="QueryTagSightingBuffer"/>), and this is the write the buffer's flush makes.
     /// </summary>
-    /// <returns>How many distinct sightings were written, or 0 when none were attempted or the write failed.</returns>
     public static async Task<int> RecordAsync(
         NpgsqlDataSource postgres,
         int serverId,
@@ -211,9 +191,8 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
     }
 
     /// <summary>
-    /// Puts rows in the seven-part identity order (server, kind, key, application, login, host, database; an empty field and
-    /// a missing one are the same, as the unique index reads them). Every writer upserts in this one order, so two flushes
-    /// that overlap on a key take its row lock in the same order and cannot wait on each other (#5985).
+    /// Puts rows in the seven-part identity order (server, kind, key, application, login, host, database). Every writer upserts in this
+    /// order, so two flushes that overlap on a key take its row lock in the same order and cannot wait on each other (#5985).
     /// </summary>
     internal static void SortByIdentity(List<CollapsedSighting> rows)
     {
@@ -231,15 +210,13 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
 
     /// <summary>
     /// Upserts already-collapsed rows, <see cref="RowsPerStatement"/> to a statement, in the order given (callers pass
-    /// <see cref="SortByIdentity"/> order). The first statement to fail for a reason other than cancellation is logged and ends
-    /// the write: the rest are dropped with it (a sighting lost is a key tagged a minute later, and a store that is down is not
-    /// retried row group by row group). A cancellation is not a failure of the rows: it escapes, and
-    /// <paramref name="progress"/> says how many rows had landed, so the caller can keep the rest.
-    /// <para>The shutdown flush passes <paramref name="stopNotice"/> (#9794): a statement that fails because the store is going
-    /// down (<see cref="StoreStopNotice.IsStoreUnavailable"/>) then adds its unwritten rows to the notice, which the worker
-    /// reports as one Information line for the whole stop, instead of logging the Warning here. Any other failure still logs it.</para>
+    /// <see cref="SortByIdentity"/> order). The first statement to fail for a reason other than cancellation is logged and ends the write,
+    /// dropping the rest (a lost sighting is tagged a minute later). A cancellation escapes, and <paramref name="progress"/> says how many
+    /// rows had landed, so the caller can keep the rest.
+    /// <para>The shutdown flush passes <paramref name="stopNotice"/> (#9794): a statement that fails because the store is going down
+    /// (<see cref="StoreStopNotice.IsStoreUnavailable"/>) adds its unwritten rows to the notice, which the worker reports as one
+    /// Information line for the whole stop, instead of logging the Warning here. Any other failure still logs it.</para>
     /// </summary>
-    /// <returns>How many rows were written.</returns>
     internal static async Task<int> WriteAsync(
         NpgsqlDataSource postgres,
         IReadOnlyList<CollapsedSighting> rows,
