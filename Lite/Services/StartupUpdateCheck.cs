@@ -41,9 +41,10 @@ internal sealed record StartupUpdateOutcome(StartupUpdateKind Kind, string? Vers
 internal static class StartupUpdateCheck
 {
     /// <summary>
-    /// Runs the check and writes exactly one line for its outcome: Information for a skipped check, a current build and an available
-    /// update, Warning for a failed check. The Velopack source is asked first. It finds nothing on an install that Velopack did not
-    /// place, such as the portable zip, and a failure there is not an outcome, so the GitHub release check decides. Never throws.
+    /// Runs the check and writes exactly one line for its outcome: Information for a skipped check, a current build and an
+    /// available update, Warning for a failed check. The Velopack source is asked first. It finds nothing on an install it did
+    /// not place, such as the portable zip, and a failure there is not an outcome, so the GitHub release check decides. Never
+    /// throws.
     /// </summary>
     /// <param name="enabled">The <c>check_for_updates_on_startup</c> setting.</param>
     /// <param name="headless">Whether this run has no window; the available line then says how to update.</param>

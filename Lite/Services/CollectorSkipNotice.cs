@@ -14,16 +14,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The log line for a collector a target's gate turns off, and the memory that writes it at INFO once.
-/// <see cref="CollectorCatalog.AppliesTo(string, CollectorTargetInfo)"/> decides whether the collector runs; this type only
-/// describes the target that decision was made on (#9938). The line names every fact on the target that a gate reads
-/// (hosting platform, RDS edition class), then the engine edition and major version, so a skip on an RDS
-/// instance reads as RDS rather than as a statement about SQL Server 2022 Enterprise.
-/// <para>The skip repeats on every cycle for as long as the target stays the same. <see cref="ShouldLogAtInfo"/> is true for
-/// the first line of a server and collector, and again only when the line's text, which carries every fact, changes (a
-/// reconnect that finds a different platform). The caller writes every other repeat at DEBUG.</para>
-/// <para>State is in memory, keyed by server id and collector name, so it is bounded by servers times collectors. A restart
-/// writes each line once more at INFO. <see cref="Forget"/> and <see cref="ForgetExcept"/> drop a removed server's entries.</para>
+/// The log line for a collector a target's gate turns off, written at INFO once per server and collector (#9938).
+/// <see cref="CollectorCatalog.AppliesTo(string, CollectorTargetInfo)"/> decides whether it runs. The line names every
+/// fact a gate reads, so a skip on an RDS instance reads as RDS.
+/// <para><see cref="ShouldLogAtInfo"/> is true for the first line of a server and collector, and when its text changes
+/// (a reconnect finds a different platform). The caller writes other repeats at DEBUG. State is in memory, so a restart
+/// logs each line once more. <see cref="Forget"/> and <see cref="ForgetExcept"/> drop a removed server's entries.</para>
 /// </summary>
 internal sealed class CollectorSkipNotice
 {
@@ -32,9 +28,8 @@ internal sealed class CollectorSkipNotice
 
     /// <summary>
     /// The line for <paramref name="collectorName"/> skipped on <paramref name="target"/>:
-    /// <c>agent_status not collected on this target (AWS RDS, engine edition 3, version 16)</c>. The facts that are true come
-    /// first, in a fixed order; with none true the parentheses hold only the edition and version, which is then the whole
-    /// description of the target (a version-floor gate).
+    /// <c>agent_status not collected on this target (AWS RDS, engine edition 3, version 16)</c>. True facts come first
+    /// in a fixed order. With none, the parentheses hold only edition and version (a version-floor gate).
     /// </summary>
     internal static string Describe(string collectorName, CollectorTargetInfo target, int engineEdition)
     {

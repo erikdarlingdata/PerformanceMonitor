@@ -13,16 +13,14 @@ using System.Text.Json;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// What Import Settings copies from a previous install's folder into this one, as named lists so a test can read
-/// them. The list is short on purpose and <see cref="InstallIdStore.FileName"/> is never on it (#4961): the
-/// previous install may still run, and two installs that shared an id would share Extended Events session names
-/// and drop each other's sessions. Servers and credential profiles are not in these lists; they are imported
-/// through <see cref="ServerManager"/> and <see cref="ProfileManager"/>.
+/// What Import Settings copies from a previous install's folder into this one, as named lists a test can read.
+/// <see cref="InstallIdStore.FileName"/> is never on them (#4961): the previous install may still run, and two installs
+/// sharing an id would share Extended Events session names and drop each other's sessions. Servers and credential profiles
+/// are imported through <see cref="ServerManager"/> and <see cref="ProfileManager"/>.
 ///
-/// <para>The MCP settings that loosen who can use the MCP server are never brought in from another folder: the imported
-/// <c>settings.json</c> loses them, so this user's value (off unless this user set it) stays. A folder the import is pointed
-/// at can be written by people other than this user, and a copied <c>settings.json</c> should not turn the MCP token check off or
-/// the write tools on.</para>
+/// <para>The MCP settings that loosen who can use the MCP server are never brought in: the imported <c>settings.json</c>
+/// loses them so this user's value stays. The import folder can be written by other people, and a copied file must not turn
+/// the MCP token check off or the write tools on.</para>
 /// </summary>
 internal static class SettingsImport
 {

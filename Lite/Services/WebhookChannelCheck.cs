@@ -13,10 +13,9 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// One look at the webhook destinations' failure counts (#4750), kept out of the window so it pins without one. Each
-/// destination is decided by the shared <see cref="WebhookChannelFailurePolicy"/> against the caller's memory of what it
-/// has announced, keyed by <see cref="WebhookChannelFailureCount.Key"/>, and the memory is advanced. Two routes pointing
-/// one channel at two destinations are two keys, so each is announced and closed on its own. Pure: no clock, no tray,
-/// and no error text, which can carry the webhook URL.
+/// destination is decided by <see cref="WebhookChannelFailurePolicy"/> against the caller's memory of what it announced,
+/// keyed by <see cref="WebhookChannelFailureCount.Key"/>. Two routes pointing one channel at two destinations are two keys.
+/// Pure: no clock, no tray, and no error text, which can carry the webhook URL.
 /// </summary>
 internal static class WebhookChannelCheck
 {
@@ -25,10 +24,10 @@ internal static class WebhookChannelCheck
     internal readonly record struct Announcement(WebhookChannelNotice Notice, string Label, int ConsecutiveFailures);
 
     /// <summary>
-    /// Decides every destination in <paramref name="counts"/> and returns the ones with something to announce, in the
-    /// order given. <paramref name="announcedFailing"/> is the caller's memory: a destination is remembered after a
-    /// <see cref="WebhookChannelNotice.Failing"/> and forgotten after a <see cref="WebhookChannelNotice.Recovered"/> or a
-    /// <see cref="WebhookChannelNotice.TurnedOff"/>, so a destination that is gone leaves nothing behind.
+    /// Decides every destination in <paramref name="counts"/> and returns the ones with something to announce.
+    /// <paramref name="announcedFailing"/> is the caller's memory: a destination is remembered after a
+    /// <see cref="WebhookChannelNotice.Failing"/> and forgotten after a <see cref="WebhookChannelNotice.Recovered"/> or
+    /// <see cref="WebhookChannelNotice.TurnedOff"/>.
     /// </summary>
     internal static List<Announcement> Look(IEnumerable<WebhookChannelFailureCount> counts, Dictionary<string, bool> announcedFailing)
     {

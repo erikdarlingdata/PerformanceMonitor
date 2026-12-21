@@ -16,18 +16,15 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects the CPU scheduler / workload-group / NUMA / OS-memory snapshot via the shared
-    /// <see cref="CpuSchedulerStatsCollector"/> definition (query text and payload order live there —
-    /// the cross-SKU parity contract). Skips Azure SQL DB (definition's AppliesTo) because
-    /// sys.dm_os_sys_memory is not exposed and sys.dm_exec_requests is connection-scoped there.
+    /// Collects the CPU scheduler, workload-group, NUMA and OS-memory snapshot via the shared <see cref="CpuSchedulerStatsCollector"/>
+    /// definition. Skips Azure SQL DB: sys.dm_os_sys_memory is not exposed and sys.dm_exec_requests is connection-scoped there.
     /// </summary>
     private Task<int> CollectCpuSchedulerStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(CpuSchedulerStatsCollector.Instance, server, cancellationToken);
 
     /// <summary>
     /// Collects the plan-cache composition snapshot from sys.dm_exec_cached_plans via the shared
-    /// <see cref="PlanCacheStatsCollector"/> definition (query text and payload order live there —
-    /// the cross-SKU parity contract).
+    /// <see cref="PlanCacheStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectPlanCacheStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(PlanCacheStatsCollector.Instance, server, cancellationToken);

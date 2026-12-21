@@ -12,15 +12,13 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// When Lite's CURRENT connection to each server began collecting (#5642), the value it hands the shared alert
-/// engine as <c>AlertServerSnapshot.WatchingSinceUtc</c>. The engine feeds the CPU persistence gate one sample at
-/// a time only for samples at or after it; older ones are the history Lite found when it started watching, and a
-/// spike that ended before then must not alert.
+/// When Lite's current connection to each server began collecting (#5642), handed to the shared alert engine as
+/// <c>AlertServerSnapshot.WatchingSinceUtc</c>. The CPU persistence gate takes samples only at or after it, so a spike that
+/// ended before Lite started watching does not alert.
 ///
-/// <para>Two things set a new value: an app restart (the tracker starts empty, so the first online observation of
-/// a server stamps it) and a reconnect (an offline observation forgets the server, so the next online one stamps
-/// it again). An online observation of a server already online changes nothing, which is why the connection tick
-/// and the alert sweep can both call <see cref="Observe"/> every time.</para>
+/// <para>An app restart and a reconnect (an offline observation forgets the server) set a new value. An online observation
+/// of a server already online changes nothing, so the connection tick and the alert sweep can both call
+/// <see cref="Observe"/> every time.</para>
 /// </summary>
 public sealed class WatchingSinceTracker
 {

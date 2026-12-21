@@ -16,10 +16,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Maps a <see cref="HealthSeverity"/> to Lite's frozen severity palette — the same four colours the
-/// Darling viewer uses, so the two apps' AG tabs are visually identical. Exists so pre-banded models can live in
-/// <c>PerformanceMonitor.Common</c> (which cannot reference WPF) while the view layer still paints them: the
-/// model carries the VERDICT, the converter carries the colour.
+/// Maps a <see cref="HealthSeverity"/> to Lite's frozen severity palette, the same four colours as the Darling viewer. The
+/// model lives in <c>PerformanceMonitor.Common</c> (no WPF) and carries the verdict, and the converter carries the colour.
 /// </summary>
 public sealed class SeverityBrushConverter : IValueConverter
 {

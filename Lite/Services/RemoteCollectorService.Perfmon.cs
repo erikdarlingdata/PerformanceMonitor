@@ -21,9 +21,8 @@ public partial class RemoteCollectorService
     private static bool s_perfmonCounterOverrideLoaded;
 
     /// <summary>
-    /// Host-side perfmon counter override from perfmon_counters.json (per-user config). Returns
-    /// null when absent/invalid so the shared definition's curated default list applies. Cached
-    /// after the first load, matching the original collector's one-time read.
+    /// Host-side perfmon counter override from perfmon_counters.json (per-user config). Returns null when absent or invalid so the
+    /// shared definition's curated default list applies. Cached after the first load.
     /// </summary>
     private static string[]? GetPerfmonCounterOverride()
     {
@@ -57,9 +56,7 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Collects key performance counters via the shared <see cref="PerfmonStatsCollector"/>
-    /// definition (the curated default counter list, the literal-escape interpolation, and the
-    /// "{object}|{counter}|{instance}" delta contract live there — the cross-SKU parity contract).
+    /// Collects key performance counters via the shared <see cref="PerfmonStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectPerfmonStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(PerfmonStatsCollector.Instance, server, cancellationToken);

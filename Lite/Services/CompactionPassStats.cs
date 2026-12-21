@@ -16,9 +16,8 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// What one <see cref="ArchiveService.CompactParquetFiles"/> pass did, collected as it goes and turned into one housekeeping
-/// history entry at the end (#9422). The pass is single-threaded, but the DuckDB memory sampler reports from its own thread, so
-/// that one figure is guarded.
+/// What one <see cref="ArchiveService.CompactParquetFiles"/> pass did, turned into one housekeeping history entry
+/// (#9422). The DuckDB memory sampler reports from its own thread, so that figure is guarded.
 /// </summary>
 internal sealed class CompactionPassStats
 {
@@ -85,9 +84,8 @@ internal sealed class CompactionPassStats
 }
 
 /// <summary>
-/// The highest working set of this process while it is alive (#9424). It is the method tools/CompactionRepro uses to measure a
-/// merge: a background thread reads <c>Process.WorkingSet64</c> every 75 ms, because <c>Process.PeakWorkingSet64</c> is a
-/// process-lifetime peak and says nothing about one pass.
+/// The highest working set of this process while it is alive (#9424), as tools/CompactionRepro measures a merge.
+/// <c>Process.PeakWorkingSet64</c> is a process-lifetime peak and says nothing about one pass.
 /// </summary>
 internal sealed class PeakWorkingSetSampler : IDisposable
 {

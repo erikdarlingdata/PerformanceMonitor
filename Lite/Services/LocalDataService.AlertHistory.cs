@@ -26,18 +26,14 @@ public partial class LocalDataService
     /// Gets alert history from the config_alert_log table, newest first. Excludes dismissed alerts unless
     /// <paramref name="includeDismissed"/> is set.
     ///
-    /// <para><b>The <c>dismissed = FALSE</c> filter is a caller's choice rather than a hidden one (#3541 A3).</b>
-    /// Dismissal is the operator's acknowledgement — "I have seen this row, hide it from the grid" — and
-    /// hiding it is the right default for the Alerts History tab. It is NOT a fact about whether the alert
-    /// fired, and an agent reconstructing an incident through <c>get_alert_history</c> was handed a window
-    /// with its acknowledged criticals silently removed, under a field that called the remainder
-    /// <c>total_alerts</c>. The default stays the grid's, and the MCP tool can switch the filter off. Spelled
-    /// <c>(dismissed = FALSE OR $N)</c> so the two scopes stay two statements rather than four.</para>
+    /// <para>The <c>dismissed = FALSE</c> filter is the caller's choice (#3541 A3): dismissal hides a row from the grid
+    /// but is not a fact about whether the alert fired, so an agent reconstructing an incident through
+    /// <c>get_alert_history</c> must be able to switch it off. Spelled <c>(dismissed = FALSE OR $N)</c> so the two scopes
+    /// stay one statement.</para>
     ///
-    /// <para>On this SKU the flag reaches only the LIVE table's dismissed rows. Alerts that have aged into the
-    /// parquet archive and were dismissed there are removed by <c>v_config_alert_log</c> itself (the
-    /// <c>dismissed_archive_alerts</c> sidecar the v23 schema migration added), so no read through the view can return or count them;
-    /// the MCP tool's description says so.</para>
+    /// <para>The flag reaches only the live table's dismissed rows. Alerts dismissed after aging into the parquet archive
+    /// are removed by <c>v_config_alert_log</c> itself (the <c>dismissed_archive_alerts</c> sidecar), so no read through
+    /// the view can return or count them.</para>
     /// </summary>
     public async Task<List<AlertHistoryRow>> GetAlertHistoryAsync(int hoursBack = 24, int limit = 500, int? serverId = null, DateTime? asOfUtc = null, bool includeDismissed = false,
         string? metricName = null, string? family = null)
@@ -49,11 +45,10 @@ public partial class LocalDataService
         return await ReadAlertHistoryAsync(cutoff, ">", until, "<=", limit, serverId, includeDismissed, metricName, family);
     }
 
-    /// <summary>The metric and family predicate of an alert history read (#6074), with its parameter appended when one is needed.
-    /// Applied in the SQL so the row cap counts only rows of the filtered population. <paramref name="metricName"/> is an exact,
-    /// case-insensitive match on the stored name; <paramref name="family"/> goes through the census
-    /// (<see cref="AlertFamily.SqlFamilyPredicate"/>). Empty when neither is set. <paramref name="nextParameter"/> is the
-    /// first free positional parameter number.</summary>
+    /// <summary>The metric and family predicate of an alert history read (#6074), with its parameter appended when needed.
+    /// Applied in the SQL so the row cap counts only rows of the filtered population. <paramref name="metricName"/> is an
+    /// exact, case-insensitive match, <paramref name="family"/> goes through <see cref="AlertFamily.SqlFamilyPredicate"/>.
+    /// <paramref name="nextParameter"/> is the first free positional parameter number.</summary>
     private static string AlertFilterClause(string? metricName, string? family, int nextParameter, DuckDBCommand command)
     {
         var clause = string.Empty;
@@ -72,11 +67,10 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// <see cref="GetAlertHistoryAsync"/> over a window that may END before now (#5562), the Alert History tab's read: the rows
-    /// from <paramref name="sinceUtc"/> up to but not including <paramref name="untilUtc"/>, which is <c>null</c> for a window
-    /// that runs to now. The end is applied in the SQL, ahead of the row cap, so a finished range is never shown the alerts
-    /// raised after its end and a busy fleet's cap is not spent on them. Dismissed alerts stay hidden. The Darling Viewer's
-    /// Alert History reads the same way (<c>GetAlertHistoryWindowAsync</c>).
+    /// <see cref="GetAlertHistoryAsync"/> over a window that may end before now (#5562), the Alert History tab's read:
+    /// rows from <paramref name="sinceUtc"/> up to but not including <paramref name="untilUtc"/> (<c>null</c> runs to
+    /// now). The end is applied in the SQL ahead of the row cap, so a finished range never shows alerts raised after its
+    /// end. Dismissed alerts stay hidden. The Viewer reads the same way (<c>GetAlertHistoryWindowAsync</c>).
     /// </summary>
     public Task<List<AlertHistoryRow>> GetAlertHistoryWindowAsync(DateTime sinceUtc, DateTime? untilUtc, int? serverId = null, int limit = 500)
         => untilUtc is { } end
@@ -181,10 +175,9 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// The findings attached to an engine alert, one display line each, oldest first (#7084 part 4; the Viewer's
-    /// <c>GetAttachedFindingsAsync</c> twin): read when the alert's detail opens, by the alert's own identity (server, metric,
-    /// time) through <c>v_config_alert_log</c> so a finding that ordinary archival moved to Parquet still lists. Empty for a metric
-    /// no finding attaches to, with no read. A line is the finding's time on the alert's clock, then its metric name (its story).
+    /// The findings attached to an engine alert, one display line each, oldest first (#7084, the Viewer's
+    /// <c>GetAttachedFindingsAsync</c> twin). Read through <c>v_config_alert_log</c> by the alert's identity (server,
+    /// metric, time) so archived findings still list. Empty, with no read, for a metric no finding attaches to.
     /// </summary>
     public async Task<IReadOnlyList<string>> GetAttachedFindingsAsync(AlertHistoryRow alert)
     {
@@ -212,10 +205,10 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// #6261: the streak of each row of <paramref name="page"/>, aligned with it, from one read of the alert log for the whole
-    /// page (Darling's <c>GetAlertStreaksAsync</c> twin; the rule is <see cref="InvestigationAlertStreak"/>). Muted and dismissed
-    /// rows are in: they fired. The history is read through <c>v_config_alert_log</c>, so rows ordinary archival moved to Parquet
-    /// still count. Null on a resolution row (a recovery is not a fire).
+    /// #6261: the streak of each row of <paramref name="page"/>, aligned with it, from one read of the alert log for the
+    /// page (Darling's <c>GetAlertStreaksAsync</c> twin, rule <see cref="InvestigationAlertStreak"/>). Muted and
+    /// dismissed rows count: they fired. Read through <c>v_config_alert_log</c> so archived rows count. Null on a
+    /// resolution row.
     /// </summary>
     public async Task<int?[]> GetAlertStreaksAsync(IReadOnlyList<AlertHistoryRow> page)
     {
@@ -272,9 +265,9 @@ AND   metric_name IN ({string.Join(", ", metrics.Select((_, i) => "$" + (i + 3 +
     }
 
     /// <summary>
-    /// Maps each server id to the name the operator gave the server (its display name, else its address), from the
-    /// registered servers. Analysis alerts are stored under the storage name (<c>host:database</c>) and engine alerts
-    /// under the display name, so the history read uses this to show one spelling per server.
+    /// Maps each server id to the operator's name for it (display name, else address). Analysis alerts are stored under
+    /// the storage name (<c>host:database</c>) and engine alerts under the display name, so the history read uses this
+    /// to show one spelling per server.
     /// </summary>
     public static Dictionary<int, string> BuildDisplayNameMap(IEnumerable<ServerConnection> servers)
     {
@@ -293,9 +286,8 @@ AND   metric_name IN ({string.Join(", ", metrics.Select((_, i) => "$" + (i + 3 +
     public Func<IReadOnlyDictionary<int, string>>? DisplayNames { get; set; }
 
     /// <summary>
-    /// Shows each row under its server's display name, found by server id, and keeps the name the row was stored with
-    /// in <see cref="AlertHistoryRow.StoredServerName"/>. A server no longer registered keeps its stored name. Display
-    /// only: nothing written to the alert log changes.
+    /// Shows each row under its server's display name, found by server id, and keeps the stored name in
+    /// <see cref="AlertHistoryRow.StoredServerName"/>. A server that is not registered keeps its stored name. Display only.
     /// </summary>
     private void ApplyDisplayNames(List<AlertHistoryRow> items)
     {
@@ -339,11 +331,9 @@ GROUP BY lower(metric_name)";
     }
 
     /// <summary>
-    /// How many dismissed rows the window (and optional server scope) holds — the rows the default
-    /// <see cref="GetAlertHistoryAsync"/> hides. The count is what turns "dismissed rows are excluded" from a
-    /// disclaimer into a measurement: zero means the filter hid nothing. Reads the same view as the history
-    /// read, so it counts exactly the rows that read COULD have returned with the filter off — which on this
-    /// SKU excludes archived-and-dismissed rows the view has already removed.
+    /// How many dismissed rows the window (and optional server scope) holds, the rows the default
+    /// <see cref="GetAlertHistoryAsync"/> hides. Zero means the filter hid nothing. Reads the same view as the history
+    /// read, so archived-and-dismissed rows the view already removed are not counted.
     /// </summary>
     public async Task<long> CountDismissedAlertsAsync(int hoursBack, int? serverId, DateTime? asOfUtc, string? metricName = null, string? family = null)
     {
@@ -373,11 +363,8 @@ AND   dismissed = TRUE";
     }
 
     /// <summary>
-    /// Dismisses specific alerts by marking them as dismissed in DuckDB.
-    /// Uses a single batched UPDATE with an exclusive write lock and transaction
-    /// to prevent race conditions with archival and ensure all-or-nothing semantics.
-    /// If alerts only exist in archived parquet, inserts into dismissed_archive_alerts instead.
-    /// Logs structured telemetry and verifies dismissal success.
+    /// Dismisses specific alerts in DuckDB with one batched UPDATE under an exclusive write lock and a transaction, so
+    /// archival cannot race it. Alerts that exist only in archived parquet go into dismissed_archive_alerts instead.
     /// </summary>
     public async Task<int> DismissAlertsAsync(List<AlertHistoryRow> alerts, string action = "DismissSelected")
     {
@@ -482,9 +469,9 @@ AND NOT EXISTS (
     }
 
     /// <summary>
-    /// Dismisses all visible (non-dismissed) alerts over the window <see cref="GetAlertHistoryWindowAsync"/> shows (#5562): the
-    /// alerts from <paramref name="sinceUtc"/> up to but not including <paramref name="untilUtc"/> (<c>null</c> = to now), so a
-    /// finished range's Dismiss All touches exactly the rows its grid shows and none raised after its end. The Darling Viewer's
+    /// Dismisses all visible alerts over the window <see cref="GetAlertHistoryWindowAsync"/> shows (#5562): from
+    /// <paramref name="sinceUtc"/> up to but not including <paramref name="untilUtc"/> (<c>null</c> = to now), so a
+    /// finished range's Dismiss All touches only the rows its grid shows. The Viewer's
     /// <c>DismissAllVisibleAlertsWindowAsync</c> scopes the same way.
     /// </summary>
     public async Task<int> DismissAllVisibleAlertsWindowAsync(DateTime sinceUtc, DateTime? untilUtc, int? serverId = null)
@@ -643,26 +630,19 @@ AND    dismissed = FALSE";
     }
 
     /// <summary>
-    /// How long a <c>dismissed_archive_alerts</c> row is kept, keyed on the <c>alert_time</c> of the
-    /// alert it suppresses. The horizon MUST outlive the parquet archives, because suppressing an
-    /// archived alert is the row's entire job: purge it while its alert is still readable through
-    /// <c>v_config_alert_log</c> and an alert the user already dismissed reappears. Parquet is pruned
-    /// at 3 months (<see cref="RetentionService.CleanupOldArchives"/>) on the FILE's date prefix, and
-    /// a file's prefix is the archive date — always newer than the rows inside it, by 7 days in
-    /// steady state and by however long the app was closed otherwise — so real parquet lifetime runs
-    /// past 3 months from alert_time. 180 days clears that with room to spare while still bounding a
-    /// table that previously had no purge path at all (#1651). Growth is user-paced (one row per
-    /// dismissed archived alert), so a generous horizon costs nothing.
+    /// How long a <c>dismissed_archive_alerts</c> row is kept, keyed on the alert's <c>alert_time</c>. It must outlive the
+    /// parquet archives: purge a row while its alert is still readable through <c>v_config_alert_log</c> and a dismissed
+    /// alert reappears. Parquet is pruned at 3 months (<see cref="RetentionService.CleanupOldArchives"/>) on the file's
+    /// archive date, which is newer than the rows inside it, so real lifetime runs past 3 months from alert_time. 180 days
+    /// clears that (#1651).
     /// </summary>
     internal const int DismissedArchiveAlertRetentionDays = 180;
 
     /// <summary>
-    /// Purges <c>dismissed_archive_alerts</c> rows whose alert is older than
-    /// <paramref name="retentionDays"/> — rows whose parquet has long since been pruned, so they can
-    /// never match anything again. This is the table's ONLY delete path: it is deliberately in
-    /// <see cref="ArchiveService"/>'s PreservedConfigTables (it must survive the 512 MB emergency
-    /// reset, or every dismissal a user ever made comes back at once), which is exactly why it needs
-    /// an age horizon of its own — nothing else ever shrinks it. Returns the rows removed.
+    /// Purges <c>dismissed_archive_alerts</c> rows whose alert is older than <paramref name="retentionDays"/>, which no
+    /// pruned parquet can match. This is the table's only delete path: it is in <see cref="ArchiveService"/>'s
+    /// PreservedConfigTables (it must survive the 512 MB emergency reset, or every dismissal returns), so nothing else
+    /// shrinks it. Returns the rows removed.
     /// </summary>
     public async Task<int> PurgeOldDismissedArchiveAlertsAsync(int retentionDays = DismissedArchiveAlertRetentionDays)
     {
@@ -751,21 +731,18 @@ public class AlertHistoryRow
     public bool IsArchived => string.Equals(Source, "archive", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The clock of the server this row belongs to (#4766), stamped by the list that shows the row after the read: the
-    /// server's own collected clock, else its open tab's, else the machine's (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>).
-    /// <see cref="TimeLocal"/> converts on it in Server mode, so two rows of two servers each read their own server's
-    /// wall clock. Null on a row nothing stamped (a read outside the tab, such as the MCP tools'), which then takes the
-    /// active server's clock. Not part of what the MCP tools return: they name the fields they serialize.
+    /// The clock of the server this row belongs to (#4766), stamped by the list that shows the row: the server's own
+    /// collected clock, else its open tab's, else the machine's (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>).
+    /// <see cref="TimeLocal"/> converts on it in Server mode. Null on a row nothing stamped (such as an MCP read), which
+    /// takes the active server's clock. Not returned by the MCP tools.
     /// </summary>
     public ServerClock? Clock { get; set; }
 
     /// <summary>
     /// <see cref="AlertTime"/> (naive UTC) in the selected display mode (#4766): UTC as stored, this machine's zone, or
-    /// the row's server's own clock. This used to be the machine's local time in every mode, so a grid in UTC or Server
-    /// mode showed local times under a header the rest of the app read in the chosen mode. An alert in the repeated
-    /// hour after a fall-back reads the same wall time in both of its occurrences, so it takes a space and its UTC
-    /// offset ("2026-11-01 01:30:00 -05:00"), as <see cref="ServerTimeHelper.FormatServerTime(DateTime, string)"/> does
-    /// for the other grids.
+    /// the row's server's own clock. An alert in the repeated hour after a fall-back reads the same wall time twice, so it
+    /// takes a space and its UTC offset ("2026-11-01 01:30:00 -05:00"), as
+    /// <see cref="ServerTimeHelper.FormatServerTime(DateTime, string)"/> does for the other grids.
     /// </summary>
     public string TimeLocal => ServerTimeHelper.FormatInstant(
         AlertTime, ServerTimeHelper.DisplayZoneFor(
@@ -788,10 +765,9 @@ public class AlertHistoryRow
     public string ThresholdValueDisplay => AlertMetricClassifier.FormatHistoryValue(MetricName, ThresholdValue);
 
     /// <summary>
-    /// The operator-facing delivery status, from the one shared renderer both SKUs use. Lite passes
-    /// <c>trayChannelPresent: true</c> because <c>LiteAlertDeliverer.DeliverAsync</c> really does show a
-    /// styled balloon for every non-muted alert, so a stored <c>tray</c> is a truthful "Shown" here. The
-    /// Darling Viewer passes false; see <see cref="AlertDeliveryStatus.Describe"/>.
+    /// The operator-facing delivery status, from the renderer both SKUs share. Lite passes
+    /// <c>trayChannelPresent: true</c> because <c>LiteAlertDeliverer.DeliverAsync</c> shows a balloon for every non-muted
+    /// alert, so a stored <c>tray</c> is "Shown". The Viewer passes false (see <see cref="AlertDeliveryStatus.Describe"/>).
     /// </summary>
     public string StatusDisplay =>
         AlertDeliveryStatus.Describe(AlertSent, NotificationType, SendError, producerHadTrayChannel: true);

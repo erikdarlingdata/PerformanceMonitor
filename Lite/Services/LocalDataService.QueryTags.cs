@@ -71,14 +71,12 @@ public static class QueryTagStoreCodes
 }
 
 /// <summary>
-/// The Lite query-tag store (#5989): tags, hand assignments and rules, in DuckDB, the twin of Darling's
-/// <c>config.query_tags</c>, <c>query_tag_assignments</c> and <c>query_tag_rules</c>. Like the server-tag store, and for
-/// the same reasons (DuckDB has no IDENTITY, no self-FK cascade, no partial unique index), ids are assigned in C#
-/// (max + 1 under the write lock), a tag delete walks its subtree by hand, and unique name per parent and one assignment
-/// per key are enforced here. Every tree check comes from <see cref="TagTreeRules"/> and every rule check from
-/// <see cref="QueryTagRuleValidator"/>; this file holds no copy of either. DuckDB has no trigger, so every write bumps
-/// <c>query_tag_state.rules_version</c> itself. A folded tag name (one name under two parents) is never blocked here:
-/// the resolver treats a tag comment that names it as ambiguous.
+/// The Lite query-tag store (#5989): tags, hand assignments and rules in DuckDB, the twin of Darling's <c>config.query_tags</c>,
+/// <c>query_tag_assignments</c> and <c>query_tag_rules</c>. DuckDB has no IDENTITY, no self-FK cascade and no partial unique index,
+/// so ids are assigned in C# (max + 1 under the write lock), a tag delete walks its subtree by hand, and unique name per parent and one
+/// assignment per key are enforced here. Tree checks come from <see cref="TagTreeRules"/> and rule checks from
+/// <see cref="QueryTagRuleValidator"/>. DuckDB has no trigger, so every write bumps <c>query_tag_state.rules_version</c> itself.
+/// A folded tag name (one name under two parents) is never blocked: the resolver treats a tag comment that names it as ambiguous.
 /// </summary>
 public partial class LocalDataService
 {
@@ -166,9 +164,8 @@ ORDER BY priority, id";
     // ---- tags -----------------------------------------------------------------------------------
 
     /// <summary>
-    /// Creates a tag (<paramref name="parentId"/> null = a root) and returns its id. A null <paramref name="colour"/> gets the
-    /// palette colour for the new id. Refused with <see cref="QueryTagRefusedException"/> (shared code) for a bad name or
-    /// colour, an unknown parent, the depth limit or a duplicate name under the parent.
+    /// Creates a tag (<paramref name="parentId"/> null = a root) and returns its id. A null <paramref name="colour"/> gets the palette colour.
+    /// Refused with <see cref="QueryTagRefusedException"/> for a bad name or colour, an unknown parent, the depth limit or a duplicate name under the parent.
     /// </summary>
     public async Task<int> CreateQueryTagAsync(string name, int? parentId, string? colour = null)
     {
@@ -266,9 +263,9 @@ WHERE id = $1";
     // ---- assignments ----------------------------------------------------------------------------
 
     /// <summary>
-    /// Adds a hand assignment and returns its id. A <c>hash</c> assignment needs a query hash and no object parts; an
-    /// <c>object</c> assignment needs database, schema and name and no hash. A second assignment of the same key on the
-    /// same server (or on every server) is refused as <c>duplicate_assignment</c>; an unknown tag as <c>unknown_tag</c>.
+    /// Adds a hand assignment and returns its id. A <c>hash</c> assignment needs a query hash and no object parts, an
+    /// <c>object</c> assignment needs database, schema and name and no hash. A second assignment of the same key on the same server
+    /// (or on every server) is refused as <c>duplicate_assignment</c>, an unknown tag as <c>unknown_tag</c>.
     /// </summary>
     public async Task<int> AddQueryTagAssignmentAsync(QueryTagAssignmentInput input)
     {
@@ -453,10 +450,9 @@ WHERE id = $1";
     // ---- server removal and retention -----------------------------------------------------------
 
     /// <summary>
-    /// Drops every query-tag row that belongs to one server: its hand assignments and rules (those that name it, never the
-    /// every-server ones), its sightings and its map rows. Called when a server is removed, for the reason
-    /// <see cref="ClearServerTagsForServerAsync"/> is: the server id is a hash, so a server added again would otherwise get
-    /// its old rows back. Always bumps <c>rules_version</c>, so a map pass that was reading meanwhile is corrected by the next rebuild.
+    /// Drops every query-tag row of one server: its hand assignments and rules (not the every-server ones), sightings and map rows.
+    /// Called when a server is removed, as <see cref="ClearServerTagsForServerAsync"/> is: the server id is a hash, so a server added
+    /// again would get its old rows back. Always bumps <c>rules_version</c>, so the next rebuild corrects a map pass that was reading.
     /// </summary>
     public async Task ClearQueryTagsForServerAsync(int serverId)
     {
@@ -476,14 +472,11 @@ WHERE id = $1";
         await BumpQueryTagRulesVersionAsync(connection);
     }
 
-    /// <summary>Retention for <c>query_tag_sightings</c>: removes rows not seen since <paramref name="retentionDays"/> ago
-    /// (by <c>last_seen</c>) and returns how many, but never a row the oldest row still readable could need (#9862): the
-    /// cutoff is the EARLIER of that window and <see cref="OldestTaggableRowAsync"/> less <see cref="QueryTagSightingLag"/>.
-    /// The window counts from collection and assumes Lite ran the whole time. An archive file is named for the day it was
-    /// written, so after a shutdown a row collected before it lives until that later day's date ages out, past the window.
-    /// When the oldest row cannot be read the purge is skipped and one Warning is logged, never a purge on a guess.
-    /// Only this table is aged; tags, assignments and rules are configuration. A background sweep, so it is not refused
-    /// while a restore is pending (it touches no preserved table).</summary>
+    /// <summary>Retention for <c>query_tag_sightings</c>: removes rows not seen since <paramref name="retentionDays"/> ago (by <c>last_seen</c>)
+    /// and returns how many, but never a row the oldest readable row could need (#9862): the cutoff is the earlier of that window and
+    /// <see cref="OldestTaggableRowAsync"/> less <see cref="QueryTagSightingLag"/>. An archive file is named for the day it was written, so after a
+    /// shutdown a row lives past the window. When the oldest row cannot be read the purge is skipped and one Warning is logged.
+    /// Only this table is aged. A background sweep, so it is not refused while a restore is pending.</summary>
     public async Task<int> PurgeOldQueryTagSightingsAsync(int? retentionDays = null, DateTime? utcNow = null)
     {
         var cutoff = (utcNow ?? DateTime.UtcNow).AddDays(-(retentionDays ?? QueryTagSightingRetentionDays));
@@ -508,10 +501,9 @@ WHERE id = $1";
     }
 
     /// <summary>
-    /// The oldest collection time of any row a sighting can tag (#9862): the oldest of every hot table whose collector writes
-    /// sightings, then the oldest of their archive files. Null when none holds a row. The hot tables are read FIRST: a row the
-    /// archive run moves between the two reads is then seen by one of them (still hot at the first, already archived at the
-    /// second), where the other order could miss it in both. Any failure propagates, for the caller to keep every sighting.
+    /// The oldest collection time of any row a sighting can tag (#9862): the oldest of every hot table whose collector writes sightings,
+    /// then of their archive files. Null when none holds a row. The hot tables are read FIRST: a row the archive run moves between the two
+    /// reads is seen by one of them, where the other order could miss it in both. Any failure propagates, so the caller keeps every sighting.
     /// </summary>
     private async Task<DateTime?> OldestTaggableRowAsync()
     {
@@ -544,22 +536,18 @@ WHERE id = $1";
     }
 
     /// <summary>
-    /// How far a sighting's <c>last_seen</c> can trail the newest row it tags (#9862), so a sighting for the oldest row can
-    /// carry a <c>last_seen</c> before that row's collection time. A re-sighting moves <c>last_seen</c> only once per
-    /// <see cref="QueryTagSightingBuffer.ReSightingRefreshWidth"/>, to a stamp <see cref="QueryTagSightingBuffer.ReSightingBackdate"/>
-    /// behind the flush clock. A day is added on top. A new row takes the flush clock, which is later than its collection, so it adds nothing.
+    /// How far a sighting's <c>last_seen</c> can trail the newest row it tags (#9862). A re-sighting moves <c>last_seen</c> once per
+    /// <see cref="QueryTagSightingBuffer.ReSightingRefreshWidth"/>, to a stamp <see cref="QueryTagSightingBuffer.ReSightingBackdate"/> behind
+    /// the flush clock, and a day is added on top.
     /// </summary>
     internal static readonly TimeSpan QueryTagSightingLag =
         QueryTagSightingBuffer.ReSightingRefreshWidth + QueryTagSightingBuffer.ReSightingBackdate + TimeSpan.FromDays(1);
 
     /// <summary>
-    /// How long a sighting is kept after it was last seen (#9862). It must outlive the oldest archived row it tags, or the last
-    /// days of an archive file read with no tag. That row is collected, stays hot for <see cref="ArchiveService.HotDataDays"/>,
-    /// and is then written by the next hourly archive run (<see cref="CollectionBackgroundService.ArchiveInterval"/>) into a
-    /// file named for that day. <see cref="RetentionService.CleanupOldArchives"/> deletes the file once its name's date is
-    /// <see cref="RetentionService.ArchiveRetentionMonths"/> calendar months back (at most 31 days each), at its next daily run
-    /// (<see cref="CollectionBackgroundService.RetentionInterval"/>). So the window is the archive's months, plus the hot days,
-    /// plus the two run intervals rounded up to whole days.
+    /// How long a sighting is kept after it was last seen (#9862). It must outlive the oldest archived row it tags: the archive months,
+    /// plus <see cref="ArchiveService.HotDataDays"/>, plus the archive and retention run intervals rounded up to whole days.
+    /// <see cref="RetentionService.CleanupOldArchives"/> deletes a file when its name's date is <see cref="RetentionService.ArchiveRetentionMonths"/>
+    /// calendar months back (at most 31 days each).
     /// </summary>
     internal static readonly int QueryTagSightingRetentionDays =
         RetentionService.ArchiveRetentionMonths * 31

@@ -17,12 +17,11 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>#7174: the Database Sizes rows for <paramref name="databaseNames"/> (null or empty = every database), each with its
-    /// <see cref="DatabaseSizeRow.MonthlyCostShare"/> as its share of the SERVER's allocated size times the monthly cost. The grid is
-    /// narrowed by the saved database filter but the budget is the whole server's, so the total comes from the unfiltered snapshot:
-    /// dividing by the filtered total made one picked database cost 100% of the server. A file with no allocated size takes no share.
-    /// No cost (0 or less) leaves every share 0. The snapshot is resolved ONCE and both reads use it, so a size collection that
-    /// lands between the two reads cannot make a share come from two different snapshots. <paramref name="betweenReads"/> is a test
-    /// seam that runs after the rows are read and before the server total is.</summary>
+    /// <see cref="DatabaseSizeRow.MonthlyCostShare"/>, its share of the SERVER's allocated size times the monthly cost. The total comes from
+    /// the unfiltered snapshot, because dividing by the filtered total would make one picked database cost 100% of the server. A file with no
+    /// allocated size takes no share, and no cost (0 or less) leaves every share 0. The snapshot is resolved ONCE and both reads use it, so a
+    /// size collection landing between them cannot split a share across two snapshots. <paramref name="betweenReads"/> is a test seam that
+    /// runs after the rows are read and before the server total.</summary>
     public async Task<List<DatabaseSizeRow>> GetDatabaseSizeLatestWithCostShareAsync(
         int serverId, IReadOnlyList<string>? databaseNames, decimal monthlyCostUsd, Func<Task>? betweenReads = null)
     {
@@ -65,10 +64,8 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// Gets the latest database size snapshot per server per file (cross-server).
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter (null or empty = every database,
-    /// the statement as it always read). It narrows the OUTER rows only: the newest snapshot is still the server's newest, so a
-    /// filter never changes which snapshot is read.</para>
+    /// Gets the latest database size snapshot per server per file. #5312: <paramref name="databaseNames"/> is the saved per-server database
+    /// filter (null or empty = every database). It narrows the OUTER rows only, so a filter never changes which snapshot is read.
     /// </summary>
     public async Task<List<DatabaseSizeRow>> GetDatabaseSizeLatestAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
     {
@@ -142,10 +139,9 @@ ORDER BY lower(database_name), database_name, file_type_desc, file_name";
     }
 
     /// <summary>
-    /// Gets per-database total allocated and used space for the utilization size chart.
-    /// Aggregates across all files per database for the selected server.
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved database filter (null or empty = every database). The top
-    /// <paramref name="topN"/> is taken among the chosen databases; the newest snapshot is still the server's newest.</para>
+    /// Gets per-database total allocated and used space for the utilization size chart, aggregated across files. #5312:
+    /// <paramref name="databaseNames"/> is the saved database filter (null or empty = every database). The top <paramref name="topN"/> is
+    /// taken among the chosen databases, and the newest snapshot is still the server's.
     /// </summary>
     public async Task<List<DatabaseSizeSummaryRow>> GetDatabaseSizeSummaryAsync(int serverId, int topN = 10, IReadOnlyList<string>? databaseNames = null)
     {

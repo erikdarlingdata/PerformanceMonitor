@@ -75,24 +75,14 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// One server's OWN clock: the newest <c>server_properties</c> row that
-    /// carries an offset, with its <c>time_zone_id</c> (schema v42 - <c>CURRENT_TIMEZONE_ID()</c>, a Windows zone
-    /// id such as "Eastern Standard Time" on SQL Server 2022 and later, NULL before). Both columns come from the
-    /// SAME row, so the id and the offset describe one snapshot. The zone is what lets Server-time mode follow a
-    /// daylight-saving change (#4766); a server with no zone id keeps its fixed offset.
-    /// <para>Returns <c>null</c> when the store holds no offset for the server yet, so a caller keeps the clock
-    /// it already has rather than falling back to UTC on a server whose properties are still uncollected.</para>
-    ///
-    /// <para><b>Why the STORE and not the live probe.</b> <c>ServerManager</c> also learns an offset — its
-    /// detection query selects <c>DATEDIFF(MINUTE, GETUTCDATE(), GETDATE())</c> — but that value only
-    /// exists once something has opened a connection to that server, and is keyed by the registry's own
-    /// string id. <c>server_properties.utc_offset_minutes</c> is the same fact, collected, keyed by the
-    /// numeric <c>server_id</c> these reads already filter on, and available to a caller that has connected
-    /// to nothing.</para>
-    ///
-    /// <para>Skips NULL offsets rather than taking the newest row blindly: the column arrived in schema v42
-    /// and is nullable, so a store migrated from earlier holds pre-v42 snapshots that predate it. Ordering
-    /// by <c>collection_time DESC</c> alone would let one of those mask an offset the store does have.</para>
+    /// One server's own clock: the newest <c>server_properties</c> row that carries an offset, with its <c>time_zone_id</c> (schema v42,
+    /// <c>CURRENT_TIMEZONE_ID()</c>, a Windows zone id on SQL Server 2022+, NULL before). Both come from the same row. The zone lets
+    /// Server-time mode follow a daylight-saving change (#4766).
+    /// <para>Returns <c>null</c> when the store holds no offset yet, so a caller keeps the clock it has rather than falling back to UTC.</para>
+    /// <para>It reads the store, not the live probe: <c>ServerManager</c>'s offset exists only once something has connected and is keyed by the
+    /// registry's string id, while <c>server_properties.utc_offset_minutes</c> is keyed by the numeric <c>server_id</c> these reads filter on.</para>
+    /// <para>NULL offsets are skipped: the column is nullable and a store migrated from schema v41 or older holds snapshots without it, which would mask
+    /// an offset the store has if ordered by <c>collection_time DESC</c> alone.</para>
     /// </summary>
     public async Task<ServerClock?> GetServerClockAsync(int serverId)
     {
@@ -124,9 +114,8 @@ LIMIT 1";
 
     /// <summary>
     /// Gets the latest database size stats (file sizes, volume space).
-    /// <para>#5244: <paramref name="databaseNames"/> (null or empty = every database) limits the ROWS of the newest snapshot. The
-    /// snapshot itself is the server's newest whatever the filter, so a filtered and an unfiltered call carry the same
-    /// <c>collection_time</c>. Darling's <c>GetLatestDatabaseSizesAsync</c> is the twin.</para>
+    /// <para>#5244: <paramref name="databaseNames"/> (null or empty = every database) limits the rows of the newest snapshot. The snapshot is the
+    /// server's newest whatever the filter. Darling twin: <c>GetLatestDatabaseSizesAsync</c>.</para>
     /// </summary>
     public async Task<List<DatabaseSizeStatsRow>> GetLatestDatabaseSizeStatsAsync(
         int serverId, IReadOnlyList<string>? databaseNames = null)
@@ -230,10 +219,9 @@ ORDER BY connection_count DESC";
     }
 
     /// <summary>
-    /// The host platform the newest <c>server_properties</c> row that carries one recorded (#7416 item 1): the one stored
-    /// fact that says whether this is SQL Server on Linux. Null when none was ever stored. It lives here, not in
-    /// <c>LocalDataService.SystemEvents.cs</c>, because that file's grid reads carry no row cap and a data-start
-    /// test keeps it free of <c>LIMIT</c>. Darling twin: <c>DarlingSystemHealthReader.GetHostOsVersionAsync</c>.
+    /// The host platform the newest <c>server_properties</c> row that carries one recorded (#7416 item 1), the one stored fact that says
+    /// whether this is SQL Server on Linux. Null when none was stored. It lives here, not in <c>LocalDataService.SystemEvents.cs</c>, because a
+    /// data-start test keeps that file free of <c>LIMIT</c>. Darling twin: <c>DarlingSystemHealthReader.GetHostOsVersionAsync</c>.
     /// </summary>
     public async Task<string?> GetHostOsVersionAsync(int serverId)
     {
