@@ -354,7 +354,7 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
             dataSource, days_back: daysBack, wal_hours_back: walHoursBack, cancellationToken: ct);
         var web = await StoreMetricsBudgetSeed.WebReadAsync(dataSource, $"?days_back={daysBack}&wal_hours_back={walHoursBack}");
         var alone = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
-            dataSource, days_back: daysBack, wal_hours_back: walHoursBack, summary_section: "build_changes", cancellationToken: ct);
+            dataSource, days_back: daysBack, wal_hours_back: walHoursBack, view: "build_changes", cancellationToken: ct);
 
         Assert.True(Encoding.UTF8.GetByteCount(answer) <= StoreMetricsBudgetSeed.BudgetBytes);
         using var document = JsonDocument.Parse(answer);
