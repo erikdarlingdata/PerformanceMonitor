@@ -51,12 +51,12 @@ namespace PerformanceMonitor.Collectors;
 /// <para><b>Trailing partial record.</b> When the caller cannot state <see cref="CsvBodyEdges.EndsOnRecordBoundary"/>,
 /// the text after the true last newline is a partial record whose quote state is unknown. A single backward pass
 /// tags every newline by the parity of the quote count strictly after it, splitting them into two hypotheses —
-/// H_even (the body ends outside quotes) and H_odd (it ends inside one) — and each is scored ONCE by how many of
-/// its records parse; the higher score wins, a tie broken by whichever hypothesis's last mark is later (#4053
+/// H_even (the body ends outside quotes) and H_odd (it ends inside one) — and each is scored ONCE by the text its
+/// parseable records cover; the higher score wins, a tie broken by whichever hypothesis's last mark is later (#4053
 /// review M1, M2). This closes the old 8-candidate cap's hole (a trailing partial with 8 or more embedded
 /// newlines made every trial an inverted-parity one) at the cost of exactly two scoring passes. Scoring cannot
 /// see an edge it was never told, so a single statement bigger than the tail can still straddle the read's start
-/// and let inverted parity out-score the true one (#4053 review Q2) — naming that residual risk is why
+/// or end and let inverted parity out-score the true one (#4053 review Q2) — naming that residual risk is why
 /// <see cref="CsvBodyEdges"/> exists: a caller that knows an edge should state it rather than lean on scoring.
 /// The partial is not emitted. Every complete record is still shape-checked: 24 or 26 fields, a <c>log_time</c>
 /// that parses, a numeric <c>process_id</c>, and a <c>session_id</c> shaped <c>hex.hex</c>.</para>
@@ -192,14 +192,14 @@ public static class PgServerLogCsvParser
                the whole body tags every newline by the parity of the quote count strictly after it — H_even
                takes the newlines seen with an even count (the body's true end is outside quotes) and H_odd
                takes those seen with an odd count (the body's true end is inside a quoted field). Each
-               hypothesis is scored ONCE with CountParseableRecords; the higher wins, and a tie goes to the
-               hypothesis whose last mark is later. This costs exactly two parses, not up to
+               hypothesis is scored ONCE by the text its parseable records cover; the higher wins, and a tie
+               goes to the hypothesis whose last mark is later. This costs exactly two parses, not up to
                MaxAnchorCandidates-worth of retries, and it closes the old cap's hole: a trailing partial
                with 8 or more embedded newlines used to make every one of the old 8 trial anchors an
                inverted-parity trial, so the true parity was never even tried.
 
                Residual risk (#4053 review Q2): a single statement bigger than the read's own tail can
-               straddle the read's start, and an inverted-parity hypothesis can then out-score the true one
+               straddle the read's start or end, and an inverted-parity hypothesis can then out-score the true one
                by sheer bulk. Scoring cannot fix that without knowing an edge — which is exactly why a
                caller that knows one should state it via <see cref="CsvBodyEdges"/> instead of leaving this
                parser to guess. */
@@ -273,9 +273,10 @@ public static class PgServerLogCsvParser
     /// backward pass tags every newline by the parity of the quote count seen strictly after it, splitting
     /// them into H_even (the newlines consistent with the body's true end being outside quotes) and H_odd
     /// (consistent with the end being inside one). Each hypothesis is scored ONCE with
-    /// <see cref="CountParseableRecords"/>; the higher wins, ties going to the later last mark. When neither
-    /// hypothesis scores above zero, <paramref name="verified"/> is false and the marks are only the tie-break
-    /// winner's: good for counting what was seen, never for emitting it (#4709).
+    /// <see cref="CoveredByParseableRecords"/>, the length of text its parseable records cover (#12344); the
+    /// higher wins, ties going to the later last mark. When neither hypothesis scores above zero,
+    /// <paramref name="verified"/> is false and the marks are only the tie-break winner's: good for counting
+    /// what was seen, never for emitting it (#4709).
     /// </summary>
     private static List<int> FindBoundariesByScoring(string body, out bool verified)
     {
@@ -319,8 +320,8 @@ public static class PgServerLogCsvParser
         evenMarks.Reverse();
         oddMarks.Reverse();
 
-        var evenScore = CountParseableRecords(body, evenMarks);
-        var oddScore = CountParseableRecords(body, oddMarks);
+        var evenScore = CoveredByParseableRecords(body, evenMarks);
+        var oddScore = CoveredByParseableRecords(body, oddMarks);
 
         verified = evenScore != 0 || oddScore != 0;
 
@@ -383,8 +384,8 @@ public static class PgServerLogCsvParser
         return TryParseRecord(last, out _);
     }
 
-    /// <summary>How many of the records bounded by <paramref name="marks"/> parse (#4053 review M1): the
-    /// scoring signal used to choose among candidate anchors on a mid-write read.</summary>
+    /// <summary>How many of the records bounded by <paramref name="marks"/> parse (#4053 review M1): what <c>Parse</c>'s
+    /// unverified branch subtracts from the segment count to report its discards.</summary>
     private static int CountParseableRecords(string body, List<int> marks)
     {
         var count = 0;
@@ -400,6 +401,25 @@ public static class PgServerLogCsvParser
         }
 
         return count;
+    }
+
+    /// <summary>The length of text the records bounded by <paramref name="marks"/> that parse cover (#12344), each
+    /// counted as its text and its closing newline, so the sum never exceeds the body's length.</summary>
+    private static int CoveredByParseableRecords(string body, List<int> marks)
+    {
+        var covered = 0;
+
+        for (var r = 0; r + 1 < marks.Count; r++)
+        {
+            var start = marks[r] + 1;
+            var text = body.Substring(start, marks[r + 1] - start).TrimEnd('\r');
+            if (TryParseRecord(text, out _))
+            {
+                covered += marks[r + 1] - marks[r];
+            }
+        }
+
+        return covered;
     }
 
 
