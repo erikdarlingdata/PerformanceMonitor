@@ -37,20 +37,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly Func<int> _reportFailureLookbackMinutes;
 
     /// <summary>
-    /// Per server, the seed: where a catalog with no mark of its own starts. In memory: the first pass after a start (or after the alert was
-    /// off) sets it from the newest Report Failure row in the alert history, never older than the lookback, so a restart repeats nothing that
-    /// was announced and turning the alert on does not page for yesterday. Failures held through a cooldown, or by a send that reached no
-    /// channel, are held only in the marks, so a restart in that window drops them, as it does for Severe Error.
+    /// Per server, the seed: where a catalog with no mark starts. In memory: the first pass after a start (or after the alert was
+    /// off) sets it from the newest Report Failure row in the alert history, never older than the lookback. Failures held through a
+    /// cooldown, or by a send that reached no channel, are held only in the marks, so a restart drops them, as for Severe Error.
     /// </summary>
     private readonly ConcurrentDictionary<string, DateTime> _reportFailureMark = new();
 
     /// <summary>
-    /// Per server, each catalog's mark (keyed by the stored catalog name, compared ordinal): the newest collection time judged for that
-    /// catalog. The stored name always comes from the same <c>sys.databases</c> row, so its spelling is stable; folding its case would need
-    /// .NET and the store's locale to agree on every letter, and a name they fold differently would never meet its mark (#1119). The
-    /// collector writes one batch per catalog, each in one write and all with the run's collection time, so a pass that reads between two
-    /// catalogs' writes sees the first catalog's batch whole and the second's not at all. A mark per catalog keeps the second catalog's rows
-    /// at that collection time for the next pass, where one mark for the server would pass them.
+    /// Per server, each catalog's mark (stored catalog name, ordinal): the newest collection time judged. Case folding would need
+    /// .NET and the store's locale to agree on every letter (#1119). The collector writes one batch per catalog with the run's
+    /// collection time, so a pass between two catalogs' writes sees the first whole and the second not at all. One mark per catalog
+    /// keeps the second's rows for the next pass, where a single server mark would pass them.
     /// </summary>
     private readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, DateTime>> _reportFailureCatalogMarks = new();
 
@@ -58,17 +55,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastReportFailureAlert = new();
 
     /// <summary>
-    /// Per server, when Report Failure last fired muted as a whole. A muted fire is not a delivery, so it does not start the delivery cooldown
-    /// (a report that fails unmuted right after it is sent at once); its own stamp keeps a report that is always muted to one Muted row per
-    /// cooldown. The Client Timeouts pattern in the alert engine.
+    /// Per server, when Report Failure last fired muted as a whole. A muted fire is not a delivery, so it has its own stamp and does
+    /// not start the delivery cooldown. The Client Timeouts pattern in the alert engine.
     /// </summary>
     private readonly ConcurrentDictionary<string, DateTime> _lastReportFailureMutedAlert = new();
 
     /// <summary>
-    /// The read of one pass: the failed executions stored after each catalog's mark (the seed for a catalog with none) up to the pass's
-    /// clock, oldest collection first. The marks are applied here, so the row cap counts only rows not yet judged. <c>$2</c> is the floor
-    /// on the index's <c>collection_time</c> (<see cref="ReportFailureReadFloor"/>); <c>$5</c> and <c>$6</c> are the catalog names as stored
-    /// and their marks, matched exactly.
+    /// The read of one pass: failed executions stored after each catalog's mark (the seed for a catalog with none) up to the pass's
+    /// clock, oldest first. Marks are applied here so the row cap counts only unjudged rows. <c>$2</c> is the floor on the index's
+    /// <c>collection_time</c> (<see cref="ReportFailureReadFloor"/>), <c>$5</c> and <c>$6</c> the catalog names and their marks.
     /// </summary>
     internal const string ReportFailureReadSql = @"
 SELECT l.collection_time, l.database_name, l.instance_name, l.item_path, l.user_name, l.execution_id, l.request_type, l.format,
@@ -108,13 +103,12 @@ LIMIT $7";
     }
 
     /// <summary>
-    /// Judges one pass's read (<paramref name="rows"/>, the failures stored after the marks up to <paramref name="now"/>). Off (the switch or
-    /// the master alerts switch) it sends nothing and forgets the marks, as <see cref="CheckReportFailuresAsync"/> does. Failures that are not
-    /// news (<see cref="ReportFailureAlert.IsNews"/>) only move the marks. A report a mute rule covers is not listed while any report is not
-    /// muted. While any report is open, the open and the held reports are listed and the fire is open; when none is open the held reports are
-    /// listed and the fire is held for the digest, and when every report is muted they are all listed and the fire is recorded muted. Inside the cooldown nothing is sent and the marks stay, so the held
-    /// failures are counted in the next message: an open or held fire is gated on the delivery stamp, a muted one on its own. The marks move
-    /// past every failure judged once the fire was delivered, muted or held; a send that reached no channel leaves them, so the failures go out
+    /// Judges one pass's read (<paramref name="rows"/>, failures stored after the marks up to <paramref name="now"/>). Off, it sends
+    /// nothing and forgets the marks, as <see cref="CheckReportFailuresAsync"/> does. Failures that are not news
+    /// (<see cref="ReportFailureAlert.IsNews"/>) only move the marks. Reports a mute rule covers are listed only when every report is
+    /// muted, and then the fire is recorded muted. With any report open the fire is open, else it is held for the digest. Inside the
+    /// cooldown nothing is sent and the marks stay, gated on the delivery stamp (open or held) or the muted stamp. Marks move past
+    /// every failure once the fire was delivered, muted or held. A send that reached no channel leaves them, so the failures go out
     /// again after the failed-send delay.
     /// </summary>
     internal async Task ApplyReportFailuresAsync(
@@ -289,10 +283,9 @@ LIMIT $7";
     }
 
     /// <summary>
-    /// The read's lower bound on <c>collection_time</c>: the oldest mark in play, but never older than the longest lookback before
-    /// <paramref name="untilUtc"/>. A failure is news only within the lookback of when it was stored, and the seed is never older than the
-    /// lookback when it is set, so the bound keeps a server whose catalogs have not failed for weeks from reading back to its seed on every
-    /// pass. What it gives up: a failure held longer than a day (a send that keeps reaching no channel) is not read again.
+    /// The read's lower bound on <c>collection_time</c>: the oldest mark in play, never older than the longest lookback before
+    /// <paramref name="untilUtc"/>, so a server whose catalogs have not failed for weeks does not read back to its seed every pass.
+    /// A failure held longer than a day (a send that keeps reaching no channel) is not read again.
     /// </summary>
     internal static DateTime ReportFailureReadFloor(DateTime seedUtc, IReadOnlyDictionary<string, DateTime> catalogMarks, DateTime untilUtc)
     {
@@ -306,9 +299,9 @@ LIMIT $7";
     }
 
     /// <summary>
-    /// The failed executions stored after each catalog's mark in <paramref name="catalogMarks"/> (catalog names matched exactly, as stored), or
-    /// after <paramref name="seedUtc"/> for a catalog with none, up to <paramref name="untilUtc"/> and not before <see cref="ReportFailureReadFloor"/>,
-    /// oldest collection first, capped at <see cref="ReportFailureAlert.MaxRowsPerRead"/>.
+    /// The failed executions stored after each catalog's mark in <paramref name="catalogMarks"/> (names matched exactly), or after
+    /// <paramref name="seedUtc"/> for a catalog with none, up to <paramref name="untilUtc"/> and not before
+    /// <see cref="ReportFailureReadFloor"/>, oldest first, capped at <see cref="ReportFailureAlert.MaxRowsPerRead"/>.
     /// </summary>
     internal static async Task<IReadOnlyList<ReportFailureAlert.Failure>> ReadReportFailuresAsync(
         NpgsqlDataSource postgres, int serverId, DateTime seedUtc, IReadOnlyDictionary<string, DateTime> catalogMarks, DateTime untilUtc,
