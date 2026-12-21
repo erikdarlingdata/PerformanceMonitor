@@ -44,22 +44,19 @@ public enum RollupRuleKind
     ArgMaxBy,
 }
 
-/// <summary>One rollup rule: a kind plus the column(s) it applies to. For <see
-/// cref="RollupRuleKind.CountFalse"/> and <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be
-/// `"column=alias"` to pin an output name that doesn't follow the `<column>_<suffix>`
-/// convention; <see cref="RollupRuleKind.ArgMaxBy"/>'s first entry is the order column instead
-/// of a `column=alias` pair.
-/// <paramref name="AbsentColumnType"/> marks a late-added rule (#12053): its columns are not required of the store's
-/// shape. <see cref="HourlyRollupExporter"/> adds the ones a store lacks to `raw` as NULL columns of this DuckDB type, so
-/// an Exporter run against a store that has not reached the schema version that added them still exports the table, with
-/// those columns NULL, instead of failing it.</summary>
+/// <summary>One rollup rule: a kind plus the column(s) it applies to. For <see cref="RollupRuleKind.CountFalse"/> and
+/// <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be `"column=alias"` to pin an output name that does not follow the
+/// `<column>_<suffix>` convention. The first entry of <see cref="RollupRuleKind.ArgMaxBy"/> is the order column instead of a
+/// `column=alias` pair.
+/// <paramref name="AbsentColumnType"/> marks a late-added rule (#12053): its columns are not required of the store's shape.
+/// <see cref="HourlyRollupExporter"/> adds the ones a store lacks to `raw` as NULL columns of this DuckDB type, so a store
+/// that has not reached the schema version that added them still exports the table with those columns NULL.</summary>
 public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns, string? AbsentColumnType = null);
 
 /// <summary>
-/// One hourly rollup: the output table name, the source table it reads (informational --
-/// <see cref="RollupSql.Build"/> always reads from a table named `raw`), the time column, the
-/// group key beyond `server_name`/`hour` (which <see cref="RollupSql.Build"/> always adds), and
-/// the rules that turn source columns into rollup columns.
+/// One hourly rollup: the output table name, the source table (informational: <see cref="RollupSql.Build"/> always reads a
+/// table named `raw`), the time column, the group key beyond `server_name`/`hour` (which <see cref="RollupSql.Build"/> always
+/// adds), and the rules that turn source columns into rollup columns.
 /// </summary>
 public sealed record RollupSpec(
     string Name,
@@ -76,12 +73,10 @@ public sealed record RollupSpec(
 }
 
 /// <summary>
-/// Pure SQL generation for the H (hourly rollup) grain. <see cref="Build"/> turns a <see cref="RollupSpec"/> into a
-/// single DuckDB SELECT over a table named `raw`; it has no I/O and no dependency on how `raw` gets populated.
-/// `source_store` is emitted as a typed NULL placeholder; the exporters (<c>HourlyRollupExporter</c>,
-/// <c>ChangeOnlyExporter</c>) run `UPDATE rolled SET source_store = '&lt;store&gt;'` right after `CREATE TABLE rolled
-/// AS...`, so the store name lives in exactly one place (the exporter's `store` argument). Anything that writes this
-/// SQL's output without that step writes NULL source_store and per-store views downstream miss it.
+/// Pure SQL generation for the hourly rollup grain. <see cref="Build"/> turns a <see cref="RollupSpec"/> into one DuckDB SELECT
+/// over a table named `raw`, with no I/O. `source_store` is a typed NULL placeholder: the exporters (<c>HourlyRollupExporter</c>,
+/// <c>ChangeOnlyExporter</c>) run `UPDATE rolled SET source_store = '&lt;store&gt;'` right after `CREATE TABLE rolled AS...`, so
+/// the store name lives in one place. Output written without that step has a NULL source_store and per-store views miss it.
 /// </summary>
 public static class RollupSql
 {

@@ -39,9 +39,8 @@ public static class ManifestWriter
     }
 
     /// <summary>
-    /// Builds one table's JSON entry. <c>policy_version</c> is added only when non-null, so a core table -- which
-    /// never has a policy -- never gains the key, and the manifest of a core table
-    /// stays byte-identical to what it was before the field existed.
+    /// Builds one table's JSON entry. <c>policy_version</c> is added only when non-null, so a core table's manifest never
+    /// gains the key.
     /// </summary>
     private static IDictionary<string, object?> BuildTableEntry(ManifestTableEntry t)
     {
