@@ -179,8 +179,7 @@ const browser = await chromium.launch({ channel, headless: true });
 }
 
 /* 5. A first visit holds the engine's usual room (#12527). Nothing is stored for the server, and each card carries the one extra chip its engine
-   usually draws. The SQL Server visit is a cold link. The PostgreSQL one starts on the fleet page, whose roll-up names the engine, as a click on the
-   sidebar does. */
+   usually draws. The SQL Server visit is a cold link. The PostgreSQL one is a click on the sidebar, whose fleet roll-up has named the engine. */
 {
   const firstVisits = [
     {
@@ -204,9 +203,9 @@ const browser = await chromium.launch({ channel, headless: true });
     const measure = () => page.evaluate(() => ({ grid: document.querySelector(".panel-grid").getBoundingClientRect().top, band: document.querySelector(".server-why").getBoundingClientRect().height }));
     if (fromFleet) {
       await page.goto(stub.url.replace(/#.*/, "#/fleet"));
-      await page.waitForSelector('a[href="#/server/SQL1"]', { state: "attached", timeout: 10000 });
+      await page.waitForSelector('.server-item[data-server="SQL1"]', { timeout: 10000 });
       stub.holdCardAgain();
-      await page.evaluate(() => { location.hash = "#/server/SQL1"; });
+      await page.click('.server-item[data-server="SQL1"]');
     } else {
       await page.goto(stub.url);
     }
