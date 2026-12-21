@@ -42,36 +42,20 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Optional hosted service serving Darling's web dashboard over HTTP (#1562), a second Kestrel host beside the MCP
-/// host (<see cref="DarlingMcpHostService"/>) with its own port (default 5153), kill switch
-/// (<c>web.enabled</c> / config_service.web_enabled), LAN-exposure block and firewall rule. It is not co-hosted with
-/// MCP because MCP owns the root path on its port and the two need independent enable switches.
+/// Optional hosted service serving Darling's web dashboard over HTTP (#1562), a second Kestrel host beside
+/// <see cref="DarlingMcpHostService"/> with its own port, kill switch (<c>web.enabled</c>), LAN-exposure block and firewall rule.
+/// Start and stop follow the MCP host's supervisor loop and share <see cref="DarlingHostBinding"/>.
+/// The live enable and port arrive through <see cref="WebRuntimeState"/>.
 ///
-/// <para>Start and stop follow the MCP host (5s supervisor poll, pure <see cref="DecideWebAction"/> table, 30s
-/// failed-start backoff) and share <see cref="DarlingHostBinding"/>. The live enable and port arrive through
-/// <see cref="WebRuntimeState"/>, so the viewer's Settings toggle rebinds with no service restart.</para>
+/// <para>Network mode authenticates every request, loopback included (#1649), which is exempt from the CIDR test only.
+/// A loopback-only dashboard with no token does not start unless <c>web.allowTokenlessLoopback</c> is on (reads only, see
+/// <see cref="ResolveLoopbackOnlyToken"/>). Sessions are HMAC-signed cookies keyed by a per-process RNG value.</para>
 ///
-/// <para>Browser auth (network mode only): every request authenticates, loopback included (#1649). Loopback is
-/// exempt from the CIDR test only. A loopback-only dashboard with no token does not start unless
-/// <c>web.allowTokenlessLoopback</c> is on, which serves reads only. A configured <c>web.network.encryptedToken</c> /
-/// <c>token</c> gates loopback too (<see cref="ResolveLoopbackOnlyToken"/>). A request needs a valid session cookie
-/// or a token posted from the sign-in form, which is exchanged for an HMAC-signed HttpOnly SameSite=Strict cookie.
-/// Out-of-CIDR is 403. The cookie signing key is a per-process RNG value, so a restart invalidates sessions.</para>
+/// <para>OIDC (#2550, #2583): <see cref="Hosting.DarlingWebOidc"/>, <see cref="Hosting.DarlingWebSeat"/>. TLS (#2562):
+/// <see cref="Hosting.DarlingWebTls"/>, and a bad certificate falls back to loopback-only, never the LAN over HTTP.</para>
 ///
-/// <para>OIDC sign-in (#2550, opt-in via <c>web.network.oidc</c>): authorization code + PKCE beside the token. The
-/// callback mints the same session cookie with the subject and role in its signed subject slot (#2583), and a
-/// viewer-role seat is refused every mutating request. The CIDR stays outermost. See
-/// <see cref="Hosting.DarlingWebOidc"/> and <see cref="Hosting.DarlingWebSeat"/>.</para>
-///
-/// <para>TLS (#2562, <c>web.network.tls</c>) applies to the network listener only, see
-/// <see cref="Hosting.DarlingWebTls"/>. Without it every start warns that the token and cookie cross the segment in
-/// the clear. A missing, unreadable, ambiguous or expired certificate falls back to loopback-only and never serves
-/// the LAN over HTTP. A blank or undecryptable token stops the start in every mode.</para>
-///
-/// <para>The dashboard connects to the store as the least-privilege viewer role in a read-only pool: on a managed
-/// store and the compose store, otherwise as <c>postgres.webConnectionString</c>, or as the owner with a startup
-/// warning when that is unset (<see cref="DarlingStoreLogins"/>, #3914). The content root and web root are pinned to
-/// <see cref="AppContext.BaseDirectory"/> because a Windows service's CWD is System32 and every static file would 404.</para>
+/// <para>The content root and web root are pinned to <see cref="AppContext.BaseDirectory"/> because a Windows service's CWD
+/// is System32 and every static file would 404. The store login is <see cref="DarlingStoreLogins"/> (#3914).</para>
 /// </summary>
 public sealed class DarlingWebHostService : BackgroundService
 {
@@ -235,9 +219,8 @@ public sealed class DarlingWebHostService : BackgroundService
     internal bool PersonalStartSweepDone { get; private set; }
 
     /// <summary>
-    /// The start sweep of the personal-token settings (#8737): runs each supervisor tick until it has succeeded once,
-    /// after the worker has published the owner connection and the store has the table. Lowered settings
-    /// (<c>adminRole: reader</c>, a lower <c>maxLifetimeDays</c>) then reach tokens made under the old ones.
+    /// The start sweep of the personal-token settings (#8737): runs each supervisor tick until it succeeds once, so lowered
+    /// settings reach tokens made under the old ones.
     /// </summary>
     internal async Task RunPersonalStartSweepAsync(PersonalTokenSettings? settings, CancellationToken cancellationToken)
     {
@@ -303,10 +286,8 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The supervisor loop (#1562): the worker's reload beacon publishes the store toggle values to
-    /// <see cref="WebRuntimeState"/>, and this loop starts, stops or rebinds the inner web app to match. Until the
-    /// first publish the file values apply. The web.network exposure block is file-defined and restart-only, but the
-    /// store toggle still stops an exposed dashboard instantly.
+    /// The supervisor loop (#1562): starts, stops or rebinds the inner web app to match the store toggles in
+    /// <see cref="WebRuntimeState"/>. The web.network exposure block is restart-only.
     /// </summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -561,9 +542,8 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The effective web-dashboard bind, the web twin of <see cref="DarlingMcpHostService.ResolveMcpBind"/>: projects
-    /// the web network block onto the shared <see cref="DarlingHostBinding.ResolveBind"/> ladder. PURE, so the
-    /// --configure-network wizard validates candidate blocks with the same resolver the host fail-closes on (#1617).
+    /// The effective web-dashboard bind, the web twin of <see cref="DarlingMcpHostService.ResolveMcpBind"/>. PURE, so the
+    /// --configure-network wizard validates with the resolver the host fail-closes on (#1617).
     /// </summary>
     internal static DarlingHostBinding.BindDecision ResolveWebBind(WebConfig web, bool managed, bool? inContainer = null, bool dedicatedLogin = false)
     {
@@ -586,12 +566,9 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The effective web bind for a config's store (#9894): <see cref="ResolveWebBind(WebConfig, bool, bool?, bool)"/>
-    /// with the store's mode and, for an unmanaged store, whether <c>postgres.webConnectionString</c> names a login other
-    /// than the owner's (<see cref="DarlingStoreLogins.HasDedicatedLogin"/>). A login whose owner string names no user is
-    /// refused as <see cref="DarlingHostBinding.BindReason.OwnerUserUnknown"/>. The host start applies the same name
-    /// rules but also probes the login, which this overload never connects to do. A front door
-    /// (<paramref name="frontDoor"/>, #9985) holds no store, so the login rule is met.
+    /// The effective web bind for a config's store (#9894). A login whose owner string names no user is refused as
+    /// <see cref="DarlingHostBinding.BindReason.OwnerUserUnknown"/>. Unlike the host start, this never connects to probe the
+    /// login. A front door (<paramref name="frontDoor"/>, #9985) holds no store, so the login rule is met.
     /// </summary>
     internal static DarlingHostBinding.BindDecision ResolveWebBind(WebConfig web, PostgresConfig postgres, bool? inContainer = null, bool frontDoor = false)
     {
@@ -602,10 +579,9 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The Critical line a start logs when <c>web.network.oidc.tokenSignIn</c> (#8735) stops it, or null when the start
-    /// may go on. An unknown value is refused (it would fail closed as <c>off</c> and lock operators out). <c>off</c>
-    /// needs the dashboard exposed and an accepted OIDC client. PURE, run after the TLS and trustedProxies degrades
-    /// have settled <paramref name="networkMode"/>. Never holds a token.
+    /// The Critical line a start logs when <c>web.network.oidc.tokenSignIn</c> (#8735) stops it, or null. An unknown value
+    /// is refused because it would fail closed to <c>off</c> and lock operators out. <c>off</c> needs an exposed dashboard
+    /// and an accepted OIDC client. PURE, run after the TLS and trustedProxies degrades settle <paramref name="networkMode"/>.
     /// </summary>
     internal static string? TokenSignInStartProblem(string? rawMode, bool oidcConfigured, bool networkMode, bool oidcClientPresent)
     {
@@ -630,11 +606,9 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The lines a start logs for <c>web.network.oidc.tokenSignIn</c> (#8735): nothing under <c>on</c>, an Information
-    /// line under <c>loopback</c> and under <c>off</c>. On an exposed <c>loopback</c> start
-    /// (<paramref name="networkMode"/>) also a Warning that <c>loopback</c> cannot tell a client behind a sidecar proxy
-    /// from a local one, whatever <c>trustedProxies</c> holds. In loopback-only mode <c>trustedProxies</c> is never
-    /// parsed, so no warning. PURE.
+    /// The lines a start logs for <c>web.network.oidc.tokenSignIn</c> (#8735). An exposed <c>loopback</c> start
+    /// (<paramref name="networkMode"/>) also warns that <c>loopback</c> cannot tell a sidecar-proxied client from a local one.
+    /// PURE.
     /// </summary>
     internal static IReadOnlyList<(LogLevel Level, string Message)> TokenSignInStartLines(TokenSignInMode mode, bool networkMode, bool hasTrustedProxies, bool oidcClientPresent)
     {
@@ -693,11 +667,9 @@ public sealed class DarlingWebHostService : BackgroundService
             ? "web.network.oidc.tokenSignIn is 'off', so this token signs nobody in."
             : "This token gates web dashboard network access.");
 
-    /// <summary>The answer of <see cref="ResolveLoopbackOnlyToken"/>: the token the loopback-only token-to-cookie gate
-    /// compares against (empty only when none is configured and <c>web.allowTokenlessLoopback</c> is on, which serves
-    /// reads only), whether the start must stop, whether it stops because no token is configured, and why a resolved
-    /// token is under the length floor (<see cref="DarlingHostBinding.DescribeTokenProblem"/>, else null). A token under
-    /// the floor still gates sign-in, and the dashboard serves reads only.</summary>
+    /// <summary>The answer of <see cref="ResolveLoopbackOnlyToken"/>: the token the loopback gate compares against (empty only
+    /// under <c>web.allowTokenlessLoopback</c>), whether the start must stop and why, and the length-floor problem
+    /// (<see cref="DarlingHostBinding.DescribeTokenProblem"/>) that limits the dashboard to reads.</summary>
     internal readonly record struct LoopbackTokenResolution(bool Refuse, string Token, bool MissingToken = false, string? TokenProblem = null);
 
     /// <summary>The line a start with no token logs when it does not serve the dashboard: the settings to add, how a
@@ -736,14 +708,11 @@ public sealed class DarlingWebHostService : BackgroundService
         + "dashboard serves reads only until a longer token is set.";
 
     /// <summary>
-    /// The access token for a loopback-only start (no <c>web.network.listen</c>, or one the bind ladder refused). A
-    /// configured token gates the loopback dashboard through the same token-to-cookie gate as network mode. No token
-    /// refuses the start (<c>MissingToken</c>) and logs <see cref="MissingTokenMessage"/> when
-    /// <paramref name="reportMissingToken"/> is set, unless <paramref name="allowTokenlessLoopback"/> is on: then it is
-    /// <c>(false, "")</c> and the start logs <see cref="TokenlessLoopbackMessage"/>. A token under the length floor is
-    /// returned with its <c>TokenProblem</c> after one Critical line (<see cref="ShortTokenReadsOnlyLine"/>). A token
-    /// that resolves to nothing or cannot be decrypted returns <c>Refuse</c> with one Critical line, because serving
-    /// open would drop the credential the operator asked every client to present. Never logs the token.
+    /// The access token for a loopback-only start. A configured token gates the dashboard like network mode. No token refuses
+    /// (<c>MissingToken</c>, logging <see cref="MissingTokenMessage"/> when <paramref name="reportMissingToken"/> is set)
+    /// unless <paramref name="allowTokenlessLoopback"/> is on, which logs <see cref="TokenlessLoopbackMessage"/>. A short token
+    /// returns its <c>TokenProblem</c> (<see cref="ShortTokenReadsOnlyLine"/>). An unresolvable or undecryptable token refuses,
+    /// because serving open would drop the credential the operator asked clients to present. Never logs the token.
     /// </summary>
     internal static LoopbackTokenResolution ResolveLoopbackOnlyToken(
         WebNetworkConfig? network, bool allowTokenlessLoopback, ILogger logger, bool reportMissingToken = true)
@@ -803,10 +772,8 @@ public sealed class DarlingWebHostService : BackgroundService
 
     /// <summary>
     /// One start attempt of the inner web app at <paramref name="toggle"/>'s port. Every bail path returns false so the
-    /// supervisor retries with backoff. Bind, network and token decisions come from the file-loaded config (network
-    /// exposure is restart-only). Returns true when the app is started and listening.
-    /// <para>#2389: the toggle carries the enable and port provenance, so the start line names the plane each half of
-    /// the bind came from.</para>
+    /// supervisor retries with backoff. Bind, network and token decisions come from the file-loaded config. #2389: the
+    /// toggle carries the enable and port provenance for the start line.
     /// </summary>
     private async Task<bool> TryStartServerAsync(
         DarlingConfig config, DarlingHostBinding.EndpointToggle toggle, CancellationToken stoppingToken)
@@ -1476,31 +1443,22 @@ public sealed class DarlingWebHostService : BackgroundService
     internal enum WebAuthAction { Allow, Forbid, ShowLogin }
 
     /// <summary>
-    /// PURE Host-header allowlist, the DNS-rebinding guard. A request is served only when its Host names an address this
-    /// host binds: a loopback name or IP (<c>localhost</c>, <c>127.0.0.1</c>, <c>::1</c>) or, when LAN-exposed, the
-    /// configured listen IP (<paramref name="networkListenIp"/>). The port is ignored and an empty Host is allowed
-    /// (HTTP/1.0, some health probes). The decision lives in the shared <see cref="PerformanceMonitor.Common.HostHeaderGuard"/>
-    /// (#1648), which Lite's MCP host also installs.
-    ///
-    /// <para><paramref name="extraAllowedHost"/> (#4220): this host also admits <c>web.publicBaseUrl</c>'s host, see
-    /// <see cref="DarlingHostBinding.IsAllowedHost"/>. Defaults to null.</para>
+    /// PURE Host-header allowlist, the DNS-rebinding guard: serves only loopback names or, when LAN-exposed,
+    /// <paramref name="networkListenIp"/>. The port is ignored and an empty Host is allowed (HTTP/1.0, health probes). The
+    /// decision lives in <see cref="PerformanceMonitor.Common.HostHeaderGuard"/> (#1648), shared with Lite's MCP host.
+    /// <para><paramref name="extraAllowedHost"/> (#4220): also admits <c>web.publicBaseUrl</c>'s host, see
+    /// <see cref="DarlingHostBinding.IsAllowedHost"/>.</para>
     /// </summary>
     internal static bool IsAllowedHost(string? host, IPAddress? networkListenIp, string? extraAllowedHost = null)
         => DarlingHostBinding.IsAllowedHost(host, networkListenIp, extraAllowedHost);
 
     /// <summary>
-    /// PURE route-auth decision. Reached only in network mode, or on a loopback-only server with a configured token
-    /// (#5288). A loopback-only dashboard with no token runs only under <c>web.allowTokenlessLoopback</c>, which
-    /// registers a gate that serves reads only instead of this one.
-    ///
-    /// <para>Loopback skips the CIDR check (127.0.0.1 is not in a LAN CIDR, so the operator's own browser would 403)
-    /// but still needs a session cookie or a signed-in token. A credential-free loopback would let any local process
-    /// read the store and change views while the host is LAN-exposed (#1649).</para>
-    ///
-    /// <para>A non-loopback remote must also be inside <paramref name="allowedCidr"/> (a null or unverifiable remote
-    /// fails closed to <see cref="WebAuthAction.Forbid"/>). Then a valid session cookie passes and anything else gets
-    /// the login form. A token is never a verdict input: the sign-in POST to <see cref="LoginPath"/> is a flow route
-    /// handled before this decision.</para>
+    /// PURE route-auth decision, reached only in network mode or on a loopback-only server with a configured token (#5288).
+    /// <para>Loopback skips the CIDR check but still needs a session cookie or signed-in token, because a credential-free
+    /// loopback would let any local process read the store while the host is LAN-exposed (#1649).</para>
+    /// <para>A non-loopback remote must be inside <paramref name="allowedCidr"/> (null or unverifiable fails closed to
+    /// <see cref="WebAuthAction.Forbid"/>), then a valid session cookie passes and anything else gets the login form. The
+    /// sign-in POST to <see cref="LoginPath"/> is a flow route handled before this decision.</para>
     /// </summary>
     internal static WebAuthAction DecideWebAuth(
         IPAddress? remoteIp, CidrAllowList allowedCidr, bool hasValidCookie, IPAddress? connectionIp = null)
@@ -1524,18 +1482,14 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// Registers Brotli + gzip response compression (#4188) for the JSON API and the static assets. Separate from
-    /// <see cref="ConfigurePipeline"/> because <c>AddResponseCompression</c> must run on the builder before
-    /// <c>Build()</c>. <c>DarlingWebResponseCompressionTests</c> calls the same method (#4128).
+    /// Registers Brotli + gzip response compression (#4188). Separate from <see cref="ConfigurePipeline"/> because
+    /// <c>AddResponseCompression</c> must run before <c>Build()</c>. <c>DarlingWebResponseCompressionTests</c> calls it (#4128).
     ///
-    /// <para>BREACH: compression lets an attacker who controls part of a request and sees the compressed length recover
-    /// a fixed secret in the same response. Nothing here puts one beside request input: the session lives in an
-    /// HttpOnly cookie, mutation routes check <c>application/json</c> instead of a body token, and the login form echoes
-    /// no request input. An endpoint that echoes request input beside a secret must opt out.</para>
+    /// <para>BREACH: nothing puts a secret beside request input (the session is an HttpOnly cookie, mutation routes check
+    /// <c>application/json</c>, the login form echoes none). An endpoint that echoes request input beside a secret must opt out.</para>
     ///
-    /// <para>MIME types are the framework defaults minus <c>application/json</c> and <c>text/json</c>, which
-    /// <see cref="ResponseCompressionDefaults.MimeTypes"/> includes, so omitting the <c>Append</c> is not enough. Both
-    /// providers run at <see cref="CompressionLevel.Fastest"/>.</para>
+    /// <para>The framework default MIME types include <c>application/json</c> and <c>text/json</c>, so they are removed, not just
+    /// left out of the <c>Append</c>.</para>
     /// </summary>
     internal static void ConfigureResponseCompression(IServiceCollection services)
     {
@@ -1563,40 +1517,30 @@ public sealed class DarlingWebHostService : BackgroundService
        --------------------------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// Everything after <c>builder.Build()</c>: response compression (#4188), the Host-allowlist guard (both modes), the
-    /// network-mode auth middleware, an <c>/api/*</c> no-store stamp, then <see cref="DarlingWebEndpoints.MapAll"/>,
-    /// <c>UseDefaultFiles</c> and <c>UseStaticFiles</c> (no-cache). Extracted (#4128) so a live-HTTP test builds the same
-    /// pipeline against a <c>TestServer</c>. An instance method because the gates call
+    /// Everything after <c>builder.Build()</c>: response compression (#4188), the Host-allowlist guard, the network-mode auth
+    /// middleware, an <c>/api/*</c> no-store stamp, <see cref="DarlingWebEndpoints.MapAll"/> and static files. Extracted (#4128)
+    /// so a live-HTTP test builds the same pipeline against a <c>TestServer</c>. An instance method because the gates call
     /// <see cref="HandleAuthFlowAsync"/> and <see cref="ReportSignInRefusal"/>.
     /// </summary>
-    /// <param name="publicBaseUrlHost">#4220: <c>web.publicBaseUrl</c>'s host, or null when unset or unparseable, the
-    /// one extra Host value the DNS-rebinding guard admits (see <see cref="DarlingHostBinding.IsAllowedHost"/>). #5288:
-    /// the caller passes the raw <c>Uri.Host</c>. The guard converts its own copy to the decoded form
-    /// <c>HttpRequest.Host</c> gives the middleware, so a punycode and a Unicode spelling both admit the punycode Host
-    /// a browser sends.</param>
-    /// <param name="publicOrigin">#8323: <c>web.publicBaseUrl</c>'s scheme and host, or null when unset or unparseable
-    /// (<see cref="DarlingWebSecurityHeaders.ParsePublicOrigin"/>). The opener policy is sent only when this origin and
-    /// the request's own are both trustworthy (<see cref="DarlingWebSecurityHeaders.IsTrustworthyOrigin(HttpRequest, Uri?)"/>),
-    /// so a browser behind a proxy that rewrites <c>Host</c> to the loopback address is judged by the name it uses.</param>
-    /// <param name="requireTokenWhenLoopbackOnly">#5288: keeps the token-to-cookie gate on a loopback-only server. True
-    /// when network mode was configured with a resolved token and the start fell back to loopback-only (a refused TLS
-    /// certificate), and for a loopback-only start with a configured token (<see cref="ResolveLoopbackOnlyToken"/>).
-    /// A loopback-only server with no token passes false and registers the reads-only gate instead of the auth
-    /// middleware.</param>
-    /// <param name="sendHsts"><c>web.network.hsts</c>: send <c>Strict-Transport-Security</c> on a response to an
-    /// HTTPS request. Off by default (see <see cref="DarlingWebSecurityHeaders.StrictTransportSecurityValue"/>).</param>
-    /// <param name="trustedProxies">The reverse proxies whose <c>X-Forwarded-For</c>, <c>-Proto</c> and <c>-Host</c>
-    /// headers are honored (<c>web.network.trustedProxies</c>, parsed by
-    /// <see cref="DarlingHostBinding.TryParseTrustedProxies"/>). Null or empty ignores the headers from every source.</param>
-    /// <param name="dataDetail">The <c>mcp.dataDetail</c> level the dashboard's investigation download masks at (#6236),
-    /// read from the file at host start. The default is the strictest level.</param>
-    /// <param name="utcNow">The clock the sign-in gate's per-source wait reads (null is the system clock). A test
-    /// passes a settable one so the wait can be crossed without sleeping.</param>
+    /// <param name="publicBaseUrlHost">#4220: <c>web.publicBaseUrl</c>'s host (raw <c>Uri.Host</c>, #5288), or null. The one extra
+    /// Host the DNS-rebinding guard admits, see <see cref="DarlingHostBinding.IsAllowedHost"/>.</param>
+    /// <param name="publicOrigin">#8323: <c>web.publicBaseUrl</c>'s scheme and host, or null
+    /// (<see cref="DarlingWebSecurityHeaders.ParsePublicOrigin"/>). The opener policy is sent only when this origin and the
+    /// request's own are both trustworthy (<see cref="DarlingWebSecurityHeaders.IsTrustworthyOrigin(HttpRequest, Uri?)"/>).</param>
+    /// <param name="requireTokenWhenLoopbackOnly">#5288: keeps the token-to-cookie gate on a loopback-only server, for a network
+    /// start that fell back to loopback (refused TLS certificate) and for a loopback start with a configured token
+    /// (<see cref="ResolveLoopbackOnlyToken"/>). False registers the reads-only gate instead.</param>
+    /// <param name="sendHsts"><c>web.network.hsts</c>: send <c>Strict-Transport-Security</c> on an HTTPS response (see
+    /// <see cref="DarlingWebSecurityHeaders.StrictTransportSecurityValue"/>).</param>
+    /// <param name="trustedProxies">The reverse proxies whose <c>X-Forwarded-For</c>, <c>-Proto</c> and <c>-Host</c> headers are
+    /// honored (<see cref="DarlingHostBinding.TryParseTrustedProxies"/>). Null or empty ignores them from every source.</param>
+    /// <param name="dataDetail">The <c>mcp.dataDetail</c> level the investigation download masks at (#6236), read at host start.</param>
+    /// <param name="utcNow">The clock the sign-in gate's per-source wait reads (null is the system clock).</param>
     /// <param name="sharedTokenReadsOnlyProblem">Why the access token is under the length floor
-    /// (<see cref="DarlingHostBinding.DescribeTokenProblem"/>), or null. When set, a session signed in with the shared token
-    /// serves reads only and a write is answered with <see cref="ShortTokenWriteRefusedMessage"/>. OIDC seats are unchanged.</param>
-    /// <param name="webTokens">The named web tokens the sign-in leg serves beside the shared token (#7735), and the set a
-    /// named token's session cookie is looked up in on every request. Null serves none.</param>
+    /// (<see cref="DarlingHostBinding.DescribeTokenProblem"/>), or null. When set, a shared-token session serves reads only and a
+    /// write gets <see cref="ShortTokenWriteRefusedMessage"/>. OIDC seats are unchanged.</param>
+    /// <param name="webTokens">The named web tokens the sign-in leg serves beside the shared token (#7735), and the set a named
+    /// token's session cookie is looked up in. Null serves none.</param>
     internal void ConfigurePipeline(
         WebApplication app,
         NpgsqlDataSource? postgres,
@@ -2201,9 +2145,8 @@ public sealed class DarlingWebHostService : BackgroundService
 
     /// <summary>
     /// PURE: does this request count as loopback for the <c>allowFrom</c> exemption? Only when the connection itself is
-    /// loopback. A forwarded <c>127.0.0.1</c> or <c>::1</c> relayed from a client never is, so it is judged against
-    /// <c>allowFrom</c>. When a trusted proxy forwards a client, the request is loopback only if that client is too.
-    /// With no forwarded rewrite, <paramref name="connectionIp"/> is null and the remote address decides.
+    /// loopback. A forwarded <c>127.0.0.1</c> or <c>::1</c> is judged against <c>allowFrom</c>, and behind a trusted proxy the
+    /// forwarded client must be loopback too. <paramref name="connectionIp"/> is null with no forwarded rewrite.
     /// </summary>
     internal static bool IsLoopbackConnection(IPAddress? remoteIp, IPAddress? connectionIp)
         => DarlingWebEndpoints.IsLoopbackRemote(remoteIp)
@@ -2214,9 +2157,8 @@ public sealed class DarlingWebHostService : BackgroundService
     internal const int MaxLoginFormBytes = 4096;
 
     /// <summary>
-    /// PURE: is this path one the auth-flow handler owns? The two OIDC legs exist only while OIDC is enabled (disabled,
-    /// they fall through to normal auth). Logout is always a flow path, because the shared-token seat holds a session
-    /// cookie too, and so is the token sign-in (<see cref="LoginPath"/>).
+    /// PURE: is this path one the auth-flow handler owns? The two OIDC legs only while OIDC is enabled, logout always (the
+    /// shared-token seat holds a session cookie too), and the token sign-in (<see cref="LoginPath"/>).
     /// </summary>
     internal static bool IsAuthFlowPath(string path, bool oidcEnabled)
     {
@@ -2232,10 +2174,9 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// PURE: is this an <c>/api/*</c> call rather than a page navigation? #4187: the unauthenticated arm of the auth gate
-    /// answers a page with the login form, but the SPA's fetch layer parsed that form as failed JSON and rendered an
-    /// expired session as an empty card. Every <c>/api/</c> route answers JSON, so the split is the path prefix, not
-    /// content negotiation.
+    /// PURE: is this an <c>/api/*</c> call rather than a page? #4187: an <c>/api</c> call needs a JSON answer, not the login
+    /// form the auth gate gives a page. Every <c>/api/</c> route answers JSON, so the split is the path prefix, not content
+    /// negotiation.
     /// </summary>
     internal static bool IsApiPath(string path)
         => path.Equals("/api", StringComparison.OrdinalIgnoreCase)
@@ -2262,9 +2203,8 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// PURE per-request decision composing the sign-in flow around <see cref="DecideWebAuth"/>. The CIDR stays
-    /// outermost (an out-of-CIDR caller is 403 even on the OIDC endpoints). Then a flow path is handled whatever the
-    /// credential state (a signed-in user re-visiting /auth/oidc/login is starting a new sign-in). Then
+    /// PURE per-request decision composing the sign-in flow around <see cref="DecideWebAuth"/>. The CIDR stays outermost
+    /// (out-of-CIDR is 403 even on the OIDC endpoints), then a flow path is handled whatever the credential state, then
     /// <see cref="DecideWebAuth"/> decides.
     /// </summary>
     internal static WebRequestAction DecideWebRequest(
@@ -2291,21 +2231,17 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The longest <paramref name="subject"/> <see cref="BuildSessionCookieValue"/> will mint into a cookie.
-    /// 600 covers the <c>o3</c> seat's longest slot (5 prefix + 43 owner key + 1 + 171 + 1 + 171 + 1 + 207
-    /// <see cref="DarlingWebSeat.MaxSubjectLength"/>). It refuses rather than truncates: two subjects sharing a prefix
-    /// would collapse to one seat and attribute a change to the wrong person.
+    /// The longest <paramref name="subject"/> <see cref="BuildSessionCookieValue"/> will mint (the <c>o3</c> seat's longest
+    /// slot, <see cref="DarlingWebSeat.MaxSubjectLength"/>). It refuses rather than truncates, because two subjects sharing a
+    /// prefix would collapse to one seat and attribute a change to the wrong person.
     /// </summary>
     internal const int MaxSessionSubjectLength = 600;
 
     /// <summary>
-    /// Builds a session cookie value. PURE. The shared-token seat has no identity:
-    /// <c>{expiryUnix}.{base64url(HMAC)}</c>. A per-user sign-in adds one (#2550):
-    /// <c>{expiryUnix}.{base64url(subject)}.{base64url(HMAC)}</c>.
-    /// <para>The signature covers the whole prefix before the final dot. Signing only the expiry would leave the subject
-    /// unauthenticated, so any cookie holder could rewrite it to another subject. The signature is always the last
-    /// segment, so a 3-segment cookie cannot be replayed as a 2-segment one without forging the HMAC.</para>
-    /// <para>A subjectless cookie validates without a subject slot, so cookies minted without one keep validating.</para>
+    /// Builds a session cookie value. PURE. <c>{expiryUnix}.{base64url(HMAC)}</c> for the shared-token seat, with
+    /// <c>{base64url(subject)}</c> before the HMAC for a per-user sign-in (#2550).
+    /// <para>The HMAC covers the whole prefix and is always the last segment, so a subject cannot be rewritten and a 3-segment
+    /// cookie cannot be replayed for a 2-segment one. A subjectless cookie validates without a subject slot.</para>
     /// </summary>
     /// <param name="subject">The authenticated principal, or null/empty for the shared-token seat.</param>
     /// <exception cref="ArgumentException"><paramref name="subject"/> exceeds
@@ -2346,11 +2282,9 @@ public sealed class DarlingWebHostService : BackgroundService
         => TryValidateSessionCookie(cookieValue, signingKey, now, out subject, out _);
 
     /// <summary>
-    /// PURE verify, additionally reporting who the cookie says holds it (#2550).
-    /// <para><paramref name="subject"/> is null for the shared-token seat, distinct from an empty string, which would
-    /// read as a principal with a blank name. It is decoded only after the HMAC verifies.</para>
-    /// <para><paramref name="expiresAt"/> is the signed expiry at whole-second precision, and <c>default</c> when the
-    /// method returns false.</para>
+    /// PURE verify, also reporting who the cookie says holds it (#2550).
+    /// <para><paramref name="subject"/> is null for the shared-token seat, distinct from an empty string, and is decoded only
+    /// after the HMAC verifies. <paramref name="expiresAt"/> is the signed expiry in whole seconds, <c>default</c> when false.</para>
     /// </summary>
     internal static bool TryValidateSessionCookie(string? cookieValue, byte[] signingKey, DateTimeOffset now, out string? subject, out DateTimeOffset expiresAt)
     {
@@ -2451,11 +2385,9 @@ public sealed class DarlingWebHostService : BackgroundService
 
     /// <summary>
     /// PURE open-redirect guard for the token-strip 302 target and the OIDC <c>?return=</c> landing (#2550): forces a
-    /// single-slash site-relative path. A path beginning <c>//</c> or <c>/\</c> is a protocol-relative URL the browser
-    /// follows off-site, so any leading slash or backslash run collapses to one <c>/</c>. Empty maps to <c>/</c>.
-    /// <para>ASCII control characters are stripped from the whole string first (#2730): the WHATWG URL parser removes
-    /// tab, CR and LF anywhere in a URL, so <c>\t//evil.com</c> would otherwise become protocol-relative in the browser.
-    /// All C0 controls go, not only the three the spec names.</para>
+    /// single-slash site-relative path, because a path beginning <c>//</c> or <c>/\</c> is a protocol-relative URL. Empty maps to <c>/</c>.
+    /// <para>All C0 control characters are stripped first (#2730): the WHATWG URL parser removes tab, CR and LF anywhere, so
+    /// <c>\t//evil.com</c> would become protocol-relative.</para>
     /// </summary>
     internal static string SanitizeRedirectPath(string location)
     {
@@ -2764,9 +2696,8 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// #8737: drops the personal MCP tokens the sign-in's seat does not allow. Best-effort: the helper logs a store
-    /// failure as a warning and the sign-in's outcome is unchanged. It runs on the host's stopping token, not the
-    /// request's, so a client that disconnects mid-callback cannot leave a revoked token live for MCP.
+    /// #8737: drops the personal MCP tokens the sign-in's seat does not allow. Best-effort, the helper logs a store failure.
+    /// It runs on the host's stopping token, not the request's, so a disconnect mid-callback cannot leave a revoked token live.
     /// </summary>
     private async Task DropPersonalTokensAtSignInAsync(PersonalTokenSettings? personalTokens, string? ownerKey, WebOidcRole role)
     {
@@ -2786,20 +2717,16 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The shared-token sign-in leg (<see cref="LoginPath"/>). A GET renders the form. A POST carries the token in its
-    /// form body, which keeps it out of the URL, the history and every Referer. The POST must come from the dashboard's
-    /// own page (<see cref="IsSameSiteSignIn"/>), checked before anything counts as an attempt. The body is read as
-    /// bytes up to <see cref="MaxLoginFormBytes"/> whatever its framing, and only a url-encoded form is read.
-    /// Per source, a failed attempt costs a growing wait before the next is compared
-    /// (<see cref="DarlingSignInThrottle"/>). The check against the wait and the count are one atomic step after the
-    /// body is in, so a staged burst is counted one by one. A wait in force answers 429 with <c>Retry-After</c> and
-    /// compares nothing, a correct token included, or the wait would reveal which attempt was right. A success gives
-    /// back only its own reservation and answers with the session cookie and a 302 to the form's <c>return</c> field,
-    /// through the open-redirect guard.
-    /// <para>#7735: the posted token is compared with the shared token and every named token of
-    /// <paramref name="webTokens"/>, every compare always, so the time says nothing about which matched. A named match
-    /// mints a cookie carrying the entry's name (<see cref="DarlingWebSeat.EncodeTokenCookieSubject"/>) and logs the name
-    /// and role. One POST is one throttle attempt whatever the number of tokens.</para>
+    /// The shared-token sign-in leg (<see cref="LoginPath"/>). A GET renders the form. A POST carries the token in its form
+    /// body, out of the URL, history and Referer, and must come from the dashboard's own page (<see cref="IsSameSiteSignIn"/>)
+    /// before it is counted. Only a url-encoded form is read, in bytes up to <see cref="MaxLoginFormBytes"/>.
+    /// Per source, a failed attempt costs a growing wait (<see cref="DarlingSignInThrottle"/>), checked and counted in one
+    /// atomic step after the body is in. A wait in force answers 429 with <c>Retry-After</c> and compares nothing, a correct
+    /// token included, or the wait would reveal which attempt was right. A success releases only its own reservation, sets
+    /// the session cookie and 302s to the form's <c>return</c> field through the open-redirect guard.
+    /// <para>#7735: the posted token is compared with the shared token and every named token of <paramref name="webTokens"/>,
+    /// every compare always, so the time does not reveal the match. A named match mints a cookie carrying the entry's name
+    /// (<see cref="DarlingWebSeat.EncodeTokenCookieSubject"/>). One POST is one throttle attempt.</para>
     /// </summary>
     private async Task HandleTokenSignInAsync(
         HttpContext context,
@@ -2994,9 +2921,8 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// PURE: where a signed-in operator lands. The requested page through <see cref="SanitizeRedirectPath"/>, except
-    /// that a sign-in or sign-out page maps to <c>/</c>: those paths are served without looking at the session cookie,
-    /// so landing on one would show the form again.
+    /// PURE: where a signed-in operator lands. The requested page through <see cref="SanitizeRedirectPath"/>, except a sign-in
+    /// or sign-out page maps to <c>/</c>, because those paths are served without the session cookie and would show the form again.
     /// </summary>
     internal static string SignInLandingPath(string? requested)
     {
@@ -3008,12 +2934,11 @@ public sealed class DarlingWebHostService : BackgroundService
 
     /// <summary>
     /// PURE (reads headers only): did this sign-in POST come from the dashboard's own page? <c>Sec-Fetch-Site</c> is
-    /// set by the browser from the URL it used, so it holds behind a proxy that rewrites <c>Host</c>:
-    /// <c>same-origin</c> passes and <c>cross-site</c> is refused. With no <c>Sec-Fetch-Site</c> (or <c>same-site</c>),
-    /// <c>Origin</c>, or <c>Referer</c> when Origin is missing, must name the host the request was addressed to, port
-    /// included, or <c>web.publicBaseUrl</c>'s host. Behind a <c>trustedProxies</c> proxy the forwarded host is compared
-    /// too. An Origin that is not a URL (the string <c>null</c>) is refused. A request with none of these headers is not
-    /// a cross-page browser post and passes, so command-line sign-ins work. Hosts compare in ASCII (punycode) form.
+    /// browser-set, so it holds behind a proxy that rewrites <c>Host</c>: <c>same-origin</c> passes, <c>cross-site</c> is
+    /// refused. Without it (or <c>same-site</c>), <c>Origin</c>, or <c>Referer</c> when Origin is missing, must name the
+    /// addressed host (port included), <c>web.publicBaseUrl</c>'s host, or behind a <c>trustedProxies</c> proxy the forwarded
+    /// host, compared in punycode. An Origin that is not a URL (<c>null</c>) is refused. A request with none of these headers
+    /// is not a browser cross-page post and passes, so command-line sign-ins work.
     /// </summary>
     internal static bool IsSameSiteSignIn(HttpRequest request, string? publicHostName)
     {
@@ -3082,10 +3007,9 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The sign-in form's fields, or null when the body is not a url-encoded form of at most
-    /// <see cref="MaxLoginFormBytes"/> bytes. The cap is enforced on the bytes read, so a chunked body is held to it
-    /// too. A multipart body is not read, because the framework's multipart reader would spool file parts to disk. The
-    /// server's per-request body limit is lowered to the cap where the server exposes one.
+    /// The sign-in form's fields, or null when the body is not a url-encoded form of at most <see cref="MaxLoginFormBytes"/>
+    /// bytes. The cap is enforced on the bytes read, so a chunked body is held to it. Multipart is not read, because the
+    /// framework's reader would spool file parts to disk.
     /// </summary>
     internal static async Task<Dictionary<string, string>?> ReadLoginFormAsync(HttpContext context)
     {
@@ -3154,9 +3078,9 @@ public sealed class DarlingWebHostService : BackgroundService
         => refusals.Report(_logger, "Web dashboard", DarlingRefusalGate.SignIn, statusCode, remote, reason, DateTime.UtcNow);
 
     /// <summary>
-    /// The post-sign-in landing page: HTML with a script navigation, not a 302. The session cookie is SameSite=Strict,
-    /// and a 302 would end a navigation chain the IdP's origin started, so the browser would withhold the new cookie and
-    /// land the user back on the login page. A navigation started by a script on this page is same-site.
+    /// The post-sign-in landing page: HTML with a script navigation, not a 302. The session cookie is SameSite=Strict and a
+    /// 302 would continue a navigation chain the IdP's origin started, so the browser would withhold the new cookie. A
+    /// navigation started by a script on this page is same-site.
     /// </summary>
     internal static Task WriteSignedInLandingAsync(HttpContext context, string returnPath)
     {
@@ -3180,13 +3104,11 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// PURE (reads headers only): is this a GET page request the browser says came from another site, so the
-    /// SameSite=Strict session cookie was not sent (#6286)? True only when <c>Sec-Fetch-Site</c> says <c>cross-site</c>.
-    /// A missing header, <c>none</c>, <c>same-origin</c> and <c>same-site</c> are false and get the sign-in page. When
-    /// the browser also states the request's purpose, only a top-level navigation counts (<c>Sec-Fetch-Mode</c>
-    /// <c>navigate</c>, <c>Sec-Fetch-Dest</c> <c>document</c>). <c>Sec-Fetch-User</c> is not read (#7846): a link that
-    /// passes through a redirect (a Safe Links page, a mail gateway) arrives as a script navigation with no <c>?1</c>,
-    /// and a person with a live session expects it to open signed in. Never true for a non-GET request or an /api call.
+    /// PURE (reads headers only): is this a GET page request the browser says came from another site, so the SameSite=Strict
+    /// session cookie was not sent (#6286)? True only when <c>Sec-Fetch-Site</c> is <c>cross-site</c> and, when stated, the
+    /// request is a top-level navigation (<c>Sec-Fetch-Mode</c> <c>navigate</c>, <c>Sec-Fetch-Dest</c> <c>document</c>).
+    /// <c>Sec-Fetch-User</c> is not read (#7846): a link through a redirect (Safe Links, a mail gateway) arrives without
+    /// <c>?1</c> and a person with a live session expects it to open signed in. Never true for a non-GET or an /api call.
     /// </summary>
     internal static bool IsCrossSitePageNavigation(HttpRequest request)
     {
@@ -3207,13 +3129,11 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// The page a cross-site page request with no session cookie is answered with (#6286): it reloads itself, asking for
-    /// the same address again, fragment included. A navigation started by a script on this site is same-site, so the
-    /// Strict cookie travels. It reloads rather than calling <c>location.replace(location.href)</c> because an address
-    /// with a fragment is a same-document navigation to a script and the page would stay. The script names no address,
-    /// so it cannot send anyone elsewhere. It reloads only after an ordinary navigation. After a reload, with no
-    /// navigation entry, or on a script failure it shows a message, so it cannot loop. A static sign-in link is always
-    /// in the markup.
+    /// The page a cross-site page request with no session cookie is answered with (#6286): it reloads itself, fragment
+    /// included, by a script navigation on this site, which is same-site so the Strict cookie travels. It avoids
+    /// <c>location.replace(location.href)</c> because an address with a fragment is a same-document navigation. It reloads
+    /// only after an ordinary navigation, otherwise it shows a message, so it cannot loop. A static sign-in link is always in
+    /// the markup.
     /// </summary>
     internal static Task WriteReNavigationPageAsync(HttpContext context)
     {
@@ -3239,8 +3159,7 @@ public sealed class DarlingWebHostService : BackgroundService
 
     /// <summary>
     /// The tab-icon link every hand-written page carries in its head (#5701), the same <c>data:</c> SVG as
-    /// <c>wwwroot/index.html</c>. Without it a browser requests <c>/favicon.ico</c> and gets a 404, which the UI smoke
-    /// check treats as a failed request. The default policy allows <c>img-src data:</c>.
+    /// <c>wwwroot/index.html</c>. Without it the browser's <c>/favicon.ico</c> 404 fails the UI smoke check.
     /// </summary>
     internal const string IconLinkHtml =
         "<link rel=\"icon\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f6feb'/%3E%3Cpath d='M2 11l3-4 3 2 3-5 3 3' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\" />";
@@ -3278,12 +3197,10 @@ public sealed class DarlingWebHostService : BackgroundService
     }
 
     /// <summary>
-    /// Serves the login form. <paramref name="returnPath"/> (through <see cref="SignInLandingPath"/>) is the page the
-    /// form covered, carried in the hidden <c>return</c> field when this page answers a wrong-token POST to
-    /// <see cref="LoginPath"/>, where the address bar does not name it. <paramref name="tokenField"/> false serves a
-    /// page for a client the token sign-in is denied (#8735): no token input or submit button, and the hidden
-    /// <c>return</c> field kept because the SSO link's script reads it. With no OIDC client the page has no SSO link and
-    /// says token sign-in works only from this machine.
+    /// Serves the login form. <paramref name="returnPath"/> (through <see cref="SignInLandingPath"/>) is the page the form
+    /// covered, carried in the hidden <c>return</c> field when this page answers a wrong-token POST, where the address bar does
+    /// not name it. <paramref name="tokenField"/> false serves a page for a client the token sign-in is denied (#8735): no
+    /// token input or button, but the <c>return</c> field stays because the SSO link's script reads it.
     /// </summary>
     internal static Task WriteLoginPageAsync(HttpContext context, bool oidcEnabled, string? returnPath = null, bool tokenField = true)
     {
@@ -3571,9 +3488,9 @@ if (location.pathname.toLowerCase() !== '/auth/login') { document.getElementById
     }
 
     /// <summary>
-    /// Managed mode's first-boot race: the viewer-role credential appears only after the worker's initdb, migration and
-    /// role provisioning finish, so this polls for about 5 minutes, then falls back to the read-only viewer login. The
-    /// supervisor restarts the app on the web login when the credential later appears (#7192).
+    /// Managed mode's first-boot race: the viewer-role credential appears only after the worker's initdb, migration and role
+    /// provisioning, so this polls, then falls back to the read-only viewer login. The supervisor restarts the app on the web
+    /// login when the credential appears later (#7192).
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task<string?> WaitForManagedConnectionStringAsync(PostgresConfig config, CancellationToken stoppingToken)
