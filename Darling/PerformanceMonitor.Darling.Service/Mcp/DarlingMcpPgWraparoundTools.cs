@@ -77,31 +77,9 @@ public sealed class DarlingMcpPgWraparoundTools
         _ => 0,
     };
 
-    /// <summary>
-    /// Whether freezing is keeping up, in three states plus one for a missing setting (#7432).
-    /// <para>On a healthy server the current age is nearly always the window peak, so "at the peak" means something only once a freeze is due.
-    /// PostgreSQL forces none until the age reaches <c>autovacuum_freeze_max_age</c>, which is the threshold. It is taken from the same row as the age so an
-    /// <c>as_of</c> read judges the window it asked for.</para>
-    /// <para>Below it: <c>freeze_not_due</c>, keeping-up null. At or above it: an age under the window peak is <c>freezing_keeping_up</c> (true), and an age
-    /// equal to the peak is <c>freeze_due_age_not_falling</c> (false). One sample always has peak equal to age, which reads as not falling. A setting of 0
-    /// (none collected) returns <c>setting_not_collected</c>, keeping-up null.</para>
-    /// </summary>
-    internal static (string State, string Text, bool? KeepingUp) FreezeState(long age, long windowPeak, long freezeMaxAge)
-    {
-        if (freezeMaxAge <= 0)
-        {
-            return ("setting_not_collected", "No autovacuum_freeze_max_age was collected, so a freeze cannot be judged", null);
-        }
-
-        if (age < freezeMaxAge)
-        {
-            return ("freeze_not_due", "No freeze due yet", null);
-        }
-
-        return age < windowPeak
-            ? ("freezing_keeping_up", "Freezing is keeping up: the age fell in this window", true)
-            : ("freeze_due_age_not_falling", "Freeze due and the age has not fallen in this window", false);
-    }
+    /// <summary>The freeze state of one database age, from the rule <c>freeze_now</c> in the vacuum advice shares (#12406, <see cref="PerformanceMonitor.Analysis.PgFreezeState"/>). #7432 has its rulings.</summary>
+    internal static (string State, string Text, bool? KeepingUp) FreezeState(long age, long windowPeak, long freezeMaxAge) =>
+        PerformanceMonitor.Analysis.PgFreezeState.Classify(age, windowPeak, freezeMaxAge);
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_wraparound_risk"), Description("Gets PostgreSQL transaction ID and MultiXact ID freeze headroom per database - how close the server is to a write outage. This is the highest-consequence PostgreSQL signal and has no SQL Server equivalent. PostgreSQL transaction IDs are 32-bit and wrap; if the oldest unfrozen ID gets too old the server stops accepting new write transactions entirely, and no failover helps because every replica shares the condition. Reports two independent counters, because MultiXact IDs exhaust separately and are burned much faster by SELECT FOR UPDATE and foreign-key-heavy workloads - a server can look fine on transaction IDs and be in trouble on MultiXacts. Also says whether freezing is keeping up, in freeze_state (freezing_is_keeping_up is its true/false/null form): freeze_not_due while the age is under autovacuum_freeze_max_age, which is healthy because the age climbs by design until then and sitting at the window peak means nothing; freezing_keeping_up when a freeze is due and the age fell inside the window; freeze_due_age_not_falling when a freeze is due and the age is still at its window peak, the only state that is a problem; setting_not_collected when no autovacuum_freeze_max_age was collected. One sample in the window with a freeze due reads as not falling. Judged per database on that window (as_of included). The MultiXact counter is not judged this way. Works on any PostgreSQL target, not only Aurora.")]
