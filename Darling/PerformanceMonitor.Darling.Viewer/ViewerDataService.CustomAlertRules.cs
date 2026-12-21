@@ -17,20 +17,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's custom alert rule management (#6390, S4). Every read and write goes through the Storage types the web
-/// dashboard and the MCP tools use: <see cref="CustomAlertRuleStore"/> for the rows (its optimistic version, enabled-rule
-/// cap and duplicate-name refusals are the store's own, and the Viewer shows their text unchanged),
+/// The viewer's custom alert rule management (#6390). Reads and writes go through the Storage types the web dashboard and MCP
+/// use, so the store's version, cap and duplicate-name refusals show unchanged: <see cref="CustomAlertRuleStore"/> for rows,
 /// <see cref="CustomAlertTeardown.ResolveAndDeleteRuleAsync(NpgsqlDataSource, long, Microsoft.Extensions.Logging.ILogger?, int, int, CancellationToken)"/>
-/// for Delete (so a deleted rule leaves no open incident), and <see cref="CustomAlertRuleDefinition.TryParse"/> for Validate.
-/// Nothing here copies the store's SQL.
+/// for Delete (leaves no open incident), and <see cref="CustomAlertRuleDefinition.TryParse"/> for Validate.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The write gate for custom alert rules: true only when the store login ITSELF holds INSERT, UPDATE and DELETE on the
-    /// rules table (the privilege the store's writes need), not whatever <see cref="IsReadOnly"/> says about mute rules and
-    /// alert dismissal. A login that can mute alerts but was never granted this table cannot save a rule, so its buttons are
-    /// off and say why instead of failing on click.
+    /// The write gate for custom alert rules: true only when the store login holds INSERT, UPDATE and DELETE on the rules table.
+    /// <see cref="IsReadOnly"/> covers mute rules and dismissal only, so a login that can mute but lacks this grant gets disabled
+    /// buttons that say why.
     /// </summary>
     public const string CustomAlertRulesWriteProbeSql =
         "SELECT has_table_privilege('custom_alert_rules', 'INSERT') " +

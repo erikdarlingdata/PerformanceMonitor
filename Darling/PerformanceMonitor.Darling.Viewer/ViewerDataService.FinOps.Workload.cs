@@ -19,12 +19,9 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Database Resources / Application Connections / Optimization (wait + expensive) / High Impact
-/// reads — Lite's <c>LocalDataService.FinOps.Workload.cs</c> ported to Postgres. The DuckDB SQL ports
-/// near-verbatim: positional params, <c>FULL JOIN</c>, <c>NULLIF</c>/<c>COALESCE</c>, <c>ILIKE</c>, the
-/// repeated wait-category CASE, and the correlated sample-text subqueries all run identically on PG. The
-/// high-impact query reads the <c>query_stats</c> base table (as Lite does) for its correlated subqueries;
-/// every other read uses the <c>v_*</c> passthrough views. SQL kept in <c>public const</c> so tests pin it.
+/// FinOps Database Resources, Application Connections, Optimization and High Impact reads, ported from Lite's
+/// <c>LocalDataService.FinOps.Workload.cs</c>. The DuckDB SQL ports near-verbatim. The high-impact query reads the <c>query_stats</c>
+/// base table for its correlated subqueries and every other read uses the <c>v_*</c> views. SQL is <c>public const</c> so tests pin it.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -73,10 +70,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Per-application connection counts plus the collected per-app resource + session-status metrics from
-    /// session_stats (last 24h). AVG/MAX over the window for connection/running/sleeping/dormant counts and
-    /// CPU/reads/writes/logical-reads (the resource columns are nullable, so AVG/MAX yield NULL until populated).
-    /// The SQL lives in <see cref="DarlingFinOpsApplicationConnectionsReader"/>. $1 server_id, $2 cutoff.
+    /// Per-application connection counts plus the collected per-app resource and session-status metrics from session_stats (last 24h).
+    /// The resource columns are nullable, so AVG/MAX yield NULL until populated. The SQL lives in
+    /// <see cref="DarlingFinOpsApplicationConnectionsReader"/>. $1 server_id, $2 cutoff.
     /// </summary>
     public const string ApplicationConnectionsSql = DarlingFinOpsApplicationConnectionsReader.ApplicationConnectionsSql;
 

@@ -15,10 +15,7 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// A themed, button-less tray balloon for resolved/cleared (and other informational) notifications.
-/// Ported from Lite's StyledBalloon (adapted only in namespace) so the two front ends render the same
-/// card. Shares <see cref="SnoozeBalloon"/>'s card chrome (background/border/severity icon) so a "Cleared"
-/// or "Resolved" toast looks like the snoozable condition cards rather than a plain Windows balloon.
+/// A themed, button-less tray balloon for resolved and cleared notifications, sharing <see cref="SnoozeBalloon"/>'s card chrome.
 /// </summary>
 public partial class StyledBalloon : UserControl
 {

@@ -19,28 +19,16 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Database Sizes / Storage Growth (parent + object-growth heatmap drill + index detail) /
-/// Optimization (idle databases + tempdb) reads — Lite's <c>LocalDataService.FinOps.StorageGrowth.cs</c>,
-/// <c>.Inventory.cs</c>, and <c>.IndexObjects.cs</c> storage halves ported to Postgres. The DuckDB SQL
-/// ports near-verbatim: the correlated <c>collection_time = (SELECT MAX(...))</c> latest-snapshot pattern,
-/// <c>EXCEPT</c>, <c>GREATEST</c>, <c>date_trunc('day', ...)</c>, and date subtraction all run identically
-/// on PG. The object-growth heatmap's two DuckDB commands (DuckDB returns one result set per command)
-/// become two pooled Npgsql commands. SQL kept in <c>public const</c> so tests pin it.
+/// FinOps Database Sizes, Storage Growth and Optimization reads, ported from Lite's <c>LocalDataService.FinOps.*</c> storage halves.
+/// The DuckDB SQL ports near-verbatim. The heatmap's two DuckDB commands become two pooled Npgsql commands.
+/// SQL is <c>public const</c> so tests pin it.
 ///
-/// <para><b>#4245: the one place the DuckDB port stops being verbatim.</b> DuckDB has no chunks, so a
-/// correlated <c>collection_time = (SELECT MAX(collection_time) ...)</c> costs DuckDB nothing extra to plan.
-/// On a <c>database_size_stats</c> hypertable it costs the PostgreSQL planner one subplan per retained
-/// chunk, unconditionally, because nothing in the query lets it exclude any chunk before walking it — the
-/// field measurement was 148 ms of planning against 2.6 ms of execution, over 71 chunks. The single-server
-/// "latest snapshot" reads below (<see cref="GetDatabaseSizeLatestAsync"/>, <see cref="GetDatabaseSizeSummaryAsync"/>,
-/// and <see cref="GetStorageGrowthAsync"/>'s current-size CTE) go through <see cref="DarlingFinOpsStorageGrowthReader.GetLatestDatabaseSizeSnapshotAsync"/>
-/// instead: a windowed probe the planner CAN bound, read as its own round trip so the snapshot's
-/// <c>collection_time</c> comes back as a literal value the main read can bind an equality to, rather than a
-/// subquery the planner must re-derive per chunk. <see cref="GetStorageGrowthAsync"/>'s 7-day-ago and
-/// 30-day-ago comparison points go through <see cref="DarlingFinOpsStorageGrowthReader.GetDatabaseSizeSnapshotAtOrBeforeAsync"/> instead — same
-/// two-step shape, but genuinely bounded above, since "at or before a past cutoff" is what they mean. A
-/// *latest* read must not carry that upper bound: nothing should hide a snapshot merely because the collector
-/// host's clock ran ahead of the reader's own <c>DateTime.UtcNow</c> (#4245 follow-up).</para>
+/// <para>#4245: the single-server "latest snapshot" reads (<see cref="GetDatabaseSizeLatestAsync"/>, <see cref="GetDatabaseSizeSummaryAsync"/>,
+/// and <see cref="GetStorageGrowthAsync"/>'s current-size CTE) do not use a correlated <c>collection_time = (SELECT MAX(...))</c>.
+/// On a hypertable the PostgreSQL planner builds one subplan per retained chunk for it. They go through
+/// <see cref="DarlingFinOpsStorageGrowthReader.GetLatestDatabaseSizeSnapshotAsync"/>, a bounded probe whose result binds as a literal.
+/// The 7-day and 30-day comparison points use <see cref="DarlingFinOpsStorageGrowthReader.GetDatabaseSizeSnapshotAtOrBeforeAsync"/>,
+/// bounded above. A latest read must not carry an upper bound, or a collector clock ahead of the reader's hides a snapshot.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -56,13 +44,10 @@ public sealed partial class ViewerDataService
     /// <summary>The unbounded fallback half of the latest snapshot probe; lives in <see cref="DarlingFinOpsStorageGrowthReader"/>.</summary>
     public const string DatabaseSizeLatestSnapshotFallbackProbeSql = DarlingFinOpsStorageGrowthReader.DatabaseSizeLatestSnapshotFallbackProbeSql;
 
-    /// <summary>Latest database size snapshot per file for one server, biggest files first (a capacity view —
-    /// you hunt the largest files, not browse alphabetically; files can interleave across databases by design).
-    /// The <c>total_size_mb DESC</c> lead is display-only and safe to change: the grid is the sole order-sensitive
-    /// consumer — the other two callers (<c>GetUtilizationEfficiencyAsync</c>'s free-space math and the dormant-DB
-    /// recommendation's cost share) only <c>Sum</c> the rows, and the "Allocated vs Used" chart is a separate read
-    /// (<c>GetDatabaseSizeSummaryAsync</c>). #5312: $3 is the saved database filter (a text[], NULL = every database). $1 server_id, $2 collection_time (resolved by
-    /// <see cref="DarlingFinOpsStorageGrowthReader.GetLatestDatabaseSizeSnapshotAsync"/> — see #4245 on the type doc).</summary>
+    /// <summary>Latest database size snapshot per file for one server, biggest files first (a capacity view, so files can
+    /// interleave across databases). The <c>total_size_mb DESC</c> lead is display-only: the other callers only <c>Sum</c> the rows.
+    /// $1 server_id, $2 collection_time (resolved by <see cref="DarlingFinOpsStorageGrowthReader.GetLatestDatabaseSizeSnapshotAsync"/>, #4245),
+    /// $3 the saved database filter (a text[], NULL = every database, #5312).</summary>
     public const string DatabaseSizeLatestSql = @"
 SELECT
     database_name,
@@ -85,13 +70,11 @@ AND   collection_time = $2
 AND   ($3::text[] IS NULL OR database_name = ANY($3))
 ORDER BY total_size_mb DESC NULLS LAST, database_name, file_type_desc, file_name";
 
-    /// <summary>#7174: the Database Sizes rows for <paramref name="databaseNames"/> (null or empty = every database), each with its
-    /// <see cref="DatabaseSizeRow.MonthlyCostShare"/> as its share of the SERVER's allocated size times the monthly cost. The grid is
-    /// narrowed by the saved database filter but the budget is the whole server's, so the total comes from the unfiltered snapshot:
-    /// dividing by the filtered total made one picked database cost 100% of the server. A file with no allocated size takes no share.
-    /// No cost (0 or less) leaves every share 0. The snapshot is resolved ONCE and both reads use it, so a size collection that
-    /// lands between the two reads cannot make a share come from two different snapshots. <paramref name="betweenReads"/> is a test
-    /// seam that runs after the rows are read and before the server total is.</summary>
+    /// <summary>The Database Sizes rows for <paramref name="databaseNames"/> (null or empty = every database, #7174), each with its
+    /// <see cref="DatabaseSizeRow.MonthlyCostShare"/> as its share of the SERVER's allocated size times the monthly cost. The total comes from
+    /// the unfiltered snapshot, because dividing by the filtered total made one picked database cost 100% of the server.
+    /// A file with no allocated size takes no share, and a cost of 0 or less leaves every share 0. The snapshot is resolved once so both
+    /// reads share it. <paramref name="betweenReads"/> is a test seam that runs after the rows are read and before the server total.</summary>
     public async Task<List<DatabaseSizeRow>> GetDatabaseSizeLatestWithCostShareAsync(
         int serverId, IReadOnlyList<string>? databaseNames, decimal monthlyCostUsd, Func<Task>? betweenReads = null,
         CancellationToken cancellationToken = default)
@@ -242,9 +225,9 @@ LIMIT $3";
     public const string StorageGrowthSql = DarlingFinOpsStorageGrowthReader.StorageGrowthSql;
 
     /// <summary>
-    /// One row per database (the Storage Growth grid, which also lists the databases the table and index heatmap's picker offers).
-    /// #5312: <paramref name="databaseNames"/> is the saved database filter; null or empty is every database. The rows are narrowed after the
-    /// read, by the same exact-name rule as the SQL clause <c>database_name = ANY(filter)</c>, so a NULL database never matches a filter.
+    /// One row per database (the Storage Growth grid, which also feeds the heatmap's database picker).
+    /// <paramref name="databaseNames"/> is the saved database filter (#5312), null or empty for every database. Rows are narrowed
+    /// after the read by the same exact-name rule as <c>database_name = ANY(filter)</c>, so a NULL database never matches.
     /// </summary>
     public async Task<List<StorageGrowthRow>> GetStorageGrowthAsync(int serverId, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
     {
@@ -272,10 +255,8 @@ LIMIT $3";
     public const string ObjectGrowthSeriesSql = DarlingFinOpsStorageGrowthReader.ObjectGrowthSeriesSql;
 
     /// <summary>
-    /// Object-growth heatmap data for a single database (#1138 §3A): the ranked top-N summary rows and the
-    /// long-form daily reserved-MB samples (pivoted to a matrix by FinOpsHeatmapBuilder), each sample's Day one calendar day of
-    /// <paramref name="dayZone"/>: the selected time display's zone on the server's clock (<see cref="DisplayDayZoneAsync"/>), so the
-    /// heatmap's columns read in the same clock as every other time on the page.
+    /// Object-growth heatmap data for one database (#1138): the ranked top-N summary rows and the long-form daily reserved-MB samples.
+    /// Each sample's Day is one calendar day of <paramref name="dayZone"/> (<see cref="DisplayDayZoneAsync"/>), the clock the rest of the page uses.
     /// </summary>
     public async Task<(List<ObjectSizeGrowthRow> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
         int serverId, string databaseName, TimeZoneInfo dayZone, int daysBack = 30, int topN = 20, CancellationToken cancellationToken = default)
