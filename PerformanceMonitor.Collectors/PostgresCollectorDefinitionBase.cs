@@ -9,22 +9,15 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Base for collector definitions whose query text is PostgreSQL — including Amazon Aurora
-/// PostgreSQL. Exists for exactly one reason: <see cref="TargetEngine"/> is sealed to
-/// <see cref="CollectorTargetEngine.PostgreSql"/> here, so a Postgres definition cannot forget to
-/// declare its dialect.
-/// <para>That footgun is otherwise real and silent. <see cref="ICollectorSchemaInfo.TargetEngine"/>
-/// defaults to <see cref="CollectorTargetEngine.SqlServer"/> — deliberately, so the 41 existing
-/// definitions needed no edit — which means a new Postgres definition that derived from
-/// <see cref="CollectorDefinitionBase{TRow}"/> and omitted the override would be advertised as T-SQL
-/// and dispatched at SQL Server targets, where its query would fail every cycle. Deriving from this
-/// class instead makes the dialect structural rather than a line someone has to remember.</para>
-/// <para>Everything else is inherited unchanged: <see cref="CollectorDefinitionBase{TRow}.AppliesTo"/>
-/// stays available for gating WITHIN Postgres (server version floors, Aurora-only surfaces, whether
-/// an extension is installed), because the engine check is composed on top by
+/// Base for collector definitions whose query text is PostgreSQL, Amazon Aurora PostgreSQL included.
+/// <see cref="TargetEngine"/> is sealed to <see cref="CollectorTargetEngine.PostgreSql"/> so a definition cannot forget its
+/// dialect: <see cref="ICollectorSchemaInfo.TargetEngine"/> defaults to <see cref="CollectorTargetEngine.SqlServer"/>, and a
+/// Postgres definition derived from <see cref="CollectorDefinitionBase{TRow}"/> that omitted the override would be
+/// dispatched at SQL Server targets and fail every cycle.
+/// <para>Everything else is inherited: <see cref="CollectorDefinitionBase{TRow}.AppliesTo"/> still gates WITHIN Postgres
+/// (version floors, Aurora-only surfaces, extensions), and the engine check is composed on top by
 /// <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>.</para>
 /// </summary>
-/// <typeparam name="TRow">The definition's row type.</typeparam>
 public abstract class PostgresCollectorDefinitionBase<TRow> : CollectorDefinitionBase<TRow>
 {
     /// <summary>

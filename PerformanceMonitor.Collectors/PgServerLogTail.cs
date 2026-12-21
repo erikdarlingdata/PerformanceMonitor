@@ -14,112 +14,60 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The self-hosted route's log TAILER, made explicit (#3601): the two CTEs every <c>pg_read_file</c> log
-/// reader opens with — find the CURRENT log file, read its last <see cref="TailBytes"/>.
+/// The self-hosted route's log tailer (#3601): the two CTEs every <c>pg_read_file</c> log reader opens with.
+/// They find the CURRENT log file and read its last <see cref="TailBytes"/>.
+/// Each consumer's <c>QueryText</c> stays a compile-time constant, which the collector base relies on.
 ///
-/// <para><b>Why this is a type and not three copies.</b> <see cref="PgPlanCaptureCollector"/> and
-/// <see cref="PgDeadlocksCollector"/> each carried this text inline and identical, and the log-event
-/// pipeline would have been the third copy. The shared part of every log reader on this route IS these two
-/// CTEs — which file, how much of it, gated on what — and the per-family part is only what each reader does
-/// with <c>tail.body</c> afterwards: a <c>regexp_matches</c> for one block shape, or the whole body handed
-/// to the classifier. Spelling the shared part once is what lets a fourth family arrive as an addition
-/// rather than as a fourth copy of a paragraph about <c>log_directory</c>.</para>
+/// <para><c>pg_ls_logdir()</c> finds the current file because <c>log_filename</c> is a strftime pattern.
+/// <c>pg_ls_logdir()</c> returns names relative to <c>log_directory</c> and <c>pg_read_file</c> resolves a relative
+/// path against the data directory, so <c>current_setting('log_directory')</c> is right for relative and absolute
+/// settings. A hardcoded <c>'log/'</c> raises 58P01 elsewhere (#3410). The read offset is
+/// <c>greatest(size - TailBytes, 0)</c>.</para>
 ///
-/// <para><b>Constants, not a method, so every consumer's <c>QueryText</c> stays a compile-time constant</b>
-/// — which the collector base relies on. The SQL each collector ships is therefore byte-for-byte what it
-/// shipped before this type existed; the pins that read <c>BuildQuery</c>'s text see no change.</para>
+/// <para><c>newest</c> excludes <c>.csv</c> and <c>.json</c> siblings (#3997). Those files carry the same content
+/// and can share the same whole-second mtime, so <c>ORDER BY modification DESC LIMIT 1</c> alone can return
+/// either, and no parser here reads them. The filter mirrors <c>StoreLogSweep.IsStderrLogFile</c>. A rotation ties
+/// the same way (#4719), so <c>newest</c> orders by <c>modification DESC, name DESC</c>. Name DESC is a safe tiebreak
+/// only where <c>log_filename</c> sorts chronologically (default <c>postgresql-%Y-%m-%d_%H%M%S</c>, RDS
+/// <c>postgresql.log.YYYY-MM-DD-HH</c>), so keep it behind modification.</para>
 ///
-/// <para><b>What the two CTEs decide, in order.</b> <c>pg_ls_logdir()</c> finds the CURRENT file rather than
-/// a configured name, because <c>log_filename</c> is a strftime pattern and the real name is only knowable
-/// by asking. The DIRECTORY is asked for on the same grounds: <c>pg_ls_logdir()</c> returns bare names
-/// relative to <c>log_directory</c>, and <c>pg_read_file</c> resolves a relative path against the data
-/// directory, so <c>current_setting('log_directory')</c> is right in both regimes — a relative setting
-/// concatenates to a path under the data directory, and an absolute one resolves as itself and is readable,
-/// because <c>pg_read_file</c> admits an absolute path under <c>log_directory</c> even when that sits
-/// outside the data directory. Hardcoding <c>'log/'</c> is correct only where the setting holds its default,
-/// and elsewhere raises 58P01 for the file this same query just listed (#3410). The tail is read from a
-/// negative offset via <c>greatest(size - TailBytes, 0)</c>, so a fresh small log is read whole and a large
-/// one from its end.</para>
+/// <para><c>pg_current_logfile(format)</c> (PostgreSQL 10+, EXECUTE granted to <c>pg_monitor</c>) names the file the
+/// logging collector is writing, and <c>newest</c> orders that name first (#12102). The mtime guess is the fallback
+/// when the function answers NULL or the named file is not listed. PostgreSQL checks EXECUTE when the statement
+/// starts, even inside an untaken <c>CASE</c> branch, so <see cref="WithResume"/> sends this text only when
+/// <see cref="CollectorContext.PgCurrentLogFileGranted"/> is true (<see cref="PgCurrentLogFileCapability"/>) and
+/// otherwise swaps each call for NULL.</para>
 ///
-/// <para><b><c>newest</c> excludes <c>.csv</c> and <c>.json</c> siblings</b> (#3997). A target whose
-/// <c>log_destination</c> includes <c>csvlog</c> or <c>jsonlog</c> writes every message to a second file
-/// beside the stderr one — measured live, same second, same content, name unchanged but for the suffix
-/// (<c>postgresql-2026-09-23_070937.log</c> and <c>...csv</c>). <c>pg_ls_logdir()</c>'s <c>modification</c>
-/// is a stat mtime with no ordering guarantee between two files written the same instant, so
-/// <c>ORDER BY modification DESC LIMIT 1</c> alone can return either sibling — measured: both files above
-/// carry the identical mtime. Every consumer's parser matches the stderr line shape (<c>log_line_prefix</c>
-/// followed by a severity label); a csvlog record is comma-delimited and a jsonlog record opens with
-/// <c>{</c>, so a cycle that picked either sibling read nothing a parser recognises and reported a quiet
-/// target instead of a wrong one. The filter mirrors <c>StoreLogSweep.IsStderrLogFile</c> — the store's own
-/// log sweep made the identical call for the identical reason — so there is one rule for "is this file
-/// stderr-format" rather than two that could drift. The same tie decides a rotation (#4719): a size or age
-/// rotation puts the outgoing file's last write and the incoming file's first write in the same whole second,
-/// and <c>ORDER BY modification DESC LIMIT 1</c> alone could return the OUTGOING file, which the tail then
-/// treated as current, reading nothing new until the new file's mtime moved to a later second. So every
-/// <c>newest</c> orders by <c>modification DESC, name DESC</c>:
-/// name DESC is only a safe tiebreak where log_filename sorts chronologically (default postgresql-%Y-%m-%d_%H%M%S, RDS postgresql.log.YYYY-MM-DD-HH).
-/// Keep it strictly a tiebreak behind modification, never the primary order.
-/// Where a pattern doesn't sort by time a tie was already a coin flip, so nothing gets worse, and
-/// <c>StoreLogSweep</c> breaks ties on name the same way (its listing runs oldest first: <c>l.modification, l.name</c>).</para>
+/// <para><c>newest</c> lists nothing unless <c>log_destination</c> includes <c>stderr</c> (#4019). Without it any
+/// remaining <c>.log</c> file is stale. An empty <c>newest</c> sends the query to <see cref="NoStderrLogFileMarkerSql"/>'s
+/// named refusal. The value is compared case-insensitively with spaces removed, since PostgreSQL accepts
+/// <c>'Stderr, CSVlog'</c>.</para>
 ///
-/// <para><b>The server's own answer picks the file when it gives one</b> (#12102). <c>pg_current_logfile(format)</c> (PostgreSQL 10 or later,
-/// EXECUTE granted to <c>pg_monitor</c>) names the file the logging collector is writing right now for <c>stderr</c>, <c>csvlog</c> or
-/// <c>jsonlog</c>. The <c>cur</c> CTE reads it, drops the directory part, and <c>newest</c> orders that name first. The modification-time
-/// guess stays as the fallback: it decides when the function answers NULL and when the named file is not in the listing. The call sits
-/// inside a <c>CASE</c> on <c>logging_collector</c>, but PostgreSQL checks EXECUTE when the statement starts, not when the branch runs
-/// (measured: a login without it gets 42501 with <c>has_function_privilege</c> as the guard). So <see cref="WithResume"/> sends this text only
-/// when <see cref="CollectorContext.PgCurrentLogFileGranted"/> is true (<see cref="PgCurrentLogFileCapability"/>, its own probe statement),
-/// and otherwise swaps each call for a NULL, which is the listing-only pick the tail used before #12102. The guess is wrong for a file name pattern that does not sort by time, or when an older file was written to after the
-/// current one, because the newest mtime is then not the current file.</para>
+/// <para>The listing is gated on <c>logging_collector</c> (#3410): off means the log directory may not exist, and
+/// 58P01 every cycle on a deliberate configuration is the wrong report. The predicate is pseudoconstant, so
+/// <c>pg_ls_logdir()</c> never runs when it is false. <see cref="LoggingCollectorOffMarkerSql"/> is the
+/// <c>UNION ALL</c> marker arm each consumer appends, and <c>ReadAsync</c> turns it into
+/// <see cref="PgLoggingCollectorOffException"/>, a named non-fatal skip.</para>
 ///
-/// <para><b>And <c>newest</c> lists nothing unless <c>log_destination</c> includes <c>stderr</c></b> (#4019).
-/// Without stderr as a destination, whatever <c>.log</c> file the directory still holds is stale: the
-/// syslogger's one-off "ending log output to stderr" file, or output from before the setting changed. Reading
-/// it every cycle showed a quiet target, or a refusal about that stale file's timestamps. An empty
-/// <c>newest</c> sends the query to <see cref="NoStderrLogFileMarkerSql"/>'s named refusal instead. The value
-/// is compared case-insensitively with spaces removed, since PostgreSQL accepts <c>'Stderr, CSVlog'</c>.</para>
+/// <para><see cref="NoStderrLogFileMarkerSql"/> is the second marker arm (#3997), true when the collector is on and
+/// <c>newest</c> is empty. It becomes <see cref="PgNoStderrLogFileException"/>. The two markers are mutually exclusive
+/// because one needs the setting off and the other on.</para>
 ///
-/// <para><b>The listing is GATED on <c>logging_collector</c></b> (#3410): off means the server logs to
-/// stderr, the log directory may legitimately not exist, and 58P01 every cycle on a deliberate
-/// configuration is the wrong report. The predicate is pseudoconstant, so the planner enforces it as a
-/// one-time filter and <c>pg_ls_logdir()</c> never runs when it is false. The gate carries a MARKER ROW out
-/// the other side — <see cref="LoggingCollectorOffMarkerSql"/> is the <c>UNION ALL</c> arm each consumer
-/// appends in its own column shape — and the consumer's <c>ReadAsync</c> turns it into
-/// <see cref="PgLoggingCollectorOffException"/>, the named non-fatal skip that keeps "off" from reading as
-/// a quiet server.</para>
-///
-/// <para><b>A second, narrower gap gets the same treatment</b> (#3997): <c>logging_collector</c> can be ON
-/// with <c>log_destination</c> configured as <c>csvlog</c> alone, with <c>newest</c> coming back with
-/// literally nothing in it. <see cref="NoStderrLogFileMarkerSql"/> is the second <c>UNION ALL</c> arm every
-/// consumer appends, true exactly when that happens while the collector is otherwise on, and each consumer's
-/// <c>ReadAsync</c> turns it into <see cref="PgNoStderrLogFileException"/> — the same named-skip treatment as
-/// the collector-off case, and for the same reason: silently reading zero rows here is indistinguishable from
-/// a target with nothing to report. Never satisfied at the same time as
-/// <see cref="LoggingCollectorOffMarkerSql"/> — one requires the setting to be off, the other requires it to
-/// be on — so a consumer's two marker checks are mutually exclusive by construction, not by convention. Its
-/// own remarks measure exactly how narrow "literally nothing in it" is in practice, and #4019 is the open
-/// question that measurement raised.</para>
-///
-/// <para><b>It is a resume marker with a line-aligned overlap</b> (#4699). A consumer that keeps a marker
-/// under <see cref="ResumeStateKey"/> passes the file and byte offset the previous read reached; this read finishes that
-/// file from the offset (the last <see cref="TailBytes"/> when the backlog is larger), then reads the newest file, so
-/// lines written before a rotation are collected. The next offset is the first line start inside the last
-/// <see cref="ResumeOverlapBytes"/> read, so a cut entry is whole in the next read; the identity hashes dedupe the
-/// overlap. Loss-free up to (<see cref="TailBytes"/> minus the overlap) of log per interval; beyond that, and when the
-/// marked file is gone or recycled, the read says so on the collection-log row (<see cref="BytesSkippedMeasurement"/>,
-/// <see cref="FilesSkippedByRotationMeasurement"/>, <see cref="ResumeFileMissingMeasurement"/>,
-/// <see cref="ResumeFileRecycledMeasurement"/>). With no marker (first contact, or a consumer that has not adopted
-/// one) the read is the last <see cref="TailBytes"/> of the newest file. The csvlog and jsonlog twins do the same under their own keys
-/// (<see cref="ResumeStateKeyCsv"/>, <see cref="ResumeStateKeyJson"/>). The managed route (<c>RdsLogSource</c>) keeps its own resume marker.
-/// Every consumer of this tail re-reads the overlap on purpose, so every consumer needs an identity column
-/// its reads can dedupe on — <c>deadlock_hash</c>, <c>plan_hash</c>, <c>raw_line_hash</c>.</para>
+/// <para>A consumer that keeps a marker under <see cref="ResumeStateKey"/> passes the file and byte offset the
+/// previous read reached (#4699). The read finishes that file from the offset (the last <see cref="TailBytes"/> when
+/// the backlog is larger), then reads the newest file. The next offset is the first line start inside the last
+/// <see cref="ResumeOverlapBytes"/>, so a cut entry is whole next time, and the identity hashes dedupe the overlap.
+/// Every consumer therefore needs an identity column (<c>deadlock_hash</c>, <c>plan_hash</c>, <c>raw_line_hash</c>).
+/// Skipped bytes, skipped files and a missing or recycled marker file are reported on the collection-log row
+/// (<see cref="BytesSkippedMeasurement"/>, <see cref="FilesSkippedByRotationMeasurement"/>,
+/// <see cref="ResumeFileMissingMeasurement"/>, <see cref="ResumeFileRecycledMeasurement"/>). With no marker the read is
+/// the last <see cref="TailBytes"/> of the newest file. The csvlog and jsonlog twins use <see cref="ResumeStateKeyCsv"/>
+/// and <see cref="ResumeStateKeyJson"/>. The managed route (<c>RdsLogSource</c>) keeps its own marker.</para>
 /// </summary>
 public static class PgServerLogTail
 {
     /// <summary>
-    /// How much of the log tail to read per cycle. Bounded because the file can reach hundreds of megabytes
-    /// — #2565 measured 772 MB in twenty seconds at capture-everything — and reading it whole would turn a
-    /// monitoring collector into the server's biggest reader. See the type header for what the bound costs.
+    /// How much of the log tail to read per cycle. Bounded because the file can reach hundreds of megabytes (#2565).
     /// </summary>
     public const int TailBytes = 4 * 1024 * 1024;
 
@@ -211,10 +159,7 @@ public static class PgServerLogTail
     public const string EncodingRefusalSqlState = "22021";
 
     /// <summary>
-    /// How far a text read's start is moved forward, one byte at a time, after PostgreSQL refuses it with
-    /// <see cref="EncodingRefusalSqlState"/> (#4735). A read with no saved position starts <see cref="TailBytes"/>
-    /// before the end of the file, and that byte can be inside a multi-byte character. A UTF-8 character has at
-    /// most three continuation bytes, so a start moved by 1, 2 and 3 bytes reaches a character boundary.
+    /// <see cref="TailBytes"/> spelled for splicing into SQL, so every consumer's query stays a compile-time constant.
     /// </summary>
     public const int MaxSplitCharacterShift = 3;
 
@@ -226,9 +171,9 @@ public static class PgServerLogTail
         !binaryRoute && string.Equals(sqlState, EncodingRefusalSqlState, StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether a text read that PostgreSQL refused is worth repeating from a start moved one byte further
-    /// (#4735): the refusal is the encoding one, fewer than <see cref="MaxSplitCharacterShift"/> shifts have been
-    /// tried, and the read was the text route.
+    /// How far a text read's start moves forward, one byte at a time, after PostgreSQL refuses it with
+    /// <see cref="EncodingRefusalSqlState"/> (#4735). The default start is <see cref="TailBytes"/> before the end and can
+    /// split a multi-byte character. UTF-8 has at most three continuation bytes, so shifts of 1, 2 and 3 reach a boundary.
     /// </summary>
     public static bool ShouldRetryFromLaterStart(string? sqlState, int shift, bool binaryRoute) =>
         shift < MaxSplitCharacterShift && IsEncodingRefusal(sqlState, binaryRoute);
@@ -324,10 +269,9 @@ public static class PgServerLogTail
     }
 
     /// <summary>
-    /// The same recognition and measurements as the four-argument overload, but the marker is RETURNED in
-    /// <paramref name="nextMarker"/> (null when the row was malformed) instead of staged, so the reader stages it
-    /// itself after its loop. The marker always advances, whether or not the row limit cut the match set. The
-    /// marker text is the <see cref="ResumeStateKey"/> value format, in one place.
+    /// The same recognition and measurements as the four-argument overload, but the marker is returned in
+    /// <paramref name="nextMarker"/> (null when the row was malformed) and the reader stages it after its loop. The marker
+    /// always advances, whether or not the row limit cut the match set.
     /// </summary>
     public static bool TryConsumeResumeRow(string? text, bool fillColumnIsNull, CollectorContext context, out string? nextMarker)
     {
@@ -390,8 +334,7 @@ public static class PgServerLogTail
 
     /// <summary>
     /// The opening CTEs (<c>params</c> through <c>resume</c>, ending in <c>tail</c> and <c>resume</c>). A consumer's query is
-    /// <c>WITH</c> + this + its own <c>SELECT ... FROM tail</c>. Ends without a trailing comma or newline,
-    /// so the consumer's text follows as <c>)\nSELECT</c> exactly as it did inline.
+    /// <c>WITH</c> + this + its own <c>SELECT ... FROM tail</c>. It has no trailing comma or newline.
     /// </summary>
     public const string TailCteSql = @"
 WITH params AS (
@@ -466,13 +409,10 @@ resume AS (
 )";
 
     /// <summary>
-    /// The binary-route twin of <see cref="TailCteSql"/> (#4046 part 1c): the same file, the same offsets,
-    /// the same gates — <c>pg_read_binary_file</c> in place of <c>pg_read_file</c>, returning <c>bytea</c>
-    /// instead of <c>text</c>. A consumer sends this text INSTEAD OF <see cref="TailCteSql"/>, never both
-    /// in one statement — <see cref="PgReadBinaryFileCapability"/>'s doc comment says why a <c>CASE</c>
-    /// cannot pick between them at runtime — and only once <see cref="PgReadBinaryFileCapability.IsGrantedAsync"/>
-    /// finds the grant. Kept as an independent literal rather than built from a shared fragment with
-    /// <see cref="TailCteSql"/>, so a change here can never alter the byte-for-byte pin on that constant.
+    /// The binary-route twin of <see cref="TailCteSql"/> (#4046): <c>pg_read_binary_file</c> returns <c>bytea</c>. A consumer
+    /// sends it instead of <see cref="TailCteSql"/>, never both, once <see cref="PgReadBinaryFileCapability.IsGrantedAsync"/>
+    /// finds the grant (see <see cref="PgReadBinaryFileCapability"/> for why a <c>CASE</c> cannot choose). It is an
+    /// independent literal so a change here cannot alter the byte-for-byte pin on <see cref="TailCteSql"/>.
     /// </summary>
     public const string TailCteBinarySql = @"
 WITH params AS (
@@ -545,16 +485,10 @@ resume AS (
 )";
 
     /// <summary>
-    /// The csvlog twin of <see cref="TailCteSql"/> (#4053 part a1b): the same file, the same offsets, the
-    /// same <c>logging_collector</c> gate — but <c>newest</c> requires <c>'csvlog' = ANY(...)</c> in
-    /// <c>log_destination</c> instead of <c>'stderr'</c>, and selects the newest <c>name ~* '\.csv$'</c>
-    /// sibling instead of excluding it. Sent by <see cref="PgLogEventsCollector"/> alone, in place of
-    /// <see cref="TailCteSql"/>, once <see cref="CollectorContext.PgLogUsesCsvlog"/> says the target's
-    /// <c>log_destination</c> includes <c>csvlog</c> — the deadlock and plan-capture collectors still
-    /// open only with the stderr twin above, and this constant is theirs to ignore. Kept as an
-    /// independent literal rather than built from a shared fragment with <see cref="TailCteSql"/>, for the
-    /// same reason <see cref="TailCteBinarySql"/> is: a change here can never alter the byte-for-byte pin
-    /// on the stderr twins.
+    /// The csvlog twin of <see cref="TailCteSql"/> (#4053): <c>newest</c> requires <c>'csvlog' = ANY(...)</c> in
+    /// <c>log_destination</c> and selects the newest <c>name ~* '\.csv$'</c> file. Only <see cref="PgLogEventsCollector"/>
+    /// sends it, once <see cref="CollectorContext.PgLogUsesCsvlog"/> is set. It is an independent literal so a change here
+    /// cannot alter the byte-for-byte pin on the stderr twins.
     /// </summary>
     public const string TailCsvCteSql = @"
 WITH params AS (
@@ -629,10 +563,8 @@ resume AS (
 )";
 
     /// <summary>
-    /// The binary-route twin of <see cref="TailCsvCteSql"/> (#4053 part a1b), the same shape
-    /// <see cref="TailCteBinarySql"/> is to <see cref="TailCteSql"/>: <c>pg_read_binary_file</c> in place
-    /// of <c>pg_read_file</c>, sent only once <see cref="PgReadBinaryFileCapability.IsGrantedAsync"/> finds
-    /// the grant.
+    /// The binary-route twin of <see cref="TailCsvCteSql"/> (#4053), sent only once
+    /// <see cref="PgReadBinaryFileCapability.IsGrantedAsync"/> finds the grant.
     /// </summary>
     public const string TailCsvCteBinarySql = @"
 WITH params AS (
@@ -705,16 +637,11 @@ resume AS (
 )";
 
     /// <summary>
-    /// The jsonlog twin of <see cref="TailCteSql"/> (#4053 part a2): the same file, the same offsets, the
-    /// same <c>logging_collector</c> gate — but <c>newest</c> requires <c>'jsonlog' = ANY(...)</c> in
-    /// <c>log_destination</c> instead of <c>'stderr'</c>, and selects the newest <c>name ~* '\.json$'</c>
-    /// sibling instead of excluding it. Sent by <see cref="PgLogEventsCollector"/> alone, in place of
-    /// <see cref="TailCteSql"/> and <see cref="TailCsvCteSql"/> both, once
-    /// <see cref="CollectorContext.PgLogUsesJsonlog"/> says the target's <c>log_destination</c> includes
-    /// <c>jsonlog</c> — jsonlog wins over csvlog when both are configured (<see cref="PgLogFormatCapability"/>'s
-    /// own remarks say why). Kept as an independent literal rather than built from a shared fragment with
-    /// <see cref="TailCteSql"/> or <see cref="TailCsvCteSql"/>, for the same reason <see cref="TailCteBinarySql"/>
-    /// is: a change here can never alter the byte-for-byte pin on the other twins.
+    /// The jsonlog twin of <see cref="TailCteSql"/> (#4053): <c>newest</c> requires <c>'jsonlog' = ANY(...)</c> in
+    /// <c>log_destination</c> and selects the newest <c>name ~* '\.json$'</c> file. Only <see cref="PgLogEventsCollector"/>
+    /// sends it, once <see cref="CollectorContext.PgLogUsesJsonlog"/> is set. jsonlog wins over csvlog when both are
+    /// configured (see <see cref="PgLogFormatCapability"/>). It is an independent literal so a change here cannot alter
+    /// the byte-for-byte pin on the other twins.
     /// </summary>
     public const string TailJsonCteSql = @"
 WITH params AS (
@@ -789,10 +716,8 @@ resume AS (
 )";
 
     /// <summary>
-    /// The binary-route twin of <see cref="TailJsonCteSql"/> (#4053 part a2), the same shape
-    /// <see cref="TailCteBinarySql"/> is to <see cref="TailCteSql"/>: <c>pg_read_binary_file</c> in place
-    /// of <c>pg_read_file</c>, sent only once <see cref="PgReadBinaryFileCapability.IsGrantedAsync"/> finds
-    /// the grant.
+    /// The binary-route twin of <see cref="TailJsonCteSql"/> (#4053), sent only once
+    /// <see cref="PgReadBinaryFileCapability.IsGrantedAsync"/> finds the grant.
     /// </summary>
     public const string TailJsonCteBinarySql = @"
 WITH params AS (
@@ -865,42 +790,32 @@ resume AS (
 )";
 
     /// <summary>
-    /// The predicate the marker arm carries: true exactly when the gate above has refused to list. Each
-    /// consumer appends <c>UNION ALL SELECT &lt;marker in its own columns&gt; WHERE</c> + this, because the
-    /// marker row has to match the consumer's column list and there is no column-agnostic way to say so.
+    /// The predicate the marker arm carries: true when the gate above refused to list. Each consumer appends
+    /// <c>UNION ALL SELECT &lt;marker in its own columns&gt; WHERE</c> + this, because the marker row must match the
+    /// consumer's column list.
     /// </summary>
     public const string LoggingCollectorOffMarkerSql =
         "pg_catalog.current_setting('logging_collector') <> 'on'";
 
     /// <summary>
-    /// The predicate the second marker arm carries (#3997): true exactly when <c>logging_collector</c> is on
-    /// — so <see cref="LoggingCollectorOffMarkerSql"/> is false — and <c>newest</c> came back empty.
-    ///
-    /// <para><b>The setting decides, not the directory (#4019).</b> <c>newest</c> is empty whenever
-    /// <c>log_destination</c> lacks <c>stderr</c>, because <see cref="TailCteSql"/> checks the setting before it
-    /// lists anything. A directory alone can't answer it: the syslogger writes one small "ending log output to
-    /// stderr" file the moment it determines stderr is not a destination (170 bytes on a fresh 18.6 target
-    /// started with <c>log_destination = 'csvlog'</c>), and a target that ever had stderr keeps its old
-    /// <c>.log</c> files. When only the directory decided, <c>newest</c> found that stale file, this marker
-    /// almost never fired, and the collectors read the file every cycle as a quiet target, or refused it for its
-    /// old timestamps' zone. Reading the setting is exact where a file size or a match on the file's text would
-    /// guess, and the text is also translated under a non-English <c>lc_messages</c>. Emptiness still covers a
-    /// directory that holds nothing but csvlog output while <c>stderr</c> is configured.</para>
-    ///
-    /// <para>References <c>newest</c> rather than re-listing the directory, so a target where
-    /// <c>pg_ls_logdir()</c> is itself expensive is not asked twice, and so the two markers read from the exact
-    /// same listing. Each consumer appends <c>UNION ALL SELECT &lt;marker in its own columns&gt; WHERE</c> +
-    /// this, the same shape as the marker above.</para>
+    /// The predicate the second marker arm carries (#3997): <c>logging_collector</c> is on (so
+    /// <see cref="LoggingCollectorOffMarkerSql"/> is false) and <c>newest</c> came back empty.
+    /// <para>The setting decides, not the directory (#4019). <c>newest</c> is empty whenever <c>log_destination</c> lacks
+    /// <c>stderr</c>, because <see cref="TailCteSql"/> checks the setting first. A directory cannot answer it: the
+    /// syslogger writes one small "ending log output to stderr" file when stderr is not a destination, and a target that
+    /// once had stderr keeps its old <c>.log</c> files. The file text is also translated under a non-English
+    /// <c>lc_messages</c>.</para>
+    /// <para>It references <c>newest</c> instead of listing the directory again, so an expensive <c>pg_ls_logdir()</c> runs
+    /// once and both markers read the same listing. Each consumer appends it as for the marker above.</para>
     /// </summary>
     public const string NoStderrLogFileMarkerSql =
         "pg_catalog.current_setting('logging_collector') = 'on' AND NOT EXISTS (SELECT 1 FROM newest)";
 
     /// <summary>
-    /// The target's own <c>log_timezone</c>, which a consumer that reads each line's zone selects beside the text
-    /// (#4046), in the same statement, so the setting and the tail are one read. When it renders UTC
-    /// (<see cref="PgDeadlockLogParser.IsUtcLogTimezoneSetting"/>), a line stamped in another zone is not the server's
-    /// own, and the reader skips and counts it instead of refusing the target. The marker arms carry NULL in its
-    /// place, and a NULL keeps today's refusal. Plan capture reads no zone and does not select it.
+    /// The target's own <c>log_timezone</c>, selected beside the text (#4046) so the setting and the tail are one read.
+    /// When it renders UTC (<see cref="PgDeadlockLogParser.IsUtcLogTimezoneSetting"/>), a line stamped in another zone is
+    /// not the server's own, and the reader skips and counts it instead of refusing the target. The marker arms carry NULL,
+    /// which keeps the refusal. Plan capture reads no zone and does not select it.
     /// </summary>
     public const string LogTimezoneSql = "pg_catalog.current_setting('log_timezone')";
 
@@ -917,9 +832,8 @@ resume AS (
     }
 
     /// <summary>
-    /// The current row's <see cref="LogTimezoneSql"/> column as written, at <paramref name="ordinal"/>, or null for a
-    /// marker row, a NULL, or a reader without the column (#6866). What the server check of a named local zone is
-    /// given as the zone to render in.
+    /// The current row's <see cref="LogTimezoneSql"/> column at <paramref name="ordinal"/> as written, or null for a
+    /// marker row, a NULL, or a reader without the column (#6866).
     /// </summary>
     public static string? LogTimezoneSetting(DbDataReader reader, int ordinal)
     {
@@ -928,21 +842,16 @@ resume AS (
     }
 
     /// <summary>
-    /// The target's own <c>log_line_prefix</c>, selected beside the tail body the same way
-    /// <see cref="LogTimezoneSql"/> already is (#4501): a consumer that reads each line's label passes it to
-    /// <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> so the forgery rule can use the prefix's own
-    /// separator instead of the fallback. <c>true</c> as the second argument to <c>current_setting</c> is
-    /// belt-and-suspenders — <c>log_line_prefix</c> is a core GUC that always exists — but costs nothing and
-    /// matches the readiness collector's own read of the same setting.
+    /// The target's own <c>log_line_prefix</c>, selected beside the tail body (#4501). A consumer passes it to
+    /// <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> so the forgery rule uses the prefix's own separator. The
+    /// <c>true</c> argument to <c>current_setting</c> makes a missing setting return NULL instead of raising.
     /// </summary>
     public const string LogLinePrefixSql = "pg_catalog.current_setting('log_line_prefix', true)";
 
     /// <summary>
-    /// The current row's <see cref="LogLinePrefixSql"/> column, at <paramref name="ordinal"/>, or null when the
-    /// row is a marker row (NULL there), the setting itself is unset, or the reader carries no such column at
-    /// all — the last case is every fixture and test double built before #4501, which this keeps working:
-    /// <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> treats a null prefix as "not collected" and falls back
-    /// to the rule with no separator check.
+    /// The current row's <see cref="LogLinePrefixSql"/> column at <paramref name="ordinal"/>, or null for a marker row,
+    /// an unset setting, or a reader without the column. <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> treats null as
+    /// "not collected" and falls back to the rule with no separator check.
     /// </summary>
     public static string? LogLinePrefix(DbDataReader reader, int ordinal)
     {
@@ -954,8 +863,7 @@ resume AS (
 
     /// <summary>
     /// The count a consumer records on its collection-log row when a read skipped lines as not the server's own
-    /// (#4046, <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/>); <see cref="ForeignZoneLinesNote"/>
-    /// says what it counts.
+    /// (#4046, <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/>).
     /// </summary>
     public const string ForeignZoneLinesMeasurement = "foreign_zone_lines_skipped";
 

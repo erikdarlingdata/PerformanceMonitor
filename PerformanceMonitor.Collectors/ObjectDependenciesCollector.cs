@@ -16,26 +16,28 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The dependency list of each database (#8784 part 2), once a day: which objects each view, module and trigger names in its definition,
-/// from <c>sys.sql_expression_dependencies</c>. <c>get_object_usage</c> walks it from everything Query Store shows in use, so a view used only
-/// through another view, or through an inline function, is not called unused: neither leaves its own name in any statement's text.
+/// The dependency list of each database (#8784 part 2), once a day: which objects each view, module and trigger names in its
+/// definition, from <c>sys.sql_expression_dependencies</c>. <c>get_object_usage</c> walks it from everything Query Store
+/// shows in use, so a view used only through another view or an inline function is not called unused: neither leaves its
+/// own name in any statement's text.
 ///
-/// <para><b>Which databases</b> are <see cref="IndexObjectStatsCollector"/>'s, as for <see cref="ObjectInventoryCollector"/>: its enumeration
-/// statement is reused as it is, and the host resolves this collector's #3477 scope through <see cref="DatabaseScopeFilter.ScopeOwner"/>.</para>
+/// <para>Databases are <see cref="IndexObjectStatsCollector"/>'s, as for <see cref="ObjectInventoryCollector"/>: its
+/// enumeration statement is reused, and the host resolves this collector's #3477 scope through
+/// <see cref="DatabaseScopeFilter.ScopeOwner"/>.</para>
 ///
-/// <para><b>Which rows.</b> Object-to-object references (<c>referencing_class</c> and <c>referenced_class</c> 1) from user objects
-/// (<c>is_ms_shipped = 0</c>), one row per (referencing object, referenced name): a column-level row of a schema-bound reference adds nothing
-/// to the object it is on, so the rows are DISTINCT without the minor ids. Where SQL Server bound the name (<c>referenced_id</c> is not
-/// null) the bound object's own schema and name are shipped, so an unqualified reference arrives with its real schema. The rows that never
-/// name a user object (XML type method artifacts, <c>sys</c>, <c>inserted</c>/<c>deleted</c>) are shipped and left out at read time by
-/// <c>ObjectDependencyFilter</c>, which is one tested place for the rule.</para>
+/// <para>Rows are object-to-object references (<c>referencing_class</c> and <c>referenced_class</c> 1) from user objects
+/// (<c>is_ms_shipped = 0</c>), one per (referencing object, referenced name), DISTINCT without the minor ids. Where SQL
+/// Server bound the name (<c>referenced_id</c> is not null) the bound object's own schema and name ship, so an unqualified
+/// reference arrives with its real schema. Rows that never name a user object (XML type method artifacts, <c>sys</c>,
+/// <c>inserted</c>/<c>deleted</c>) ship and are left out at read time by <c>ObjectDependencyFilter</c>.</para>
 ///
-/// <para><b>Synonyms</b> are never the referencing object in <c>sys.sql_expression_dependencies</c>, so a statement naming a synonym would
-/// reach nothing (#8784 review). Each synonym ships as one more row, type <c>SN</c>, its <c>base_object_name</c> split by <c>PARSENAME</c>,
-/// so the same filter and walk carry use of the synonym on to its target, in this database or (by three-part name) another.</para>
+/// <para>Synonyms are never the referencing object in <c>sys.sql_expression_dependencies</c>, so a statement naming one
+/// would reach nothing (#8784). Each synonym ships as one more row, type <c>SN</c>, its <c>base_object_name</c> split by
+/// <c>PARSENAME</c>, so the walk carries use of the synonym on to its target, here or in another database.</para>
 ///
-/// <para><b>Load.</b> One catalog read per database per day, bounded by <see cref="MaxRowsPerDatabase"/>. A plain table on every store
-/// (<see cref="StaysPlainTable"/>), kept 3 days (the schedule's retention): only the newest capture is read, and the purge keeps a database's newest list however old.</para>
+/// <para>One catalog read per database per day, bounded by <see cref="MaxRowsPerDatabase"/>. A plain table on every store
+/// (<see cref="StaysPlainTable"/>). Only the newest capture is read, and the purge keeps a database's newest list however
+/// old.</para>
 /// </summary>
 public sealed class ObjectDependenciesCollector : CollectorDefinitionBase<ObjectDependenciesCollector.Row>
 {
@@ -90,10 +92,10 @@ public sealed class ObjectDependenciesCollector : CollectorDefinitionBase<Object
     /// <summary>
     /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>).
     ///
-    /// <para><b>Permission.</b> <c>sys.sql_expression_dependencies</c> needs <c>SELECT</c> on the catalog view itself, which only
-    /// <c>db_owner</c> has by default (<c>VIEW DEFINITION</c> does not include it; FinOps Index Analysis asks for the same grant). Without it
-    /// the read would fail with Msg 229 in every database, so it is checked first and the database ships no rows. No rows reads as no list,
-    /// and its views are then <c>Not tracked</c>, never called unused.</para>
+    /// <para><c>sys.sql_expression_dependencies</c> needs <c>SELECT</c> on the catalog view itself, which only <c>db_owner</c>
+    /// has by default (<c>VIEW DEFINITION</c> does not include it). Without it the read fails with Msg 229 in every database,
+    /// so it is checked first and the database ships no rows. No rows reads as no list, so its views are <c>Not tracked</c>,
+    /// never called unused.</para>
     /// </summary>
     internal static string BuildPayloadBody() => $@"
 SET NOCOUNT ON;

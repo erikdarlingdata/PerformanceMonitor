@@ -15,40 +15,24 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Operating-system CPU and disk per query — <c>pg_stat_kcache</c> (#2603).
+/// Operating-system CPU and disk per query: <c>pg_stat_kcache</c> (#2603).
 ///
-/// <para><b>What it adds over <c>pg_stat_statements</c>.</b> That view reports elapsed time, which answers
-/// "this query took a while" and nothing else. This reports what the KERNEL charged the backend: user CPU,
-/// system CPU, and bytes that actually reached the disk. A query with high total time and near-zero CPU was
-/// waiting; one with high CPU and no I/O is burning processor. Same statement identity — <c>queryid</c>
-/// joins <c>pg_statement_stats</c> — so the two halves compose.</para>
+/// <para>It adds what the KERNEL charged the backend (user CPU, system CPU, bytes that reached the disk) to the elapsed time of <c>pg_stat_statements</c>.
+/// High total time with near-zero CPU was waiting, high CPU with no I/O is burning processor. <c>queryid</c> joins <c>pg_statement_stats</c>.</para>
 ///
-/// <para><b><c>read_bytes = 0</c> does NOT mean the query read nothing.</b> This is the reading most likely
-/// to be got wrong, and it was zero across every row on the rig while writes were not. The counters come
-/// from <c>getrusage</c>, so they measure I/O that reached the DEVICE — a read served from the OS page
-/// cache is genuinely zero here and is the healthy case. Zero reads with high CPU is a cached workload
-/// working properly; large read bytes is a workload missing cache. Neither is comparable to a logical-read
-/// figure, and this collector does not pretend otherwise.</para>
+/// <para><c>read_bytes = 0</c> does NOT mean the query read nothing. The counters come from <c>getrusage</c> and measure I/O that reached the DEVICE, so a read
+/// served from the OS page cache is zero here. Zero reads with high CPU is a cached workload working properly. Neither figure is comparable to a logical-read figure.</para>
 ///
-/// <para><b>Only top-level statements are collected.</b> The function reports a <c>top</c> flag, and with
-/// <c>pg_stat_statements.track = 'all'</c> a nested statement appears BOTH on its own row and inside its
-/// caller's. Summing the two double-counts every function body on the server. The measured rig ran
-/// <c>track = 'top'</c>, where the filter is inert — which is exactly why it has to be written down rather
-/// than discovered later on a customer who sets <c>track = 'all'</c>.</para>
+/// <para>Only top-level statements are collected. The function reports a <c>top</c> flag, and with <c>pg_stat_statements.track = 'all'</c> a nested statement
+/// appears both on its own row and inside its caller's, so summing double-counts every function body. The filter is inert under <c>track = 'top'</c>.</para>
 ///
-/// <para><b>Times are stored in milliseconds and the columns say so.</b> The function reports seconds as a
-/// double; the product's convention is milliseconds everywhere, so the conversion happens once here rather
-/// than in each reader that might forget.</para>
+/// <para>Times are stored in milliseconds (the function reports seconds), converted once here rather than in each reader.</para>
 ///
-/// <para><b>Cumulative, so the read deltas it</b> — same shape as <c>pg_wait_sampling</c> and
-/// <c>pg_statement_stats</c>. <c>stats_since</c> travels with each row so a reset is visible as a fact
+/// <para>Cumulative, so the read deltas it, as <c>pg_wait_sampling</c> and <c>pg_statement_stats</c>. <c>stats_since</c> travels with each row so a reset is a fact
 /// rather than inferred from a counter that went backwards.</para>
 ///
-/// <para><b>Cluster-wide, but legitimately per-database.</b> Unlike <c>pg_wait_sampling</c>, the function
-/// exposes <c>dbid</c>, and <c>pg_database</c> is a SHARED catalog — so the name resolves correctly from
-/// whichever database the collector connected to. That is why this one carries <c>database_name</c> and
-/// that one deliberately does not (#2599 is about not claiming attribution the catalog cannot support; here
-/// it can).</para>
+/// <para>Cluster-wide but legitimately per database. The function exposes <c>dbid</c> and <c>pg_database</c> is a SHARED catalog, so the name resolves from
+/// whichever database the collector connected to. <c>pg_wait_sampling</c> carries no <c>database_name</c> because its catalog cannot support attribution (#2599).</para>
 /// </summary>
 public sealed class PgKernelStatsCollector : PostgresCollectorDefinitionBase<PgKernelStatsCollector.Row>
 {
@@ -58,13 +42,10 @@ public sealed class PgKernelStatsCollector : PostgresCollectorDefinitionBase<PgK
     {
     }
 
-    /// <param name="QueryId">Joins <c>pg_statement_stats.queryid</c>. Zero is a statement
-    /// <c>pg_stat_statements</c> did not track — a utility command — kept rather than dropped so the totals
-    /// still reconcile with the server's own.</param>
-    /// <param name="ExecReadBytes">Bytes that reached the DEVICE. Zero means the page cache served the
-    /// read, not that nothing was read. See the type header.</param>
-    /// <param name="StatsSince">When these counters were last reset, per the extension itself — so a reset
-    /// is a recorded fact rather than something a reader infers from a counter going backwards.</param>
+    /// <param name="QueryId">Joins <c>pg_statement_stats.queryid</c>. Zero is a statement <c>pg_stat_statements</c> did not track (a utility command), kept so the
+    /// totals still reconcile with the server's own.</param>
+    /// <param name="ExecReadBytes">Bytes that reached the DEVICE. Zero means the page cache served the read. See the type header.</param>
+    /// <param name="StatsSince">When these counters were last reset, per the extension, so a reset is a recorded fact.</param>
     public readonly record struct Row(
         string? DatabaseName,
         long QueryId,
@@ -108,23 +89,20 @@ LIMIT 500";
     public override string TargetTable => "pg_kernel_stats";
 
     /// <summary>
-    /// Any PostgreSQL target. An absent module raises <c>42883</c> (undefined function), which the host
-    /// classifies as <c>ObjectMissing</c> and records as a named non-fatal skip — the same degradation
-    /// <c>pg_index_bloat</c> takes without pgstattuple.
+    /// Any PostgreSQL target. An absent module raises <c>42883</c> (undefined function), which the host classifies as <c>ObjectMissing</c> and records as a named
+    /// non-fatal skip, as <c>pg_index_bloat</c> does without pgstattuple.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// Cluster-wide. The function reports every database's statements from one connection, and
-    /// <c>pg_database</c> resolves the names, so running per database would collect the same rows once per
-    /// database.
+    /// Cluster-wide. The function reports every database's statements from one connection and <c>pg_database</c> resolves the names, so per database would
+    /// collect the same rows once per database.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
     /// <summary>
-    /// Preloaded, and the restart is the whole cost of turning this on. Only the extension whose
-    /// function this query calls is declared: <c>pg_stat_statements</c> underneath it is a property of
-    /// <c>pg_stat_kcache</c> rather than of this collector.
+    /// Preloaded, so the restart is the whole cost of turning this on. Only the extension whose function this query calls is declared:
+    /// <c>pg_stat_statements</c> underneath it is a property of <c>pg_stat_kcache</c>.
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]
     {
