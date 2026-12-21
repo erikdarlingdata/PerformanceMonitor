@@ -20,22 +20,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Performance Calendar / Daily Summary aggregate, grouped one row per day over a half-open
-/// [fromDate, toDate) window and run on the <c>v_wait_stats</c> / <c>v_query_stats</c> / <c>v_deadlocks</c> /
-/// <c>v_blocked_process_reports</c> (with the <c>v_dmv_blocking_snapshots</c> fallback) /
-/// <c>v_cpu_utilization_stats</c> / <c>v_collection_log</c> / <c>v_memory_pressure_events</c> passthrough
-/// views plus <c>config_alert_log</c>. One row is returned for every day that had any collection; days with
-/// none are absent (the calendar renders them No-Data). Each row's composite band is computed by the shared
-/// <see cref="DailyHealthBandCalculator"/> so it bands identically to Lite. This is the single source of
-/// truth for the daily aggregate; <see cref="GetDailySummaryAsync"/> (one day) delegates here.
+/// The Performance Calendar / Daily Summary aggregate: one row per day with any collection over a half-open
+/// [fromDate, toDate) window, from the passthrough views plus <c>config_alert_log</c>. Days with none are absent (the calendar
+/// renders them No-Data). The band comes from the shared <see cref="DailyHealthBandCalculator"/>, so it matches Lite.
+/// <see cref="GetDailySummaryAsync"/> delegates here.
 /// </summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>
-    /// The daily-summary aggregate SQL. Single definition in <see cref="DailySummarySql"/>, shared with the
-    /// service's <c>DarlingHealthReader</c> (the <c>get_daily_health</c> MCP tool) — the two used to keep
-    /// hand-copied literals with nothing enforcing the copy (#1661).
-    /// </summary>
+    /// <summary>The daily-summary aggregate SQL, shared with the service's <c>DarlingHealthReader</c> (#1661).</summary>
     public static readonly string DailySummaryRangeSql = DailySummarySql.RangeSql;
 
     /// <summary>The tier-routed form. See <see cref="DailySummarySql.RangeSqlFor(RetentionTier)"/>.</summary>
@@ -98,24 +90,16 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Returns one <see cref="DailySummaryRow"/> per collected day in the half-open [fromDate, toDate)
-    /// window. Powers the Performance Calendar month grid.
+    /// One <see cref="DailySummaryRow"/> per collected day in the half-open [fromDate, toDate) window, for the Performance
+    /// Calendar month grid.
     ///
-    /// <para>#1661: routes the query-count CTE to the hourly or daily rollup when the window reaches past the raw
-    /// retention horizon. Without this the calendar silently reported zero distinct queries for every day older
-    /// than ~4 days once retention began dropping chunks. #1664: gated on the rollups actually existing — a
-    /// plain-PostgreSQL store has none (and never drops raw, so raw is complete there); routing by age alone
-    /// threw 42P01 at the user.</para>
+    /// <para>#1661: the query-count CTE routes to the hourly or daily rollup when the window reaches past the raw retention
+    /// horizon. #1664: only when the rollups exist, since a plain-PostgreSQL store has none and keeps raw complete (42P01).</para>
     ///
-    /// <para>#3653 (the viewer port of #3641): every returned day is judged against the store's retention
-    /// horizon — <see cref="DailySummaryRetention.StateFor"/>, the ONE decision the MCP tool makes off the same
-    /// SQL — and a purged or past-horizon day bands <see cref="DailyHealthBand.NoData"/> (grey) rather than
-    /// Healthy. The spine names a day for as long as its longest-lived source (the collection log at 60 days,
-    /// the alert log at 90) still holds it, while every signal the band reads is purged at 30; before this the
-    /// calendar painted that second month green, with a tooltip saying "No issues detected." The horizon is
-    /// computed by <see cref="DailySummaryHorizon"/> from the fleet retention overrides and the same constants
-    /// the purge runs on, off the viewer's WALL CLOCK (a purge is a wall-clock event; the calendar's reads are
-    /// always live, so there is no anchor to be tempted by).</para>
+    /// <para>#3653: each day is judged against the retention horizon (<see cref="DailySummaryRetention.StateFor"/>, as the MCP
+    /// tool does), and a purged or past-horizon day bands <see cref="DailyHealthBand.NoData"/> because the spine can name a
+    /// day (collection log 60 days, alert log 90) after every band signal is purged (30). The horizon
+    /// (<see cref="DailySummaryHorizon"/>) uses the viewer's wall clock, since a purge is a wall-clock event.</para>
     /// </summary>
     public async Task<List<DailySummaryRow>> GetDailySummaryRangeAsync(
         int serverId, DateTime fromDate, DateTime toDate, CancellationToken cancellationToken = default)
@@ -288,9 +272,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Daily summary for one server on a specific date (or today, UTC, when <paramref name="summaryDate"/>
-    /// is null). Delegates to the range query for a single day; returns a No-Data row when the day had no
-    /// collection.
+    /// Daily summary for one server on <paramref name="summaryDate"/> (today UTC when null), through the range query. Returns a
+    /// No-Data row when the day had no collection.
     /// </summary>
     public async Task<DailySummaryRow?> GetDailySummaryAsync(int serverId, DateTime? summaryDate = null, CancellationToken cancellationToken = default)
     {
@@ -316,10 +299,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The store's daily-summary retention horizon as of NOW (#3653): the oldest UTC day every signal source
-    /// still holds, from the shortest effective fleet retention among the aggregate's sources —
-    /// <see cref="DailySummaryHorizon"/>, the computation the MCP health reader runs, over
-    /// <see cref="DailySummaryRetention.HorizonFor"/>'s date arithmetic.
+    /// The daily-summary retention horizon as of now (#3653): the oldest UTC day every signal source still holds
+    /// (<see cref="DailySummaryHorizon"/>, as the MCP health reader computes it).
     /// </summary>
     internal async Task<DateTime> ReadRetentionHorizonAsync(CancellationToken cancellationToken)
     {

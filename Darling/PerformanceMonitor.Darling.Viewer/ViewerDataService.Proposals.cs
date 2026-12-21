@@ -18,9 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Action proposals in the Viewer (#7109). The Viewer is an administrator path: it names no person, so it approves only a proposal on a route
-/// that allows single-person approval, and the service refuses it on any other. It reads and presses through the command plane, because the
-/// press runs the prepare step against the monitored server and only the store owner writes the proposal tables.
+/// Action proposals in the Viewer (#7109). The Viewer is an administrator path and names no person, so it approves only a proposal on a route
+/// that allows single-person approval. It reads and presses through the command plane, because only the store owner writes the proposal tables.
 /// </summary>
 public sealed partial class ViewerDataService
 {

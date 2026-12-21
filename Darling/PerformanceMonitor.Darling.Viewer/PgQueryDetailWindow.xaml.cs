@@ -18,9 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #12273: everything the store knows about one PostgreSQL queryid in the toolbar's window, in one place. It calls the same composite read the
-/// <c>get_pg_query_detail</c> tool answers from (<see cref="ViewerDataService.GetPgQueryDetailAsync"/>) and shows each part as a section from
-/// <see cref="PgQueryDetailSections"/>: a grid for a part that is ok, its message alone for any other status. The queryid is the text of an int64.
+/// #12273: everything the store knows about one PostgreSQL queryid in the toolbar's window. Calls the composite read behind
+/// <c>get_pg_query_detail</c> (<see cref="ViewerDataService.GetPgQueryDetailAsync"/>) and shows each part as a section from
+/// <see cref="PgQueryDetailSections"/>: a grid when ok, its message alone otherwise. The queryid is the text of an int64.
 /// </summary>
 public partial class PgQueryDetailWindow : Window
 {

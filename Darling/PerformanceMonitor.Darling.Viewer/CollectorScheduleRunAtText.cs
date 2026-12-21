@@ -16,16 +16,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The line under the Collector Schedules grid for the selected row's Run at cell (#4938): what the time means on the
-/// monitored server's clock and in UTC, and when the next run is. It is built from the shared rules in
-/// <see cref="CollectorRunTime"/> (the slot, the next due time, the whole-day check and every refusal text) and not
-/// from a second copy of them, so what the editor says is what the service does. Pure: the window passes the clock
-/// it read, the server's engine and the current time in, so Darling.Tests exercise it without a window or a store.
-///
-/// <para>A fleet row shows the spread it will run across ("between 02:00 and 03:00"), because each server's own
-/// minute is a function of its id and no one slot belongs to the fleet. A server row shows its exact minute, the UTC
-/// instant it converts to and the next run. A server's clock that is not known yet (it has not collected
-/// <c>server_properties</c>) reads the time as UTC, and the line says so.</para>
+/// The line under the Collector Schedules grid for the selected row's Run at cell (#4938). Built from the shared rules in
+/// <see cref="CollectorRunTime"/>, so the editor says what the service does. Pure: the window passes the clock, engine and now in.
+/// A fleet row shows the spread it runs across, because each server's minute is a function of its id. A server whose clock is
+/// not known yet (no <c>server_properties</c> row) is read as UTC, and the line says so.
 /// </summary>
 public static class CollectorScheduleRunAtText
 {
@@ -38,17 +32,15 @@ public static class CollectorScheduleRunAtText
     /// <param name="runAtText">What the Run at cell holds (see <see cref="CollectorScheduleOverlay.TryParseRunAt"/>).</param>
     /// <param name="frequencyMinutes">The row's own interval, as edited.</param>
     /// <param name="serverId">The server the row belongs to, or null for the fleet row.</param>
-    /// <param name="fleetRunAtMinute">The fleet row's run time for this collector, which a server row set to "Use default" falls through to; null for none.</param>
+    /// <param name="fleetRunAtMinute">The fleet row's run time for this collector, which a "Use default" server row falls through to; null for none.</param>
     /// <param name="clock">The server's clock from its newest <c>server_properties</c> row, or null when it has none yet.</param>
     /// <param name="azureSqlDatabase">The server is an Azure SQL Database, which always reports UTC.</param>
     /// <param name="nowUtc">The current instant, UTC.</param>
-    /// <param name="usesDefaultSchedule">The server is on "Use default schedule": the grid then shows the FLEET's schedule, so the
-    /// row's cell holds the fleet's own time and not one of the server's. The cell is read as "Use default", which takes the
-    /// fleet-wide time and says so. Ignored on a fleet row, which has no such checkbox.</param>
-    /// <param name="scheduleRows">Every schedule row the editor read, or null for none. On a server row, a fleet row in it that sets
-    /// a frequency for this collector makes the server's interval explicit, and the run time is judged on it
-    /// (<see cref="CollectorScheduleOverlay.FleetSetsFrequency"/>, #11037): a server row keeps the grid's frequency, and a server on
-    /// "Use default schedule" runs at the fleet's. Ignored on a fleet row.</param>
+    /// <param name="usesDefaultSchedule">The server is on "Use default schedule", so the cell holds the fleet's time and is read as
+    /// "Use default". Ignored on a fleet row.</param>
+    /// <param name="scheduleRows">Every schedule row the editor read, or null for none. On a server row, a fleet row that sets a
+    /// frequency for this collector makes the server's interval explicit (<see cref="CollectorScheduleOverlay.FleetSetsFrequency"/>,
+    /// #11037). Ignored on a fleet row.</param>
     public static string Describe(
         string collector, string runAtText, int frequencyMinutes, int? serverId, int? fleetRunAtMinute,
         ServerClock? clock, bool azureSqlDatabase, DateTime nowUtc, bool usesDefaultSchedule = false,

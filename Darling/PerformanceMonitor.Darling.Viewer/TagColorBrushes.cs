@@ -14,13 +14,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Turns a stored tag colour (<c>#RRGGBB</c>, or null for "no colour") into a frozen WPF brush, with a
-/// neutral fallback for an unset or malformed value — so a tag with no colour, and a hand-edited garbage
-/// value, both render as a plain neutral pill rather than throwing. Mirrors <c>SeverityBrushConverter</c>'s
-/// frozen-brush caching; the palette values themselves live in the shared <see cref="TagColorPalette"/>.
-/// The pill label is a single constant light colour on every fill (coloured and neutral alike), the same
-/// hardcoded-for-contrast approach the severity dots use, so a pill looks identical in the light and dark
-/// themes.
+/// Turns a stored tag colour (<c>#RRGGBB</c>, or null) into a frozen WPF brush. An unset or malformed value gets the
+/// neutral fill instead of throwing. The pill label is one constant light colour on every fill, so a pill looks the
+/// same in both themes.
 /// </summary>
 public static class TagColorBrushes
 {

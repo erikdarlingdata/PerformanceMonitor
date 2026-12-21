@@ -22,58 +22,40 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <remarks>#5244: <c>Source</c> is the arm that answered, "blocked-process-report" or "DMV snapshot" (the blocking trend only; the deadlock trend leaves it null).</remarks>
 public sealed record BlockingTrendPoint(DateTime Time, int Count, string? Source = null);
 
-/// <summary>One LCK% wait's per-second rate at a collection (mirror of Lite's <c>LockWaitTrendPoint</c>),
-/// grouped by wait type for the Blocking Trends lock-wait chart.
-/// <para>#4349: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, EXCEPT when every bucket the call
-/// returned holds exactly one physical collection, in which case every point is stamped at its own raw
-/// collection time instead — see <see cref="ViewerDataService.GetLockWaitTrendAsync"/>.</para>
+/// <summary>One LCK% wait's per-second rate at a collection (mirror of Lite's <c>LockWaitTrendPoint</c>).
+/// <para>#4349: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, except when every bucket holds one physical
+/// collection, then it is that collection's raw time (see <see cref="ViewerDataService.GetLockWaitTrendAsync"/>).</para>
 /// </summary>
 public sealed record LockWaitTrendPoint(DateTime CollectionTime, string WaitType, double WaitTimeMsPerSecond);
 
-/// <summary>One wait type's total waiting-task duration at a collection (mirror of Lite's
-/// <c>WaitingTaskTrendPoint</c>), for the Current Waits duration chart.
-/// <para>#4349: bucketed the same way as <see cref="LockWaitTrendPoint"/> — see
-/// <see cref="ViewerDataService.GetWaitingTaskTrendAsync"/>.</para>
+/// <summary>One wait type's total waiting-task duration at a collection (mirror of Lite's <c>WaitingTaskTrendPoint</c>).
+/// <para>#4349: bucketed like <see cref="LockWaitTrendPoint"/>, see <see cref="ViewerDataService.GetWaitingTaskTrendAsync"/>.</para>
 /// </summary>
 public sealed record WaitingTaskTrendPoint(DateTime CollectionTime, string WaitType, long TotalWaitMs);
 
-/// <summary>One database's blocked-session count at a collection (mirror of Lite's
-/// <c>BlockedSessionTrendPoint</c>), for the Current Waits blocked-sessions chart.
-/// <para>#4349: bucketed the same way as <see cref="LockWaitTrendPoint"/> — see
-/// <see cref="ViewerDataService.GetBlockedSessionTrendAsync"/>.</para>
+/// <summary>One database's blocked-session count at a collection (mirror of Lite's <c>BlockedSessionTrendPoint</c>).
+/// <para>#4349: bucketed like <see cref="LockWaitTrendPoint"/>, see <see cref="ViewerDataService.GetBlockedSessionTrendAsync"/>.</para>
 /// </summary>
 public sealed record BlockedSessionTrendPoint(DateTime CollectionTime, string DatabaseName, int BlockedCount);
 
 /// <summary>
-/// The Blocking tab's trend reads (W1c viewer copy-parity): the three Blocking-Trends charts
-/// (lock-wait rate, blocking incidents, deadlocks) and the two Current-Waits charts (waiting-task
-/// duration by wait type, blocked sessions by database). Each is Lite's <c>LocalDataService</c> query
-/// (<c>.Blocking.cs</c> / <c>.WaitingTasks.cs</c>) ported to Postgres. Two dialect notes: (1) COUNT(*)
-/// is <c>bigint</c> in Postgres, read via GetInt64 then narrowed to the record's int; (2) SUM of a
-/// bigint column is <c>numeric</c> in Postgres, so the waiting-task total is CAST back to bigint for the
-/// typed GetInt64 reader — the same adaptation the Queries read makes. The waiting-task reads hit the
-/// base <c>waiting_tasks</c> table directly: unlike Lite's DuckDB, the Darling store has no
-/// <c>v_waiting_tasks</c> passthrough view (it was left out of the V4/V5 migration view lists); the base
-/// table has existed since V1, so no migration is added in this wave.
+/// The Blocking tab's trend reads, ported from Lite's <c>LocalDataService</c> (<c>.Blocking.cs</c>, <c>.WaitingTasks.cs</c>).
+/// COUNT(*) is bigint in Postgres and SUM of a bigint is numeric, so the waiting-task total is CAST back to bigint.
+/// The waiting-task reads hit the base <c>waiting_tasks</c> table because the store has no <c>v_waiting_tasks</c> view.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking-incident count per minute — Lite's <c>GetBlockingTrendAsync</c> ported to Postgres.
+    /// Blocking-incident count per minute, ported from Lite's <c>GetBlockingTrendAsync</c>.
     /// XE blocked-process reports (<c>v_blocked_process_reports</c>) are the primary source, bucketed on
-    /// <c>event_time</c>; the always-on DMV snapshot (<c>v_dmv_blocking_snapshots</c>) is appended only
-    /// when the XE source has no rows in the window (<c>WHERE NOT EXISTS</c>), so a server with both
-    /// sources never double-counts. $1 server_id, $2 window start, $3 window end (naive UTC), $4 database
-    /// filter. $5 is the <see cref="EventWindowFloor"/> for $2 — both tables are hypertables partitioned on
-    /// <c>collection_time</c>, which this event-time window alone gives the planner nothing to exclude a chunk
-    /// on (#4229); the floor lets it skip every chunk older than the window, without being able to drop a row
-    /// (an event is collected after it happens).
-    ///
-    /// <para><b>A parallel query waiting on itself is not blocking (#6645, #6705)</b>: both arms carry
-    /// <see cref="BlockingWaits.NotSelfWaitSql"/>, so the bars agree with the baseline band drawn over them
-    /// (<c>blocked_process_baseline</c> leaves self-waits out, #6690) and with <c>PgAnomalyDetector.BlockingWindowSql</c>.
-    /// The DMV arm is drawn when the FILTERED XE arm is empty, so a window whose only XE reports are self-waits falls back to
-    /// the DMV snapshots, as the anomaly detector does; <see cref="BlockedProcessReportsInWindowSql"/> takes the same predicate.</para>
+    /// <c>event_time</c>. The DMV snapshot (<c>v_dmv_blocking_snapshots</c>) is appended only when the XE source
+    /// has no rows in the window, so both sources never double-count. $1 server_id, $2 window start, $3 window end
+    /// (naive UTC), $4 database filter. $5 is the <see cref="EventWindowFloor"/> for $2, so the planner can skip
+    /// chunks older than the window (#4229) without dropping a row, since an event is collected after it happens.
+    /// <para>A parallel query waiting on itself is not blocking (#6645, #6705): both arms carry
+    /// <see cref="BlockingWaits.NotSelfWaitSql"/>, matching <c>blocked_process_baseline</c> (#6690) and
+    /// <c>PgAnomalyDetector.BlockingWindowSql</c>. The DMV arm is drawn when the FILTERED XE arm is empty.
+    /// <see cref="BlockedProcessReportsInWindowSql"/> takes the same predicate.</para>
     /// </summary>
     public const string BlockingTrendSql = $"""
         WITH bpr AS (
@@ -101,10 +83,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Deadlock count per minute — Lite's <c>GetDeadlockTrendAsync</c> ported to Postgres. Buckets on
-    /// the deadlock's own <c>deadlock_time</c> and windows on it too, so a count and its bucket agree. Reads
-    /// <c>v_deadlocks</c>. $1 server_id, $2 window start, $3 window end (naive UTC). $4 is the
-    /// <see cref="EventWindowFloor"/> for $2 (no upper bound, so a late-collected deadlock still counts).
+    /// Deadlock count per minute, ported from Lite's <c>GetDeadlockTrendAsync</c>. Buckets and windows on
+    /// <c>deadlock_time</c> so a count and its bucket agree. Reads <c>v_deadlocks</c>. $1 server_id, $2 window start,
+    /// $3 window end (naive UTC). $4 is the <see cref="EventWindowFloor"/> for $2 (no upper bound, so a
+    /// late-collected deadlock still counts).
     /// </summary>
     public const string DeadlockTrendSql = """
         SELECT
@@ -125,15 +107,12 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// LCK% wait per-second rates — Lite's <c>GetLockWaitTrendAsync</c> ported to Postgres, then bucketed
-    /// (#4349, matching #4234's other trend reads). Reads <c>v_wait_stats</c> filtered to lock waits, takes
-    /// each row's stored <c>sample_interval_seconds</c> (falling back to the LAG of the prior
-    /// collection_time, partitioned by wait type, for pre-V127 rows that never recorded one — #3540), and
-    /// nulls (not filters) a row whose interval is unknowable into a <c>rated</c> CTE so the row still
-    /// counts toward <c>collection_count</c> below. A bucket's rate is its summed rated wait time over its
-    /// summed rated interval-seconds — time-weighted, never an average of per-collection rates, matching
-    /// <c>WaitTrendsSql</c>. <c>HAVING COUNT(rated_seconds) &gt; 0</c> drops a bucket with no rated
-    /// collection, same as the pre-bucket read's "absent, not 0.00 ms/sec" answer.
+    /// LCK% wait per-second rates, ported from Lite's <c>GetLockWaitTrendAsync</c> and bucketed (#4349).
+    /// Each row uses its stored <c>sample_interval_seconds</c>, falling back to the LAG of the prior collection_time
+    /// per wait type for pre-V127 rows (#3540). A row with no knowable interval is nulled, not filtered, in the
+    /// <c>rated</c> CTE so it still counts toward <c>collection_count</c>. A bucket's rate is summed wait time over
+    /// summed interval-seconds, never an average of per-collection rates, like <c>WaitTrendsSql</c>.
+    /// <c>HAVING COUNT(rated_seconds) &gt; 0</c> drops a bucket with no rated collection.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
     /// </summary>
     public const string LockWaitTrendSql = $$"""
@@ -180,14 +159,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Waiting-task total duration per (collection, wait type) — Lite's <c>GetWaitingTaskTrendAsync</c>
-    /// ported to Postgres, then bucketed (#4349). Reads the base <c>waiting_tasks</c> table (no v_ view
-    /// exists); a physical waiting-task snapshot carries no delta or sample interval, so unlike the
-    /// #3540 trend family every row is unconditionally "rated" — a bucket's total is simply the SUM of
-    /// its rows' durations, and <c>collection_count</c> can never be 0 for a bucket the GROUP BY produced.
-    /// SUM of the bigint duration is <c>numeric</c> in Postgres, CAST back to bigint for the typed reader.
-    /// Grouped on <c>rtrim(wait_type)</c>, so a wait stored with and without the trailing space the collector
-    /// trimmed from #4884 on is one series under the clean name.
+    /// Waiting-task total duration per bucket and wait type, ported from Lite's <c>GetWaitingTaskTrendAsync</c> (#4349).
+    /// Reads the base <c>waiting_tasks</c> table. A snapshot has no delta or sample interval, so every row counts
+    /// as rated and a bucket's total is the SUM of its durations. Grouped on <c>rtrim(wait_type)</c> because
+    /// rows stored before #4884 keep the trailing space the collector now trims.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
     /// </summary>
     public const string WaitingTaskTrendSql = $$"""
@@ -209,16 +184,12 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Blocked-session count per (collection, database) — Lite's <c>GetBlockedSessionTrendAsync</c>
-    /// ported to Postgres, then bucketed (#4349). Reads the base <c>waiting_tasks</c> table (no v_ view
-    /// exists), counting DISTINCT sessions with a waiting task blocked by ANOTHER session
-    /// (<c>blocking_session_id &lt;> session_id</c>; a parallel query's exchange threads wait on their own session and are not blocked, #7577). A blocked-session count is a
-    /// PER-SNAPSHOT gauge, not a delta — a bucket's value is the AVERAGE of the per-collection counts it
-    /// covers (rounded, matching the CPU tab's gauge-averaging idiom, #4234), never their SUM: summing
-    /// would double (or N-tuple) the count purely because a wide bucket merged N snapshots, with no more
-    /// blocking having happened. The inner <c>per_collection</c> CTE keeps the pre-bucket per-collection
-    /// count exactly as the un-bucketed read computed it; <c>collection_count</c> is the number of distinct
-    /// physical collections the bucket merged. $1 server_id, $2 window start, $3 window end (naive UTC),
+    /// Blocked-session count per bucket and database, ported from Lite's <c>GetBlockedSessionTrendAsync</c> (#4349).
+    /// Reads the base <c>waiting_tasks</c> table, counting DISTINCT sessions blocked by ANOTHER session
+    /// (<c>blocking_session_id &lt;> session_id</c>, because a parallel query's exchange threads wait on their own session, #7577).
+    /// The count is a per-snapshot gauge, so a bucket's value is the rounded AVERAGE of the per-collection counts
+    /// (#4234), never their SUM, which a wide bucket would multiply. <c>collection_count</c> is the number of distinct
+    /// collections the bucket merged. $1 server_id, $2 window start, $3 window end (naive UTC),
     /// $4 database filter, $5 bucket width minutes.
     /// </summary>
     public const string BlockedSessionTrendSql = $$"""
@@ -264,10 +235,9 @@ public sealed partial class ViewerDataService
         => await ReadCountTrendAsync(DeadlockTrendSql, serverId, startUtc, endUtc, boundEventWindow: true, cancellationToken: cancellationToken);
 
     /// <summary>
-    /// The blocking and deadlock trends share a (bucket timestamp, COUNT(*)) shape, so one reader maps
-    /// both. COUNT(*) is bigint in Postgres, read via GetInt64 and narrowed to the record's int.
-    /// The blocking trend applies the #1319 database filter (both CTEs carry database_name); the deadlock
-    /// trend is server-global (v_deadlocks has no database_name column), so it leaves the filter off.
+    /// One reader for the blocking and deadlock trends, which share a (bucket timestamp, COUNT(*)) shape.
+    /// The blocking trend applies the #1319 database filter. The deadlock trend is server-global
+    /// (v_deadlocks has no database_name), so it leaves the filter off.
     /// Both bind the <see cref="EventWindowFloor"/> last (<c>boundEventWindow</c>).
     /// </summary>
     private async Task<List<BlockingTrendPoint>> ReadCountTrendAsync(
@@ -306,11 +276,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// LCK% wait per-second rates for one server over the window (Blocking Trends).
-    /// <para>#4349: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES (wait type), like
-    /// <c>GetWaitStatsTrendsByTypesAsync</c> (<c>seriesCount</c> is always 1 into
-    /// <see cref="TrendBuckets.AutoMinutes"/>). When every bucket the call returns holds exactly one
-    /// physical collection (any wait type, any bucket), every point is stamped at its own raw
-    /// <c>first_collection_time</c> instead of the <c>bucket_start</c> grid line.</para>
+    /// <para>#4349: buckets to <see cref="TrendBudget.Chart"/>'s point budget per wait type, like
+    /// <c>GetWaitStatsTrendsByTypesAsync</c>. When every bucket holds exactly one physical collection, every point is
+    /// stamped at its raw <c>first_collection_time</c> instead of the <c>bucket_start</c> grid line.</para>
     /// </summary>
     public async Task<List<LockWaitTrendPoint>> GetLockWaitTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -362,22 +330,19 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Where this server's waiting_tasks coverage starts for the range, through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its
-    /// first row in the range if that is earlier. Current Waits compares it with the range's start and shows
-    /// "Showing since" when a custom range reaches back past what the store covers. A quiet stretch, when nothing
-    /// waited, does not raise it. Null when the range holds no row and no logged run, and when the range lies wholly
-    /// before the coverage (the run log outlives the table, so a logged run there makes the server count though its
-    /// rows are purged, and its coverage starts after the range ends).
+    /// Where this server's waiting_tasks coverage starts for the range (<see cref="DataWindowFloor"/>): the later of its
+    /// first collection and the table's retention edge, or its first row in the range if that is earlier. Current Waits
+    /// compares it with the range's start to show "Showing since". Null when the range holds no row and no logged run,
+    /// or lies wholly before the coverage (the run log outlives the table, so a purged server can still count).
     /// </summary>
     public Task<DateTime?> GetWaitingTasksDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("waiting_tasks"), serverId, startUtc, endUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// Where this server's wait_stats coverage starts for the window, through the shared probe (<see cref="DataWindowFloor"/>), for the
-    /// Lock Wait Trend's "Showing since" note (#4966): the chart draws a flat zero where the store holds no wait_stats rows. Null when the
-    /// window holds no row and no logged run, and when it lies wholly before the coverage.
+    /// Where this server's wait_stats coverage starts for the window (<see cref="DataWindowFloor"/>), for the
+    /// Lock Wait Trend's "Showing since" note (#4966). Null when the window holds no row and no logged run,
+    /// or lies wholly before the coverage.
     /// </summary>
     public Task<DateTime?> GetLockWaitTrendDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("wait_stats"), serverId, startUtc, endUtc,
@@ -385,8 +350,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Waiting-task total duration by wait type for one server over the window (Current Waits).
-    /// <para>#4349: bucketed the same way as <see cref="GetLockWaitTrendAsync"/> — see its remarks for
-    /// the width and singleton-stamping rules, which this read shares verbatim.</para>
+    /// <para>#4349: bucketed like <see cref="GetLockWaitTrendAsync"/>, see its remarks.</para>
     /// </summary>
     public async Task<List<WaitingTaskTrendPoint>> GetWaitingTaskTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -439,8 +403,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Blocked-session count by database for one server over the window (Current Waits).
-    /// <para>#4349: bucketed the same way as <see cref="GetLockWaitTrendAsync"/> — see its remarks for
-    /// the width and singleton-stamping rules, which this read shares verbatim (per database series).</para>
+    /// <para>#4349: bucketed like <see cref="GetLockWaitTrendAsync"/> (per database series), see its remarks.</para>
     /// </summary>
     public async Task<List<BlockedSessionTrendPoint>> GetBlockedSessionTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)

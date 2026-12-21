@@ -15,18 +15,15 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The fleet's server clocks, read from the store at most once per <see cref="Lifetime"/> (#4766). The alert-history
-/// read stamps every row with its own server's clock, and the shell polls that read on every refresh tick, which is
-/// 30 seconds by default and 10 at the fastest. The clock read (<c>ViewerDataService.GetServerClocksAsync</c>) returns
-/// one row per server but sorts every retained <c>server_properties</c> row to find each server's newest, because the
-/// table is indexed on <c>(server_id, collection_time)</c> and nothing rides the <c>DISTINCT ON</c>. That table changes
-/// only when a server connects and once a day after that, so re-reading it on every poll was the same answer over and
-/// over. A load cycle that reads through this gets the last read's clocks until they are <see cref="Lifetime"/> old.
-///
-/// <para>A failed read is not held: the exception reaches the caller and the next call reads again. A snapshot dated
-/// after the current time (the clock moved back) counts as stale rather than being served for as long as it takes the
-/// clock to catch up. Two calls that both find the snapshot stale each read, which costs one extra query and can
-/// return the same answer twice; it is not worth a lock across an await.</para>
+/// The fleet's server clocks, read from the store at most once per <see cref="Lifetime"/> (#4766). The alert-history read stamps
+/// every row with its server's clock and the shell polls it every 10 to 30 seconds. The clock read
+/// (<c>ViewerDataService.GetServerClocksAsync</c>) sorts every retained <c>server_properties</c> row to find each server's newest,
+/// because the table is indexed on <c>(server_id, collection_time)</c> and nothing rides the <c>DISTINCT ON</c>. That table changes
+/// only when a server connects and once a day after that, so a load cycle reads through this and gets the last read's clocks until
+/// they are <see cref="Lifetime"/> old.
+/// <para>A failed read is not held: the exception reaches the caller and the next call reads again. A snapshot dated after the
+/// current time (the clock moved back) counts as stale. Two calls that both find the snapshot stale each read, which costs one extra
+/// query, and a lock across an await is not worth it.</para>
 /// </summary>
 internal sealed class ServerClockCache
 {

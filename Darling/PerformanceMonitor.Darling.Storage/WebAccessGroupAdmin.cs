@@ -25,9 +25,9 @@ public sealed class WebAccessGroupToken(Guid groupId, Guid generation, string pl
 }
 
 /// <summary>
-/// The write rules of a web access group, in one place for the Viewer and the MCP tools (#9642): a fresh random token sealed to
-/// the service's key, the name trimmed, the tags de-duplicated, and a failed write reported without any database detail (a failed
-/// write may carry the sealed credential). The caller supplies the seal and the actor the store's journal records.
+/// The write rules of a web access group, shared by the Viewer and the MCP tools (#9642): a fresh random token sealed
+/// to the service's key, the name trimmed, the tags de-duplicated, and a failed write reported without database detail
+/// (it may carry the sealed credential). The caller supplies the seal and the actor the store's journal records.
 /// </summary>
 public sealed class WebAccessGroupAdmin(WebAccessGroupStore store, Func<string, Guid, Guid, string> seal, string actor)
 {

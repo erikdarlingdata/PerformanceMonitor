@@ -289,7 +289,7 @@ public sealed class McpCallTimingRecorder
         }
     }
 
-    private void Add(string tool, long totalMs, bool slow, bool failed)
+    internal void Add(string tool, long totalMs, bool slow, bool failed)
     {
         var f = _figures.GetOrAdd(tool, _ => new Figures());
         lock (f)

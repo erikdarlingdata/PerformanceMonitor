@@ -18,10 +18,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// What the Database Protection tab reads for one server (#6873): the same answer <c>get_database_protection</c> gives. <see cref="Status"/> is
-/// <c>ok</c> or <c>overdue</c> when a capture exists, and otherwise the read's own word: <c>not_collected</c> (this engine does not collect it),
-/// <c>precondition</c> (the collector is refused here) or <c>unavailable</c> (no capture in the window). <see cref="Message"/> is the sentence
-/// for the last three. <see cref="Databases"/> are banded by <see cref="DatabaseProtectionBands"/>, the one judgement the tool and the web share.
+/// What the Database Protection tab reads for one server (#6873), the same answer as <c>get_database_protection</c>.
+/// <see cref="Status"/> is <c>ok</c> or <c>overdue</c> with a capture, else <c>not_collected</c> (engine gap),
+/// <c>precondition</c> (collector refused) or <c>unavailable</c> (no capture in the window), with <see cref="Message"/>.
+/// <see cref="Databases"/> are banded by <see cref="DatabaseProtectionBands"/>, shared with the tool and the web.
 /// </summary>
 public sealed record ViewerDatabaseProtectionRead(
     string Status,
@@ -46,9 +46,9 @@ public sealed partial class ViewerDataService
     public const int DatabaseProtectionHoursBack = 24;
 
     /// <summary>
-    /// One server's last full backup, log backup and CHECKDB per database, banded, for the <paramref name="hoursBack"/> hours ending at
-    /// <paramref name="windowEndUtc"/>. The reader and the banding are the ones the MCP tool calls. With no capture the answer follows the
-    /// tool's order: the engine gap (<c>not_collected</c>), then the collector's latest named skip (<c>precondition</c>), then <c>unavailable</c>.
+    /// One server's last full backup, log backup and CHECKDB per database, banded, for the <paramref name="hoursBack"/> hours
+    /// ending at <paramref name="windowEndUtc"/>, through the MCP tool's reader. With no capture the status order is
+    /// <c>not_collected</c>, then <c>precondition</c>, then <c>unavailable</c>.
     /// </summary>
     public async Task<ViewerDatabaseProtectionRead> ReadDatabaseProtectionAsync(
         DarlingServer server, DateTime windowEndUtc, int hoursBack = DatabaseProtectionHoursBack, CancellationToken cancellationToken = default)

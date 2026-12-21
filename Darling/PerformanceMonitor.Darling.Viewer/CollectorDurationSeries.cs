@@ -13,21 +13,19 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One line of the Collection Health tab's Duration Trends chart (#4966): a collector's bucket MAXIMA over the toolbar's range,
-/// each at its bucket's start. <see cref="Times"/> is the X the chart plots (the store's naive-UTC instant as an OLE date, drawn in
-/// the display zone) and <see cref="MaxMs"/> the Y: the longest successful run in each bucket, so a slow run still shows however wide
-/// the bucket is. <see cref="AvgMs"/> and <see cref="Runs"/> carry each bucket's average and run count, index for index; the line
-/// does not draw them, and the hover prints them as the popup's fourth line (<see cref="DetailsByX"/>).
-/// A pure step of the chart (no WPF), so a test drives it with the rows the read returned.
+/// One line of the Collection Health tab's Duration Trends chart (#4966): a collector's bucket MAXIMA over the toolbar's
+/// range, each at its bucket's start. <see cref="Times"/> is the X the chart plots (the store's naive-UTC instant as an OLE
+/// date, drawn in the display zone) and <see cref="MaxMs"/> the Y: the longest successful run in each bucket, so a slow run
+/// shows however wide the bucket is. <see cref="AvgMs"/> and <see cref="Runs"/> carry each bucket's average and run count,
+/// index for index, for the hover (<see cref="DetailsByX"/>). A pure step of the chart (no WPF).
 /// </summary>
 internal sealed record CollectorDurationSeries(string Collector, double[] Times, double[] MaxMs, double[] AvgMs, long[] Runs)
 {
     /// <summary>
-    /// The chart's lines from the buckets <see cref="ViewerDataService.GetCollectorDurationTrendAsync"/> returned: one per collector,
-    /// in collector order (which sets the palette), each in time order. A collector needs two buckets to draw a line, as it needed two
-    /// runs before, so one with a single bucket in the range draws nothing.
+    /// The chart's lines from the buckets <see cref="ViewerDataService.GetCollectorDurationTrendAsync"/> returned: one per
+    /// collector, in collector order (which sets the palette), each in time order. A collector with a single bucket in the
+    /// range draws nothing, since a line needs two.
     /// </summary>
-    /// <param name="buckets">The collectors' buckets, in any order.</param>
     internal static List<CollectorDurationSeries> Build(IEnumerable<CollectorDurationBucket> buckets)
     {
         var series = new List<CollectorDurationSeries>();
@@ -48,10 +46,10 @@ internal sealed record CollectorDurationSeries(string Collector, double[] Times,
     }
 
     /// <summary>
-    /// The hover's fourth line for each point, the line of how many runs a point is the slowest of and what the bucket averaged (<see cref="CollectorDurationHoverText"/>, the
-    /// words Lite's chart uses), keyed by the X the point is drawn at: the very <see cref="Times"/> the scatter is built from, so the
-    /// hover's lookup by the nearest point's X is exact. Keyed by X and not by position because the line breaks at every collection
-    /// gap by inserting a point of its own, which shifts every position after the first break; that point has no key and so no line.
+    /// The hover's fourth line for each point: how many runs a point is the slowest of and what the bucket averaged
+    /// (<see cref="CollectorDurationHoverText"/>), keyed by the X the point is drawn at (the <see cref="Times"/> the scatter
+    /// is built from). Keyed by X and not by position because the line breaks at every collection gap by inserting a point of
+    /// its own, which shifts later positions. That point has no key and so no line.
     /// </summary>
     internal IReadOnlyDictionary<double, string> DetailsByX()
     {

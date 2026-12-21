@@ -14,27 +14,16 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Viewer-local per-server alert ACKNOWLEDGEMENT state — the "ack-until-worse" half of Lite's
-/// <c>AlertStateService</c> (Lite/Services/AlertStateService.cs), ported for the headless viewer's
-/// per-server attention badge. State is persisted to a small JSON file so an acknowledgement survives
-/// a restart, exactly like Lite. Thread-safe: every operation is guarded by <c>_lock</c>.
+/// Viewer-local per-server alert acknowledgement state, the "ack-until-worse" half of Lite's <c>AlertStateService</c>, keyed on
+/// the Postgres <c>server_id</c>. Persisted to a small JSON file so it survives a restart. Thread-safe via <c>_lock</c>.
 ///
-/// <para><b>Why only the ack half.</b> Lite's <c>AlertStateService</c> tracks two suppressions — a whole-server
-/// SILENCE and a per-server ACKNOWLEDGEMENT. In the headless viewer the silence half is already handled a
-/// better way: "Silence This Server" writes a store-side whole-server mute rule
-/// (<see cref="ViewerDataService.BuildServerSilenceRule"/>) the running Darling service honors, so a silenced
-/// server's later alerts come back flagged <c>muted</c> and the badge derivation
-/// (<see cref="ServerAttentionDeriver"/>) drops them — no viewer-local silence flag needed. Acknowledgement,
-/// by contrast, is genuinely viewer-local: it quiets the at-a-glance badge for an operator who has SEEN the
-/// alerts, WITHOUT stopping the service's email/Teams/Slack delivery. So this service ports the acknowledgement
-/// state machine only, keyed on the Postgres <c>server_id</c> (int) instead of Lite's storage-name GUID.</para>
+/// <para>Silence is not here: "Silence This Server" writes a store-side mute rule
+/// (<see cref="ViewerDataService.BuildServerSilenceRule"/>) that the service honors, so muted alerts are dropped by
+/// <see cref="ServerAttentionDeriver"/>. Acknowledgement is viewer-local: it quiets the badge without stopping email, Teams
+/// or Slack delivery.</para>
 ///
-/// <para><b>Ack-until-worse.</b> An acknowledgement records the wall-clock instant it was taken; the badge stays
-/// suppressed for that server until a genuinely NEWER alert arrives (a row whose <c>alert_time</c> is later than
-/// the ack), at which point <see cref="UpdateAlertState"/> clears it and the badge re-lights. This is the same
-/// "Dismiss = until it worsens or recurs" spirit as the tray toast path — but a different UI surface (a persistent
-/// per-server badge, not a transient toast), so it is a separate, small store, exactly as Lite keeps
-/// <c>AlertStateService</c> separate from its toast/deliverer plumbing.</para>
+/// <para>An acknowledgement holds until an alert with a later <c>alert_time</c> arrives, then
+/// <see cref="UpdateAlertState"/> clears it.</para>
 /// </summary>
 public sealed class ViewerAlertStateService
 {
@@ -49,11 +38,8 @@ public sealed class ViewerAlertStateService
     /// <summary>Raised when an acknowledgement is taken or cleared, so a host can re-render immediately.</summary>
     public event EventHandler? SuppressionStateChanged;
 
-    /// <param name="stateFilePath">
-    /// Override the on-disk location (tests pass a unique temp file so their state never collides); null uses
-    /// <see cref="DefaultFilePath"/>.
-    /// </param>
-    /// <param name="nowUtc">Injectable clock for deterministic ack-until-worse tests; null uses <see cref="DateTime.UtcNow"/>.</param>
+    /// <param name="stateFilePath">Override the on-disk location (tests pass a temp file). Null uses <see cref="DefaultFilePath"/>.</param>
+    /// <param name="nowUtc">Injectable clock for tests. Null uses <see cref="DateTime.UtcNow"/>.</param>
     public ViewerAlertStateService(string? stateFilePath = null, Func<DateTime>? nowUtc = null)
     {
         _stateFilePath = stateFilePath ?? DefaultFilePath();
@@ -92,10 +78,9 @@ public sealed class ViewerAlertStateService
     }
 
     /// <summary>
-    /// Applies this poll's derived alert state for a server and returns whether its badge should show.
-    /// Clears the acknowledgement first when <paramref name="latestEventTimeUtc"/> is newer than the ack
-    /// timestamp — meaning a genuinely new alert arrived (the "until it worsens or recurs" clear), not just a
-    /// re-read of the same rows. Mirrors Lite's <c>AlertStateService.UpdateAlertCounts</c>.
+    /// Applies this poll's derived alert state for a server and returns whether its badge should show. Clears the
+    /// acknowledgement first when <paramref name="latestEventTimeUtc"/> is newer than the ack time. Mirrors Lite's
+    /// <c>AlertStateService.UpdateAlertCounts</c>.
     /// </summary>
     public bool UpdateAlertState(int serverId, int alertCount, DateTime? latestEventTimeUtc)
     {
@@ -129,10 +114,8 @@ public sealed class ViewerAlertStateService
     }
 
     /// <summary>
-    /// Clears a server's acknowledgement outright (the badge re-lights on the next poll if alerts remain). The
-    /// counterpart to Lite's <c>ClearAcknowledgementForNewCondition</c> — the viewer's alert rows always carry an
-    /// <c>alert_time</c>, so <see cref="UpdateAlertState"/> normally clears the ack on its own; this is the
-    /// explicit escape hatch. No-op (and no event) when nothing was acknowledged.
+    /// Clears a server's acknowledgement outright. No-op, and no event, when nothing was acknowledged. Counterpart to Lite's
+    /// <c>ClearAcknowledgementForNewCondition</c>.
     /// </summary>
     public void ClearAcknowledgement(int serverId)
     {

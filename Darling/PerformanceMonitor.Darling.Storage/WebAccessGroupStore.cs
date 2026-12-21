@@ -30,9 +30,9 @@ public sealed record WebAccessGroupCredential(WebAccessGroup Group, string Seale
 }
 
 /// <summary>
-/// Reader-group persistence. Mutations call owner-defined functions so a Viewer admin can never directly
-/// change the credential tables or their audit trail. PostgreSQL enforces validation and revision conflicts
-/// even when the caller bypasses this adapter. No plaintext token is accepted by this layer.
+/// Reader-group persistence. Mutations call owner-defined functions so a Viewer admin never changes the credential
+/// tables or their audit trail directly, and PostgreSQL enforces validation and revision conflicts for any caller.
+/// No plaintext token is accepted by this layer.
 /// </summary>
 /// <summary>The web-side group reads the service's per-request guard and its snapshot refresh depend on; a seam so the guard is provable without a store.</summary>
 public interface IWebAccessGroupMetadata
