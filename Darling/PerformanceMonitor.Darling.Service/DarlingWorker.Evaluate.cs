@@ -361,8 +361,11 @@ public sealed partial class DarlingWorker
         var readClock = Stopwatch.StartNew();
         try
         {
+            /* #12412: the server's own lookback (override, tag, then global), the number get_alert_settings shows for the pg_cron family. */
+            var lookbackMinutes = _thresholdOverrides.ResolveWire(
+                "failed_job.lookback_minutes", snapshot.ServerKey, null, config.Alerts.FailedJobLookbackMinutes);
             return await adapter.GetCronFailuresAsync(
-                runtime.ServerId, Math.Clamp(config.Alerts.FailedJobLookbackMinutes, 1, 1440), cancellationToken);
+                runtime.ServerId, Math.Clamp(lookbackMinutes, 1, 1440), cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -748,6 +751,10 @@ public sealed partial class DarlingWorker
 
         var alertSettings = new DarlingAlertSettings(config, _logger);
 
+        /* #12412: the per-server bar, resolved once like the deadlock and blocking passes, so the bar this pass judges on and the bar
+           get_alert_settings shows for the server are the same value. */
+        var cpuBar = _thresholdOverrides.Resolve(AlertThresholdKey.CpuThresholdPercent, snapshot.ServerKey, null, alertSettings.CpuThresholdPercent);
+
         if (!alertSettings.CpuEnabled)
         {
             /* Not an observation: turning the feature off is not CPU recovering, so the gate is left
@@ -902,7 +909,7 @@ public sealed partial class DarlingWorker
                    batch counts (the watermark advances past it), and nothing is lost: the gate counts breaches of a
                    capacity threshold, which this minute has no figure for. */
                 var gateInput = PgCpuGateInput(
-                    capacityPercent, sample.CpuPercent, alertSettings.CpuThresholdPercent,
+                    capacityPercent, sample.CpuPercent, cpuBar,
                     knownProvisioned: !capacityPercent.HasValue && knownProvisionedMemo == true);
                 if (gateInput is not { } breached)
                 {
@@ -991,9 +998,9 @@ public sealed partial class DarlingWorker
 
             bool breaching = lastCounted is not null
                 && PgCpuSampleBreaches(
-                    lastCapacityPercent, lastCounted.CpuPercent, alertSettings.CpuThresholdPercent,
+                    lastCapacityPercent, lastCounted.CpuPercent, cpuBar,
                     knownProvisioned: !lastCapacityPercent.HasValue
-                        && lastCounted.CpuPercent >= alertSettings.CpuThresholdPercent
+                        && lastCounted.CpuPercent >= cpuBar
                         && await KnownProvisionedAsync());
             readClock.Restart();
 
@@ -1057,7 +1064,7 @@ public sealed partial class DarlingWorker
                         snapshot.ServerName,
                         metricName,
                         $"{(lastCapacityPercent ?? reading.CpuPercent):F0}%",
-                        $"{alertSettings.CpuThresholdPercent}%",
+                        $"{cpuBar}%",
                         Context: AlertSampleAge.Stamp(null, "CPU", reading.SampleTimeUtc, now),
                         /* Both figures, each labelled with what it is a fraction OF — the whole defect
                            #3281 names is a reader taking one for the other. The sustained-for line is
@@ -1066,32 +1073,32 @@ public sealed partial class DarlingWorker
                            what makes the message worth acting on. */
                         DetailText: hostCpu
                             ? $"  Host CPU: {reading.CpuPercent:F0}% busy across every processor (system_stats, a short two-sample reading)\n"
-                                + $"  Threshold: {alertSettings.CpuThresholdPercent}%\n"
+                                + $"  Threshold: {cpuBar}%\n"
                                 + $"  Sustained: {AlertEngine.CpuBreachSamples} consecutive samples"
                             : cpuSource == FleetCpuSource.AzureMonitor
-                            ? AzureMonitorCpuAlertText.Detail(reading.CpuPercent, alertSettings.CpuThresholdPercent, AlertEngine.CpuBreachSamples)
+                            ? AzureMonitorCpuAlertText.Detail(reading.CpuPercent, cpuBar, AlertEngine.CpuBreachSamples)
                             : lastCapacityPercent.HasValue
                             ? $"  Capacity: {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator}\n"
                                 + allocation
                                 + $"  Instance CPU: {reading.CpuPercent:F0}% of currently allocated capacity (also at or over the threshold)\n"
-                                + $"  Threshold: {alertSettings.CpuThresholdPercent}% on both\n"
+                                + $"  Threshold: {cpuBar}% on both\n"
                                 + $"  Sustained: {AlertEngine.CpuBreachSamples} consecutive samples"
                             /* #7082: a sample with no capacity figure (a provisioned instance): instance CPU only. */
                             : $"  Instance CPU: {reading.CpuPercent:F0}% of allocated capacity (no capacity figure for this instance)\n"
-                                + $"  Threshold: {alertSettings.CpuThresholdPercent}%\n"
+                                + $"  Threshold: {cpuBar}%\n"
                                 + $"  Sustained: {AlertEngine.CpuBreachSamples} consecutive samples",
                         NumericCurrentValue: lastCapacityPercent ?? reading.CpuPercent,
-                        NumericThresholdValue: alertSettings.CpuThresholdPercent,
+                        NumericThresholdValue: cpuBar,
                         Muted: mute.Muted, Hold: mute.Hold,
                         Severity: grade,
                         ShortMessage: hostCpu
-                            ? $"Host CPU at {reading.CpuPercent:F0}% (threshold: {alertSettings.CpuThresholdPercent}%)"
+                            ? $"Host CPU at {reading.CpuPercent:F0}% (threshold: {cpuBar}%)"
                             : cpuSource == FleetCpuSource.AzureMonitor
-                            ? AzureMonitorCpuAlertText.Short(reading.CpuPercent, alertSettings.CpuThresholdPercent)
+                            ? AzureMonitorCpuAlertText.Short(reading.CpuPercent, cpuBar)
                             : lastCapacityPercent.HasValue
                             ? $"Capacity at {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator} "
-                                + $"(threshold: {alertSettings.CpuThresholdPercent}%)"
-                            : $"Instance CPU at {reading.CpuPercent:F0}% (threshold: {alertSettings.CpuThresholdPercent}%)"),
+                                + $"(threshold: {cpuBar}%)"
+                            : $"Instance CPU at {reading.CpuPercent:F0}% (threshold: {cpuBar}%)"),
                     cancellationToken);
                 readClock.Restart();
 
@@ -2035,7 +2042,9 @@ public sealed partial class DarlingWorker
         var readClock = Stopwatch.StartNew();
         try
         {
-            var thresholdMinutes = alertSettings.LongRunningQueryThresholdMinutes;
+            /* #12412: the per-server bar, so the alert judges on the value get_alert_settings shows for this server. */
+            var thresholdMinutes = _thresholdOverrides.Resolve(
+                AlertThresholdKey.LongRunningQueryThresholdMinutes, snapshot.ServerKey, null, alertSettings.LongRunningQueryThresholdMinutes);
             var now = DateTime.UtcNow;
 
             /* #3743: the opt-out knob, normalised from the same two settings lists AlertEngine's SQL Server
@@ -3049,6 +3058,10 @@ public sealed partial class DarlingWorker
 
         var alertSettings = new DarlingAlertSettings(config, _logger);
 
+        /* #12412: the per-server bar, resolved once like the deadlock and blocking passes, so the bar this pass judges on and the bar
+           get_alert_settings shows for the server are the same value. */
+        var cpuBar = _thresholdOverrides.Resolve(AlertThresholdKey.CpuThresholdPercent, snapshot.ServerKey, null, alertSettings.CpuThresholdPercent);
+
         if (!alertSettings.CpuEnabled)
         {
             /* Turning the feature off is not capacity recovering: the gate stays as it stands, as it does for High CPU. */
@@ -3113,7 +3126,7 @@ public sealed partial class DarlingWorker
                     continue;
                 }
 
-                var held = PgCapacityCeilingBreaches(capacityPercent, sample.CpuPercent, alertSettings.CpuThresholdPercent);
+                var held = PgCapacityCeilingBreaches(capacityPercent, sample.CpuPercent, cpuBar);
                 var evaluation = AlertPersistenceGate.Evaluate(
                     record.State, held, AlertEngine.PgCapacityCeilingSamples, AlertEngine.CpuClearSamples);
 
@@ -3193,7 +3206,7 @@ public sealed partial class DarlingWorker
             }
 
             var holding = lastCounted is not null
-                && PgCapacityCeilingBreaches(lastCapacityPercent, lastCounted.CpuPercent, alertSettings.CpuThresholdPercent);
+                && PgCapacityCeilingBreaches(lastCapacityPercent, lastCounted.CpuPercent, cpuBar);
 
             if (record.State.Firing && holding)
             {
@@ -3222,17 +3235,17 @@ public sealed partial class DarlingWorker
                         snapshot.ServerName,
                         metricName,
                         $"{capacity:F0}%",
-                        $"{alertSettings.CpuThresholdPercent}%",
+                        $"{cpuBar}%",
                         Context: AlertSampleAge.Stamp(null, "CPU", reading.SampleTimeUtc, now),
                         DetailText: BuildPgCapacityCeilingDetail(
-                            heldRun, capacity, alertSettings.CpuThresholdPercent, AlertEngine.PgCapacityCeilingSamples),
+                            heldRun, capacity, cpuBar, AlertEngine.PgCapacityCeilingSamples),
                         NumericCurrentValue: capacity,
-                        NumericThresholdValue: alertSettings.CpuThresholdPercent,
+                        NumericThresholdValue: cpuBar,
                         Muted: mute.Muted, Hold: mute.Hold,
                         Severity: AlertSeverityLevel.Warning,
                         ShortMessage:
                             $"Capacity held at {capacity:F0}% {FleetCpuProvenance.CapacityDenominator} with instance CPU at "
-                            + $"{reading.CpuPercent:F0}% (threshold: {alertSettings.CpuThresholdPercent}%)"),
+                            + $"{reading.CpuPercent:F0}% (threshold: {cpuBar}%)"),
                     cancellationToken);
                 readClock.Restart();
 

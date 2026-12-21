@@ -256,8 +256,25 @@ public sealed class ThresholdOverrideLiveTests
             Assert.Equal(91, Row("cpu.threshold_percent")!["effective_value"]!.GetValue<int>());
             Assert.Equal("server_override", Row("cpu.threshold_percent")!["source"]!.GetValue<string>());
             Assert.Equal("global", Row("blocking.count_threshold")!["source"]!.GetValue<string>());
+            /* #12412: every threshold key a PostgreSQL family names is a row of this per-target list, and the global read carries the same families without it. */
+            var families = json["postgresql_alerts"]!.AsArray();
+            Assert.NotEmpty(families);
+            foreach (var key in System.Linq.Enumerable.SelectMany(families, f => f!["tunable_threshold_keys"]!.AsArray()))
+                Assert.NotNull(Row(key!.GetValue<string>()));
+            Assert.Equal(families.Count, JsonNode.Parse(await DarlingMcpAlertTools.GetAlertSettings(ds, null, ct))!["postgresql_alerts"]!.AsArray().Count);
             Assert.Equal(66, view["database_overrides"]![0]!["value"]!.GetValue<double>());
             Assert.Equal("shop", view["database_overrides"]![0]!["database"]!.GetValue<string>());
+
+            /* #12412: a family's bar on the server read is the value the worker judges that server on, the override here and the global one
+               everywhere else, for the High CPU and Capacity at ceiling families that name cpu.threshold_percent. */
+            static int CpuBar(JsonNode payload, string alert) => System.Linq.Enumerable.First(
+                payload["postgresql_alerts"]!.AsArray(), f => f!["alert"]!.GetValue<string>() == alert)!["threshold"]!["threshold_percent"]!.GetValue<int>();
+            Assert.Equal(91, CpuBar(json, AlertEngine.CpuPersistenceMetric));
+            Assert.Equal(91, CpuBar(json, AlertEngine.PgCapacityCeilingMetric));
+            var elsewhere = JsonNode.Parse(await DarlingMcpAlertTools.GetAlertSettings(ds, "srv-8", ct))!;
+            var globalRead = JsonNode.Parse(await DarlingMcpAlertTools.GetAlertSettings(ds, null, ct))!;
+            Assert.Equal(new PerformanceMonitor.Darling.Service.DarlingConfig().Alerts.CpuThresholdPercent, CpuBar(elsewhere, AlertEngine.CpuPersistenceMetric));
+            Assert.Equal(CpuBar(elsewhere, AlertEngine.CpuPersistenceMetric), CpuBar(globalRead, AlertEngine.CpuPersistenceMetric));
 
             /* Another server shows no override and the global value. */
             var other = JsonNode.Parse(await DarlingMcpAlertTools.GetAlertSettings(ds, "srv-8", ct))!["server_view"]!;
