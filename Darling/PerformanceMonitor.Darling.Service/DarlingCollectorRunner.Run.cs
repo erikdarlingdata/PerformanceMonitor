@@ -2362,7 +2362,7 @@ public sealed partial class DarlingCollectorRunner
                 {
                     /* The service is stopping, and the read's cancellation arrived as the provider's exception (SqlClient reports a
                        cancelled command as a SqlException). Surfaced as the cancellation so RunOneAsync's cancellation arm claims the
-                       run. Left as the provider's exception it reaches the generic error arm (DarlingWorker.Targets.cs) and is
+                       run. Left as the provider's exception it reaches the generic error arm (DarlingWorker.CollectorRun.cs) and is
                        recorded as an ERROR run. The Azure per-database loop has the same arm. Stores nothing, like the arm below. */
                     baselineRollback?.RollBackBaselines();
                     throw new OperationCanceledException(ex.Message, ex, cancellationToken);
