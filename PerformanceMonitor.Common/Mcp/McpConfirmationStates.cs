@@ -18,21 +18,21 @@ using System.Text.Json;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The <c>requestState</c> a confirmation question carries (#9562), so a yes counts only for the exact question this process asked.
-/// The client echoes the state when it sends the call again, and the call runs only when the state
+/// The <c>requestState</c> a confirmation question carries (#9562), so a yes counts only for the exact question this process
+/// asked. The client echoes the state when it sends the call again, and the call runs only when the state
 /// <list type="bullet">
 /// <item>was issued by this process, for this tool and these arguments (an HMAC-SHA256 under a random 32-byte key made at start,
-/// never written down, logged or returned, so a state altered by one byte, or issued for another tool or other arguments, fails);</item>
+/// never written down, logged or returned, so an altered state, or one issued for another tool or arguments, fails);</item>
 /// <item>is not older than <see cref="MaxAge"/>;</item>
-/// <item>has not been answered already: each state carries a random nonce, and the nonce is spent by the first answer, so the same
-/// call replayed with the same state and a yes is asked again instead of running twice.</item>
+/// <item>has not been answered already: each state carries a random nonce, spent by the first answer, so a replayed call with
+/// the same state and a yes is asked again instead of running twice.</item>
 /// </list>
-/// The spent nonces are held in memory only until their state is too old to be accepted anyway. A restart drops the key and the set,
-/// so every question pending at that moment is asked again, which is the safe side.
+/// Spent nonces are held in memory until their state is too old to be accepted. A restart drops the key and the set, so every
+/// pending question is asked again, which is the safe side.
 ///
-/// <para>A state is <c>base64url(issued-at, nonce, mac)</c>. The arguments are hashed as canonical JSON (properties sorted at every
-/// level), so the order a client sends them in does not matter. The answer itself travels in <c>inputResponses</c>, not in the
-/// arguments, so no argument is left out of the hash.</para>
+/// <para>A state is <c>base64url(issued-at, nonce, mac)</c>. The arguments are hashed as canonical JSON (properties sorted at
+/// every level), so their order does not matter. The answer travels in <c>inputResponses</c>, not in the arguments, so no
+/// argument is left out of the hash.</para>
 /// </summary>
 public sealed class McpConfirmationStates
 {

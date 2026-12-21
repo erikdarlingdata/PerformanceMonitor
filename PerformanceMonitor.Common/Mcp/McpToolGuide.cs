@@ -14,23 +14,19 @@ using System.Text.Json;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Two-tier tool descriptions (#3898 D1 + D3). A tool's <c>[Description]</c> literal may carry ONE
-/// <see cref="Marker"/>: the text before it is the HEAD, which <c>tools/list</c> serves; the text after it is the
-/// TAIL, the tool's reading guide, which only <see cref="ToolName"/> serves. A description with no marker is
-/// served whole, exactly as before, until its family is converted.
+/// Two-tier tool descriptions (#3898). A tool's <c>[Description]</c> literal may carry one <see cref="Marker"/>: the text before it
+/// is the head, which <c>tools/list</c> serves, and the text after it is the tail, which only <see cref="ToolName"/> serves.
+/// A description with no marker is served whole.
 ///
-/// <para>The split happens in ONE place, <c>McpSchemaCompat.WithGeminiCompatibleTools</c>, which both SKUs'
-/// hosts register every tool through, so no tool carries its own split. Whatever a caller needs in order to
-/// choose a tool, call it, or read its answer without being misled (the guardrail facts: which fields are
-/// floors, which zeros are measurements, which windows are fixed, required parameters, read-only-ness) stays
-/// in the head, and each SKU pins that per converted tool. The tail holds the long-form reading guidance.</para>
+/// <para>The split happens in <c>McpSchemaCompat.WithGeminiCompatibleTools</c>, which both SKUs register every tool through.
+/// What a caller needs to choose a tool, call it, or read its answer without being misled (which fields are floors, which zeros are
+/// measurements, which windows are fixed, required parameters, read-only-ness) stays in the head, and each SKU pins that per tool.</para>
 /// </summary>
 public static class McpToolGuide
 {
     /// <summary>
-    /// The head/tail split marker, written inside a tool's existing <c>Description</c> literal. Chosen so it
-    /// cannot occur in prose and greps cleanly: <c>grep -rn "&lt;&lt;GUIDE&gt;&gt;"</c> lists every converted
-    /// tool.
+    /// The head/tail split marker, written inside a tool's <c>Description</c> literal. It cannot occur in prose, and
+    /// <c>grep -rn "&lt;&lt;GUIDE&gt;&gt;"</c> lists every converted tool.
     /// </summary>
     public const string Marker = "<<GUIDE>>";
 
@@ -44,9 +40,8 @@ public static class McpToolGuide
     public const string GuidePointer = " Reading guide: get_tool_guide.";
 
     /// <summary>
-    /// The most guide text (tails plus topics) one <see cref="ToolName"/> answer carries. Items that do not fit
-    /// are listed under <c>deferred</c> for a second call rather than cut mid-sentence. Every single tail and
-    /// topic must fit on its own (pinned by each SKU's budget test), so each is always reachable.
+    /// The most guide text (tails plus topics) one <see cref="ToolName"/> answer carries. Items that do not fit are listed under
+    /// <c>deferred</c> for a second call. Each single tail and topic must fit on its own (each SKU's budget test pins that).
     /// </summary>
     public const int MaxGuideCharacters = 24_000;
 
@@ -57,9 +52,8 @@ public static class McpToolGuide
     public const int MaxNamesPerArray = 50;
 
     /// <summary>
-    /// Splits a description at <see cref="Marker"/>. No marker: the whole description is the head and there is
-    /// no tail. A marker with nothing on one side, or a second marker, is a malformed conversion and throws,
-    /// which fails the host at startup and every schema test, rather than serving a half-split description.
+    /// Splits a description at <see cref="Marker"/>. No marker: the whole description is the head. A marker with nothing on one
+    /// side, or a second marker, throws, which fails the host at startup and every schema test.
     /// </summary>
     public static (string Head, string? Tail) Split(string description)
     {
@@ -97,9 +91,8 @@ public static class McpToolGuide
     }
 
     /// <summary>
-    /// The <see cref="ToolName"/> answer. Unknown names are reported in the result, never thrown; the answer is
-    /// bounded by <see cref="MaxGuideCharacters"/> and <see cref="MaxNamesPerArray"/>. Called with neither array,
-    /// it is the index: the tools that have a guide and the topics, each topic with its one-line summary.
+    /// The <see cref="ToolName"/> answer. Unknown names are reported in the result, never thrown. The answer is bounded by
+    /// <see cref="MaxGuideCharacters"/> and <see cref="MaxNamesPerArray"/>. With neither array it is the index of guided tools and topics.
     /// </summary>
     public static string Render(
         McpToolGuideCatalog catalog,
@@ -258,10 +251,9 @@ public static class McpToolGuideToolText
 public sealed record McpToolGuideTopic(string Name, string Summary, string Guide);
 
 /// <summary>
-/// Every tool one host registered, with its tail when it has one. Filled by
-/// <c>McpSchemaCompat.WithGeminiCompatibleTools</c> as tools are registered (one instance per service
-/// collection), and injected into <see cref="McpToolGuide.ToolName"/> as a DI service, so the guide can only
-/// ever describe the tools this host actually serves.
+/// Every tool one host registered, with its tail when it has one. <c>McpSchemaCompat.WithGeminiCompatibleTools</c> fills it
+/// (one instance per service collection) and it is injected into <see cref="McpToolGuide.ToolName"/>, so the guide only
+/// describes tools this host serves.
 /// </summary>
 public sealed class McpToolGuideCatalog
 {

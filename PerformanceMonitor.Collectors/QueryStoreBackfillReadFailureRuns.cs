@@ -11,18 +11,13 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which of the Query Store backfill's own store reads (the candidate list for a server, the stored floor for a
-/// server and database) are in the middle of a run of failures, shared by both products' workers so they log a
-/// failed read the same way (#4772). Both reads turn an error into "no work": a failed candidate read
-/// drops every hole and tail on the server for that tick, a failed floor read drops that one database. They used
-/// to say so only at Debug, which the default Information level drops, so the tails and outage holes stopped
-/// filling and nothing said why.
-///
-/// <para>The signal is one Warning at the first failure of a run, and the repeats stay at Debug so a store
-/// that is down does not write a line per tick. A read that completes ends the run, so the next failure is a
-/// new run and warns again. It is the once-per-run rule <see cref="QueryStoreBackfillFailureLedger"/> applies to
-/// failed slices, without the count: nothing here acts on how many reads failed. In memory on purpose, like the
-/// ledger: a restart forgets it and costs at most one repeated Warning.</para>
+/// Which of the Query Store backfill's own store reads (the candidate list for a server, the stored floor for a server
+/// and database) are in a run of failures, shared by both products' workers so they log a failed read the same way
+/// (#4772). Both reads turn an error into "no work", so a failed candidate read drops every hole and tail on the
+/// server for that tick, and a failed floor read drops that database.
+/// <para>One Warning is logged at the first failure of a run and the repeats stay at Debug, so a store that is down
+/// does not write a line per tick. A completed read ends the run. In memory like <see cref="QueryStoreBackfillFailureLedger"/>,
+/// a restart costs at most one repeated Warning.</para>
 /// </summary>
 public sealed class QueryStoreBackfillReadFailureRuns
 {

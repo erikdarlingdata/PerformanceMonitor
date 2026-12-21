@@ -38,15 +38,15 @@ public enum McpDataDetailClass
 }
 
 /// <summary>
-/// The field table of <c>mcp.dataDetail</c> (#5632): the JSON keys, alert context labels (<c>Query</c>,
-/// <c>Victim SQL</c>, from <c>AlertContextBuilders</c>), XML attribute names and XML element names whose values are
-/// not kept at every level, each with its class.
+/// The field table of <c>mcp.dataDetail</c> (#5632): the JSON keys, alert context labels (<c>Query</c>, <c>Victim SQL</c>, from
+/// <c>AlertContextBuilders</c>), XML attribute names and XML element names whose values are not kept at every level, each with
+/// its class.
 /// <list type="table">
 /// <listheader><term>Class</term><description>maskLiterals / metadataOnly</description></listheader>
 /// <item><term>statement text, mute-rule patterns, error text</term><description>literals replaced / withheld</description></item>
 /// <item><term>plan XML (<c>ConstValue</c>, <c>ParameterCompiledValue</c>, <c>ParameterRuntimeValue</c>,
 /// <c>ScalarString</c>)</term><description>values replaced / withheld (by shape: any value that is a showplan
-/// document; the attribute list is <c>SensitiveStatements.IsPlanValueAttribute</c>)</description></item>
+/// document, the attribute list is <c>SensitiveStatements.IsPlanValueAttribute</c>)</description></item>
 /// <item><term>deadlock and blocked-process <c>inputbuf</c></term><description>literals replaced / withheld (the
 /// <c>inputbuf</c> and <c>frame</c> elements below)</description></item>
 /// <item><term>parameter values</term><description>replaced / withheld</description></item>
@@ -54,8 +54,8 @@ public enum McpDataDetailClass
 /// <item><term>object and database names, counts, durations, waits, times, program names</term><description>kept /
 /// kept (not listed here)</description></item>
 /// </list>
-/// A name is matched after <see cref="Normalize"/>: lower case, with <c>_</c>, <c>-</c>, <c>.</c> and blanks removed,
-/// so <c>query_text</c>, <c>QueryText</c> and the label <c>Query Text</c> are one entry. The keyed census in the six
+/// A name is matched after <see cref="Normalize"/>: lower case, with <c>_</c>, <c>-</c>, <c>.</c> and blanks removed, so
+/// <c>query_text</c>, <c>QueryText</c> and the label <c>Query Text</c> are one entry. The keyed census in the six
 /// statement-filter live classes fails when a key that carries a planted literal, login or host is missing here.
 /// </summary>
 public static class McpDataDetailKeys

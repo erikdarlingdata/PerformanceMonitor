@@ -14,18 +14,13 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The Job History tab's Server and Category drop-down choices (#5703), shared by the Darling viewer and Lite so the two tabs offer
-/// the same set. Pure — no WPF — so the merge is tested as behaviour, not pinned as source text.
-/// <para>The drop-downs only grow. A read that Status or Category narrowed holds only the matching runs, and the row cap keeps the
-/// newest runs of the whole fleet, so the rows alone would drop the quiet server (or a category) from the choices and the operator
-/// could not pick it back. Each refresh therefore merges three sources: the choices already on offer, the choices known without
-/// reading the runs (every monitored server; every category with a run in the window, from a read the row cap does not touch and that is
-/// the picked server's when one is picked, the whole fleet's at All Servers),
-/// and the rows just read. A name in the rows wins over an older name, because the rows speak the names the grid shows (a renamed
-/// server), and a Category spelling in the rows wins over one already on offer, as it did before the choices grew (the tab used to
-/// rebuild both lists from the rows alone). Servers sort as they did then, by <c>OrderBy(ServerName)</c> with the default string
-/// comparer (not ignoring case); Categories sort ignoring case. The selected choice is always kept, so a refresh never drops what
-/// the operator picked.</para>
+/// The Job History tab's Server and Category drop-down choices (#5703), shared by the Darling viewer and Lite. Pure, no WPF.
+/// <para>The drop-downs only grow. A read narrowed by Status or Category, and the row cap, would drop a quiet server or a
+/// category from the rows alone and the operator could not pick it back. Each refresh merges the choices already on offer,
+/// the choices known without reading the runs (every monitored server, every category with a run in the window) and the rows
+/// just read. A name in the rows wins over an older name (a renamed server), and a Category spelling in the rows wins over one
+/// already on offer. Servers sort by <c>OrderBy(ServerName)</c> with the default string comparer, Categories ignoring case.
+/// The selected choice is always kept.</para>
 /// </summary>
 public static class JobHistoryFilterChoices
 {
@@ -34,8 +29,8 @@ public static class JobHistoryFilterChoices
 
     /// <summary>
     /// The Server choices, ordered by name. <paramref name="offered"/> is what the drop-down holds now, <paramref name="known"/> the
-    /// monitored servers, <paramref name="rows"/> the servers of the rows just read; a later source's name replaces an earlier one's
-    /// for the same id, a server with no name is ignored, and <paramref name="selected"/> is kept even when no source names it.
+    /// monitored servers, <paramref name="rows"/> the servers of the rows just read. A later source's name replaces an earlier
+    /// one's for the same id, a server with no name is ignored, and <paramref name="selected"/> is kept even when no source names it.
     /// </summary>
     public static List<ServerChoice> MergeServers(
         IEnumerable<ServerChoice> offered, IEnumerable<ServerChoice> known, IEnumerable<ServerChoice> rows, ServerChoice? selected = null)
@@ -66,9 +61,8 @@ public static class JobHistoryFilterChoices
     }
 
     /// <summary>
-    /// The Category choices, ordered ignoring case and distinct ignoring case (the filter matches exactly, ignoring case, so two
-    /// spellings are one choice). The first spelling seen wins, in the order rows, known, offered, so the rows' spelling beats one
-    /// already on offer, as it did when the tab rebuilt the list from the rows each load. Empty names are ignored;
+    /// The Category choices, ordered and distinct ignoring case (the filter matches exactly, ignoring case, so two spellings are
+    /// one choice). The first spelling seen wins, in the order rows, known, offered. Empty names are ignored.
     /// <paramref name="selected"/> is kept even when no source names it.
     /// </summary>
     public static List<string> MergeCategories(

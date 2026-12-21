@@ -15,20 +15,14 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The shared sp_BlitzLock-style per-process deadlock-graph walk — previously duplicated byte-for-byte as
-/// <c>DeadlockProcessDetail.ParseFromRows</c> in both Lite (<c>LocalDataService.Blocking.cs</c>) and the
-/// Darling viewer (<c>ViewerDataService.Deadlock.cs</c>). Parallel-vs-regular classification, victim-id
-/// detection, per-process owner/waiter modes, contended object names, and proc-name resolution off the
-/// execution stack all live here once. Each host passes its grid rows in as <see cref="DeadlockGraphInput"/>
-/// and gets back its own <typeparamref name="T"/> (a <see cref="DeadlockProcessInfo"/> subclass carrying the
-/// host-specific display getters). The walk is CPU-bound XML work, so callers run it off the UI thread.
+/// The shared sp_BlitzLock-style per-process deadlock-graph walk for Lite and the Darling viewer. Each host passes its grid
+/// rows as <see cref="DeadlockGraphInput"/> and gets its own <typeparamref name="T"/> (a <see cref="DeadlockProcessInfo"/>
+/// subclass). The walk is CPU-bound XML work, so callers run it off the UI thread.
 /// </summary>
 public static class DeadlockGraphProcessParser
 {
     /// <summary>
-    /// The host-neutral inputs the walk needs from one deadlock grid row: the graph XML, the event time
-    /// stamped onto every parsed process, the victim SQL used for the malformed-XML fallback row, and the
-    /// best-effort victim plan (#1368 / V7) threaded onto every process (NULL under Lite, often NULL otherwise).
+    /// Host-neutral inputs from one deadlock grid row. <c>VictimQueryPlanXml</c> is the best-effort victim plan (#1368 / V7).
     /// </summary>
     public readonly record struct DeadlockGraphInput(
         string? DeadlockGraphXml,
@@ -37,9 +31,8 @@ public static class DeadlockGraphProcessParser
         string? VictimQueryPlanXml);
 
     /// <summary>
-    /// Parses a list of deadlock rows into per-process detail rows of the caller's <typeparamref name="T"/>.
-    /// A row whose graph is absent contributes nothing; a row whose graph does not parse contributes the
-    /// single victim-only fallback row described on <see cref="TryParseGraph{T}"/>.
+    /// Parses deadlock rows into per-process rows of <typeparamref name="T"/>. A row with no graph contributes nothing,
+    /// and a row whose graph does not parse contributes the victim-only fallback row from <see cref="TryParseGraph{T}"/>.
     /// </summary>
     public static List<T> Parse<T>(IEnumerable<DeadlockGraphInput> rows)
         where T : DeadlockProcessInfo, new()
@@ -70,19 +63,10 @@ public static class DeadlockGraphProcessParser
     }
 
     /// <summary>
-    /// Parses ONE graph into its per-process rows, or returns false when the graph is absent or does not
-    /// parse — the seam a caller needs when "this graph told us nothing" and "this graph has one process"
-    /// must stay distinguishable.
-    ///
-    /// <para><see cref="Parse{T}"/> answers a grid, where a graph it cannot read still has to occupy a row,
-    /// so it substitutes a victim-only fallback carrying the stored victim SQL and nothing else — including
-    /// <see cref="DeadlockProcessInfo.Spid"/> left at its default 0. A caller rendering text cannot use that:
-    /// a fabricated SPID 0 reads as a session id. Returning false hands the decision to the caller instead of
-    /// making it for them, and <see cref="Parse{T}"/> supplies the fallback itself so its own contract is
-    /// unchanged.</para>
-    ///
-    /// <para><paramref name="processes"/> is empty rather than null on false, so a caller that ignores the
-    /// return value iterates nothing instead of throwing.</para>
+    /// Parses ONE graph into its per-process rows, or returns false when the graph is absent or does not parse.
+    /// <see cref="Parse{T}"/> substitutes a victim-only fallback row with <see cref="DeadlockProcessInfo.Spid"/> 0, which
+    /// would read as a real session id in rendered text, so a text caller uses this and decides for itself.
+    /// <paramref name="processes"/> is empty rather than null on false.
     /// </summary>
     public static bool TryParseGraph<T>(DeadlockGraphInput row, out List<T> processes)
         where T : DeadlockProcessInfo, new()
