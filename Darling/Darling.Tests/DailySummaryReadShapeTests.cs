@@ -164,10 +164,10 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
         await using var dataSource = UnopenedDataSource();
         var probe = new GatedProbe();
         var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
-        var now = t0;
+        var nowTicks = t0.Ticks;
         var ct = TestContext.Current.CancellationToken;
 
-        var lead = ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, () => Volatile.Read(ref now), ct).AsTask();
+        var lead = ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, () => new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc), ct).AsTask();
         Assert.Equal(1, probe.Calls);
 
         using var laggardRead = new ManualResetEventSlim();
@@ -175,7 +175,7 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
         var reads = 0;
         DateTime LaggardClock()
         {
-            var read = Volatile.Read(ref now);
+            var read = new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc);
             if (Interlocked.Increment(ref reads) == 1)
             {
                 laggardRead.Set();
@@ -189,7 +189,7 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
         laggardRead.Wait(ct);
 
         /* The probe takes a second, and finishes while the laggard holds the time it read before. */
-        Volatile.Write(ref now, t0.AddSeconds(1));
+        Volatile.Write(ref nowTicks, t0.AddSeconds(1).Ticks);
         probe.Gate.SetResult(Answer);
         Assert.Equal(RollupAvailability.All, (await lead).Rollups);
 
