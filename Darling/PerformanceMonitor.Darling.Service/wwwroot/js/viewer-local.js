@@ -39,6 +39,9 @@ export const KEY_PG_SERVERS = "darling.local.pgServers.v1";
 /** The servers whose last fleet card drew a reason sentence in the page header (#12394), as hashes of the route's server name (a name is never stored). Only a
  *  server that needs attention has a reason, so the header's placeholder holds that line only for a server in this set. */
 export const KEY_REASON_SERVERS = "darling.local.reasonServers.v1";
+/** The height in pixels the server header's band (tiles and reason line) last drew for each server this browser has opened (#12486), by hash of the
+ *  route's server name (a name is never stored). The header holds that height while its fleet card loads. */
+export const KEY_HEADER_HEIGHTS = "darling.local.headerHeights.v1";
 /** The server id a fleet card gave each server this browser has opened (#8554), by hash of the route's server name (a name is never stored).
  *  A saved database filter is keyed by that id, so with it the server page can apply the filter before the card arrives. */
 export const KEY_SERVER_IDS = "darling.local.serverIds.v1";
@@ -58,6 +61,9 @@ export const MAX_DB_QUERY_BYTES = 4096;
 const DB_PAIR_OVERHEAD = "&database_name=".length;
 const MAX_PG_SERVERS = 500;
 const MAX_REASON_SERVERS = 500;
+const MAX_HEADER_HEIGHTS = 500;
+/** The tallest band height a stored value may name: a band of a few rows is well under it, so a larger number is not one this code wrote. */
+export const MAX_HEADER_HEIGHT_PX = 600;
 const MAX_SERVER_IDS = 500;
 
 /** The severities with a colour choice, in the order the settings list them, and the palette each falls back to. */
@@ -93,6 +99,7 @@ let viewGroups = new Set(); // collapsed Custom Views sidebar groups (#6214): "m
 let sidebarGroups = new Set(); // collapsed sidebar groups: tag ids, plus the fixed ids "favourites" and "untagged"
 let pgServers = new Set(); // hashes of the route names of servers a fleet card called PostgreSQL (#8554), oldest first
 let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
+let headerHeights = new Map(); // hash of the route's server name -> the height in pixels its header band last drew (#12486), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
 let storeScope = null; // the front door's picked store, or null (store mode: the keys are what they always were)
 let attention = new Map(); // server_id -> { count, critical, latestMs } from the last alert read
@@ -193,6 +200,14 @@ export function reload() {
 
   const rs = readJson(KEY_REASON_SERVERS);
   reasonServers = new Set(rs && Array.isArray(rs.hashes) ? rs.hashes.filter(Number.isInteger).slice(-MAX_REASON_SERVERS) : []);
+
+  headerHeights = new Map();
+  const hh = readJson(KEY_HEADER_HEIGHTS);
+  if (hh && Array.isArray(hh.heights)) {
+    for (const pair of hh.heights.slice(-MAX_HEADER_HEIGHTS)) {
+      if (Array.isArray(pair) && Number.isInteger(pair[0]) && isHeaderHeight(pair[1])) headerHeights.set(pair[0], pair[1]);
+    }
+  }
 
   serverIds = new Map();
   const si = readJson(KEY_SERVER_IDS);
@@ -353,8 +368,8 @@ export function hasDatabaseFilter() {
 
 /* ─────────────────────────── PostgreSQL servers seen (#8554) ─────────────────────────── */
 
-/** FNV-1a over the route's server name: a number to remember, never the name itself. A collision only makes the page skip an early
- *  start for one server (or make one early start that the card then replaces), neither of which shows. */
+/** FNV-1a over the route's server name: a number to remember, never the name itself. A collision can skip or add an early start, hold the wrong
+ *  reason line or hold the wrong band height for one server, which shifts the layout and nothing else. */
 function nameHash(name) {
   let h = 0x811c9dc5;
   const text = String(name);
@@ -399,6 +414,35 @@ export function rememberReason(routeName, hasReason) {
     reasonServers.delete(h);
   }
   writeJson(KEY_REASON_SERVERS, { hashes: [...reasonServers] });
+}
+
+/** True for a height this code could have stored: a whole number of pixels from 1 to MAX_HEADER_HEIGHT_PX. */
+export function isHeaderHeight(n) {
+  return Number.isInteger(n) && n > 0 && n <= MAX_HEADER_HEIGHT_PX;
+}
+
+/** The height in pixels the header band last drew for the server named by the route in this browser (#12486), or null when none is remembered. */
+export function rememberedHeaderHeight(routeName) {
+  const h = headerHeights.get(nameHash(routeName));
+  return h === undefined ? null : h;
+}
+
+/** Notes the height the header band just drew, in whole pixels. A value that is not a height (no band on screen reads 0, or past the cap) leaves what was there.
+ *  Every call moves the server to the newest end, so the entry dropped at the cap is the server opened longest ago. */
+export function rememberHeaderHeight(routeName, px) {
+  const height = typeof px === "number" ? Math.round(px) : NaN;
+  if (!isHeaderHeight(height)) return;
+  const h = nameHash(routeName);
+  headerHeights.delete(h);
+  headerHeights.set(h, height);
+  if (headerHeights.size > MAX_HEADER_HEIGHTS) headerHeights.delete(headerHeights.keys().next().value);
+  writeJson(KEY_HEADER_HEIGHTS, { heights: [...headerHeights] });
+}
+
+/** Drops the height remembered for the server named by the route, so its next visit holds none. */
+export function forgetHeaderHeight(routeName) {
+  if (!headerHeights.delete(nameHash(routeName))) return;
+  writeJson(KEY_HEADER_HEIGHTS, { heights: [...headerHeights] });
 }
 
 /** The server id a fleet card gave the server named by the route when this browser last saw one, or null. */

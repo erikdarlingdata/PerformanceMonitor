@@ -49,7 +49,7 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberReason, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { forgetHeaderHeight, getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberHeaderHeight, rememberReason, rememberedHeaderHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
@@ -361,6 +361,8 @@ export function renderServer(main, server, tabId, opts) {
      The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
   const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server))]);
+  /* #12486: a tile detail that wraps makes the band taller than its tile count, so the slot's minimum is the height the server's last band drew. */
+  if (!lastCard.has(server)) holdHeaderHeight(whySlot, rememberedHeaderHeight(server));
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -427,10 +429,15 @@ export function renderServer(main, server, tabId, opts) {
          into nodes this render no longer owns, so the only correct thing to do with a stale answer is drop it. */
       if (generation !== renderGeneration) return;
 
-      /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay. */
+      /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay.
+         #12486: only a route that names no server forgets the stored height. A failed read says nothing about this server, so the height stays for the next visit. */
       if (!card) {
         const held = whySlot.firstChild;
-        if (held && held.classList && held.classList.contains("pending")) mount(whySlot, []);
+        if (held && held.classList && held.classList.contains("pending")) {
+          mount(whySlot, []);
+          if (found && (found.kind === "none" || found.kind === "ambiguous")) dropHeaderHeight(whySlot, server);
+          else holdHeaderHeight(whySlot, null);
+        }
       }
 
       /* #8741: the fleet answered, and no one server answers to the route's name. The read API refuses or guesses on such a name,
@@ -489,6 +496,7 @@ export function renderServer(main, server, tabId, opts) {
         rememberServerId(server, card.server_id);
       }
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
+      if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
@@ -909,4 +917,30 @@ export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card,
     /* current.server is the server this render drew (set at the top of renderServer), so a redraw of the same server keeps its open tiles. */
     clampTileDetails(metricBands(card), undefined, openTilesFor(current.server)),
   ]);
+  holdHeaderHeight(whySlot, null);
+}
+
+/* The header slots holding a height now: a release touches only these. */
+const heldHeaderSlots = new WeakSet();
+
+/** #12486: holds `px` as the slot's minimum height while the band's card loads, or releases the hold for null.
+ *  fillServerHead releases it when the band draws. */
+export function holdHeaderHeight(slot, px) {
+  if (px) {
+    slot.style.minHeight = px + "px";
+    heldHeaderSlots.add(slot);
+  } else if (heldHeaderSlots.delete(slot)) {
+    slot.style.minHeight = "";
+  }
+}
+
+/** #12486: ends the hold for a route that names no server and forgets the height, so the next visit holds none. */
+function dropHeaderHeight(slot, server) {
+  holdHeaderHeight(slot, null);
+  forgetHeaderHeight(server);
+}
+
+/** #12486: remembers the height the band drew, except while a tile is open: its list makes the band taller than the next load draws it. */
+export function rememberBandHeight(slot, server) {
+  if (openTilesFor(server).size === 0) rememberHeaderHeight(server, slot.offsetHeight);
 }
