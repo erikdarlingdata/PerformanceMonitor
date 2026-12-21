@@ -14,24 +14,16 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The two statements that give the rows of a table their missing liveness rows one keyset slice at a time: the Query
-/// Store text's seen table (<see cref="QueryStoreTextSeen.AdoptSlice"/>) and the two payload dimensions' stamp tables
-/// (<see cref="PayloadDimensionSeen.AdoptSlice"/>). A source row is without a liveness row only when it was written with
-/// the insert trigger off (a restore that disables triggers, a session in replica mode), and a prune that reads the
-/// liveness table alone would keep such a row for good.
+/// The two statements that give a table's rows their missing liveness rows one keyset slice at a time, for the Query Store text's seen table
+/// (<see cref="QueryStoreTextSeen.AdoptSlice"/>) and the payload dimensions' stamp tables (<see cref="PayloadDimensionSeen.AdoptSlice"/>).
+/// A source row lacks a liveness row only when it was written with the insert trigger off (a restore that disables triggers, replica mode),
+/// and a prune that reads the liveness table alone would keep it for good.
 ///
-/// <para><b>Why slices.</b> The liveness table holds a key for nearly every source row, so
-/// finding the missing ones means comparing the two primary keys. It can also hold a key with no source row: the text's seen
-/// table cannot, because its foreign key cascades, and a dimension's stamp table can until the dimension GC deletes that stamp
-/// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>). Such a key changes neither statement: the slice's bounds come from the
-/// source table's keys alone, and the comparison only asks whether a source key is missing from the liveness side. Compared whole, that is a read of both indexes from
-/// end to end, which grows with the table. A slice is the keys after a cursor up to the Nth key in key order: the first
-/// statement (<see cref="UpperKeySql"/>) finds that Nth key with a read of the source table's primary key alone, and the
-/// second (<see cref="InsertSql"/>) carries the range on both primary keys and compares the two ranges with <c>EXCEPT</c>,
-/// so each side of the comparison starts at the cursor and ends at the upper key and is read once.</para>
+/// <para>Slices bound the work: comparing both primary keys whole reads both indexes end to end. <see cref="UpperKeySql"/> finds the Nth key
+/// from the source primary key alone, and <see cref="InsertSql"/> compares the two ranges with <c>EXCEPT</c>. A liveness key with no source row
+/// (possible in a dimension's stamp table until the dimension GC, <see cref="PayloadDimensionSeenForeignKeyDrop"/>) changes neither statement.</para>
 ///
-/// <para>The key columns are compared as a row in primary key order, which a multi-column primary key reads as one
-/// range. The caller carries the upper key of one slice as the cursor of the next.</para>
+/// <para>The key columns compare as a row in primary key order. The caller carries one slice's upper key as the next cursor.</para>
 /// </summary>
 public sealed class LivenessAdoptSlice
 {
@@ -67,10 +59,8 @@ public sealed class LivenessAdoptSlice
     public int KeyColumnCount => _keyColumns.Count;
 
     /// <summary>
-    /// Finds where the next slice ends: one row holding the last of the next <c>N</c> keys after the cursor in key order,
-    /// then how many keys that was. No row when no key is left after the cursor. Fewer keys than <c>N</c> means the slice
-    /// reaches the end of the keys. It reads the source table's primary key only, from the cursor on, and stops after
-    /// <c>N</c> keys.
+    /// Finds where the next slice ends: one row with the last of the next <c>N</c> keys after the cursor and how many keys that was.
+    /// No row when no key is left. Reads the source primary key only.
     ///
     /// <para>Binds: the cursor's key values when <paramref name="hasCursor"/>, then <c>N</c>.</para>
     /// </summary>
@@ -94,21 +84,14 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Writes the liveness row of every source row of one slice that has none, stamped with the source row's own stamp. The
-    /// slice is the keys after the cursor up to and including the upper key. The missing keys are the source table's keys in
-    /// that range <c>EXCEPT</c> the liveness table's keys in that range, so each primary key is read once as one range and no
-    /// more. The comparison is a set operation and not an anti join on purpose: PostgreSQL estimates a row comparison from its
-    /// leading column alone, so inside one server a multi-column range is estimated at about one row on both sides, and an
-    /// anti join planned from that estimate reads the liveness range again for every source key. A set operation leaves the
-    /// planner no join order or method to choose, so each range is read once whatever it estimates, and a probe per key that
-    /// could turn into a read of the whole liveness table never enters the plan. Only a missing key reads its source row: the
-    /// <c>LATERAL ... OFFSET 0</c> keeps that read a primary key probe per missing key, where a plain join leaves the planner
-    /// free to read the slice's source rows, or the source table, whole. <c>ON CONFLICT DO NOTHING</c> keeps the liveness row
-    /// a concurrent insert's trigger wrote first.
+    /// Writes the liveness row, stamped with the source row's own stamp, of every source row in the slice that has none.
+    /// <c>EXCEPT</c> and not an anti join on purpose: PostgreSQL estimates a multi-column row comparison from its leading column alone
+    /// (about one row), and an anti join planned from that rereads the liveness range per source key. A set operation reads each range once.
+    /// <c>LATERAL ... OFFSET 0</c> keeps the source read a primary key probe per missing key. <c>ON CONFLICT DO NOTHING</c> keeps a row a
+    /// concurrent insert's trigger wrote first.
     ///
-    /// <para>Binds: <c>$1</c> the retention pass's cutoff, which every purge statement is bound with and which is named only
-    /// so the bind matches the statement, then the cursor's key values when <paramref name="hasCursor"/>, then the upper
-    /// key's values.</para>
+    /// <para>Binds: <c>$1</c> the retention pass's cutoff (named only so the bind matches), then the cursor's key values when
+    /// <paramref name="hasCursor"/>, then the upper key's values.</para>
     /// </summary>
     public string InsertSql(bool hasCursor)
     {

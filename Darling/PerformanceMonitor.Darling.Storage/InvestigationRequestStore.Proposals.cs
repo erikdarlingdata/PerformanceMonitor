@@ -21,9 +21,9 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The journal events of an action proposal (#7109). Only the store owner journals them: the proposal store writes each in the transaction
-/// of its change, and the journal's owner-only trigger refuses every one of them from the other logins, so no other login can write a row
-/// that says a person approved an action.
+/// The journal events of an action proposal (#7109). Only the store owner journals them, in the transaction of its change,
+/// and the journal's owner-only trigger refuses them from every other login, so no other login can write a row that says a
+/// person approved an action.
 /// </summary>
 public static class ProposalEvents
 {
@@ -204,9 +204,9 @@ FROM config.agent_action_proposals";
     private static string ProposalJournalSql(string change) => "WITH moved AS (" + change + ")" + ProposalJournalInsert;
 
     /// <summary>
-    /// Stores a proposal (#7109), or answers the id of the live one (pending or approved) for the same request, tool and parsed target, so a
-    /// retry adds nothing. A new plan id is a new target, so a new proposal. Expires <see cref="ProposalRules.ExpiryMinutes"/> after now.
-    /// Journals <see cref="ProposalEvents.Created"/> with the agent as the actor, in the same transaction. Owner connection only.
+    /// Stores a proposal (#7109), or answers the id of the live one (pending or approved) for the same request, tool and parsed
+    /// target, so a retry adds nothing. A new plan id is a new target. Expires <see cref="ProposalRules.ExpiryMinutes"/> after
+    /// now. Journals <see cref="ProposalEvents.Created"/> with the agent as the actor in the same transaction. Owner connection only.
     /// </summary>
     public async Task<ActionProposalCreated> CreateProposalAsync(ActionProposalDraft draft, CancellationToken cancellationToken = default)
     {
@@ -257,9 +257,10 @@ FROM config.agent_action_proposals";
     }
 
     /// <summary>
-    /// Records the first of a person's two presses (#7109): who (<c>person:&lt;name&gt;</c>), when, and the facts the fresh dry run showed. Only
-    /// a pending proposal before its expiry. A later first press replaces it. Journals <see cref="ProposalEvents.FirstPress"/> with the person
-    /// as the actor and <paramref name="detail"/> (the surface and identity used). False when the proposal is not pending.
+    /// Records the first of a person's two presses (#7109): who (<c>person:&lt;name&gt;</c>), when, and the facts the fresh dry
+    /// run showed. Only a pending proposal before its expiry, and a later first press replaces it. Journals
+    /// <see cref="ProposalEvents.FirstPress"/> with the person as the actor and <paramref name="detail"/>. False when the
+    /// proposal is not pending.
     /// </summary>
     public Task<bool> RecordFirstPressAsync(Guid proposalId, string person, JsonObject facts, JsonObject? detail = null,
         CancellationToken cancellationToken = default) =>
@@ -347,10 +348,10 @@ FROM config.agent_action_proposals";
     }
 
     /// <summary>
-    /// The proposal sweep (#7109), in the caller's transaction: pending to voided on a closed request; an alert request's pending
-    /// <c>kill_session</c> to voided once its alert resolved; pending to expired past its expiry; approved to unknown
-    /// <see cref="ProposalRules.ApprovedOutcomeMinutes"/> after its approval with no outcome. Each move journals its event as the service.
-    /// Returns the proposals moved.
+    /// The proposal sweep (#7109), in the caller's transaction: pending to voided on a closed request, and an alert request's
+    /// pending <c>kill_session</c> once its alert resolved. Pending to expired past its expiry. Approved to unknown
+    /// <see cref="ProposalRules.ApprovedOutcomeMinutes"/> after approval with no outcome. Each move journals its event as the
+    /// service. Returns the proposals moved.
     /// </summary>
     private async Task<int> SweepProposalsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now, CancellationToken cancellationToken)
     {

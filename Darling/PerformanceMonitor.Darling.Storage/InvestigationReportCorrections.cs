@@ -9,14 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V332 (#10245): the dated corrections the agent that submitted an investigation report may add to it after its request closes.
-/// <c>config.investigation_report_corrections</c> is append-only: one row per correction, beside the report it corrects, which never changes.
-/// The foreign key to <c>config.investigation_reports</c> cascades, so a correction lives exactly as long as its report (the retention delete
-/// of a request takes its report, and the report takes its corrections). No role may UPDATE or DELETE a row: <c>mcp</c> holds INSERT (the
-/// <c>correct_investigation_report</c> tool writes as that login) and every role reads.
-///
-/// <para><b>An older build neither shows nor accepts corrections.</b> It never reads the table and has no tool that writes it. The rows stay
-/// where they are, and a build that knows the table shows them again. The rollback list in docs/darling/admin.md says so.</para>
+/// V332 (#10245): the dated corrections the agent that submitted an investigation report may add after its request closes.
+/// <c>config.investigation_report_corrections</c> is append-only: one row per correction, beside the report it corrects.
+/// The foreign key to <c>config.investigation_reports</c> cascades, so a correction lives as long as its report. No role
+/// may UPDATE or DELETE a row: <c>mcp</c> holds INSERT (the <c>correct_investigation_report</c> tool) and every role reads.
+/// <para>An older build neither shows nor accepts corrections but leaves the rows, and a build that knows the table shows
+/// them again. The rollback list in docs/darling/admin.md says so.</para>
 /// </summary>
 public static class InvestigationReportCorrections
 {

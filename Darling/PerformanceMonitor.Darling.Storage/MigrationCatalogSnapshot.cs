@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One object a migration rung created, changed or dropped (#9438). <paramref name="Column"/> is set for a column row only.</summary>
 /// <param name="Schema">The schema the object lives in.</param>
-/// <param name="ObjectName">The table, view, index, function or hypertable name. A function carries its identity arguments, and a policy names its hypertable and the policy.</param>
+/// <param name="ObjectName">The table, view, index, function (with identity arguments) or hypertable name, or a policy's hypertable and policy.</param>
 /// <param name="Column">The column, for a column row. Null for every other kind.</param>
 /// <param name="Kind">One of the <see cref="MigrationObjectKind"/> words.</param>
 /// <param name="Action">One of the <see cref="MigrationObjectAction"/> words.</param>
@@ -55,19 +55,12 @@ public static class MigrationObjectAction
 }
 
 /// <summary>
-/// The store's own objects at one moment, taken from the catalog (#9438), so the runner can diff the catalog before and after a rung and say what
-/// the rung created, changed or dropped.
+/// The store's own objects at one moment, read from the catalog (#9438), so the runner can diff before and after a rung.
+/// A diff and not an event trigger: <c>CREATE EVENT TRIGGER</c> needs a superuser, which a managed cloud store's migration role is not.
 ///
-/// <para><b>Why a diff and not an event trigger.</b> <c>CREATE EVENT TRIGGER</c> needs a superuser, and the migration role of a managed cloud store is
-/// not one. A catalog read needs no privilege.</para>
-///
-/// <para><b>What it covers.</b> The <c>collect</c> and <c>config</c> schemas only: tables (plain and partitioned), views and materialized views, their
-/// columns with their types, nullability and defaults, indexes and constraints with their definitions, views with a hash of their body, functions and procedures with their identity arguments and a hash of their body, and,
-/// when TimescaleDB is installed, hypertables and their compression and retention policies. Chunks and other TimescaleDB internals live in
-/// <c>_timescaledb_*</c> schemas and are never read.</para>
-///
-/// <para><b>A column or index of a table the same rung created or dropped is not listed:</b> the table row says it already, and a new table would
-/// otherwise list every column and index.</para>
+/// <para>Covers the <c>collect</c> and <c>config</c> schemas only: tables, views, columns, indexes, constraints, functions, procedures and, with
+/// TimescaleDB, hypertables and their policies. Chunks and <c>_timescaledb_*</c> internals are never read.
+/// A column or index of a table the same rung created or dropped is not listed: the table row says it.</para>
 /// </summary>
 public sealed class MigrationCatalogSnapshot
 {
@@ -78,11 +71,10 @@ public sealed class MigrationCatalogSnapshot
     internal const string TimescaleProbeSql =
         "SELECT to_regclass('timescaledb_information.hypertables') IS NOT NULL AND to_regclass('timescaledb_information.jobs') IS NOT NULL";
 
-    /// <summary>The relations, columns, indexes and functions. One row per object: kind, schema, object, parent table (columns and indexes), column, signature.
-    /// <para><b>No relation lock (#9486).</b> The snapshot runs inside the rung's transaction before the rung sets its <c>lock_timeout</c>, and every lock it took would be held to the end of the rung.
-    /// <c>pg_get_viewdef</c> and <c>pg_get_expr(adbin, adrelid)</c> open the view or the table with <c>AccessShareLock</c>, so a view body is compared by the hash of its stored rule tree (<c>pg_rewrite.ev_action</c>)
-    /// and a column default by the hash of its stored expression tree (<c>pg_attrdef.adbin</c>): both are plain catalog columns. <c>pg_get_indexdef</c>, <c>pg_get_constraintdef</c>, <c>pg_get_function_identity_arguments</c>
-    /// and <c>format_type</c> read the catalog caches only and open no relation.</para></summary>
+    /// <summary>The relations, columns, indexes and functions, one row per object.
+    /// <para><b>No relation lock (#9486).</b> The snapshot runs inside the rung's transaction before <c>lock_timeout</c> is set, so a lock would be held to the rung's end.
+    /// <c>pg_get_viewdef</c> and <c>pg_get_expr(adbin, adrelid)</c> take <c>AccessShareLock</c>, so view bodies and column defaults are compared by the hash of the
+    /// stored tree (<c>pg_rewrite.ev_action</c>, <c>pg_attrdef.adbin</c>).</para></summary>
     internal const string CoreSql = @"
 SELECT 'table' AS kind, n.nspname AS schema_name, c.relname AS object_name, NULL::text AS parent_name, NULL::text AS column_name, c.relkind::text AS signature
 FROM pg_class AS c
@@ -197,9 +189,8 @@ WHERE j.hypertable_schema IN (" + SchemaList + @") AND j.proc_name IN ('policy_c
     }
 
     /// <summary>
-    /// What changed from <paramref name="before"/> to <paramref name="after"/>: an object only in <paramref name="after"/> is created, one only in
-    /// <paramref name="before"/> is dropped, and one in both whose signature differs (a column's type, nullability or default, an index's or constraint's definition, a view's or
-    /// function's body hash, a policy's settings) is altered. The columns, indexes and constraints of a table or view that was created or dropped are left out. Sorted by kind, then name.
+    /// What changed from <paramref name="before"/> to <paramref name="after"/>: only in after is created, only in before is dropped, a differing signature is altered.
+    /// Columns, indexes and constraints of a created or dropped table or view are left out. Sorted by kind, then name.
     /// </summary>
     public static IReadOnlyList<MigrationObjectChange> Diff(MigrationCatalogSnapshot before, MigrationCatalogSnapshot after)
     {
