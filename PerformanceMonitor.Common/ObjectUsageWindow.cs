@@ -13,12 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One stored <c>index_object_stats</c> row, reduced to what the object usage window needs (#8784). The caller maps its store's rows into
-/// this shape, so the window has no dependency on either store or on the collector assembly. Counters are the cumulative
-/// <c>sys.dm_db_index_usage_stats</c> values as collected (NULL, an index with no usage row, is 0). The <c>Last*</c> stamps are the monitored
-/// server's local clock, as stored: the caller converts what it returns. <c>IsMemoryOptimized</c> marks a memory-optimized table, which that
-/// DMV holds no rows for: its counters are always zero and are not evidence. It is null on a row stored before the flag was collected: such
-/// a row does not say either way.
+/// One stored <c>index_object_stats</c> row, reduced to what the object usage window needs (#8784), so the window depends
+/// on neither store. Counters are the cumulative <c>sys.dm_db_index_usage_stats</c> values as collected (NULL, an index
+/// with no usage row, is 0). The <c>Last*</c> stamps are the monitored server's local clock, as stored. <c>IsMemoryOptimized</c>
+/// marks a memory-optimized table, whose counters are always zero and not evidence. It is null on a row stored before the
+/// flag was collected.
 /// </summary>
 public readonly record struct ObjectUsageSample(
     DateTime CollectionTime,
@@ -134,56 +133,43 @@ public sealed record ObjectUsageWindowResult(
     TimeSpan BlindTime = default);
 
 /// <summary>
-/// Usage totals over a window of daily <c>index_object_stats</c> snapshots for ONE database of ONE registration, correct across counter resets
-/// (#8784). <c>sys.dm_db_index_usage_stats</c> is cumulative since it was last cleared, so the latest snapshot alone answers "how much since the
-/// last restart", and a plain newest-minus-oldest is wrong as soon as a reset falls inside the window. This walks the snapshots in order and
-/// adds up the delta between each one and the one before it.
-///
-/// <para><b>Counters are tracked per answering instance.</b> The counters are per instance, and through a listener with read-only routing the
-/// node behind one registration can change from one collection to the next. Each snapshot is therefore compared with the last snapshot the
-/// SAME instance answered, not with the snapshot before it: two nodes that take turns each keep their own running difference, and a return to
-/// a node already seen is not a reset. A snapshot with no instance name (a row stored before the name was collected) is taken to be the
-/// instance that answered before it.</para>
-///
-/// <para><b>A whole-database reset</b> is a clear of the DMV for the database: a restart, the database going offline and online or being
-/// closed by AUTO_CLOSE, a restore, a detach and attach, a change of availability group role. It is called when the instance's
-/// <c>sqlserver_start_time</c> moved by more than <see cref="StartTimeTolerance"/> (a value that only wobbles is the same start), or when at least half of the indexes that had any use before show a counter that went down or a
-/// <c>last_user_*</c> stamp that went from a value to NULL (<see cref="ObjectUsageResetReasons"/>). After it every index's own value is the
-/// delta, because everything since the clear happened in the window. A counter that has grown back past its old value hides the clear from
-/// that index, which is why the other indexes' evidence resets it too.</para>
-///
-/// <para><b>One index cleared on its own</b> is not a database reset. An index that is dropped and created again under the same id, or
-/// rebuilt on a version that clears its usage row, shows the same evidence on that index alone. When fewer than half of the indexes with use
-/// show it, only those indexes are counted whole and the rest keep their difference
-/// (<see cref="ObjectUsageWindowResult.IndexResets"/>). Treating it as a database reset would add every other table's whole cumulative value
-/// again and make a table last read years ago look read.</para>
-///
-/// <para><b>An instance seen for the first time</b> after the baseline has counters that are cumulative since its own last clear. When its
-/// <c>sqlserver_start_time</c> is more than a day before the baseline, those counters can hold use from before the window, so the snapshot
-/// becomes that instance's own baseline: nothing of it is counted and it is measured from there
-/// (<see cref="ObjectUsageResetReasons.NodeBaseline"/>). Otherwise (it started inside the window, or its start time is unknown) its whole
-/// value is counted. The day's margin is there because the start time is the server's local clock and the collection time is UTC.</para>
-///
-/// <para><b>Errors lean toward "used" where the two differ.</b> A false reset over-counts and a missed one under-counts, and for a
-/// decommissioning decision only the second is dangerous. An index that appears for the first time after its instance's baseline (created
-/// inside the window) counts its whole value. Where a count can fall short (a hidden clear, an instance's own baseline), the last-seen stamps
-/// still cover it: a clear sets them to NULL, so any stamp read after one is from inside the window.</para>
-///
-/// <para><b>What a clear takes with it.</b> Use after a clear is counted whole, but use between the instance's last snapshot and the clear
-/// is gone: the counters and the stamps that held it were wiped before anything read them. A table read once in the morning, on an instance
-/// that restarts at noon and is collected at midnight, shows nothing. The window cannot recover that, so it reports it: every such reset
-/// carries <see cref="ObjectUsageReset.BlindFrom"/> and the result adds the spans up (<see cref="ObjectUsageWindowResult.BlindTime"/>), for
-/// the reader to take off the covered time. With daily collection each clear hides at most a day.</para>
-///
-/// <para><b>Last seen is carried forward.</b> A reset sets the <c>last_user_*</c> stamps back to NULL, so the newest stamp is the newest across
-/// every snapshot, not the newest snapshot's.</para>
-///
-/// <para><b>The baseline.</b> The first snapshot fed in is the baseline: its counters are cumulative since a clear before it, so none of it is
-/// counted, and every count is measured from it (<see cref="ObjectUsageWindowResult.CoveredFrom"/>). Its stamps still count toward last seen.
-/// A caller that wants the window to start at a time feeds the newest snapshot at or before that time first.</para>
-///
-/// <para>Feed rows in <c>CollectionTime</c> order; rows of one snapshot share their collection time and may come in any order among themselves.
-/// Two rows for the same index in one snapshot keep the larger value of each field.</para>
+/// Usage totals over a window of daily <c>index_object_stats</c> snapshots for ONE database of ONE registration, correct
+/// across counter resets (#8784). <c>sys.dm_db_index_usage_stats</c> is cumulative since it was last cleared, so a plain
+/// newest-minus-oldest is wrong as soon as a reset falls inside the window. This walks the snapshots in order and adds up
+/// the delta between each one and the one before it.
+/// <para><b>Counters are tracked per answering instance.</b> Through a listener with read-only routing the node behind a
+/// registration can change between collections, so each snapshot is compared with the last snapshot the SAME instance
+/// answered. A return to a node already seen is not a reset. A snapshot with no instance name (stored before the name was
+/// collected) is taken to be the instance that answered before it.</para>
+/// <para><b>A whole-database reset</b> is a clear of the DMV for the database: a restart, offline and online or
+/// AUTO_CLOSE, a restore, a detach and attach, an availability group role change. It is called when
+/// <c>sqlserver_start_time</c> moved by more than <see cref="StartTimeTolerance"/>, or when at least half of the indexes
+/// that had use show a counter that went down or a <c>last_user_*</c> stamp that went from a value to NULL
+/// (<see cref="ObjectUsageResetReasons"/>). After it every index's own value is the delta. A counter that has grown back
+/// past its old value hides the clear from that index, which is why the other indexes' evidence resets it too.</para>
+/// <para><b>One index cleared on its own</b> (dropped and created again under the same id, or rebuilt on a version that
+/// clears its usage row) is not a database reset. When fewer than half of the indexes with use show it, only those are
+/// counted whole (<see cref="ObjectUsageWindowResult.IndexResets"/>). A database reset would add every other table's
+/// whole cumulative value again and make a table last read years ago look read.</para>
+/// <para><b>An instance seen for the first time</b> after the baseline: when its <c>sqlserver_start_time</c> is more than a
+/// day before the baseline, its counters can hold use that predates the window, so the snapshot becomes its own baseline and
+/// nothing of it is counted (<see cref="ObjectUsageResetReasons.NodeBaseline"/>). Otherwise its whole value is counted.
+/// The day's margin is there because the start time is server-local and the collection time is UTC.</para>
+/// <para><b>Errors lean toward "used".</b> A false reset over-counts and a missed one under-counts, and for a
+/// decommissioning decision only the second is dangerous. An index first seen after its instance's baseline counts its
+/// whole value. Where a count can fall short, the last-seen stamps still cover it: a clear sets them to NULL, so any stamp
+/// read after one is from inside the window.</para>
+/// <para><b>A clear takes use with it.</b> Use between the instance's last snapshot and the clear is wiped with the
+/// counters and stamps, so the window cannot recover it. Every such reset carries
+/// <see cref="ObjectUsageReset.BlindFrom"/> and the result adds the spans up (<see cref="ObjectUsageWindowResult.BlindTime"/>)
+/// for the reader to take off the covered time. With daily collection each clear hides at most a day.</para>
+/// <para><b>Last seen is carried forward</b>: a reset sets the <c>last_user_*</c> stamps to NULL, so the newest stamp is the
+/// newest across every snapshot.</para>
+/// <para><b>The baseline</b> is the first snapshot fed in. Its counters are cumulative since a clear before it, so none of
+/// it is counted, and every count is measured from it (<see cref="ObjectUsageWindowResult.CoveredFrom"/>). Its stamps still
+/// count toward last seen. To start the window at a time, feed the newest snapshot at or before that time first.</para>
+/// <para>Feed rows in <c>CollectionTime</c> order (rows of one snapshot may come in any order). Two rows for the same index
+/// in one snapshot keep the larger value of each field.</para>
 /// </summary>
 public sealed class ObjectUsageWindow
 {
@@ -249,9 +235,9 @@ public sealed class ObjectUsageWindow
     }
 
     /// <summary>
-    /// Closes the fold like <see cref="Complete"/> and also hands back what a window replay needs to carry on from its last snapshot (#11909): the
-    /// node tracker as the fold left it and the index ids each object had. The window replay uses it when the chain's facts start after the
-    /// window's baseline, so only the stretch before the first fact is folded.
+    /// Closes the fold like <see cref="Complete"/> and also hands back what a window replay needs to carry on from its last
+    /// snapshot (#11909): the node tracker and each object's index ids. Used when the chain's facts start after the window's
+    /// baseline, so only the stretch before the first fact is folded.
     /// </summary>
     internal ObjectUsageFoldPrefix CompletePrefix()
     {

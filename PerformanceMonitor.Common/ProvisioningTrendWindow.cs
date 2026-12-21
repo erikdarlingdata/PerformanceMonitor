@@ -11,10 +11,9 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one rule for the 7-day provisioning trend, shared by Lite, the Viewer, the dashboard and the MCP utilization view: seven
-/// calendar days, the six whole days before today and today so far. The window starts at the midnight that begins the first of
-/// them, in the zone the caller counts days in, so no row before today is a part day. Today's row is marked partial, since it
-/// is judged on the hours collected so far.
+/// The one rule for the 7-day provisioning trend, shared by Lite, the Viewer, the dashboard and the MCP utilization view:
+/// the six whole days before today and today so far. The window starts at the midnight that begins the first of them, in
+/// the zone the caller counts days in, so no earlier row is a part day. Today's row is marked partial.
 /// </summary>
 public static class ProvisioningTrendWindow
 {

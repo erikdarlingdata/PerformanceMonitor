@@ -14,11 +14,10 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Extracts the distinct fully-qualified object names (<c>database.schema.object</c>) from a deadlock
-/// graph's <c>&lt;resource-list&gt;</c> for the #1140 fingerprint. Mirrors the object extraction the
-/// Lite deadlock detail UI already does (LocalDataService deadlock parse) so Lite's live "Deadlocks
-/// Detected" builder can feed <see cref="DeadlockIncidentGrouper"/> without re-querying. Dashboard
-/// already carries the equivalent on <c>DeadlockItem.ObjectNames</c> and need not parse XML.
+/// Extracts the distinct fully-qualified object names (<c>database.schema.object</c>) from a deadlock graph's
+/// <c>&lt;resource-list&gt;</c> for the #1140 fingerprint. Mirrors the Lite deadlock detail UI's parse so Lite's
+/// "Deadlocks Detected" builder can feed <see cref="DeadlockIncidentGrouper"/> without re-querying. Dashboard
+/// carries the equivalent on <c>DeadlockItem.ObjectNames</c>.
 /// </summary>
 public static class DeadlockObjectExtractor
 {
@@ -27,12 +26,10 @@ public static class DeadlockObjectExtractor
         { "objectlock", "pagelock", "keylock", "ridlock", "rowgrouplock" };
 
     /// <summary>
-    /// Returns the distinct database names across the graph's processes (<c>currentdbname</c>), or an
-    /// empty list when the XML is blank, unparseable, or carries none. Never throws. The same attribute
-    /// the excluded-database filter reads — this is the discrete "Database" fact's source (#2109), kept
-    /// separate from the object-name fingerprint parse because a graph can name objects in databases no
-    /// process was running in (cross-database deadlocks), and the fact answers "where did this happen",
-    /// not "what was locked".
+    /// Returns the distinct database names across the graph's processes (<c>currentdbname</c>), or an empty list
+    /// when the XML is blank, unparseable, or carries none. Never throws. This is the "Database" fact's source
+    /// (#2109), separate from the object-name parse because a cross-database deadlock can name objects in
+    /// databases no process ran in, and the fact answers "where did this happen", not "what was locked".
     /// </summary>
     public static IReadOnlyList<string> DatabasesFromGraphXml(string? graphXml)
     {
