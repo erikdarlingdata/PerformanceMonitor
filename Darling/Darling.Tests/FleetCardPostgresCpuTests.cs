@@ -225,8 +225,8 @@ public sealed class FleetCardPostgresCpuTests
 
     /// <summary>
     /// #12431: a PostgreSQL target with no reading whose CPU collector bands EXTENSION_MISSING (Performance Insights off) reads its own
-    /// source, a setup state, on both cards, plain RDS included. Another collector band, or none, keeps the real-gap arm, and a SQL
-    /// Server never reads it.
+    /// source, a setup state, on both cards, plain RDS included. Another collector band keeps the real-gap arm on Aurora and plain RDS,
+    /// no band on a non-Aurora target keeps the structural arm, and a SQL Server never reads it.
     /// </summary>
     [Theory]
     [InlineData(MonitoredEngineKind.AuroraPostgres, CollectorHealthClassifier.ExtensionMissing, FleetCpuSource.PerformanceInsightsOff)]
@@ -234,7 +234,8 @@ public sealed class FleetCardPostgresCpuTests
     [InlineData(MonitoredEngineKind.AuroraPostgres, CollectorHealthClassifier.Failing, FleetCpuSource.NotCollected)]
     [InlineData(MonitoredEngineKind.AuroraPostgres, CollectorHealthClassifier.Stale, FleetCpuSource.NotCollected)]
     [InlineData(MonitoredEngineKind.AuroraPostgres, null, FleetCpuSource.NotCollected)]
-    [InlineData(MonitoredEngineKind.Postgres, CollectorHealthClassifier.Failing, FleetCpuSource.NoSourceForEngine)]
+    [InlineData(MonitoredEngineKind.Postgres, CollectorHealthClassifier.Failing, FleetCpuSource.NotCollected)]
+    [InlineData(MonitoredEngineKind.Postgres, null, FleetCpuSource.NoSourceForEngine)]
     [InlineData(MonitoredEngineKind.SqlServer, CollectorHealthClassifier.ExtensionMissing, FleetCpuSource.NotCollected)]
     public void APerformanceInsightsOffTarget_ReadsItsOwnCpuSource_AndARealGapKeepsNotCollected(
         string engineKind, string? cpuCollectorBand, FleetCpuSource expected)

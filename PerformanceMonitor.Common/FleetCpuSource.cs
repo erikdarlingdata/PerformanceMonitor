@@ -32,8 +32,8 @@ namespace PerformanceMonitor.Common;
 public enum FleetCpuSource
 {
     /// <summary>No CPU reading for this server, from a source that DOES apply to it — a SQL Server whose
-    /// <c>cpu_utilization</c> collector has not landed a sample yet (or has stopped), or an Aurora target
-    /// whose Performance Insights ingest is not producing points. Something to go and look at
+    /// <c>cpu_utilization</c> collector has not landed a sample yet (or has stopped), or an Aurora or plain RDS
+    /// target whose Performance Insights ingest is not producing points. Something to go and look at
     /// (<c>get_collection_health</c>). It is the default arm on purpose: a card assembled by a path that
     /// sets neither reading reads as "nothing was read", never as a measurement. A target whose Performance
     /// Insights is off reads <see cref="PerformanceInsightsOff"/> instead (#12431).</summary>
@@ -64,8 +64,8 @@ public enum FleetCpuSource
     ///
     /// <para><b>This names what THIS BUILD has read, not what AWS offers.</b> The registry token for RDS
     /// for PostgreSQL is <c>postgres</c>, the same as a self-hosted instance, so the store cannot tell them
-    /// apart: a plain RDS target whose Performance Insights rows have not arrived reads here, and one that has
-    /// them reads <see cref="PerformanceInsights"/>.</para></summary>
+    /// apart: a plain RDS target whose CPU collector has recorded no run yet reads here. Once the collector has a band, a gap
+    /// reads <see cref="NotCollected"/>, and a target with readings reads <see cref="PerformanceInsights"/>.</para></summary>
     NoSourceForEngine,
 
     /// <summary>A self-hosted PostgreSQL target's host CPU from the optional <c>system_stats</c> extension, stored in
@@ -125,8 +125,8 @@ public static class FleetCpuProvenance
     /// <param name="hostCpuPercent">A self-hosted target's host CPU from <c>pg_host_stats</c> (#12100), or null.</param>
     /// <param name="isAzurePostgres">Whether the store says the target is an Azure flexible server (#12299).</param>
     /// <param name="hasAzureResourceId">Whether an Azure resource id is stored for it. Without one the Azure Monitor read cannot run.</param>
-    /// <param name="cpuCollectorBand">The target's <c>pg_cpu_utilization</c> collector band, or null (#12431). <c>EXTENSION_MISSING</c> with no reading names
-    /// Performance Insights off, and any other band keeps <see cref="FleetCpuSource.NotCollected"/>, a real gap.</param>
+    /// <param name="cpuCollectorBand">The target's <c>pg_cpu_utilization</c> collector band, or null where the engine does not run it (#12431). <c>EXTENSION_MISSING</c> with no reading names
+    /// Performance Insights off, and any other band keeps <see cref="FleetCpuSource.NotCollected"/>, a real gap, on Aurora and on plain RDS alike.</param>
     public static FleetCpuSource ClassifyCpuSource(
         double? ringBufferCpuPercent,
         double? instanceCpuPercent,
@@ -176,7 +176,8 @@ public static class FleetCpuProvenance
             return FleetCpuSource.PerformanceInsightsOff;
         }
 
-        return isPostgres && !isAurora
+        /* #12431: a band here means the CPU collector applies to the target, which a non-Aurora PostgreSQL target has only on plain RDS, so its gap is a collector to look at. */
+        return isPostgres && !isAurora && cpuCollectorBand is null
             ? FleetCpuSource.NoSourceForEngine
             : FleetCpuSource.NotCollected;
     }

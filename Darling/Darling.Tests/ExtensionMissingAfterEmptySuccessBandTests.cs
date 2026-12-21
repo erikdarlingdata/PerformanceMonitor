@@ -245,31 +245,18 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3, successRows: 5),
             PgCpu);
 
+        /* #12431: pg_wait_insights records the same skip when Performance Insights is off, so it bands alike on every surface. */
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, EmptySuccessesThenExtensionMissing(now, successRows: 5), PgWaitInsights);
+        AssertEverySurface(
+            CollectorHealthClassifier.Warning,
+            EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3, successRows: 5),
+            PgWaitInsights);
+
         /* The same two histories with nothing stored are the setup step, not a failure. */
         AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, EmptySuccessesThenExtensionMissing(now));
         AssertEverySurface(
             CollectorHealthClassifier.ExtensionMissing,
             EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3));
-    }
-
-    /// <summary>
-    /// #12431: pg_wait_insights is recorded EXTENSION_MISSING the same way pg_cpu_utilization is when Performance Insights is off, so stored
-    /// rows then only EXTENSION_MISSING bands alike once its last success is stale, and a fresh success keeps the regression WARNING, on every
-    /// surface. Another collector keeps FAILING.
-    /// </summary>
-    [Theory]
-    [InlineData(PgCpu)]
-    [InlineData(PgWaitInsights)]
-    public void PerformanceInsightsCollector_StoredRowsThenOnlyExtensionMissing_BandsTheSame(string collector)
-    {
-        var now = DateTime.UtcNow;
-
-        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, EmptySuccessesThenExtensionMissing(now, successRows: 5), collector);
-        AssertEverySurface(
-            CollectorHealthClassifier.Warning,
-            EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3, successRows: 5),
-            collector);
-        AssertEverySurface(CollectorHealthClassifier.Failing, EmptySuccessesThenExtensionMissing(now, successRows: 5));
     }
 
     [Fact]
