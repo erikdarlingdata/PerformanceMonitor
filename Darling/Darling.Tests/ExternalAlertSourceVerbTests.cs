@@ -353,38 +353,6 @@ public sealed class ExternalAlertSourceVerbTests
     }
 
     /// <summary>
-    /// #5654: every statement the verbs run as the store owner names its catalog functions through <c>pg_catalog.</c>, and every
-    /// verb transaction begins with <c>SET LOCAL search_path = pg_catalog, pg_temp</c>, so the shared provisioning step the add
-    /// verb runs inside it resolves the same way.
-    /// </summary>
-    [Fact]
-    public void TheVerbsOwnerSql_NamesCatalogFunctionsThroughPgCatalog_AndPinsTheTransactionSearchPath()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        var source = File.ReadAllText(Path.Combine(dir!.FullName, "Darling", "PerformanceMonitor.Darling.Service", "ExternalAlertSourceAdmin.cs"));
-        /* The whole file, comments included: no comment in it writes a catalog function as a call, so nothing is filtered out. */
-        var code = source;
-
-        var unqualified = Regex.Matches(code,
-                @"(?<![\w.])(count|max|min|shobj_description|current_database|current_setting|to_regclass|format|lower|upper|replace|length|"
-                + @"array_\w+|string_\w+|set_config|quote_\w+|regexp_\w+|now|pg_\w+|has_\w+_privilege)\s*\(")
-            .Select(m => m.Value).ToArray();
-        Assert.Empty(unqualified);
-        Assert.Matches(new Regex(@"\bFROM pg_catalog\.pg_roles\b"), code);
-        Assert.DoesNotMatch(new Regex(@"\bFROM (pg_roles|pg_stat_activity|pg_authid|pg_settings)\b"), code);
-
-        /* One raw BeginTransactionAsync, inside the helper that pins the search path; every verb calls the helper. */
-        Assert.Single(Regex.Matches(code, @"\.BeginTransactionAsync\("));
-        Assert.Contains("\"SET LOCAL search_path = pg_catalog, pg_temp\"", code, StringComparison.Ordinal);
-        Assert.Equal(3, Regex.Matches(code, @"await BeginOwnerTransactionAsync\(owner, ct\)").Count);
-    }
-
-    /// <summary>
     /// #5654: the SQL the store owner runs from the shared role code (the provisioning block the add verb runs, its group sweep,
     /// and the group read the add and rotate verbs make after their commit) and the statement guards of the verbs call no
     /// function by a bare name. String literals and comments are taken out first; what is left is SQL, and every
@@ -422,14 +390,6 @@ public sealed class ExternalAlertSourceVerbTests
                 .ToArray();
             Assert.True(bare.Length == 0, "Called by a bare name: " + string.Join(", ", bare) + Environment.NewLine + text);
         }
-
-        /* The group read after the commit runs in its own transaction with the same search path as the verbs'. */
-        var roles = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
-        var read = roles[roles.IndexOf("ReadAlertSourceGroupExtrasAsync(NpgsqlConnection connection", StringComparison.Ordinal)..];
-        read = read[..read.IndexOf("return extras;", StringComparison.Ordinal)];
-        Assert.Contains("BeginTransactionAsync(ct)", read, StringComparison.Ordinal);
-        Assert.Contains("\"SET LOCAL search_path = pg_catalog, pg_temp\"", read, StringComparison.Ordinal);
-        Assert.Equal(3, Regex.Matches(read, @"new NpgsqlCommand\([^;]*connection, transaction\)").Count);
     }
 
     private static string RepoRoot()

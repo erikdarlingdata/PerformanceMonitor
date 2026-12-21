@@ -4331,7 +4331,6 @@
     "Darling.Tests.ViewerPostgresTabText6135Tests": 0.02,
     "Darling.Tests.ViewerPostgresTabsTests": 0.03,
     "Darling.Tests.ViewerPreferencesStoreTests": 0,
-    "Darling.Tests.ViewerProbeWatchCensusTests": 0.1,
     "Darling.Tests.ViewerProceduresDailyMidLiveTests": 2.05,
     "Darling.Tests.ViewerProfileStoreTests": 0.04,
     "Darling.Tests.ViewerPvsSecondaryNoteLiveTests": 0.65,
