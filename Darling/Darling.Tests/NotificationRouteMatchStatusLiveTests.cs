@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Notifications;
 using Xunit;
 
 namespace Darling.Tests;
@@ -61,6 +62,43 @@ INSERT INTO config.config_alert_log (alert_time, server_id, server_name, metric_
         Assert.Equal("2026-07-02T11:30:15.0000000Z", routes["Raised By A Script"].GetProperty("last_seen_utc").GetString());
         Assert.Equal("no_alert_carries", routes["Nobody Raises This"].GetProperty("match_status").GetString());
         Assert.Equal(JsonValueKind.Null, routes["Nobody Raises This"].GetProperty("last_seen_utc").ValueKind);
+    }
+
+    /* #12401 review: a failed read of the custom rules fails neither the route list nor a Custom: route into no_alert_carries. The rules
+       table is renamed away in this test's own store so the read errors; the history read still works, so the exact route no family
+       names keeps its status and only match_status_read goes false. */
+    [Fact]
+    public async Task ACustomRuleReadThatFails_StillAnswersTheRoutes_WithNoStatusOnACustomRoute_AndMatchStatusReadFalse()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the route match status live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        foreach (var match in new[] { "Custom:1", "Nobody Raises This" })
+        {
+            await ExecAsync(source, $"INSERT INTO config.config_notification_routes (metric_match, slack_url) VALUES ('{match}', 'sealed')", ct);
+        }
+
+        await ExecAsync(source, "ALTER TABLE config.custom_alert_rules RENAME TO custom_alert_rules_unreadable", ct);
+
+        var reply = JsonDocument.Parse(await DarlingMcpAlertTools.GetNotificationRoutes(source, ct)).RootElement;
+        var routes = reply.GetProperty("routes").EnumerateArray().ToDictionary(r => r.GetProperty("metric_match").GetString()!);
+
+        Assert.False(reply.GetProperty("match_status_read").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, routes["Custom:1"].GetProperty("match_status").ValueKind);
+        Assert.Equal(JsonValueKind.Null, routes["Custom:1"].GetProperty("last_seen_utc").ValueKind);
+        Assert.Equal("no_alert_carries", routes["Nobody Raises This"].GetProperty("match_status").GetString());
+    }
+
+    /* #12401 review: a failed history read hands MatchStatus no lookup. A metric no family names then has no status, never a wrong
+       no_alert_carries. A name a family does carry keeps in_taxonomy, which needs no history. */
+    [Fact]
+    public void AFailedHistoryRead_GivesAnUnknownExactMetricNoStatus_NotNoAlertCarries()
+    {
+        Assert.Equal((null, null), NotificationRouteKinds.MatchStatus("Nobody Raises This", null, lite: false, lastSeenUtc: null));
+        Assert.Equal(("in_taxonomy", null), NotificationRouteKinds.MatchStatus("High CPU", null, lite: false, lastSeenUtc: null));
     }
 
     private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
