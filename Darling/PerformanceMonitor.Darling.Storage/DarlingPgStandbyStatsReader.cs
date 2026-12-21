@@ -16,17 +16,15 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// Reads the stored standby state (<c>pg_standby_stats</c>, #12099): the newest sample, the worst the standby reached across the window, how many samples showed
-/// a receiver that was not streaming or a paused replay, and the recovery-conflict cancels that happened inside the window.
-///
-/// <para><b>Cancels are differenced here, not stored.</b> The stored counters are cumulative sums over every database. Each pair of neighbouring samples is
-/// differenced and a negative step (a stats reset, or a dropped database lowering the sum) is dropped, the same clamp the other cumulative reads use, so a
-/// reset never reads as a huge negative or a huge positive. A NULL on either side leaves that step NULL. The first sample in the window has no neighbour inside
-/// it, so the cancels between the window's start and its first sample are not counted.</para>
+/// a receiver that was not streaming or a paused replay, and the recovery-conflict cancels inside the window.
+/// <para>Cancels are differenced at read time from cumulative sums over every database. A negative step (a stats reset, or a dropped database)
+/// is dropped, the same clamp the other cumulative reads use. A NULL on either side leaves that step NULL. The first sample has no neighbour,
+/// so cancels before it are not counted.</para>
 /// </summary>
 public static class DarlingPgStandbyStatsReader
 {
-    /// <param name="ApplyDelaySeconds">The newest sample's <c>recovery_min_apply_delay</c> in seconds. NULL when not stored (PostgreSQL 10 and 11, or a row from before it was collected).</param>
-    /// <param name="Recent">The newest <see cref="RecentSamples"/> samples in the window, newest first, for a verdict that must hold across consecutive samples.</param>
+    /// <param name="ApplyDelaySeconds">The newest sample's <c>recovery_min_apply_delay</c> in seconds. NULL when not stored (PostgreSQL 10 and 11).</param>
+    /// <param name="Recent">The newest <see cref="RecentSamples"/> samples in the window, newest first.</param>
     /// <param name="Samples">Samples stored in the window.</param>
     /// <param name="SamplesNotStreaming">Samples whose receiver status was anything but <c>streaming</c>, a missing receiver included.</param>
     /// <param name="SamplesPaused">Samples whose replay pause state was <c>paused</c> or <c>pause requested</c>.</param>

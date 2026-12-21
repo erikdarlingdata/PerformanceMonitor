@@ -41,17 +41,13 @@ public static class DarlingPgWraparoundReader
 
     /// <summary>
     /// The LATEST reading per database, plus the window's peak for each counter.
-    /// <para>Deliberately not an aggregate over the window the way the rate collectors are read. Freeze
-    /// age is a level, not accumulated work: averaging it would blur the only number that matters, and
-    /// summing it would be nonsense. The current value answers "how much time is left"; the window peak
-    /// answers "did autovacuum actually claw it back, or has it only ever climbed" — a pair that
-    /// distinguishes a healthy sawtooth from a monotonic march at a glance.</para>
-    /// <para><c>DISTINCT ON</c> with the ordering below takes the newest row per database. The window
-    /// maxima are computed before DISTINCT is applied, so they see every row in the window, not just the
-    /// surviving one.</para>
-    /// <para>#7910: a row that is not from the collector's newest run belongs to something that is no longer reported, so
-    /// <c>is_current</c> is false and <c>latest_capture_at</c> is when the collector last looked. <see cref="PgCurrentCapture"/>
-    /// states the rule.</para>
+    /// <para>Not an aggregate over the window like the rate collectors: freeze age is a level, so averaging blurs it and summing is
+    /// nonsense. The current value answers "how much time is left" and the window peak answers "did autovacuum claw it back, or has it only
+    /// climbed", which tells a healthy sawtooth from a monotonic march.</para>
+    /// <para><c>DISTINCT ON</c> takes the newest row per database. The window maxima are computed before DISTINCT is applied, so they see
+    /// every row in the window.</para>
+    /// <para>#7910: a row not from the collector's newest run has <c>is_current</c> false and <c>latest_capture_at</c> set to the collector's
+    /// last look (<see cref="PgCurrentCapture"/>).</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgWraparoundSql = $"""
