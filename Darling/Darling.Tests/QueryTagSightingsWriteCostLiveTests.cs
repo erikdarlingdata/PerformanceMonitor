@@ -181,7 +181,7 @@ DO UPDATE SET
         await using (var seed = new NpgsqlCommand(
             """
 INSERT INTO collect.query_tag_sightings (server_id, key_kind, key, database_name, application_name, login_name, host_name, text_sample)
-SELECT s, 'hash', '0x' || lpad(to_hex(g), 8, '0'), 'Db' || (g % 20), 'App' || c, 'login' || c, 'HOST' || c, repeat('x', 300)
+SELECT s, 'hash', '0x' || upper(lpad(to_hex(g), 8, '0')), 'Db' || (g % 20), 'App' || c, 'login' || c, 'HOST' || c, repeat('x', 300)
 FROM generate_series(1, 20000) AS g CROSS JOIN generate_series(1, 3) AS c CROSS JOIN (VALUES (7), (8)) AS v(s)
 """, store))
         {
