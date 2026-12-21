@@ -60,14 +60,13 @@ public sealed record TimeRangeError(string Code, string Message);
 
 /// <summary>
 /// A time range the way a person names it, not yet tied to a clock (#5562): "past 4 hours", "Previous Week",
-/// "Oct 1 to Oct 2". <see cref="TryResolve"/> turns it into the instants for a given now and display zone, so a
-/// live range slides and a calendar period follows the zone, while a fixed range keeps its instants. Pure: nothing
-/// here reads the machine's clock or zone. Every DateTime is naive UTC (Kind Unspecified), the frame the stores keep.
+/// "Oct 1 to Oct 2". <see cref="TryResolve"/> gives the instants for a now and display zone. Pure: nothing reads the
+/// machine's clock or zone. Every DateTime is naive UTC (Kind Unspecified), the frame the stores keep.
 ///
-/// <para>Rules (settled, #5562): relative lengths are real elapsed time; calendar periods use the display zone's
-/// wall-clock boundaries, a boundary being the earliest instant labelled at or after the wall midnight, so
-/// consecutive periods tile with no gap or overlap; no typed or relative range is shorter than <see cref="MinimumSpan"/> (a calendar period is exempt: Today at 00:02 reads 00:00 to now); there is no
-/// upper cap here (a tab reads what its data holds).</para>
+/// <para>Relative lengths are real elapsed time. Calendar periods use the display zone's wall-clock boundaries, a boundary
+/// being the earliest instant labelled at or after the wall midnight, so consecutive periods tile with no gap or overlap.
+/// No typed or relative range is shorter than <see cref="MinimumSpan"/> (a calendar period is exempt: Today at 00:02 reads
+/// 00:00 to now). There is no upper cap here.</para>
 /// </summary>
 public sealed class TimeRangeSpec : IEquatable<TimeRangeSpec>
 {
@@ -114,9 +113,9 @@ public sealed class TimeRangeSpec : IEquatable<TimeRangeSpec>
         => new(TimeRangeKind.Since) { StartUtc = Naive(startUtc) };
 
     /// <summary>
-    /// A stable text for settings and for telling two specs apart: "5m", "4h", "1d", "1w", "1mo", "today",
-    /// "previous-week", "fixed:2026-10-01T04:00:00Z/2026-10-02T04:00:00Z", "since:2026-10-01T04:00:00Z".
-    /// A relative length of exactly 7 days is "1w" and of exactly 30 days "1mo", whichever way it was typed.
+    /// A stable text for settings and for telling two specs apart: "5m", "4h", "today", "previous-week",
+    /// "fixed:2026-10-01T04:00:00Z/2026-10-02T04:00:00Z", "since:2026-10-01T04:00:00Z".
+    /// A relative length of exactly 7 days is "1w" and of exactly 30 days "1mo", however it was typed.
     /// </summary>
     public string Id => Kind switch
     {
@@ -438,8 +437,7 @@ public sealed class TimeRangeSpec : IEquatable<TimeRangeSpec>
 
     /// <summary>
     /// The instants of a calendar period. A boundary is the earliest instant labelled at or after the wall midnight
-    /// (<see cref="BoundSide.From"/>), so the end of one period is exactly the start of the next. The to-date
-    /// periods and Today end at now and are live; the previous periods end at the next boundary and are not.
+    /// (<see cref="BoundSide.From"/>), so one period ends exactly where the next starts. To-date periods and Today end at now and are live.
     /// </summary>
     private static (DateTime Start, DateTime End, bool Live) ResolvePeriod(CalendarPeriod period, DateTime now, TimeZoneInfo zone)
     {
