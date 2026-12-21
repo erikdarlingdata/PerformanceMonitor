@@ -21,11 +21,9 @@ namespace PerformanceMonitorLite.Controls;
 public partial class ServerTab : UserControl
 {
     /// <summary>
-    /// Loads a month's daily summaries into the Performance Calendar. One banded cell per collected day;
-    /// days with no collection are simply absent (the calendar renders them No-Data grey). Each day carries
-    /// its signals + key metrics so the shared day-detail panel can explain the day and offer the right
-    /// drills. The heavy DuckDB read runs off the UI thread; the calendar re-shows its day-detail panel for
-    /// the selected day itself when it stays in view.
+    /// Loads a month's daily summaries into the Performance Calendar, one banded cell per collected day. Days with no collection
+    /// are absent (No-Data grey). Each day carries its signals and key metrics for the day-detail panel. The DuckDB read runs off
+    /// the UI thread.
     /// </summary>
     private async Task LoadCalendarMonthAsync(DateTime month)
     {
@@ -66,13 +64,10 @@ public partial class ServerTab : UserControl
         => await LoadCalendarMonthAsync(DailyCalendar.DisplayMonth);
 
     /// <summary>
-    /// A day-detail drill button (View Deadlocks / Blocking / Top Queries): scope the toolbar to the
-    /// clicked day's [00:00, next-day 00:00) window and jump to the target tab, then load it over the day.
-    /// This reuses the exact mechanism the per-chart drills use — <see cref="SetDrillDownTimeRange"/> sets the
-    /// toolbar's custom window, the tab switches run under <see cref="_suppressActiveQueriesAutoRefresh"/> (so
-    /// the tab-switch auto-refresh doesn't race the targeted read), then the standard per-sub-tab refresh
-    /// loads that grid over the window. The calendar buckets days in UTC and the reads take UTC (#4766), so the
-    /// UTC day goes through as it is.
+    /// A day-detail drill button (View Deadlocks, Blocking, Top Queries): scopes the toolbar to the clicked day's
+    /// [00:00, next-day 00:00) window, jumps to the target tab under <see cref="_suppressActiveQueriesAutoRefresh"/> (so the
+    /// tab-switch auto-refresh does not race the targeted read), and loads it, as the per-chart drills do
+    /// (<see cref="SetDrillDownTimeRange"/>). The calendar buckets days in UTC and the reads take UTC (#4766).
     /// </summary>
     private async void DailyCalendar_DayDrillRequested(object? sender, PerformanceCalendarDrillEventArgs e)
     {

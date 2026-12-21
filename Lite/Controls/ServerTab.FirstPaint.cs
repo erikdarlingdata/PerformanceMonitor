@@ -18,9 +18,9 @@ public partial class ServerTab : UserControl
     internal const string SkippedCyclesUnreadText = EmptyState.LoadingText;
 
     /// <summary>
-    /// #8647: the sub-tab just picked shows "Loading..." where its empty-state sentence goes, on every chart, grid and the Daily
-    /// Summary calendar in it that no read has filled, and on the Collection Cycles card. The pass that reads the tab replaces each
-    /// one; <see cref="ResolveFirstPaintLoading"/> ends whatever that pass left.
+    /// #8647: the sub-tab just picked shows "Loading..." in place of its empty-state sentence on every chart, grid and the Daily
+    /// Summary calendar that no read has filled, and on the Collection Cycles card. The read pass replaces each one, and
+    /// <see cref="ResolveFirstPaintLoading"/> ends whatever it left.
     /// </summary>
     private void ShowFirstPaintLoading(TabItem? picked)
     {
@@ -39,9 +39,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #8647: the pass that read the picked tab has ended without being superseded. A surface still saying "Loading..." was never
-    /// filled (its read failed, or its collector has nothing to say on this server), so it gets the empty look and the card line
-    /// says it could not be read: "Loading..." never outlives the read it waited for.
+    /// #8647: the pass that read the picked tab ended without being superseded. A surface still saying "Loading..." was never
+    /// filled (its read failed, or its collector has nothing for this server), so it gets the empty look and the card line says it
+    /// could not be read.
     /// </summary>
     private void ResolveFirstPaintLoading()
     {

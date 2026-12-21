@@ -18,14 +18,11 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// #4966: the "Showing since" note on the Blocking tab's charts that draw a zero baseline or zero ends: the Trends
-/// sub-tab's three charts and the Blocking Stats sub-tab's two chart pairs. Each chart names its own source's start (the
-/// Lock Wait Trend reads wait_stats, the Blocking Trend and the blocking pair the blocked process reports with the DMV
-/// blocking snapshots, the Deadlock Trend and the deadlock pair deadlocks), through the shared step
-/// (<c>RefreshWindowTruncatedBannerAsync</c>), so the probe, the 90-minute rule, the picker zone and the failed-probe rule
-/// are the ones every other note uses. The Blocking and Deadlock series name the EARLIER of the coverage start and the
-/// earliest point drawn (<see cref="ServerTab.EarlierOfFloorAndRowShown"/>); the Lock Wait Trend is a rate series, so it
-/// names its coverage alone. The same Darling viewer wording and placement as #5030.
+/// #4966: the "Showing since" note on the Blocking tab's charts that draw a zero baseline or zero ends. Each chart names its
+/// own source's start (Lock Wait Trend: wait_stats, Blocking Trend and the blocking pair: blocked process reports with the DMV
+/// snapshots, Deadlock Trend and pair: deadlocks) through the shared step (<c>RefreshWindowTruncatedBannerAsync</c>). Blocking and
+/// Deadlock name the EARLIER of coverage start and earliest point drawn (<see cref="ServerTab.EarlierOfFloorAndRowShown"/>).
+/// The Lock Wait Trend is a rate series and names its coverage alone. Same wording and placement as the viewer's (#5030).
 /// </summary>
 public partial class ServerTab
 {
@@ -42,9 +39,9 @@ public partial class ServerTab
         data.Select(p => (DateTime?)p.Time).Min();
 
     /// <summary>
-    /// #5098: whether the Blocking Trend / Blocking Stats read drew the XE blocked process reports (it falls back to the DMV snapshots
-    /// only when the window holds none). The note then probes the XE collector alone: a DMV that covers the whole window must not hide
-    /// where the XE data starts. A window that can never get a note starts no check, and a check that throws keeps today's probe.
+    /// #5098: whether the Blocking Trend and Blocking Stats read drew the XE blocked process reports (the DMV snapshots are the
+    /// fallback when the window holds none). The note then probes the XE collector alone, so a DMV covering the window cannot hide
+    /// where the XE data starts. A window that can never get a note starts no check.
     /// </summary>
     private async System.Threading.Tasks.Task<bool> BlockingReadTookXeAsync(DateTime start, DateTime end, IReadOnlyList<string>? databaseNames)
     {
@@ -65,9 +62,8 @@ public partial class ServerTab
     }
 
     /// <summary>
-    /// #5098: the blocking chart's note. The DMV branch is the shared step, unchanged. The XE branch names the combined start
-    /// (<see cref="LocalDataService.GetBlockingXeDataStartAsync"/>: the collector's floor, the earliest report and the blocked process
-    /// threshold's history) through the same guarded probe, so a failed probe costs only the note.
+    /// #5098: the blocking chart's note. The DMV branch is the shared step. The XE branch names the combined start
+    /// (<see cref="LocalDataService.GetBlockingXeDataStartAsync"/>) through the same guarded probe, so a failed probe costs only the note.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshBlockingBannerAsync(
         bool blockingFromXe, TextBlock banner, DateTime start, DateTime end, DateTime? earliestDrawn, IReadOnlyList<string>? databaseNames)
