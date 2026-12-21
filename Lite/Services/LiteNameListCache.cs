@@ -13,30 +13,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #4234: TTL memoization for the Wait Stats and Perfmon picker's name-list reads
+/// #4234: TTL memoization for the Wait Stats and Perfmon pickers' name-list reads
 /// (<see cref="LocalDataService.GetDistinctWaitTypesForPickerAsync"/>,
-/// <see cref="LocalDataService.GetDistinctPerfmonCountersForPickerAsync"/>), each a full-window <c>DISTINCT</c>
-/// that used to run on every 1-minute auto-refresh. MCP shares the same underlying reads
-/// (<see cref="LocalDataService.GetDistinctWaitTypesAsync"/>, <see cref="LocalDataService.GetDistinctPerfmonCountersAsync"/>)
-/// but calls them directly, uncached, so an MCP answer is never stale by <see cref="Ttl"/> — only the picker
-/// trades that freshness for fewer full-window scans. A server's set of collected names barely moves inside
-/// its own window, so this caches the list per (server, window length) for <see cref="Ttl"/> and lets a
-/// refresh inside that window reuse it — window LENGTH, not bounds, because a sliding preset's start/end both
-/// move every tick while the length stays constant, and keying on the moving bounds would never hit. The
-/// Darling twin is <c>ViewerNameListCache</c> (#4234, PR #4304); this port keeps its rules so the two SKUs
-/// cache the same way.
+/// <see cref="LocalDataService.GetDistinctPerfmonCountersForPickerAsync"/>), each a full-window <c>DISTINCT</c>. MCP
+/// calls the underlying reads directly, uncached. The list is cached per (server, window length) for <see cref="Ttl"/>.
+/// Window length, not bounds, because a sliding preset's bounds move every tick and would never hit. The Darling twin is
+/// <c>ViewerNameListCache</c> (#4234).
 ///
-/// <para><b>The key is (server, length) alone, but a hit ALSO needs the cached window's END to still be
-/// recent.</b> Keying on length alone would let a stale entry answer for a window it never fetched: a user
-/// viewing this week's 7-day range, then switching to a custom 7-day range from last month, would get THIS
-/// WEEK's list under last month's window, because both windows share one length-keyed slot. A hit therefore
-/// also requires the cached <see cref="Entry.WindowEndUtc"/> to sit within <see cref="Ttl"/> of the requested
-/// end — the same freshness distance the fetch timestamp already checks, applied to the window itself rather
-/// than the wall clock, and checked BOTH directions (<c>Duration()</c>) since a custom range can move the end
-/// either way, not just forward like a sliding preset's auto-refresh does.</para>
+/// <para>A hit also needs the cached window's end within <see cref="Ttl"/> of the requested end, in both directions
+/// (<c>Duration()</c>), because a length-keyed slot would otherwise answer a custom range from last month with this
+/// week's list.</para>
 ///
-/// <para>Meant to be reused beside any other Lite picker that reads a name list over a window the same way
-/// (one instance per <see cref="LocalDataService"/>, matching that service's own per-tab lifetime).</para>
+/// <para>One instance per <see cref="LocalDataService"/>.</para>
 /// </summary>
 internal sealed class LiteNameListCache
 {
