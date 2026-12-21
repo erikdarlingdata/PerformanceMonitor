@@ -11,21 +11,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V370 (#12056): <c>collect.pg_instance_events</c>, <c>collect.pg_instance_metrics</c> and <c>collect.pg_instance_cluster</c>. The first is one row per control-plane event of an Aurora or RDS PostgreSQL instance (failover,
-/// restart, parameter change, maintenance, low storage), written by <see cref="PgInstanceEventsCollector"/> from RDS <c>DescribeEvents</c>. The second is the newest CloudWatch datapoint of each instance
-/// signal per collection, written by <see cref="PgInstanceMetricsCollector"/> from <c>GetMetricData</c>. The third is the cluster shape and the queued maintenance actions, one
-/// snapshot per collection, written by <see cref="PgInstanceClusterCollector"/>.
-///
-/// <para><b>The table</b> is generated from the definition's payload columns by <see cref="PgSchemaGenerator"/>, so a store upgraded by this
-/// rung and a fresh store (V1 creates every catalog table) share one column order. <c>CREATE TABLE IF NOT EXISTS</c> makes it a no-op on a
-/// fresh store. It is a plain table on every store (<see cref="PgInstanceEventsCollector.StaysPlainTable"/>): an instance reports a handful of
-/// events a day, so the hypertable grid does not move. The retention purge is a time-sliced DELETE through the <c>(server_id, collection_time)</c> index.</para>
-///
-/// <para><b>The sentinel</b> for the viewer probe is the generator's own index, <see cref="IndexName"/> on <c>(server_id, collection_time)</c>, which
-/// the retention purge also uses. The rung text is the generator's table and index with <c>collect.</c> in front of each name, so it stays
-/// byte-identical to what a fresh store creates (<c>PgSchemaGeneratorTests</c> holds every collector rung to that).</para>
-///
-/// <para><b>Rolling back.</b> A new table and an index. An older build never reads or writes them, so a rollback reads nothing differently.</para>
+/// V370 (#12056): <c>collect.pg_instance_events</c> (RDS <c>DescribeEvents</c>, <see cref="PgInstanceEventsCollector"/>),
+/// <c>collect.pg_instance_metrics</c> (newest CloudWatch datapoint per signal, <see cref="PgInstanceMetricsCollector"/>) and
+/// <c>collect.pg_instance_cluster</c> (cluster shape and queued maintenance, <see cref="PgInstanceClusterCollector"/>).
+/// The tables come from <see cref="PgSchemaGenerator"/>, so an upgraded store and a fresh one share one column order.
+/// The rung text must stay byte-identical to a fresh store's (<c>PgSchemaGeneratorTests</c>). The viewer probe's sentinel is <see cref="IndexName"/>.
 /// </summary>
 public static class PgInstanceEventsTable
 {

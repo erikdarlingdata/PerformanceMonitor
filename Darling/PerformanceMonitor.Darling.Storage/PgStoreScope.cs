@@ -14,10 +14,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The connection (and transaction) a store method runs on (#5915). Standalone, it opens its own connection from the data
-/// source, as the stores always have. Handed an ambient connection and transaction (a Level 2 agent change, which must
-/// write inside the gate's transaction so the re-check, the change and its <c>action_done</c> row commit together), it uses
-/// those and owns neither: <see cref="CommitAsync"/> and <see cref="RollbackAsync"/> do nothing, and disposing closes nothing.
+/// The connection (and transaction) a store method runs on (#5915). Standalone, it opens its own connection from the data source. Handed an ambient connection
+/// and transaction (a Level 2 agent change, which writes inside the gate's transaction so the re-check, the change and its <c>action_done</c> row commit together),
+/// it owns neither: <see cref="CommitAsync"/> and <see cref="RollbackAsync"/> do nothing, and disposing closes nothing.
 /// </summary>
 internal sealed class PgStoreScope : IAsyncDisposable
 {
