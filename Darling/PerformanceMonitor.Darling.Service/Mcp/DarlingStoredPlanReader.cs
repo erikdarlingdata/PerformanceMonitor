@@ -19,53 +19,32 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side stored-plan reads for the plan-analysis MCP tools — the SAME stored-plan-XML the
-/// collectors persist alongside the query/query-store/procedure stats (query_stats.query_plan_xml,
-/// query_store_stats.query_plan_text, procedure_stats.query_plan_xml; captured when
-/// <c>CollectorContext.CapturePlanXml</c> is set — Darling sets it true, TOAST compresses the text).
+/// Service-side stored-plan reads for the plan-analysis MCP tools: the stored plan XML the collectors persist
+/// (query_stats.query_plan_xml, query_store_stats.query_plan_text, procedure_stats.query_plan_xml, captured when
+/// <c>CollectorContext.CapturePlanXml</c> is set). It mirrors the viewer's <c>ViewerDataService.Plans.cs</c> reads against Postgres so
+/// the MCP host never touches the WPF project, and reads the STORE only, never the live server (contrast <c>PgPlanFetcher</c>). If a
+/// change here alters a stored column, the viewer's twin read must move with it.
 ///
-/// <para>
-/// This mirrors the viewer's <c>ViewerDataService.Plans.cs</c> reads (adapted DuckDB/Dashboard →
-/// Postgres) but lives service-side so the MCP host never touches the WPF viewer project: the MCP
-/// server reads the STORE exactly like <c>analyze_server</c> does, never the live monitored SQL
-/// Server — consistent with Darling's read-only-from-collected-data posture (contrast
-/// <c>PgPlanFetcher</c>, which the analysis engine uses to pull a live plan from the cache on demand).
-/// </para>
+/// <para>Each read keys on server_id plus the identity the Dashboard's McpPlanTools use (query_hash, sql_handle, query_id). The
+/// query-stats read accepts an optional database_name and the query-store read an optional plan_id. When null the read returns the most
+/// recently collected plan for the coarse key (<c>ORDER BY collection_time DESC LIMIT 1</c>), when supplied it pins the exact row.
+/// The <c>IS NOT NULL</c> guard skips rows where no plan was captured.</para>
 ///
-/// <para>
-/// Each read keys on server_id + the object identity the Dashboard's McpPlanTools use (query_hash /
-/// sql_handle / query_id) so the MCP contract matches the Dashboard's. Two of the reads accept an
-/// OPTIONAL finer key the Postgres store carries (database_name for the query-stats read, plan_id for
-/// the query-store read); when null the read behaves exactly like the Dashboard's (most-recently
-/// collected plan for the coarse key), and when supplied it pins the exact row the viewer's grids key
-/// on. <c>ORDER BY collection_time DESC LIMIT 1</c> returns the most recently captured plan; the
-/// <c>IS NOT NULL</c> guard skips rows where no plan was captured. If a change here alters a stored
-/// column, the viewer's twin read must move with it.
-/// </para>
+/// <para><b>Oversized plans (#3392).</b> A plan over <c>QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes</c> ships NULL content and
+/// no plan-dimension row, so the guards skip it. The plan is then in <c>collect.oversized_plan_backlog</c>, fetched later by the backlog
+/// sweep. Each read tries the collected content first and the backlog second.</para>
 ///
-/// <para><b>The oversized-plan fallback (#3392).</b> A plan whose XML measured over
-/// <c>QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes</c> ships NULL for content, so it produces no
-/// plan-dimension row and the <c>IS NOT NULL</c> guards above skip it — correctly, since there is nothing
-/// there. When every collected row for a key is in that state the primary read returns nothing, and the
-/// answer is in <c>collect.oversized_plan_backlog</c> instead: the same plan, fetched later by the backlog
-/// sweep on its own connection. So each stored-plan read here tries the collected content first and the
-/// backlog second, and a caller sees one answer either way. Without this half nothing a user can see changes
-/// — the recording half alone just moves the blind spot into a table.</para>
-///
-/// <para><b>The statement filter (#4348, Layer 1).</b> Every public read here returns its plan through
-/// <see cref="SensitiveStatements.Xml(string?, int)"/>, at this one seam, so a tool that reads a stored plan gets the filtered
-/// plan whatever it does next (return it, cut it, analyse it). Each public method has a private <c>...RawAsync</c> twin that
-/// holds the read itself; nothing outside this file reads a plan column (the source scan pins that). Each read takes an
-/// optional <c>maxOutputChars</c>: a caller that will cut the plan at that length (the <c>get_*_plan_xml</c> tools) says so,
-/// and the filter stops there instead of walking a 20 MB plan to its end.</para>
+/// <para><b>Statement filter (#4348).</b> Every public read returns its plan through <see cref="SensitiveStatements.Xml(string?, int)"/>
+/// at this one seam, so a caller gets the filtered plan whatever it does next. Each public method has a private <c>...RawAsync</c>
+/// twin holding the read, and nothing outside this file reads a plan column (the source scan pins that). The optional
+/// <c>maxOutputChars</c> lets the filter stop at the length a caller will cut to, instead of walking a 20 MB plan.</para>
 /// </summary>
 internal static class DarlingStoredPlanReader
 {
     /// <summary>
-    /// The latest captured query_stats plan for a query, keyed by (server, query_hash) with an OPTIONAL
-    /// database filter — the Dashboard's GetPlanXmlByQueryHashAsync keys on query_hash alone (most recent
-    /// wins); the $3 null-guard adds the viewer's (database, query_hash) precision when the caller knows the
-    /// database. $1 server_id, $2 query_hash, $3 database_name (NULL = no database filter).
+    /// The latest captured query_stats plan for a query by (server, query_hash). The $3 null-guard adds the viewer's (database, query_hash)
+    /// precision when the caller knows the database, where the Dashboard keys on query_hash alone. $1 server_id, $2 query_hash,
+    /// $3 database_name (NULL = no filter).
     /// </summary>
     public const string QueryStatsPlanXmlByHashSql = """
         SELECT query_plan_xml, query_plan_gz
@@ -82,11 +61,9 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The latest captured procedure_stats plan for a procedure, keyed by (server, sql_handle) — the
-    /// Dashboard's GetProcedurePlanXmlBySqlHandleAsync key. procedure_stats carries sql_handle as the
-    /// '0x...' hex string the collector stamps (CONVERT(varchar(130), ..., 1)), so the match is a direct
-    /// text compare (no varbinary CONVERT the SQL-Server side needs). There is no v_procedure_stats to
-    /// resolve the #1767 plan dimension, so this read joins it itself. $1 server_id, $2 sql_handle.
+    /// The latest captured procedure_stats plan by (server, sql_handle), the Dashboard's key. procedure_stats stores sql_handle as the
+    /// '0x...' hex string, so the match is a direct text compare. There is no v_procedure_stats to resolve the #1767 plan dimension, so
+    /// this read joins it itself. $1 server_id, $2 sql_handle.
     /// </summary>
     public static readonly string ProcedurePlanXmlBySqlHandleSql = $"""
         SELECT COALESCE(ps.query_plan_xml, qpd.query_plan_xml), qpd.query_plan_gz
@@ -104,11 +81,8 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The latest captured query_store_stats plan for a query, keyed by (server, database, query_id) with an
-    /// OPTIONAL plan_id filter — the Dashboard's GetQueryStorePlanXmlAsync keys on (database, query_id); the
-    /// $4 null-guard adds the viewer's (query_id, plan_id) precision (a plan_id names one specific compiled
-    /// plan) when the caller knows it. $1 server_id, $2 database_name, $3 query_id, $4 plan_id (NULL = latest
-    /// plan for the query).
+    /// The latest captured query_store_stats plan by (server, database, query_id). The $4 null-guard adds the viewer's (query_id, plan_id)
+    /// precision, since a plan_id names one compiled plan. $1 server_id, $2 database_name, $3 query_id, $4 plan_id (NULL = latest plan).
     /// </summary>
     public const string QueryStorePlanTextSql = """
         SELECT query_plan_text
@@ -123,12 +97,10 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The stored estimated execution plan for one Active Queries snapshot row, keyed by its natural key
-    /// (server, collection_time, session_id, request_id). BYTE-EQUAL to the Viewer's
-    /// <c>ViewerDataService.QuerySnapshotEstimatedPlanSql</c> (a test pins the equality), so the desktop and
-    /// the web fetch the same row the same way. <c>COALESCE(request_id, 0)</c> matches a row collected with
-    /// no request_id, which the grids carry as 0. $1 server_id, $2 collection_time (naive UTC,
-    /// microsecond-exact), $3 session_id, $4 request_id.
+    /// The stored estimated plan for one Active Queries snapshot row by its natural key. BYTE-EQUAL to the Viewer's
+    /// <c>ViewerDataService.QuerySnapshotEstimatedPlanSql</c> (a test pins it). <c>COALESCE(request_id, 0)</c> matches a row collected with
+    /// no request_id, which the grids carry as 0. $1 server_id, $2 collection_time (naive UTC, microsecond-exact), $3 session_id,
+    /// $4 request_id.
     /// </summary>
     public const string QuerySnapshotPlanSql = """
         SELECT query_plan
@@ -169,35 +141,26 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The plan the BLOCKED process of one blocked-process report ran under (#5236), by the report's own key as
-    /// get_blocking lists it: (server, event_time, both spids, both ecids). The plan is the V7 inline text column the
-    /// collector stamps with the report, best-effort (a plan that had left the cache by then is NULL), and no plan
-    /// dimension or backlog is involved. The presence predicate is <c>IS NOT NULL AND &lt;&gt; ''</c> on purpose and
-    /// is the SAME predicate the list's <c>has_blocked_plan</c> flag uses, so a flagged row can never answer "no plan".
+    /// The plan the BLOCKED process of one blocked-process report ran under (#5236), by the report's key as get_blocking lists it:
+    /// (server, event_time, both spids, both ecids). The plan is the V7 inline text column, best-effort (NULL when it had left the cache).
+    /// The presence predicate <c>IS NOT NULL AND &lt;&gt; ''</c> is the SAME one the list's <c>has_blocked_plan</c> flag uses, so a flagged
+    /// row never answers "no plan".
     /// <para>
-    /// No key makes the report unique, so the same event can be stored as more than one copy, and only some copies carry
-    /// a plan. This takes the EARLIEST copy that has one, ties broken by <c>blocked_report_id</c>: the collector resolves
-    /// the plan from the live plan cache when it collects the report, so the copy collected nearest the event is the
-    /// one whose plan was most likely still cached. It is not <c>DESC</c>. $7 is the
-    /// <see cref="EventWindowFloor"/> for the event_time, a partition-column bound with no upper limit, so a
-    /// late-collected report is still found while the chunks older than the event are never opened.
+    /// No key makes the report unique, and only some stored copies carry a plan. This takes the EARLIEST copy that has one, ties broken by
+    /// <c>blocked_report_id</c>, because the collector resolves the plan from the live cache when it collects the report, so the copy
+    /// nearest the event most likely still had it cached. $7 is the <see cref="EventWindowFloor"/>, a partition-column bound with no upper
+    /// limit, so a late-collected report is found while older chunks are never opened.
     /// </para>
     /// <para>
-    /// The answer is per EVENT, while the list's presence flag is per stored copy. Two copies of one event can carry
-    /// different plans (a recompile between the two collections), and then both rows show a button and both open the
-    /// earlier copy's plan, where the desktop viewer shows each row its own copy's plan. The web page gives those rows
-    /// one panel key, so opening one opens both. That is accepted: the earlier copy is the one whose plan was most likely
-    /// still cached when the event ran, and nothing here tells the two copies apart.
+    /// The answer is per EVENT, the list's flag per stored copy. Two copies with different plans (a recompile between collections) both
+    /// open the earlier copy's plan, and the web page gives them one panel key. Accepted, since nothing tells the copies apart.
     /// </para>
     /// <para>
-    /// An Azure master target collects several databases under one server_id, and each database numbers its own
-    /// sessions, so two databases' reports can share every other part of the key. The optional $8 narrows the read to the
-    /// row's own database, in the same NULL-or-equal form as the other optional database filters in this class; a caller
-    /// that sends none gets the answer it got before the filter existed.
+    /// An Azure master target collects several databases under one server_id, and each numbers its own sessions, so the optional $8 narrows
+    /// to the row's database in the NULL-or-equal form of the class's other database filters.
     /// </para>
-    /// $1 server_id, $2 event_time (naive UTC, microsecond-exact), $3 blocked_spid, $4 blocked_ecid, $5 blocking_spid,
-    /// $6 blocking_ecid, $7 collection_time floor, $8 database_name (NULL = no database filter). Byte-equal to
-    /// <see cref="BlockingPlanSql"/> except for the column.
+    /// $1 server_id, $2 event_time (naive UTC, microsecond-exact), $3 blocked_spid, $4 blocked_ecid, $5 blocking_spid, $6 blocking_ecid,
+    /// $7 collection_time floor, $8 database_name (NULL = no filter). Byte-equal to <see cref="BlockingPlanSql"/> except for the column.
     /// </summary>
     public const string BlockedPlanSql = """
         SELECT blocked_query_plan_xml
@@ -236,24 +199,18 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The victim's plan for one deadlock (#5236), by the row's own (collection_time, deadlock_time) as get_deadlocks
-    /// lists them. That pair is NOT unique (no key enforces it, and one monitor pass can report two deadlocks whose
-    /// stamps are equal to the millisecond), so the optional <c>victim_process_id</c> narrows it to the one the row
-    /// names, and the optional <c>database_name</c> to the row's own database (the same reason, and the same
-    /// NULL-or-equal form, as <see cref="BlockedPlanSql"/>'s $8). The presence predicate matches the list's
-    /// <c>has_victim_plan</c> flag (see <see cref="BlockedPlanSql"/>). A NULL deadlock_time never lists, so it is never
-    /// asked for here.
+    /// The victim's plan for one deadlock (#5236), by the row's (collection_time, deadlock_time) as get_deadlocks lists them. That pair is
+    /// NOT unique (one pass can report two deadlocks with equal stamps), so the optional <c>victim_process_id</c> narrows it and the
+    /// optional <c>database_name</c> narrows to the row's database (as <see cref="BlockedPlanSql"/>'s $8). The presence predicate matches
+    /// the list's <c>has_victim_plan</c> flag. A NULL deadlock_time never lists.
     /// <para>
-    /// One row, two columns. <c>victim_plan_xml</c> is the plan of the lowest <c>deadlock_id</c> among the matching
-    /// deadlocks that captured one (NULL when none did). <c>victim_count</c> counts the distinct victims among ALL the
-    /// matching deadlocks, whether or not each captured a plan, so a twin that captured nothing still shows. When no
-    /// victim is sent and the count is above one, the stamps do not say which deadlock was meant, and the plan of the
-    /// wrong deadlock is worse than none, so <see cref="GetDeadlockVictimPlanXmlAsync"/> reports the read as ambiguous
-    /// and takes none. Copies of one deadlock name the same victim (count 1), and the lowest <c>deadlock_id</c> that
-    /// captured a plan answers; a copy without one never turns that into "not captured".
+    /// One row, two columns. <c>victim_plan_xml</c> is the plan of the lowest <c>deadlock_id</c> among matching deadlocks that captured one.
+    /// <c>victim_count</c> counts distinct victims among ALL matching deadlocks. With no victim sent and a count above one, the stamps do
+    /// not say which deadlock was meant and a wrong plan is worse than none, so <see cref="GetDeadlockVictimPlanXmlAsync"/> reports the
+    /// read as ambiguous. Copies of one deadlock name the same victim (count 1).
     /// </para>
-    /// $1 server_id, $2 collection_time, $3 deadlock_time (both naive UTC, microsecond-exact), $4 victim_process_id
-    /// (NULL = no victim filter), $5 database_name (NULL = no database filter).
+    /// $1 server_id, $2 collection_time, $3 deadlock_time (both naive UTC, microsecond-exact), $4 victim_process_id (NULL = no filter),
+    /// $5 database_name (NULL = no filter).
     /// </summary>
     public const string DeadlockVictimPlanSql = """
         WITH twins AS
@@ -282,21 +239,14 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The Query Store plan for ONE plan_id as it is stored since #2210: the fact rows carry no plan text (the
-    /// collector ships a NULL placeholder), and a plan lives ONCE in <c>query_plan_dim</c>, reached through
-    /// <c>collect.query_store_plan_map</c> on its primary key (server_id, database_name, plan_id). Two index
-    /// lookups, no fact-table scan: a plan_id belongs to exactly one query_id in its database, so the fact
-    /// table adds nothing once the plan_id is known.
+    /// The Query Store plan for ONE plan_id as stored since #2210: fact rows carry no plan text, and a plan lives once in
+    /// <c>query_plan_dim</c>, reached through <c>collect.query_store_plan_map</c> on its primary key. Two index lookups, no fact scan.
     /// <para>
-    /// The dimension join is a LEFT join on purpose, so the read distinguishes the two ways of coming back
-    /// empty. NO row means the map has never heard of the plan (a pre-cutover plan, or one not yet fetched),
-    /// and the caller falls back to the inline column. A row whose columns are NULL means the map knows the
-    /// plan and has nothing to show: a NULL digest is the content-less marker for a plan the engine could
-    /// not persist, and a digest whose dimension row the dimension GC removed reads the same. That plan is
-    /// absent, and the inline column is not asked, because a post-cutover plan has nothing there.
+    /// The dimension join is LEFT so the read tells the two empty cases apart. NO row means the map never heard of the plan (pre-cutover or
+    /// not yet fetched) and the caller falls back to the inline column. A row with NULL columns means the map knows the plan and has
+    /// nothing to show (a NULL digest, or one the dimension GC removed), so the plan is absent and the inline column is not asked.
     /// </para>
-    /// The dimension row carries text, gzip bytes or (for the oldest rows) text only, so both columns come
-    /// back and the C# side resolves text-else-gz. $1 server_id, $2 database_name, $3 plan_id.
+    /// Both text and gzip columns come back and the C# side resolves text-else-gz. $1 server_id, $2 database_name, $3 plan_id.
     /// </summary>
     public static readonly string QueryStorePlanViaMapSql = $"""
         SELECT d.query_plan_xml, d.query_plan_gz
@@ -307,41 +257,35 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// #11220: how far back from the window end the recent-plan pick looks first, as a Postgres interval literal. The newest chunks
-    /// are uncompressed (compression waits <c>TimescaleSupport.CompressAfterDays</c> plus the heavy-table offset), so a read of the last day
-    /// is answered from the index. A group whose plan the slice settles never makes the read touch a compressed chunk.
+    /// #11220: how far back from the window end the recent-plan pick looks first, as a Postgres interval literal. The newest chunks are
+    /// uncompressed (<c>TimescaleSupport.CompressAfterDays</c> plus the heavy-table offset), so the last day is answered from the index
+    /// without touching a compressed chunk.
     /// </summary>
     public const string RecentSliceSql = "interval '24 hours'";
 
     /// <summary>
-    /// #11220: how far a snapshot's <c>last_execution_time</c> may sit AFTER its <c>collection_time</c> (collector and monitored server
-    /// clocks differ by seconds, not hours). The slice settles a group only when its newest <c>last_execution_time</c> is at least this
-    /// far past the slice start, so no older snapshot (collected before the slice start) can carry a later one. A group the slice does
-    /// not settle is read again over the rest of the window, as before.
+    /// #11220: how far a snapshot's <c>last_execution_time</c> may sit AFTER its <c>collection_time</c> (collector and server clocks differ
+    /// by seconds). The slice settles a group only when its newest <c>last_execution_time</c> is at least this far past the slice start,
+    /// so no snapshot collected before the slice start can carry a later one.
     /// </summary>
     public const string RecentSliceClockSlackSql = "interval '1 hour'";
 
     /// <summary>
-    /// #11333: the first store migration a build containing #2210 applies (the Query Store plan map, V72, merged 2026-08-14 in 53878d000).
-    /// #2210 moved plan XML out of <c>query_store_stats.query_plan_text</c>, so a snapshot collected by a build that applied this rung
-    /// carries no inline text. The inline text read stops at this rung's <c>darling_schema_version.applied_at</c> plus
-    /// <see cref="RecentSliceClockSlackSql"/>: a build that applies the rung already contains #2210, so the stamp is never before the
-    /// time the store stopped receiving inline text, and a store installed later has no inline row at all.
-    /// <para>Every rung writes its own <c>darling_schema_version</c> row, with the time it was applied, in the rung's own transaction
-    /// (<c>PgMigrations.MigrateAsync</c>, the <c>INSERT INTO darling_schema_version</c> after <c>apply.ExecuteNonQueryAsync</c>). There is no
-    /// baseline script that stamps rungs it did not apply, so a store built fresh has a real <c>applied_at</c> for this rung too (its install
-    /// time). When the row is missing anyway, <see cref="InlineTextBoundSql"/> answers no row and the read runs with NO bound, as it did before.</para>
-    /// <para>No guard stops an older build from running against a newer store: <c>PgMigrations.WarnIfStoreNewerThanBuild</c> (#5773) only logs
-    /// a warning, because refusing would break the documented rollback. So a rollback to a build older than this rung could write inline
-    /// text again after the stamp, and the bound would not read it. The plan map rows such a build never writes make that text the only
-    /// copy of its plans, so rolling back past this rung loses those plans from this read.</para>
+    /// #11333: the first store migration a build containing #2210 applies (the Query Store plan map, V72). #2210 moved plan XML out of
+    /// <c>query_store_stats.query_plan_text</c>, so snapshots collected after this rung carry no inline text. The inline read stops at
+    /// this rung's <c>darling_schema_version.applied_at</c> plus <see cref="RecentSliceClockSlackSql"/>.
+    /// <para>Every rung writes its own <c>darling_schema_version</c> row in its own transaction (<c>PgMigrations.MigrateAsync</c>), and no
+    /// baseline script stamps rungs it did not apply. When the row is missing anyway, <see cref="InlineTextBoundSql"/> answers no row and
+    /// the read runs with NO bound.</para>
+    /// <para>An older build can still run against a newer store (<c>PgMigrations.WarnIfStoreNewerThanBuild</c>, #5773, only warns, so
+    /// rollback works). A rollback past this rung could write inline text after the stamp, which the bound would not read, and plans that
+    /// build never maps are lost from this read.</para>
     /// </summary>
     public const int InlineTextLastRung = 72;
 
     /// <summary>
-    /// #11333: the upper bound of the <c>inline_text</c> read, read once before the statement and passed as its $6: the stamp of
-    /// <see cref="InlineTextLastRung"/> plus <see cref="RecentSliceClockSlackSql"/> (the store's clock against the collectors'). Both columns are
-    /// naive UTC <c>timestamp</c>. No row means no bound.
+    /// #11333: the upper bound of the <c>inline_text</c> read, passed as its $6: the stamp of <see cref="InlineTextLastRung"/> plus
+    /// <see cref="RecentSliceClockSlackSql"/>. Both columns are naive UTC <c>timestamp</c>. No row means no bound.
     /// </summary>
     public static readonly string InlineTextBoundSql =
         $"SELECT applied_at + {RecentSliceClockSlackSql} FROM darling_schema_version WHERE version = {InlineTextLastRung}";
@@ -356,75 +300,53 @@ internal static class DarlingStoredPlanReader
 
     /// <summary>
     /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
-    /// statement (get_query_store_regressions reads this for every row it returns, so a read per row would grow with the page). The
-    /// recent plan of a group is the plan_id of its newest <c>last_execution_time</c> at or after the window start, among snapshots
-    /// collected in [window start, window end]; a tie goes to the higher plan_id. Its text resolves as
-    /// <see cref="ResolveQueryStorePlanAsync"/> does for a pinned plan: the map and the plan dimension, and the inline column only when the
-    /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
-    /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
+    /// statement (get_query_store_regressions reads it for every returned row). The recent plan is the plan_id of the group's newest
+    /// <c>last_execution_time</c> at or after the window start among snapshots in [window start, window end], ties to the higher plan_id.
+    /// Text resolves as <see cref="ResolveQueryStorePlanAsync"/> does for a pinned plan (map and dimension, inline column only when the map
+    /// has no row). A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]), $3 query ids (bigint[],
+    /// paired by position), $4 window start, $5 window end.
     /// <para>
-    /// The raw pick reads in two steps (#11220). First the slice, the last <see cref="RecentSliceSql"/> of the window, where the chunks are
-    /// uncompressed and the (server_id, database_name, query_id) index takes the page's pairs as an index condition. A group whose newest
-    /// <c>last_execution_time</c> there is at least <see cref="RecentSliceClockSlackSql"/> past the slice start is settled: a snapshot collected
-    /// before the slice start cannot carry a later one. Only when a group is not settled does the second step read the rest of the window,
-    /// and then only for those groups, with the same two filters the join already implies, which a compressed chunk applies in one
-    /// vectorized pass. The filters take the OPEN groups' arrays (<c>= ANY((SELECT array_agg(...) FROM open_groups)::bigint[])</c>), not the
-    /// page's: a compressed scan checks the query_id bloom filter of each batch against that array, and the page's 50 ids let most batches
-    /// through while the few open groups' ids drop most of them (a scalar subquery's value feeds the bloom check, the plan shows
-    /// <c>(InitPlan n).col1</c> as its argument, and it drops the same batches as the literal array). The cast is required: without it
-    /// <c>= ANY((SELECT ...))</c> parses as the subquery form and compares a bigint with a bigint[]. With no open group the array is NULL
-    /// and no row passes, as the EXISTS gate already says. Without the slice every page read every compressed batch of
-    /// the server in the window, cold from disk on a first run. A probe per wanted group (a LATERAL top-1) reads fewer rows but walks and
-    /// decompresses every compressed chunk once per group, which loses at the default page of 30 groups. The two steps return the plan the
-    /// single read returned: the same newest <c>last_execution_time</c>, the same higher plan_id on a tie.
+    /// The raw pick reads in two steps (#11220). First the slice, the last <see cref="RecentSliceSql"/> of the window, on uncompressed
+    /// chunks where the (server_id, database_name, query_id) index takes the page's pairs. A group whose newest <c>last_execution_time</c>
+    /// there is at least <see cref="RecentSliceClockSlackSql"/> past the slice start is settled. Only for the unsettled groups does the
+    /// second step read the rest of the window, with the same two filters the join implies, which a compressed chunk applies in one
+    /// vectorized pass. Those filters take the OPEN groups' arrays (<c>= ANY((SELECT array_agg(...) FROM open_groups)::bigint[])</c>), not
+    /// the page's: a compressed scan checks each batch's query_id bloom filter against the array, and the few open ids drop most batches
+    /// where the page's 50 let most through. The cast is required, or <c>= ANY((SELECT ...))</c> parses as the subquery form and compares a
+    /// bigint with a bigint[]. With no open group the array is NULL and no row passes. A LATERAL top-1 probe per group reads fewer rows
+    /// but decompresses every chunk once per group, which loses at the default page of 30 groups.
     /// <para>
-    /// The older step reads the interval table for the open groups it may, and compressed raw for the rest (#11220). A compressed
-    /// scan decompresses every batch of the server whose bloom check passes, and a query id repeats across databases while the segment
-    /// is server_id only, so the pair filter threw away almost every row it decompressed (552,413 removed to keep 300 on a large store).
-    /// $7 and $8 are the gate's answer: <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>'s <c>UseTable</c> and
-    /// <c>ClampedStart</c> (max(window start, raw's chunk floor)), taken in the read's own snapshot
-    /// (<see cref="ReadRecentQueryStorePlansAsync"/>). When $7 is false the table is never read and the older step is the raw read, as before.
-    /// An open group is answered from the table (<c>older_tab</c>) only when all of these hold, and any other open group stays on
-    /// <c>older_raw</c>:
+    /// The older step reads the interval table for the open groups it may, and compressed raw for the rest (#11220). A compressed scan
+    /// decompresses every batch of the server whose bloom check passes, and a query id repeats across databases while the segment is
+    /// server_id only, so the pair filter discarded almost every row it decompressed. $7 and $8 are the gate's answer
+    /// (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>'s <c>UseTable</c> and <c>ClampedStart</c>, max(window start, raw's chunk
+    /// floor)), taken in the read's own snapshot (<see cref="ReadRecentQueryStorePlansAsync"/>). An open group is answered from the table
+    /// (<c>older_tab</c>) only when all of these hold, else it stays on <c>older_raw</c>:
     /// <list type="number">
-    /// <item>The gate said table: coverage exists and reaches back to max(window start, raw floor), no batch of the server is pending
-    /// apply (the gate refuses the whole server on any pending row, so a failed apply of one database refuses every group), and the
-    /// purge edge is below the window. That is the gate every table reader uses, so the table holds every snapshot raw holds from
-    /// the clamp on. The minimum window is zero: the pick is by last_execution_time and no interval is cut by the window.</item>
-    /// <item>No interval row of the group, among the rows the first_execution_time bounds of the interval pick keep, was collected after
-    /// $5. The table keeps only an interval's NEWEST snapshot, so a row collected after the end hides the snapshots at or before it that
-    /// raw counts (the as_of late set of #11340, <see cref="QueryStoreIntervalWide.WideReadPlan.SplitAtEnd"/>). A row with no
-    /// last_execution_time collected in the window routes the same way: its older snapshots may carry one.</item>
-    /// <item>The table read takes <c>collection_time &gt;= $8</c> and <c>last_execution_time &gt;= $4</c>, the lower bounds raw takes
-    /// (raw holds no snapshot below its chunk floor, and chunks drop whole, so max($4, floor) is exactly what raw reads).</item>
+    /// <item>The gate said table: coverage reaches back to max(window start, raw floor), no batch of the server is pending apply (the gate
+    /// refuses the whole server on any pending row), and the purge edge is below the window.</item>
+    /// <item>No interval row of the group, among those the first_execution_time bounds keep, was collected after $5. The table keeps only an
+    /// interval's NEWEST snapshot, so a later row hides the snapshots at or before it that raw counts (#11340,
+    /// <see cref="QueryStoreIntervalWide.WideReadPlan.SplitAtEnd"/>). A row with no last_execution_time collected in the window routes the
+    /// same way.</item>
+    /// <item>The table read takes <c>collection_time &gt;= $8</c> and <c>last_execution_time &gt;= $4</c>, the lower bounds raw takes.</item>
     /// </list>
-    /// Then the pick is the same. Each interval's table row is its newest snapshot, which carries the interval's latest
-    /// last_execution_time (the premise every table reader shares), so the largest last_execution_time over the group's interval rows is
-    /// the largest over the group's raw snapshots in [$4, $5], and a tie names the higher plan_id on both sides, because the plan is part
-    /// of the interval's identity. The answer is the larger of that and the slice's, as before: every table value is a real snapshot
-    /// value from inside the window, so it cannot exceed what raw holds, and the slice's snapshots are read as before.
-    /// A legacy interval (no <c>interval_start_time_utc</c>) is one identity with its newest snapshot too, which is why the gate is
-    /// asked with <c>LegacyRows.Allow</c>. A group the table holds no row for has no older raw snapshot either, so it joins
-    /// <c>raw_missing</c> exactly as when <c>older_raw</c> found nothing.
+    /// The pick is then the same: each interval's table row is its newest snapshot, so the largest last_execution_time over the group's
+    /// interval rows equals the largest over its raw snapshots in [$4, $5], and a tie names the higher plan_id because the plan is part of
+    /// the interval's identity. A legacy interval (no <c>interval_start_time_utc</c>) is one identity with its newest snapshot too, hence
+    /// <c>LegacyRows.Allow</c>. A group the table holds no row for has no older raw snapshot either, so it joins <c>raw_missing</c>.
     /// </para>
-    /// The raw snapshots answer first. A group with NO raw snapshot in the window (a regression read from the interval tables, for an
-    /// <c>as_of</c> older than raw retention or a long window, names groups raw no longer holds) takes the same pick from
-    /// <c>query_store_interval_wide</c>, as the regression read falls back to that tier (#10848 review). Without it both fields would
-    /// be null, which reads as "the plan has no parameter list". The interval pick keeps the read's own first/last execution bounds
-    /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> before the start, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>
-    /// after the end) so it stays on the table's first_execution_time index.
-    /// The inline text of the groups with no map row is ONE set-based read (#11220), not a subquery per group: a correlated
-    /// lookup walked every compressed chunk once per unmapped group and found nothing for most of them. The <c>inline_text</c> read joins
-    /// the unmapped groups to the window's snapshots on (database, query_id, plan_id), carries the same two <c>= ANY</c> filters as the
-    /// pick, and takes the newest snapshot holding text for each plan. An EXISTS gate on the unmapped groups means a page whose groups all
-    /// have a map row reads no snapshot. A mapped group's <c>inline_plan_text</c> stays NULL, as before.
-    /// The <c>inline_text</c> read is also bounded above by $6 (#11333), the stamp of <see cref="InlineTextLastRung"/> read by
-    /// <see cref="ReadInlineTextBoundAsync"/>: no snapshot collected after the store began running a build with the plan map carries inline
-    /// text, so a bound before the window start reads no snapshot at all. NULL ($6 of a store with no stamp for that rung) means no bound.
-    /// The interval pick joins <c>raw_missing</c>, the wanted groups with no raw row, not every wanted group (#11220): a probe per wanted
-    /// key read the interval rows of every key to keep the few the raw pick had not answered. It is gated on an uncorrelated EXISTS over
-    /// <c>raw_missing</c>, so PostgreSQL evaluates it once as a one-time filter and the default path, where raw answers every group, never
-    /// reads the interval table (#10861 item B).
+    /// A group with NO raw snapshot in the window (an <c>as_of</c> older than raw retention, or a long window) takes the same pick from
+    /// <c>query_store_interval_wide</c> (#10848), or both fields would be null, which reads as "the plan has no parameter list". The pick
+    /// keeps the read's own first/last execution bounds (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>,
+    /// <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>) to stay on the first_execution_time index.
+    /// The inline text of groups with no map row is ONE set-based read (#11220), because a correlated lookup walked every compressed
+    /// chunk per unmapped group. It joins the unmapped groups to the window's snapshots on (database, query_id, plan_id), carries the same
+    /// <c>= ANY</c> filters, and takes the newest snapshot holding text. An EXISTS gate means a page whose groups all have a map row reads
+    /// no snapshot. It is bounded above by $6 (#11333), the stamp of <see cref="InlineTextLastRung"/> from
+    /// <see cref="ReadInlineTextBoundAsync"/>, since no later snapshot carries inline text. NULL means no bound.
+    /// The interval pick joins <c>raw_missing</c> and not every wanted group (#11220), and sits behind an uncorrelated EXISTS over
+    /// <c>raw_missing</c> that PostgreSQL evaluates once, so the default path never reads the interval table (#10861 item B).
     /// </para>
     /// </summary>
     public static readonly string QueryStoreRecentPlansSql = $$"""
@@ -628,16 +550,12 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The plan_ids a query ran under in the last <see cref="UnpinnedLookbackDays"/> days, newest first (ties
-    /// broken by plan_id so the answer is deterministic). Used when the caller gave no plan_id: each candidate
-    /// is then resolved through <see cref="QueryStorePlanViaMapSql"/>. The time bound is what keeps this off
-    /// the cold history: <c>collection_time</c> is the hypertable's partitioning column, so chunk pruning keeps
-    /// the read on the newest chunks, and <c>idx_query_store_stats_server_db_query_plan_time</c> (server_id,
-    /// database_name, query_id, plan_id, collection_time) answers it there. That index covers the uncompressed
-    /// chunks only (a compressed chunk keeps an empty index shell, see PgTableTuning), so an unbounded read
-    /// would decompress every batch of the server. $1 server_id, $2 database_name, $3 query_id, $4 the
-    /// lower bound on collection_time: the unpinned read runs this statement with the newest
-    /// <see cref="UnpinnedNewestSlice"/> as the bound, then with <see cref="UnpinnedLookbackDays"/> days.
+    /// The plan_ids a query ran under in the last <see cref="UnpinnedLookbackDays"/> days, newest first (ties by plan_id). Used when the
+    /// caller gave no plan_id, each candidate resolved through <see cref="QueryStorePlanViaMapSql"/>. The bound keeps the read on the
+    /// newest chunks: <c>idx_query_store_stats_server_db_query_plan_time</c> covers uncompressed chunks only (a compressed chunk keeps an
+    /// empty index shell, see PgTableTuning), so an unbounded read would decompress every batch of the server. $1 server_id,
+    /// $2 database_name, $3 query_id, $4 lower bound on collection_time (first the newest <see cref="UnpinnedNewestSlice"/>, then
+    /// <see cref="UnpinnedLookbackDays"/> days).
     /// </summary>
     public const string QueryStorePlanCandidatesSql = """
         SELECT plan_id, MAX(collection_time) AS last_collected
@@ -652,9 +570,8 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// The same candidates with no time bound. Run ONCE, and only when the bounded pass resolved nothing: a
-    /// query that has not run in <see cref="UnpinnedLookbackDays"/> days still has a plan worth showing, and
-    /// this is the old behaviour for it. $1 server_id, $2 database_name, $3 query_id.
+    /// The same candidates with no time bound. Run ONCE, and only when the bounded pass resolved nothing, for a query that has not run in
+    /// <see cref="UnpinnedLookbackDays"/> days. $1 server_id, $2 database_name, $3 query_id.
     /// </summary>
     public const string QueryStorePlanCandidatesUnboundedSql = """
         SELECT plan_id, MAX(collection_time) AS last_collected
@@ -668,9 +585,9 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// #6211: whether runtime statistics are stored for a Query Store (query_id, plan_id) in the last <see cref="UnpinnedLookbackDays"/> x 4 days: the
-    /// proof that a plan whose XML is missing was seen but not fetched, as opposed to never collected. $1 server_id, $2 database_name, $3 query_id,
-    /// $4 plan_id (NULL = any plan of the query), $5 the lower bound on collection_time.
+    /// #6211: whether runtime statistics are stored for a Query Store (query_id, plan_id) in the last <see cref="UnpinnedLookbackDays"/> x 4
+    /// days, proving a plan whose XML is missing was seen but not fetched. $1 server_id, $2 database_name, $3 query_id,
+    /// $4 plan_id (NULL = any plan of the query), $5 lower bound on collection_time.
     /// </summary>
     public const string QueryStoreStatsExistSql = """
         SELECT 1
@@ -687,11 +604,10 @@ internal static class DarlingStoredPlanReader
     public const string QueryStoreFetchTopNSql = "SELECT query_store_fetch_top_n FROM config.config_service WHERE id = 1";
 
     /// <summary>
-    /// #6211: the answer for a Query Store plan or text that is not stored although its runtime statistics are: it was not fetched because it
-    /// was not in its database-hour's top N plans (<c>query_store_fetch_top_n</c>) when the collector last ran, or its fetch is still waiting
-    /// on a run budget. Returns <c>null</c> when no statistics are stored either (the caller's own "no stored plan" answer stands: nothing was
-    /// seen), and when the read fails (a miss, not a wrong claim). The answer names the reason and the current setting, so a person can
-    /// raise it or read the plan from the monitored server instead of reading an empty value.
+    /// #6211: the answer for a Query Store plan or text that is not stored although its runtime statistics are: it was outside its
+    /// database-hour's top N plans (<c>query_store_fetch_top_n</c>) when the collector last ran, or its fetch awaits a run budget. Returns
+    /// <c>null</c> when no statistics are stored either, and when the read fails (a miss, not a wrong claim). The answer names the reason
+    /// and the current setting.
     /// </summary>
     public static async Task<string?> QueryStoreNotCollectedReasonAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long? planId, string what, CancellationToken cancellationToken)
@@ -752,16 +668,15 @@ internal static class DarlingStoredPlanReader
     public const int UnpinnedLookbackDays = 7;
 
     /// <summary>
-    /// The newest stretch the unpinned Query Store plan read looks at first (#11556). Query Store runtime rows younger than this are on
-    /// uncompressed chunks, so the candidate read over it is answered from the index; the read over <see cref="UnpinnedLookbackDays"/>
-    /// follows only when no plan in this stretch has content.
+    /// The newest stretch the unpinned Query Store plan read looks at first (#11556). Rows younger than this are on uncompressed chunks,
+    /// so the candidate read is answered from the index. The <see cref="UnpinnedLookbackDays"/> read follows only when no plan in the
+    /// stretch has content.
     /// </summary>
     public static readonly TimeSpan UnpinnedNewestSlice = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// The stored execution plan XML for a query (query_stats), or null when no plan was captured for the
-    /// key. Read as text — no length cap (the collector stored the whole plan; the MCP tool truncates for
-    /// transport).
+    /// The stored execution plan XML for a query (query_stats), or null when none was captured. No length cap here, the MCP tool
+    /// truncates for transport.
     /// </summary>
     public static async Task<string?> GetQueryStatsPlanXmlByHashAsync(
         NpgsqlDataSource postgres, int serverId, string queryHash, string? databaseName,
@@ -875,8 +790,8 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// #10442: the locator's answer for a handle (<see cref="ProcedurePlanLocator.ReadSql"/>). <c>Found</c> false: the locator holds no row
-    /// for it. <c>Found</c> true with a plan: the dimension's content, or for a NULL digest the inline plan of that one collection's row
+    /// #10442: the locator's answer for a handle (<see cref="ProcedurePlanLocator.ReadSql"/>). <c>Found</c> false: no row. <c>Found</c>
+    /// true with a plan: the dimension's content, or for a NULL digest the inline plan of that collection's row
     /// (<see cref="ProcedurePlanLocator.InlinePlanSql"/>). <c>Found</c> true with no plan: the row names content the store does not hold.
     /// </summary>
     private static async Task<(bool Found, string? Plan)> ReadProcedurePlanViaLocatorAsync(
@@ -920,15 +835,12 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// #11919: the query_hash the collector stored on the newest row of one Query Store plan (rows without a hash are skipped), or null when
-    /// no row of the plan inside the bound carries one. A plan_id belongs to one query_id, and a query_id has one query_hash, so every plan of a
-    /// query reads the same value here. Bounded like <see cref="QueryStorePlanCandidatesSql"/>: <c>collection_time</c> is the hypertable's
-    /// partitioning column, so the lower bound keeps the read on the newest chunks, and
-    /// <c>idx_query_store_stats_server_db_query_plan_time</c> answers it there. That index covers the uncompressed chunks only (a compressed chunk
-    /// keeps an empty index shell, see PgTableTuning), so an unbounded read of a plan whose rows all have a NULL query_hash, or one that last ran long
-    /// ago, would decompress every chunk of the server. The read runs with the newest <see cref="UnpinnedNewestSlice"/> as the bound, then with
-    /// <see cref="UnpinnedLookbackDays"/> days when the slice holds no hash, and there is no unbounded pass: a plan with no hash in that range
-    /// answers null. $1 server_id, $2 database_name, $3 query_id, $4 plan_id, $5 the lower bound on collection_time.
+    /// #11919: the query_hash the collector stored on the newest row of one Query Store plan (rows without a hash skipped), or null when no
+    /// row inside the bound carries one. A plan_id belongs to one query_id and a query_id has one query_hash. Bounded like
+    /// <see cref="QueryStorePlanCandidatesSql"/>, since an unbounded read of a plan with a NULL query_hash or one long idle would
+    /// decompress every chunk of the server. It runs with the newest <see cref="UnpinnedNewestSlice"/> as the bound, then
+    /// <see cref="UnpinnedLookbackDays"/> days, with no unbounded pass. $1 server_id, $2 database_name, $3 query_id, $4 plan_id,
+    /// $5 lower bound on collection_time.
     /// </summary>
     public const string QueryStoreQueryHashSql = """
         SELECT query_hash
@@ -944,9 +856,8 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// #11919: the collected query_hash of a Query Store plan (<see cref="QueryStoreQueryHashSql"/>), null when no row inside the bound carries
-    /// one. The bound counts back from <paramref name="asOf"/> (default now), first the newest <see cref="UnpinnedNewestSlice"/> and then
-    /// <see cref="UnpinnedLookbackDays"/> days, the same two tiers the unpinned plan read uses.
+    /// #11919: the collected query_hash of a Query Store plan (<see cref="QueryStoreQueryHashSql"/>), null when no row inside the bound
+    /// carries one. The bound counts back from <paramref name="asOf"/> (default now) in the same two tiers as the unpinned plan read.
     /// </summary>
     public static async Task<string?> ReadQueryStoreQueryHashAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, long planId,
@@ -985,23 +896,18 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// The stored Query Store plan for a query and the plan_id it belongs to, or null when none was captured.
-    /// Since #2210 a plan is stored once in <c>query_plan_dim</c> and reached through
-    /// <c>collect.query_store_plan_map</c> (<see cref="QueryStorePlanViaMapSql"/>); rows written before that
-    /// carry the text inline on <c>query_store_stats.query_plan_text</c> (<see cref="QueryStorePlanTextSql"/>).
+    /// The stored Query Store plan for a query and its plan_id, or null when none was captured. Since #2210 a plan is stored once in
+    /// <c>query_plan_dim</c> and reached through <c>collect.query_store_plan_map</c> (<see cref="QueryStorePlanViaMapSql"/>), while older
+    /// rows carry the text inline on <c>query_store_stats.query_plan_text</c> (<see cref="QueryStorePlanTextSql"/>).
     /// <para>
-    /// <b>Pinned</b> (a plan_id is given): the map is read by its primary key. The inline column is read ONLY
-    /// when the map has no row for that plan_id. A map row without content (a NULL-digest marker, or a digest
-    /// whose dimension row is gone) is absent, with no second look.
+    /// <b>Pinned</b> (a plan_id is given): the map is read by primary key. The inline column is read ONLY when the map has no row for that
+    /// plan_id. A map row without content is absent, with no second look.
     /// </para>
     /// <para>
-    /// <b>Unpinned</b>: the plan_ids the query ran under in the last <see cref="UnpinnedLookbackDays"/> days
-    /// (counted back from <paramref name="asOf"/>, default now), newest first, each resolved as above until one
-    /// has content. The list is read in two tiers, the newest <see cref="UnpinnedNewestSlice"/> first and the
-    /// whole bound only when no plan in that slice has content (a plan already tried is skipped), which walks
-    /// the same order as one read over the bound. Only if nothing resolves inside the bound does ONE unbounded pass run, for a query that
-    /// has not run for longer than that. The bound is what keeps the read on the newest hypertable chunks; see
-    /// <see cref="QueryStorePlanCandidatesSql"/>.
+    /// <b>Unpinned</b>: the plan_ids from the last <see cref="UnpinnedLookbackDays"/> days (back from <paramref name="asOf"/>, default now),
+    /// newest first, each resolved as above until one has content. The list is read in two tiers, the newest
+    /// <see cref="UnpinnedNewestSlice"/> first and the whole bound only when no plan in the slice has content (a plan already tried is
+    /// skipped). Only if nothing resolves inside the bound does ONE unbounded pass run. See <see cref="QueryStorePlanCandidatesSql"/>.
     /// </para>
     /// </summary>
     public static async Task<QueryStorePlanRead?> ResolveQueryStorePlanAsync(
@@ -1068,9 +974,9 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// #10842: the recent plan of each (database, query_id) group (<see cref="QueryStoreRecentPlansSql"/>), one statement for the whole
-    /// page. Each plan text passes the statement filter at this seam, as every read here does. A group with no snapshot in the window is
-    /// absent from the answer, and a group whose plan has no stored text carries the plan_id with a null <c>PlanXml</c>.
+    /// #10842: the recent plan of each (database, query_id) group (<see cref="QueryStoreRecentPlansSql"/>), one statement for the page.
+    /// A group with no snapshot in the window is absent, and a group whose plan has no stored text carries the plan_id with a null
+    /// <c>PlanXml</c>.
     /// </summary>
     public static async Task<Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>> ReadRecentQueryStorePlansAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<(string DatabaseName, long QueryId)> groups,
@@ -1198,11 +1104,10 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// The stored plan for one Active Queries snapshot row (<see cref="QuerySnapshotPlanSql"/> /
-    /// <see cref="QuerySnapshotLivePlanSql"/>), or null when that request captured none.
-    /// <paramref name="collectionTimeUtc"/> must be the row's collection_time exactly — naive UTC, with the
-    /// microseconds the store keeps — and is relabelled <c>Unspecified</c> here so Npgsql binds it as a
-    /// <c>timestamp</c> and not a <c>timestamptz</c> (the #1969 trap).
+    /// The stored plan for one Active Queries snapshot row (<see cref="QuerySnapshotPlanSql"/> / <see cref="QuerySnapshotLivePlanSql"/>),
+    /// or null when that request captured none. <paramref name="collectionTimeUtc"/> must be the row's collection_time exactly (naive UTC
+    /// with the store's microseconds) and is relabelled <c>Unspecified</c> so Npgsql binds a <c>timestamp</c>, not a <c>timestamptz</c>
+    /// (the #1969 trap).
     /// </summary>
     public static async Task<string?> GetQuerySnapshotPlanXmlAsync(
         NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live,
@@ -1227,9 +1132,8 @@ internal static class DarlingStoredPlanReader
 
     /// <summary>
     /// The stored plans of several Active Queries snapshot rows in one statement (<see cref="QuerySnapshotPlansBatchSql"/>), keyed by
-    /// (collection_time, session_id, request_id or 0). A key whose request captured no plan is absent. Each collection time must be the
-    /// row's own, naive UTC with its microseconds, and is relabelled <c>Unspecified</c> so Npgsql binds a <c>timestamp</c> (the #1969 trap).
-    /// Read by get_active_queries to name what a page latch wait is on (#9055).
+    /// (collection_time, session_id, request_id or 0). A key that captured no plan is absent. Each collection time is the row's own,
+    /// relabelled <c>Unspecified</c> (the #1969 trap). Read by get_active_queries for page latch waits (#9055).
     /// </summary>
     public static async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), string>> GetQuerySnapshotPlansAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<(DateTime CollectionTime, int SessionId, int RequestId)> keys,
@@ -1271,12 +1175,10 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// The stored plan of one side of one blocked-process report (<see cref="BlockedPlanSql"/> /
-    /// <see cref="BlockingPlanSql"/>), or null when no copy of that report carries a plan for that side.
-    /// <paramref name="eventTimeUtc"/> must be the row's event_time exactly — naive UTC, with the microseconds the
-    /// store keeps — and is relabelled <c>Unspecified</c> by the binder so it is a <c>timestamp</c> and not a
-    /// <c>timestamptz</c> (the #1969 trap). The ecids and spids are the row's own: both sides of the key, whichever
-    /// plan is asked for. A null or empty <paramref name="databaseName"/> adds no database filter.
+    /// The stored plan of one side of one blocked-process report (<see cref="BlockedPlanSql"/> / <see cref="BlockingPlanSql"/>), or null
+    /// when no copy carries a plan for that side. <paramref name="eventTimeUtc"/> must be the row's event_time exactly (naive UTC with the
+    /// store's microseconds), relabelled <c>Unspecified</c> by the binder (the #1969 trap). A null or empty <paramref name="databaseName"/>
+    /// adds no database filter.
     /// </summary>
     public static async Task<string?> GetBlockingPlanXmlAsync(
         NpgsqlDataSource postgres, int serverId, DateTime eventTimeUtc, int blockedSpid, int blockedEcid,
@@ -1306,11 +1208,9 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// The stored victim plan of one deadlock (<see cref="DeadlockVictimPlanSql"/>), with a null plan when that deadlock
-    /// captured none, or <see cref="DeadlockVictimPlanRead.Ambiguous"/> when no victim was named and the deadlocks the
-    /// stamps match name more than one victim. Both times are the row's own, exactly: naive UTC with the store's
-    /// microseconds. A null or empty <paramref name="victimProcessId"/> adds no victim filter, and a null or empty
-    /// <paramref name="databaseName"/> no database filter.
+    /// The stored victim plan of one deadlock (<see cref="DeadlockVictimPlanSql"/>): a null plan when it captured none, or
+    /// <see cref="DeadlockVictimPlanRead.Ambiguous"/> when no victim was named and the stamps match more than one victim. Both times are
+    /// the row's own. A null or empty <paramref name="victimProcessId"/> or <paramref name="databaseName"/> adds no filter.
     /// </summary>
     public static async Task<DeadlockVictimPlanRead> GetDeadlockVictimPlanXmlAsync(
         NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, DateTime deadlockTimeUtc, string? victimProcessId,
@@ -1347,9 +1247,8 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// Executes a one-column backlog read (#3392). Plain text, never gzip: the backlog holds the content the
-    /// sweep fetched, and it does not route through the plan dimension — a capped row produced no dim row to
-    /// compress into.
+    /// Executes a one-column backlog read (#3392). Plain text, never gzip: the backlog holds the fetched content and a capped row produced
+    /// no dimension row to compress into.
     /// </summary>
     private static async Task<string?> ReadBacklogPlanXmlAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
