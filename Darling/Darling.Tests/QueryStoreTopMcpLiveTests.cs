@@ -363,6 +363,93 @@ public sealed class QueryStoreTopMcpLiveTests
             keys.OrderBy(k => k.QueryId).ToList());
     }
 
+    /// <summary>
+    /// #12547: the interval-table read ranks, keeps <c>TopFill.FinalCandidates(top)</c> candidates, then drops WAITFOR
+    /// statements and cuts to <c>top</c>. More WAITFOR groups than the first round's <c>TopFill.FirstCandidates(top)</c>, all
+    /// ranking above the real work, still leave a full page of real groups.
+    /// </summary>
+    [Fact]
+    public async Task TheTableRead_FillsThePage_WhenMoreWaitforGroupsThanTheFirstCandidateLimitOutrankTheRealOnes()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12547 candidate limit live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        const int top = 3;
+        var waitfors = TopFill.FirstCandidates(top) + 2;
+        Assert.True(waitfors + top <= TopFill.FinalCandidates(top), "the premise: every real group fits inside the final candidate limit");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenMigratedAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        var interval = WindowStart.AddDays(1).AddHours(2);
+        for (var i = 0; i < waitfors; i++)
+        {
+            await SeedRankedGroupAsync(runner, 100 + i, "WAITFOR DELAY '00:01:00'", durationUs: 4_000_000 - i, interval, ct);
+        }
+
+        var real = Enumerable.Range(1, top).Select(i => (long)i).ToList();
+        foreach (var queryId in real)
+        {
+            await SeedRankedGroupAsync(runner, queryId, "SELECT " + queryId.ToString(System.Globalization.CultureInfo.InvariantCulture), durationUs: 4_000 - queryId, interval, ct);
+        }
+
+        await ForceFilledSinceAsync(connection, WindowStart.AddDays(-1), ct);
+        await RegisterServerAsync(connection, ct);
+
+        var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(
+            postgres, ServerId, WindowStart, WindowEnd, top, DatabaseFilter.All, null, null, ct);
+
+        Assert.True(read.Table is not null, "the window must be answered by the interval table, not by the raw read");
+        Assert.Equal(real, read.Rows.Select(r => r.QueryId).ToList());
+    }
+
+    private static async Task SeedRankedGroupAsync(
+        DarlingCollectorRunner runner, long queryId, string queryText, long durationUs, DateTime interval, CancellationToken ct)
+    {
+        var collectedAt = interval.AddMinutes(10);
+        var context = new CollectorContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsiw-grid-host",
+            CollectionTime = collectedAt,
+            Deltas = new CollectorDeltaCalculator(),
+        };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "qsiw-grid", Host = "qsiw-grid-host" },
+            ConnectionString = "Server=qsiw-grid-host",
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
+            StorageName = "qsiw-grid-host",
+            ServerId = ServerId,
+            EngineEdition = 3,
+        };
+
+        var row = new QueryStoreCollector.Row
+        {
+            DatabaseName = "qsFill",
+            QueryId = queryId,
+            PlanId = queryId * 10 + 1,
+            ExecutionTypeDesc = "Regular",
+            FirstExecutionTime = interval,
+            LastExecutionTime = interval.AddMinutes(9),
+            QueryHash = "0x" + queryId.ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            QueryPlanHash = "0x" + (queryId * 10 + 1).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            QueryText = queryText,
+            ExecutionCount = 100,
+            AvgCpuTimeUs = 100,
+            AvgDurationUs = durationUs,
+            IsForcedPlan = false,
+            ForceFailureCount = 0,
+            RuntimeStatsIntervalId = queryId,
+            IntervalStartTimeUtc = interval,
+        };
+
+        await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row> { row }, server, collectedAt, context, ct);
+    }
+
     private static async Task SeedTieSnapshotAsync(
         DarlingCollectorRunner runner, long queryId, long executionCount, DateTime interval, DateTime collectedAt, CancellationToken ct)
     {
