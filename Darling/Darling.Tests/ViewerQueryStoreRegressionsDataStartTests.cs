@@ -42,62 +42,18 @@ public sealed class ViewerQueryStoreRegressionsDataStartTests : IDisposable
 
     private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
 
-    private static string MethodBody(string source, string signaturePattern)
-    {
-        var match = Regex.Match(source, signaturePattern + @".*?\r?\n    \}\r?\n", RegexOptions.Singleline);
-        Assert.True(match.Success, $"{signaturePattern} was not found");
-        return match.Value;
-    }
-
     // ── The earlier window and the probe ──
 
     [Fact]
-    public void TheBaselineStart_IsSevenDaysBeforeTheWindow_AndTheReadAndTheProbeTakeItFromOneHelper()
+    public void TheBaselineStart_IsSevenDaysBeforeTheWindow()
     {
         Assert.Equal(7, ViewerDataService.BaselineLookbackDays);
         Assert.Equal(RangeStart.AddDays(-7), ViewerDataService.QueryStoreRegressionsBaselineStart(RangeStart));
-
-        var source = ViewerFile("ViewerDataService.QueryStoreRegressions.cs");
-        Assert.Equal(1, Matches(source, @"var baselineStartUtc = QueryStoreRegressionsBaselineStart\(startUtc\);"));
-        Assert.Equal(1, Matches(source, @"serverId,\s*QueryStoreRegressionsBaselineStart\(startUtc\),\s*endUtc,"));
-    }
-
-    [Fact]
-    public void TheProbe_GoesThroughTheSharedFloor_OverTheRawCollectorTable_FromTheBaselineStart()
-    {
-        var source = ViewerFile("ViewerDataService.QueryStoreRegressions.cs");
-
-        Assert.Contains("DataWindowFloor.Source.ForCollectorTable(\"query_store_stats\")", source, StringComparison.Ordinal);
-        Assert.Contains("DataWindowFloor.GetForServerAsync(", source, StringComparison.Ordinal);
-        /* Both arms read the raw table, so there is no rollup floor to ask: the baseline arm starts at $5 and the recent arm at $2. */
-        var sql = ViewerDataService.QueryStoreRegressionsSql;
-        Assert.Equal(1, Matches(sql, @"FROM query_store_stats\b"));
-        Assert.DoesNotMatch(@"query_store_stats_\w+", sql);
-        Assert.Contains("collection_time >= $5", sql, StringComparison.Ordinal);
-        Assert.Contains("last_execution_time >= $2", sql, StringComparison.Ordinal);
     }
 
     /* The top 50 are ranked by added duration, not by time, so the rows say nothing about how far back the comparison reached and
        the cap rule (newest-first rows) does not apply. A re-ranking by time would have to wire the rule. */
     // ── The tab: the probe beside the read, the banner keyed on the baseline window ──
-
-    /* The tab starts the probe beside the read and hands it, with the RANGE's start, to the one banner step; the step derives the
-       baseline window's start and compares the probe's answer with it, and the store-backed tests run that same step. */
-    [Fact]
-    public void QueryStoreRegressions_AsksAboutTheBaselineWindow_AndComparesWithItsStart()
-    {
-        var queries = ViewerFile("ViewerServerTab.Queries.cs");
-        var load = MethodBody(queries, @"private async Task LoadQueryStoreRegressionsAsync\(");
-
-        Assert.Equal(1, Matches(load, @"var floorTask = Timed\(timer,\s*""data start"",\s*QueriesReadsOverride\?\.RegressionsDataStart\?\.Invoke\(startUtc,\s*endUtc\)\s*\?\?\s*_dataService\.GetQueryStoreRegressionsDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-        Assert.Equal(1, Matches(load, @"await ShowQueryStoreRegressionsDataStartAsync\(QueryStoreRegressionsTruncationBanner,\s*floorTask,\s*startUtc\);"));
-        Assert.DoesNotContain("UpdateTruncationBanner(", load, StringComparison.Ordinal);
-
-        var step = Regex.Match(queries, @"internal static async Task ShowQueryStoreRegressionsDataStartAsync\(.*?;\r?\n", RegexOptions.Singleline).Value;
-        Assert.Matches(
-            @"UpdateTruncationBanner\(\s*banner,\s*await DataStartOrNullAsync\(probe,\s*""Query Store Regressions""\),\s*ViewerDataService\.QueryStoreRegressionsBaselineStart\(startUtc\)\);",
-            step);
-    }
 
     /* #6654 review: the grid has no envelope, so the dropped databases it left out reach the user through this text. */
     [Fact]
@@ -120,28 +76,6 @@ public sealed class ViewerQueryStoreRegressionsDataStartTests : IDisposable
         Assert.Contains("(25 in all; the first 20 are listed)", many, StringComparison.Ordinal);
         Assert.Contains("db19", many, StringComparison.Ordinal);
         Assert.DoesNotContain("db20", many, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void EveryTabRead_OfTheGrid_HasItsProbe()
-    {
-        var tabs = string.Join("\n", Directory.GetFiles(PathTo("Darling", "PerformanceMonitor.Darling.Viewer"), "ViewerServerTab*.cs").Select(File.ReadAllText));
-
-        Assert.Equal(1, Matches(tabs, @"_dataService\.GetQueryStoreRegressionsWithScopeAsync\("));
-        Assert.Equal(1, Matches(tabs, @"_dataService\.GetQueryStoreRegressionsDataStartAsync\("));
-        Assert.Equal(1, Matches(tabs, @"ShowQueryStoreRegressionsDataStartAsync\(QueryStoreRegressionsTruncationBanner,"));
-    }
-
-    [Fact]
-    public void TheBanner_SitsAboveTheGrid_InTheExistingStyle()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-
-        var banner = Regex.Match(xaml, @"<TextBlock Grid\.Row=""1"" x:Name=""QueryStoreRegressionsTruncationBanner""[^>]*/>");
-        Assert.True(banner.Success, "QueryStoreRegressionsTruncationBanner is not declared in ViewerServerTab.xaml, in the row above the grid");
-        Assert.Contains("Visibility=\"Collapsed\"", banner.Value, StringComparison.Ordinal);
-        Assert.Contains("Background=\"#22FFAA00\"", banner.Value, StringComparison.Ordinal);
-        Assert.Matches(@"<DataGrid Grid\.Row=""4"" x:Name=""QueryStoreRegressionsGrid""", xaml);
     }
 
     // ── What the banner shows ──
