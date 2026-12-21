@@ -65,6 +65,12 @@ public sealed partial class ServerEditLiveTests : IDisposable
             ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp);
         var statements = new List<string>();
         var uncommented = string.Join('\n', provisioning.Split('\n').Where(l => !l.TrimStart().StartsWith("--", StringComparison.Ordinal)));
+        /* A grant the batch guards on a column (V247, V393) is replayed bare: the scratch store is fully migrated, so every guard holds, and splitting on ';' would otherwise drop it. */
+        uncommented = System.Text.RegularExpressions.Regex.Replace(
+            uncommented,
+            @"DO \$\$\s*BEGIN\s*IF EXISTS \([^$]*\) THEN\s*EXECUTE \$(?<tag>\w+)\$\s*(?<grant>(?:GRANT|REVOKE) [^;]*;)\s*\$\k<tag>\$;\s*END IF;\s*END \$\$;",
+            "${grant}",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
         foreach (var raw in uncommented.Split(';'))
         {
             var statement = raw.Trim();
