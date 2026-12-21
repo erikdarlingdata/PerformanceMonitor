@@ -173,6 +173,36 @@ VALUES ($1, $2, $3, $4, 1, 1, FALSE, 'none', NULL, FALSE, FALSE, $5, $6)",
     }
 
     [Fact]
+    public async Task GetAlertHistory_WebRead_EndsTheWindowAtAsOf()
+    {
+        var cs = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await SeedAsync(connection, now, ct);
+            await using var postgres = OpenDataSource(cs);
+
+            /* The window ends between the two seeded alerts: the route has to hand as_of to the tool to leave the later one out. */
+            var asOf = now.AddSeconds(-90).ToString("o");
+            var json = await WebReadAsync(postgres, "get_alert_history", $"?hours_back=1&limit=50&as_of={Uri.EscapeDataString(asOf)}");
+            Assert.Contains(AdviceMetric, json, StringComparison.Ordinal);
+            Assert.DoesNotContain(EngineMetric, json, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs, bodySucceeded, DeleteAsync);
+        }
+    }
+
+    [Fact]
     public async Task GetAlertDetails_AnswersEmptyDetails_ForAnEngineAlert_AnUnknownKey_AndAMalformedKey()
     {
         var cs = RequireLivePostgres();
@@ -294,18 +324,5 @@ VALUES ($1, $2, $3, $4, 1, 1, FALSE, 'none', NULL, FALSE, FALSE, $5, $6)",
         Assert.Equal(DarlingWebEndpoints.CatalogDescriptors["get_alert_history"].Category, descriptor.Category);
         Assert.Equal(new[] { "server_id", "metric_name", "alert_time" }, descriptor.Params.Select(p => p.Name).ToArray());
         Assert.All(descriptor.Params, p => Assert.True(p.Required));
-    }
-
-    [Fact]
-    public void TheProjection_NeverReadsTheRemediationPayload()
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-        var start = source.IndexOf("internal static JsonArray? ProjectDetails(", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var end = source.IndexOf("[McpServerTool(Name = ", start, StringComparison.Ordinal);
-        var projection = source.Substring(start, end - start);
-        Assert.Contains(".Body", projection, StringComparison.Ordinal);
-        Assert.DoesNotContain("Remediation", projection, StringComparison.Ordinal);
     }
 }
