@@ -424,7 +424,7 @@ public sealed class ExternalAlertSourceVerbTests
         }
 
         /* The group read after the commit runs in its own transaction with the same search path as the verbs'. */
-        var roles = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs"));
+        var roles = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
         var read = roles[roles.IndexOf("ReadAlertSourceGroupExtrasAsync(NpgsqlConnection connection", StringComparison.Ordinal)..];
         read = read[..read.IndexOf("return extras;", StringComparison.Ordinal)];
         Assert.Contains("BeginTransactionAsync(ct)", read, StringComparison.Ordinal);
