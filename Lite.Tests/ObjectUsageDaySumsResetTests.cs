@@ -105,8 +105,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         return start;
     }
 
-    private async Task ResetFailingToRestoreAsync(string table)
+    private async Task ResetFailingToRestoreAsync(string table, ArchiveService? archive = null)
     {
+        archive ??= new ArchiveService(_store!, _store!.ArchivePath!, NullLogger<ArchiveService>.Instance);
         ArchiveService.BeforePreservedTableRestoreForTests = t =>
         {
             if (t == table)
@@ -116,7 +117,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         };
         try
         {
-            await new ArchiveService(_store!, _store!.ArchivePath!, NullLogger<ArchiveService>.Instance).ArchiveAllAndResetAsync();
+            await archive.ArchiveAllAndResetAsync();
         }
         finally
         {
@@ -126,6 +127,19 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
 
     private ArchiveService ArchiveWithResetPoint(double resetMb) =>
         new(_store!, _store!.ArchivePath!, NullLogger<ArchiveService>.Instance) { HotStoreReset = new HotStoreResetLimit(resetMb, "test") };
+
+    /// <summary>The sums tables that have a copy anywhere under the archive folder, the preserve folder of a reset among it.</summary>
+    private string[] SumsWithACopyOnDisk() =>
+        ObjectUsageDaySums.AllTables.Where(t => Directory.GetFiles(_store!.ArchivePath!, t + ".parquet", SearchOption.AllDirectories).Length > 0).ToArray();
+
+    /// <summary>Runs the reset and returns the sums tables that had a copy when the store was reset and nothing was restored yet.</summary>
+    private async Task<string[]> SumsWithACopyAtTheResetAsync(ArchiveService archive)
+    {
+        string[]? copies = null;
+        archive.AfterDatabaseResetForTests = () => copies = SumsWithACopyOnDisk();
+        await archive.ArchiveAllAndResetAsync();
+        return Assert.IsType<string[]>(copies);
+    }
 
     private static IEnumerable<(string, long)> ModuleTotals(PerformanceMonitor.Common.ObjectExecutionWindow window) =>
         window.Modules.OrderBy(m => m.ModuleName, StringComparer.Ordinal).Select(m => (m.ModuleName, m.Executions));
@@ -177,8 +191,8 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var service = new LocalDataService(_store!);
         Assert.All(ObjectUsageDaySums.AllTables, t => Assert.True(CountOf($"SELECT count(*) FROM {t}") > 0));
 
-        /* A reset point this small puts every copy of the sums past the share. */
-        await ArchiveWithResetPoint(0.0001).ArchiveAllAndResetAsync();
+        /* A reset point this small puts the blocks the sums take past the share, so the reset writes no copy of them. */
+        Assert.Empty(await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(0.0001)));
         Assert.Equal(0L, CountOf("SELECT count(*) FROM query_store_stats"));
 
         /* The catalog goes with the sums it vouches for, so no day is read from sums that are gone. */
@@ -196,7 +210,8 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var tables = ObjectUsageDaySums.AllTables.ToDictionary(t => t, t => CountOf($"SELECT count(*) FROM {t}"));
         Assert.All(tables.Values, rows => Assert.True(rows > 0));
 
-        await ArchiveWithResetPoint(HotStoreResetSetting.DefaultMb).ArchiveAllAndResetAsync();
+        /* Every copy exists between the reset and the restore, which is what makes the search of the past-the-share test mean something. */
+        Assert.Equal(ObjectUsageDaySums.AllTables.Length, (await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(HotStoreResetSetting.DefaultMb))).Length);
         Assert.Equal(0L, CountOf("SELECT count(*) FROM query_store_stats"));
 
         foreach (var (table, rows) in tables)
@@ -223,23 +238,12 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             insert.ExecuteNonQuery();
         }
 
-        ArchiveService.BeforePreservedTableRestoreForTests = t =>
-        {
-            if (t == "collector_state")
-            {
-                throw new InvalidOperationException("restore failed");
-            }
-        };
-        try
-        {
-            await ArchiveWithResetPoint(0.0001).ArchiveAllAndResetAsync();
-        }
-        finally
-        {
-            ArchiveService.BeforePreservedTableRestoreForTests = null;
-        }
+        await ResetFailingToRestoreAsync("collector_state", ArchiveWithResetPoint(0.0001));
 
-        /* The restore marker names the failed table and none of the sums, so the next start has no catalog to put back without its sums. */
+        /* The preserve folder holds the failed table's copy and none of the sums', and the marker names the failed table and none of the
+           sums, so the next start has no catalog to put back without its sums. */
+        Assert.Single(Directory.GetFiles(_store.ArchivePath!, "collector_state.parquet", SearchOption.AllDirectories));
+        Assert.Empty(SumsWithACopyOnDisk());
         Assert.True(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, "collector_state"));
         Assert.All(ObjectUsageDaySums.AllTables, t => Assert.False(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, t)));
 
