@@ -3,11 +3,9 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// The ORDER BY every Parquet part is written with. A part is sorted by the columns its contract documents (for
-/// example <c>server_name</c> and the time column) and then by every other column, so two rows never tie unless they are
-/// identical. Rows that tie on the documented columns alone come out of DuckDB in an order that depends on the order
-/// they were read, on thread scheduling and on the hash table layout, which makes a re-export of the same data write
-/// different bytes and a different sha256.
+/// The ORDER BY every Parquet part is written with: the columns the contract documents, then every other column.
+/// Rows that tie on the documented columns alone come out of DuckDB in an order that depends on read order, threads and
+/// hash layout, which changes the bytes and the sha256 of a re-export.
 /// </summary>
 public static class TotalOrder
 {

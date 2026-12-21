@@ -17,22 +17,17 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries-tab comparison overlay (W1f-1) — Lite's <c>ServerTab.Comparison.cs</c> ported. The shared
-/// "Compare:" combo above the sub-tabs picks a baseline period (Yesterday / Last week / Same day last
-/// week); when active, each sub-tab hides its normal grid and shows a collapsed comparison grid bound to
-/// the shared <see cref="PerformanceMonitor.Ui.ComparisonItemBase"/> derivatives (delta % + NEW/GONE
-/// badges), sorted NEW-first then by duration-delta descending. Changing the combo reloads the active
-/// sub-tab (which re-applies the comparison over the toolbar's current window). The baseline is a
-/// straight shift of the current window (no Lite display-mode conversion), and the baseline banner
-/// renders the window in the viewer machine's local time.
+/// The Queries-tab comparison overlay, ported from Lite's <c>ServerTab.Comparison.cs</c>. The "Compare:" combo above the
+/// sub-tabs picks a baseline period (Yesterday / Last week / Same day last week), and each sub-tab then shows a comparison grid
+/// bound to <see cref="PerformanceMonitor.Ui.ComparisonItemBase"/> derivatives (delta % and NEW/GONE badges), sorted NEW-first
+/// then by duration delta descending. The baseline is a straight shift of the current window and its banner renders the window
+/// in the viewer machine's local time.
 /// </summary>
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// Changing the Compare combo reloads the active Queries sub-tab through the shell's overlap guard,
-    /// so <see cref="LoadQueriesAsync"/> re-applies the comparison mode over the current window. Gated on
-    /// <see cref="System.Windows.FrameworkElement.IsLoaded"/> so the SelectedIndex="0" set at build time
-    /// is ignored.
+    /// Reloads the active Queries sub-tab through the overlap guard so <see cref="LoadQueriesAsync"/> re-applies the comparison.
+    /// Gated on <see cref="System.Windows.FrameworkElement.IsLoaded"/> so the SelectedIndex="0" set at build time is ignored.
     /// </summary>
     private async void CompareToCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -50,8 +45,7 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Comparison overlays only the three grid sub-tabs of Queries (Top Queries / Top Procedures / Query Store). Every other inner
-    /// tab, and every other Queries sub-tab (Performance Trends / Active Queries / Query Heatmap, plus the regressions and
-    /// plan-correction grids), has no baseline overlay. Lite's Overview tab also draws a comparison; the Viewer's does not.
+    /// tab and Queries sub-tab has no baseline overlay. Lite's Overview tab also draws a comparison, and the Viewer's does not.
     /// </summary>
     internal static bool IsComparisonSupported(int innerTabIndex, int queriesSubTabIndex) =>
         innerTabIndex == QueriesInnerTabIndex
@@ -59,9 +53,7 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Where there is no comparison the Compare combo is reset to None and disabled (Lite's <c>UpdateCompareDropdownState</c>).
-    /// Called on every inner-tab and Queries sub-tab change and once at init for the default (Overview) state. It used to look at
-    /// the Queries sub-tab only, so after a visit to Top Queries the box stayed enabled on Wait Stats, File I/O and every other
-    /// tab where it does nothing.
+    /// Called on every inner-tab and Queries sub-tab change and once at init for the default (Overview) state.
     /// </summary>
     private void UpdateCompareDropdownState()
     {
@@ -88,14 +80,11 @@ public partial class ViewerServerTab
     private bool _suppressCompareRefresh;
 
     /// <summary>
-    /// The baseline window for a Compare selection: Yesterday is one day back, Last week and Same day last week
-    /// are seven days back, None (index &lt;= 0) is no comparison. The baseline ends where the current window
-    /// starts when the window is longer than the shift (a 7-day window compared with Yesterday): a straight shift
-    /// there overlaps the window by all but one day, so the grid compares the window mostly with itself and every
-    /// row reads as unchanged. The comparison reads aggregate per-execution averages, so a baseline shorter than
-    /// the window still compares like with like. A static helper, the way Lite's
-    /// <c>ServerTab.ShiftComparisonRange</c> is, so a test can drive the arithmetic without constructing the WPF
-    /// control.
+    /// The baseline window for a Compare selection: Yesterday is one day back, Last week and Same day last week are seven days
+    /// back, None (index &lt;= 0) is no comparison. When the window is longer than the shift (a 7-day window compared with
+    /// Yesterday) the baseline ends where the current window starts, because a straight shift overlaps all but one day and every
+    /// row would read as unchanged. The comparison reads per-execution averages, so a shorter baseline still compares like with
+    /// like. Static, as Lite's <c>ServerTab.ShiftComparisonRange</c> is, so a test can drive it without the WPF control.
     /// </summary>
     internal static (DateTime From, DateTime To)? ShiftComparisonRange(int selectedIndex, DateTime currentStart, DateTime currentEnd)
     {
@@ -200,9 +189,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// #11952: awaits a comparison read. A read that ran past its time limit leaves comparison mode, so the grid beside it shows the rows it was read
-    /// with, and says on the status line that the comparison timed out and how to ask again. Null then. Any other failure propagates as it did, to the
-    /// loader's own "did not load" line.
+    /// #11952: awaits a comparison read. A read that ran past its time limit leaves comparison mode, so the grid beside it shows the
+    /// rows it was read with, the status line says the comparison timed out and how to ask again, and the result is null. Any other
+    /// failure propagates to the loader's own "did not load" line.
     /// </summary>
     private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
     {

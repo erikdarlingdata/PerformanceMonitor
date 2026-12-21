@@ -17,29 +17,21 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The one-time import of the (now severed) <c>viewer-servers.json</c> server DEFINITIONS into the
-/// control-plane <c>config.config_monitored_servers</c>. Stage 3 makes the store the source of truth for
-/// what the service collects; this carries a pre-Stage-3 viewer's registered servers across so they keep
-/// being collected without re-adding them.
+/// The one-time import of the <c>viewer-servers.json</c> server definitions into <c>config.config_monitored_servers</c>,
+/// so a viewer that registered servers before the store became the source of truth keeps them collected.
 ///
-/// <para><b>No double-seed.</b> Each row is written through <see cref="ViewerDataService.AddMonitoredServerAsync"/>,
-/// which is <c>INSERT … ON CONFLICT (server_id) DO NOTHING</c> plus a read of whoever holds a taken id, so a
-/// server the service already seeded from darling.json (same shared <c>server_id</c>) is left untouched — the
-/// migrate imports only the entries the store LACKS. A taken id is one of two things (#4789): the same server
-/// again, which is a silent skip, or a DIFFERENT server whose identity hashes to the same id, which is refused,
-/// counted apart and logged as a warning naming both, so it is never dropped without a word as if it were
-/// already there. An entry saved before the four-field rule that holds a control character (#9787) is refused by that add, so it
-/// is skipped, counted as refused and logged with its name escaped, and the entries after it still import. <b>Runs once.</b> A marker file guards it so a later run cannot RESURRECT a
-/// server the user has since removed from the store (the marker is written only after a clean pass).
-/// Read-only seats and a disconnected viewer skip it (nothing to write).</para>
+/// <para>Each row goes through <see cref="ViewerDataService.AddMonitoredServerAsync"/>
+/// (<c>INSERT ... ON CONFLICT (server_id) DO NOTHING</c> plus a read of the holder of a taken id), so a server the service
+/// already seeded from darling.json is left alone. A taken id is the same server again (silent skip) or a different server
+/// hashing to the same id, which is refused, counted apart and logged naming both (#4789). An entry with a control
+/// character (#9787) is refused by the add, skipped, counted and logged with its name escaped, and the rest still import.
+/// A marker file makes it run once, so a later run cannot resurrect a server the user removed (written only after a clean
+/// pass). Read-only seats and a disconnected viewer skip it.</para>
 ///
-/// <para><b>Secrets.</b> An integrated-auth and a managed-identity entry migrate with no secret. A SQL-auth or
-/// service-principal entry (inline or via a SQL credential profile) has its secret — a password or a client
-/// secret — read from Windows Credential Manager and re-sealed to the service's published key
-/// (<see cref="ViewerPasswordKey"/>); such an entry whose secret cannot be resolved is skipped rather
-/// than imported broken. Only the INTERACTIVE Entra modes the service can't honor
-/// (<see cref="ServerStoreCredential"/>) are skipped outright. Favorites are NOT migrated — they stay
-/// viewer-local in <see cref="ViewerServerStore"/>.</para>
+/// <para>Integrated-auth and managed-identity entries migrate with no secret. A SQL-auth or service-principal entry has its
+/// secret read from Credential Manager and re-sealed to the service's key (<see cref="ViewerPasswordKey"/>), and is skipped
+/// when it cannot be resolved. Interactive Entra modes the service cannot honor (<see cref="ServerStoreCredential"/>) are
+/// skipped. Favorites stay viewer-local in <see cref="ViewerServerStore"/>.</para>
 /// </summary>
 public sealed class ViewerServerMigration
 {
@@ -68,21 +60,19 @@ public sealed class ViewerServerMigration
     public bool AlreadyMigrated => File.Exists(_markerPath);
 
     /// <summary>
-    /// Imports every migratable <c>viewer-servers.json</c> entry the store lacks, then writes the once-marker.
-    /// A no-op (returns 0) when the viewer is disconnected, connected read-only, or already migrated. A
-    /// <see cref="ViewerReadOnlyException"/> mid-pass (grants changed under us) stops without marking done, so
-    /// a later run can retry. Returns the number of servers actually imported; a server whose id a DIFFERENT
-    /// server already holds is not imported and is logged as a warning naming both (#4789).
+    /// Imports every migratable entry the store lacks, then writes the once-marker. Returns 0 when the viewer is
+    /// disconnected, read-only, or already migrated. A <see cref="ViewerReadOnlyException"/> mid-pass stops without marking
+    /// done so a later run retries. Returns the number imported. A server whose id a different server holds is logged (#4789).
     /// </summary>
     [SupportedOSPlatform("windows")]
     public async Task<int> MigrateAsync(ViewerDataService? dataService, CancellationToken cancellationToken = default) =>
         (await MigrateCoreAsync(dataService, cancellationToken)).Imported;
 
     /// <summary>
-    /// <see cref="MigrateAsync"/> with the whole count: what it imported, what a different server's id kept out
-    /// (<see cref="ViewerServerImportResult.Collided"/>), and what the four-field rule refused (<see cref="ViewerServerImportResult.Refused"/>, #9787).
-    /// An entry saved before the rule that holds a refused character is skipped, counted and logged, and the pass goes on,
-    /// so one such entry neither ends the loop nor keeps the once-marker from being written.
+    /// <see cref="MigrateAsync"/> with the whole count: imported, kept out by a different server's id
+    /// (<see cref="ViewerServerImportResult.Collided"/>), and refused by the four-field rule
+    /// (<see cref="ViewerServerImportResult.Refused"/>, #9787). A refused entry is skipped, counted and logged, and the
+    /// pass goes on, so it neither ends the loop nor blocks the once-marker.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal async Task<ViewerServerImportResult> MigrateCoreAsync(ViewerDataService? dataService, CancellationToken cancellationToken = default)
@@ -142,13 +132,11 @@ public sealed class ViewerServerMigration
     }
 
     /// <summary>
-    /// Imports every migratable entry of an EXTERNAL registry (a folder chosen in Import Settings) into the
-    /// store — the same projection + guarded add as <see cref="MigrateAsync"/>, but ungated by the once-marker
-    /// (an explicit user action) and against a caller-supplied source store. Returns how many were imported and
-    /// how many were refused because a DIFFERENT server already holds their id (#4789), so the import message
-    /// can say so; the same server again is neither. Cross-machine secrets don't travel (they live in the
-    /// source machine's Credential Manager), so SQL servers with no locally-resolvable secret are skipped —
-    /// matching Import's existing "credentials are not importable" caveat; integrated servers import fully.
+    /// Imports every migratable entry of an external registry (a folder chosen in Import Settings) through the same
+    /// projection and guarded add as <see cref="MigrateAsync"/>, ungated by the once-marker and against a caller-supplied
+    /// source store. Returns the imported count and the count refused because a different server holds the id (#4789).
+    /// Secrets live in the source machine's Credential Manager and do not travel, so SQL servers with no locally
+    /// resolvable secret are skipped. Integrated servers import fully.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static async Task<ViewerServerImportResult> ImportFromStoreAsync(
@@ -257,12 +245,10 @@ public sealed class ViewerServerMigration
 
     /// <summary>
     /// Folds what <see cref="ViewerDataService.AddMonitoredServerAsync"/> answered for <paramref name="row"/> into
-    /// the running <paramref name="total"/> (#4789); both imports go through here so they cannot drift.
-    /// <see cref="MonitoredServerAddOutcome.Added"/> is imported. <see cref="MonitoredServerAddOutcome.Collides"/>
-    /// (a DIFFERENT server holds the id) is counted apart and logged as a warning naming the row and the holder.
-    /// <see cref="MonitoredServerAddOutcome.Duplicate"/> (the same server, already there) and
-    /// <see cref="MonitoredServerAddOutcome.NotSaved"/> (the holder went away between the insert and the read, so
-    /// nothing was written) are silent skips, as an id that was already taken always was.
+    /// <paramref name="total"/> (#4789), shared by both imports. <see cref="MonitoredServerAddOutcome.Collides"/> (a
+    /// different server holds the id) is counted apart and logged naming the row and the holder.
+    /// <see cref="MonitoredServerAddOutcome.Duplicate"/> and <see cref="MonitoredServerAddOutcome.NotSaved"/> (the holder
+    /// went away between insert and read) are silent skips.
     /// </summary>
     internal static ViewerServerImportResult Record(
         ViewerServerImportResult total, MonitoredServerRow row, MonitoredServerAddResult result)
@@ -280,22 +266,19 @@ public sealed class ViewerServerMigration
     }
 
     /// <summary>
-    /// The warning for a server left out because a DIFFERENT one holds its id (#4789). It says it the way the Add
-    /// dialog does (<c>AddServerDialog.DescribeRefusedAdd</c>): the id collides with a different server that is
-    /// already monitored. Both servers are named with their host, because the display names alone may not tell
-    /// the operator which registry entry was left out.
+    /// The warning for a server left out because a different one holds its id (#4789), worded like the Add dialog
+    /// (<c>AddServerDialog.DescribeRefusedAdd</c>). Both servers are named with their host, since display names alone may
+    /// not identify the entry.
     /// </summary>
     internal static string DescribeCollision(MonitoredServerRow row, MonitoredServerRow? holder) =>
         $"Not imported: server '{row.Name}' ({row.Host}): its id collides with '{holder?.Name}' ({holder?.Host}), "
         + "a different server that is already monitored. Two servers cannot share one id, so it was left out and nothing was changed.";
 
     /// <summary>
-    /// Projects a viewer registry entry to the store row the migrate writes, or returns a skip reason. Public
-    /// so Darling.Tests can pin the auth mapping + secret resolution without a live store. Reads Windows
-    /// Credential Manager (through the injected stores) and seals a SQL secret to <paramref name="sealer"/> for the row's
-    /// connection settings (#5366), so the SQL path is Windows-only; the integrated + unsupported-auth + missing-secret
-    /// branches are platform-independent. An entry with a secret and no sealer is skipped with
-    /// <see cref="NoPasswordKeyReason"/>.
+    /// Projects a viewer registry entry to the store row the migrate writes, or returns a skip reason. Public so
+    /// Darling.Tests can pin the auth mapping and secret resolution without a live store. The SQL path reads Credential
+    /// Manager and seals the secret to <paramref name="sealer"/> (#5366), so it is Windows-only. An entry with a secret and
+    /// no sealer is skipped with <see cref="NoPasswordKeyReason"/>.
     /// </summary>
     public (MonitoredServerRow? Row, string? SkipReason) TryProjectEntry(ViewerServerEntry entry, ViewerPasswordSealer? sealer = null)
     {

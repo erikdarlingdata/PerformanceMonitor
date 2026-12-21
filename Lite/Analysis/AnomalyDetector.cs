@@ -13,37 +13,21 @@ using static PerformanceMonitor.Analysis.Baselines.AnomalyThresholds;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Detects anomalies by comparing the analysis window's metrics against
-/// time-bucketed baselines (hour-of-day x day-of-week, 30-day rolling window).
+/// Detects anomalies by comparing the analysis window's metrics against time-bucketed baselines
+/// (hour-of-day x day-of-week, 30-day rolling window). Baseline computation and caching are in BaselineProvider.
 ///
-/// Two detection patterns:
-/// - Z-score: (observed - mean) / stddev — used for continuous metrics
-///   (CPU, batch requests, I/O latency, session counts, query duration, memory)
-/// - Ratio: currentRate / baselineRate — used for rate/event metrics
-///   (wait stats, blocking, deadlocks)
+/// Two patterns: z-score, (observed - mean) / stddev, for continuous metrics (CPU, batch requests, I/O latency, session counts,
+/// query duration, memory), and ratio, currentRate / baselineRate, for rate and event metrics (wait stats, blocking, deadlocks).
 ///
-/// #3653 (A8, first slice): every z-score family hands the shared <see cref="AnomalyGate"/> the
-/// window PEAK and the window MEAN as a pair, and the gate fires only when BOTH clear the existing
-/// cutoffs — the peak alone tested a window MAX against a per-sample distribution, so the verdict's
-/// null expectation grew with the number of samples in the window (a 24-hour anchored pass reported
-/// more anomalies than the 4-hour scheduled pass on identical behaviour). Every window read here
-/// already computed AVG beside MAX except I/O latency, which read AVG ALONE while its siblings read
-/// the peak under the same shared cutoffs; it now reads both and reports the peak like the rest.
-/// The reported deviation (Value, deviation_sigma) stays the PEAK's; the mean's deviation rides
-/// beside it as mean_deviation_sigma. Darling's PgAnomalyDetector mirrors every one of these reads.
+/// #3653 A8: every z-score family hands the shared <see cref="AnomalyGate"/> the window PEAK and MEAN as a pair, and the gate fires
+/// only when both clear the cutoffs. A peak alone tests a window MAX against a per-sample distribution, so a 24-hour anchored pass
+/// would report more anomalies than a 4-hour pass on identical behaviour. The reported deviation (Value, deviation_sigma) is the peak's
+/// and the mean's rides beside it as mean_deviation_sigma. Darling's PgAnomalyDetector mirrors every one of these reads.
 ///
-/// #3741 (the last leg of that slice): the WAIT-PROFILE detector, which never went through the gate,
-/// gets the same pair. Its window read computed a peak ms/sec and nothing else, and its inline gate
-/// tested that peak alone — modified z on the median/MAD frame at the heavy-tail 5.0 cutoff AND the
-/// 250 ms/sec floor — so one hot collection in an otherwise quiet window fired the one metric the
-/// fleet measured as heavy-tailed by nature. The window read now takes AVG beside MAX and the
-/// trustworthy robust arm is ONE <see cref="AnomalyGate"/> pair call: peak and mean both clear the
-/// 5.0 cutoff, the floor stays on the peak. The ratio arm (a trustworthy bucket without robust
-/// statistics) asks the same of both ratios; the no-baseline arm stays on the peak's absolute bar, as
-/// the ruling says. current_ms_per_sec stays the peak; avg_ms_per_sec and mean_modified_z ride beside
-/// it. Darling's WaitRateWindowSql is this read, verbatim.
-///
-/// Baseline computation and caching are handled by BaselineProvider.
+/// #3741: the wait-profile detector uses the same pair. A peak-only gate let one hot collection in a quiet window fire the one
+/// metric measured as heavy-tailed. The robust arm is one <see cref="AnomalyGate"/> pair call at the 5.0 cutoff with the floor on the
+/// peak, the ratio arm asks the same of both ratios, and the no-baseline arm stays on the peak's absolute bar. current_ms_per_sec is
+/// the peak, avg_ms_per_sec and mean_modified_z ride beside it. Darling's WaitRateWindowSql is this read, verbatim.
 /// </summary>
 public class AnomalyDetector
 {
@@ -197,19 +181,17 @@ public class AnomalyDetector
     internal Action<string>? DetectorFinishedForTests { get; set; }
 
     /// <summary>
-    /// #11246: runs the detectors up to <see cref="MaxDetectorParallelism"/> at a time, each into a list of its own, and puts the lists
-    /// in the detectors' order once every worker has settled. A worker takes the next detector in the list until none is left.
+    /// #11246: runs the detectors up to <see cref="MaxDetectorParallelism"/> at a time, each into its own list, and puts the lists
+    /// in the detectors' order once every worker has settled. A worker takes the next detector until none is left.
     ///
     /// <para>With a <paramref name="familyGate"/> the caller is the anomaly read a collector runs beside its fact collectors
-    /// (<see cref="AnomalyReadBesideFamilies"/>), and it holds one slot of that gate. The first worker runs on that slot. Every other
-    /// worker first waits for a slot of the same gate, behind the collectors already waiting for one, and keeps it until no detector is
-    /// left, so the collectors and the detectors together never hold more slots than the gate has. A worker still waiting when the last
-    /// detector is taken stops waiting, so the read ends when its detectors do and gives its own slot back. Without a gate (the
-    /// detectors after collection) no worker waits for a slot.</para>
+    /// (<see cref="AnomalyReadBesideFamilies"/>) and holds one slot of that gate, which the first worker runs on. Every other worker waits
+    /// for a slot of the same gate behind the collectors already waiting and keeps it until no detector is left, so collectors and
+    /// detectors never hold more slots than the gate has. A worker still waiting when the last detector is taken stops waiting.
+    /// Without a gate no worker waits for a slot.</para>
     ///
-    /// <para>When a detector throws (only the pass's own cancellation gets out of one) no worker starts another, the detectors already
-    /// running finish, the detectors before the failed one keep their facts, and the failure of the first detector in the list is thrown,
-    /// as the serial pass would throw it.</para>
+    /// <para>When a detector throws (only the pass's own cancellation gets out of one) no worker starts another, running detectors finish,
+    /// earlier detectors keep their facts, and the first failed detector's failure is thrown, as the serial pass would.</para>
     /// </summary>
     private async Task RunDetectorsBesideEachOtherAsync(
         AnalysisContext context, CollectorPassTimer timer,
@@ -312,16 +294,14 @@ public class AnomalyDetector
         DuckDbInitializer.HotWithArchiveFilesSql(ObjectStatsTable, files);
 
     /// <summary>
-    /// The newest two distinct snapshot times of the server before the window's end, however old they are (#9195): a server
-    /// that stopped reporting still compares its last two. Null when there are fewer than two. The hot table answers alone
-    /// when it holds two and the archive's newest time is no newer than the second of them, so the pair is the same one the
-    /// <c>v_</c> view would give. Otherwise (the pair straddles the stores, or sits wholly in the archive right after a reset,
-    /// or the archive generation moved since its span was read) the pair is read through the archive.
+    /// The newest two distinct snapshot times of the server before the window's end, however old (#9195): a server that stopped
+    /// reporting still compares its last two. Null when there are fewer than two. The hot table answers alone when it holds two and
+    /// the archive's newest time is no newer than the second, so the pair is the one the <c>v_</c> view would give. Otherwise (the pair
+    /// straddles the stores, sits wholly in the archive after a reset, or the archive generation moved) it is read through the archive.
     ///
-    /// <para>#11246: a statement over the view binds the footer of every archive file, which DuckDB does again for each statement, and
-    /// no filter on the time prunes that. With the span and the file listing current (the generation has not moved), each statement
-    /// reads the hot table and only the files whose names allow rows at the time it filters on. A file's name bounds its newest row
-    /// but not its oldest, so the file list for a time is every file named after that time. Call with the read lock held.</para>
+    /// <para>#11246: a statement over the view binds the footer of every archive file and no filter on time prunes that. With the span and
+    /// file listing current, each statement reads the hot table and only the files whose names allow rows at the time it filters on.
+    /// A file's name bounds its newest row but not its oldest, so the list for a time is every file named after it. Call with the read lock held.</para>
     /// </summary>
     private async Task<ObjectSnapshotPair?> FindObjectSnapshotsAsync(
         DuckDBConnection connection, AnalysisContext context, long archiveGeneration, ArchiveSpan? archiveSpan,
@@ -369,12 +349,11 @@ public class AnomalyDetector
 
     /// <summary>
     /// The newest two snapshot times through the hot table and a subset of the archive files (#11246). The subset starts as the files
-    /// whose names allow the newest rows. A file left out can add a time to the two only when its name allows a row after the second
-    /// time found, so those files are added and the read repeated once.
+    /// whose names allow the newest rows. A file left out can add a time only when its name allows a row after the second time found,
+    /// so those files are added and the read repeated once.
     ///
-    /// <para>#11623: the second read is the last. With fewer than two times found the widening adds every file, so nothing is left out.
-    /// With two, the second read is over a superset, so its second time is the same or newer, and the files that could add a time after
-    /// it are a subset of those the widening already added.</para>
+    /// <para>#11623: the second read is the last. With fewer than two times found the widening adds every file. With two, the second read
+    /// is over a superset, so its second time is the same or newer and the files that could still add a time are a subset of those added.</para>
     /// </summary>
     private static async Task<List<DateTime>> ReadSnapshotTimesFromFilesAsync(
         DuckDBConnection connection, AnalysisContext context, List<ArchiveFileStamp> files)
@@ -412,12 +391,11 @@ public class AnomalyDetector
     }
 
     /// <summary>
-    /// Day-over-day object/index detection (delta-based, not stddev-baseline) since the
-    /// index_object_stats collector runs daily and its counters are cumulative. The two snapshots compared are
-    /// the newest two before the analysis window's end, so a pass as of a past instant compares the
-    /// snapshots that existed then; a snapshot stamped exactly on the end belongs to the next window.
-    /// Emits ANOMALY_OBJECT_GROWTH for the biggest table grower over threshold and
-    /// ANOMALY_OBJECT_CONTENTION for the index with the largest new lock-wait time.
+    /// Day-over-day object and index detection (delta-based, not stddev-baseline), because the index_object_stats collector runs
+    /// daily and its counters are cumulative. It compares the newest two snapshots before the window's end, so an as-of pass compares
+    /// the snapshots that existed then, and a snapshot stamped exactly on the end belongs to the next window.
+    /// Emits ANOMALY_OBJECT_GROWTH for the biggest table grower over threshold and ANOMALY_OBJECT_CONTENTION for the index with the
+    /// largest new lock-wait time.
     /// </summary>
     private async Task DetectObjectStatsAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -805,13 +783,10 @@ FROM per_collection";
     }
 
     /// <summary>
-    /// Detects a shift in the wait PROFILE — the whole-server all-types wait rate (ms/sec) running
-    /// significantly above its time-bucketed baseline — and emits ONE ANOMALY_WAIT_PROFILE fact with
-    /// the top wait types as contrib_&lt;TYPE&gt; metadata. This replaces the old per-type
-    /// ANOMALY_WAIT_&lt;type&gt; facts, which (a) compared a per-hour per-type value to a per-interval
-    /// all-types baseline — a ~240x unit inflation — and (b) missed a minority-but-real wait (e.g.
-    /// RESOURCE_SEMAPHORE while CX* dominate the summed baseline). Comparing all-types-vs-all-types on
-    /// the honest per-second scale fixes units, aggregation, and the per-type cascade together.
+    /// Detects a shift in the wait profile, the whole-server all-types wait rate (ms/sec) running above its time-bucketed baseline,
+    /// and emits one ANOMALY_WAIT_PROFILE fact with the top wait types as contrib_&lt;TYPE&gt; metadata. Comparing all-types to
+    /// all-types on the per-second scale keeps units and aggregation honest. A per-type comparison inflated units about 240x
+    /// and missed a minority wait (RESOURCE_SEMAPHORE while CX* dominate the summed baseline).
     /// </summary>
     private async Task DetectWaitAnomalies(AnalysisContext context, List<Fact> anomalies, ArchiveReadPlan plan)
     {
@@ -828,15 +803,11 @@ FROM per_collection";
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
 
-            // Current window: all-types wait ms/sec per collection (interval via LAG, never an assumed
-            // cadence — mirrors the WaitMsPerSec baseline), then PEAK across collections (matching the
-            // z-detectors' peak-representative value) and, since #3741, the MEAN beside it: AVG over exactly
-            // the collections MAX ranges over (a NULL-interval collection contributes NULL to both and both
-            // aggregates ignore it), so the pair gate compares like with like. The per_collection CTE is kept
-            // (design's rule for a CTE-shaped family) and grouped a second time, by the OUTER select, into one
-            // row per target-local hour tile (#3653 A8 option B, lane L4a-2) — the CTE exposes collection_time
-            // under that name for WindowTiles.LocalHourSql to read. $4..$6 bind map.WindowClock, never the
-            // cached baseline clock (WindowTiles.LocalHourSql's own doc comment).
+            // Current window: all-types wait ms/sec per collection (interval via LAG, never an assumed cadence, as the WaitMsPerSec
+            // baseline), then the PEAK across collections and the MEAN beside it (#3741), over exactly the collections MAX ranges
+            // over so the pair gate compares like with like. The outer select groups per_collection into one row per
+            // target-local hour tile (#3653 A8), reading collection_time through WindowTiles.LocalHourSql.
+            // $4..$6 bind map.WindowClock, never the cached baseline clock (see WindowTiles.LocalHourSql).
             var tiles = new List<WindowTile>();
             double windowTotalWaitMs = 0;
             using (var rateCmd = connection.CreateCommand())
@@ -1180,13 +1151,11 @@ FROM (SELECT (SELECT COUNT(*) FROM " + StoredEventCopies.BlockedProcessReports("
             var currentBlockingPerHour = currentBlocking / windowHours;
             var currentDeadlocksPerHour = currentDeadlocks / windowHours;
 
-            // Baseline mean = events per hour for this hour+dow bucket. Gate on IsTrustworthy (not just
-            // SampleCount>0): a thin/zero-history baseline falls back to the absolute event count rather
-            // than an inflated ratio. is_new marks that fallback so the composer renders it honestly as
-            // a first occurrence — never the dishonest "spiked to 100×" the sentinel used to render.
-            // #4731: CountFamilyMetadata (one function for both products) assembles the fact's keys, and beside
-            // is_new it stamps baseline_zero_history, so a MEASURED zero is worded as one rather than as a
-            // first occurrence. The firing rule below is unchanged.
+            // Baseline mean = events per hour for this hour+dow bucket. Gate on IsTrustworthy, not just SampleCount>0: a thin or
+            // zero-history baseline falls back to the absolute event count rather than an inflated ratio, and is_new marks the
+            // fallback so the composer words it as a first occurrence.
+            // #4731: CountFamilyMetadata (shared by both products) assembles the fact's keys and stamps baseline_zero_history,
+            // so a measured zero is worded as one.
             var blockingTrust = blockingBaseline.IsTrustworthy;
             var deadlockTrust = deadlockBaseline.IsTrustworthy;
             var baselineBlockingRate = blockingBaseline.SampleCount > 0 ? blockingBaseline.Mean : 0;
@@ -1912,9 +1881,8 @@ ORDER BY local_hour";
     }
 
     /// <summary>
-    /// Detects memory utilization anomalies using z-score against time-bucketed baseline.
-    /// Dashboard and Darling collect memory metrics too; mirror any change across all three.
-    /// Measures total_server_memory_mb / target_server_memory_mb as memory pressure %.
+    /// Detects memory utilization anomalies using z-score against the time-bucketed baseline, on total_server_memory_mb /
+    /// target_server_memory_mb as memory pressure %. Dashboard and Darling collect memory metrics too: mirror any change across all three.
     /// </summary>
     private async Task DetectMemoryAnomalies(AnalysisContext context, List<Fact> anomalies, ArchiveReadPlan plan)
     {

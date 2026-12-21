@@ -13,10 +13,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Per-tab chart-helper forwarders. The STATEFUL shapes (legend-panel tracking + the empty-state chart) live
-/// in the shared <see cref="ChartRenderHelper"/>; these thin instance forwarders keep the many Render* call
-/// sites unchanged. The stateless theme / axis-color / y-limit shapes delegate to the shared
-/// <see cref="ChartStyle"/>. (Formerly held a verbatim copy of Lite's ServerTab.Charts.cs helpers.)
+/// Per-tab chart-helper forwarders. The stateful shapes (legend-panel tracking, the empty-state chart) live in
+/// <see cref="ChartRenderHelper"/> and these instance forwarders keep the Render* call sites unchanged. The stateless theme,
+/// axis-color and y-limit shapes delegate to <see cref="ChartStyle"/>.
 /// </summary>
 public partial class ViewerServerTab
 {

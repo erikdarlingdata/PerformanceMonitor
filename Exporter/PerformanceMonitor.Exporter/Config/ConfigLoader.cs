@@ -95,8 +95,8 @@ public static partial class ConfigLoader
 
     /// <summary>
     /// The dotted path of the first key that appears twice in the same object, or null. An array element is named by its index
-    /// (<c>post_run.command[0]</c>). Keys compare after unescaping, as ordinals. Only the key is returned, never a value, and
-    /// control characters in it are replaced so the message stays one line.
+    /// (<c>post_run.command[0]</c>). Keys compare after unescaping, as ordinals. Only the key is returned, never a value, and control
+    /// characters in it are replaced so the message stays one line.
     /// </summary>
     internal static string? FindDuplicateKey(string json)
     {

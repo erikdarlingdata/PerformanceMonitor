@@ -15,49 +15,19 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The one read and the one write behind both of the viewer's per-user JSON settings files —
-/// <see cref="ViewerAppSettingsStore"/> (viewer-settings.json) and <see cref="ViewerPreferencesStore"/>
-/// (viewer-preferences.json) — sitting on the shared <see cref="SettingsFileGuard"/> (#2434).
-///
-/// <para>Both stores previously ended their load in a bare <c>catch</c> whose only output was a
-/// <see cref="System.Diagnostics.Debug"/> trace. <c>Debug.WriteLine</c> carries
-/// <see cref="System.Diagnostics.ConditionalAttribute"/>("DEBUG") and is removed by the compiler from a
-/// Release build, so in the viewer anyone actually runs, a settings file that could not be read produced
-/// no record at all — not a log line, not a dialog, nothing. And neither Save merged: each serialized its
-/// whole in-memory object over the file, so a load that had silently fallen back to defaults, followed by
-/// any save at all, replaced every setting in the file with a default. Changing the time-display dropdown
-/// once was enough.</para>
-///
-/// <para>So there are two rules here, and the second is the one that turns an annoyance into data loss.
-/// A file that is present and unreadable is always reported, to the log the viewer now has
-/// (<see cref="ViewerLogger"/> — the "the viewer writes no application log of its own" comment these
-/// stores carried predates it). And nothing replaces a file it could not read until a copy of it exists:
-/// when even the copy cannot be made, the save is refused and says so, because leaving the file alone
-/// beats replacing it when the alternative is permanent.</para>
-///
-/// <para>An ABSENT file goes through both paths in total silence. A first run has nothing to preserve and
-/// nothing to explain, and a warning there would be pure noise — keeping absent apart from unreadable is
-/// half the reason the guard exists.</para>
-///
-/// <para>Generic in the value rather than written per store, because there are three of these files and
-/// the third — <see cref="ViewerServerStore"/>'s registry of monitored servers — is the one where losing
-/// the file costs the operator the most and is a JSON ARRAY rather than an object. Everything the guard
-/// decides is decided by the same code for all three.</para>
+/// The one read and the one write behind the viewer's per-user JSON settings files (viewer-settings.json,
+/// viewer-preferences.json and <see cref="ViewerServerStore"/>'s registry), on the shared <see cref="SettingsFileGuard"/> (#2434).
+/// <para>A present but unreadable file is always reported to <see cref="ViewerLogger"/> (a <c>Debug.WriteLine</c> is compiled out of
+/// Release). Nothing replaces a file it could not read until a copy exists: when the copy cannot be made, the save is refused.
+/// Otherwise a load that fell back to defaults, followed by any save, would overwrite every setting with a default.</para>
+/// <para>An absent file is silent on both paths: a first run has nothing to preserve.</para>
 /// </summary>
 internal static class ViewerSettingsFile
 {
     /// <summary>
-    /// The (file, problem) pairs already reported this session, so one broken file is one log line rather
-    /// than one per read.
-    ///
-    /// <para>Nothing reads these files once. The theme is applied from viewer-settings.json before the
-    /// window exists, MainWindow loads it again to seed itself, the Settings window loads it on open and
-    /// MainWindow re-loads it on close, and the control-plane migration loads it too — so an unreported
-    /// duplicate would put five identical ERROR lines in the log for one defect, which is a poor reward for
-    /// whoever went looking. The first line is the one that carries the fact; the rest carry nothing.</para>
-    ///
-    /// <para>Keyed on the problem as well as the path deliberately: if the file changes mid-session and
-    /// breaks in a NEW way, that is a new fact and it is said again.</para>
+    /// The (file, problem) pairs already reported this session, so one broken file is one log line. Several callers read each
+    /// file (theme, MainWindow, Settings window, migration), so an unreported duplicate would log the same ERROR five times.
+    /// Keyed on the problem too: a file that breaks in a new way is reported again.
     /// </summary>
     private static readonly HashSet<string> s_reported = new(StringComparer.Ordinal);
 
@@ -70,11 +40,9 @@ internal static class ViewerSettingsFile
     }
 
     /// <summary>
-    /// Reads <paramref name="filePath"/> into <typeparamref name="T"/>, substituting a default instance
-    /// when there is nothing usable to read. The returned <c>State</c> is what a caller needs to decide
-    /// whether the defaults it just got are a legitimate first run or a configuration that is still on
-    /// disk and could not be understood; the log line for the second case is written here, so a call site
-    /// that never looks at the state is still not silent.
+    /// Reads <paramref name="filePath"/> into <typeparamref name="T"/>, or a default instance when nothing is usable. The
+    /// returned <c>State</c> tells a caller whether the defaults are a first run or an unreadable file still on disk. The log
+    /// line for the unreadable case is written here.
     /// </summary>
     internal static SettingsObjectRead<T> Load<T>(string filePath, string logSource, JsonSerializerOptions options)
         where T : class, new()
@@ -100,18 +68,10 @@ internal static class ViewerSettingsFile
     }
 
     /// <summary>
-    /// Serializes <paramref name="value"/> over <paramref name="filePath"/>, and returns whether it
-    /// actually reached disk.
-    ///
-    /// <para>The bool is the point. This is a whole-object replacement, so a save that fails silently and
-    /// a save that worked are indistinguishable to a caller that cannot ask — which is how a UI ends up
-    /// saying it saved something it did not. Every failure here is logged AND reported, and the two call
-    /// sites that persist a setting from an ordinary click surface it to the user rather than dropping
-    /// it into a log nobody reads after a dialog said it worked.</para>
-    ///
-    /// <para>It returns false rather than throwing because the handlers that call it — a dropdown
-    /// selection change, a sidebar group collapsing — do not wrap it, and a full disk is not a reason to
-    /// take the viewer down.</para>
+    /// Serializes <paramref name="value"/> over <paramref name="filePath"/> and returns whether it reached disk.
+    /// <para>This is a whole-object replacement, so a caller must be able to tell a failed save from a good one. Every failure
+    /// is logged and reported, and it returns false rather than throwing because its callers (a dropdown change, a sidebar group
+    /// collapsing) do not wrap it and a full disk should not take the viewer down.</para>
     /// </summary>
     internal static bool Save<T>(string filePath, T value, string logSource, JsonSerializerOptions options)
         where T : class
