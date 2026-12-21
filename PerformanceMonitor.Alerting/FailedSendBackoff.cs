@@ -14,28 +14,26 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The streak bookkeeping behind "an alert whose every channel failed is tried again sooner than its cooldown"
-/// (#4752). A family stamps its cooldown before it delivers, so a send that reached nobody (an HTTP 429 or 5xx,
-/// a timeout, an unreachable mail server) used to leave the alert silent for the whole cooldown. The caller
-/// counts each such send here, per (family, key), and gets back how long to wait before trying again: a minute,
-/// doubling with each further failure in a row (1, 2, 4 ... minutes), never longer than the cap it passes, which
-/// is the family's own cooldown.
+/// The streak bookkeeping behind "an alert whose every channel failed is tried again sooner than its cooldown" (#4752).
+/// A family stamps its cooldown before it delivers, so a send that reached nobody (an HTTP 429 or 5xx, a timeout, an
+/// unreachable mail server) would leave the alert silent for the whole cooldown. The caller counts each such send here,
+/// per (family, key), and gets back how long to wait: a minute, doubling with each further failure in a row, never longer
+/// than the cap it passes, which is the family's own cooldown.
 ///
-/// <para><b>What ends a streak.</b> <see cref="RecordDelivered"/> drops the pair, and so does time: a failure
-/// more than twice the cap after the previous one starts over at a minute. Twice, not once, because a live
-/// streak's gap is a little over one cap: at the cap the delay equals the cap, and the retry runs on the first
-/// sweep after it. Without the time rule, a failure long after the condition cleared inherited the streak the
-/// clear left behind and waited the longest delay for its first retry.</para>
+/// <para><b>What ends a streak.</b> <see cref="RecordDelivered"/> drops the pair, and so does time: a failure more than
+/// twice the cap after the previous one starts over. Twice, not once, because a live streak's gap is a little over one cap
+/// (at the cap the delay equals the cap, and the retry runs on the first sweep after it). Without the time rule, a failure
+/// long after the condition cleared would inherit the streak and wait the longest delay for its first retry.</para>
 ///
-/// <para>In memory only, and safe to call from several threads. A restart starts every streak over, which is the
-/// safe direction: the first retry after a restart is only ever earlier.</para>
+/// <para>In memory only, and safe to call from several threads. A restart starts every streak over, which is the safe
+/// direction: the first retry after a restart is only ever earlier.</para>
 /// </summary>
 public sealed class FailedSendBackoff
 {
     /// <summary>
-    /// How many tracked pairs it takes before <see cref="RecordFailure"/> also drops the streaks that can no
-    /// longer matter. A delivery is the only other thing that drops a pair, and a family keyed per run (a
-    /// long-running job) leaves one behind for every run that ended undelivered.
+    /// How many tracked pairs it takes before <see cref="RecordFailure"/> also drops the streaks that cannot matter.
+    /// A delivery is the only other thing that drops a pair, and a family keyed per run (a long-running job) leaves one
+    /// behind for every run that ended undelivered.
     /// </summary>
     private const int PruneAbove = 1024;
 
@@ -45,24 +43,21 @@ public sealed class FailedSendBackoff
     private readonly record struct Streak(int Failures, DateTime LastFailureUtc, TimeSpan Cap);
 
     /// <summary>
-    /// True when the send was attempted and NOTHING reached an operator (#4752): <see cref="AlertDelivery.Sent"/>
-    /// is false and <see cref="AlertDelivery.SendError"/> is set. A failed email records as channel
-    /// <c>email</c> with its send error, and a webhook-only fan-out whose every post failed as
-    /// <see cref="AlertDelivery.ChannelFailed"/>; both have that shape. A PARTIAL failure (one channel
-    /// delivered, another did not) has <c>Sent</c> true and is not retried, because a retry would send the
-    /// alert a second time down the channel that worked. <c>null</c> (unreported) stays "delivered", as do a
-    /// muted fire, a throttled or folded one and one no channel applies to: none of them carries a
-    /// <c>SendError</c>.
+    /// True when the send was attempted and NOTHING reached an operator (#4752): <see cref="AlertDelivery.Sent"/> is false and
+    /// <see cref="AlertDelivery.SendError"/> is set. A failed email records as channel <c>email</c> with its send error, and a
+    /// webhook-only fan-out whose every post failed as <see cref="AlertDelivery.ChannelFailed"/>. A PARTIAL failure (one
+    /// channel delivered) has <c>Sent</c> true and is not retried, because a retry would send the alert twice down the channel
+    /// that worked. <c>null</c> (unreported) stays "delivered", as do a muted, throttled, folded or no-channel fire, since
+    /// none carries a <c>SendError</c>.
     /// </summary>
     public static bool EveryChannelFailed(AlertDelivery? delivery) =>
         delivery is { Sent: false, SendError: not null };
 
     /// <summary>
     /// The one delivery a Per-event split reports (#4822), from the N it sent: the first that reached a channel
-    /// (<see cref="AlertDelivery.Sent"/>), so the alert is not sent again; otherwise the first for which
-    /// <see cref="EveryChannelFailed"/> holds, so the engine tries it again while the incidents a channel
-    /// throttled stay throttled; otherwise <c>null</c>, as before, because nothing was attempted. <c>null</c>
-    /// entries are skipped.
+    /// (<see cref="AlertDelivery.Sent"/>), so the alert is not sent again. Otherwise the first for which
+    /// <see cref="EveryChannelFailed"/> holds, so the engine retries while throttled incidents stay throttled. Otherwise
+    /// <c>null</c>, because nothing was attempted. <c>null</c> entries are skipped.
     /// </summary>
     public static AlertDelivery? ReportForSplit(IReadOnlyList<AlertDelivery?> deliveries)
     {
@@ -89,11 +84,10 @@ public sealed class FailedSendBackoff
     }
 
     /// <summary>
-    /// Counts one more failed send for (<paramref name="family"/>, <paramref name="key"/>) and returns how long to
-    /// wait before it is tried again: <see cref="AlertEngine.ChannelFailureRetryDelay"/> of the failures in a
-    /// row, capped at <paramref name="cap"/>. When the previous failure for the pair is more than twice
-    /// <paramref name="cap"/> before <paramref name="nowUtc"/>, the streak has lapsed and this is failure one
-    /// again.
+    /// Counts one more failed send for (<paramref name="family"/>, <paramref name="key"/>) and returns how long to wait
+    /// before it is tried again: <see cref="AlertEngine.ChannelFailureRetryDelay"/> of the failures in a row, capped at
+    /// <paramref name="cap"/>. When the previous failure is more than twice <paramref name="cap"/> before
+    /// <paramref name="nowUtc"/>, the streak has lapsed and this is failure one again.
     /// </summary>
     public TimeSpan RecordFailure(string family, string key, DateTime nowUtc, TimeSpan cap) =>
         RecordFailure(family, key, nowUtc, cap, out _);
@@ -126,10 +120,9 @@ public sealed class FailedSendBackoff
     public void RecordDelivered(string family, string key) => _streaks.TryRemove((family, key), out _);
 
     /// <summary>
-    /// True when (<paramref name="family"/>, <paramref name="key"/>) has a failure streak that is still open at
-    /// <paramref name="nowUtc"/> (#5715): the last failure was no more than twice its cap ago. A streak older than
-    /// that is already the same as none (<see cref="RecordFailure"/> would restart it), so it does not count.
-    /// Read-only: it neither extends nor ends a streak.
+    /// True when (<paramref name="family"/>, <paramref name="key"/>) has a failure streak still open at
+    /// <paramref name="nowUtc"/> (#5715): the last failure was no more than twice its cap ago. An older streak counts as none
+    /// (<see cref="RecordFailure"/> would restart it). Read-only: it neither extends nor ends a streak.
     /// </summary>
     public bool HasOpenStreak(string family, string key, DateTime nowUtc) =>
         _streaks.TryGetValue((family, key), out var streak)

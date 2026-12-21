@@ -13,13 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One blocked-process event as the alert engine consumes it (Phase-5 slice B) — the superset of
-/// fields the shared <see cref="AlertContextBuilders.BuildBlockingContext"/> builder, the
-/// <c>BlockingIncidentGrouper</c> projection, the alert loop's excluded-database count filter, and
-/// the XE→DMV fallback merge (<see cref="BlockedProcessReportMerge"/>) actually touch. Lite's
-/// grid row (<c>BlockedProcessReportRow</c>) derives from this so its store reads flow into the
-/// shared builders without any mapping copy; the Darling adapter materializes this type directly.
-/// Store-specific display members (formatted local times, grid badges) stay on the derived types.
+/// One blocked-process event as the alert engine consumes it: the fields the shared
+/// <see cref="AlertContextBuilders.BuildBlockingContext"/> builder, the <c>BlockingIncidentGrouper</c> projection, the
+/// excluded-database count filter and the XE-to-DMV fallback merge (<see cref="BlockedProcessReportMerge"/>) touch.
+/// Lite's grid row (<c>BlockedProcessReportRow</c>) derives from this. Store-specific display members stay on the derived types.
 /// </summary>
 public class BlockedProcessAlertRow
 {
@@ -41,9 +38,8 @@ public class BlockedProcessAlertRow
     public string ContentiousObject { get; set; } = "";
 
     /// <summary>
-    /// Where this row came from: the blocked-process-report XE ("blocked-process-report") or the
-    /// always-on DMV snapshot fallback ("DMV snapshot"). Surfaced as a grid badge so a row captured
-    /// when the blocked-process threshold was unset (e.g. AWS RDS) is distinguishable.
+    /// Where this row came from: the blocked-process-report XE or the DMV snapshot fallback. Surfaced as a grid badge so a
+    /// row captured when the blocked-process threshold was unset (e.g. AWS RDS) is distinguishable.
     /// </summary>
     public string Source { get; set; } = XeReportSource;
 
@@ -55,23 +51,19 @@ public class BlockedProcessAlertRow
 
     /// <summary>
     /// The head blocker's session facts (login time, last request end, open transaction count, last transaction start,
-    /// transaction log bytes used) come from a DMV-snapshot row. The report XML carries only one of them: the blocking
-    /// process's trancount, the open transaction count (#7497). When the merge drops a DMV row because a report row covers
-    /// the same pair in the same minute, it calls this on the report row so the facts are not lost with the dropped row.
-    /// A field the report row already has is kept. The base row type has none of the fields, so it does
-    /// nothing; each row type that stores them overrides.
+    /// transaction log bytes used) come from a DMV-snapshot row. The report XML carries only the blocking process's
+    /// trancount (#7497). When the merge drops a DMV row because a report row covers the same pair in the same minute,
+    /// it calls this on the report row so the facts are not lost. A field the report row already has is kept. The base
+    /// type does nothing, and each row type that stores them overrides.
     /// </summary>
     public virtual void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow) { }
 }
 
 /// <summary>
-/// The XE→DMV blocking fallback merge — moved verbatim from the tail of Lite's
-/// <c>LocalDataService.AppendDmvBlockedProcessGridRowsAsync</c> so the Lite and Darling
-/// <see cref="IAlertReadAdapter"/> implementations reproduce EXACTLY the same semantics:
-/// keep all blocked-process-report rows; append a DMV-snapshot row only when no BPR row covers
-/// the same (blocked, blocker) SPID pair within the same minute (BPR preferred — richer report
-/// XML); then re-cap to the newest <paramref name="cap"/> rows. OrderByDescending is stable, so
-/// BPR rows (added first) win ties over DMV rows at the same event time.
+/// The XE-to-DMV blocking fallback merge, shared so the Lite and Darling <see cref="IAlertReadAdapter"/> implementations
+/// agree: keep all blocked-process-report rows, append a DMV-snapshot row only when no BPR row covers the same (blocked,
+/// blocker) SPID pair within the same minute (BPR has the richer report XML), then re-cap to the newest
+/// <paramref name="cap"/> rows. OrderByDescending is stable, so BPR rows (added first) win ties at the same event time.
 /// </summary>
 public static class BlockedProcessReportMerge
 {

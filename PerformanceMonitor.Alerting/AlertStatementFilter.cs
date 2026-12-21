@@ -22,48 +22,30 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// The statement filter for alert notifications (#5320, part of #4348): every statement or plan an alert would
-/// carry out to a channel (email body, webhook fields, the XML attachment, the history row) goes through the
-/// same <see cref="SensitiveStatements"/> judge the MCP tools and the web pages use.
+/// carry out to a channel (email body, webhook fields, XML attachment, history row) goes through the same
+/// <see cref="SensitiveStatements"/> judge the MCP tools and the web pages use.
 ///
 /// <para><b>Where it runs.</b> <c>AlertEngine.FireAsync</c> applies it to every <see cref="AlertOutcome"/> before
-/// the firing is logged or delivered, and both deliverers apply it again at their own entry (#5320), so a caller that
-/// hands an outcome straight to a deliverer (the PostgreSQL families, the self alerts, the custom alert rules) is
-/// covered too; the filter remembers the instances it judged, so an engine alert is not judged twice (see "Already judged"). The two finding senders apply it to a <see cref="FindingAlert"/>
-/// before they compose a message or a history row. Mute rules are evaluated BEFORE the fire, on the raw
-/// text, so a rule keyed on a statement still matches; only what leaves the process is filtered.</para>
+/// logging or delivery, and both deliverers apply it again at their own entry, so callers that hand an outcome
+/// straight to a deliverer are covered too. The two finding senders apply it to a <see cref="FindingAlert"/>.
+/// Mute rules run BEFORE the fire, on the raw text, so a rule keyed on a statement still matches.</para>
 ///
-/// <para><b>What is judged.</b> Every detail item's heading, field values, record summaries and texts, and body
-/// (through <see cref="SensitiveStatements.Text"/>); the alert-level attachment and each incident's attachment
-/// (through <see cref="SensitiveStatements.Xml(string?, int)"/>); each incident's involved objects and forensic field values. A value
-/// that is not named comes back as the SAME instance, and an alert with nothing named comes back as the same
-/// object, so the common case allocates nothing.</para>
-///
-/// <para><b>Already judged.</b> The filter keeps the outcome instances it judged in a private
-/// <see cref="ConditionalWeakTable{TKey, TValue}"/>; there is no flag on <see cref="AlertOutcome"/> a caller could set. An
-/// instance in the table passes through <see cref="Apply(AlertOutcome)"/> untouched. A <c>with</c> copy is a NEW
-/// instance, so text added to a judged outcome after the fact is judged again, and an outcome a caller builds is always
-/// judged. Only <c>AlertEngine</c> (same assembly) and the test projects can mark an instance without judging it
-/// (<see cref="MarkJudged(AlertOutcome)"/> is internal).</para>
+/// <para><b>Already judged.</b> The filter keeps judged outcome instances in a private
+/// <see cref="ConditionalWeakTable{TKey, TValue}"/>. A <c>with</c> copy is a NEW instance and is judged again.
+/// <see cref="MarkJudged(AlertOutcome)"/> is internal, so a caller outside the assembly cannot fake "already filtered".</para>
 ///
 /// <para><b>Names.</b> A custom alert rule's display name is judged (it rides subjects and titles), and so is the
-/// name on the resolution rows the rule's evaluator writes (<c>CustomAlertEvaluator.JudgedRuleName</c>), because those
-/// rows go out to the history store. The server name and the metric name are routing and pairing keys and stay as
-/// typed, and local log lines (which never leave the machine) are not filtered.</para>
+/// name on its resolution rows (<c>CustomAlertEvaluator.JudgedRuleName</c>). The server name and metric name are
+/// routing and pairing keys and stay as typed.</para>
 ///
-/// <para><b>Budget.</b> One <c>JudgeBudget</c> per <see cref="Apply(AlertOutcome)"/> call, shared by every value
-/// it judges. It starts at 1.5 s and earns 0.5 s per 1,048,576 characters of each distinct document it judges (the
-/// alert's attachment, each incident's attachment, a long detail value), up to 10 s, so several incidents with large
-/// reports do not starve each other and one alert still stalls for a bounded time. A document that appears twice
-/// (the alert's attachment is also its first incident's) is judged once per budget and the repeat reuses the first
-/// result (#5477). Past the limit a value is withheld unjudged (the marker), never passed. A list of finding alerts
-/// shares one budget across the list. A call that judges 256 KB or more of text first waits for a running start-up
-/// warm-up, up to 3 s after the warm-up started; that wait comes before the budget starts and is not counted in it
-/// (#5478).</para>
+/// <para><b>Budget.</b> One <c>JudgeBudget</c> per <see cref="Apply(AlertOutcome)"/> call, shared by every value it
+/// judges. Past the limit a value is withheld unjudged (the marker), never passed. A document that appears twice is
+/// judged once per budget (#5477). A call judging 256 KB or more of text first waits for a running warm-up, up to 3 s,
+/// and that wait is not counted in the budget (#5478).</para>
 ///
-/// <para><b>Failure.</b> Never throws and never lets the input through after a failure: the alert is delivered
-/// with its detail items cleared, its attachments dropped, each incident's objects, forensic fields and attachment
-/// dropped (the dedup keys stay, so cooldown and per-event splitting still work), and its detail text and short
-/// message set to <see cref="SensitiveStatements.PlaceholderText"/>.</para>
+/// <para><b>Failure.</b> Never throws and never lets the input through: the alert is delivered with detail items
+/// cleared, attachments dropped, each incident reduced to its dedup keys, and its text set to
+/// <see cref="SensitiveStatements.PlaceholderText"/>.</para>
 /// </summary>
 public static class AlertStatementFilter
 {
@@ -71,9 +53,8 @@ public static class AlertStatementFilter
     /// The outcome with its context, detail text and short message judged. Returns the SAME instance when
     /// nothing is named.
     /// <para><b>Detail text.</b> When the original <see cref="AlertOutcome.DetailText"/> is exactly the flattening of
-    /// the original context (every engine alert), it is rebuilt from the filtered context, so the flat text and the
-    /// structured detail say the same thing; otherwise (a self-alert's own prose, an analysis finding's prose) it
-    /// is judged whole. <see cref="AlertOutcome.ShortMessage"/> is judged whole.</para>
+    /// the original context (every engine alert), it is rebuilt from the filtered context. Otherwise it is judged
+    /// whole, as is <see cref="AlertOutcome.ShortMessage"/>.</para>
     /// </summary>
     public static AlertOutcome Apply(AlertOutcome outcome)
     {
@@ -136,10 +117,8 @@ public static class AlertStatementFilter
     }
 
     /// <summary>
-    /// The outcome <see cref="Apply(AlertOutcome)"/> returns, marked as judged (#5320). <c>AlertEngine.FireAsync</c>
-    /// calls this after <see cref="Apply(AlertOutcome)"/> (which already remembers what it returns, so this is a
-    /// belt for the engine's own call site). Always the SAME instance. Internal: marking without judging is for the
-    /// engine and the test projects only, and a caller outside the assembly cannot fake "already filtered" (M2, #5360).
+    /// The outcome <see cref="Apply(AlertOutcome)"/> returns, marked as judged (#5320). Always the SAME instance.
+    /// Internal: a caller outside the assembly cannot fake "already filtered" (M2, #5360).
     /// </summary>
     internal static AlertOutcome MarkJudged(AlertOutcome outcome)
     {
@@ -272,15 +251,10 @@ public static class AlertStatementFilter
     }
 
     /// <summary>
-    /// Runs a blocked-process report and a deadlock graph of about 64 KB each, built here from made-up names, through the
-    /// alert path (and through the MCP and web sweep path) on a background thread, so the first real alert does not
-    /// pay for the first calls: the XML reader, the lazily built statement patterns and the filter's own code are built
-    /// here, and the hot methods are called enough times, with pauses between the rounds so the runtime's background
-    /// compiler gets to replace their first, unoptimized code (#5477). At least 40 judged documents, but never more than
-    /// about 2 seconds, off the startup path. Never throws and logs nothing; the task it returns always completes normally.
-    /// <para>Every <c>Apply</c> call that judges 256 KB or more of text in total waits for the most recent warm-up before
-    /// its budget starts, but never past 3 seconds from the moment that warm-up started, so the wait is not budget
-    /// time. The engine's async fire path awaits the warm-up instead of blocking a thread.</para>
+    /// Runs about 64 KB blocked-process and deadlock documents built from made-up names through the alert, MCP and
+    /// web path on a background thread, so the first real alert does not pay for the first calls (#5477). At least 40
+    /// judged documents, never more than about 2 seconds. Never throws; the returned task always completes normally.
+    /// <para>An <c>Apply</c> judging 256 KB or more waits for the latest warm-up, at most 3 seconds from its start.</para>
     /// </summary>
     public static Task WarmUpAsync() => WarmUpAsync(null);
 
@@ -652,10 +626,8 @@ public static class AlertStatementFilter
     }
 
     /// <summary>
-    /// The failure shape: a copy with no detail items, no attachment, and every incident reduced to its identity
-    /// (dedup key, counts) without its objects, forensic fields or an attachment. With <paramref name="withReason"/>
-    /// the copy carries one detail item holding <see cref="SensitiveStatements.PlaceholderText"/>, so a cleared alert
-    /// that has no detail text of its own still says why it has no detail.
+    /// The failure shape: no detail items, no attachment, every incident reduced to its identity. With
+    /// <paramref name="withReason"/> the copy carries one detail item holding <see cref="SensitiveStatements.PlaceholderText"/>.
     /// </summary>
     private static AlertContext? Cleared(AlertContext? context, bool withReason)
     {
