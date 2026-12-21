@@ -136,9 +136,10 @@ public sealed class DarlingMcpPgDatabaseTools
     /// Why <c>checksum_failures</c> is null (#12411). A server-wide cause (<see cref="ChecksumCauseIsServerWide"/>) comes first. On known PostgreSQL 12 or
     /// later the database's own samples decide: <paramref name="windowHadSamples"/> false (fewer than two filled samples) is a thin window, a newest
     /// filled sample whose count is still NULL (<paramref name="newestChecksumIsNull"/>) is data checksums off, and a newest sample that carries a
-    /// count means the window mixes captures from before the major was known with later ones (#12433).
+    /// count means the window mixes captures from before the major was known with later ones (#12433). <paramref name="checksumSamples"/> is how many of
+    /// the window's filled samples carried a count: below two, there was no difference to take, and two or more means those samples were never consecutive.
     /// </summary>
-    internal static string ChecksumNullFinding(int? postgresMajor, string? engineKind, bool windowHadSamples, bool newestChecksumIsNull = true)
+    internal static string ChecksumNullFinding(int? postgresMajor, string? engineKind, bool windowHadSamples, bool newestChecksumIsNull = true, int checksumSamples = 0)
     {
         if (MonitoredEngineKind.IsAurora(engineKind))
         {
@@ -168,8 +169,10 @@ public sealed class DarlingMcpPgDatabaseTools
               + "reports NULL then, and the other counters in this window were sampled. A window captured wholly before this server's PostgreSQL "
               + "major version was known reads the same. Null is not zero."
             : "checksum_failures is null because the window mixes samples that carry no checksum count (captured before the PostgreSQL major version "
-              + "was known, before an upgrade from 11, or before data checksums were turned on) with a newest sample that has one, and fewer than two "
-              + "samples carried the counter. Null is not zero.";
+              + "was known, before an upgrade from 11, or before data checksums were turned on) with a newest sample that has one, and "
+              + (checksumSamples < 2
+                  ? "fewer than two samples carried the counter. Null is not zero."
+                  : "no two consecutive samples both carried the counter. Null is not zero.");
     }
 
     /// <summary>
@@ -333,7 +336,7 @@ public sealed class DarlingMcpPgDatabaseTools
                     ? ChecksumCountFinding(checksumFailures, r.DatabaseName ?? DarlingPgDatabaseReader.SharedRelationsLabel)
                     : serverWideChecksumCause
                         ? null
-                        : ChecksumNullFinding(postgresMajor, engineKind, k?.TupReturned is not null, k?.NewestChecksumIsNull ?? true),
+                        : ChecksumNullFinding(postgresMajor, engineKind, k?.TupReturned is not null, k?.NewestChecksumIsNull ?? true, k?.ChecksumSamples ?? 0),
                 session_time_ms = k?.SessionTimeMs is { } sessionTimeMs ? Math.Round(sessionTimeMs, 3) : (double?)null,
                 active_time_ms = k?.ActiveTimeMs is { } activeTimeMs ? Math.Round(activeTimeMs, 3) : (double?)null,
                 idle_in_transaction_time_ms = k?.IdleInTransactionTimeMs is { } idleInTransactionTimeMs ? Math.Round(idleInTransactionTimeMs, 3) : (double?)null,

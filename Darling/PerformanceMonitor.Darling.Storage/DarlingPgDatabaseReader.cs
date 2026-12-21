@@ -211,7 +211,8 @@ public static class DarlingPgDatabaseReader
     /// window (the collector fills these on one capture in fifteen minutes), and the seven session figures are NULL on a server older
     /// than 14. <c>SessionTimeMs</c>, <c>ActiveTimeMs</c> and <c>IdleInTransactionTimeMs</c> are milliseconds PostgreSQL accumulates.
     /// <c>NewestChecksumIsNull</c> (#12433) is whether the newest filled sample's checksum count is NULL: data checksums off, or a capture
-    /// made before the major was known. A newest sample that carries a count means the window mixes both kinds of capture.
+    /// made before the major was known. A newest sample that carries a count means the window mixes both kinds of capture. <c>ChecksumSamples</c> is how
+    /// many filled samples carried a count: the difference is NULL below two, and also when the counted samples are never consecutive.
     /// </summary>
     public sealed record PgDatabaseCounterRow(
         string? DatabaseName,
@@ -231,7 +232,8 @@ public static class DarlingPgDatabaseReader
         long? SessionsKilled,
         long? ParallelWorkersToLaunch = null,
         long? ParallelWorkersLaunched = null,
-        bool NewestChecksumIsNull = true);
+        bool NewestChecksumIsNull = true,
+        int ChecksumSamples = 0);
 
     /// <summary>
     /// The V367 counters differenced per database over the window, by the rule <see cref="PgDatabaseSql"/> uses: the positive
@@ -265,7 +267,8 @@ public static class DarlingPgDatabaseReader
                 parallel_workers_to_launch - LAG(parallel_workers_to_launch) OVER series AS c_parallel_workers_to_launch,
                 parallel_workers_launched  - LAG(parallel_workers_launched)  OVER series AS c_parallel_workers_launched,
                 /* #12433: the newest filled sample's checksum count, whose NULL tells checksums off from captures made before the major was known. */
-                (LAST_VALUE(checksum_failures) OVER newest) IS NULL AS newest_checksum_is_null
+                (LAST_VALUE(checksum_failures) OVER newest) IS NULL AS newest_checksum_is_null,
+                checksum_failures                                   AS raw_checksum_failures
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -276,13 +279,14 @@ public static class DarlingPgDatabaseReader
                the window, with the reset clamp per interval. A window with fewer than two filled rows has no interval
                and every figure is NULL. */
             AND   tup_returned IS NOT NULL
+            /* collection_id breaks a tie on collection_time, and both windows share one ordering (#12433). */
             WINDOW series AS (
                 PARTITION BY database_name
-                ORDER BY collection_time
+                ORDER BY collection_time, collection_id
             ),
             newest AS (
                 PARTITION BY database_name
-                ORDER BY collection_time
+                ORDER BY collection_time, collection_id
                 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
             )
         )
@@ -304,7 +308,8 @@ public static class DarlingPgDatabaseReader
             CAST(SUM((CASE WHEN c_sessions_killed < 0 THEN 0 ELSE c_sessions_killed END)) AS bigint)    AS sessions_killed,
             CAST(SUM((CASE WHEN c_parallel_workers_to_launch < 0 THEN 0 ELSE c_parallel_workers_to_launch END)) AS bigint) AS parallel_workers_to_launch,
             CAST(SUM((CASE WHEN c_parallel_workers_launched < 0 THEN 0 ELSE c_parallel_workers_launched END)) AS bigint)   AS parallel_workers_launched,
-            bool_and(newest_checksum_is_null)                                                                              AS newest_checksum_is_null
+            bool_and(newest_checksum_is_null)                                                                              AS newest_checksum_is_null,
+            CAST(count(raw_checksum_failures) AS integer)                                                                  AS checksum_samples
         FROM sampled
         GROUP BY database_name
         """;
@@ -329,7 +334,8 @@ public static class DarlingPgDatabaseReader
                 Dbl(reader, 8), Dbl(reader, 9), Dbl(reader, 10),
                 Long(reader, 11), Long(reader, 12), Long(reader, 13), Long(reader, 14),
                 Long(reader, 15), Long(reader, 16),
-                reader.IsDBNull(17) || reader.GetBoolean(17)));
+                reader.IsDBNull(17) || reader.GetBoolean(17),
+                reader.IsDBNull(18) ? 0 : reader.GetInt32(18)));
         }
 
         return rows;

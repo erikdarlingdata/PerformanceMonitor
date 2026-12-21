@@ -36,8 +36,10 @@ public sealed class DarlingMcpPgChecksumFindingTests
         new([.. names.Select(Database)], WindowDatabaseCount: names.Length, WindowTotalTempFiles: 0, WindowTotalTempBytes: 0,
             WindowTotalDeadlocks: 0, WindowTotalBlksHit: 990, WindowTotalBlksRead: 10, WindowResetCount: 0);
 
-    private static DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(string? name, long? checksumFailures, long? tupReturned = 5) =>
-        new(name, null, checksumFailures, tupReturned, null, null, null, null, null, null, null, null, null, null, null);
+    private static DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(
+        string? name, long? checksumFailures, long? tupReturned = 5, bool newestChecksumIsNull = true, int checksumSamples = 0) =>
+        new(name, null, checksumFailures, tupReturned, null, null, null, null, null, null, null, null, null, null, null,
+            NewestChecksumIsNull: newestChecksumIsNull, ChecksumSamples: checksumSamples);
 
     private static JsonElement Root(DarlingPgDatabaseReader.PgDatabasePage page, DarlingPgDatabaseReader.PgDatabaseCounterRow[]? counters, int? major, string? kind) =>
         JsonDocument.Parse(DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson(
@@ -123,6 +125,21 @@ public sealed class DarlingMcpPgChecksumFindingTests
 
         Assert.Contains("data_checksums", off, StringComparison.Ordinal);
         Assert.NotEqual(off, thin);
+    }
+
+    /// <summary>
+    /// #12433: a newest sample that carries a count, with no difference to take, is a mixed window and never checksums off. It names whether fewer than two
+    /// samples carried the counter or two or more did without being consecutive.
+    /// </summary>
+    [Fact]
+    public void AMixedWindow_IsNotChecksumsOff_AndSaysWhetherTheCountedSamplesWereTooFewOrNotConsecutive()
+    {
+        var off = NullReason(Counters(Db, null), 16, MonitoredEngineKind.Postgres);
+        var tooFew = NullReason(Counters(Db, null, newestChecksumIsNull: false, checksumSamples: 1), 16, MonitoredEngineKind.Postgres);
+        var notConsecutive = NullReason(Counters(Db, null, newestChecksumIsNull: false, checksumSamples: 2), 16, MonitoredEngineKind.Postgres);
+
+        Assert.Equal(3, new[] { off, tooFew, notConsecutive }.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(notConsecutive, NullReason(Counters(Db, null, newestChecksumIsNull: false, checksumSamples: 5), 16, MonitoredEngineKind.Postgres));
     }
 
     [Fact]

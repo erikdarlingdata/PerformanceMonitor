@@ -36,7 +36,7 @@ public sealed class PgChecksumNewestSampleLiveTests
     /// <summary>
     /// On a known stock server of PostgreSQL 12 or later, a window whose newest filled sample is still NULL reads as checksums off. A window whose
     /// older samples are NULL and whose newest carries a count reads the count when two samples carry one, and as a mixed window, never as off, when
-    /// only the newest does.
+    /// only the newest does. Two counted samples with a NULL one between them leave no difference to take, and read as a mixed window that says so.
     /// </summary>
     [Fact]
     public async Task TheNewestFilledSample_TellsChecksumsOff_FromAWindowThatMixesCapturesFromBeforeTheMajorWasKnown()
@@ -56,6 +56,7 @@ public sealed class PgChecksumNewestSampleLiveTests
             await SeedSeriesAsync(store, ct, start, "off", [null, null, null]);
             await SeedSeriesAsync(store, ct, start, "counted", [null, null, 5, 9]);
             await SeedSeriesAsync(store, ct, start, "oneSince", [null, null, 5]);
+            await SeedSeriesAsync(store, ct, start, "gap", [5, null, 7]);
 
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             using var json = JsonDocument.Parse(await DarlingMcpPgDatabaseTools.GetPgDatabaseStats(dataSource, ServerName, 24, 20, null, null, ct));
@@ -73,16 +74,56 @@ public sealed class PgChecksumNewestSampleLiveTests
 
             var oneSince = databases["oneSince"];
             Assert.Equal(JsonValueKind.Null, oneSince.GetProperty("checksum_failures").ValueKind);
-            var oneSinceFinding = oneSince.GetProperty("checksum_finding").GetString();
-            Assert.False(string.IsNullOrWhiteSpace(oneSinceFinding));
-            Assert.NotEqual(off.GetProperty("checksum_finding").GetString(), oneSinceFinding);
-            Assert.NotEqual(
-                DarlingMcpPgDatabaseTools.ChecksumNullFinding(16, MonitoredEngineKind.Postgres, windowHadSamples: false),
-                oneSinceFinding);
+            Assert.Equal(
+                DarlingMcpPgDatabaseTools.ChecksumNullFinding(16, MonitoredEngineKind.Postgres, windowHadSamples: true, newestChecksumIsNull: false, checksumSamples: 1),
+                oneSince.GetProperty("checksum_finding").GetString());
+
+            var gap = databases["gap"];
+            Assert.Equal(JsonValueKind.Null, gap.GetProperty("checksum_failures").ValueKind);
+            Assert.Equal(
+                DarlingMcpPgDatabaseTools.ChecksumNullFinding(16, MonitoredEngineKind.Postgres, windowHadSamples: true, newestChecksumIsNull: false, checksumSamples: 2),
+                gap.GetProperty("checksum_finding").GetString());
+            Assert.NotEqual(oneSince.GetProperty("checksum_finding").GetString(), gap.GetProperty("checksum_finding").GetString());
 
             Assert.True(
                 !json.RootElement.TryGetProperty("checksum_server_finding", out var serverFinding) || serverFinding.ValueKind == JsonValueKind.Null,
                 "a known stock server of PostgreSQL 12 or later has no server-wide checksum reason");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A counted sample followed by a newest sample with no count has no difference to take, and the newest sample decides: data checksums off, never
+    /// a mixed window. The newest sample is read across the whole window, not up to the current row.
+    /// </summary>
+    [Fact]
+    public async Task ACountedSampleFollowedByANullNewestSample_StillReadsChecksumsOff()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(string.IsNullOrEmpty(Pg), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(Pg!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var store = new NpgsqlConnection(scratch.ConnectionString);
+            await store.OpenAsync(ct);
+            await RegisterAsync(store, 16, MonitoredEngineKind.Postgres, ct);
+            await SeedSeriesAsync(store, ct, DateTime.UtcNow.AddHours(-4), "newestGone", [5, null]);
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            using var json = JsonDocument.Parse(await DarlingMcpPgDatabaseTools.GetPgDatabaseStats(dataSource, ServerName, 24, 20, null, null, ct));
+            var row = Assert.Single(json.RootElement.GetProperty("databases").EnumerateArray());
+
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_failures").ValueKind);
+            Assert.Equal(
+                DarlingMcpPgDatabaseTools.ChecksumNullFinding(16, MonitoredEngineKind.Postgres, windowHadSamples: true, newestChecksumIsNull: true),
+                row.GetProperty("checksum_finding").GetString());
 
             bodySucceeded = true;
         }
