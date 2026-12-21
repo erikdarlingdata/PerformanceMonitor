@@ -831,4 +831,19 @@ public static partial class DarlingCliCommands
         return passLine + Environment.NewLine + $"{replicaPrefix}{serverName}: Primary: connected. {replicaLine}";
     }
 
+
+    /// <summary><c>--validate-config</c>'s wording. Tests pin the "validating darling.json's own server list instead" text, so it
+    /// stays as it was.</summary>
+    private static readonly RegistryListWording ValidateConfigRegistryWording = new(
+        "validating darling.json's own server list instead.",
+        "They are not part of this validation — the store governs which servers actually run.");
+
+    /// <summary><c>--drop-xe-sessions</c>'s wording: it matches the typed name against the list, and validates nothing.</summary>
+    private static readonly RegistryListWording DropXeSessionsRegistryWording = new(
+        "matching the server name against darling.json's own server list instead.",
+        "They are not matched against the server name you typed; the store governs which servers actually run.");
+
+    private static readonly System.Text.RegularExpressions.Regex FreeSpaceSizePattern = new(
+        @"^\s*(?<number>-?\d+(?:\.\d+)?)\s*(?:(?<unit>[KMGTkmgt])(?:[iI]?[bB])?|[bB])?\s*$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 }

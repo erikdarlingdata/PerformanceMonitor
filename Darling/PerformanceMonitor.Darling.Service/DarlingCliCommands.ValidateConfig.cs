@@ -477,17 +477,6 @@ public static partial class DarlingCliCommands
     /// file lists (#4732).</summary>
     private sealed record RegistryListWording(string WhenFileListIsUsed, string WhenServersAreFileOnly);
 
-    /// <summary><c>--validate-config</c>'s wording. Tests pin the "validating darling.json's own server list instead" text, so it
-    /// stays as it was.</summary>
-    private static readonly RegistryListWording ValidateConfigRegistryWording = new(
-        "validating darling.json's own server list instead.",
-        "They are not part of this validation — the store governs which servers actually run.");
-
-    /// <summary><c>--drop-xe-sessions</c>'s wording: it matches the typed name against the list, and validates nothing.</summary>
-    private static readonly RegistryListWording DropXeSessionsRegistryWording = new(
-        "matching the server name against darling.json's own server list instead.",
-        "They are not matched against the server name you typed; the store governs which servers actually run.");
-
     /// <summary>The one place a CLI verb turns darling.json's <c>postgres</c> section into the store connection string (#4744).
     /// An unreadable managed credential or an unparseable bring-your-own string is caught here: a verb prints <paramref name="unusable"/> and exits with its own code.
     /// A <c>true</c> return means nothing threw and the string may still be blank. A non-blank string is proved by building it the way the verb will,

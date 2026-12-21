@@ -628,10 +628,6 @@ public static partial class DarlingCliCommands
         return ((long)bytes, null);
     }
 
-    private static readonly System.Text.RegularExpressions.Regex FreeSpaceSizePattern = new(
-        @"^\s*(?<number>-?\d+(?:\.\d+)?)\s*(?:(?<unit>[KMGTkmgt])(?:[iI]?[bB])?|[bB])?\s*$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
-
     /// <summary>#2171: whether the store's plan_xml_compression setting is 'none', the mode where the live writer stores plans as plain text and recompression would fight it forever.
     /// Reads defensively: the column arrives at V62 and the verb must keep working against older stores it exists to convert, so a missing column (42703) means no mode to conflict with.</summary>
     internal static async Task<bool> StoreIsSetToPlainTextPlansAsync(
