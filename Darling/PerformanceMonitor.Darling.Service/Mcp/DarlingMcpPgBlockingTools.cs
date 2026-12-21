@@ -29,9 +29,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgBlockingTools
 {
     /// <summary>
-    /// What to do about a root blocker, keyed on the root's own state — which is the reason the collector
-    /// captures the blocker's state and not just its pid. Every branch here is a different action, and
-    /// picking the wrong one is worse than doing nothing: killing a backend that is mid-query loses work,
+    /// What to do about a root blocker, keyed on the root's own state. Each branch is a different action: killing a mid-query backend loses work,
     /// and tuning a query that is not running fixes nothing.
     /// </summary>
     internal static string RemedyFor(string? rootState, bool idleInTransaction, long xactDurationMs)
@@ -260,10 +258,7 @@ public sealed class DarlingMcpPgBlockingTools
     }
 
     /// <summary>
-    /// The blocking_sampled response body, split out from the tool so the WIRE SHAPE can be asserted
-    /// directly (#2548) — the tool itself needs a live store and a resolved server, which a serialization
-    /// guard should not have to stand up, and a guard that re-implemented the projection would keep passing
-    /// while the shipped one drifted underneath it.
+    /// The blocking_sampled response body, split out so the wire shape can be asserted without a live store (#2548).
     /// </summary>
     internal static string BuildBlockingChainsJson(
         string serverName,

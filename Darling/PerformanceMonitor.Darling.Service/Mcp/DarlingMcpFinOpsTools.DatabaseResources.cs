@@ -98,9 +98,8 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// #11918: the relation a CPU figure came from, in the words <c>get_cpu_by_database</c> uses for its own <c>cpu_source</c>. #11944: on a rollup
-    /// tier it names the relations the read's stitched FROM item named (<paramref name="arms"/>): one when a single rollup answered, and for a split
-    /// the frozen rollup below the bucket the next relation starts at and each later relation from its own start.
+    /// #11918, #11944: the relation a CPU figure came from, in the words <c>get_cpu_by_database</c> uses for <c>cpu_source</c>. On a rollup
+    /// tier it names the relations the stitched FROM item named (<paramref name="arms"/>).
     /// </summary>
     internal static string CpuSourceText(RetentionTier tier, bool wholeHours, System.Collections.Generic.IReadOnlyList<RollupCoverage.StitchedArm> arms)
     {
@@ -133,9 +132,8 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// #11918: the relations whose floors say where the CPU half of the answer starts: raw query_stats when either read took the raw tier, the io hourly
-    /// rollup when a read took the whole-hours route, and the relations each rollup tier's stitched FROM item reads (#11944), the successor of a stitch
-    /// bounded at the bucket the read takes it from. The earliest of them is where the CPU figures start.
+    /// #11918, #11944: the relations whose floors say where the CPU half starts: raw query_stats, the io hourly rollup on the
+    /// whole-hours route, and the relations each rollup tier's stitched FROM item reads. The earliest is where the CPU figures start.
     /// </summary>
     internal static System.Collections.Generic.List<DataWindowFloor.Source> CpuFloorSources(DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route)
     {
@@ -168,9 +166,8 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// #11944: the word the window note puts before <c>query_stats</c>: <c>raw</c> when only raw rows answered, <c>rollup of</c> when only rollups did,
-    /// and <c>raw and rolled-up</c> when the CPU half mixes them (one read on a rollup and one on raw, or the whole-hours route that reads
-    /// the io hourly and raw edges), because the note's floor is the earliest of the relations read and either kind can be the one that starts it.
+    /// #11944: the word the window note puts before <c>query_stats</c>: <c>raw</c>, <c>rollup of</c>, or <c>raw and rolled-up</c> when the CPU half
+    /// mixes them, because the note's floor is the earliest relation read and either kind can start it.
     /// </summary>
     internal static string CpuTierWord(DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route)
     {
@@ -180,10 +177,9 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// #11918: the window notice of a database-resources answer. The CPU half and the I/O half are probed on their own, because the CPU half can
-    /// read a rollup that reaches past raw retention while the I/O half is always raw <c>file_io_stats</c> (it has no rollup). Each half is judged
-    /// against the table it read and worded by <see cref="DarlingMcpWindowNotice.Build"/>, the helper every windowed read uses. The answer starts
-    /// where its later half starts, and a half that starts the window late is the one the note names, never the other.
+    /// #11918: the window notice of a database-resources answer. The CPU half can read a rollup past raw retention while the I/O half is
+    /// always raw <c>file_io_stats</c>, so each is probed on its own and worded by <see cref="DarlingMcpWindowNotice.Build"/>.
+    /// The note names whichever half starts the window later.
     /// </summary>
     private static async Task<McpWindowNotice> DatabaseResourcesNoticeAsync(
         NpgsqlDataSource postgres, string serverName, int hoursBack, DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route, ILogger? logger, CancellationToken ct)

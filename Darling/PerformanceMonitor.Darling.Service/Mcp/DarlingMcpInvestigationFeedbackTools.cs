@@ -24,13 +24,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The rest of the investigation admin writes over MCP (#6400, part 2): <c>start_practice_request</c>, <c>save_environment_profile</c> and
-/// <c>record_investigation_feedback</c>. Each calls the store method the web route and the Viewer call
+/// The rest of the investigation admin writes over MCP (#6400): <c>start_practice_request</c>, <c>save_environment_profile</c>
+/// and <c>record_investigation_feedback</c>. Each calls the store method the web route and the Viewer call
 /// (<see cref="InvestigationPracticeStore.OpenAsync"/>, <see cref="InvestigationRequestStore.SaveProfileAsync"/>,
-/// <see cref="InvestigationFeedbackStore.RecordAsync"/>), so the checks, the refusals and the journal rows are one copy. Served only with
-/// <c>mcp.allowWrites</c> and a token, and on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an investigation agent never starts a
-/// practice request for itself, never edits the profile it is briefed with and never marks its own report right. The caller is the
-/// token (<see cref="DarlingMcpInvestigationAdminTools.Actor"/>), never an argument.
+/// <see cref="InvestigationFeedbackStore.RecordAsync"/>). Served only with <c>mcp.allowWrites</c> and a token, and on
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>. The caller is the token
+/// (<see cref="DarlingMcpInvestigationAdminTools.Actor"/>), never an argument.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpInvestigationFeedbackTools

@@ -23,9 +23,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6073: <c>get_query_store_aborts</c>, the queries whose Query Store runs ended aborted (a client timeout or cancel) or with an
-/// exception, ranked by how many. Store-only and read-only: it reads the collector's <c>query_store_stats</c> snapshots (or
-/// <c>query_store_interval_wide</c> under <c>get_query_store_top</c>'s own gate) and never connects to the monitored server.
+/// #6073: <c>get_query_store_aborts</c>, the queries whose Query Store runs ended aborted or with an exception, ranked by count. Store-only:
+/// it reads <c>query_store_stats</c> (or <c>query_store_interval_wide</c> under <c>get_query_store_top</c>'s gate).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryStoreAbortsTools

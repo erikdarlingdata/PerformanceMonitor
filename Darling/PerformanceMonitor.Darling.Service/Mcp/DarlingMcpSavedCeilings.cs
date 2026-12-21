@@ -22,13 +22,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10533: the ceilings of one saved projection, from what it saved, in the shape of <c>get_headroom_projection</c>'s ceilings section
-/// (<see cref="DarlingMcpHeadroomCeilings"/>). The hours are its saved <c>cpu_p95</c> points, the limit its saved <c>cpu</c> headroom row, and
-/// the consumers and split its saved query, procedure, sqlserver_cpu and other_cpu rows. Those rows are keyed by the UTC hour of the week
-/// (<see cref="PerfCastConsumerReader.HourOfWeek"/>), each at the first lookahead hour with that UTC hour of the week, so the engine folds on
-/// UTC. The one live read is the engine, which the save does not keep: whether the server is PostgreSQL comes from its registration as it is
-/// now, as the live section reads it, and whether it is an Azure SQL Database from the engine edition of its newest properties row at or before
-/// the save.
+/// #10533: the ceilings of one saved projection, in the shape of <c>get_headroom_projection</c>'s ceilings section
+/// (<see cref="DarlingMcpHeadroomCeilings"/>), from what it saved: the <c>cpu_p95</c> points, the <c>cpu</c> headroom row, and the query,
+/// procedure, sqlserver_cpu and other_cpu rows. Those rows are keyed by the UTC hour of the week (<see cref="PerfCastConsumerReader.HourOfWeek"/>),
+/// so the engine folds on UTC. The one live read is the engine: PostgreSQL comes from the registration as it is now, and Azure SQL Database from
+/// the engine edition of the newest properties row at or before the save.
 /// </summary>
 internal static class DarlingMcpSavedCeilings
 {
@@ -210,11 +208,10 @@ WHERE s.server_id = $1";
     internal const string LinksNote =
         "A saved projection saves no findings, so links is null on every consumer. get_headroom_projection links today's consumers to the findings the store holds.";
 
-    /// <summary>The engine's request from the saved rows, or null when no <c>cpu</c> headroom row was saved. Each saved slot is one UTC hour
-    /// the engine matches on: a query or procedure row is a sample at its slot, and the kind's CPU outside the slot's top 5 is one Rest sample,
-    /// the kind's total there (the rank 1 row's value over its share, the share of the total before the top-5 cut) less the saved values. A
-    /// slot and kind whose rank 1 row has no share above 0 gives no sample, so its total is never the top 5's alone. The CPU count is not
-    /// passed: the saved sqlserver_cpu row is a mean percent with no count of the hours behind it, so SQL Server's CPU time is not known.</summary>
+    /// <summary>The engine's request from the saved rows, or null when no <c>cpu</c> headroom row was saved. Each saved slot is one UTC hour:
+    /// a query or procedure row is a sample at its slot, and the kind's CPU outside the top 5 is one Rest sample, the kind's total (the rank 1
+    /// row's value over its share) less the saved values. A slot whose rank 1 row has no share above 0 gives no sample. The CPU count is not
+    /// passed: the saved sqlserver_cpu row is a mean percent with no count of the hours behind it.</summary>
     internal static CeilingsRequest? RequestOf(PerfCastSavedProjectionDetail detail, bool databaseQuota)
     {
         ArgumentNullException.ThrowIfNull(detail);

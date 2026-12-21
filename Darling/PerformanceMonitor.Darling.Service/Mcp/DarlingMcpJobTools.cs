@@ -24,11 +24,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The SQL Agent running-jobs MCP tool — get_running_jobs — served over Darling's Postgres store. The tool
-/// body mirrors LITE's <c>McpJobTools</c> field-for-field (Lite and the Dashboard share this shape; Lite adds
-/// the snapshot's stamp to the envelope — <c>captured_at</c> since #3653, <c>collection_time</c> before it —
-/// which the store-faithful Darling read carries). Reads flow through
-/// <see cref="DarlingJobReader"/> — a STORED read of the latest snapshot, no live monitored-server hit.
+/// <c>get_running_jobs</c>, the SQL Agent running jobs, mirroring Lite's <c>McpJobTools</c> field-for-field. A stored read of
+/// the latest snapshot through <see cref="DarlingJobReader"/>. The envelope carries the snapshot's stamp as <c>captured_at</c>
+/// (#3653).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpJobTools
@@ -280,11 +278,9 @@ public sealed class DarlingMcpJobTools
     }
 
     /// <summary>
-    /// The Agent state as of the window's end (<paramref name="windowEnd"/>: the <c>as_of</c> anchor, or the resolved now
-    /// when it is omitted), so a past <c>as_of</c> reads what the Agent was doing then, not what it is doing now (#5242).
-    /// The Agent read is an addition to the runs the caller asked for, so its failure must not cost them the runs: any
-    /// error but cancellation reads as "no Agent state" (null), and the answer goes out without the Agent fields, which
-    /// the page already draws as no line (the desktop treats the same read as best-effort).
+    /// The Agent state as of <paramref name="windowEnd"/> (the <c>as_of</c> anchor, or now), so a past <c>as_of</c> reads what the
+    /// Agent was doing then (#5242). The Agent read is an addition to the runs: any error but cancellation reads as null, so the
+    /// answer goes out without the Agent fields instead of losing the runs.
     /// </summary>
     private static async Task<List<DarlingJobReader.AgentState>?> TryReadAgentStatesAsync(
         NpgsqlDataSource postgres, int? serverId, DateTime windowEnd, CancellationToken cancellationToken)
@@ -304,11 +300,10 @@ public sealed class DarlingMcpJobTools
 
     /// <summary>
     /// Adds the SQL Agent state to an answer's envelope. One named server gets the four fields flat. The fleet gets
-    /// <c>agents_total</c> and <c>agents_running</c>, and <c>agents_not_running</c> lists each server whose Agent is stopped or
-    /// unknown (no next run, so the list stays small). A server with no Agent service is listed there with
-    /// <see cref="DarlingJobReader.NoAgentServiceDescription"/> and a null flag: it is not counted as stopped. The counts cover
-    /// the servers that have a snapshot at or before the window's end. A named server with none reads as unknown, the same
-    /// as one whose snapshot is stale at that instant. A null <paramref name="states"/> (the read failed) adds nothing.
+    /// <c>agents_total</c>, <c>agents_running</c> and <c>agents_not_running</c> (each server whose Agent is stopped or unknown).
+    /// A server with no Agent service is listed with <see cref="DarlingJobReader.NoAgentServiceDescription"/> and a null flag,
+    /// not counted as stopped. A named server with no snapshot at or before the window's end reads as unknown. A null
+    /// <paramref name="states"/> (the read failed) adds nothing.
     /// </summary>
     private static async Task AddAgentStateAsync(
         NpgsqlDataSource postgres, Dictionary<string, object?> envelope, (int ServerId, string DisplayName)? scope,
