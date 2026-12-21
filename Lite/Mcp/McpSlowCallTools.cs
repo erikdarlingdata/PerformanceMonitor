@@ -42,7 +42,10 @@ public sealed class McpSlowCallTools
         "per_tool: for each tool called since Lite started, count, total_ms, mean_ms, max_ms, p50_ms, p95_ms and p99_ms (bucket upper bounds, never interpolated, capped at max_ms), " +
         "slow_calls, errors and slow_rows_unwritten. slow_rows_unwritten counts the slow calls whose row was not written to the local store after retries, or could not be built, " +
         "so they are in per_tool and missing from slow_calls. It is kept in memory since Lite started, like the rest of per_tool. Rows are kept 7 days, at most 1000. Optional tool filter: slow_calls and per_tool then hold only that tool. Empty slow_calls with slow_rows_unwritten 0 means no call was slow, not a failure. " +
-        "truncated is true when the window held more slow calls than limit, so slow_calls is the newest limit of them. per_tool is never cut by limit.";
+        "truncated is true when the window held more slow calls than limit, so slow_calls is the newest limit of them. per_tool is not bounded by limit, only by the reply budget below." +
+        "The whole reply is kept under 32,768 bytes: slow_calls is filled first, newest first, then per_tool, slowest tool first (max_ms, then total_ms), whole entries only. " +
+        "When anything is left out, budget_truncated is true and budget_note says how many slow_calls rows and how many per_tool entries were left out. " +
+        "Read them with the tool filter (one tool's rows and entry) or a smaller limit. phase_split is never shortened.";
 
     [McpServerTool(Name = "get_slow_mcp_calls"), Description(Description)]
     public static async Task<string> GetSlowReads(
@@ -50,7 +53,7 @@ public sealed class McpSlowCallTools
         McpCallTimingRecorder recorder,
         [Description("Hours of history for slow_calls. Default 24; max 168.")] int hours_back = DefaultHours,
         [Description("Optional: only this tool's slow_calls rows and per_tool entry.")] string? tool = null,
-        [Description("Maximum slow_calls rows to return, newest first. Default 20. This is what bounds the page: read truncated to know whether the window held more.")] int limit = DefaultLimit)
+        [Description("Maximum slow_calls rows to return, newest first. Default 20. This bounds the page: read truncated to know whether the window held more. A reply can carry fewer rows for size: read budget_truncated.")] int limit = DefaultLimit)
     {
         var windowError = McpHelpers.ValidateWindow(hours_back, null, out _) ?? McpHelpers.ValidateTop(limit);
         if (windowError != null) return windowError;
@@ -62,9 +65,15 @@ public sealed class McpSlowCallTools
             /* Fetch one past the limit so truncation is observed, not inferred from a full page (#3699). */
             var fetched = await dataService.GetMcpSlowCallsAsync(since, limit + 1, wanted);
             var (rows, truncated) = McpHelpers.BoundPage(fetched, limit);
+            /* #12403: slow_calls and per_tool together stay under the 32,768-byte reply budget. Rows with phase text run about 1 KB each and per_tool
+               holds one entry per tool called since start, so the two together passed the bar at the default limit with no flag. slow_calls is
+               filled first (newest first), then per_tool, slowest tool first. Whole entries only, found with the shared FitPrefix. */
             var perTool = recorder.Snapshot()
                 .Where(f => wanted is null || f.Tool == wanted)
-                .Select(f => new
+                .OrderByDescending(f => f.MaxMs)
+                .ThenByDescending(f => f.TotalMs)
+                .ThenBy(f => f.Tool, StringComparer.Ordinal)
+                .Select(f => (object)new
                 {
                     tool = f.Tool,
                     count = f.Count,
@@ -77,39 +86,55 @@ public sealed class McpSlowCallTools
                     slow_calls = f.SlowCalls,
                     errors = f.Errors,
                     slow_rows_unwritten = f.SlowRowsUnwritten,
-                });
-
-            return JsonSerializer.Serialize(new
+                })
+                .ToList();
+            var slowRows = rows.Select(r => (object)new
             {
-                hours_back,
-                slow_threshold_ms = (long)recorder.SlowThreshold.TotalMilliseconds,
-                truncated,
-                slow_calls = rows.Select(r => new
+                tool = r.Tool,
+                call_time_utc = r.CallTimeUtc.ToString("o"),
+                outcome = r.Outcome,
+                server_name = r.ServerName,
+                rows_returned = r.RowsReturned,
+                total_ms = r.TotalMs,
+                lock_wait_ms = r.LockWaitMs,
+                hot_ms = r.HotMs,
+                archive_ms = r.ArchiveMs,
+                archive_files = r.ArchiveFiles,
+                answered_from = r.AnsweredFrom,
+                phase_split = r.PhaseSplit,
+                response_bytes = r.ResponseBytes,
+                hours_back = r.HoursBack,
+                process_peak_working_set_bytes = r.ProcessPeakWorkingSetBytes,
+                duckdb_peak_memory_bytes = r.DuckDbPeakMemoryBytes,
+                memory_source = r.MemorySource,
+            }).ToList();
+
+            string Reply(int slowKept, int toolsKept)
+            {
+                var cut = slowKept < slowRows.Count || toolsKept < perTool.Count;
+                return JsonSerializer.Serialize(new
                 {
-                    tool = r.Tool,
-                    call_time_utc = r.CallTimeUtc.ToString("o"),
-                    outcome = r.Outcome,
-                    server_name = r.ServerName,
-                    rows_returned = r.RowsReturned,
-                    total_ms = r.TotalMs,
-                    lock_wait_ms = r.LockWaitMs,
-                    hot_ms = r.HotMs,
-                    archive_ms = r.ArchiveMs,
-                    archive_files = r.ArchiveFiles,
-                    answered_from = r.AnsweredFrom,
-                    phase_split = r.PhaseSplit,
-                    response_bytes = r.ResponseBytes,
-                    hours_back = r.HoursBack,
-                    process_peak_working_set_bytes = r.ProcessPeakWorkingSetBytes,
-                    duckdb_peak_memory_bytes = r.DuckDbPeakMemoryBytes,
-                    memory_source = r.MemorySource,
-                }),
-                per_tool = perTool,
-            }, McpHelpers.JsonOptions);
+                    hours_back,
+                    slow_threshold_ms = (long)recorder.SlowThreshold.TotalMilliseconds,
+                    truncated,
+                    budget_truncated = cut,
+                    budget_note = cut ? SizeCutNote(slowRows.Count - slowKept, slowRows.Count, perTool.Count - toolsKept, perTool.Count) : null,
+                    slow_calls = slowRows.Take(slowKept),
+                    per_tool = perTool.Take(toolsKept),
+                }, McpHelpers.JsonOptions);
+            }
+
+            var (slowFit, _) = McpResponseBudget.FitPrefix(slowRows.Count, n => Reply(n, 0));
+            return McpResponseBudget.FitPrefix(perTool.Count, n => Reply(slowFit, n), minimum: 0).Json;
         }
         catch (Exception ex)
         {
             return McpHelpers.FormatError("get_slow_mcp_calls", ex);
         }
     }
+
+    private static string SizeCutNote(int slowLeftOut, int slowTotal, int toolsLeftOut, int toolsTotal) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"TRUNCATED: the reply is kept under the {McpResponseBudget.DefaultBytes:#,0}-byte response budget. {slowLeftOut:#,0} of {slowTotal:#,0} slow_calls rows (oldest of the page) and " +
+            $"{toolsLeftOut:#,0} of {toolsTotal:#,0} per_tool entries (the tools with the lowest max_ms) were left out. Set the tool filter to read one tool's rows and entry, or lower limit to put fewer rows in slow_calls and leave room for per_tool.");
 }

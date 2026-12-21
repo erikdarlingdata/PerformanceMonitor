@@ -21,35 +21,30 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The per-batch Query Store watermark side table (#5684, V178): one row per <c>(server_id, database_name, collection_time)</c>
-/// carrying that key's <c>MAX(last_execution_time)</c> and the <c>(query_id, plan_id)</c> of one row that holds it. This is the WRITE
-/// half. The per-database watermark seed read (<c>MAX(last_execution_time)</c> over a (server, database) pair's last three hours of
-/// <c>collect.query_store_stats</c>) visits 22,000 to 47,000 rows to answer one number; the side table lets a reader touch about
-/// thirty-six rows instead.
+/// carrying that key's <c>MAX(last_execution_time)</c> and the <c>(query_id, plan_id)</c> of one row that holds it. This is the
+/// WRITE half. The seed read over a pair's last three hours of <c>collect.query_store_stats</c> visits 22,000 to 47,000 rows for one
+/// number, and the side table lets a reader touch about thirty-six.
 ///
 /// <para><b>A value that is too HIGH is the dangerous direction.</b> A watermark above the real maximum skips Query Store rows
-/// forever, a watermark below it only re-reads some. The table is therefore built so a missing or low row can only LOWER the answer:
-/// the writer runs behind a savepoint and a fault never fails the batch (a batch without a side row is a batch the reader does not
-/// see, which is lower; a pair with no side row at all reads raw), a second batch at one key can only raise the stored value, and the row carries the ids of the raw row that
-/// holds the maximum so the reader can check that row still exists in raw before it trusts the value.</para>
+/// forever, and one below it only re-reads some. So a missing or low row can only LOWER the answer: the writer runs behind a
+/// savepoint and a fault never fails the batch, a second batch at one key can only raise the stored value, and the row carries the
+/// ids of the raw row that holds the maximum so the reader can check it still exists.</para>
 ///
-/// <para><b>Grain.</b> A batch is normally one database at one <c>collection_time</c> (the Azure and enumerated paths write one batch
-/// per database per cycle, all under one shared stamp), and the write touches only the batch's own databases. The key is the three-part one, so a batch with several databases or a second batch at the same stamp
-/// (a backfill, a re-attempt) lands on the same rows and cannot duplicate them. Rows with a NULL <c>database_name</c> are skipped:
-/// the reader's <c>database_name = $2</c> never matches one.</para>
+/// <para><b>Grain.</b> The key is the three-part one, so a batch with several databases or a second batch at the same stamp (a
+/// backfill, a re-attempt) lands on the same rows. The Azure and enumerated paths write one batch per database under one shared
+/// stamp, and the write touches only the batch's own databases. Rows with a NULL <c>database_name</c> are skipped, because the
+/// reader's <c>database_name = $2</c> never matches one.</para>
 ///
-/// <para><b>Types</b> mirror <c>query_store_stats</c> exactly: <c>collection_time</c> and <c>batch_max</c> are naive-UTC
-/// <c>timestamp</c> (microseconds kept), <c>max_query_id</c> and <c>max_plan_id</c> are <c>bigint</c>. <c>batch_max</c>, and with it
-/// the two ids, is NULL for a key whose rows all have a NULL <c>last_execution_time</c>: the row still says "this batch was seen".</para>
+/// <para><b>Types</b> mirror <c>query_store_stats</c>: <c>collection_time</c> and <c>batch_max</c> are naive-UTC <c>timestamp</c>,
+/// the ids are <c>bigint</c>. <c>batch_max</c> and the ids are NULL for a key whose rows all have a NULL
+/// <c>last_execution_time</c>: the row still says "this batch was seen".</para>
 ///
-/// <para><b>Coverage start.</b> <see cref="CoverageTable"/> holds one row, <c>covered_since</c>, written once by the V178 rung
-/// (a re-run keeps the first value). Every batch whose <c>collection_time</c> is at or after it was written by a build that writes
-/// this table. It is NOT <c>MIN(collection_time)</c> of the side table: the backfill writes backdated <c>collection_time</c> values, so
-/// a pair's oldest side row proves nothing about what lies before it. A reader bounds its raw arm by this value: raw below it, side
-/// table at or after it.</para>
+/// <para><b>Coverage start.</b> <see cref="CoverageTable"/> holds one row, <c>covered_since</c>, written once by the V178 rung.
+/// Every batch at or after it was written by a build that writes this table. It is NOT <c>MIN(collection_time)</c>, because the
+/// backfill writes backdated values. A reader bounds its raw arm by it: raw below, side table at or after.</para>
 ///
-/// <para><b>A plain table, on both store kinds.</b> About one row per database per collection, kept for
-/// <see cref="RetentionDays"/> days (the reader never looks back more than three hours). Not a collector, absent from
-/// <c>CollectorCatalog.All</c>, not a hypertable; the <c>collect</c> schema's blanket SELECT and the owner's default privileges cover it.</para>
+/// <para><b>A plain table, on both store kinds,</b> kept for <see cref="RetentionDays"/> days. Not a collector, absent from
+/// <c>CollectorCatalog.All</c>, not a hypertable.</para>
 /// </summary>
 public static class QueryStoreWatermarks
 {
@@ -69,9 +64,8 @@ public static class QueryStoreWatermarks
     public const string TimeIndexName = "ix_query_store_watermarks_time";
 
     /// <summary>
-    /// How long a side row is kept: a fixed two days, not Query Store's retention. The reader looks back three hours at most, so
-    /// the horizon only has to clear that with room for a long pause; keeping 30 days of a table whose rows are read for 3 hours
-    /// would be pure bloat.
+    /// How long a side row is kept: a fixed two days, not Query Store's retention. The reader looks back three hours at most, so the
+    /// horizon only has to clear that with room for a long pause.
     /// </summary>
     public const int RetentionDays = 2;
 
@@ -90,10 +84,9 @@ public static class QueryStoreWatermarks
     public readonly record struct DatabaseMax(string DatabaseName, DateTime? BatchMax, long? QueryId, long? PlanId);
 
     /// <summary>
-    /// Reduces a batch's rows to one entry per database, in database order: the highest <c>last_execution_time</c> (floored to
-    /// the microsecond, the resolution <c>timestamp</c> stores, so the value equals what raw holds), with the lowest
-    /// (query_id, plan_id) among rows at that value. A NULL <c>last_execution_time</c> never beats a value; a database whose rows
-    /// are all NULL gets a NULL maximum and NULL ids. A NULL database name is skipped (the reader never matches one).
+    /// Reduces a batch's rows to one entry per database, in database order: the highest <c>last_execution_time</c> (floored to the
+    /// microsecond, the resolution <c>timestamp</c> stores, so the value equals what raw holds), with the lowest (query_id, plan_id)
+    /// among rows at that value. A database whose rows are all NULL gets a NULL maximum and NULL ids. A NULL database name is skipped.
     /// </summary>
     public static IReadOnlyList<DatabaseMax> Summarize(IEnumerable<BatchRow> rows)
     {
@@ -136,10 +129,10 @@ public static class QueryStoreWatermarks
 
     /// <summary>
     /// The two tables and the coverage row, as the V178 rung runs them. Idempotent: <c>IF NOT EXISTS</c> on the tables and indexes,
-    /// and the coverage row is inserted once (<c>ON CONFLICT DO NOTHING</c> on its single-row key), so a re-run keeps the first
-    /// <c>covered_since</c>. The value is the store's own clock as naive UTC (<c>now() AT TIME ZONE 'UTC'</c>, independent of the
-    /// session time zone). No backfill: the tables start empty and a reader treats everything before <c>covered_since</c> as raw's.
-    /// The rung embeds this text, so once V178 has shipped, editing it edits a shipped rung: add a new rung instead.
+    /// and the coverage row is inserted once (<c>ON CONFLICT DO NOTHING</c>), so a re-run keeps the first <c>covered_since</c>. The
+    /// value is the store's own clock as naive UTC (<c>now() AT TIME ZONE 'UTC'</c>, independent of the session time zone). No
+    /// backfill: a reader treats everything before <c>covered_since</c> as raw's. The rung embeds this text, so editing it edits a
+    /// shipped rung: add a new rung instead.
     /// </summary>
     public const string CreateSql = """
 CREATE TABLE IF NOT EXISTS collect.query_store_watermarks
@@ -169,22 +162,17 @@ ON CONFLICT (singleton) DO NOTHING;
     /// Writes one collection's side rows from the BATCH'S OWN rows (#5707): <c>$1</c> is the server id, <c>$2</c> the batch's
     /// <c>collection_time</c> (naive UTC <c>timestamp</c>), and <c>$3</c> to <c>$6</c> parallel arrays with one element per database
     /// of the batch, built by <see cref="Summarize"/>: the database, its <c>MAX(last_execution_time)</c>, and the
-    /// <c>(query_id, plan_id)</c> of one row that holds it (ties go to the lowest query_id, plan_id so a re-run picks the same
-    /// row; the ids are NULL when the maximum is NULL).
+    /// <c>(query_id, plan_id)</c> of one row that holds it (ties go to the lowest, so a re-run picks the same row).
     ///
-    /// <para><b>Why in memory and not a read-back of <c>query_store_stats</c>.</b> The first version re-read every raw row at
-    /// <c>(server_id, collection_time)</c>. The enumerated and Azure fan-outs write one transaction per database under ONE shared
-    /// <c>collection_time</c>, so database k's upsert re-read the rows of databases 1..k and re-locked their side rows: the cost
-    /// grew with the square of the database count. The batch is written by a straight binary COPY into
-    /// <c>collect.query_store_stats</c> (no staging table, no <c>ON CONFLICT</c>, no trigger), on the same transaction as this
-    /// statement, so every row of the batch is in raw once the transaction commits and the in-memory maximum is the maximum of
-    /// rows that exist. The microsecond flooring in <see cref="Summarize"/> is what <c>timestamp</c> storage does to a .NET tick.
-    /// Were either assumption to break, the reader's verification probe finds no raw row at the side row's value and reads raw.</para>
+    /// <para><b>Why in memory and not a read-back of <c>query_store_stats</c>.</b> Re-reading every raw row at
+    /// <c>(server_id, collection_time)</c> made database k's upsert re-read and re-lock databases 1..k, so the cost grew with the
+    /// square of the database count. The batch is written by a straight binary COPY (no staging table, no <c>ON CONFLICT</c>, no
+    /// trigger) on the same transaction, so every row of the batch is in raw once it commits. If either assumption broke, the
+    /// reader's verification probe finds no raw row at the side row's value and reads raw.</para>
     ///
-    /// <para><b>Only up.</b> On a conflict the stored row is replaced only when the incoming <c>batch_max</c> is higher, or the
-    /// stored one is NULL and the incoming one is not. A lower or equal value, a NULL, and a re-run all leave the row alone, so a
-    /// retry or a second batch at the same stamp can never lower it. Equal values keep the first row's ids on purpose: both
-    /// name a raw row that holds the value. The <c>ORDER BY</c> makes every writer lock the keys in one order.</para>
+    /// <para><b>Only up.</b> On a conflict the stored row is replaced only when the incoming <c>batch_max</c> is higher, or the stored
+    /// one is NULL and the incoming one is not. Equal values keep the first row's ids, because both name a raw row that holds the
+    /// value. The <c>ORDER BY</c> makes every writer lock the keys in one order.</para>
     /// </summary>
     public const string UpsertSql = """
 INSERT INTO collect.query_store_watermarks AS w
@@ -218,10 +206,10 @@ WHERE collection_time < $1::timestamp;
 
     /// <summary>
     /// Writes the batch's side rows on the COPY's own transaction, behind <see cref="SavepointName"/>, from the batch's own rows
-    /// (<paramref name="rows"/>, see <see cref="UpsertSql"/>). A fault rolls back to the savepoint, is logged (Warning once per
-    /// server per <see cref="FaultLogInterval"/>, Debug otherwise), and returns false: the batch commits without its side rows,
-    /// which only lowers what a reader sees. A cancellation propagates (the whole transaction is abandoned). Returns true when the
-    /// statement ran; an empty batch runs nothing. <paramref name="utcNow"/> is the clock the log throttle uses (tests pass their own).
+    /// (<paramref name="rows"/>, see <see cref="UpsertSql"/>). A fault rolls back to the savepoint, is logged (Warning once per server
+    /// per <see cref="FaultLogInterval"/>, Debug otherwise), and returns false: the batch commits without its side rows, which only
+    /// lowers what a reader sees. A cancellation propagates. Returns true when the statement ran, and an empty batch runs nothing.
+    /// <paramref name="utcNow"/> is the clock the log throttle uses.
     /// </summary>
     public static async Task<bool> TryUpsertBatchAsync(
         NpgsqlConnection connection,

@@ -275,11 +275,10 @@ public static class ServerTrendSql
         """;
 
     /// <summary>
-    /// The latch-class wait trend for <paramref name="nameCount"/> latch classes in one query, grouped by class and
-    /// bucket. The <c>latch_class IN (...)</c> list takes $4 onward and the bucket width the parameter after it. Each
-    /// bucket's <c>wait_time_ms_per_second</c> is the summed delta over the summed stored interval of the collections
-    /// whose interval was knowable (the stored interval, or for rows that never stored one the per-class LAG), so a
-    /// restart's fabricated zero is dropped and a bucket the window cuts short still holds a true rate.
+    /// The latch-class wait trend for <paramref name="nameCount"/> latch classes in one query, grouped by class and bucket. The
+    /// <c>latch_class IN (...)</c> list takes $4 onward and the bucket width the parameter after it. Each bucket's
+    /// <c>wait_time_ms_per_second</c> is the summed delta over the summed stored interval of the collections whose interval was
+    /// knowable (the stored interval, or the per-class LAG for rows that stored none), so a restart's fabricated zero is dropped.
     /// </summary>
     public static string LatchWaits(int nameCount) => RatedByName(
         "v_latch_stats", "latch_class", "delta_wait_time_ms", "wait_time_ms_per_second", nameCount);
@@ -376,11 +375,10 @@ public static class ServerTrendSql
         """;
 
     /// <summary>
-    /// The tempdb per-file I/O latency trend for <paramref name="nameCount"/> tempdb files in one query, grouped by
-    /// file and bucket: average read and write latency (summed stall ms over summed operations). The
-    /// <c>file_name IN (...)</c> list takes $4 onward and the bucket width the parameter after it. A row whose interval
-    /// is 0 (no delta knowable) or whose operation or stall delta is NULL is left out of the sums; a bucket with no
-    /// usable read row is dropped, and a bucket with usable rows but no reads (or writes) reads 0 ms for that side, as the chart does.
+    /// The tempdb per-file I/O latency trend for <paramref name="nameCount"/> files in one query, grouped by file and bucket: average
+    /// read and write latency (summed stall ms over summed operations). The <c>file_name IN (...)</c> list takes $4 onward and the
+    /// bucket width the parameter after it. A row with interval 0 or a NULL operation or stall delta is left out of the sums. A bucket
+    /// with no usable read row is dropped, and one with usable rows but no reads (or writes) reads 0 ms for that side, as the chart does.
     /// </summary>
     public static string TempDbFileIo(int nameCount)
     {
@@ -419,10 +417,9 @@ public static class ServerTrendSql
 
     /// <summary>
     /// The file I/O throughput trend (MB/s) for <paramref name="nameCount"/> files in one query, grouped by file label
-    /// (<c>database.file</c>) and bucket. The label <c>IN (...)</c> list takes $4 onward and the bucket width the
-    /// parameter after it. Each side's rate is the summed delta bytes over the summed stored interval of the rows that
-    /// had that delta (the stored interval, or for rows that never stored one the gap since the file's previous
-    /// collection; an interval of 0 is dropped), divided by 1 MiB, so a row with a NULL delta adds no seconds.
+    /// (<c>database.file</c>) and bucket. The label <c>IN (...)</c> list takes $4 onward and the bucket width the parameter after it.
+    /// Each side's rate is the summed delta bytes over the summed stored interval of the rows that had that delta (the stored
+    /// interval, or the gap since the file's previous collection for rows that stored none, interval 0 dropped), divided by 1 MiB.
     /// </summary>
     public static string FileIoThroughput(int nameCount)
     {

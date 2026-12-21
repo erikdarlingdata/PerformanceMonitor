@@ -49,7 +49,7 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, rememberEngine, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberReason, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
@@ -356,7 +356,11 @@ export function renderServer(main, server, tabId, opts) {
   const engineSlot = el("span", { class: "server-engine" });
   /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
      no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
-  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending()]);
+  /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
+     named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band.
+     The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
+  const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server))]);
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -446,6 +450,7 @@ export function renderServer(main, server, tabId, opts) {
         if (exactName && exactName !== server) {
           lastCard.set(exactName, { card, reason, at: Date.now() });
           rememberEngine(exactName, isPostgresTarget(card));
+          rememberReason(exactName, !!reason);
           rememberServerId(exactName, card.server_id);
           const next = storeHash("#/server/" + encodeURIComponent(exactName)) + (tabId ? "/" + encodeURIComponent(tabId) : "");
           if (typeof history !== "undefined" && history.replaceState) history.replaceState(null, "", next);
@@ -480,6 +485,7 @@ export function renderServer(main, server, tabId, opts) {
       if (card) {
         lastCard.set(server, { card, reason, at: Date.now() });
         rememberEngine(server, isPostgresTarget(card));
+        rememberReason(server, !!reason);
         rememberServerId(server, card.server_id);
       }
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);

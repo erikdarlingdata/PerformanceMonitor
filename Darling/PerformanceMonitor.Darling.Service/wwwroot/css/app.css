@@ -562,8 +562,9 @@ a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
 }
 .metric-chip .detail.wrap { white-space: normal; overflow-wrap: anywhere; }
-/* #12019: the server page's header tiles before the card arrives (fleet.js metricBandsPending): they hold the tiles' place and draw nothing. */
-.metric-bands.pending { visibility: hidden; }
+/* #12019: the server page's header before the card arrives (fleet.js metricBandsPending): it holds the tiles' place and draws nothing. */
+.server-why > .pending { visibility: hidden; }
+/* #12394: the placeholder holds the reason sentence's line and the tiles of the server's engine, so the page under it does not move when the card arrives. */
 .metric-chip .sev-badge {
   font-size: 0.58rem;
   font-weight: 700;

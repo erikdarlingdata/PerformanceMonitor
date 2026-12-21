@@ -17,29 +17,27 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The READ half of the per-batch Query Store watermark side table (#5684, V178; the write half is
-/// <see cref="QueryStoreWatermarks"/>). It answers the per-database watermark seed read: the highest
-/// <c>last_execution_time</c> of a (server, database) pair's <c>collect.query_store_stats</c> rows after a floor, with its
-/// witness, the newest <c>collection_time</c> among the rows at that value. The raw answer visits every row of the pair in the
-/// last three hours (22,000 to 47,000 rows); this read touches the side table's ~36 rows and one raw index probe.
+/// <see cref="QueryStoreWatermarks"/>). It answers the per-database watermark seed read: the highest <c>last_execution_time</c> of a
+/// (server, database) pair's <c>collect.query_store_stats</c> rows after a floor, with its witness, the newest <c>collection_time</c>
+/// among the rows at that value. The raw answer visits every row of the pair in the last three hours. This read touches the side
+/// table and one raw index probe.
 ///
-/// <para><b>A value that is too HIGH is the dangerous direction</b> (it skips Query Store rows for good), so the result is built
-/// to be, in every case, either equal to the raw read or lower, and never above it:</para>
+/// <para><b>A value that is too HIGH is the dangerous direction</b> (it skips Query Store rows for good), so the result is, in every
+/// case, either equal to the raw read or lower:</para>
 /// <list type="number">
-/// <item><b>Side arm.</b> The side table's best row after the floor (<c>batch_max DESC, collection_time DESC</c>), plus the
-/// coverage start, in one statement. Every arm uses a strict <c>&gt;</c> against the floor, like the raw read.</item>
-/// <item><b>Verification.</b> The side value is returned only after one raw row is found with that row's server, database,
-/// query_id, plan_id, <c>collection_time</c> and <c>last_execution_time</c> = the side value, through
-/// <c>idx_query_store_stats_server_db_query_plan_time</c>. A side row whose raw row is gone (a restore, a hand DELETE, a future
-/// delete path) fails it, and the read is then the full raw read, whose answer belongs to a stored raw row by construction.</item>
-/// <item><b>Raw arm</b>, only while the floor is below <c>covered_since</c> (the first hours after the upgrade): the raw read over
-/// <c>(floor, covered_since)</c>. Once the floor passes the coverage start it never runs. The two arms combine by the larger value,
-/// then the larger <c>collection_time</c>; an overlap is harmless because both come from stored rows.</item>
+/// <item><b>Side arm.</b> The side table's best row after the floor (<c>batch_max DESC, collection_time DESC</c>), plus the coverage
+/// start, in one statement. Every arm uses a strict <c>&gt;</c> against the floor, like the raw read.</item>
+/// <item><b>Verification.</b> The side value is returned only after one raw row is found with that row's server, database, query_id,
+/// plan_id, <c>collection_time</c> and <c>last_execution_time</c> = the side value, through
+/// <c>idx_query_store_stats_server_db_query_plan_time</c>. A side row whose raw row is gone (a restore, a hand DELETE) fails it, and
+/// the read is then the full raw read.</item>
+/// <item><b>Raw arm</b>, only while the floor is below <c>covered_since</c>: the raw read over <c>(floor, covered_since)</c>. The two
+/// arms combine by the larger value, then the larger <c>collection_time</c>. An overlap is harmless.</item>
 /// </list>
-/// A missing side row (a savepoint fault, a build that did not write one) only lowers the answer, with ONE exception: a read
-/// that comes back EMPTY. The caller maps a null watermark to "now minus 60 minutes" AND records no backfill gap (the gap is
-/// recorded only when a non-null watermark is clamped), so an empty answer where raw holds a value loses the rows in between
-/// silently. A pair with no side row above the floor therefore runs the full raw read (#5707, review round 1). A store with no
-/// side tables (SQLSTATE 42P01) reads raw.
+/// A missing side row only lowers the answer, with ONE exception: a read that comes back EMPTY. The caller maps a null watermark to
+/// "now minus 60 minutes" AND records no backfill gap, so an empty answer where raw holds a value loses the rows in between
+/// silently. A pair with no side row above the floor therefore runs the full raw read (#5707). A store with no side tables
+/// (SQLSTATE 42P01) reads raw.
 /// </summary>
 public sealed class QueryStoreWatermarkReader
 {
@@ -56,8 +54,8 @@ public sealed class QueryStoreWatermarkReader
     public const string FallbackMarker = "/* pm:qs-watermark-fallback */";
 
     /// <summary>
-    /// The leading comment of the full raw read an EMPTY side answer runs (#5707): the pair has no side row above the floor (an
-    /// idle database, a build that did not write one, a downgrade). Its own marker, so it counts neither as a seed read nor as a
+    /// The leading comment of the full raw read an EMPTY side answer runs (#5707): the pair has no side row above the floor (an idle
+    /// database, a build that did not write one, a downgrade). Its own marker, so it counts neither as a seed read nor as a
     /// verification fallback.
     /// </summary>
     public const string EmptySideMarker = "/* pm:qs-watermark-empty-side */";
@@ -66,9 +64,8 @@ public sealed class QueryStoreWatermarkReader
     public static readonly TimeSpan FallbackLogInterval = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The side arm plus the coverage start. <c>$1</c> server, <c>$2</c> database, <c>$3</c> the floor (strict). One row always (the
-    /// coverage row is one row); the side columns are NULL when no side row survives the floor. A store whose coverage table is empty
-    /// returns no row and reads raw.
+    /// The side arm plus the coverage start. <c>$1</c> server, <c>$2</c> database, <c>$3</c> the floor (strict). One row always, with
+    /// NULL side columns when no side row survives the floor. A store whose coverage table is empty returns no row and reads raw.
     /// </summary>
     public const string SideSql =
         SeedMarker + " SELECT c.covered_since, w.batch_max, w.collection_time, w.max_query_id, w.max_plan_id "

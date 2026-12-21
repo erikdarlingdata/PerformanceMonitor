@@ -137,10 +137,19 @@ public sealed class DarlingQueryHeatmapBudgetLiveTests
                 $"a raised limit answered {raisedBytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
             var raisedRoot = JsonDocument.Parse(raisedJson).RootElement;
             Assert.True(raisedRoot.GetProperty("budget_truncated").GetBoolean());
+            /* #12398: the 420 cells are under the 2,016 limit, so only the budget cut them, and `truncated` is true for either cut. */
+            Assert.True(raisedRoot.GetProperty("truncated").GetBoolean(), "a budget cut leaves cells out, so truncated is true");
             Assert.Contains("bucket_minutes", raisedRoot.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
             var raisedCells = raisedRoot.GetProperty("cell_count").GetInt32();
             Assert.True(raisedCells % 7 == 0 && raisedCells < 420, $"the budget cut keeps whole bins, got {raisedCells} cells");
             Assert.Equal(t0.Ticks, DateTime.Parse(raisedRoot.GetProperty("last_time_bin").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal).Ticks);
+
+            /* #12398: the same window in 60-minute bins fits the budget and the cap, so both flags are false. */
+            var fitJson = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
+                postgres, ServerName, 24, null, null, 60, DarlingMcpQueryHeatmapTools.MaxCellLimit, null, false);
+            var fitRoot = JsonDocument.Parse(fitJson).RootElement;
+            Assert.False(fitRoot.GetProperty("truncated").GetBoolean());
+            Assert.False(fitRoot.TryGetProperty("budget_truncated", out _));
 
             /* ── full_text opts back into the whole statement, honestly marked as not truncated ── */
             var fullJson = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
