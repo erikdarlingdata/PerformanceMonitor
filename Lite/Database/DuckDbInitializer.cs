@@ -4748,16 +4748,12 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
             return globs;
         }
 
-        /* MatchType.Simple: '?' is exactly one character, as it is in DuckDB's glob. The default Win32
-           matching lets a run of '?' match fewer characters before the extension, which would include the
-           part glob for a name DuckDB's glob then does not match. */
-        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
-        foreach (var pattern in new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" })
+        /* #12342: each glob is anchored on a period shape (ArchiveFileNames), so a table whose name ends with this one's is not read
+           as this one. A shape is included only while a file matches it. */
+        var names = ArchiveFileNames.EnumeratePaths(_archivePath, table).Select(Path.GetFileName).Select(n => n!).ToList();
+        foreach (var pattern in ArchiveFileNames.GlobsMatching(table, names))
         {
-            if (Directory.EnumerateFiles(_archivePath, pattern, exact).Any())
-            {
-                globs.Add(Path.Combine(_archivePath, pattern).Replace("\\", "/"));
-            }
+            globs.Add(Path.Combine(_archivePath, pattern).Replace("\\", "/"));
         }
 
         return globs;
