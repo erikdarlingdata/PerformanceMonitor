@@ -17,17 +17,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One bucketed CPU point: a sample time plus the SQL Server and other-process CPU percentages, each
-/// averaged over the bucket (#4234). This read feeds BOTH the CPU tab's chart (SQL Server vs other
-/// processes) and — since W1d — the Overview's CPU lane (SQL vs SQL+other Total), mirroring Lite's CPU tab
-/// (<c>ServerTab.Charts.cs</c> <c>UpdateCpuChart</c>) and Lite's Overview lanes, both over
-/// <c>LocalDataService.GetCpuUtilizationAsync</c>. Both CPU columns are <c>integer</c> in the store; a bucket
-/// wider than one sample averages them, so both fields are <c>double</c> here (a singleton bucket's average
-/// is that one sample's own integer value, unchanged).
-/// <c>SampleTime</c> is naive UTC: the store's <c>sample_time_utc</c> where the row carries one (V134, #3653
-/// item 13), else the server-LOCAL <c>sample_time</c> de-skewed to naive UTC by the read
-/// (see <see cref="CpuUtilizationSql"/>, #1262), so both consumers plot it as the UTC instant
-/// like every other Darling series.
+/// One bucketed CPU point: a sample time plus the SQL Server and other-process CPU percentages, each averaged over the bucket
+/// (#4234). Feeds the CPU tab's chart and the Overview's CPU lane, as Lite's <c>GetCpuUtilizationAsync</c> does. Both CPU
+/// columns are <c>integer</c> in the store, so both fields are <c>double</c> here to hold a wide bucket's average.
+/// <c>SampleTime</c> is naive UTC: the store's <c>sample_time_utc</c> where the row has one (V134, #3653), else the
+/// server-local <c>sample_time</c> de-skewed by the read (<see cref="CpuUtilizationSql"/>, #1262).
 /// </summary>
 public sealed record CpuUtilizationSample(DateTime SampleTime, double SqlServerCpu, double? OtherProcessCpu, double? TotalCpu)
 {
