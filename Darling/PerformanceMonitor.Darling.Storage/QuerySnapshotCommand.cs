@@ -9,17 +9,14 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V350 (#10165): <c>collect.query_snapshots.command</c>, the request's <c>sys.dm_exec_requests.command</c> (BACKUP DATABASE, RESTORE VERIFYONLY,
-/// SELECT, and so on). <see cref="PerformanceMonitor.Collectors.QuerySnapshotsCollector"/> stores it, and the Long-Running Query read drops a
-/// request whose command starts with BACKUP or RESTORE when the backups switch is on, whatever wait a sample caught. NULL on a row stored before
-/// this rung, and NULL means unknown: the read keeps the row unless its wait or its text names a backup.
-///
-/// <para>Nullable with no DEFAULT, so the ADD COLUMN is catalog-only on a compressed hypertable. <b>Appended LAST</b> in the collector's payload
-/// order, so a fresh store (generated from the payload columns, where this ALTER no-ops) and an upgraded one share one column order. The trailing
-/// view refresh re-expands <c>v_query_snapshots</c>' pinned <c>SELECT *</c>.</para>
-///
-/// <para><b>Rolling back.</b> One nullable column. An older build's COPY names its own columns, so the column stays NULL on the rows it writes,
-/// and no older read names it, so a rollback needs no step and no README line.</para>
+/// V350 (#10165): <c>collect.query_snapshots.command</c>, the request's <c>sys.dm_exec_requests.command</c>.
+/// <see cref="PerformanceMonitor.Collectors.QuerySnapshotsCollector"/> stores it, and the Long-Running Query read drops a request
+/// whose command starts with BACKUP or RESTORE when the backups switch is on. NULL means unknown: the read keeps the row unless its
+/// wait or text names a backup.
+/// <para>Nullable with no DEFAULT, so the ADD COLUMN is catalog-only on a compressed hypertable. It is appended LAST in the collector's
+/// payload order so a fresh store (generated from the payload columns, where this ALTER no-ops) and an upgraded one share one column
+/// order. The trailing view refresh re-expands <c>v_query_snapshots</c>' pinned <c>SELECT *</c>.</para>
+/// <para>Rolling back needs no step: an older build's COPY names its own columns and no older read names this one.</para>
 /// </summary>
 public static class QuerySnapshotCommand
 {
