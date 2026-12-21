@@ -51,6 +51,21 @@ public sealed class WebDatabaseBlankRuleTests
 
     private static JsonElement RunNode(string[] list)
     {
+        // #12525: the harness reads its texts from a file. A node child that waits on a stdin pipe the test is still filling can exit 0xC0000374 (heap corruption).
+        var input = Path.Combine(Path.GetTempPath(), "blank-rule-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(input, JsonSerializer.Serialize(list.Select(t => t.Select(c => (int)c).ToArray()).ToArray()));
+        try
+        {
+            return RunNodeOn(input);
+        }
+        finally
+        {
+            File.Delete(input);
+        }
+    }
+
+    private static JsonElement RunNodeOn(string inputPath)
+    {
         var psi = new ProcessStartInfo("node")
         {
             RedirectStandardInput = true,
@@ -60,6 +75,7 @@ public sealed class WebDatabaseBlankRuleTests
         };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "viewer-local-blank-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "viewer-local.js"));
+        psi.ArgumentList.Add(inputPath);
 
         Process proc;
         try
@@ -76,27 +92,7 @@ public sealed class WebDatabaseBlankRuleTests
         {
             var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEndAsync();
-            var json = JsonSerializer.Serialize(list.Select(t => t.Select(c => (int)c).ToArray()).ToArray());
-            try
-            {
-                proc.StandardInput.Write(json);
-                proc.StandardInput.Close();
-            }
-            catch (IOException ex)
-            {
-                // #12385: a node child that exits before it reads its input breaks the pipe, so report why it exited.
-                var exited = proc.WaitForExit(10000);
-                if (!exited)
-                {
-                    proc.Kill(entireProcessTree: true);
-                    proc.WaitForExit();
-                }
-
-                var stderr = error.Wait(5000) ? error.Result : "(stderr was not closed)";
-                Assert.Fail("the blank-rule harness closed its input before the test finished writing (" + ex.Message + "). "
-                    + (exited ? "Exit code " + proc.ExitCode : "It had not exited after 10 s and was killed")
-                    + ". stderr: " + stderr);
-            }
+            proc.StandardInput.Close();
 
             if (!proc.WaitForExit(60000))
             {
@@ -104,7 +100,7 @@ public sealed class WebDatabaseBlankRuleTests
                 Assert.Fail("the blank-rule harness did not finish in 60 s");
             }
 
-            Assert.True(proc.ExitCode == 0, "the blank-rule harness failed: " + error.Result);
+            Assert.True(proc.ExitCode == 0, "the blank-rule harness failed with exit code " + proc.ExitCode + ": " + error.Result);
             using var doc = JsonDocument.Parse(output.Result.Trim());
             return doc.RootElement.Clone();
         }
