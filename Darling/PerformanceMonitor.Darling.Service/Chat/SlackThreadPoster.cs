@@ -93,13 +93,12 @@ public sealed class SlackPostThrottle
 }
 
 /// <summary>
-/// #7656: posts into one Slack thread per request. The request post is the thread parent: it delivers to the route's bot
-/// channel and its <c>ts</c> is saved as the thread. Every other post of the request or a linked request replies in it. The
-/// once mark is written before the send, so a replayed pass or a second service on the same store posts each thing once. A
-/// practice request gets no thread and a route with no bot channel posts nothing. A 429 is the one failure whose mark is
-/// released (Slack did not take the post), and the channel is blocked in <see cref="SlackPostThrottle"/> until Retry-After
-/// ends. Every other failure keeps its mark: a timeout may have posted, and <c>channel_not_found</c> or
-/// <c>not_in_channel</c> do not improve on a retry.
+/// #7656: posts into one Slack thread per request. The request post is the thread parent: it delivers to the route's bot channel and its
+/// <c>ts</c> is saved as the thread. Every other post of the request or a linked request replies in it. The once mark is written before the
+/// send, so a replayed pass or a second service on the same store posts each thing once. A practice request gets no thread and a route with
+/// no bot channel posts nothing. A 429 is the one failure whose mark is released (Slack did not take the post), and the channel is blocked
+/// in <see cref="SlackPostThrottle"/> until Retry-After ends. Every other failure keeps its mark: a timeout may have posted, and
+/// <c>channel_not_found</c> or <c>not_in_channel</c> do not improve on a retry.
 /// </summary>
 public sealed class SlackThreadPoster
 {

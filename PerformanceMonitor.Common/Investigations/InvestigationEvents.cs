@@ -14,9 +14,8 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The request events (#6003, #5632): the investigation journal is the event log, and its rows whose <c>event</c> is one of
-/// <see cref="Kinds"/> are the events. Two readers consume them: the signed POST to the agent route and the MCP long-poll.
-/// Every other journal row (a claim, a refusal, a quiet join, a delivery mark) is audit only.
+/// The request events (#6003, #5632): journal rows whose <c>event</c> is one of <see cref="Kinds"/>. The signed POST to the
+/// agent route and the MCP long-poll read them. Every other journal row is audit only.
 /// </summary>
 public static class InvestigationEvents
 {
@@ -149,9 +148,9 @@ public static class InvestigationEvents
 
     /// <summary>
     /// The detail an event of kind <paramref name="eventKind"/> sends: only the members its kind lists, as a JSON object, or
-    /// null when none is left (or <paramref name="detailJson"/> is not a JSON object). A practice request's event
-    /// (<paramref name="practiceOf"/>, the case it replays) also carries <c>practice_of</c>, so a receiver can tell a replay from
-    /// a live request (#6003). Read by both event readers.
+    /// null when none is left (or <paramref name="detailJson"/> is not a JSON object). A practice request
+    /// (<paramref name="practiceOf"/>, the case it replays) also carries <c>practice_of</c> so a receiver can tell a replay from
+    /// a live request (#6003).
     /// </summary>
     public static string? PublicDetail(string eventKind, string? detailJson, Guid? practiceOf = null)
     {
@@ -197,9 +196,8 @@ public static class InvestigationEvents
 }
 
 /// <summary>
-/// One request event as the journal holds it (#6003): the event's own id (sent as <c>webhook-id</c>), its kind and time,
-/// the request and its route, and the journal row's detail (for <c>evidence_ready</c>, the sections to re-read).
-/// <see cref="JournalId"/> orders the rows.
+/// One request event as the journal holds it (#6003): its id (sent as <c>webhook-id</c>), kind, time, request and route, and
+/// the journal row's detail. <see cref="JournalId"/> orders the rows.
 /// </summary>
 public sealed record InvestigationEventRow(
     long JournalId, Guid EventId, string Event, DateTime EventTimeUtc, Guid RequestId, int RouteId, int ServerId,

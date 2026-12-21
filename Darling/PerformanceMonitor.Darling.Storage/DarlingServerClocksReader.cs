@@ -15,9 +15,8 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Each server's clock from its newest <c>server_properties</c> row that has an offset (with the time zone id where the store has
-/// the V134 column), keyed by server id. A server with no row is absent and its stored times are read as UTC. With a server id it
-/// reads that one server (#4766).
+/// Each server's clock from its newest <c>server_properties</c> row that has an offset, keyed by server id. A server with no row is absent
+/// and its stored times are read as UTC (#4766).
 /// </summary>
 public static class DarlingServerClocksReader
 {

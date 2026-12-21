@@ -26,9 +26,8 @@ public sealed record RuleCoverageEffect(
     int ServersGainedCount);
 
 /// <summary>
-/// Which custom alert rules a tag change affects, computed by diffing two snapshots. A rule scoped to a tag
-/// covers every server assigned to that tag or any tag under it (the same subtree rule as the alert rules'
-/// tag-member read), so one diff answers every verb: a move, an unassign, an assign and a delete.
+/// Which custom alert rules a tag change affects, computed by diffing two snapshots. A rule scoped to a tag covers every
+/// server assigned to that tag or any tag under it (the alert rules' tag-member subtree rule).
 /// </summary>
 public static class ServerTagCoverage
 {

@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// three times the autoanalyze threshold.</param>
 /// <param name="WorstTable"><c>schema.name</c> with the highest changes-to-threshold ratio, or null when none is over.</param>
 /// <param name="WorstRatio">That table's changes divided by its threshold (1.0 is where autovacuum starts), or null
-/// when the threshold is 0. Tables with a ratio sort first.</param>
+/// when the threshold is 0.</param>
 /// <param name="WorkersInUse">Autovacuum workers running now, visible to every role.</param>
 /// <param name="MaxWorkers"><c>autovacuum_max_workers</c>.</param>
 /// <param name="LongestWorkerSeconds">How long the oldest worker's current table has been in progress, or null without
@@ -26,8 +26,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// backends' query text.</param>
 /// <param name="ServerVersionNum"><c>server_version_num</c>, which decides whether raising
 /// <c>autovacuum_max_workers</c> takes a reload.</param>
-/// <param name="AutovacuumOn"><c>current_setting('autovacuum')</c>. When off, the advice is to turn it on, not to raise
-/// the cost limit or the workers.</param>
+/// <param name="AutovacuumOn"><c>current_setting('autovacuum')</c>. When off, the advice is to turn it on.</param>
 /// <param name="OnWindows">Whether <c>version()</c> names Windows (<see cref="WindowsVacuumTick.WindowsVersionPattern"/>).
 /// Windows sleeps a short cost delay a whole timer tick (#11520).</param>
 /// <param name="CostDelayMs"><c>autovacuum_vacuum_cost_delay</c>, or <c>vacuum_cost_delay</c> when it is -1. Null when

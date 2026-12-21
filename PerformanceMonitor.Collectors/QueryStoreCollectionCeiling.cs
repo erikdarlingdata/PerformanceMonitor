@@ -12,17 +12,13 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The longest a stored Query Store row's <c>collection_time</c> can trail its interval's start (#8570), the bound the
-/// raw Query Store reads in Darling and Lite place their <c>collection_time</c> ceiling on: one interval at the longest
-/// <c>INTERVAL_LENGTH_MINUTES</c> (a day), plus <see cref="WatermarkPolicy.MaxCatchup"/>, plus
+/// The longest a stored Query Store row's <c>collection_time</c> can trail its interval's start (#8570): one interval at
+/// the longest <c>INTERVAL_LENGTH_MINUTES</c> (a day), plus <see cref="WatermarkPolicy.MaxCatchup"/>, plus
 /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/>, rounded up to whole hours.
-/// <para>The live read keeps intervals with <c>end_time &gt; @cutoff_time</c>, the clamped watermark
-/// (<see cref="WatermarkPolicy.ClampCatchup"/>) or W - L when the read looks back and no clamp fired
-/// (<see cref="QueryStoreReplicaRouting.ComputeCutoff"/>), so a live row is collected less than the cap plus L after
-/// its interval ends. A backfill slice spans at most <see cref="QueryStoreBackfillState.MaxSliceSpan"/> and stamps its
-/// ceiling as <c>collection_time</c>, so the same holds. An outage does not widen the bound: the clamp drops the backlog
-/// from the live read and backfill collects it at backdated times. Both compared values are stored ones, so clock skew
-/// adds nothing.</para>
+/// <para>The live read keeps intervals with <c>end_time &gt; @cutoff_time</c> (<see cref="WatermarkPolicy.ClampCatchup"/>,
+/// or W - L when looking back, <see cref="QueryStoreReplicaRouting.ComputeCutoff"/>). A backfill slice spans at most
+/// <see cref="QueryStoreBackfillState.MaxSliceSpan"/> and stamps its ceiling as <c>collection_time</c>. An outage does not
+/// widen the bound, and clock skew adds nothing because both compared values are stored ones.</para>
 /// </summary>
 public static class QueryStoreCollectionCeiling
 {

@@ -25,11 +25,9 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The PerfCast maintenance job tags (#10527). <c>get_maintenance_jobs</c> lists a server's tagged Agent jobs with their
-/// maintenance window projection, <c>set_maintenance_job</c> tags one with its kind and the server-local time it must finish
-/// by, and <c>remove_maintenance_job</c> removes a tag. All run <see cref="PerfCastMaintenanceJobStore"/>. The writes are served
-/// only with <c>mcp.allowWrites</c>, take the actor from the token (<see cref="DarlingMcpServerActionTools.ActorOf"/>), and are
-/// on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: a tag decides which jobs PerfCast projects.
+/// The PerfCast maintenance job tags (#10527): <c>get_maintenance_jobs</c>, <c>set_maintenance_job</c> and <c>remove_maintenance_job</c>,
+/// over <see cref="PerfCastMaintenanceJobStore"/>. The writes need <c>mcp.allowWrites</c> and are on
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: a tag decides which jobs PerfCast projects.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPerfCastMaintenanceTools

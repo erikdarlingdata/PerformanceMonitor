@@ -18,11 +18,9 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9055: what a page latch wait in get_active_queries is on, answered from the store alone. The request's own stored plan names the
-/// indexes it touches, and the newest daily index snapshot (<c>v_index_object_stats</c>) ranks them by page latch waits. The page
-/// kind, plan pick and fallback are <see cref="PageLatchResource"/>, shared with Lite. The extra reads run only for a page that
-/// holds a page latch wait: one for the plans (through <see cref="DarlingStoredPlanReader"/>, so the statement filter applies), one
-/// for the index snapshot rows, plus the snapshot time probe <c>get_object_locking</c> uses.
+/// #9055: what a page latch wait in get_active_queries is on, answered from the store alone: the request's stored plan names the
+/// indexes, and the newest daily index snapshot (<c>v_index_object_stats</c>) ranks them. The page kind, plan pick and fallback are
+/// <see cref="PageLatchResource"/>, shared with Lite. The extra reads run only for a page that holds a page latch wait.
 /// </summary>
 internal static class DarlingPageLatchReader
 {

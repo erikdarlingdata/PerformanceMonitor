@@ -33,9 +33,9 @@ internal sealed record ChangeWatchRestart(
     DateTime DatedUtc, DateTime StartUtc, DateTime SeenUtc, long? MemoryBeforeMb, long? MemoryAfterMb, int? CoresBefore, int? CoresAfter)
 {
     /// <summary>
-    /// Stable per restart, so a later pass records it once. It is the start time, not the date: a read from a different baseline
-    /// of a target whose answering node alternates holds the snapshot with the newest start time before its baseline, so the
-    /// start time stays under the high-water mark however it wobbles between reads.
+    /// Stable per restart, so a later pass records it once. It is the start time, not the date: a read from a different baseline of a target
+    /// whose answering node alternates holds the snapshot with the newest start time before its baseline, so the start time stays under the
+    /// high-water mark however it wobbles between reads.
     /// </summary>
     public string Key => ChangeWatchRestarts.Kind + ":" + ChangeWatchPass.Stamp(StartUtc);
 
@@ -67,9 +67,8 @@ internal sealed record ChangeWatchRestart(
     internal static string Minute(DateTime time) => time.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The share of the earlier memory figure, in percent, a move must reach to be a resize. <c>physical_memory_mb</c> is the
-    /// OS-visible memory, which a guest whose hypervisor balloons moves by a few MB with no resize. Any change in core count
-    /// is a resize.
+    /// The share of the earlier memory figure, in percent, a move must reach to be a resize. <c>physical_memory_mb</c> is the OS-visible
+    /// memory, which a guest whose hypervisor balloons moves by a few MB with no resize. Any change in core count is a resize.
     /// </summary>
     internal const long ResizeMemoryPercent = 1;
 
@@ -96,9 +95,9 @@ internal sealed record ChangeWatchRestart(
 }
 
 /// <summary>
-/// #10253: memory or cores moved between two <c>server_properties</c> snapshots with the SAME start time, a resize with no
-/// restart (a hot add). It is dated at the capture that first showed it, and a watch holding only it records and measures
-/// but opens no request. A resize that came with a restart is named in the restart's text instead.
+/// #10253: memory or cores moved between two <c>server_properties</c> snapshots with the same start time, a resize with no restart (a hot
+/// add). It is dated at the capture that first showed it, and a watch holding only it records and measures but opens no request. A resize
+/// that came with a restart is named in the restart's text instead.
 /// </summary>
 /// <param name="SeenUtc">The capture time of the first snapshot that showed the new memory or cores.</param>
 internal sealed record ChangeWatchResize(DateTime SeenUtc, long? MemoryBeforeMb, long? MemoryAfterMb, int? CoresBefore, int? CoresAfter)
@@ -113,10 +112,9 @@ internal sealed record ChangeWatchResize(DateTime SeenUtc, long? MemoryBeforeMb,
 }
 
 /// <summary>
-/// #10253: reads the restarts of a SQL Server target from the <c>server_properties</c> snapshots, for Change Watch only. The
-/// collector writes one snapshot on connect and one when a run sees the start time move (#10166), so two snapshots with
-/// different start times bracket a restart. A watch whose compared windows hold one does not compare across it
-/// (<see cref="ChangeWatchEvaluator"/>).
+/// #10253: reads the restarts of a SQL Server target from the <c>server_properties</c> snapshots, for Change Watch only. The collector
+/// writes one snapshot on connect and one when a run sees the start time move (#10166), so two snapshots with different start times bracket
+/// a restart. A watch whose compared windows hold one does not compare across it (<see cref="ChangeWatchEvaluator"/>).
 /// </summary>
 internal static class ChangeWatchRestarts
 {
@@ -130,21 +128,20 @@ internal static class ChangeWatchRestarts
     internal static bool IsInstanceEvent(string kind) => kind is Kind or ResizeKind;
 
     /// <summary>
-    /// How far after its own capture a snapshot's start time may be and still be read as a start. The SQL Server host and the
-    /// service keep two clocks, so a start seconds ahead is skew. A start further ahead is a wrong clock and every read leaves
-    /// that snapshot out (<see cref="StartsAfterCapture"/>, <see cref="PlausibleStartSql"/>).
+    /// How far after its own capture a snapshot's start time may be and still be read as a start. The SQL Server host and the service keep
+    /// two clocks, so a start seconds ahead is skew. A start further ahead is a wrong clock and every read leaves that snapshot out
+    /// (<see cref="StartsAfterCapture"/>, <see cref="PlausibleStartSql"/>).
     /// </summary>
     internal static readonly TimeSpan FutureStartTolerance = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// The one rule that leaves out a snapshot from a wrong clock, as a SQL condition over the <c>server_properties</c> row named
-    /// <paramref name="alias"/>: its start time, taken to UTC through the offset of its own capture, is no later than the capture
-    /// by more than <see cref="FutureStartTolerance"/>. <see cref="StartsAfterCapture"/> is the same rule through the snapshot's
-    /// zone, which <see cref="Diff"/> and <see cref="DiffResizes"/> keep as the exact check. They differ only for a start within
-    /// an hour of a clock change: after a fall-back the SQL reads the start one offset step (an hour) late, so a restart whose
-    /// first capture lands within about 55 minutes after it is left out of the SQL read until the daily recapture. The watch's
-    /// start-time check reads that as a move with no snapshot (<see cref="ChangeWatchEvaluator.CheckStartTimeAfterWindowAsync"/>),
-    /// so the watch waits and is not compared across that restart.
+    /// <paramref name="alias"/>: its start time, taken to UTC through the offset of its own capture, is no later than the capture by more than
+    /// <see cref="FutureStartTolerance"/>. <see cref="StartsAfterCapture"/> is the same rule through the snapshot's zone, which
+    /// <see cref="Diff"/> and <see cref="DiffResizes"/> keep as the exact check. They differ only for a start within an hour of a clock
+    /// change: after a fall-back the SQL reads the start one offset step late, so a restart whose first capture lands within about 55 minutes
+    /// after it is left out of the SQL read until the daily recapture. The watch's start-time check reads that as a move with no snapshot
+    /// (<see cref="ChangeWatchEvaluator.CheckStartTimeAfterWindowAsync"/>), so the watch waits and is not compared across that restart.
     /// </summary>
     internal static string PlausibleStartSql(string alias) =>
         alias + ".sqlserver_start_time - make_interval(mins => coalesce(" + alias + ".utc_offset_minutes, 0)) <= " + alias + ".collection_time + make_interval(secs => "
@@ -172,9 +169,8 @@ ORDER BY p.collection_time";
         DateTime CollectionTime, DateTime StartLocal, long? PhysicalMemoryMb, int? CpuCount, int? UtcOffsetMinutes, string? TimeZoneId);
 
     /// <summary>
-    /// Whether two snapshots show the same instance: start times within <see cref="ObjectUsageWindow.StartTimeTolerance"/>. The
-    /// server computes <c>sqlserver_start_time</c> from its tick counter, so it wobbles by a fraction of a second between reads
-    /// of one instance (the object usage stepper reads it the same way).
+    /// Whether two snapshots show the same instance: start times within <see cref="ObjectUsageWindow.StartTimeTolerance"/>. The server
+    /// computes <c>sqlserver_start_time</c> from its tick counter, so it wobbles by a fraction of a second between reads of one instance.
     /// </summary>
     internal static bool SameInstance(Snapshot previous, Snapshot current) =>
         (current.StartLocal - previous.StartLocal).Duration() <= ObjectUsageWindow.StartTimeTolerance;
@@ -184,23 +180,21 @@ ORDER BY p.collection_time";
         ServerClock.Resolve(snapshot.TimeZoneId, snapshot.UtcOffsetMinutes).ToUtc(snapshot.StartLocal);
 
     /// <summary>
-    /// Whether the snapshot's start time is later than its own capture by more than <see cref="FutureStartTolerance"/>: an
-    /// instance cannot start after the capture that shows it, so the clock is wrong. <see cref="Diff"/> and
-    /// <see cref="DiffResizes"/> leave such a snapshot out. <see cref="PlausibleStartSql"/> is the same rule in SQL, through the
+    /// Whether the snapshot's start time is later than its own capture by more than <see cref="FutureStartTolerance"/>: an instance cannot
+    /// start after the capture that shows it, so the clock is wrong. <see cref="PlausibleStartSql"/> is the same rule in SQL, through the
     /// offset instead of the zone (they differ only within an hour of a clock change).
     /// </summary>
     internal static bool StartsAfterCapture(Snapshot snapshot) => StartUtc(snapshot) - snapshot.CollectionTime > FutureStartTolerance;
 
     /// <summary>
-    /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time is later than
-    /// the newest start time any earlier snapshot of the read held (by more than
-    /// <see cref="ObjectUsageWindow.StartTimeTolerance"/>). A start time not past that high-water mark is an instance already
-    /// seen, such as the other node of a target whose listener answers from either replica, so the alternation A, B, A, B
-    /// records at most one restart. <c>server_properties</c> does not record which node answered. The decision uses the start
-    /// time as the server wrote it (<see cref="SameInstance"/>), never its UTC, because a clock change moves the UTC of one
-    /// unchanged local start. UTC is used only to date the restart: at the start when it falls after the previous snapshot and
-    /// no later than this one, else at this snapshot's capture. A snapshot whose start is later than its capture by more than
-    /// <see cref="FutureStartTolerance"/> shows a wrong clock and is left out: no restart, and no raise of the mark.
+    /// The restarts between consecutive <paramref name="snapshots"/>, oldest first: each snapshot whose start time is later than the newest
+    /// start time any earlier snapshot of the read held (by more than <see cref="ObjectUsageWindow.StartTimeTolerance"/>). A start time not
+    /// past that high-water mark is an instance already seen, such as the other node of a target whose listener answers from either replica,
+    /// so the alternation A, B, A, B records at most one restart. The decision uses the start time as the server wrote it
+    /// (<see cref="SameInstance"/>), never its UTC, because a clock change moves the UTC of one unchanged local start. UTC only dates the
+    /// restart: at the start when it falls after the previous snapshot and no later than this one, else at this snapshot's capture. A
+    /// snapshot whose start is later than its capture by more than <see cref="FutureStartTolerance"/> is left out: no restart, no raise of
+    /// the mark.
     /// </summary>
     internal static List<ChangeWatchRestart> Diff(IReadOnlyList<Snapshot> snapshots)
     {
@@ -236,9 +230,9 @@ ORDER BY p.collection_time";
     }
 
     /// <summary>
-    /// The resizes between consecutive <paramref name="snapshots"/> that held the SAME start time, oldest first: memory or cores
-    /// moved with no restart (a hot add), dated at the capture that first showed it. A pair with different start times is a
-    /// restart (<see cref="Diff"/>), which names the resize in its own text, so a resize is never recorded beside it.
+    /// The resizes between consecutive <paramref name="snapshots"/> that held the same start time, oldest first: memory or cores moved with
+    /// no restart (a hot add), dated at the capture that first showed it. A pair with different start times is a restart
+    /// (<see cref="Diff"/>), which names the resize in its own text.
     /// </summary>
     internal static List<ChangeWatchResize> DiffResizes(IReadOnlyList<Snapshot> snapshots)
     {
@@ -266,11 +260,10 @@ ORDER BY p.collection_time";
     }
 
     /// <summary>
-    /// The restarts the snapshots captured up to <paramref name="upTo"/> show, read from the snapshot at or before
-    /// <paramref name="after"/> and the one with the newest start time at or before it (<see cref="SnapshotsSql"/>), so one
-    /// restart has one key whatever the wobble of its start time between reads. The caller filters by
-    /// <see cref="ChangeWatchRestart.SeenUtc"/> or <see cref="ChangeWatchRestart.DatedUtc"/>. A server with no snapshot that
-    /// holds a start time has none.
+    /// The restarts the snapshots captured up to <paramref name="upTo"/> show, read from the snapshot at or before <paramref name="after"/>
+    /// and the one with the newest start time at or before it (<see cref="SnapshotsSql"/>), so one restart has one key whatever the wobble of
+    /// its start time between reads. The caller filters by <see cref="ChangeWatchRestart.SeenUtc"/> or
+    /// <see cref="ChangeWatchRestart.DatedUtc"/>.
     /// </summary>
     internal static async Task<List<ChangeWatchRestart>> ReadAsync(
         NpgsqlDataSource source, int serverId, DateTime after, DateTime upTo, int commandTimeoutSeconds, CancellationToken cancellationToken)

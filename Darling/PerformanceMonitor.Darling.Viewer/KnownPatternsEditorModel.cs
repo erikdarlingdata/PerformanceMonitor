@@ -15,9 +15,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The known-pattern editor's form logic (#6334), apart from the WPF dialog so a refused save is testable: the text boxes in,
-/// a <see cref="KnownPatternInput"/> or the refusal text out. Note, window, zone and server refusals are the shared
-/// <see cref="KnownPatternInput.Validate"/> text.
+/// The known-pattern editor's form logic (#6334), apart from the WPF dialog so a refused save is testable. Note, window, zone
+/// and server refusals are the shared <see cref="KnownPatternInput.Validate"/> text.
 /// </summary>
 public static class KnownPatternsEditorModel
 {

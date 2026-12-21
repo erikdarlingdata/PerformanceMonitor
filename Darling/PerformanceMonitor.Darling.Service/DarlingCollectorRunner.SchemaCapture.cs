@@ -61,9 +61,9 @@ public sealed partial class DarlingCollectorRunner
     internal void UnsettleSchemaSession(int serverId) => _schemaSessionSettled.TryRemove(serverId, out _);
 
     /// <summary>
-    /// When the schema pass last started each database's work, by server and database name (#7643). The pass orders its
-    /// databases by this and the stored "seen in scope" stamp, oldest first, so a database whose read fails every pass still
-    /// goes to the back once tried. Process-only: after a restart the stored stamps alone order the databases.
+    /// When the schema pass last started each database's work, by server and database name (#7643). The pass orders its databases by this
+    /// and the stored "seen in scope" stamp, oldest first, so a database whose read fails every pass still goes to the back once tried.
+    /// Process-only: after a restart the stored stamps alone order the databases.
     /// </summary>
     private readonly ConcurrentDictionary<(int ServerId, string Database), DateTime> _schemaAttempts = new();
 

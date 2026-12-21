@@ -12,9 +12,7 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// The text of the notice a new action proposal sends to its request's route (#7109): the kind of action, the server and a link to the proposal in
-/// the web, and nothing an agent wrote (no statement, reason or target). When nobody can approve it also carries the sentence the route page and the
-/// agent's answer carry.
+/// The text of the notice a new action proposal sends to its request's route (#7109). It carries nothing an agent wrote.
 /// </summary>
 public static class ProposalNotice
 {

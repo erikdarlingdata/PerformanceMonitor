@@ -24,9 +24,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Opens a practice request replaying the judged case <paramref name="sourceRequestId"/> (a request with a report and feedback),
-    /// journaled as opened by the signed-in person. The result's outcome says why a case was not opened (unknown, already a practice
-    /// request, no report, no feedback, or a live practice request exists). A read-only seat's 42501 is <see cref="ViewerReadOnlyException"/>
-    /// and a store below V191 is a <see cref="ViewerSchemaSkewException"/>.
+    /// journaled as opened by the signed-in person. The result's outcome says why a case was not opened. A read-only seat's 42501 is
+    /// <see cref="ViewerReadOnlyException"/> and a store below V191 is a <see cref="ViewerSchemaSkewException"/>.
     /// </summary>
     public async Task<InvestigationPracticeResult> OpenInvestigationPracticeAsync(
         Guid sourceRequestId, string login, CancellationToken cancellationToken = default)

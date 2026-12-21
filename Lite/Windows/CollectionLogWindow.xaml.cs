@@ -52,18 +52,15 @@ namespace PerformanceMonitorLite.Windows
 
         /// <summary>
         /// One load of the drill (#4966): the collector's runs, the start of the window they were read over, and the window-floor
-        /// probe's answer over that window (null when the server's log has nothing to report on or the probe failed). Kept apart
-        /// from the banner so the load runs off the UI thread.
+        /// probe's answer over that window (null when the server's log has nothing to report on or the probe failed).
         /// </summary>
         internal sealed record DrillRead(List<CollectionLogRow> Rows, DateTime StartUtc, DateTime? Floor);
 
         /// <summary>
-        /// The drill's read and the probe behind its "Showing since" note, over the trailing week (#4966): one collector's runs
-        /// (<see cref="LocalDataService.GetCollectionLogByCollectorAsync"/>) and the probe the server tab's Collection Log grid
-        /// asks (<c>QueryWindowRelation.CollectionLog</c>, <see cref="LocalDataService.GetQueryWindowFloorAsync"/>). The probe
-        /// reads the server's log, never the collector's own first run, so a collector that started late in a week the server's
-        /// log covers says nothing. The read has no row cap, so only the coverage rule applies. <paramref name="asOfUtc"/> is
-        /// the window's end, null for now.
+        /// The drill's read and the probe behind its "Showing since" note, over the trailing week (#4966): one collector's runs and
+        /// the probe the server tab's Collection Log grid asks (<c>QueryWindowRelation.CollectionLog</c>). The probe reads the
+        /// server's log, never the collector's own first run, so a collector that started late in a week the server's log covers
+        /// says nothing. <paramref name="asOfUtc"/> is the window's end, null for now.
         /// </summary>
         internal static Task<DrillRead> ReadDrillAsync(LocalDataService dataService, int serverId, string collectorName, DateTime? asOfUtc = null) =>
             ReadDrillAsync(
@@ -73,11 +70,9 @@ namespace PerformanceMonitorLite.Windows
                 asOfUtc);
 
         /// <summary>
-        /// The drill's load over passed-in steps, so a test drives a throwing probe and records each step's window. The window
-        /// is worked out once, the end from <paramref name="asOfUtc"/> or one clock reading and the start a week before, and goes
-        /// to both steps so the rows and the note agree. The probe goes through
-        /// <see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>: a throwing probe is logged and answers null, which shows no note
-        /// and costs the grid no rows.
+        /// The drill's load over passed-in steps, so a test drives a throwing probe. The window is worked out once and goes to both
+        /// steps so the rows and the note agree. The probe goes through <see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>: a
+        /// throwing probe is logged and answers null, which shows no note and costs the grid no rows.
         /// </summary>
         internal static async Task<DrillRead> ReadDrillAsync(
             Func<DateTime, DateTime, Task<List<CollectionLogRow>>> readRuns,
@@ -92,10 +87,8 @@ namespace PerformanceMonitorLite.Windows
 
         /// <summary>
         /// Words the note on <paramref name="banner"/> from a load by the tab's banner rule
-        /// (<see cref="ServerTab.ApplyWindowFloorToBanner"/>, with its 90-minute slack for a first collection landing just after
-        /// the window starts), in the zone this window's grid prints its times in (<c>CollectionHealthTime.Zone</c>). A floor at
-        /// or before the start, a quiet start, a failed probe and a week with no run all hide it. Runs on the UI thread after the
-        /// rows are bound.
+        /// (<see cref="ServerTab.ApplyWindowFloorToBanner"/>, with its 90-minute slack), in the zone this window's grid prints its
+        /// times in. A floor at or before the start, a quiet start, a failed probe and a week with no run all hide it.
         /// </summary>
         internal static void ShowDrillDataStart(TextBlock banner, DrillRead read, ServerClock? clock) =>
             ServerTab.ApplyWindowFloorToBanner(banner, read.Floor, read.StartUtc, CollectionHealthTime.Zone(clock));

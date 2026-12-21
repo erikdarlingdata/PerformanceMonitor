@@ -21,8 +21,7 @@ namespace PerformanceMonitorLite.Analysis;
 /// <summary>
 /// #5558: resolves <see cref="AnalysisContext.SecondaryReplicaDatabases"/> from the store's <c>ag_replica_states</c> and
 /// <c>ag_database_replica_states</c> snapshots at or before the pass's window end, so an AsOf pass and each compare_analysis
-/// window use the role at THAT time. <see cref="AgReplicaScope"/> decides, this class only reads the rows. Every failure is
-/// "skip nothing".
+/// window use the role at THAT time. <see cref="AgReplicaScope"/> decides. Every failure is "skip nothing".
 /// </summary>
 internal static class SecondaryReplicaScope
 {

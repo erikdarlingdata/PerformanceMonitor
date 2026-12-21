@@ -15,16 +15,13 @@ namespace PerformanceMonitor.Notifications;
 /// <summary>
 /// The recurring schedule of a Darling mute rule (#7040): days of the week, a daily start and end time, and the IANA time zone
 /// those times are read in. The one home of the day-mask encoding, day-name parsing, zone normalisation, in-window test and
-/// next-window search, so the MCP tools, web routes, Viewer and SQL readers agree. Pure: no clock, no I/O beyond the OS
-/// time-zone database.
+/// next-window search. Pure: no clock, no I/O beyond the OS time-zone database.
 ///
-/// <para>Days are a bit mask, bit n set for <see cref="DayOfWeek"/> value n (Sunday = bit 0); a null mask is every day. A window
-/// that crosses midnight (start later than end) belongs to the day it starts on, so "Friday 22:00 to 02:00" covers Friday night
-/// into Saturday morning.</para>
+/// <para>Days are a bit mask, bit n set for <see cref="DayOfWeek"/> value n (Sunday = bit 0), and a null mask is every day. A
+/// window that crosses midnight belongs to the day it starts on, so "Friday 22:00 to 02:00" covers Friday night into Saturday.</para>
 ///
 /// <para>Times are wall-clock times in the rule's zone. Across a daylight-saving change the window is the same wall-clock span:
-/// when clocks go back a 01:30-02:30 window covers the repeated hour twice, and when they go forward the skipped hour is
-/// absent.</para>
+/// when clocks go back a 01:30-02:30 window covers the repeated hour twice, and when they go forward the skipped hour is absent.</para>
 /// </summary>
 public static class MuteRecurrence
 {

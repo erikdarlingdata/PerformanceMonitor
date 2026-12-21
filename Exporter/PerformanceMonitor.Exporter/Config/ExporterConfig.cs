@@ -4,8 +4,7 @@ namespace PerformanceMonitor.Exporter;
 
 /// <summary>
 /// The exporter's JSON config (`config_version` 1): plain immutable records that <see cref="ConfigLoader"/> builds and validates.
-/// `Destination` stays a raw <see cref="JsonElement"/> because the uploader owns its keys. The `run` verb reads the family, schedule,
-/// memory-guard, restart-delay, retention and post-run sections.
+/// `Destination` stays a raw <see cref="JsonElement"/> because the uploader owns its keys.
 /// </summary>
 public sealed record ExporterConfig(
     int ConfigVersion,

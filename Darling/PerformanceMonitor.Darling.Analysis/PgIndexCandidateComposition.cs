@@ -20,11 +20,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
 /// #12277: the one composition of the index candidates, shared by <c>get_pg_index_candidates</c> and the Viewer's Index candidates panel so the
-/// two cannot drift. It reads the two sources (sampled <c>pg_qualstats</c> predicates, foreign keys with no index), the stored indexes and the
-/// write rate of the tables they name, names the state each source read in, and ranks with <see cref="PgIndexCandidates.Build"/>. Only the way a
-/// source that returned no rows is told apart (an engine that does not collect it, a setup step in the way, a clean run that found nothing, or
-/// no clean run) differs between callers: it needs the service's envelope helpers, which the Viewer cannot reference, so each passes its own
-/// <see cref="MissResolver"/>.
+/// two cannot drift. Only the way a source with no rows is told apart differs: it needs the service's envelope helpers, which the Viewer cannot
+/// reference, so each caller passes its own <see cref="MissResolver"/>.
 /// </summary>
 public static class PgIndexCandidateComposition
 {

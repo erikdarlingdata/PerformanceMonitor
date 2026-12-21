@@ -10,10 +10,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// V366 (#12021): <c>collect.servers.is_in_recovery</c>, the PostgreSQL read-replica fact the connector probes with
-/// <c>pg_is_in_recovery()</c>. Four collectors do not run in recovery (<c>AppliesTo =&gt; !IsInRecovery</c>), and the readiness read
-/// counted them as waiting on a reader for ever. Nullable, no default, no backfill: NULL means no connect has reported the role
-/// yet and the collectors stay due. Only <c>true</c> takes them out. The registry upsert writes it on every probe of a PostgreSQL
-/// target, so a failover moves it. An older build ignores the column.
+/// <c>pg_is_in_recovery()</c>. Four collectors do not run in recovery (<c>AppliesTo =&gt; !IsInRecovery</c>). Nullable, no
+/// default, no backfill: NULL means no connect has reported the role yet and the collectors stay due. Only <c>true</c> takes
+/// them out. The registry upsert writes it on every probe, so a failover moves it.
 /// </summary>
 public static class ServersIsInRecovery
 {

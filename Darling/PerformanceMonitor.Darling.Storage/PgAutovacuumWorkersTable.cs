@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V379 (#12132): <c>collect.pg_autovacuum_workers</c>, one row per running autovacuum worker per one-minute sample (one row with a NULL
-/// pid when none runs), with the worker's vacuum progress and the sample's worker count against <c>autovacuum_max_workers</c>. A new empty
-/// table, so an older build never reads it. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
+/// V379 (#12132): <c>collect.pg_autovacuum_workers</c>, one row per running autovacuum worker per one-minute sample (a NULL
+/// pid when none runs). The CREATE text is what <c>PgSchemaGenerator</c> emits, which
 /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgAutovacuumWorkersTable

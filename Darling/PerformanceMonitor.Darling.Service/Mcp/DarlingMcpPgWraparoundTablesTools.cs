@@ -24,9 +24,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12133: <c>get_pg_wraparound_tables</c>, the relations that hold each database's wraparound floor. A STORED read of the hourly <c>pg_wraparound_tables</c>
-/// collector through <see cref="DarlingPgWraparoundTablesReader"/>. Separate from <c>get_pg_wraparound_risk</c>, a per-database series judged over a window:
-/// joining them would carry up to 20 relations per database through a read that answers one row per database.
+/// #12133: <c>get_pg_wraparound_tables</c>, the relations that hold each database's wraparound floor, through
+/// <see cref="DarlingPgWraparoundTablesReader"/>. Kept apart from <c>get_pg_wraparound_risk</c>, which answers one row per database.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgWraparoundTablesTools

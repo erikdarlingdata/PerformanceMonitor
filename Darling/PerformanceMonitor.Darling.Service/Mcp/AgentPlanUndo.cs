@@ -32,11 +32,8 @@ public sealed record AgentPlanUndoArguments(
 public static class AgentPlanUndoBuilder
 {
     /// <summary>
-    /// The undo of a made change, or null when there is nothing to put back. <paramref name="force"/> true is a force of
-    /// <paramref name="planId"/>. With no plan forced before, the undo unforces it. With another plan P forced before, the
-    /// undo forces P again (an AUTO force of P becomes a manual one, and the note says so). Forcing the already-forced plan
-    /// is blocked before the write, so it has no undo. An unforce is undone by forcing the same plan, with the same AUTO
-    /// note when <paramref name="forcedBeforeType"/> (on an unforce, the plan's own type) says so.
+    /// The undo of a made change, or null when there is nothing to put back. Forcing the already-forced plan is blocked before the
+    /// write, so it has no undo. An AUTO force of a plan that is undone becomes a manual one, and the note says so.
     /// </summary>
     public static AgentPlanUndo? For(bool force, string serverName, string databaseName, long queryId, long planId, long? forcedBeforePlanId, string? forcedBeforeType)
     {

@@ -17,7 +17,7 @@ public sealed record SchemaChangedItem(string Name, IReadOnlyList<string> Fields
 
 /// <summary>
 /// #7643: what differs between two versions of an object, by name. A trigger whose events or INSTEAD OF flag changed is
-/// reported as removed and added. <see cref="PropertiesChanged"/> excludes the view text, which is <see cref="ViewTextChanged"/>.
+/// reported as removed and added. <see cref="PropertiesChanged"/> excludes the view text (<see cref="ViewTextChanged"/>).
 /// With no <c>before</c>, everything in <c>after</c> counts as added.
 /// </summary>
 public sealed class SchemaObjectDiff

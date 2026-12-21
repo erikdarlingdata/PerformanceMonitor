@@ -24,9 +24,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12100: <c>get_pg_host_stats</c>, the host CPU, memory, load average and free disk of a self-hosted PostgreSQL server, from the stored
-/// <c>pg_host_stats</c> collector through <see cref="DarlingPgHostStatsReader"/>. The collector needs the optional <c>system_stats</c> extension: without
-/// it (or its grants) the answer is <c>precondition</c>, and Aurora answers <c>not_collected</c>.
+/// #12100: <c>get_pg_host_stats</c>, the host CPU, memory, load and free disk of a self-hosted PostgreSQL server, through
+/// <see cref="DarlingPgHostStatsReader"/>. Needs the optional <c>system_stats</c> extension (else <c>precondition</c>). Aurora answers <c>not_collected</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgHostStatsTools

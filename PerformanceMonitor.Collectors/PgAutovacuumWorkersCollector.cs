@@ -15,29 +15,22 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The autovacuum workers running on a PostgreSQL server right now and how far each has got (#12132). A worker can stay on
-/// one huge table for hours while the rest of the schedule waits, which the hourly table sample (<c>pg_autovacuum_stats</c>)
-/// cannot show. One server-level statement reads <c>pg_stat_activity</c> for the workers and <c>pg_stat_progress_vacuum</c>
-/// for their progress, every minute.
-///
+/// The autovacuum workers running on a PostgreSQL server right now and how far each has got (#12132). A worker can stay on one huge
+/// table for hours while the rest of the schedule waits, which the hourly table sample (<c>pg_autovacuum_stats</c>) cannot show.
+/// One server-level statement reads <c>pg_stat_activity</c> for the workers and <c>pg_stat_progress_vacuum</c> for their progress,
+/// every minute.
 /// <para>One row per running worker, and one row when none runs. Every row carries the sample's <c>workers_running</c> and
-/// <c>max_workers</c> (<c>autovacuum_max_workers</c>), and a sample with no worker is one row with a NULL <c>pid</c>, so the
-/// read can tell "autovacuum idle" from "no sample". A worker that only analyzes has no progress row, so its phase and block
-/// counts are NULL and <c>is_analyze</c> is true.</para>
-///
-/// <para>The relation name comes from the worker's own activity text (<c>autovacuum: VACUUM schema.table</c>), because
-/// <c>pg_class</c> answers only for the connected database and a worker can be in any of them. <c>relid</c> is stored beside
-/// it. Only the relation name and whether the text says <c>to prevent wraparound</c> (the run a conflicting lock request
-/// cannot cancel) are stored, not the text.</para>
-///
-/// <para>Without <c>pg_monitor</c> (or <c>pg_read_all_stats</c>) PostgreSQL does not deny the read: <c>backend_type</c> is NULL
-/// for every backend that is not the login's own, so a count would be a false zero. <c>readable</c> is stamped on every row
-/// off <c>pg_has_role</c>, and the read answers <c>precondition</c> naming the grant when it is false.</para>
-///
+/// <c>max_workers</c>, and a sample with no worker is one row with a NULL <c>pid</c>, so the read can tell "autovacuum idle" from
+/// "no sample". A worker that only analyzes has no progress row, so its phase and block counts are NULL and <c>is_analyze</c> is true.</para>
+/// <para>The relation name comes from the worker's own activity text (<c>autovacuum: VACUUM schema.table</c>), because <c>pg_class</c>
+/// answers only for the connected database and a worker can be in any of them. <c>relid</c> is stored beside it. Only the relation name
+/// and whether the text says <c>to prevent wraparound</c> (the run a conflicting lock request cannot cancel) are stored.</para>
+/// <para>Without <c>pg_monitor</c> (or <c>pg_read_all_stats</c>) PostgreSQL does not deny the read: <c>backend_type</c> is NULL for every
+/// backend that is not the login's own, so a count would be a false zero. <c>readable</c> is stamped on every row off
+/// <c>pg_has_role</c>, and the read answers <c>precondition</c> naming the grant when it is false.</para>
 /// <para><c>backend_type</c> is PostgreSQL 10 and later, so the collector does not run below it. PostgreSQL 17 replaced
-/// <c>max_dead_tuples</c> and <c>num_dead_tuples</c> (a count) with <c>max_dead_tuple_bytes</c> and <c>dead_tuple_bytes</c>
-/// in <c>pg_stat_progress_vacuum</c>: each pair is a typed NULL on the other side, never zero. A standby runs no autovacuum,
-/// so it is skipped.</para>
+/// <c>max_dead_tuples</c> and <c>num_dead_tuples</c> with <c>max_dead_tuple_bytes</c> and <c>dead_tuple_bytes</c> in
+/// <c>pg_stat_progress_vacuum</c>: each pair is a typed NULL on the other side, never zero. A standby runs no autovacuum, so it is skipped.</para>
 /// </summary>
 public sealed class PgAutovacuumWorkersCollector : PostgresCollectorDefinitionBase<PgAutovacuumWorkersCollector.Row>
 {

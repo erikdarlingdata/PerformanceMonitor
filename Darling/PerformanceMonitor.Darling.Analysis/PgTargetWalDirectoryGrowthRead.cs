@@ -15,11 +15,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12097: the decision behind <see cref="PgTargetFactKeys.WalDirectoryGrowth"/>. It takes the oldest and newest
-/// <c>pg_disk_usage</c> row of the window, the rows <c>get_pg_disk_usage</c> measures <c>disk.wal.growth_bytes</c> between. It
-/// fires when the directory grew by <see cref="PgTargetAdvice.WalGrowthMinBytes"/> and
-/// <see cref="PgTargetAdvice.WalGrowthMinFraction"/> of its start. A snapshot the role could not read (no
-/// <c>pg_ls_waldir()</c> grant) has no size and never fires.
+/// #12097: the decision behind <see cref="PgTargetFactKeys.WalDirectoryGrowth"/>. It takes the oldest and newest <c>pg_disk_usage</c> row of
+/// the window, the rows <c>get_pg_disk_usage</c> measures <c>disk.wal.growth_bytes</c> between. It fires when the directory grew by
+/// <see cref="PgTargetAdvice.WalGrowthMinBytes"/> and <see cref="PgTargetAdvice.WalGrowthMinFraction"/> of its start. A snapshot the role
+/// could not read (no <c>pg_ls_waldir()</c> grant) has no size and never fires.
 /// </summary>
 public static class PgTargetWalDirectoryGrowthFinding
 {

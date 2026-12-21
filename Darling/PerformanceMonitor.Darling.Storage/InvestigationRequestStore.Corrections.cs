@@ -83,11 +83,9 @@ VALUES ($1, $2, $3, $4)";
     }
 
     /// <summary>
-    /// Appends one correction to the report of <paramref name="requestId"/> (#10245) in one transaction: lock the request
-    /// row, read the report, require its claim to be <paramref name="claimId"/>, count the corrections against
-    /// <see cref="InvestigationRules.MaxReportCorrections"/>, insert. Two calls count in turn and cannot both pass the cap.
-    /// The report row is untouched and the correction is attributed to the report's own agent. The caller has validated
-    /// <paramref name="text"/> (1 to <see cref="InvestigationRules.MaxReportCorrectionChars"/> characters).
+    /// Appends one correction to the report of <paramref name="requestId"/> (#10245). The request row is locked, so two calls
+    /// count in turn and cannot both pass <see cref="InvestigationRules.MaxReportCorrections"/>. The caller has validated
+    /// <paramref name="text"/>.
     /// </summary>
     public async Task<InvestigationCorrectionOutcome> CorrectReportAsync(Guid requestId, Guid claimId, string text, CancellationToken cancellationToken = default)
     {
@@ -139,8 +137,7 @@ VALUES ($1, $2, $3, $4)";
 
     /// <summary>
     /// <see cref="ReadCorrectionsAsync"/> for the readers that list a report beside its feedback or detail (#10245). A store
-    /// that has not run V332 has no table, so it answers no corrections: a Viewer updated before its service must keep showing
-    /// the report. Writes nothing.
+    /// without V332 has no table and answers no corrections, so a Viewer updated before its service keeps showing the report.
     /// </summary>
     public async Task<Dictionary<Guid, List<InvestigationReportCorrection>>> ReadCorrectionsOrNoneAsync(
         NpgsqlConnection connection, Guid[] requestIds, CancellationToken cancellationToken = default)

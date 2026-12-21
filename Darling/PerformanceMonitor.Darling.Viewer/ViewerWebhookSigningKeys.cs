@@ -17,8 +17,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// What the store holds for one generic webhook destination's signing key (#5998): the sealed current key, the sealed previous
-/// key kept for the rotation window, when that window ends, and the stored generic URL and proxy the key is bound to. Every
-/// text is as stored: the keys are sealed and are never opened here.
+/// key kept for the rotation window, when that window ends, and the URL and proxy the key is bound to. All sealed, never opened here.
 /// </summary>
 public sealed record ViewerSigningKeyState(string Key, string PreviousKey, DateTime? PreviousUntilUtc, string StoredUrl, string Proxy)
 {
@@ -33,9 +32,9 @@ public sealed record ViewerSigningKeyState(string Key, string PreviousKey, DateT
 }
 
 /// <summary>
-/// The words and the checks of the signing key block in Settings and in the route dialog (#5998). The block mirrors the bearer
-/// token's: a saved key reads as saved (<see cref="ViewerWebhookSealing.IsSaved"/>), and the value is never shown back. A new
-/// key is shown once, in a box the person copies from; nothing here logs it, puts it in a label after that box, or copies it.
+/// The words and the checks of the signing key block in Settings and in the route dialog (#5998). A saved key reads as saved
+/// (<see cref="ViewerWebhookSealing.IsSaved"/>) and the value is never shown back. A new key is shown once, in a box the person
+/// copies from. Nothing here logs it, puts it in a label after that box, or copies it.
 /// </summary>
 public static class ViewerWebhookSigningKeys
 {
@@ -88,8 +87,8 @@ public static class ViewerWebhookSigningKeys
 
     /// <summary>
     /// The sentence a save is refused with because it would break a key, or null when it is safe. A key is sealed for the stored
-    /// generic URL text and the settings row's generic proxy, so a changed URL text (a retyped URL is sealed again to new text),
-    /// a cleared URL or a changed proxy leaves the key unreadable to the service.
+    /// generic URL text and the settings row's generic proxy, so a changed URL text, a cleared URL or a changed proxy leaves the
+    /// key unreadable to the service.
     /// </summary>
     public static string? SaveRefusal(ViewerSigningKeyState? stored, string? newUrlText, string? newProxy, bool checkProxy)
     {

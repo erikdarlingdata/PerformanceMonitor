@@ -56,9 +56,9 @@ public sealed record ServiceStartRow(
     long? Warns30Minutes);
 
 /// <summary>
-/// One migration rung a start applied, or failed (#9415). <paramref name="Attempt"/> counts the start's tries at the ladder: a rung that failed and then applied has two rows.
-/// <paramref name="Objects"/> is how many object rows (#9438) the rung has in <c>collect.service_start_rung_objects</c>, and <paramref name="FreshInstall"/> is true when the
-/// start's ladder began on an empty store, which writes no object rows for any rung.
+/// One migration rung a start applied, or failed (#9415). <paramref name="Attempt"/> counts the start's tries at the ladder.
+/// <paramref name="Objects"/> is how many rows the rung has in <c>collect.service_start_rung_objects</c> (#9438), and
+/// <paramref name="FreshInstall"/> is true when the ladder began on an empty store, which writes no object rows.
 /// </summary>
 public sealed record ServiceStartRung(
     Guid StartId,
@@ -83,16 +83,12 @@ public sealed record ServiceStartRecord(ServiceStartRow Start, IReadOnlyList<Ser
 public sealed record ServiceBuildChange(string ServiceHost, DateTime StartedUtc, string FromBuild, string ToBuild);
 
 /// <summary>
-/// The store's record of each service start (V307, #9415): one row per start in <c>collect.service_starts</c>, one per migration rung
-/// the start tried in <c>collect.service_start_rungs</c>, and the objects each rung created, changed or dropped in
-/// <c>collect.service_start_rung_objects</c> (V311, #9438, <see cref="ServiceStartRungObjects"/>). <c>config.service_version</c> (V174)
-/// holds the version each host last reported, and this holds every start.
-///
-/// <para>The rows are written late because the migration that creates these tables is itself a rung, so the runner cannot write
-/// them as it goes. The service keeps what the runner reports in memory and writes it once the table exists.</para>
-///
-/// <para><see cref="RetentionDays"/> days, the same as the other store self-metrics tables. A start is removed when its last flush
-/// is older than that, so the running start is never removed. Its rung and object rows go with it.</para>
+/// The store's record of each service start (V307, #9415): <c>collect.service_starts</c>, <c>collect.service_start_rungs</c>
+/// and <c>collect.service_start_rung_objects</c> (V311, #9438, <see cref="ServiceStartRungObjects"/>).
+/// <para>The rows are written late because the migration that creates these tables is itself a rung. The service keeps what
+/// the runner reports in memory and writes it once the table exists.</para>
+/// <para>A start is removed <see cref="RetentionDays"/> days after its last flush, so the running start is never removed.
+/// Its rung and object rows go with it.</para>
 /// </summary>
 public static class ServiceStartHistory
 {
@@ -152,10 +148,9 @@ CREATE TABLE IF NOT EXISTS collect.service_start_rungs
 );";
 
     /// <summary>
-    /// Writes a start row, or brings the one there up to date. The previous stop is read when the row is first written, from the host's other starts,
-    /// and never changed after. The two snapshot pairs and the schema and ready columns are written once and kept: a later write that has none
-    /// leaves them. $1 id, $2 host, $3 version, $4 commit, $5 process start, $6 before, $7 after, $8 ready, $9 flush, $10 errors, $11 warns,
-    /// $12 first errors, $13 first warns, $14 errors 10m, $15 warns 10m, $16 errors 30m, $17 warns 30m (all times naive UTC).
+    /// Writes a start row, or brings the one there up to date. The previous stop is read when the row is first written and
+    /// never changed after. The snapshot pairs and the schema and ready columns are written once and kept: a later write that
+    /// has none leaves them. All times are naive UTC.
     /// </summary>
     public const string UpsertStartSql = @"
 INSERT INTO collect.service_starts AS s

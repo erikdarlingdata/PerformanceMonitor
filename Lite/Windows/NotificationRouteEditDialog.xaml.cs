@@ -22,10 +22,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// Add or edit one notification route (#5750). The dialog saves through the delegate it is given, so the store's own
-/// validation (<see cref="ArgumentException"/> for "both scopes" or "* without a scope") shows inline and the dialog stays
-/// open. A saved destination is never put in a box: the box starts with a fixed mask, and
-/// <see cref="NotificationRouteUi.ResolveSecret"/> turns it back into keep, replace or remove.
+/// Add or edit one notification route (#5750). The dialog saves through the delegate it is given, so the store's own validation
+/// (<see cref="ArgumentException"/>) shows inline and the dialog stays open. A saved destination is never put in a box: the box
+/// starts with a fixed mask and <see cref="NotificationRouteUi.ResolveSecret"/> turns it back into keep, replace or remove.
 /// </summary>
 public partial class NotificationRouteEditDialog : Window
 {
