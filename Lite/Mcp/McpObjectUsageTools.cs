@@ -101,8 +101,8 @@ public sealed class McpObjectUsageTools
                 phases.Add(tablesRead.AnsweredFrom == "chain" ? "tables from chain" : tablesRead.AnsweredFrom.StartsWith("chain", StringComparison.Ordinal) ? "tables from chain and fold" : "tables from fold", Stopwatch.GetTimestamp() - tablesStarted);
                 answeredFrom = tablesRead.AnsweredFrom;
                 var tables = tablesRead.Result;
-                var executions = await dataService.GetObjectExecutionsAsync(resolved.ServerId, database, windowStart, phases);
-                var references = await dataService.GetObjectReferencesAsync(resolved.ServerId, database, windowStart, executions, phases, scanCache);
+                /* #12402: the plan and both reads run on one connection in one transaction, so they see one snapshot of the stored sums. */
+                var (executions, references) = await dataService.ReadObjectUsageStatementsAsync(resolved.ServerId, database, windowStart, phases, scanCache);
 
                 if (tables.SnapshotCount == 0 && executions.Modules.Count == 0 && references.References.Count == 0)
                 {

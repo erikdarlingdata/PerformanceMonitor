@@ -26,9 +26,8 @@ public partial class LocalDataService
     internal const long ObjectUsageWarmMaxChars = 32_000_000;
 
     /// <summary>
-    /// The statement texts of one server over the window, one per (database, query), newest first (#9885). The text is the one
-    /// <see cref="ObjectUsageStatementsSql"/> reads for the same query, whichever database the reader asks about.
-    /// $1 server_id, $2 the window start (naive UTC).
+    /// The statement texts of one server over the window, one per (database, query), newest first (#9885), the text
+    /// <see cref="ObjectUsageStatementsSql"/> reads for the same query. $1 server_id, $2 the window start (naive UTC).
     /// </summary>
     internal const string ObjectUsageWarmTextsSql = @"
 SELECT
@@ -46,12 +45,12 @@ ORDER BY
     MAX(last_execution_time) DESC NULLS LAST";
 
     /// <summary>
-    /// Parses the Query Store statement texts of one server into the object usage parse cache before the first <c>get_object_usage</c> reader needs
-    /// them (#9885): the parse is the floor of the first call after a start, and the cache keeps every text for the life of the process. The texts
-    /// are read first, with the store's read lock held for the read only, and parsed after the lock is released, so a long parse never holds a
-    /// writer back. The parse stops at <paramref name="budget"/> (measured from the call's start) or when <paramref name="cancellationToken"/>
-    /// fires, and what is parsed stays cached. A reader that arrives meanwhile is answered: <see cref="QueryTextScanCache"/> is thread-safe, and
-    /// a text both parse at once is parsed twice at worst. A test passes its own <paramref name="scanCache"/> to count the parses.
+    /// Parses the Query Store statement texts of one server into the object usage parse cache before the first <c>get_object_usage</c>
+    /// reader needs them (#9885), since the parse is the floor of the first call after a start. Texts are read under the store's read
+    /// lock and parsed after it is released, so a long parse never holds a writer back. The parse stops at <paramref name="budget"/>
+    /// or when <paramref name="cancellationToken"/> fires, and what is parsed stays cached. <see cref="QueryTextScanCache"/> is
+    /// thread-safe, so a reader arriving meanwhile is answered and a text both parse at once is parsed twice at worst. A test passes
+    /// its own <paramref name="scanCache"/> to count the parses.
     /// </summary>
     internal async Task<ObjectUsageWarmResult> WarmObjectUsageParseCacheAsync(
         int serverId, DateTime windowStartUtc, TimeSpan budget, QueryTextScanCache? scanCache = null, CancellationToken cancellationToken = default)

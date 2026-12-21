@@ -121,10 +121,11 @@ public sealed class FleetCardPostgresCpuLivePostgresTests
 
             /* Every server collected 30 seconds ago, so freshness is Fresh for all four and the CPU row is
                the only thing that varies. Without this they would all band on collection state, which is
-               the reading the issue is about replacing. */
+               the reading the issue is about replacing. The self-hosted target takes its fresh row from pg_database_stats
+               below, because the CPU collector never runs on it (#12431). */
             foreach (var (id, name) in new[]
             {
-                (AuroraServerId, AuroraName), (SelfHostedServerId, SelfHostedName),
+                (AuroraServerId, AuroraName),
                 (AuroraSilentServerId, AuroraSilentName), (SqlServerServerId, SqlServerName),
                 (AuroraNoCapacityServerId, AuroraNoCapacityName),
             })

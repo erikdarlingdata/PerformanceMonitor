@@ -21,20 +21,20 @@ namespace PerformanceMonitor.Alerting;
 /// their title, not under the fire's metric name.</param>
 /// <param name="SinceUtc">The start of the family's cooldown window. Older than this the bypass changes nothing.</param>
 /// <param name="UntilUtc">EXCLUSIVE upper bound: the engine's start instant. A row at or after it was written by this
-/// process, whose in-memory tier already covers it (round 1 of #5715).</param>
+/// process, whose in-memory tier already covers it.</param>
 /// <param name="CountMuted">False for the one family whose fire site does not record a muted fire's tier.</param>
 /// <param name="TierlessRowIsWarning">True for the one family whose Warning fire rows are tierless by design (Volume Free
 /// Space persists a tier only for a Critical fire): a tierless row there means Warning. For every other family a
-/// tierless row seeds nothing; the metric NAME no longer decides it (round 1 of #5715).</param>
+/// tierless row seeds nothing.</param>
 public sealed record EscalationSeedQuery(
     string ServerKey, string MetricName, string ResolutionTitle, DateTime SinceUtc, DateTime UntilUtc, bool CountMuted,
     bool TierlessRowIsWarning);
 
 /// <summary>
 /// #7068: one question the engine asks the alert history once per server key per process, when a worsening-gated alert
-/// (Volume Free Space, Version Store (PVS)) first sees its condition: what is the newest fire of
-/// <see cref="MetricName"/> before <see cref="UntilUtc"/> that no row under <see cref="ResolutionTitles"/> closed. There is
-/// no lower bound: an incident that has stood for days is still the same incident after a restart.
+/// (Volume Free Space, Version Store (PVS)) first sees its condition: the newest fire of <see cref="MetricName"/> before
+/// <see cref="UntilUtc"/> that no row under <see cref="ResolutionTitles"/> closed. There is no lower bound, because an
+/// incident that has stood for days is still the same incident after a restart.
 /// </summary>
 /// <param name="ServerKey">The engine's server key.</param>
 /// <param name="MetricName">The fire's metric name.</param>
@@ -46,9 +46,8 @@ public sealed record OpenFireQuery(
 
 /// <summary>
 /// The resolution titles of the six alerts that opt into <see cref="TierEscalation"/>, as constants so the engine's
-/// <c>AlertResolution</c> sites and the history read below name the same string (a resolution row is stored under its
-/// title), and the host-side reader that answers an <see cref="EscalationSeedQuery"/> from an
-/// <see cref="IAlertHistoryStore"/>, so Lite and Darling wire it identically.
+/// <c>AlertResolution</c> sites and the history read name the same string (a resolution row is stored under its title),
+/// and the host-side reader that answers an <see cref="EscalationSeedQuery"/> from an <see cref="IAlertHistoryStore"/>.
 /// </summary>
 public static class EscalationSeed
 {
@@ -75,11 +74,10 @@ public static class EscalationSeed
     }
 
     /// <summary>
-    /// Answers an <see cref="EscalationSeedQuery"/> from <paramref name="store"/>. The store's read throws on a failure,
-    /// and this lets it: the engine counts that as a read failure and retries it on the next sweep.
-    /// <para>The answer is the row's own tier, whatever it is. Only a Warning ever seeds, and the ENGINE drops anything
-    /// else (<c>AlertEngine.EnsureEscalationSeededAsync</c>), so a reader that hands back a Critical cannot cancel the
-    /// next incident's escalation.</para>
+    /// Answers an <see cref="EscalationSeedQuery"/> from <paramref name="store"/>. The store's read throws on a failure
+    /// and this lets it: the engine counts a read failure and retries on the next sweep.
+    /// <para>The answer is the row's own tier. Only a Warning ever seeds, and the ENGINE drops anything else
+    /// (<c>AlertEngine.EnsureEscalationSeededAsync</c>), so a Critical cannot cancel the next incident's escalation.</para>
     /// </summary>
     public static Func<EscalationSeedQuery, CancellationToken, Task<AlertSeverityLevel?>> ReaderFor(IAlertHistoryStore store)
     {

@@ -15,12 +15,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// #10535: the plan risk section's pure engine. Each of the server's top queries by CPU is judged on two signals, fixed before any data is
-/// read. A memory grant scales with rows when its row-dependent part (serial desired less serial required) is at least
-/// <see cref="ScalingPartMinimumKb"/> and a sort or hash in its plan reads a base object access that grows with data. Its projected grant at
-/// data multiplier m is required + (desired - required) x m, and it is listed at the smallest m from 1.1x to 10.0x, in 0.1x steps, at
-/// which that is strictly over its line, the per-query grant cap. A query that spills today is listed at 1.0x whether or not its grant
-/// scales. Every figure is integer tenths, so a boundary is exact. Every sentence names a risk, never the plan SQL Server picks.
+/// #10535: the plan risk section's pure engine. Each of the server's top queries by CPU is judged on two signals. A memory grant scales
+/// with rows when its row-dependent part (serial desired less serial required) is at least <see cref="ScalingPartMinimumKb"/> and a sort
+/// or hash in its plan reads a base object access that grows with data. Its projected grant at data multiplier m is
+/// required + (desired - required) x m, and it is listed at the smallest m, in 0.1x steps, at which that is strictly over the per-query
+/// grant cap. A query that spills today is listed at 1.0x whether or not its grant scales. Every figure is integer tenths, so a boundary
+/// is exact. Every sentence names a risk, never the plan SQL Server picks.
 /// </summary>
 public static class PlanRiskEngine
 {
@@ -59,10 +59,10 @@ public static class PlanRiskEngine
     public const double DefaultGrantCapPercent = 25;
 
     /// <summary>
-    /// <paramref name="percent"/> when it can be a default workload group's request_max_memory_grant_percent (#11042), else null: finite, above 0
-    /// and at most 100. The setting allows 0 through 100 (a fraction from SQL Server 2019, an integer from 1 before it), but the default group
-    /// runs a query at the memory it requires when that is over its cap, so a 0 cap is no line a grant is judged against. This range excludes
-    /// it: a stored 0 is handled apart (<see cref="PlanRiskRequest.GrantCapZeroSnapshotUtc"/>), never as the 25% fallback.
+    /// <paramref name="percent"/> when it can be a default workload group's request_max_memory_grant_percent (#11042), else null: finite,
+    /// above 0 and at most 100. The setting allows 0, but the default group runs a query at the memory it requires when that is over its
+    /// cap, so a 0 cap is no line a grant is judged against. A stored 0 is handled apart
+    /// (<see cref="PlanRiskRequest.GrantCapZeroSnapshotUtc"/>), never as the 25% fallback.
     /// </summary>
     public static double? ValidGrantCapPercent(double? percent) =>
         percent is { } p && double.IsFinite(p) && p > 0 && p <= 100 ? p : null;
@@ -91,10 +91,8 @@ public static class PlanRiskEngine
         $"Its CPU is summed across this database and {others} other {(others == 1 ? "database" : "databases")}.");
 
     /// <summary>The sentence a listed query carries just before <see cref="NotAForecastClause"/> when its CPU is summed across more than
-    /// its picked database, or null when it is not (#11150). A picked name that is null means the rows with no database name hold the most
-    /// CPU, so "this database" is not one anyone can name and the sentence says the rows instead. A picked name with
-    /// <paramref name="unnamedCpu"/> says its CPU also includes those rows, as the rows' CPU is summed into it whether or not another
-    /// named database ran the hash.</summary>
+    /// its picked database, or null when it is not (#11150). A null picked name means the rows with no database name hold the most CPU, so
+    /// the sentence names the rows. A picked name with <paramref name="unnamedCpu"/> says its CPU also includes those rows.</summary>
     public static string? CpuSummedSentence(string? databaseName, int others, bool unnamedCpu)
     {
         string databases = others == 1 ? "database" : "databases";

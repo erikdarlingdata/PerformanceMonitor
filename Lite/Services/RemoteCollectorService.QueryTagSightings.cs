@@ -68,17 +68,15 @@ public partial class RemoteCollectorService
     internal static readonly TimeSpan ShutdownFlushLimit = TimeSpan.FromSeconds(3);
 
     /// <summary>
-    /// #5990: the shutdown drain. A round cancelled before its map pass never flushes, so the loop calls this once it has
-    /// stopped. Writes nothing when <see cref="ShutdownFlushLimit"/> passes before the lock is free; the sightings are
-    /// derived data.
+    /// #5990: the shutdown drain, called once the loop has stopped. Writes nothing when <see cref="ShutdownFlushLimit"/>
+    /// passes before the lock is free.
     /// </summary>
     internal void FlushQueryTagSightingsAtShutdown(CancellationToken cancellationToken = default) =>
         FlushQueryTagSightingsAtShutdown(ShutdownFlushLimit, cancellationToken);
 
     /// <summary>
-    /// The drain with its lock wait stated. The app passes <see cref="ShutdownFlushLimit"/>; a test host, whose write lock
-    /// is one for the whole process and can be held by a neighbouring class for longer than the app's limit, passes its
-    /// own budget so the drain it checks is not timed against that neighbour.
+    /// The drain with its lock wait stated. A test host passes its own budget so a neighbouring class holding the
+    /// process-wide write lock does not time the drain out.
     /// </summary>
     internal void FlushQueryTagSightingsAtShutdown(TimeSpan lockBudget, CancellationToken cancellationToken)
     {

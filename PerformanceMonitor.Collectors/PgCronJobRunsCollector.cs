@@ -16,35 +16,30 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// pg_cron job outcomes (#12103), the twin of SQL Agent job history. A nightly maintenance job that fails under pg_cron leaves its only trace in
-/// <c>cron.job_run_details</c>, which nothing read until now. Two kinds of row land in one table, told apart by <c>run_id</c>:
+/// pg_cron job outcomes (#12103), the twin of SQL Agent job history. Two kinds of row land in one table, told
+/// apart by <c>run_id</c>.
 ///
-/// <para><b>A job row</b> (<c>run_id</c> NULL) is the job as <c>cron.job</c> lists it now: id, name, schedule, the database it runs in, the role it
-/// runs as and whether it is active. #12116: the whole job list is stored as one snapshot when it differs from the newest stored snapshot (a job
-/// added, dropped or changed), or when that snapshot is <see cref="JobHeartbeat"/> old or more, not on every run (a job definition changes rarely, and a
-/// row per job every five minutes was most of the table). The job list at a moment is the newest snapshot at or before it, whatever the collector's
-/// frequency, and a job that was unscheduled leaves the list at the next stored snapshot. The host adds one marker row to each stored snapshot (job_id and run_id NULL, nothing else set), so a list with no job in it is a stored snapshot too and reads as empty. <b>A run row</b> carries those job columns again and the outcome of one finished run: status, a bounded first line of
-/// the return message, start and end time.</para>
+/// <para>A job row (<c>run_id</c> NULL) is the job as <c>cron.job</c> lists it now. #12116: the whole list is
+/// stored as one snapshot when it differs from the newest stored one, or when that one is
+/// <see cref="JobHeartbeat"/> old, not on every run. The list at a moment is the newest snapshot at or before it.
+/// The host adds a marker row (job_id and run_id NULL) to each snapshot, so an empty list is a stored snapshot.
+/// A run row carries the job columns and the outcome of one finished run.</para>
 ///
-/// <para><b>The command text is never read.</b> <c>cron.job.command</c> is the statement the job runs and can hold literals, so the query does not
-/// select it. The house keeps statement text only behind the redaction the log collectors apply, and a job's outcome does not need it. The return
-/// message is cut to its first line and 200 characters for the same reason: pg_cron stores the client error text, and its DETAIL and CONTEXT lines can
-/// hold data values.</para>
+/// <para>The command text is never read: <c>cron.job.command</c> can hold literals, and statement text is kept
+/// only behind the log collectors' redaction. The return message is cut to its first line and 200 characters
+/// because its DETAIL and CONTEXT lines can hold data values.</para>
 ///
-/// <para><b>The high-water mark is <c>end_time</c>, not <c>runid</c>.</b> pg_cron inserts a run row when the run starts and updates it when it ends,
-/// and a long run started earlier carries a lower <c>runid</c> than a short run that started and ended after it. A mark on <c>runid</c> would move
-/// past the long run while it was still running, and never come back for it, which loses exactly the run that failed late. Only finished runs
-/// (<c>succeeded</c> or <c>failed</c>, with an end time) are read, in end-time order, so the mark moves only past runs that are stored. A run that
-/// never ends (a crashed backend leaves one) is not read.</para>
+/// <para>The high-water mark is <c>end_time</c>, not <c>runid</c>. A long run started earlier has a lower
+/// <c>runid</c> than a short run that ends after it, so a <c>runid</c> mark would skip the long run while it was
+/// still running. Only finished runs are read, in end-time order. A run that never ends is not read.</para>
 ///
-/// <para><b>Where it connects.</b> pg_cron lives in one database, <c>cron.database_name</c>, and <c>CREATE EXTENSION pg_cron</c> is accepted only
-/// there. The collector runs per database but names that setting (<see cref="SingleDatabaseSetting"/>), so the host reads it once on the server
-/// connection and sweeps that one database: no other database is connected to, and none counts as failed. A server that has no value for the setting
-/// (pg_cron is not preloaded) is swept in its first listed database, which answers as a missing extension. No connection setting is needed beyond the
-/// monitoring login reaching the database.</para>
+/// <para>pg_cron lives in one database, <c>cron.database_name</c>, which accepts <c>CREATE EXTENSION pg_cron</c>.
+/// The collector names that setting (<see cref="SingleDatabaseSetting"/>) so the host sweeps only that
+/// database. A server with no value (pg_cron not preloaded) is swept in its first listed database, which answers
+/// as a missing extension.</para>
 ///
-/// <para><b>Privilege.</b> <c>pg_monitor</c> does not cover the <c>cron</c> schema. A refused read is a 42501, which the host records as PERMISSIONS,
-/// and the read names the grants. Aurora and RDS support pg_cron, so the collector applies to them too.</para>
+/// <para><c>pg_monitor</c> does not cover the <c>cron</c> schema. A refused read is a 42501, recorded as
+/// PERMISSIONS, and the read names the grants.</para>
 /// </summary>
 public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgCronJobRunsCollector.Row>
 {

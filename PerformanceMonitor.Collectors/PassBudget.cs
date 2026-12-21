@@ -14,21 +14,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// A wall-clock ceiling for one whole per-database pass, and the rotation that lets the next pass pick up
-/// where this one stopped (#6875).
+/// A wall-clock ceiling for one whole per-database pass, and the rotation that lets the next pass pick up where this one
+/// stopped (#6875).
 ///
-/// <para><see cref="ICollectorSchemaInfo.PerItemWallClockBudget"/> bounds ONE database. On a server with
-/// hundreds of databases that still leaves the sum unbounded, so a collector that declares
-/// <see cref="ICollectorSchemaInfo.PassWallClockBudget"/> also stops starting new databases once the pass
-/// has spent it. Databases the pass did not reach are not read and write nothing, so a collector that
-/// stores a "scanned, nothing found" marker per database stores none for them. The pass remembers the last
-/// database it started (<see cref="ResumeOrder"/> consumes it), so the next pass starts at the database after
-/// that one and wraps, instead of re-reading the same first databases every time and never reaching the
-/// last ones.</para>
+/// <para><see cref="ICollectorSchemaInfo.PerItemWallClockBudget"/> bounds ONE database, which leaves the sum unbounded on a
+/// server with hundreds. A collector that declares <see cref="ICollectorSchemaInfo.PassWallClockBudget"/> stops starting new
+/// databases once the pass has spent it. Unreached databases are not read and write no "scanned, nothing found" marker. The
+/// pass remembers the last database it started (<see cref="ResumeOrder"/> consumes it), so the next pass starts after it and
+/// wraps.</para>
 ///
-/// <para>The check runs BEFORE a database starts, never inside one: a database that has started finishes or
-/// fails on its own per-item budget, and a flush that has started is never abandoned. At least one database
-/// always runs, so a budget smaller than one database's read still moves the rotation forward.</para>
+/// <para>The check runs BEFORE a database starts, never inside one: a started database finishes or fails on its own per-item
+/// budget, and a started flush is never abandoned. At least one database always runs, so the rotation moves forward even when
+/// the budget is smaller than one database's read.</para>
 /// </summary>
 public sealed class PassBudget
 {
@@ -52,11 +49,10 @@ public sealed class PassBudget
     public int BudgetSeconds => (int)(_budget?.TotalSeconds ?? 0);
 
     /// <summary>
-    /// The databases in the order this pass reads them: the pass's own sorted order, rotated so it starts at
-    /// the first name after <paramref name="resumeAfter"/> (the last database the previous pass started) and
-    /// wraps to the names before it. Null <paramref name="resumeAfter"/>, or one past every name, starts at
-    /// the first. Compared by ordinal value, not by position, so a database dropped or added since the last pass
-    /// moves the start by at most one place and never loses the rotation.
+    /// The databases in the order this pass reads them: the sorted order, rotated to start at the first name after
+    /// <paramref name="resumeAfter"/> (the last database the previous pass started) and wrapping. Null, or one past every name,
+    /// starts at the first. Compared by ordinal value, not position, so a database dropped or added since moves the start by at
+    /// most one place.
     /// </summary>
     public static List<string> ResumeOrder(IReadOnlyList<string> items, string? resumeAfter)
     {

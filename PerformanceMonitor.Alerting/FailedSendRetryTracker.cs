@@ -14,20 +14,17 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// When an alert that no channel delivered is due again (#4795), per alert key. A connection or availability group
-/// alert is an edge, and its own state machine has nothing that brings it back once the edge has been taken, so
-/// the app records here what its send reported and asks here when to try again.
+/// alert is an edge with no state machine to bring it back, so the app records here what its send reported.
 ///
 /// <para><see cref="Record"/> takes the send's <see cref="AlertDelivery"/>. When every channel failed
 /// (<see cref="FailedSendBackoff.EveryChannelFailed"/>) the key is due again after
-/// <see cref="AlertEngine.ChannelFailureRetryDelay"/> of the failures in a row: a minute, doubling, never more than
-/// the cap the caller passes (the alert cooldown). Any other answer (delivered, partly delivered, muted,
-/// throttled, folded, unreported) clears the key and its streak, because a retry of a partly delivered alert would
-/// send it a second time down the channel that worked. <see cref="Clear"/> ends a key without a send, for the
-/// outage that came back on its own, and <see cref="ClearPrefix"/> ends every key of one scope, for a server removed
-/// from monitoring.</para>
+/// <see cref="AlertEngine.ChannelFailureRetryDelay"/>: a minute, doubling, never more than the caller's cap (the alert
+/// cooldown). Any other answer clears the key and its streak, because a retry of a partly delivered alert would send
+/// it twice down the channel that worked. <see cref="Clear"/> ends a key without a send, and
+/// <see cref="ClearPrefix"/> ends every key of one scope.</para>
 ///
-/// <para>In memory only, and safe to call from several threads (Lite records from the continuation of a send
-/// task). A restart forgets every pending retry, which is the same state a restart leaves the edge itself in.</para>
+/// <para>In memory only, and thread-safe (Lite records from the continuation of a send task). A restart forgets every
+/// pending retry, as it does the edge itself.</para>
 /// </summary>
 public sealed class FailedSendRetryTracker
 {
@@ -47,10 +44,9 @@ public sealed class FailedSendRetryTracker
         Record(key, delivery, nowUtc, cap, out _, out _);
 
     /// <summary>
-    /// Records one send's answer for <paramref name="key"/> and returns true when every channel failed, in which
-    /// case the key is due again <paramref name="delay"/> after <paramref name="nowUtc"/> and
-    /// <paramref name="failures"/> is its place in the streak. Returns false, with the key cleared, for any other
-    /// answer.
+    /// Records one send's answer for <paramref name="key"/>. Returns true when every channel failed: the key is due
+    /// again <paramref name="delay"/> after <paramref name="nowUtc"/> and <paramref name="failures"/> is its place in
+    /// the streak. Returns false, with the key cleared, for any other answer.
     /// </summary>
     public bool Record(
         string key, AlertDelivery? delivery, DateTime nowUtc, TimeSpan cap, out TimeSpan delay, out int failures)
@@ -68,12 +64,9 @@ public sealed class FailedSendRetryTracker
         return true;
     }
 
-    /// <summary>When the key is due again, as of <paramref name="nowUtc"/>, or null when nothing is pending for it. The
-    /// value to hand a policy that compares the clock with a due time (<c>nowUtc >= due</c>), read with the same clock
-    /// reading the policy gets. #4732: a stamp more than the cap it was recorded under ahead of <paramref name="nowUtc"/>
-    /// can only come from a wall clock that stepped backwards after it was stamped, and is returned as
-    /// <paramref name="nowUtc"/>, so the retry is due now rather than a whole step later; any other stamp is returned
-    /// as it was written. The rule <see cref="RetryPending"/> applies, from the same copy of it.</summary>
+    /// <summary>When the key is due again as of <paramref name="nowUtc"/>, or null when nothing is pending. A stamp more
+    /// than its cap ahead of <paramref name="nowUtc"/> can only come from a wall clock that stepped backwards (#4732),
+    /// so it is returned as <paramref name="nowUtc"/>. The same rule as <see cref="RetryPending"/>.</summary>
     public DateTime? DueUtc(string key, DateTime nowUtc) =>
         _due.TryGetValue(key, out var pending) ? ClampDue(pending, nowUtc) : null;
 
@@ -83,12 +76,9 @@ public sealed class FailedSendRetryTracker
     /// it is here for a test that pins what the record wrote.</summary>
     public DateTime? StampedDueUtc(string key) => _due.TryGetValue(key, out var pending) ? pending.DueUtc : null;
 
-    /// <summary>True from a send that reached no channel until its retry is due: the alert is waiting, and whatever
-    /// state it would be judged on should be left as it was. #4732: a due time more than the cap it was recorded
-    /// under ahead of <paramref name="nowUtc"/> can only come from a wall clock that stepped backwards after it was
-    /// stamped (a due time is never more than the cap ahead when it is written), so the retry counts as due now
-    /// instead of holding the alert back until the clock catches up. This is the rule of
-    /// <c>CollectorCadence.ClampDue</c>, written out here because this project does not reference the collectors;
+    /// <summary>True from a send that reached no channel until its retry is due. A due time more than its cap ahead
+    /// of <paramref name="nowUtc"/> can only come from a backward clock step (#4732), so the retry counts as due now.
+    /// The rule of <c>CollectorCadence.ClampDue</c>, copied because this project does not reference the collectors, and
     /// a test pins the two equal.</summary>
     public bool RetryPending(string key, DateTime nowUtc) =>
         _due.TryGetValue(key, out var pending) && nowUtc < ClampDue(pending, nowUtc);
@@ -107,10 +97,9 @@ public sealed class FailedSendRetryTracker
     }
 
     /// <summary>
-    /// Ends every key that starts with <paramref name="prefix"/> (compared ordinally), each as <see cref="Clear"/>
-    /// does. For a scope that is going away as a whole, such as every alert of one server removed from monitoring:
-    /// left behind, its pending retries would page for an outage the server no longer has, and its streaks would
-    /// lengthen the waits of the next one. An empty prefix is refused, because it would end every key.
+    /// Ends every key that starts with <paramref name="prefix"/> (ordinal), each as <see cref="Clear"/> does, for a
+    /// scope that goes away as a whole such as a server removed from monitoring. An empty prefix is refused, because it
+    /// would end every key.
     /// </summary>
     public void ClearPrefix(string prefix)
     {

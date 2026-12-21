@@ -26,11 +26,10 @@ public enum FactReplicaKind
 }
 
 /// <summary>
-/// The one table that decides which per-database facts are filtered on a secondary replica (#5558). A wrong call
-/// is a one-line flip here; the collectors ask <see cref="SecondariesFor"/> and never hard-code a fact key.
-/// A key that is in neither list, and not in a family, is <see cref="FactReplicaKind.NodeLocal"/>: an unknown fact
-/// is kept, so the filter fails open. <c>FactReplicaScopeCoverageTests</c> fails when a fact key a collector emits
-/// is missing from this table, so a new fact is a deliberate choice rather than a silent default.
+/// The one table that decides which per-database facts are filtered on a secondary replica (#5558). The collectors
+/// ask <see cref="SecondariesFor"/> and never hard-code a fact key. An unlisted key that is in no family is
+/// <see cref="FactReplicaKind.NodeLocal"/>, so the filter fails open. <c>FactReplicaScopeCoverageTests</c> fails when
+/// a fact key a collector emits is missing here.
 /// </summary>
 public static class FactReplicaScope
 {

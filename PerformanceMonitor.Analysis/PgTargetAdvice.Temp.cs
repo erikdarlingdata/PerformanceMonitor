@@ -14,25 +14,19 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for temp-file spill and its <c>work_mem</c> co-fire (lane 6 of #3542): spilled bytes and files per
-/// second of observed time, the database that spilled the most, <c>work_mem</c> as the host has it, and the
-/// overcommit arithmetic with the host's own <c>max_connections</c>.
-///
-/// <para><b>Value-stated, with the counter-objective in the same breath (OtterTune doctrine).</b> <c>work_mem</c>
-/// is the classic directionally-dangerous knob: it is a per-sort-node, per-backend allocation, so raising it
-/// globally multiplies by <c>max_connections</c> (and again by the number of sort / hash nodes in a plan), and
-/// the overcommit that follows fails only at peak. Every block here states that arithmetic with the numbers
-/// read from the facts — "<c>work_mem</c> is 4 MB and <c>max_connections</c> is 200, so 800 MB at a full house
-/// of one-sort backends" — never a formula, and leads with the statements: the drill-down's
-/// <c>pg_temp_spill_statements</c> (top <c>temp_blks_written</c> from <c>pg_statement_stats</c>) is where a
-/// spill is fixed, a session-scoped <c>SET work_mem</c> is the targeted lever, and the global knob is last.
-/// No DDL (D8). <c>effective_cache_size</c> is never named as a memory figure (design §6 D).</para>
-///
-/// <para><b>Two roots, one evidence paragraph.</b> <c>PG_TEMP_SPILL</c> roots the story (the knob is its leaf);
-/// <c>CONFIG_PG_WORK_MEM</c> composes only as that leaf, and its block says so — a <c>work_mem</c> value alone
-/// is not a finding (D5), so the block for the key without a spill fact beside it describes the gate rather
-/// than pretending to a verdict.</para>
+/// Advice for temp-file spill and its <c>work_mem</c> co-fire: spilled bytes and files per second of observed time,
+/// the database that spilled the most, <c>work_mem</c> as the host has it, and the overcommit arithmetic with the
+/// host's own <c>max_connections</c>.
 /// </summary>
+/// <remarks>
+/// <c>work_mem</c> is a per-sort-node, per-backend allocation, so raising it globally multiplies by
+/// <c>max_connections</c> (and by the nodes in a plan), and the overcommit fails only at peak. Every block states that
+/// arithmetic with numbers from the facts and leads with the statements: <c>pg_temp_spill_statements</c> is where a spill
+/// is fixed, a session-scoped <c>SET work_mem</c> is the targeted lever, and the global knob is last. No DDL, and
+/// <c>effective_cache_size</c> is never named as a memory figure.
+/// <c>PG_TEMP_SPILL</c> roots the story and <c>CONFIG_PG_WORK_MEM</c> composes only as its leaf. A <c>work_mem</c> value
+/// alone is not a finding, so the key without a spill fact describes the gate and renders no verdict.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static partial AdviceBlock? ComposeTemp(string key, IReadOnlyDictionary<string, Fact> factsByKey)
@@ -47,9 +41,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// Advice for <c>PG_LOCAL_STORAGE_LOW</c> (#12056): the newest <c>FreeLocalStorage</c> reading of an Aurora instance. On Aurora the
-    /// instance's local storage holds temp files and sort spill, so the pointer is to the temp-file log events and to <c>work_mem</c>.
-    /// Names only the get_pg_* tools. States the bar the reading was graded on and that it is chosen, not measured.
+    /// Advice for <c>PG_LOCAL_STORAGE_LOW</c> (#12056): the newest <c>FreeLocalStorage</c> reading of an Aurora
+    /// instance, whose local storage holds temp files and sort spill. Points at the temp-file log events and
+    /// <c>work_mem</c>, names only get_pg_* tools, and says the bar is chosen, not measured.
     /// </summary>
     private static AdviceBlock ComposeLocalStorageLow(IReadOnlyDictionary<string, Fact> facts)
     {

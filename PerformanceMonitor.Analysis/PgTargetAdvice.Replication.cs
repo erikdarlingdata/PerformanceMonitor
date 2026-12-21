@@ -13,21 +13,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for replication lag and slot retention (filled by lane 12 of #3691, design §3.5 / §3.10). Value-stated
-/// from the replication facts — the worst standby by its <c>application_name</c>, bytes behind and at which stage,
-/// steady or drifting; the slot by name, plugin kind, WAL retained against the shared bar, how long inactive — and
-/// honest that dropping a slot is a data-loss decision the operator owns (the subscriber loses its position),
-/// never a performance win.
-///
-/// <para><b>House rules this file keeps.</b> Every number in the prose is read from the fact. Every
-/// recommendation names its counter-objective. A lagging standby is read in the D7 frame — delivered versus
-/// offered on the apply path: the primary offered N bytes of WAL, the standby has applied N − lag — so the stage
-/// named tells the operator whether the gap is the network and sender (<c>sent</c>), the standby's disk
-/// (<c>write</c> / <c>flush</c>) or its apply path (<c>replay</c>). Time-to-disk-full for a retaining slot is NOT
-/// computed — there is no disk collector for PostgreSQL targets — and the block says so rather than inventing a
-/// volume size. No <c>CREATE INDEX</c>; the one statement named (<c>pg_drop_replication_slot</c>) rides in the
-/// prose with its cost, never in <see cref="AdviceBlock.RemediationTsql"/>.</para>
+/// Advice for replication lag and slot retention (#3691). Value-stated from the replication facts, and honest that
+/// dropping a slot is a data-loss decision the operator owns (the subscriber loses its position), never a
+/// performance win.
 /// </summary>
+/// <remarks>
+/// A lagging standby is read as delivered versus offered on the apply path, so the stage named says whether the gap is
+/// the network and sender (<c>sent</c>), the standby's disk (<c>write</c> / <c>flush</c>) or its apply path
+/// (<c>replay</c>). Time-to-disk-full for a retaining slot is not computed because there is no disk collector for
+/// PostgreSQL targets, and the block says so. The one statement named (<c>pg_drop_replication_slot</c>) rides in the
+/// prose with its cost, never in <see cref="AdviceBlock.RemediationTsql"/>. No <c>CREATE INDEX</c>.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static partial AdviceBlock? ComposeReplication(string key, IReadOnlyDictionary<string, Fact> factsByKey) => key switch

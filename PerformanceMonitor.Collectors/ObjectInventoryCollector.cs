@@ -16,21 +16,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The list of procedures, functions and views in each database (#8784), once a day: name, type and create and modify dates from
-/// <c>sys.objects</c>. <c>get_object_usage</c> needs it to name the modules that never ran: Query Store only shows a module that executed, so
-/// without the list a procedure that runs once a year and one that was retired years ago both simply do not appear.
+/// The list of procedures, functions and views in each database (#8784), once a day: name, type and create and modify dates
+/// from <c>sys.objects</c>. <c>get_object_usage</c> needs it to name the modules that never ran: Query Store only shows a
+/// module that executed.
 ///
-/// <para><b>Which databases</b> are <see cref="IndexObjectStatsCollector"/>'s, so the list and the usage counters always describe the same
-/// databases. Its enumeration statement is reused as it is (every accessible online database, less the server's exclusions), and the #3477
-/// scope it is built with is <c>index_object_stats</c>'s too: the host resolves this collector's scope through
-/// <see cref="DatabaseScopeFilter.ScopeOwner"/>, because the statement alone would be filled from this collector's own scope row.</para>
+/// <para>Databases are <see cref="IndexObjectStatsCollector"/>'s, so the list and the usage counters describe the same
+/// databases. Its enumeration statement is reused, and the host resolves this collector's #3477 scope through
+/// <see cref="DatabaseScopeFilter.ScopeOwner"/>, because the statement alone would be filled from this collector's own
+/// scope row.</para>
 ///
-/// <para><b>Which objects.</b> Procedures (T-SQL and CLR), scalar and table-valued functions (T-SQL and CLR) and views, user objects only
-/// (<c>is_ms_shipped = 0</c>). The usage tool lists the modules and views from it (#8784 part 2). Tables are not
-/// listed here: <c>index_object_stats</c> already holds every table.</para>
+/// <para>Objects are procedures (T-SQL and CLR), scalar and table-valued functions (T-SQL and CLR) and views, user objects
+/// only (<c>is_ms_shipped = 0</c>). Tables are not listed: <c>index_object_stats</c> already holds every table.</para>
 ///
-/// <para><b>Load.</b> One catalog read per database per day, bounded by <see cref="MaxRowsPerDatabase"/>. A plain table on every store
-/// (<see cref="StaysPlainTable"/>), kept 30 days (the schedule's retention): only the newest capture is read, and the purge keeps a database's newest list however old.</para>
+/// <para>One catalog read per database per day, bounded by <see cref="MaxRowsPerDatabase"/>. A plain table on every store
+/// (<see cref="StaysPlainTable"/>). Only the newest capture is read, and the purge keeps a database's newest list however
+/// old.</para>
 /// </summary>
 public sealed class ObjectInventoryCollector : CollectorDefinitionBase<ObjectInventoryCollector.Row>
 {
@@ -88,10 +88,11 @@ public sealed class ObjectInventoryCollector : CollectorDefinitionBase<ObjectInv
         IndexObjectStatsCollector.Instance.BuildEnumerationQuery(context);
 
     /// <summary>
-    /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>). It sets a 5 s
-    /// lock timeout, so a DDL holding a schema modification lock on one module makes the database yield (error 1222) instead of waiting for
-    /// the DDL to commit (#9526). <paramref name="supportsNativeCompilationColumn"/> gates <c>sys.sql_modules.uses_native_compilation</c>
-    /// (SQL Server 2014+, Azure SQL DB, Managed Instance): below it the flag is a typed 0.
+    /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>).
+    /// A 5 s lock timeout makes a database yield (error 1222) when a DDL holds a schema modification lock on one module,
+    /// instead of waiting for the DDL to commit (#9526). <paramref name="supportsNativeCompilationColumn"/> gates
+    /// <c>sys.sql_modules.uses_native_compilation</c> (SQL Server 2014+, Azure SQL DB, Managed Instance): below it the flag is a
+    /// typed 0.
     /// </summary>
     internal static string BuildPayloadBody(bool supportsNativeCompilationColumn = true)
     {
@@ -128,9 +129,8 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// The Azure per-database branch: the connection is already in the database. The grant probe rides behind the body (#10202): without
-    /// VIEW DEFINITION <c>sys.objects</c> shows the user no module or view and the body comes back empty with no error, which the probe
-    /// tells apart from a database with none.
+    /// The Azure per-database branch: the connection is already in the database. The grant probe rides behind the body (#10202):
+    /// without VIEW DEFINITION <c>sys.objects</c> shows the user no module or view and the body comes back empty with no error.
     /// </summary>
     public override CollectorQuery BuildQuery(CollectorContext context)
     {

@@ -26,11 +26,8 @@ public partial class RemoteCollectorService
     private const string BlockedProcessXeSessionName = BlockedProcessReportCollector.XeSessionName;
 
     /// <summary>
-    /// Ensures the blocked process XE session exists and is running.
-    /// Creates a ring_buffer session for ALL platforms (on-prem, MI, Azure SQL DB).
-    /// Server-scoped session for on-prem/MI; on Azure SQL DB a database-scoped session in EVERY
-    /// monitored database (#1535 — a single session only ever captured the connection's own
-    /// database, so blocking in the logical server's other databases never appeared).
+    /// Ensures the blocked process XE session exists and is running: a ring_buffer session, server-scoped for on-prem and MI.
+    /// On Azure SQL DB it is database-scoped in every monitored database (#1535), since one session only captures its own database.
     /// </summary>
     public async Task EnsureBlockedProcessXeSessionAsync(ServerConnection server, int engineEdition = 0, CancellationToken cancellationToken = default)
     {
@@ -63,9 +60,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// #5098: one extra <c>server_config</c> capture after this install changed <c>blocked process threshold (s)</c>, so the snapshots
-    /// show the change when it happened. Skipped when the collector is disabled for the server. A failure is logged and costs only
-    /// that capture: it must not fail the blocked process ensure it runs inside.
+    /// #5098: one extra <c>server_config</c> capture after this install changed <c>blocked process threshold (s)</c>. Skipped when the
+    /// collector is disabled. A failure is logged and must not fail the blocked process ensure it runs inside.
     /// </summary>
     private async Task RecaptureServerConfigAsync(ServerConnection server, CancellationToken cancellationToken)
     {
@@ -206,12 +202,9 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// True when every error is a benign "the session is already there" extended-events error:
-    /// 25631 (event session already exists) or 25705 (already started). On Azure SQL DB the XE
-    /// existence catalogs (sys.database_event_sessions / sys.dm_xe_database_sessions) are visibility-
-    /// scoped per principal and can come back empty even when the session is present + running, so the
-    /// CREATE/START path reports these -- they confirm the session is up, not a failure to surface (#1251).
-    /// Shared by the blocked-process and deadlock ensure paths (same partial class).
+    /// True when every error is a benign "the session is already there" error: 25631 (already exists) or 25705 (already started).
+    /// On Azure SQL DB the XE existence catalogs are visibility-scoped per principal and can come back empty while the session is
+    /// running, so CREATE/START reports these (#1251). Shared by the blocked-process and deadlock ensure paths.
     /// </summary>
     private static bool IsBenignXeSessionAlreadyPresent(SqlException ex)
     {
@@ -233,29 +226,18 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// Azure SQL DB ensure driver, shared by the deadlock and blocked-process paths (#1535): one
-    /// database-scoped XE session per monitored database, matching the collectors' per-database
-    /// ring-buffer reads. Master is skipped (database-scoped sessions can't be created in logical
-    /// master); ExcludedDatabases is honored by <see cref="GetAzureDatabaseListAsync(ServerConnection, CancellationToken)"/>.
+    /// Azure SQL DB ensure driver, shared by the deadlock and blocked-process paths (#1535): one database-scoped XE session per
+    /// monitored database. Master is skipped (no database-scoped sessions in logical master). ExcludedDatabases is honored by
+    /// <see cref="GetAzureDatabaseListAsync(ServerConnection, CancellationToken)"/>.
     ///
-    /// <para><b>The #1251 benign path grew a read-back check, and it is the long-query trace's own session
-    /// only.</b> A benign "already exists"/"already started" from the engine proves the session is there,
-    /// but NOT that this principal can see it: the ring-buffer reader joins
-    /// <c>sys.dm_xe_database_sessions</c>, and a session that is invisible there (created by another
-    /// principal, or present-but-stopped) reads zero rows forever while the collector records SUCCESS —
-    /// the exact silent-empty shape of #1346/#1535. So after a benign error the session is probed in the
-    /// reader's own DMV, and an invisible one is dropped and recreated under this principal. That read-back
-    /// and drop-and-recreate now apply only to the long-query trace's own session (the inner overload,
-    /// <see cref="BuildRecreateDropSql"/>): the deadlock and blocked-process ensures hand the driver their
-    /// own per-database routine, which never drops a shared session, and the driver moves on to the next
-    /// database after it, before the benign path. On-prem keeps the plain benign log: its server-scoped
-    /// catalogs need the same VIEW SERVER STATE every collector already requires.</para>
+    /// <para>A benign "already exists" or "already started" (#1251) proves the session is there, not that this principal can see it
+    /// in <c>sys.dm_xe_database_sessions</c>, the DMV the reader joins. An invisible session reads zero rows forever while the
+    /// collector records SUCCESS (#1346, #1535). So only the long-query trace's own session is probed after a benign error, and
+    /// dropped and recreated when invisible (<see cref="BuildRecreateDropSql"/>). The deadlock and blocked-process ensures pass
+    /// their own per-database routine, which never drops a shared session. On-prem keeps the plain benign log.</para>
     ///
-    /// <para><b>Failure isolation:</b> one database failing to ensure must not kill capture for the
-    /// other databases, so per-database failures are warn-logged and the cycle proceeds — but if NO
-    /// database could be ensured, capture is fully dead and this throws (SqlException failures as
-    /// <see cref="XeSessionEnsureException"/> for the #1086 health surface) instead of letting a
-    /// zero-row read record SUCCESS.</para>
+    /// <para>One database failing to ensure is warn-logged and the cycle proceeds. When no database could be ensured this throws
+    /// (SqlException failures as <see cref="XeSessionEnsureException"/>, #1086) so a zero-row read cannot record SUCCESS.</para>
     /// </summary>
     private async Task EnsureDatabaseScopedXeSessionsAsync(
         ServerConnection server,
@@ -324,22 +306,20 @@ WHERE ses.name = @session_name;", connection))
     internal Func<ServerConnection, CancellationToken, Task<List<string>>>? XeSessionDatabaseListOverrideForTests { get; set; }
 
     /// <summary>
-    /// A test replaces the open and the ensure in one database for the always-on sessions: the server, the session name and
-    /// the database. A failure from it reaches the shared ensure's per-database catch like a refusal from the server. Null in
-    /// production.
+    /// A test replaces the open and the ensure in one database for the always-on sessions (server, session name, database).
+    /// A failure from it reaches the shared ensure's per-database catch. Null in production.
     /// </summary>
     internal Func<ServerConnection, string, string, CancellationToken, Task>? XeSessionDatabaseEnsureOverrideForTests { get; set; }
 
     /// <summary>
-    /// A test replaces the open and the ensure on the server-scoped arm of the always-on sessions: the server and the session
-    /// name. A failure from it reaches the arm's catch like a refusal from the server. Null in production.
+    /// A test replaces the open and the ensure on the server-scoped arm of the always-on sessions (server, session name).
+    /// A failure from it reaches the arm's catch. Null in production.
     /// </summary>
     internal Func<ServerConnection, string, CancellationToken, Task>? XeSessionServerEnsureOverrideForTests { get; set; }
 
     /// <summary>
-    /// The server-scoped arm of the deadlock and blocked-process ensures (on-prem, Azure Managed Instance, AWS RDS): one
-    /// connection, and the session's own ensure on it. A server that refuses raises <see cref="XeSessionEnsureException"/>, so
-    /// the run records the failure (#1086) instead of a zero-row read recording SUCCESS.
+    /// The server-scoped arm of the deadlock and blocked-process ensures (on-prem, Azure MI, AWS RDS). A refusing server raises
+    /// <see cref="XeSessionEnsureException"/>, so the run records the failure (#1086) instead of a zero-row SUCCESS.
     /// </summary>
     private async Task EnsureServerScopedXeSessionAsync(
         ServerConnection server,
@@ -412,9 +392,8 @@ WHERE ses.name = @session_name;", connection))
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _xeEnsurePartialNotes = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7639: what the shared ensure driver calls when some databases were refused and others ensured: it keeps the account of the refusal
-    /// (which databases, the server's reason, what fixes it) under <paramref name="noteKey"/>, for <see cref="ApplyXeEnsurePartialNote"/> to put on the run.
-    /// One copy for the deadlock, blocked process, client timeout and long query completions captures.
+    /// #7639: what the shared ensure driver calls when some databases were refused and others ensured. It keeps the account of
+    /// the refusal under <paramref name="noteKey"/> for <see cref="ApplyXeEnsurePartialNote"/> to put on the run.
     /// </summary>
     private Action<IReadOnlyList<string>, int, Exception> XeEnsurePartialRefusalSink(ServerConnection server, string captureName, string noteKey, Action? onPartial = null) =>
         (refused, attempted, first) =>
@@ -439,9 +418,9 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// #7639: whether a failed create will be refused again as it stands: it carries the Azure limits (the shared builder marks only a
-    /// create or start failure, and never a read-only database), is not transient and is not a permission refusal. The Azure
-    /// limits give no error number of their own. A permission refusal is not held, so a grant takes effect on the next cycle.
+    /// #7639: whether a failed create will be refused again as it stands: it carries the Azure limits (which have no error number
+    /// of their own), is not transient and is not a permission refusal. A permission refusal is not held, so a grant takes
+    /// effect on the next cycle.
     /// </summary>
     internal static bool CreateRefusalWillRepeat(SqlException ex) =>
         AlwaysOnXeSessions.CarriesAzureCaps(ex) && !RetryHelper.IsTransient(ex) && !SqlServerPermissionErrors.IsPermissionDenied(ex.Number);
@@ -451,22 +430,16 @@ WHERE ses.name = @session_name;", connection))
 
     /// <summary>
     /// <see cref="EnsureDatabaseScopedXeSessionsAsync(ServerConnection, string, string, Func{SqlConnection, CancellationToken, Task}, CancellationToken)"/>
-    /// over a list the caller already planned. The always-on deadlock and blocked-process sessions pass none and
-    /// follow the inventory, as before. The long-query trace passes its plan's create list
-    /// (<see cref="LongQueryTraceDatabases.Plan"/>): the monitored databases, minus those monitored as their own
-    /// servers. An empty plan ensures nothing and does not throw.
+    /// over a list the caller already planned. The always-on sessions pass none and follow the inventory. The long-query trace passes
+    /// its plan's create list (<see cref="LongQueryTraceDatabases.Plan"/>). An empty plan ensures nothing and does not throw.
     ///
     /// <para><paramref name="repeatsAtDebug"/>: true once a create has warned for this server and session (#4964). The
-    /// long-query trace passes the flag its reconcile keeps, and the always-on deadlock and blocked-process ensures pass
-    /// the one their entry point keeps. The per-database failure lines and the all-refused line then log at Debug instead
-    /// of Warning and Error, and so does the listing failure. The retry and the exception are the same either way, so the
-    /// run still records the failure.</para>
+    /// per-database failure lines, the all-refused line and the listing failure then log at Debug. The retry and the exception
+    /// are the same either way.</para>
     ///
-    /// <para><paramref name="ensureInDatabase"/>: the work in one database, in place of the open and the ensure below
-    /// (<paramref name="ensureAsync"/>, the read-back, the drop-and-recreate). The deadlock and blocked-process ensures
-    /// pass their per-database routine in production, and a test passes one for the long-query trace. A failure from it
-    /// reaches the per-database catch like a refusal from the server. Null for the long-query trace in production, whose
-    /// own session goes through the open and the ensure.</para>
+    /// <para><paramref name="ensureInDatabase"/>: the work in one database, in place of the open and ensure below. The always-on
+    /// ensures pass it in production and a test passes one for the long-query trace. A failure from it reaches the per-database
+    /// catch. Null for the long-query trace in production.</para>
     /// </summary>
     private async Task EnsureDatabaseScopedXeSessionsAsync(
         ServerConnection server,
@@ -716,10 +689,8 @@ WHERE ses.name = @session_name;", connection))
     private static readonly TimeSpan XeSessionRecreateRetryCooldown = TimeSpan.FromMinutes(30);
 
     /// <summary>
-    /// Whether the database-scoped session is visible to THIS principal in
-    /// <c>sys.dm_xe_database_sessions</c> — the very DMV the ring-buffer reader joins, so this is
-    /// the reader's-eye view: false means the reader would see zero rows regardless of captured
-    /// events (session stopped, or running but created by a principal whose sessions we can't see).
+    /// Whether the database-scoped session is visible to this principal in <c>sys.dm_xe_database_sessions</c>, the DMV the
+    /// ring-buffer reader joins. False means the reader sees zero rows regardless of captured events.
     /// </summary>
     private async Task<bool> IsDatabaseScopedXeSessionVisibleAsync(SqlConnection connection, string sessionName, CancellationToken cancellationToken)
     {
@@ -746,9 +717,8 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// Drops the (engine-confirmed-present) database-scoped session and re-runs the ensure so it is
-    /// recreated under this principal, visible to the reader. The DROP works by name even when the
-    /// catalogs hide the session — the same store the CREATE collided with resolves it.
+    /// Drops the database-scoped session and re-runs the ensure so it is recreated under this principal. The DROP works by name
+    /// even when the catalogs hide the session.
     /// </summary>
     private async Task RecreateDatabaseScopedXeSessionAsync(
         SqlConnection connection,
@@ -766,12 +736,9 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// The drop that comes before a recreate: one statement, for this install's own long-query session in the connected
-    /// database, and for no other name (#4961). Any other name throws, a shared session's included: the deadlock and
-    /// blocked-process ensures hand the driver their own per-database routine and never reach the recreate, and another
-    /// install may be reading a shared session, so a drop of it is never this install's to make. An install with no id owns
-    /// no session, so it refuses every name. The name it takes is made from a validated hex id, so it is safe to put in the
-    /// statement.
+    /// The drop that comes before a recreate, for this install's own long-query session in the connected database only (#4961).
+    /// Any other name throws: another install may be reading a shared session. An install with no id owns no session. The name
+    /// is made from a validated hex id, so it is safe to put in the statement.
     /// </summary>
     internal string BuildRecreateDropSql(string sessionName)
     {
@@ -784,13 +751,9 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// Collects blocked process reports via the shared <see cref="BlockedProcessReportCollector"/>
-    /// definition (the server- vs database-scoped ring-buffer reads, the wait_resource →
-    /// contentious-object resolution, the event_time watermark, and the report-XML parse live
-    /// there — the cross-SKU parity contract). The XE session lifecycle stays here; a
-    /// missing/inaccessible session is NOT tolerated as zero rows (#4731): the read raises
-    /// <see cref="XeSessionEnsureException"/> like the ensure does, so the run records PERMISSIONS or ERROR with
-    /// the XE session flagged unavailable, and never a SUCCESS over a source it could not read.
+    /// Collects blocked process reports via the shared <see cref="BlockedProcessReportCollector"/> definition. The XE session
+    /// lifecycle stays here. A missing or inaccessible session is not tolerated as zero rows (#4731): the read raises
+    /// <see cref="XeSessionEnsureException"/> like the ensure, so the run never records a SUCCESS over a source it could not read.
     /// </summary>
     private async Task<int> CollectBlockedProcessReportsAsync(ServerConnection server, CancellationToken cancellationToken)
     {
@@ -804,19 +767,15 @@ SELECT /* PerformanceMonitorLite */
     }
 
     /// <summary>
-    /// Whether a SQL error off a ring-buffer read says the session is missing or this principal cannot see it:
-    /// 297 (no permission), 15151 (cannot find the object, or no permission on it) or the word "XE session"
-    /// in the message. The filter the blocked process, deadlock and long-query readers all carried.
+    /// Whether a SQL error off a ring-buffer read says the session is missing or this principal cannot see it: 297 (no
+    /// permission), 15151 (cannot find the object, or no permission on it) or the word "XE session" in the message.
     /// </summary>
     internal static bool IsXeSessionReadRefusal(SqlException ex)
         => ex.Number == 297 || ex.Number == 15151 || ex.Message.Contains("XE session", StringComparison.Ordinal);
 
     /// <summary>
-    /// Runs a ring-buffer read and turns a refused or session-less read into
-    /// <see cref="XeSessionEnsureException"/> (#4731). These readers used to catch it, log at Info and return 0
-    /// rows, so <c>RunCollectorAsync</c> recorded SUCCESS every cycle for a source it could not read — the
-    /// zero-row "success" the #1086 ensure already refuses, reached from the read side. Any other SQL error
-    /// passes through to the general arms unchanged.
+    /// Runs a ring-buffer read and turns a refused or session-less read into <see cref="XeSessionEnsureException"/> (#4731), so
+    /// <c>RunCollectorAsync</c> cannot record SUCCESS for a source it could not read. Any other SQL error passes through.
     /// </summary>
     internal static async Task<int> ReadXeSessionAsync(string sessionKind, Func<Task<int>> read)
     {

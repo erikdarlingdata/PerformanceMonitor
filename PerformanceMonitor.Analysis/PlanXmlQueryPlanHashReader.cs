@@ -11,11 +11,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Reads the <c>QueryPlanHash</c> attribute of every statement element of a stored plan's XML (#10260). It lives apart from the
-/// fact collectors because it is a parse of a string: it makes no store call and holds no pass token, so no abandonment of the pass
-/// reaches it, and its one catch takes only the XML fault of an unreadable plan. The fact collectors' catches all classify an
-/// abandonment and report what they swallow, which is the shape of a catch around a store read. Both products' plan input checks
-/// read a fetched plan's own hash through it (<see cref="PlanInputComparison.IsComparedPlan"/>).
+/// Reads the <c>QueryPlanHash</c> attribute of every statement element of a stored plan's XML (#10260). It is a pure string
+/// parse with no store call and no pass token, so its one catch takes only the XML fault of an unreadable plan. Both products'
+/// plan input checks read a fetched plan's own hash through it (<see cref="PlanInputComparison.IsComparedPlan"/>).
 /// </summary>
 public static class PlanXmlQueryPlanHashReader
 {

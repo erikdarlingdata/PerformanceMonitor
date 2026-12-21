@@ -18,26 +18,19 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What a self-hosted PostgreSQL server is using on its own disk, and whether its WAL archiver is keeping up (#12096, #12097). One row per server per
-/// snapshot. Two families of facts share the row because they share the failure: a failing <c>archive_command</c> piles WAL up in <c>pg_wal</c> until the
-/// volume fills, so the backlog and the directory size are read together.
+/// Disk a self-hosted PostgreSQL server uses and whether its WAL archiver keeps up, one row per server per snapshot (#12096, #12097).
+/// A failing <c>archive_command</c> piles WAL into <c>pg_wal</c>, so the backlog and the directory sizes are read together.
 ///
-/// <para><b>Archiving</b> comes from <c>pg_stat_archiver</c> (readable by any role, every version) and the <c>.ready</c> files of
-/// <c>pg_ls_archive_statusdir()</c> (PostgreSQL 12 and later, <c>pg_monitor</c>), which are the real backlog. <c>archive_mode</c> is stored with the row, so
-/// the read can say "archiving is off" when it is, which is not the same as a healthy archiver.</para>
+/// <para>Archiving comes from <c>pg_stat_archiver</c> and the <c>.ready</c> files of <c>pg_ls_archive_statusdir()</c> (PostgreSQL 12 and later,
+/// <c>pg_monitor</c>). <c>archive_mode</c> is stored so the read can say archiving is off. Disk sizes are measured at most once an hour per target (#12107)
+/// and carried onto the rows between. Free space on the volume is not in core PostgreSQL.</para>
 ///
-/// <para><b>Disk</b> is what PostgreSQL itself is using: <c>pg_ls_waldir()</c>, <c>pg_ls_tmpdir()</c> (the default tablespace's <c>pgsql_tmp</c>),
-/// <c>pg_ls_logdir()</c> and <c>pg_tablespace_size()</c> per tablespace, measured at most once an hour per target (#12107) and carried onto the rows between. Free space on the volume is not in core PostgreSQL in any version, so nothing here
-/// states it.</para>
+/// <para>An unreadable part is NULL, never zero. A directory function the login may not execute raises 42501 and would fail the whole row, so each listing
+/// is a string handed to <c>query_to_xml</c> behind a <c>has_function_privilege</c> test inside a <c>CASE</c> (lazy), and the <c>*_readable</c> flag says which it was.
+/// A plain <c>FROM pg_ls_waldir()</c> is checked for EXECUTE when the plan starts, even behind a one-time filter (#12190). The log directory is also gated on
+/// <c>logging_collector</c>, because <c>pg_ls_logdir()</c> raises 58P01 when the directory does not exist (as <see cref="PgDeadlocksCollector"/> does).</para>
 ///
-/// <para><b>An unreadable part is NULL, never zero.</b> A directory function the monitoring login may not execute would raise 42501 and fail the whole row,
-/// so each listing is a string handed to <c>query_to_xml</c> behind a <c>has_function_privilege</c> test inside a <c>CASE</c>, which PostgreSQL evaluates lazily, and the matching
-/// <c>*_readable</c> flag says which it was (#12190: a listing written as a plain <c>FROM pg_ls_waldir()</c> is checked for EXECUTE when the plan starts, so even behind a
-/// one-time filter it raised 42501 and no row was stored). The log directory is also gated on <c>logging_collector</c>: with it off the directory can be missing, and
-/// <c>pg_ls_logdir()</c> raises 58P01 for a directory that legitimately does not exist (the same gate <see cref="PgDeadlocksCollector"/> keeps).</para>
-///
-/// <para><b>Aurora is out.</b> Aurora has no local <c>pg_wal</c> to fill and no archiver that means anything, so <see cref="AppliesTo"/> is false there and the
-/// read answers not_collected with the engine as the reason. RDS stays in: its archiver and directories answer, and the flags say what the login can read.</para>
+/// <para>Aurora has no local <c>pg_wal</c> and no meaningful archiver, so <see cref="AppliesTo"/> is false there and the read answers not_collected.</para>
 /// </summary>
 public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDiskUsageCollector.Row>
 {
@@ -49,11 +42,11 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
 
     /// <param name="ArchiveMode"><c>off</c>, <c>on</c> or <c>always</c>.</param>
     /// <param name="ArchiveReadyFiles">The <c>.ready</c> files waiting in <c>archive_status</c>, NULL when the login cannot list it.</param>
-    /// <param name="Tablespaces">A JSON array of <c>{"name":..., "bytes":...}</c>, one entry per tablespace, NULL when the login may not size them. Measured at most once an
-    /// hour per target (#12107) and carried onto the rows in between, so every stored row has them.</param>
+    /// <param name="Tablespaces">A JSON array of <c>{"name":..., "bytes":...}</c>, NULL when the login may not size them. Measured at most once an
+    /// hour per target (#12107) and carried onto the rows in between.</param>
     /// <param name="TablespaceMeasuredAt">The collection time of the run that measured <paramref name="Tablespaces"/>, NULL when they are not stored on this row.</param>
-    /// <param name="BaseBackup">#12190: the newest <c>.backup</c> history file of <c>pg_wal</c> as the one JSON element <see cref="WithBaseBackup"/> adds to the stored <c>tablespaces</c> array
-    /// (no store column of its own). Not a payload column: <see cref="WritePayload"/> merges it into <c>tablespaces</c>. NULL when the main statement did not return it.</param>
+    /// <param name="BaseBackup">#12190: the newest <c>.backup</c> history file of <c>pg_wal</c>, merged into <c>tablespaces</c> by <see cref="WithBaseBackup"/>
+    /// in <see cref="WritePayload"/>. It has no store column. NULL when the main statement did not return it.</param>
     public readonly record struct Row(
         string? ArchiveMode,
         long? ArchivedCount,
@@ -270,9 +263,9 @@ SELECT CASE WHEN pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAG
     };
 
     /// <summary>
-    /// #12190: the base-backup element goes into the <c>tablespaces</c> JSON the collector already writes, so the store needs no new column. It is one array element with the
-    /// key <c>base_backup</c> and no <c>name</c>, which the readers that list tablespaces skip (every tablespace has a name). A login that may not size tablespaces has no array,
-    /// so the element is the whole array. <paramref name="baseBackup"/> is the element's JSON object, NULL leaves <paramref name="tablespaces"/> as it is.
+    /// #12190: adds the base-backup element to the <c>tablespaces</c> JSON, so the store needs no new column. The element has the key <c>base_backup</c> and no
+    /// <c>name</c>, which tablespace readers skip. A login that may not size tablespaces has no array, so the element is the whole array.
+    /// NULL <paramref name="baseBackup"/> leaves <paramref name="tablespaces"/> as it is.
     /// </summary>
     internal static string? WithBaseBackup(string? tablespaces, string? baseBackup)
     {

@@ -15,17 +15,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// The PerfCast tenant unit (#10528, part of #10523): "add 15 databases like the ones I have". Pure: per-database CPU, size and
-/// growth and the server's hourly CPU in, the tenant, the attributed share, the per-server check and the growth out, with no store
-/// access.
+/// The PerfCast tenant unit (#10528, part of #10523): "add 15 databases like the ones I have". Pure: no store access.
 /// <list type="bullet">
-/// <item>A new tenant is a typical database by each measure: for CPU the median tenant database by its mean CPU over the counted
-/// hours, and the band's upper edge the database at the 90th percentile (the busiest tenth), each by nearest rank. Storage takes its
-/// own median and 90th percentile databases by size now and by growth per day. A template names one database instead, for every measure.</item>
-/// <item>Only part of server CPU is tied to a database. The share is stated on the hours both measured, and the CPU not tied to a
-/// database moves with the checked line: the CPU engine moves server CPU along the line fitted against the CPU tied to databases.</item>
-/// <item>The per-server check is the queries multiplier check's line (<c>CpuHeadroomEngine.FitQuieterJudgeBusiest</c>) with
-/// the CPU tied to databases as the load. On a failing server the tenant unit is not offered for CPU. Storage still uses it.</item>
+/// <item>A new tenant is a typical database by each measure: for CPU the median tenant database by mean CPU over the counted hours,
+/// and the band's upper edge the 90th percentile database, each by nearest rank. Storage takes its own median and 90th percentile by
+/// size now and by growth per day. A template names one database instead, for every measure.</item>
+/// <item>Only part of server CPU is tied to a database. The share is stated on the hours both measured, and the untied CPU moves
+/// along the line fitted against the CPU tied to databases.</item>
+/// <item>The per-server check is the queries multiplier check's line (<c>CpuHeadroomEngine.FitQuieterJudgeBusiest</c>) with the CPU
+/// tied to databases as the load. On a failing server the tenant unit is not offered for CPU, and storage still uses it.</item>
 /// </list>
 /// </summary>
 public static class TenantGrowthEngine
@@ -727,12 +725,11 @@ public static class TenantGrowthEngine
     /// edition is read only when this is true.</summary>
     public static bool GroupNoteNamesEdition(TenantGrowthRequest request) => request.Databases.Count > 0;
 
-    /// <summary>#11073: why a server holds only internal and default, by its engine edition. Standard and Web (EngineEdition 2) hold only
-    /// those two before SQL Server 2025 (major version 17). SQL Server 2025 Standard can define user groups, and 2025 has no Web edition.
-    /// Express (4) has no Resource Governor in any version, SQL Server 2025 included, so it always holds only those two. Enterprise and
-    /// Developer (3) and Managed Instance (8) can always define them. An unknown edition gets no edition claim, and an edition read that
-    /// failed says so, not that the store holds no edition. A sentence for an edition
-    /// that can define user groups says none was read, not that none is defined, since the groups are as of the newest read.</summary>
+    /// <summary>#11073: why a server holds only internal and default, by engine edition. Standard and Web (2) hold only those two
+    /// before SQL Server 2025 (major version 17), and 2025 has no Web edition. Express (4) never has Resource Governor. Enterprise and
+    /// Developer (3) and Managed Instance (8) can always define user groups. An unknown edition gets no edition claim, and a failed
+    /// edition read says so. A sentence for an edition that can define user groups says none was read, not that none is defined,
+    /// since the groups are as of the newest read.</summary>
     internal static string EditionGroupSentence(int? engineEdition, int? sqlMajorVersion, bool editionReadFailed = false) => editionReadFailed
         ? "Its edition could not be read from the store, so this note does not say whether its edition can define user workload groups."
         : engineEdition switch

@@ -26,11 +26,9 @@ public enum AlertThresholdScope
 
 /// <summary>
 /// The registry of tunable alert thresholds (#5910): one key per tunable integer member of
-/// <see cref="IAlertEngineSettings"/>, named exactly as that member. <see cref="AlertEngine"/> reads every one of
-/// them through <see cref="IAlertThresholdOverrides.Resolve"/>; every other member of the settings is on
-/// <see cref="AlertThresholdKeys.NotTunable"/> with its reason. The two lists divide the settings by hand: nothing
-/// enforces that a new member lands on one of them, and each key's resolution is pinned by a behaviour test, which
-/// moves one server's outcome with an override and leaves another's alone.
+/// <see cref="IAlertEngineSettings"/>, named exactly as that member. <see cref="AlertEngine"/> reads each through
+/// <see cref="IAlertThresholdOverrides.Resolve"/>. Every other member is on <see cref="AlertThresholdKeys.NotTunable"/>
+/// with its reason. Nothing enforces that a new member lands on one list.
 /// </summary>
 public enum AlertThresholdKey
 {
@@ -68,11 +66,8 @@ public static class AlertThresholdKeys
 {
     /// <summary>
     /// The scope each key can take. Database scope is given only where the engine compares the threshold against
-    /// one database's row: the version store (PVS) alert grades each ADR database's version store, and the file
-    /// growth alert grades each database file. Every other check compares a server-level figure: a count across
-    /// all databases (blocking, deadlocks), a server or volume reading (CPU, runnable queue, client timeouts,
-    /// tempdb, volume free space), or a value the read itself filters on before any database is seen (the
-    /// long-running query and job thresholds, and both lookback windows).
+    /// one database's row: the version store (PVS) alert and the file growth alert. Every other check compares a
+    /// server-level figure or a value the read filters on before any database is seen.
     /// </summary>
     public static IReadOnlyDictionary<AlertThresholdKey, AlertThresholdScope> Scopes { get; } =
         new Dictionary<AlertThresholdKey, AlertThresholdScope>
@@ -107,8 +102,7 @@ public static class AlertThresholdKeys
 
     /// <summary>
     /// Every member of <see cref="IAlertEngineSettings"/> that is not a key, with the reason it is not tunable per
-    /// server. Route keys are not here because they are not on this contract: alert routing lives in each host's
-    /// own settings, outside the engine.
+    /// server. Route keys are absent because alert routing lives in each host's own settings.
     /// </summary>
     public static IReadOnlyDictionary<string, string> NotTunable { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -166,9 +160,8 @@ public static class AlertThresholdKeys
             : throw new ArgumentOutOfRangeException(nameof(key), key, "Not in the threshold registry.");
 
     /// <summary>
-    /// The global value of <paramref name="key"/>: the member of <paramref name="settings"/> the key names. The
-    /// engine reads a tunable member only through this switch, so a census test can hold that it never reads one
-    /// around <see cref="IAlertThresholdOverrides.Resolve"/>.
+    /// The global value of <paramref name="key"/>. The engine reads a tunable member only through this switch, so a
+    /// census test can hold that it never reads one around <see cref="IAlertThresholdOverrides.Resolve"/>.
     /// </summary>
     public static int GlobalValue(this IAlertEngineSettings settings, AlertThresholdKey key) => key switch
     {

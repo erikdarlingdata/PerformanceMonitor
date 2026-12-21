@@ -37,9 +37,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The running jobs, and when they are not current the time of the last good collection. <see cref="LastGoodCollection"/> is
-    /// set only when <see cref="Jobs"/> is empty because the collector's last good collection is older than the freshness bound
-    /// (#1812), so a tab or tool can say collection is not current instead of "no jobs are running".
+    /// The running jobs, and when they are not current the time of the last good collection. <see cref="LastGoodCollection"/> is set only when
+    /// <see cref="Jobs"/> is empty because the last good collection is older than the freshness bound (#1812), so a tab or tool says
+    /// collection is not current instead of "no jobs are running".
     /// </summary>
     public sealed record RunningJobsRead(List<RunningJobRow> Jobs, DateTime? LastGoodCollection);
 
@@ -64,9 +64,9 @@ FROM
     internal static readonly TimeSpan StoreBusyNoticeAfter = TimeSpan.FromMilliseconds(150);
 
     /// <summary>
-    /// #11264: <see cref="OpenConnectionAsync()"/> for a read whose tab can say it is waiting. The store's read lock cannot be skipped: a
-    /// holder of the write lock (archive, compaction, a file move) reorganizes the file the read scans. So the read still waits for it, but
-    /// calls <paramref name="onStoreBusy"/> once after <see cref="StoreBusyNoticeAfter"/>, and the tab no longer shows nothing for the hold.
+    /// #11264: <see cref="OpenConnectionAsync()"/> for a read whose tab can say it is waiting. The store's read lock cannot be skipped
+    /// (a write-lock holder such as archive or compaction reorganizes the file the read scans), so the read waits and calls
+    /// <paramref name="onStoreBusy"/> once after <see cref="StoreBusyNoticeAfter"/>.
     /// </summary>
     private async Task<LockedConnection> OpenConnectionNoticingBusyStoreAsync(Action? onStoreBusy)
     {
@@ -108,26 +108,20 @@ FROM
     }
 
     /// <summary>
-    /// Gets the latest snapshot of running jobs for a server, and only while that snapshot is the
-    /// collector's CURRENT answer. When no job is listed because the collector's last good collection is older than the freshness
-    /// bound, <see cref="RunningJobsRead.LastGoodCollection"/> carries its time, so a tab or tool can say so.
-    /// <para>The collector writes no row when no job is running, so "the newest snapshot ever written"
-    /// can be weeks old: the tab then listed a job that ended days ago as running now. The collector's own
-    /// latest SUCCESSFUL run (<c>v_collection_log</c>, which records a SUCCESS with zero rows for a run that
-    /// found nothing) decides: a run that stored rows means the newest snapshot is that run's, and a run that
-    /// stored none means nothing is running, unless a snapshot newer than that log row exists (a run whose
-    /// rows are stored but whose log row is not written yet). A store with no such log row (retention) keeps
-    /// the newest snapshot, as before. Darling's twin is <c>ViewerDataService.RunningJobsSql</c>.</para>
-    /// <para>The snapshot must also be recent: one older than the alert read's #1812 bound (<see cref="RunningJobsCurrency.Cutoff"/>,
-    /// three missed cycles at the effective running_jobs cadence) is not listed, whatever the log says. Without that, a server that
-    /// went offline while a job ran (only failed runs after it), a lost msdb login or a collector switched off left the job reading
-    /// as running for days.</para>
+    /// Gets the latest snapshot of running jobs for a server, and only while that snapshot is the collector's current answer. When no job
+    /// is listed because the last good collection is older than the freshness bound, <see cref="RunningJobsRead.LastGoodCollection"/>
+    /// carries its time.
+    /// <para>The collector writes no row when no job is running, so the newest snapshot can be weeks old. The collector's latest SUCCESS run
+    /// (<c>v_collection_log</c>, which logs SUCCESS with zero rows for a run that found nothing) decides: a run that stored rows means the
+    /// newest snapshot is that run's, and a run that stored none means nothing is running, unless a newer snapshot exists (rows stored,
+    /// log row not yet written). A store with no such log row (retention) keeps the newest snapshot. Darling twin: <c>ViewerDataService.RunningJobsSql</c>.</para>
+    /// <para>The snapshot must also be newer than the #1812 bound (<see cref="RunningJobsCurrency.Cutoff"/>, three missed cycles at the
+    /// effective running_jobs cadence), whatever the log says.</para>
     /// </summary>
     /// <param name="serverId">The server.</param>
     /// <param name="onStoreBusy">#11264: called once, on the reading thread, when the store's read lock is not free within
-    /// <see cref="StoreBusyNoticeAfter"/>, that is while a write-lock holder (an archive, a retention delete, a store write of a
-    /// collector) has the store. The read goes on waiting for the lock and still answers when it gets it. The tab uses the call to say at
-    /// once that it is waiting, instead of showing an empty grid for the whole hold. Null waits for the lock as every other read does.</param>
+    /// <see cref="StoreBusyNoticeAfter"/>. The read keeps waiting and still answers, and the tab uses the call to say it is waiting.
+    /// Null waits for the lock as every other read does.</param>
     public async Task<RunningJobsRead> ReadRunningJobsAsync(int serverId, Action? onStoreBusy = null)
     {
         var cutoff = RunningJobsCurrency.Cutoff(DateTime.UtcNow, RunningJobsCadenceMinutes(serverId));
@@ -228,10 +222,8 @@ ORDER BY current_duration_seconds DESC";
     }
 
     /// <summary>
-    /// The newest running_jobs snapshot time for a server, or null when the store holds none — the
-    /// #1812 freshness input. Reads the archive-aware view deliberately: after the 512 MB reset the
-    /// newest snapshot can live only in parquet, and a stale-but-archived snapshot must read as STALE
-    /// (its true age), not as absent.
+    /// The newest running_jobs snapshot time for a server, or null when the store holds none (the #1812 freshness input). Reads the
+    /// archive-aware view because the newest snapshot can live only in parquet, and a stale archived snapshot must read as stale, not absent.
     /// </summary>
     public async Task<DateTime?> GetLatestRunningJobsSnapshotTimeAsync(int serverId)
     {
@@ -249,20 +241,15 @@ ORDER BY current_duration_seconds DESC";
     }
 
     /// <summary>
-    /// Gets running jobs that exceed the anomaly threshold (multiplier x average duration).
-    /// Excludes jobs with avg &lt; 60s to avoid noise from very short jobs.
-    /// <para><c>start_time</c> is the monitored server's own clock, so the server's collected UTC offset
-    /// is projected beside it — deliberately NOT <c>COALESCE(..., 0)</c>: the alert body renders an absent
-    /// offset as an explicitly unconverted server-clock instant rather than as UTC (see
-    /// <c>PerformanceMonitor.Notifications.AlertTimestamp</c>). The newest properties row's
-    /// <c>time_zone_id</c> rides beside it (#4821), and each job's <c>UtcOffsetMinutes</c> is the offset in
-    /// force at that job's <c>start_time</c>: a job that started before the last daylight-saving change is not
-    /// stated an hour off. Same projection as Darling's <c>AnomalousJobsSql</c>, which is the parity this read
-    /// is held to.</para>
-    /// <para>#10165: <paramref name="maxMinutes"/> above zero also returns a job whose current run is at least that many minutes, provided it
-    /// has a successful run in the last 30 days (<c>successful_run_count</c> above zero), so a job that never ends is not caught. 0 is off. The test is the
-    /// count and not the average, because the average is a truncated integer and a job whose runs take under a second has an average of 0.
-    /// <c>percent_of_average</c> is NULL when the average is not above 0 (RunningJobsCollector), so such a job returns a NULL percent and the ORDER BY says NULLS LAST.</para>
+    /// Gets running jobs that exceed the anomaly threshold (multiplier x average duration), excluding jobs with avg &lt; 60s.
+    /// <para><c>start_time</c> is the monitored server's own clock, so its collected UTC offset is projected beside it, and NOT
+    /// <c>COALESCE(..., 0)</c>: the alert body renders an absent offset as an unconverted server-clock instant, not UTC
+    /// (<c>PerformanceMonitor.Notifications.AlertTimestamp</c>). Each job's <c>UtcOffsetMinutes</c> is the offset in force at its
+    /// <c>start_time</c>, using the newest properties row's <c>time_zone_id</c> (#4821). Same projection as Darling's <c>AnomalousJobsSql</c>.</para>
+    /// <para>#10165: <paramref name="maxMinutes"/> above zero also returns a job whose current run is at least that many minutes, when it
+    /// has a successful run in the last 30 days (<c>successful_run_count</c> above zero). 0 is off. The test is the count, not the average,
+    /// because the average is a truncated integer and a sub-second job averages 0. <c>percent_of_average</c> is NULL when the average is not
+    /// above 0 (RunningJobsCollector), so such a job returns a NULL percent and the ORDER BY says NULLS LAST.</para>
     /// </summary>
     public async Task<List<AnomalousJobInfo>> GetAnomalousJobsAsync(int serverId, int multiplier, int maxMinutes = 0)
     {
@@ -334,12 +321,9 @@ LIMIT 5";
     }
 
     /// <summary>
-    /// The UTC offset that was in force on the monitored server at <paramref name="startTime"/> (#4821), so
-    /// <c>AnomalousJobInfo.StartTimeUtc</c> and the alert's "Started" label state a winter job's start with the
-    /// winter offset even when the newest properties row was collected in summer. The clock follows the zone
-    /// the newest row carries (SQL Server 2022 and later) and keeps that row's fixed offset otherwise. A NULL
-    /// offset stays NULL, never 0: no properties row means the alert renders the start as an explicitly
-    /// unconverted server-clock instant rather than as UTC.
+    /// The UTC offset in force on the monitored server at <paramref name="startTime"/> (#4821), so a winter job's start carries the winter
+    /// offset even when the newest properties row was collected in summer. The clock follows the zone the newest row carries (SQL Server 2022+)
+    /// and keeps that row's fixed offset otherwise. A NULL offset stays NULL, never 0, so the alert renders an unconverted server-clock instant.
     /// </summary>
     private static int? OffsetInForceAt(System.Data.Common.DbDataReader reader, int offsetOrdinal, int zoneOrdinal, DateTime startTime)
     {
@@ -371,19 +355,14 @@ public class RunningJobRow
     public bool IsRunningLong { get; set; }
     public decimal? PercentOfAverage { get; set; }
 
-    /// <summary>The job's start time. <c>running_jobs.start_time</c> is msdb Agent's
-    /// <c>start_execution_date</c> — the monitored instance's own clock, which the collector confirms
-    /// by taking its running duration as <c>DATEDIFF(SECOND, ja.start_execution_date, GETDATE())</c> —
-    /// so it renders through <see cref="ServerTimeHelper.FormatServerClock"/> like every other
-    /// server-clock stamp, and honours the Server / Local / UTC display preference the rest of the app
-    /// honours.</summary>
+    /// <summary>The job's start time. <c>running_jobs.start_time</c> is msdb Agent's <c>start_execution_date</c>, the monitored instance's own
+    /// clock (the collector takes the running duration as <c>DATEDIFF(SECOND, ja.start_execution_date, GETDATE())</c>), so it renders through
+    /// <see cref="ServerTimeHelper.FormatServerClock"/> and honours the Server / Local / UTC display preference.</summary>
     public string StartTimeLocal => ServerTimeHelper.FormatServerClock(StartTime);
 
-    /// <summary>#4966: when the snapshot this row belongs to was collected, to the second, in the display zone. The Running Jobs
-    /// grid draws only the newest snapshot, so this is what tells a stale grid from a fresh one. <c>collection_time</c> is the
-    /// collector's own UTC stamp, so it is worded from the instant (<see cref="ServerTimeHelper.FormatServerTime(DateTime, string)"/>,
-    /// like the Automatic Tuning grid's Collected column), unlike <see cref="StartTimeLocal"/>, which is the server's wall clock.
-    /// The column sorts by <see cref="CollectionTime"/>.</summary>
+    /// <summary>#4966: when the snapshot this row belongs to was collected, to the second, in the display zone. The grid draws only the newest
+    /// snapshot, so this tells a stale grid from a fresh one. <c>collection_time</c> is the collector's UTC stamp, so it is worded from the
+    /// instant (<see cref="ServerTimeHelper.FormatServerTime(DateTime, string)"/>), unlike <see cref="StartTimeLocal"/>. Sorts by <see cref="CollectionTime"/>.</summary>
     public string CollectionTimeLocal => ServerTimeHelper.FormatServerTime(CollectionTime);
 
     public string CurrentDurationFormatted => FormatDuration(CurrentDurationSeconds);

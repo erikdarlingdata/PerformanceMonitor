@@ -5,13 +5,12 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// What to tell the user, and what to write to the log, when a store write gave up waiting for the process-wide
-/// lock (#5650). Kept out of the WPF handlers so the wording can be tested.
+/// What to tell the user, and what to write to the log, when a store write gave up waiting for the process-wide lock
+/// (#5650). Kept out of the WPF handlers so the wording can be tested.
 ///
-/// <para>The old dialog said "archival or maintenance in progress" for every timeout, whatever held the lock. This
-/// says only what the code knows: the database was busy and the action did not happen. It names a holder only when
-/// the lock registry recorded one (<see cref="StoreLockTimeoutException.Holders"/>), and calls it the startup repair
-/// only when that is the holder's name.</para>
+/// <para>The text says only what the code knows: the database was busy and the action did not happen. It names a holder
+/// only when the lock registry recorded one (<see cref="StoreLockTimeoutException.Holders"/>), and calls it the startup
+/// repair only when that is the holder's name.</para>
 /// </summary>
 internal static class StoreBusyReport
 {
@@ -28,11 +27,9 @@ internal static class StoreBusyReport
     }
 
     /// <summary>
-    /// The one sentence every user-started write other than Dismiss shows when the lock wait ran out: a status bar
-    /// line or a message box body. <paramref name="doing"/> names the action ("renaming the tag"), and
-    /// <paramref name="outcome"/> says what the user can rely on, "nothing was changed" unless a caller knows that
-    /// part of a multi-step write had already gone through. The holder is named under the same rule as
-    /// <see cref="DialogText"/>.
+    /// The one sentence every user-started write other than Dismiss shows when the lock wait ran out. <paramref name="doing"/>
+    /// names the action ("renaming the tag"), and <paramref name="outcome"/> defaults to the nothing-changed clause unless a caller knows
+    /// part of a multi-step write had gone through. The holder is named under the rule of <see cref="DialogText"/>.
     /// </summary>
     internal static string Text(TimeoutException ex, string doing, string outcome = "nothing was changed")
     {
@@ -43,9 +40,8 @@ internal static class StoreBusyReport
     }
 
     /// <summary>
-    /// The shared catch body for those writes: one Warning line to the log (like Dismiss), and the text to show.
-    /// A timeout is an expected outcome of colliding with archival or a collector write, not a fault, so it is
-    /// Warn and not Error.
+    /// The shared catch body for those writes: one Warning line to the log and the text to show. A timeout is an expected
+    /// outcome of colliding with archival or a collector write, so Warn and not Error.
     /// </summary>
     internal static string Report(string logArea, string logAction, TimeoutException ex, string doing, string outcome = "nothing was changed")
     {

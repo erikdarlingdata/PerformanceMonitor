@@ -16,43 +16,28 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for checkpoint / WAL pressure (lane 2): the requested-vs-timed ratio and <c>wal_bytes</c> per
-/// interval the engine measured, and the <c>max_wal_size</c> the ratio argues for.
-///
-/// <para><b>Two roots, one evidence sentence.</b> <c>PG_CHECKPOINT_PRESSURE</c> roots the incident story
-/// (requested checkpoints dominate → the knob at its default is the leaf); <c>CONFIG_PG_MAX_WAL_SIZE</c> roots
-/// the advisory card on a quiet server (the knob at its default, no pressure measured). Both blocks state the
-/// same numbers from the same facts — the measured share, the WAL bytes per second and per checkpoint, the
-/// count the timer alone would have produced — so that whichever card the reader opens, the number in it is
-/// the server's and not folklore's. Where WAL bytes are not reported (Aurora's <c>pg_stat_wal</c> gap) the
-/// block says so instead of printing 0.</para>
-///
-/// <para><b>Sizing is stated as arithmetic the reader can check, not as a recommendation to copy.</b> WAL per
-/// <c>checkpoint_timeout</c> = measured bytes/s × the timeout; the block names that figure and says
-/// <c>max_wal_size</c> must hold it with headroom for the checkpoint to spread (<c>checkpoint_completion_target</c>)
-/// — a judgment, labelled as one. Counter-objectives named: disk footprint under <c>pg_wal</c>, crash-recovery
-/// replay length, and (for <c>wal_compression</c>) CPU.</para>
-///
-/// <para><b>Aurora says what Aurora does instead (lane 15 — #3691 §A4).</b> A pressure or knob fact the collector
-/// stamped <c>not_applicable</c> composes ONE sentence: Aurora's storage layer owns checkpointing, the
-/// checkpointer counters are synthetic (sixty timed an hour, requested share 0 — the shape the fact carries),
-/// and where to look instead. No sizing arithmetic, no remediation: there is no knob to turn. These facts are
-/// base 0 and never root a card, so the block is reached through <c>get_analysis_facts</c>' key lookup and
-/// through <see cref="Static"/>; it exists so that the honest answer is on the key, not only in a comment.</para>
-///
-/// <para><b>WAL volume (lane 15, design §3.11): the context fact states, the anomaly grades.</b>
-/// <c>PG_WAL_VOLUME_SHIFT</c>'s block states the window's mean and peak bytes per second, or — where WAL is not
-/// reported — which reason (<c>pg_stat_wal</c> not implemented on Aurora; absent below PG 14; zero while checkpoints
-/// wrote buffers, so not populated) and where the per-statement WAL figures still live; a quiet server that wrote
-/// no WAL is not a gap and states 0 B/s (#7457). <c>ANOMALY_PG_WAL_VOLUME</c>'s block is the deviation family's shape
-/// (<c>ComposeDeviation</c>: peak, sigmas, the hour-of-week centre, sample count; first-occurrence wording on a
-/// thin bucket) plus the ratio to the routine rate and the deployment-correlation framing: WAL volume is the
-/// leading edge of checkpoint pressure and slot retention, so the first question is what changed. Levers with
-/// their counter-objectives: <c>wal_compression</c> trades CPU for bytes; <c>max_wal_size</c> absorbs volume at
-/// the cost of <c>pg_wal</c> footprint and recovery time; batch sizing is the application's. <c>full_page_writes</c>
-/// is POSTURE and is never advised off here or anywhere (D6) — it is not a lever on WAL volume, it is
-/// crash-safety.</para>
+/// Advice for checkpoint / WAL pressure: the requested-vs-timed ratio and <c>wal_bytes</c> per interval the engine
+/// measured, and the <c>max_wal_size</c> the ratio argues for.
 /// </summary>
+/// <remarks>
+/// <c>PG_CHECKPOINT_PRESSURE</c> roots the incident story and <c>CONFIG_PG_MAX_WAL_SIZE</c> roots the advisory card on
+/// a quiet server. Both state the same numbers from the same facts. Where WAL bytes are not reported (Aurora's
+/// <c>pg_stat_wal</c> gap) the block says so instead of printing 0.
+/// Sizing is arithmetic the reader can check: WAL per <c>checkpoint_timeout</c> = measured bytes/s × the timeout, and
+/// <c>max_wal_size</c> must hold it with headroom (<c>checkpoint_completion_target</c>), labelled a judgment. The
+/// counter-objectives are <c>pg_wal</c> footprint, crash-recovery replay length, and CPU for <c>wal_compression</c>.
+/// A fact stamped <c>not_applicable</c> composes one sentence (#3691): Aurora's storage layer owns checkpointing and
+/// the counters are synthetic (sixty timed an hour, requested share 0), with no sizing and no remediation. These facts
+/// are base 0 and never root a card, so the block is reached through <c>get_analysis_facts</c> and
+/// <see cref="Static"/>.
+/// <c>PG_WAL_VOLUME_SHIFT</c> states the window's mean and peak bytes per second, or which reason WAL is not reported
+/// (not implemented on Aurora, absent below PG 14, zero while checkpoints wrote buffers) and where per-statement WAL
+/// lives. A quiet server that wrote no WAL is not a gap and states 0 B/s (#7457). <c>ANOMALY_PG_WAL_VOLUME</c> is the
+/// deviation family's shape (<c>ComposeDeviation</c>) plus the ratio to the routine rate and the deployment-correlation
+/// framing, since WAL volume leads checkpoint pressure and slot retention. Levers: <c>wal_compression</c> trades CPU for
+/// bytes, <c>max_wal_size</c> trades <c>pg_wal</c> footprint and recovery time, batch sizing is the application's.
+/// <c>full_page_writes</c> is posture, never advised off, because it is crash-safety and not a WAL volume lever.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static partial AdviceBlock? ComposeWrite(string key, IReadOnlyDictionary<string, Fact> factsByKey)
@@ -70,10 +55,10 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// <c>PG_WAL_BUFFERS_FULL</c> (#12136): backends wrote WAL themselves because <c>wal_buffers</c> filled. Told apart from
-    /// checkpoint pressure in the text: that one is requested checkpoints against <c>max_wal_size</c>, this one is the in-memory WAL
-    /// buffer. The remedy needs a restart and the block says so. The sync-time sentence states a measured average, or says
-    /// <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>, and never invents a figure.
+    /// <c>PG_WAL_BUFFERS_FULL</c> (#12136): backends wrote WAL themselves because <c>wal_buffers</c> filled. The text
+    /// separates it from checkpoint pressure (requested checkpoints against <c>max_wal_size</c>). The remedy needs a
+    /// restart and the block says so. The sync-time sentence states a measured average, or says
+    /// <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>.
     /// </summary>
     private static AdviceBlock ComposeWalBuffersFull(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -147,9 +132,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// <c>PG_BACKEND_FSYNC</c> (#12136): the checkpointer's fsync request queue overflowed and a backend fsynced for itself. Rare and
-    /// serious, and told apart from checkpoint pressure in the text: that one is a WAL-driven checkpoint rhythm, this one is a flush
-    /// the checkpointer could not absorb.
+    /// <c>PG_BACKEND_FSYNC</c> (#12136): the checkpointer's fsync request queue overflowed and a backend fsynced for
+    /// itself. Rare and serious, and told apart from checkpoint pressure: this is a flush the checkpointer could not
+    /// absorb, not a WAL-driven checkpoint rhythm.
     /// </summary>
     private static AdviceBlock ComposeBackendFsync(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -184,10 +169,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The three flush-spreading settings the backend-fsync advice suggests, with the value it suggests. They are mostly the PostgreSQL
-    /// 14 to 16 defaults on Linux (0.9, 256kB, 512kB), so a line for a setting that already holds the value would change nothing and
-    /// tell the operator the problem was handled. The fact carries what the config snapshot shows; a line is given only for a setting
-    /// that differs, or that the snapshot did not show.
+    /// The three flush-spreading settings the backend-fsync advice suggests. They are mostly the PostgreSQL 14 to 16
+    /// Linux defaults (0.9, 256kB, 512kB), so a line for a setting already at the value would claim the problem was
+    /// handled. A line is given only for a setting that differs or that the snapshot did not show.
     /// </summary>
     private static string BackendFsyncRemediation(Fact? fsync)
     {
@@ -380,9 +364,10 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// Why the WAL figures are absent from <c>PG_CHECKPOINT_PRESSURE</c> (#7457): each cause gets its own words, and only
-    /// an Aurora target is told about Aurora. The collector stamps the cause (<c>not_applicable_on_aurora</c>,
-    /// <c>reason_pg_stat_wal_absent</c>, <c>wal_not_populated</c>, <c>wal_cause_unknown</c>); a fact with none of them is a gap of unknown cause.
+    /// Why the WAL figures are absent from <c>PG_CHECKPOINT_PRESSURE</c> (#7457): each cause gets its own words, and
+    /// only an Aurora target is told about Aurora. The collector stamps the cause (<c>not_applicable_on_aurora</c>,
+    /// <c>reason_pg_stat_wal_absent</c>, <c>wal_not_populated</c>, <c>wal_cause_unknown</c>), and a fact with none is a
+    /// gap of unknown cause.
     /// </summary>
     private static (string Investigation, string Remediation) WalGapWords(Fact? pressure)
     {
@@ -443,9 +428,8 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// One remediation for both roots, computed from the same facts: the WAL one <c>checkpoint_timeout</c>
-    /// produces at the measured rate is the figure <c>max_wal_size</c> has to hold, with headroom; without a
-    /// measured rate the block says how to get one instead of inventing a size.
+    /// One remediation for both roots: the WAL <c>checkpoint_timeout</c> produces at the measured rate is the figure
+    /// <c>max_wal_size</c> has to hold, with headroom. Without a measured rate the block says how to get one.
     /// </summary>
     private static string MaxWalSizeRemediation(Fact? knob, Fact? pressure)
     {
@@ -504,10 +488,9 @@ public static partial class PgTargetAdvice
         "until its consumer reads it.";
 
     /// <summary>
-    /// <c>PG_WAL_VOLUME_SHIFT</c> (lane 15): the context fact's own block — the mean and peak WAL bytes per second
-    /// the window measured, read off the fact and never assumed; or, in the <c>unavailable</c> shape, which reason
-    /// and where per-statement WAL still is. Base 0, so this roots no card; reached by key through
-    /// <c>get_analysis_facts</c> and <see cref="Static"/>.
+    /// <c>PG_WAL_VOLUME_SHIFT</c>: the mean and peak WAL bytes per second the window measured, or in the
+    /// <c>unavailable</c> shape which reason and where per-statement WAL still is. Base 0, so it roots no card and is
+    /// reached by key through <c>get_analysis_facts</c> and <see cref="Static"/>.
     /// </summary>
     private static AdviceBlock ComposeWalVolumeShift(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -601,12 +584,10 @@ public static partial class PgTargetAdvice
             Remediation: WalVolumeLevers);
     }
 
-    /// <summary>The static block for <c>ANOMALY_PG_WAL_VOLUME</c> — the source sentence the composed block keeps.
-    /// Built on first use, NOT as a <c>static readonly</c> initializer: it concatenates <c>s_anomalyHedge</c>, which
-    /// is declared in another partial file, and C# leaves the initialization order of static fields across
-    /// partial files unspecified — an initializer here could read the hedge as null and silently drop it (the
-    /// aliasing trap the wave-2 brief records). One instance, so <c>ReferenceEquals</c> still tells "the composer
-    /// fell back" from "the composer composed".</summary>
+    /// <summary>The static block for <c>ANOMALY_PG_WAL_VOLUME</c>. Built on first use, NOT as a <c>static readonly</c>
+    /// initializer: it concatenates <c>s_anomalyHedge</c> from another partial file, and C# leaves static field
+    /// initialization order across partial files unspecified, so an initializer could read the hedge as null. One
+    /// instance, so <c>ReferenceEquals</c> still tells "fell back" from "composed".</summary>
     private static AdviceBlock WalVolumeStatic => s_walVolumeStatic ??= new(
         Headline: "WAL volume ran well above this server's normal for this time of week",
         Investigation:
@@ -619,10 +600,9 @@ public static partial class PgTargetAdvice
     private static AdviceBlock? s_walVolumeStatic;
 
     /// <summary>
-    /// <c>ANOMALY_PG_WAL_VOLUME</c> (lane 15): the deviation family's composed block (peak, sigmas, centre, sample
-    /// count — or first-occurrence wording on a thin bucket), plus the ratio to the routine rate when the bucket had
-    /// a mean to divide by ("9.2 MB/s against a 1.1 MB/s routine for this hour"), plus the deployment-correlation
-    /// framing and the levers with their costs. Delegated to from <c>ComposeAnomaly</c>'s switch.
+    /// <c>ANOMALY_PG_WAL_VOLUME</c>: the deviation family's composed block, plus the ratio to the routine rate when the
+    /// bucket had a mean ("9.2 MB/s against a 1.1 MB/s routine for this hour"), the deployment-correlation framing and
+    /// the levers with their costs. Delegated to from <c>ComposeAnomaly</c>.
     /// </summary>
     private static AdviceBlock ComposeWalVolumeAnomaly(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -671,10 +651,10 @@ public static partial class PgTargetAdvice
     ];
 
     /// <summary>
-    /// <c>PG_SLRU_MISS</c> (#12136): an SLRU cache is reading from disk. The text names the cache over the line, its measured share and blocks over the window,
-    /// the cause a DBA can act on and, on PostgreSQL 17+, the buffer setting with its current value from the config snapshot (a line only when it differs from what
-    /// is already set). Before 17 the cache size is fixed at compile time, so the lever is the workload and the text says so. A reset or restart inside the window is
-    /// named as a floor.
+    /// <c>PG_SLRU_MISS</c> (#12136): an SLRU cache is reading from disk. The text names the cache, its measured share
+    /// and blocks, and on PostgreSQL 17+ the buffer setting with its current value (a line only when it differs).
+    /// Before 17 the cache size is fixed at compile time, so the lever is the workload. A reset or restart inside the
+    /// window is named as a floor.
     /// </summary>
     private static AdviceBlock ComposeSlruMiss(IReadOnlyDictionary<string, Fact> facts)
     {

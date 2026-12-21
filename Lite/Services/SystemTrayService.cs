@@ -43,9 +43,8 @@ public class SystemTrayService : IDisposable
     private ITimer? _pauseExpiryTimer;
 
     /// <param name="restoreWindow">
-    /// The window's own WPF restore (e.g. <c>MainWindow.RestoreFromTray</c>). The tray must restore
-    /// through WPF's <see cref="Window.Show"/> path, never a raw Win32 ShowWindow, or a tray-hidden
-    /// window comes back blank (#1050).
+    /// The window's own WPF restore (e.g. <c>MainWindow.RestoreFromTray</c>). The tray must restore through
+    /// <see cref="Window.Show"/>, never a raw Win32 ShowWindow, or a tray-hidden window comes back blank (#1050).
     /// </param>
     public SystemTrayService(Window mainWindow, Action restoreWindow, CollectionBackgroundService? backgroundService = null, TimeProvider? time = null)
     {
@@ -65,9 +64,8 @@ public class SystemTrayService : IDisposable
     internal TrayNotificationPause NotificationPause => _pause;
 
     /// <summary>
-    /// Initializes the system tray icon with context menu. Safe to call again: it disposes the old icon and
-    /// re-subscribes the StateChanged handler exactly once. A theme change does not come through here; it restyles
-    /// the icon that exists (<see cref="ApplyTheme"/>).
+    /// Initializes the system tray icon with context menu. Safe to call again: it disposes the old icon and re-subscribes the
+    /// StateChanged handler exactly once. A theme change restyles the existing icon (<see cref="ApplyTheme"/>).
     /// </summary>
     public void Initialize()
     {
@@ -106,10 +104,9 @@ public class SystemTrayService : IDisposable
     }
 
     /// <summary>
-    /// Gives the tray icon its tip and builds its context menu for the current theme, on the icon that already exists. A theme
-    /// change runs this in place of rebuilding the icon: disposing the icon leaves a toast on screen open, with its close
-    /// timer stopped and no icon that can close it, and the next toast opens over it (#8475). The toast itself follows the
-    /// theme through <see cref="WindowlessThemeFollower"/>. The tip and the pause item say what the collection is doing now.
+    /// Gives the tray icon its tip and builds its context menu for the current theme, on the existing icon. Disposing the icon
+    /// on a theme change leaves a toast open with its close timer stopped and no icon that can close it, and the next toast
+    /// opens over it (#8475). The toast follows the theme through <see cref="WindowlessThemeFollower"/>.
     /// </summary>
     private void ApplyTheme()
     {
@@ -214,8 +211,7 @@ public class SystemTrayService : IDisposable
 
     /// <summary>
     /// #9892: the one place the tray's paused wording is set after the icon is built: the pause item and the icon's tip.
-    /// <see cref="CollectionBackgroundService.IsPaused"/> is set on the UI thread by the tray menu and by the Settings
-    /// window, so the handler touches WPF directly.
+    /// <see cref="CollectionBackgroundService.IsPaused"/> is set on the UI thread, so the handler touches WPF directly.
     /// </summary>
     private void OnPausedChanged(object? sender, EventArgs e)
     {
@@ -260,10 +256,9 @@ public class SystemTrayService : IDisposable
         });
 
     /// <summary>
-    /// Shows a themed, button-less balloon (the same card chrome as the snoozable condition cards)
-    /// for resolved/cleared conditions, so an "all clear" toast no longer renders as a plain, unthemed
-    /// Windows balloon. Pass <see cref="ToastSeverity.Success"/> for a green-check "resolved" accent.
-    /// No-op if the tray icon hasn't been initialized.
+    /// Shows a themed, button-less balloon (the card chrome of the snoozable condition cards) for resolved or cleared
+    /// conditions. Pass <see cref="ToastSeverity.Success"/> for a green-check accent. No-op before the tray icon is
+    /// initialized.
     /// </summary>
     public bool ShowStyledNotification(string title, string message, ToastSeverity severity) =>
         Toast(() =>
@@ -279,9 +274,9 @@ public class SystemTrayService : IDisposable
         });
 
     /// <summary>
-    /// Shows a custom interactive balloon with snooze buttons that create a temporary
-    /// mute rule scoped to <paramref name="serverName"/> + <paramref name="metricName"/>.
-    /// Falls back to a plain balloon if the tray icon hasn't been initialized.
+    /// Shows a custom balloon with snooze buttons that create a temporary mute rule scoped to
+    /// <paramref name="serverName"/> + <paramref name="metricName"/>. Falls back to a plain balloon before the tray icon is
+    /// initialized.
     /// </summary>
     public bool ShowSnoozableNotification(
         string title,
@@ -313,10 +308,9 @@ public class SystemTrayService : IDisposable
     private const int SnoozeToastTimeoutMs = 15000;
 
     /// <summary>
-    /// #8475: a card stays while the pointer is on it or keyboard focus is inside it, and its timeout runs again from the
-    /// moment the reader leaves, so a message long enough to scroll is not closed under the reader. The hold's two actions
-    /// act only while this card is the balloon the tray is showing: a card that the next toast has replaced, or that Dismiss
-    /// has closed, neither stops the current balloon's timer nor closes it.
+    /// #8475: a card stays while the pointer is on it or keyboard focus is inside it, and its timeout restarts when the reader
+    /// leaves, so a long message is not closed under the reader. The hold's actions act only while this card is the balloon
+    /// the tray is showing: a card the next toast replaced, or Dismiss closed, neither stops nor closes the current balloon.
     /// </summary>
     private static void HoldWhileRead(FrameworkElement balloon, TaskbarIcon trayIcon, int timeoutMs) =>
         BalloonHoverHold.Attach(

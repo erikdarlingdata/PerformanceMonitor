@@ -16,59 +16,34 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether a target has granted read access to <c>pg_file_settings</c> (#4251), cached per target so the
-/// grant is checked at most once an hour rather than on every <c>pg_server_config</c> cycle.
+/// Whether a target has granted read access to <c>pg_file_settings</c> (#4251), cached per target for an hour so the grant is not checked on every
+/// <c>pg_server_config</c> cycle.
 ///
-/// <para><b>Why this exists.</b> <c>pg_settings.pending_restart</c> is only true on the CONNECTION that was
-/// open when <c>pg_reload_conf()</c> ran — a new connection (including the collector's own, which reconnects)
-/// reads <c>false</c> for a setting that is genuinely pending a restart, which on Windows (no config-reload
-/// signal delivery quirk aside, simply a fresh backend every cycle) reads as "nothing pending" forever.
-/// <c>pg_file_settings</c> names the same fact a different way: a row whose <c>error</c> is
-/// <c>'setting could not be applied'</c> for a <c>postmaster</c>-context setting is pending a restart
-/// regardless of which connection asks, because it is read from the FILE, not backend-local GUC state.</para>
+/// <para><c>pg_settings.pending_restart</c> is only true on the connection that was open when <c>pg_reload_conf()</c> ran, so the collector's fresh connection
+/// reads <c>false</c> for a setting that is pending a restart. <c>pg_file_settings</c> is read from the file, so a <c>postmaster</c>-context row with error
+/// <c>'setting could not be applied'</c> is pending regardless of the connection.</para>
 ///
-/// <para><b>By default only superusers can read it</b>
-/// (https://www.postgresql.org/docs/current/view-pg-file-settings.html), and a least-privilege monitoring
-/// role usually is not one. <see cref="IsReadableAsync"/> probes with <c>has_table_privilege</c> AND
-/// <c>has_function_privilege</c> together — both callable by any role — because BOTH grants are required and
-/// measured to be independent on a live 18.6 rig: <c>GRANT SELECT ON pg_file_settings</c> alone still throws
-/// <c>permission denied for function pg_show_all_file_settings</c>, because a plain view delegates its
-/// OWNER's privilege to the TABLES it reads, never to a FUNCTION it calls — that call is checked against the
-/// CALLING role's own EXECUTE grant, same as if it were written inline. So the fix an operator needs is two
-/// grants, not one, and this probes both so <see cref="PgServerConfigCollector"/> never has to send a query
-/// that might fail on this view: it decides which of its two query texts to send BEFORE either runs, the
-/// same shape <see cref="PgReadBinaryFileCapability"/> uses for <c>pg_read_binary_file</c>.</para>
+/// <para>Superusers only by default (https://www.postgresql.org/docs/current/view-pg-file-settings.html). <see cref="IsReadableAsync"/> probes
+/// <c>has_table_privilege</c> and <c>has_function_privilege</c> together, because both grants are required and independent: <c>GRANT SELECT ON pg_file_settings</c>
+/// alone still fails with <c>permission denied for function pg_show_all_file_settings</c>, since the view's owner privilege covers tables it reads, not functions it calls.
+/// <see cref="PgServerConfigCollector"/> picks one of its two query texts before either runs, as <see cref="PgReadBinaryFileCapability"/> does.</para>
 ///
-/// <para><b>The cache, not a connect-time <see cref="CollectorTargetInfo"/> fact.</b> A <c>GRANT SELECT</c>
-/// takes effect immediately, with no restart and no reconnect, so pinning this to connect time could leave an
-/// operator's fix unnoticed for as long as the connection happens to live. An hour bounds that instead,
-/// independent of how long the target stays connected — <see cref="PgReadBinaryFileCapability.CacheTtl"/>'s
-/// own reasoning.</para>
+/// <para>A <c>GRANT</c> takes effect immediately with no reconnect, so the hour cache (not a connect-time fact) bounds how long a fix goes unnoticed
+/// (<see cref="PgReadBinaryFileCapability.CacheTtl"/>).</para>
 /// </summary>
 public static class PgFileSettingsCapability
 {
     /// <summary>
-    /// BOTH grants a real <c>SELECT FROM pg_file_settings</c> needs (measured on a live 18.6 rig, see the
-    /// type header): <c>SELECT</c> on the view itself, and <c>EXECUTE</c> on the function it wraps —
-    /// checked against the calling role independently of the view's own grant. Safe to send unconditionally:
-    /// both check functions are callable by any role, only the ANSWER can be false.
+    /// Both grants a real <c>SELECT FROM pg_file_settings</c> needs: <c>SELECT</c> on the view and <c>EXECUTE</c> on the function it wraps, checked against the
+    /// calling role independently. Safe to send unconditionally, since both check functions are callable by any role and only the answer can be false.
     ///
-    /// <para><b>#4251 round-1 review, L2.</b> <c>to_regclass</c>/<c>to_regprocedure</c> wrap the object names
-    /// so a target where the view or function does not exist (unsupported before core 9.5, in practice never
-    /// seen) answers <c>NULL</c> from <c>has_table_privilege</c>/<c>has_function_privilege</c> rather than
-    /// raising 42P01/42883 — <c>coalesce(..., false)</c> then reads that as "not readable", the same outcome
-    /// a real permission denial gives, instead of failing every <c>pg_server_config</c> cycle uncached.</para>
+    /// <para><c>to_regclass</c>/<c>to_regprocedure</c> make a target without the view or function answer <c>NULL</c> instead of raising 42P01/42883, and
+    /// <c>coalesce(..., false)</c> reads that as "not readable", so it does not fail every <c>pg_server_config</c> cycle uncached.</para>
     ///
-    /// <para><b>#4251 round-1 review, H1(a).</b> A second fact rides in the same round trip, joined onto the
-    /// readable text with <c>:</c> — the same shape <see cref="PgReadBinaryFileCapability"/> uses to carry an
-    /// encoding alongside its own verdict: whether <c>pg_catalog.version()</c> matches
-    /// <see cref="WindowsVacuumTick.WindowsVersionPattern"/>, case-insensitively. That one definition is read here and
-    /// by the store autovacuum read. Up to PostgreSQL 16 that string reads
-    /// "...compiled by Visual C++ build ..."; 17 and later reads "...on x86_64-windows, compiled by msvc-...".
-    /// Windows is the only platform where the stale <c>pending_restart</c> this capability exists for can
-    /// happen at all — see <see cref="PgFileSettingsCapability"/>'s own remarks — so a non-Windows target's
-    /// grant fixes nothing, and callers gate the caveat, the log line and the enhanced query on this fact
-    /// rather than merely on <see cref="IsReadableAsync"/>'s answer.</para>
+    /// <para>A second fact rides in the same round trip, joined with <c>:</c> (as <see cref="PgReadBinaryFileCapability"/> carries an encoding): whether
+    /// <c>pg_catalog.version()</c> matches <see cref="WindowsVacuumTick.WindowsVersionPattern"/>, case-insensitively. PostgreSQL up to 16 reads
+    /// "...compiled by Visual C++ build ...", 17 and later "...on x86_64-windows, compiled by msvc-...". The stale <c>pending_restart</c> only happens on Windows,
+    /// so callers gate the caveat, the log line and the enhanced query on this fact as well as on <see cref="IsReadableAsync"/>.</para>
     /// </summary>
     public const string ProbeSql =
         "SELECT coalesce(pg_catalog.has_table_privilege(current_user, "
@@ -78,13 +53,9 @@ public static class PgFileSettingsCapability
         + "|| ':' || (pg_catalog.version() ~* '" + WindowsVacuumTick.WindowsVersionPattern + "')::text";
 
     /// <summary>
-    /// The line <c>get_pg_server_config</c> and <c>get_pg_logging_audit</c> attach to their answer when this
-    /// target is Windows AND its cached verdict says <c>pg_file_settings</c> is unreadable (#4251), so a
-    /// reader of <c>pending_restart</c> sees the caveat every time it applies rather than needing to already
-    /// know about it. One spelling shared by both readers rather than a copy in each. Never attached on a
-    /// non-Windows target (#4251 round-1 review, H1(a)): there, <c>pending_restart</c> is already correct off
-    /// <c>pg_settings</c> alone, because every backend is forked from the postmaster and inherits the flag,
-    /// so the first sentence below would be false and the grants it asks for would fix nothing.
+    /// The line <c>get_pg_server_config</c> and <c>get_pg_logging_audit</c> attach when the target is Windows AND its cached verdict says <c>pg_file_settings</c>
+    /// is unreadable (#4251). Never attached on a non-Windows target: there every backend inherits the flag from the postmaster, so <c>pending_restart</c> is correct
+    /// and the grants would fix nothing.
     /// </summary>
     public const string UnreadableCaveat =
         "pending_restart above can under-report on this Windows PostgreSQL server: on Windows, a connection "
@@ -117,11 +88,9 @@ public static class PgFileSettingsCapability
     private static readonly ConcurrentDictionary<string, byte> s_logged = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Whether <paramref name="targetKey"/> can read <c>pg_file_settings</c>, from cache when the last check
-    /// is under <see cref="CacheTtl"/> old, otherwise re-probed on <paramref name="connection"/> (which must
-    /// already be open) and cached. <paramref name="targetKey"/> is the caller's stable identity for the
-    /// target — Darling uses the server's storage name, the same value <see cref="CollectorContext.ServerName"/>
-    /// already carries.
+    /// Whether <paramref name="targetKey"/> can read <c>pg_file_settings</c>, from cache when the last check is under <see cref="CacheTtl"/> old, otherwise
+    /// re-probed on <paramref name="connection"/> (which must already be open). <paramref name="targetKey"/> is the caller's stable identity for the target
+    /// (Darling uses the storage name, as in <see cref="CollectorContext.ServerName"/>).
     /// </summary>
     public static async ValueTask<bool> IsReadableAsync(DbConnection connection, string targetKey, CancellationToken cancellationToken)
     {
@@ -160,15 +129,9 @@ public static class PgFileSettingsCapability
     }
 
     /// <summary>
-    /// The cached verdict for <paramref name="targetKey"/> WITHOUT a round trip and without refreshing an
-    /// expired entry — for a reader (<c>get_pg_server_config</c>, <c>get_pg_logging_audit</c>) that wants to
-    /// say why <c>pending_restart</c> can be stale, taken after <see cref="IsReadableAsync"/> has already run
-    /// this cycle's collection for the same target. Returns false with <paramref name="readable"/> and
-    /// <paramref name="isWindowsTarget"/> unset when nothing is cached, which is also the honest answer for a
-    /// target this capability was never checked for (a process just started, or the collector has not run
-    /// yet). A caller should show its caveat only when this returns true, <paramref name="readable"/> is
-    /// false AND <paramref name="isWindowsTarget"/> is true (#4251 round-1 review, H1(a)) — the grants fix
-    /// nothing on a non-Windows target, so an unreadable verdict there is not worth a caveat.
+    /// The cached verdict for <paramref name="targetKey"/> without a round trip and without refreshing an expired entry, for a reader that runs after
+    /// <see cref="IsReadableAsync"/> in the same cycle. Returns false with <paramref name="readable"/> and <paramref name="isWindowsTarget"/> unset when nothing is cached.
+    /// Show the caveat only when this returns true, <paramref name="readable"/> is false AND <paramref name="isWindowsTarget"/> is true (#4251).
     /// </summary>
     public static bool TryGetCachedVerdict(string targetKey, out bool readable, out bool isWindowsTarget)
     {
@@ -187,11 +150,8 @@ public static class PgFileSettingsCapability
     }
 
     /// <summary>
-    /// True the first time <paramref name="targetKey"/> is found unreadable, false on every call after —
-    /// even across an hourly re-check that still finds it unreadable — so a caller logs the finding exactly
-    /// once (Information) rather than every collection cycle or every TTL refresh. Callers must only call this
-    /// once per collection cycle for a target, the same contract <see cref="PgReadBinaryFileAdvisory.ShouldNote"/>
-    /// documents for its own latch.
+    /// True the first time <paramref name="targetKey"/> is found unreadable, false after, even across an hourly re-check, so the finding logs once.
+    /// Call once per collection cycle per target, as <see cref="PgReadBinaryFileAdvisory.ShouldNote"/> requires of its latch.
     /// </summary>
     public static bool ShouldLogUnreadable(string targetKey)
     {
@@ -208,9 +168,8 @@ public static class PgFileSettingsCapability
     }
 
     /// <summary>
-    /// Drops <paramref name="targetKey"/>'s cached verdict, so the next <see cref="IsReadableAsync"/>
-    /// re-checks instead of waiting out <see cref="CacheTtl"/>. Does not clear the "already logged" latch:
-    /// a target found unreadable and then briefly granted and revoked again should not re-log.
+    /// Drops <paramref name="targetKey"/>'s cached verdict so the next <see cref="IsReadableAsync"/> re-checks. Keeps the "already logged" latch, so a
+    /// grant that is revoked again does not re-log.
     /// </summary>
     public static void Invalidate(string targetKey)
     {

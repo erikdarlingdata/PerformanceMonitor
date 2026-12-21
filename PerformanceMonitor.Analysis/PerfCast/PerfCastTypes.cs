@@ -22,17 +22,13 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 public sealed record PerfCastLimit(string Resource, double Value, string Unit, string Basis);
 
 /// <summary>
-/// How much growth fits before a limit is reached (#10523). <paramref name="ReachedAtMultiplier"/> is the growth at which the projection reaches the limit, null when it is not
-/// reached at any growth offered. A value at or below 1 means today's workload carried forward reaches it. <paramref name="ReachedAtUtc"/> agrees with <paramref name="State"/>:
-/// on ReachedAtToday the first projected hour at or over the limit at today's workload, on ReachedWithGrowth the first such hour at the growth applied (the requested growth clamped
-/// to the highest offered, null while that growth stays under the limit), null on every other state. A SQL Server limit carries its finding's own date on any state (#10526).
+/// How much growth fits before a limit is reached (#10523). <paramref name="ReachedAtMultiplier"/> is the growth at which the
+/// projection reaches the limit, null when no growth offered reaches it. A value at or below 1 means today's workload reaches it.
+/// <paramref name="ReachedAtUtc"/> agrees with <paramref name="State"/>: on ReachedAtToday the first projected hour at or over the
+/// limit at today's workload, on ReachedWithGrowth the first such hour at the growth applied (the requested growth clamped to the
+/// highest offered, null while that growth stays under the limit), null on every other state. A SQL Server limit carries its finding's
+/// own date on any state (#10526).
 /// </summary>
-/// <param name="State">The headroom as a state a reader can branch on without parsing the sentence.</param>
-/// <param name="GrowthUnit">What the multiplier multiplies, for example "queries" or "data".</param>
-/// <param name="ReachedAtMultiplier">The growth at which the limit is reached, or null.</param>
-/// <param name="HighestMultiplierOffered">The highest growth the projection supports. 1 when no growth is offered.</param>
-/// <param name="ReachedAtUtc">The first projected hour at or over the limit, as the summary says, or null.</param>
-/// <param name="Sentence">The headroom in a plain sentence.</param>
 public sealed record PerfCastHeadroom(
     PerfCastHeadroomState State,
     string GrowthUnit,

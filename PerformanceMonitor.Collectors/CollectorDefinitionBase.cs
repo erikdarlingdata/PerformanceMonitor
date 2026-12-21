@@ -16,10 +16,8 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Convenience base for collector definitions: the optional contract members default to the
-/// common case (no watermark, applies everywhere, single connection, no supplemental query),
-/// so a definition overrides only what actually differs. Existing definitions state their
-/// choices explicitly via overrides — that explicitness is deliberate.
+/// Convenience base for collector definitions: optional contract members default to the common case,
+/// so a definition overrides only what differs.
 /// </summary>
 public abstract class CollectorDefinitionBase<TRow> : ICollectorDefinition<TRow>
 {
@@ -106,11 +104,9 @@ public abstract class CollectorDefinitionBase<TRow> : ICollectorDefinition<TRow>
     public virtual CollectorTargetEngine TargetEngine => CollectorTargetEngine.SqlServer;
 
     /// <summary>
-    /// Target-shape gating WITHIN this definition's engine — hosting flavour, version floors, msdb
-    /// reach. Overrides do not need to consider <see cref="TargetEngine"/>: the engine check is
-    /// composed on top by <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>,
-    /// which is what the runners call, so a T-SQL definition can never reach a non-SQL-Server target
-    /// even though this returns true by default.
+    /// Target-shape gating within this definition's engine (hosting flavour, version floors, msdb reach).
+    /// The engine check is composed on top by <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>,
+    /// so overrides need not consider <see cref="TargetEngine"/>.
     /// </summary>
     public virtual bool AppliesTo(CollectorTargetInfo target) => true;
 

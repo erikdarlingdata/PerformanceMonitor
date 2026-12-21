@@ -141,8 +141,8 @@ public sealed class McpToolAudit5633L3Tests
         var routes = new System.Collections.Generic.List<(int HoursBack, int? Baseline)>();
         foreach (var clause in AdviceClausesOf(text))
         {
-            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])" + hoursName + @"\D*?(\d+)");
-            var named = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])baseline_hours_back\D*?(\d+)");
+            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])" + hoursName + @"(?![A-Za-z0-9_])\D*?(\d+)");
+            var named = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])baseline_hours_back(?![A-Za-z0-9_])\D*?(\d+)");
             if (!hours.Success && !named.Success)
             {
                 continue;
@@ -272,15 +272,22 @@ public sealed class McpToolAudit5633L3Tests
     [InlineData(4, 5)]
     [InlineData(60, 100)]
     [InlineData(84, 100)]
+    [InlineData(2, 3)]
+    [InlineData(84, 167)]
     public void ValidateBaselineWindow_OverlapWithinTheLimit_AdvisesABaselineOfTwiceHoursBack(int hoursBack, int baseline)
     {
         var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
 
         Assert.NotNull(refusal);
+        Assert.Empty(AdviceClausesWithoutAFigure(McpHelpers.ErrorMessageOf(refusal), "hours_back"));
         var routes = AdvisedRoutes(refusal, hoursBack, baseline);
         Assert.Contains(routes, r => r.HoursBack == hoursBack && r.Baseline == 2 * hoursBack);
         Assert.Contains(routes, r => r.HoursBack == baseline / 2 && r.Baseline == baseline);
-        Assert.All(routes, r => Assert.True(NextCallAccepts(r.HoursBack, r.Baseline), $"route {r.HoursBack}/{r.Baseline} is refused"));
+        foreach (var (advisedHoursBack, advisedBaseline) in routes)
+        {
+            Assert.True(NextCallAccepts(advisedHoursBack, advisedBaseline), $"route {advisedHoursBack}/{advisedBaseline} is refused");
+            Assert.False(NextCallAccepts(advisedHoursBack + 1, advisedBaseline), $"route {advisedHoursBack}/{advisedBaseline} is not the largest hours_back");
+        }
     }
 
     [Fact]
