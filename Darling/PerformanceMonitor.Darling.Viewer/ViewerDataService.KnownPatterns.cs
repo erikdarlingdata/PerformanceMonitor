@@ -18,11 +18,9 @@ using PerformanceMonitor.Common.KnownPatterns;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's known-pattern editor writes (#6334): list, add, edit and delete over <c>config.config_known_patterns</c>. The
-/// web editor and the MCP write tools (#6398) write through the same functions. Straight to Postgres like the mute rules, through the three
-/// store functions V214 adds, which are the one write path and bump the <c>config_version</c> reload beacon themselves. The shared
-/// <see cref="KnownPatternInput.Validate"/> decides what a refused save says, so the editor, the web editor and the store
-/// functions' callers all show one text.
+/// The viewer's known-pattern editor writes (#6334): list, add, edit and delete over <c>config.config_known_patterns</c>, through the
+/// three store functions V214 adds. The web editor and the MCP write tools (#6398) share them. The functions bump the
+/// <c>config_version</c> reload beacon themselves. <see cref="KnownPatternInput.Validate"/> decides what a refused save says.
 /// </summary>
 public sealed partial class ViewerDataService
 {
