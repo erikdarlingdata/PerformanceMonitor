@@ -192,7 +192,7 @@ const browser = await chromium.launch({ channel, headless: true });
       cardExtra: {
         is_postgres: true, engine_description: "PostgreSQL", total_cpu_percent: null, other_process_cpu_percent: null, total_threads: null, has_memory_pressure: null, memory_mb: null,
         blocking_measured: true, blocking_captures: 60, pg_connections: 42, pg_max_connections: 100, pg_connection_percent: 42, pg_uptime_seconds: 90000,
-        pg_pending_restart_count: 2, pg_pending_restart_advisory: "Restart the server to apply shared_buffers and max_connections. Both were changed in the configuration file since the last start.",
+        pg_pending_restart_count: 5, pg_pending_restart_advisory: "5 settings are waiting for a restart: max_connections, max_wal_senders, max_worker_processes, shared_buffers, shared_preload_libraries",
       },
     },
   ];
