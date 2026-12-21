@@ -918,9 +918,17 @@ export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card,
   holdHeaderHeight(whySlot, null);
 }
 
-/** #12486: holds `px` (null for none) as the header slot's minimum height while the band's card loads; fillServerHead releases it when the band draws. */
+/* The header slots holding a height now: a release touches only these. */
+const heldHeaderSlots = new WeakSet();
+
+/** #12486: holds `px` as the header slot's minimum height while the band's card loads, or releases the hold when `px` is null. fillServerHead releases it when the band draws. */
 export function holdHeaderHeight(slot, px) {
-  slot.style.minHeight = px ? px + "px" : "";
+  if (px) {
+    slot.style.minHeight = px + "px";
+    heldHeaderSlots.add(slot);
+  } else if (heldHeaderSlots.delete(slot)) {
+    slot.style.minHeight = "";
+  }
 }
 
 /** #12486: ends the hold for a card that did not come and forgets the height, so a failing read does not replay it on the next visit. */

@@ -389,9 +389,11 @@ try {
       serverPage.holdHeaderHeight(held, realLocal.rememberedHeaderHeight("srv-held"));
       const unseen = slotWith("");
       serverPage.holdHeaderHeight(unseen, realLocal.rememberedHeaderHeight("srv-unseen"));
-      const drawn = slotWith("141px");
+      const drawn = slotWith("");
+      serverPage.holdHeaderHeight(drawn, 141);
       serverPage.fillServerHead(new FakeNode("h1"), new FakeNode("span"), new FakeNode("span"), new FakeNode("span"), drawn, card, null);
-      const failed = slotWith("141px");
+      const failed = slotWith("");
+      serverPage.holdHeaderHeight(failed, 141);
       serverPage.dropHeaderHeight(failed, "srv-held");
       const hold = {
         held: held.style.minHeight,
