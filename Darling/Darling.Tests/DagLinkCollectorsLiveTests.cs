@@ -29,11 +29,11 @@ namespace Darling.Tests;
 /// clusterless availability group, joined by one DAG). The fixture rows the other DAG tests use are written by hand, so this is the
 /// only test that shows what a real DAG returns: which side sees which rows, which columns read NULL, and what a broken link looks like.
 ///
-/// <para>Gated on <c>DARLING_TEST_DAG_SETTINGS</c>, the path of the rig's <c>connection.json</c> (<c>dag-rig.ps1 -Mode Env</c> prints it;
+/// <para>Gated on <c>DARLING_TEST_DAG_SETTINGS</c>, the path of the kit's <c>connection.json</c> (<c>dag-rig.ps1 -Mode Env</c> prints it;
 /// the sa password file sits next to it), so it skips where there is no rig. It uses no PostgreSQL store, so there is no scratch
-/// database to clean up. The disconnect test stops the forwarder's mirroring endpoint and starts it again in a finally block.</para>
+/// database to clean up. It carries no LiveSql leg label: the leg's host variable is DARLING_TEST_SQL, and this class reads the kit's
+/// own settings instead. The disconnect test stops the forwarder's mirroring endpoint and starts it again in a finally block.</para>
 /// </summary>
-[Trait("LiveSql", "leg")]
 public sealed class DagLinkCollectorsLiveTests
 {
     private const string EnvName = "DARLING_TEST_DAG_SETTINGS";
