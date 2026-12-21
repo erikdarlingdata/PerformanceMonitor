@@ -12,12 +12,10 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #8222, #10487: makes the themed keyboard focus cue (each theme's <see cref="ResourceKey"/> style, a 1 px accent outline) the
-    /// default FocusVisualStyle of every control, so charts, combo boxes, buttons and check boxes draw it instead of the stock dotted box.
-    /// WPF shows a focus visual only when focus arrived by keyboard, so a mouse click shows nothing and Tab still shows the cue. Lite and
-    /// the Viewer each call <see cref="Install"/> once at startup, after the first theme Apply. A type's metadata can be overridden once
-    /// per process, so the first call that finds the style wins and later calls do nothing. The brush inside the style is a
-    /// DynamicResource, so the one instance follows a theme switch.
+    /// #8222, #10487: makes the themed keyboard focus cue (each theme's <see cref="ResourceKey"/> style, a 1 px accent outline)
+    /// the default FocusVisualStyle of every control. WPF shows a focus visual only for keyboard focus. Lite and the Viewer
+    /// each call <see cref="Install"/> once at startup, after the first theme Apply. A type's metadata can be overridden once
+    /// per process, so the first call that finds the style wins. The style's brush is a DynamicResource and follows theme switches.
     /// </summary>
     public static class KeyboardFocusCue
     {

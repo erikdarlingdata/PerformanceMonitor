@@ -13,13 +13,13 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8223: puts a number column's header on the same edge as its values. A column whose cells are right-aligned (its element style sets
-/// <c>TextAlignment</c> or <c>HorizontalAlignment</c> to Right, as the themes' <c>NumericCell</c> does) got a left-aligned header, which sat
-/// a column's width to the left of the figures it names: "Total Duration (ms)" about 100 px left of its values in a wide column.
-/// Called once by a tab after its markup loads, for every grid under it. A column that sets its own header style, and a column whose
-/// cells are not right-aligned, are left as they are. A template column, which has no element style to read, says it is a number column
-/// with <see cref="IsNumberColumnProperty"/>. The header's style is based on the one the grid's text headers use (its <c>ColumnHeaderStyle</c>, or the
-/// theme's header style) and changes only the alignment, and it is built again after a live theme switch.
+/// #8223: puts a number column's header on the same edge as its values. A column whose cells are right-aligned (its element
+/// style sets <c>TextAlignment</c> or <c>HorizontalAlignment</c> to Right, as the themes' <c>NumericCell</c> does) otherwise gets
+/// a left-aligned header a column's width from its figures. Called once by a tab after its markup loads, for every grid under it.
+/// A column with its own header style, or whose cells are not right-aligned, is left alone. A template column has no element
+/// style to read, so it says it is a number column with <see cref="IsNumberColumnProperty"/>. The header style is based on the
+/// one the grid's text headers use (its <c>ColumnHeaderStyle</c>, or the theme's), changes only the alignment, and is rebuilt
+/// after a live theme switch.
 /// </summary>
 public static class DataGridNumberHeaders
 {
@@ -85,9 +85,9 @@ public static class DataGridNumberHeaders
     }
 
     /// <summary>
-    /// The style a realized text header of the grid is using now, so a number header matches its neighbours whichever of the grid's
-    /// <c>ColumnHeaderStyle</c> and the theme's header style they resolved to (WPF picks one or the other as the headers are first built and after a
-    /// theme switch); null while no text header has been built.
+    /// The style a realized text header of the grid uses now, so a number header matches its neighbours whichever of
+    /// <c>ColumnHeaderStyle</c> and the theme's header style they resolved to (WPF picks one as headers are first built and after
+    /// a theme switch). Null while no text header has been built.
     /// </summary>
     private static Style? TextHeaderStyle(DependencyObject parent)
     {
@@ -121,9 +121,9 @@ public static class DataGridNumberHeaders
     }
 
     /// <summary>
-    /// Builds a grid's number headers again when a theme switch swaps the header style they are based on. Subscribes to
-    /// <see cref="ThemeManager.ThemeChanged"/> only while the grid is loaded (a grid on a hidden tab is unloaded, and is aligned again when it is shown),
-    /// so a closed tab is not kept alive by the static event.
+    /// Rebuilds a grid's number headers when a theme switch swaps the header style they are based on. Subscribes to
+    /// <see cref="ThemeManager.ThemeChanged"/> only while the grid is loaded (an unloaded grid on a hidden tab is aligned again
+    /// when shown), so the static event does not keep a closed tab alive.
     /// </summary>
     private sealed class ThemeFollower
     {

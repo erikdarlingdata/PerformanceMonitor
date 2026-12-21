@@ -272,13 +272,10 @@ public partial class PlanViewerControl
                 HorizontalAlignment = HorizontalAlignment.Center
             });
 
-            // Actual rows vs EXPECTED rows (accuracy %) — orange if off by 10x+. ActualRows is a total:
-            // across every execution of the operator and, in a parallel zone, across every thread.
-            // EstimateRows is per execution, so the total is set against RowEstimateHelper.GetExpectedRows,
-            // which multiplies the estimate by ActualExecutions only on the inner side of a Nested Loops
-            // join (a real loop count there) and leaves it alone everywhere else (a thread count there,
-            // which would inflate the expectation by the DOP). The brush takes its ratio from the same
-            // RowEstimateHelper, so an accurate operator is never orange at any DOP (#4627).
+            // Actual rows vs EXPECTED rows (accuracy %): orange if off by 10x+. ActualRows totals every execution and, in a
+            // parallel zone, every thread, while EstimateRows is per execution. RowEstimateHelper.GetExpectedRows multiplies the
+            // estimate by ActualExecutions only on the inner side of a Nested Loops join (a real loop count there, a thread
+            // count elsewhere, which would inflate the expectation by the DOP). The brush uses the same helper (#4627).
             var accuracyRatio = RowEstimateHelper.GetRowAccuracyRatio(node);
             var rowBrush = (accuracyRatio < 0.1 || accuracyRatio > 10.0) ? CriticalOrangeBrush : fgBrush;
             stack.Children.Add(new TextBlock
@@ -397,13 +394,10 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Returns the brush for the edge feeding <paramref name="child"/>, colored by how far its actual
-    /// row count diverged from the rows it was expected to return (#4627). The node is handed to
-    /// <see cref="PlanEdgeColour"/> whole: <see cref="RowEstimateHelper"/> decides from its place in the
-    /// tree whether ActualExecutions is a real loop count (Nested Loops inner side) or a parallel zone's
-    /// thread count, which no caller here can judge from the numbers alone. Only actual plans get
-    /// non-default colors. The pure ratio-to-tier logic lives in <see cref="PlanEdgeColour"/> so it can
-    /// be pinned without WPF.
+    /// Returns the brush for the edge feeding <paramref name="child"/>, colored by how far its actual rows diverged from the
+    /// expected rows (#4627). The node goes to <see cref="PlanEdgeColour"/> whole because <see cref="RowEstimateHelper"/>
+    /// decides from its place in the tree whether ActualExecutions is a loop count or a thread count. Only actual plans get
+    /// non-default colors.
     /// </summary>
     private SolidColorBrush GetLinkColorBrush(PlanNode child)
     {
@@ -490,9 +484,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Turns a warning header into a link to the operator it came from (#4534), when the warning
-    /// knows one. Findings with no operator origin are left as plain text rather than given a link
-    /// that would go somewhere arbitrary, because a reader would believe it.
+    /// Turns a warning header into a link to the operator it came from (#4534), when the warning knows one. Findings with no
+    /// operator origin stay plain text, since a link to somewhere arbitrary would be believed.
     /// </summary>
     private void AttachOriginNavigation(TextBlock header, string headerText, List<int> originNodeIds)
     {

@@ -16,10 +16,8 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// What a <see cref="FinOpsHeatmapRenderer.Render"/> call leaves on the chart: the heatmap plottable
-    /// (for hover hit-testing), the matrix it drew (a column for every calendar day, which is what a hovered column
-    /// indexes) and the colorbar panel (so the next render can remove it before re-adding).
-    /// The host stores this between renders, exactly as the query-heatmap code tracks its plottable + legend.
+    /// What a <see cref="FinOpsHeatmapRenderer.Render"/> call leaves on the chart: the heatmap plottable (for hover),
+    /// the matrix it drew and the colorbar panel (so the next render can remove it).
     /// </summary>
     public sealed class FinOpsHeatmapHandle
     {
@@ -29,13 +27,9 @@ namespace PerformanceMonitor.Ui
     }
 
     /// <summary>
-    /// The single, shared ScottPlot heatmap renderer for the FinOps object-growth heatmap (#1138), used by
-    /// BOTH apps so the two hand-duplicated FinOps hosts can never drift from each other (the parity risk
-    /// the plan calls out, R4/R5). It is the query-heatmap renderer with the count-specific couplings
-    /// stripped: continuous-metric colorbar (no integer "nice-number" ticks, no 10000 cap), a "M/d" daily
-    /// X axis, and a caller-supplied colorbar label. Chrome/theming flows through <see cref="ChartStyle"/>,
-    /// identical to every other chart. The 0→NaN behaviour is reused unchanged (a blank cell = object
-    /// absent/empty that day), which is benign for an absolute-MB, growth-ranked top-N (plan §3A/M2).
+    /// The ScottPlot heatmap renderer for the FinOps object-growth heatmap (#1138), shared by both apps. It is the
+    /// query-heatmap renderer with a continuous-metric colorbar, an "M/d" daily X axis and a caller-supplied colorbar label.
+    /// A 0 value becomes NaN, so a blank cell means the object was absent or empty that day.
     /// </summary>
     public static class FinOpsHeatmapRenderer
     {
@@ -46,19 +40,15 @@ namespace PerformanceMonitor.Ui
         public const double ChromeHeight = 80;
 
         /// <summary>
-        /// The least height a chart of <paramref name="rows"/> heatmap rows needs: a row of <see cref="RowPitch"/> for each object
-        /// between the title and the day labels, and never under the floor every chart keeps (<see cref="ChartLayout.MinPlotHeight"/>).
-        /// <see cref="Render"/> sets it as the chart's MinHeight, so a host that sizes the chart to its content gives every label a
-        /// row of its own, and scrolls when the chart and what sits under it cannot both fit.
+        /// The least height for <paramref name="rows"/> heatmap rows: <see cref="RowPitch"/> per object plus the chrome,
+        /// never under <see cref="ChartLayout.MinPlotHeight"/>. <see cref="Render"/> sets it as the chart's MinHeight.
         /// </summary>
         public static double MinimumChartHeight(int rows) =>
             Math.Max(ChartLayout.MinPlotHeight, (Math.Max(rows, 0) * RowPitch) + ChromeHeight);
 
         /// <summary>
-        /// Renders <paramref name="matrix"/> into <paramref name="chart"/> and returns a handle for hover +
-        /// the next render's cleanup. Pass the previous handle so its colorbar panel is removed first (panels
-        /// survive <c>Plot.Clear()</c>). Row index 0 renders at the BOTTOM (FlipVertically), matching the
-        /// query heatmap, so the caller orders rows bottom-to-top.
+        /// Renders <paramref name="matrix"/> into <paramref name="chart"/>. Pass the previous handle so its colorbar panel
+        /// is removed first (panels survive <c>Plot.Clear()</c>). Row 0 renders at the BOTTOM, matching the query heatmap.
         /// </summary>
         public static FinOpsHeatmapHandle Render(
             WpfPlot chart,
@@ -115,11 +105,8 @@ namespace PerformanceMonitor.Ui
 
             ChartStyle.ReapplyAxisColors(chart);
 
-            // Continuous-metric colorbar: log positions, "nice" round values up to the data max (no integer
-            // tick coercion, no 10000 cap — those were query-count specifics). The bar spans the heatmap's own range,
-            // the smallest cell with a value to the largest, so its labels are that smallest value, the round values
-            // above it and the largest. The log scale crowds the round values toward the top, so ColorBarCountTicks
-            // drops the ones whose labels would touch at the bar's length on each render.
+            // Log-positioned colorbar spanning the smallest to the largest cell with a value. The log scale crowds round
+            // values toward the top, so ColorBarCountTicks drops labels that would touch at the bar's length.
             double maxRaw = 0;
             double minRaw = double.MaxValue;
             for (int r = 0; r < numRows; r++)
@@ -155,11 +142,7 @@ namespace PerformanceMonitor.Ui
                 ? v.ToString("N0", CultureInfo.InvariantCulture)
                 : v.ToString("N1", CultureInfo.InvariantCulture);
 
-        /// <summary>
-        /// "Nice" 1/2/5 × 10^k tick values strictly below <paramref name="max"/>, ascending. Scales to any
-        /// range (unlike the query heatmap's fixed {1..10000} list), so MB footprints of any size get a
-        /// readable continuous colorbar.
-        /// </summary>
+        /// <summary>"Nice" 1/2/5 x 10^k tick values strictly below <paramref name="max"/>, ascending, for any range.</summary>
         private static IEnumerable<double> NiceTicksUpTo(double max)
         {
             if (max <= 0) yield break;

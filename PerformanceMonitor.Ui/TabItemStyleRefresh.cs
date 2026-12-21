@@ -14,10 +14,9 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #8221: a TabControl's ItemContainerStyle reaches a TabItem written in the XAML only once, when the item is prepared. When the
-    /// control's style comes from a theme style's setter (Lite's server tab strip), a run-time theme switch gives the control the new
-    /// theme's item style but leaves its tabs on the old one, so the selected tab keeps the old theme's ink and underline on a Light or
-    /// Cool Breeze page. <see cref="ThemeManager.Apply"/> calls <see cref="Capture"/> before it swaps the theme dictionary and
+    /// #8221: a TabControl's ItemContainerStyle reaches a XAML-written TabItem only once, when the item is prepared. When the
+    /// control's style comes from a theme style's setter (Lite's server tab strip), a run-time theme switch leaves the tabs on the
+    /// old item style. <see cref="ThemeManager.Apply"/> calls <see cref="Capture"/> before it swaps the theme dictionary and
     /// <see cref="Reapply"/> after, for every open window in both apps.
     /// </summary>
     internal static class TabItemStyleRefresh

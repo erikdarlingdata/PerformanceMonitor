@@ -13,9 +13,8 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #6651 (#6667): the time-range strip's gap rule, one definition for the Darling Viewer's and Lite's
-/// <c>TimeRangeSlicerControl</c> (their copies were identical). Beside <see cref="TimeSeriesGaps"/>, which breaks the
-/// ScottPlot charts' lines; this one decides where the strip's own line and area stop.
+/// #6651 (#6667): the time-range strip's gap rule, shared by the Darling Viewer's and Lite's <c>TimeRangeSlicerControl</c>.
+/// <see cref="TimeSeriesGaps"/> breaks the ScottPlot lines. This decides where the strip's own line and area stop.
 /// </summary>
 public static class StripGaps
 {
@@ -56,11 +55,9 @@ public static class StripGaps
     }
 
     /// <summary>
-    /// #6651 (#5644 W7): the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap
-    /// decision is made on the REAL buckets (<paramref name="realTimes"/>, before <c>FillEmptyBuckets</c> gave every hour a
-    /// bucket, where no gap shows): where two neighbouring real buckets are further apart than the web rule's threshold, the filled
-    /// buckets between them are left out of the drawing and the line breaks across them. The fill still serves the bars and the axis.
-    /// A short hole (under the threshold) keeps its zero buckets in the line, as before.
+    /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
+    /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> gives every hour a bucket and
+    /// hides it. Filled buckets between two real buckets further apart than the threshold are left out. A shorter hole keeps its zeros.
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes)
     {

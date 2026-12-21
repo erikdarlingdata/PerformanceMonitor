@@ -14,15 +14,11 @@ using System.Windows.Data;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Shows query or statement text on one line in a grid cell (#7382). A <c>TextBlock</c> with
-    /// <c>TextTrimming</c> still breaks at every line break in its text, so one multi-line statement made its
-    /// row as tall as the statement and pushed the other columns out of view. This collapses every run of
-    /// whitespace (line breaks, tabs, indentation) to one space and drops leading and trailing whitespace, so
-    /// the cell shows the first line's worth of the statement and trims with an ellipsis.
+    /// Shows query or statement text on one line in a grid cell (#7382). A <c>TextBlock</c> with <c>TextTrimming</c> still
+    /// breaks at every line break, so this collapses every run of whitespace to one space and trims the ends.
     /// <para>
-    /// Use it on the cell's <c>Text</c> binding and keep the binding path on the full text property. The full
-    /// text then stays in the tooltip, and Copy Cell, Copy Row and the exports (which read the bound property
-    /// off the row, not the converted value) keep the original line breaks.
+    /// Use it on the cell's <c>Text</c> binding and keep the binding path on the full text property, so the tooltip, Copy
+    /// Cell, Copy Row and the exports keep the original line breaks.
     /// </para>
     /// </summary>
     public sealed class OneLineTextConverter : IValueConverter
@@ -31,9 +27,8 @@ namespace PerformanceMonitor.Ui
         public static readonly OneLineTextConverter Instance = new();
 
         /// <summary>
-        /// Longest one-line form produced. A cell is a few hundred pixels wide and trims with an ellipsis, so
-        /// text past this never shows; stopping here keeps a megabyte batch from being copied for every cell
-        /// the grid draws.
+        /// Longest one-line form produced. Text past a cell's width never shows, and stopping here avoids copying a
+        /// megabyte batch for every cell drawn.
         /// </summary>
         public const int MaxLength = 2000;
 

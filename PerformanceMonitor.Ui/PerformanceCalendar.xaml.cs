@@ -20,12 +20,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// A navigable month heatmap of composite daily health bands, shared by Lite and the Darling viewer so
-    /// the Performance Calendar can't drift between them. The host supplies <see cref="Days"/> (one banded
-    /// <see cref="PerformanceCalendarDay"/> per collected day) and the displayed month; the control lays out
-    /// the weeks the month spans, seven days each, washes each in-month cell with its band color, and raises <see cref="MonthChanged"/> when
-    /// the user navigates (so the host can fetch that month). Clicking a day opens the built-in day-detail
-    /// panel; its drill buttons raise <see cref="DayDrillRequested"/> so the host can scope + navigate.
+    /// A navigable month heatmap of composite daily health bands, shared by Lite and the Viewer. The host supplies
+    /// <see cref="Days"/> and the displayed month and handles <see cref="MonthChanged"/>. Clicking a day opens the day-detail
+    /// panel, whose drill buttons raise <see cref="DayDrillRequested"/>.
     /// </summary>
     public partial class PerformanceCalendar : UserControl
     {
@@ -50,8 +47,7 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>
         /// #8647: true from the moment the host picks the calendar's tab until its first month read returns. The cells dim and
-        /// <c>Loading...</c> sits over them, so a calendar that has not been read does not pass for a month with no collection.
-        /// The host sets it back to false when the read returns, with rows or without.
+        /// <c>Loading...</c> sits over them. The host sets it back to false when the read returns, with rows or without.
         /// </summary>
         public static readonly DependencyProperty IsLoadingProperty = DependencyProperty.Register(
             nameof(IsLoading), typeof(bool), typeof(PerformanceCalendar),
@@ -141,11 +137,10 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Scrolls the calendar so the day-detail panel of the selected day is in view (#8532): the whole panel when
-        /// the view can hold it, otherwise the view starts at the panel's top edge. It runs when a day is clicked,
-        /// when the selected day changes, when a month change opens the panel again, and when the view gets shorter
-        /// with the panel open. It does not run when the host hands over a refreshed <see cref="Days"/>, so a
-        /// refresh leaves the scroll position where the user put it. It does nothing while the panel is closed.
+        /// Scrolls the calendar so the selected day's detail panel is in view (#8532): the whole panel when the view can hold
+        /// it, else from its top edge. It runs on a day click, a selected-day change, a month change that reopens the panel
+        /// and a shorter view. It does not run on a refreshed <see cref="Days"/>, so a refresh keeps the user's scroll
+        /// position. It does nothing while the panel is closed.
         /// </summary>
         private void ScrollDayDetailIntoView()
         {
@@ -325,11 +320,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// (Re)populates the day-detail panel for <see cref="SelectedDate"/>: a band-colored header, the
-        /// "why this day is &lt;band&gt;" reasons, a key-metrics line, and the drill buttons that make sense for
-        /// the day — all from the shared <see cref="DailyHealthBandCalculator"/>. Hidden when no day is selected
-        /// or the selection isn't in the displayed month (e.g. after navigating to another month). A selected
-        /// day that had no collection (absent from <see cref="Days"/>) still shows a No-Data panel.
+        /// (Re)populates the day-detail panel for <see cref="SelectedDate"/> from <see cref="DailyHealthBandCalculator"/>.
+        /// Hidden when no day is selected or the selection is outside the displayed month. A selected day with no collection
+        /// (absent from <see cref="Days"/>) shows a No-Data panel.
         /// </summary>
         private void UpdateDayDetailPanel()
         {
@@ -399,9 +392,8 @@ namespace PerformanceMonitor.Ui
     }
 
     /// <summary>
-    /// The render model for one calendar cell. Immutable; the control rebuilds the whole set on any change,
-    /// so no change notification is needed. The presentation opacities/label are derived from the band here
-    /// (rather than in XAML) so the cell template stays declarative.
+    /// The render model for one calendar cell. Immutable, so no change notification is needed. Opacities and label are
+    /// derived from the band here to keep the cell template declarative.
     /// </summary>
     public sealed class PerformanceCalendarCell
     {
