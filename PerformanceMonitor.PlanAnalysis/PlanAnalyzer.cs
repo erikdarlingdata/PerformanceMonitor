@@ -9,24 +9,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Identity of the object a scan or seek predicate belongs to — enough to tell its own columns
-/// apart from a column on another table, or an outer reference a Nested Loops join passed it one
-/// row at a time. Built once in <see cref="PlanAnalyzer"/>'s <c>DetectNonSargablePredicate</c> and
-/// threaded down through <c>DetectNonSargablePattern</c>. Internal, not private, so string-level
-/// tests can build one directly instead of loading a fixture plan.
+/// Identity of the object a scan or seek predicate belongs to, enough to tell its own columns from a column on another
+/// table or an outer reference a Nested Loops join passed it. Built in <see cref="PlanAnalyzer"/>'s
+/// <c>DetectNonSargablePredicate</c> and threaded to <c>DetectNonSargablePattern</c>. Internal so string-level tests can
+/// build one.
 /// </summary>
 /// <param name="Alias">The scan's alias, or null when it has none. The parser strips brackets.</param>
 /// <param name="Table">
-/// The last part of the scan's object name — a real table's bare name, a temp table cleaned to
-/// <c>#t</c>, or a table variable's own <c>@tv</c> (its ObjectName never carries a schema, so this
-/// is the whole name).
+/// The last part of the scan's object name: a table's bare name, a temp table cleaned to <c>#t</c>, or a table
+/// variable's <c>@tv</c> (its ObjectName never carries a schema).
 /// </param>
 /// <param name="IsTableVariable">Mirrors <c>PlanAnalyzer.IsTableVariable(node)</c>.</param>
 /// <param name="BareOuterReferences">
-/// Bare column names — never a real table's or a temp table's, always another unaliased table
-/// variable's — that reach this scan as an outer reference rather than one of its own columns. Only
-/// populated by ancestor Nested Loops whose INNER input holds this scan; see
-/// <c>PlanAnalyzer.CollectBareOuterReferences</c>.
+/// Bare column names (always another unaliased table variable's) that reach this scan as an outer reference. Only
+/// populated by ancestor Nested Loops whose INNER input holds this scan, see <c>PlanAnalyzer.CollectBareOuterReferences</c>.
 /// </param>
 internal readonly record struct ScanIdentity(
     string? Alias,
@@ -84,26 +80,18 @@ public static partial class PlanAnalyzer
     private static readonly Regex LogicalOperatorRegex = LogicalOperatorRegExp();
 
     /// <summary>
-    /// #4512 follow-up: <c>ShowPlanParser.Parse</c> now returns trees up to <c>MaxParseDepth</c>
-    /// (1,000) levels deep, parsed on its own dedicated 32 MB thread. This walk runs on
-    /// whichever thread the CALLER is on instead — the Darling service's analysis pass
-    /// (thread-pool, ~1.5 MB), the plan viewer's WPF UI thread (1 MB), or the analyze_plan_xml
-    /// / analyze_query_plan / analyze_query_store_plan MCP tools and the web host that front
-    /// them (thread-pool). Measured directly against a depth-999 tree shaped like this walk's
-    /// own recursion (<see cref="AnalyzeNodeTree"/>/<see cref="CheckForTableVariables"/>): it
-    /// survives on a 1 MB caller thread down to roughly 130 KB of stack, and on a 1.5 MB caller
-    /// down to roughly 110 KB — both with well over 2x margin below the smallest real caller, so
-    /// unlike the parser, this walk needs no dedicated thread of its own.
+    /// #4512: <c>ShowPlanParser.Parse</c> returns trees up to <c>MaxParseDepth</c> (1,000) levels deep on its own 32 MB
+    /// thread, but this walk runs on the CALLER's thread (a thread-pool thread of about 1.5 MB, or the viewer's 1 MB UI
+    /// thread). A depth-999 tree shaped like <see cref="AnalyzeNodeTree"/>/<see cref="CheckForTableVariables"/> survives
+    /// with well over 2x stack margin, so it needs no dedicated thread.
     /// </summary>
     public static void Analyze(ParsedPlan plan, CancellationToken cancellationToken = default) =>
         Analyze(plan, null, null, cancellationToken);
 
     /// <summary>
-    /// #4535: the config/serverMetadata overload, mirroring erikdarlingdata/PerformanceStudio dev
-    /// (85492a1) <c>src/PlanViewer.Core/Services/PlanAnalyzer.cs:93-102</c>. A null
-    /// <paramref name="config"/> means <see cref="AnalyzerConfig.Default"/>, as in PS. This step
-    /// threads both parameters down to <see cref="AnalyzeStatement"/>, <see cref="AnalyzeNodeTree"/>
-    /// and <see cref="AnalyzeNode"/> unused; no rule reads them yet.
+    /// #4535: the config/serverMetadata overload, mirroring erikdarlingdata/PerformanceStudio dev (85492a1)
+    /// <c>src/PlanViewer.Core/Services/PlanAnalyzer.cs:93-102</c>. A null <paramref name="config"/> means
+    /// <see cref="AnalyzerConfig.Default"/>.
     /// </summary>
     public static void Analyze(
         ParsedPlan plan,
@@ -150,9 +138,8 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// Adds one statement-level note naming the regex checks that were cut short on this statement, by a match
-    /// timeout or because the plan's regex time budget was spent. Without it, a skipped check reads as a clean
-    /// result. It is rule 40, so every analyzer warning keeps carrying a rule number.
+    /// Adds one statement-level note (rule 40, so every analyzer warning keeps a rule number) naming the regex checks cut
+    /// short by a match timeout or the plan's spent regex time budget, so a skipped check does not read as clean.
     /// </summary>
     private static void NoteSkippedChecks(PlanStatement stmt, AnalyzerConfig cfg)
     {
@@ -174,11 +161,9 @@ public static partial class PlanAnalyzer
     public const string SkippedChecksWarningType = "Analysis Checks Skipped";
 
     /// <summary>
-    /// #4535, mirroring erikdarlingdata/PerformanceStudio dev (85492a1) commit dcc06db
-    /// <c>src/PlanViewer.Core/Services/PlanAnalyzer.Helpers.cs</c>: walks
-    /// <see cref="PlanStatements.EnumerateAll(ParsedPlan)"/> — proc and UDF bodies included, the
-    /// same walk <see cref="Analyze"/> just ran — so an override applies to a warning inside an
-    /// EXEC &lt;procedure&gt; body the same as one on the outer batch.
+    /// #4535, mirroring erikdarlingdata/PerformanceStudio dev (85492a1) commit dcc06db: walks
+    /// <see cref="PlanStatements.EnumerateAll(ParsedPlan)"/>, proc and UDF bodies included, so an override applies to a
+    /// warning inside an EXEC &lt;procedure&gt; body as on the outer batch.
     /// </summary>
     private static void ApplySeverityOverrides(ParsedPlan plan, AnalyzerConfig cfg)
     {
@@ -201,10 +186,9 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// #4535: keyed on <see cref="PlanWarning.RuleNumber"/>, the rule that emitted the finding,
-    /// mirroring erikdarlingdata/PerformanceStudio dev (85492a1) commit dcc06db (PS#575). The
-    /// engine's own warnings (<see cref="PlanWarningSource.SqlServer"/>) carry no rule number
-    /// because no rule of ours produced them, and are never overridden.
+    /// #4535: keyed on <see cref="PlanWarning.RuleNumber"/>, mirroring erikdarlingdata/PerformanceStudio dev (85492a1)
+    /// commit dcc06db (PS#575). The engine's own warnings (<see cref="PlanWarningSource.SqlServer"/>) carry no rule
+    /// number and are never overridden.
     /// </summary>
     private static void TryOverrideSeverity(PlanWarning warning, AnalyzerConfig cfg)
     {
@@ -223,21 +207,18 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// #7889: a Key Lookup's severity follows what the lookup cost, not its presence. In an actual plan that
-    /// recorded statement time, the lookup's own time share of the statement is graded on the bands Rule 7 uses
-    /// for spills: half or more of the statement is Critical, a tenth or more is Warning, less is Info, so a
-    /// lookup that fetched a dozen rows in no measurable time is Info and one that is most of a statement's
-    /// time is Critical. When the plan has runtime data but no statement time (QueryTimeStats is absent from
-    /// actual plans older than SQL Server 2016), the lookup's executions stand in, since a lookup runs once per
-    /// outer row: <see cref="KeyLookupWarningExecutions"/> or more is Warning, fewer is Info, and never Critical,
-    /// because without time nothing shows the lookup dominating. An estimated plan has neither, so the
-    /// operator's share of the plan's estimated cost grades it with the viewer's own expensive-operator bar
-    /// (<see cref="PlanNode.IsExpensive"/>, 25 percent): Warning at or past it, Info below, never Critical,
-    /// because cost is an estimate rather than a measurement. A lookup whose subtree cost was capped at the
-    /// statement cost (<see cref="PlanNode.CostCapped"/>) has no known share, but its real cost is larger than
-    /// the statement's, so it is Warning too. Returns the sentence that states the figure the
-    /// grade rests on, or null for an estimated plan, whose cost percentage is already shown on the operator.
-    /// A severity override from the analyzer config is applied afterwards, as for every rule.
+    /// #7889: a Key Lookup's severity follows what the lookup cost, not its presence.
+    /// <para>Actual plan with statement time: the lookup's own time share is graded on Rule 7's spill bands (half or
+    /// more Critical, a tenth or more Warning, else Info).</para>
+    /// <para>Actual plan without statement time (QueryTimeStats is absent before SQL Server 2016): executions stand in,
+    /// since a lookup runs once per outer row. <see cref="KeyLookupWarningExecutions"/> or more is Warning, fewer Info,
+    /// never Critical, because without time nothing shows the lookup dominating.</para>
+    /// <para>Estimated plan: the share of estimated cost against the viewer's expensive-operator bar
+    /// (<see cref="PlanNode.IsExpensive"/>) gives Warning or Info, never Critical, because cost is an estimate. A lookup
+    /// with a capped subtree cost (<see cref="PlanNode.CostCapped"/>) has a real cost above the statement's, so it is
+    /// Warning.</para>
+    /// Returns the sentence stating the figure the grade rests on, or null for an estimated plan, whose cost percentage
+    /// is already shown. An analyzer config severity override is applied afterwards, as for every rule.
     /// </summary>
     internal static (PlanWarningSeverity Severity, string? CostLine) GradeKeyLookup(PlanNode node, PlanStatement stmt)
     {
@@ -260,22 +241,18 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// #7889: lookups performed in one execution at or past which a Key Lookup with no statement time to grade
-    /// on is a Warning. Each lookup is one clustered-index seek of a few logical reads, so a thousand of them is
-    /// a few thousand reads: a real cost, but not one that shows the lookup dominating, which is why this path
-    /// stops at Warning. Reasoned, not measured: the fleet figure for this finding counts how often a plan ran in
-    /// a week, a different quantity from how many rows one execution looked up, and only the time share in
-    /// <see cref="GradeKeyLookup"/> measures the lookup itself. The bar only ever lowers a grade below Critical.
+    /// #7889: lookups in one execution at or past which a Key Lookup with no statement time to grade on is a Warning.
+    /// Each lookup is one clustered-index seek of a few reads, so this is a real cost that does not show the lookup
+    /// dominating, which is why this path stops at Warning. Reasoned, not measured: only the time share in
+    /// <see cref="GradeKeyLookup"/> measures the lookup itself.
     /// </summary>
     internal const long KeyLookupWarningExecutions = 1_000;
 
     /// <summary>
-    /// Rule types that predate the benefit-scoring framework and haven't been folded into A/B/C/D
-    /// categorization yet. Tagged so reviewers can hold new-framework items to a higher bar vs
-    /// known-legacy items that will be reworked later. Ported verbatim from
-    /// erikdarlingdata/PerformanceStudio dev (85492a1) <c>src/PlanViewer.Core/Services/PlanAnalyzer.cs:132-153</c>.
-    /// Kept exactly as PS has it, including entries for rule types PM does not have removed here
-    /// (see #4566): none of the 21 entries are missing from PM's rule set.
+    /// Rule types that predate the benefit-scoring framework, tagged so reviewers hold new-framework items to a higher
+    /// bar. Ported verbatim from erikdarlingdata/PerformanceStudio dev (85492a1)
+    /// <c>src/PlanViewer.Core/Services/PlanAnalyzer.cs:132-153</c>, including entries for rule types PM does not have
+    /// (#4566).
     /// </summary>
     private static readonly HashSet<string> LegacyWarningTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -743,13 +720,9 @@ public static partial class PlanAnalyzer
             var maskedText = MaskCommentsAndLiterals(stmt.StatementText); // #4524
 
             // DECLARE <name> [INSENSITIVE|SCROLL] CURSOR [qualifier(s)] FOR ...
-            // In the T-SQL extended syntax, LOCAL/GLOBAL appear AFTER the CURSOR
-            // keyword (only INSENSITIVE/SCROLL are legal before it), so the LOCAL
-            // qualifier must be looked for between CURSOR and the FOR that introduces
-            // the SELECT. Capturing tokens *before* CURSOR never sees LOCAL and would
-            // fire on every cursor, including ones already declared LOCAL.
-            // A declaration that cannot be read within the limit is recorded as a skipped check: with no
-            // declaration found there is nothing to say about its qualifiers.
+            // LOCAL/GLOBAL appear AFTER the CURSOR keyword (only INSENSITIVE/SCROLL are legal before it), so the
+            // qualifier is looked for between CURSOR and FOR. Capturing before CURSOR would fire on LOCAL cursors too.
+            // A declaration not read within the limit is a skipped check: nothing to say about its qualifiers.
             var cursorDeclMatch = PlanRegex.Match(
                 maskedText,
                 @"\bDECLARE\s+\w+\s+(?:INSENSITIVE\s+|SCROLL\s+)*CURSOR\b(.*?)\bFOR\b",
@@ -943,14 +916,10 @@ public static partial class PlanAnalyzer
             });
         }
 
-        // Rule 5: Large estimate vs actual row gaps (actual plans only)
-        // Only warn when the bad estimate actually causes observable harm:
-        // - The node itself spilled (Sort/Hash with bad memory grant)
-        // - A parent join may have chosen the wrong strategy
-        // - Root nodes with no parent to harm are skipped
-        // - Nodes whose only parents are Parallelism/Top/Sort (no spill) are skipped
-        // An operator that never executed returned zero rows because it never ran, so its
-        // zero is no evidence that the estimate was wrong.
+        // Rule 5: Large estimate vs actual row gaps (actual plans only), only when the bad estimate causes harm:
+        // the node itself spilled, or a parent join may have chosen the wrong strategy. Root nodes and nodes whose
+        // only parents are Parallelism/Top/Sort (no spill) are skipped. An operator that never executed returned zero
+        // rows because it never ran, so its zero says nothing about the estimate.
         if (!cfg.IsRuleDisabled(5) && node.HasActualStats && node.EstimateRows > 0
             && node.ActualExecutions > 0
             && !node.Lookup) // Key lookups are point lookups (1 row per execution) — per-execution estimate is misleading
@@ -974,11 +943,9 @@ public static partial class PlanAnalyzer
             }
             else
             {
-                // #594 (PerformanceStudio): compare like with like. EstimateRows is per execution;
-                // ActualExecutions is a real per-execution count only on the inner side of a Nested Loops
-                // join — everywhere else (including a non-inner node in a parallel zone, where it is
-                // thread-summed) RowEstimateHelper leaves the estimate at one execution instead of
-                // inflating it by DOP (#4627).
+                // #594 (PerformanceStudio): EstimateRows is per execution, and ActualExecutions is a real per-execution
+                // count only on the inner side of a Nested Loops join. Elsewhere (including a non-inner node in a
+                // parallel zone, where it is thread-summed) RowEstimateHelper keeps one execution (#4627).
                 var isInnerSide = RowEstimateHelper.IsInnerSideOfNestedLoops(node);
                 var ratio = RowEstimateHelper.GetRowAccuracyRatio(node);
                 if (ratio >= 10.0 || ratio <= 0.1)
@@ -1025,12 +992,10 @@ public static partial class PlanAnalyzer
             });
         }
 
-        // Rule 7: Spill detection — calculate operator time and set severity
-        // based on what percentage of statement elapsed time the spill accounts for.
-        // Exchange spills on Parallelism operators get special handling since their
-        // timing is unreliable but the write count tells the story.
-        // Guard only: this rule changes the severity of SQL Server's own spill warnings
-        // rather than adding a new PlanWarning, so it carries no RuleNumber stamp.
+        // Rule 7: Spill detection. Severity follows the share of statement elapsed time the spill accounts for.
+        // Exchange spills on Parallelism operators go by write count, since their timing is unreliable.
+        // Guard only: this rule changes the severity of SQL Server's own spill warnings rather than adding a
+        // PlanWarning, so it carries no RuleNumber stamp.
         if (!cfg.IsRuleDisabled(7))
         foreach (var w in node.Warnings.ToList())
         {
@@ -1285,11 +1250,8 @@ public static partial class PlanAnalyzer
             }
         }
 
-        // Rule 34: Bare scan with no predicate — NC index or columnstore candidate.
-        // When a Clustered Index Scan or heap Table Scan reads the full table with no
-        // predicate but only outputs a few columns, a narrower nonclustered index could
-        // cover the query with far less I/O. For analytical workloads, columnstore may
-        // be a better fit regardless of column count.
+        // Rule 34: Bare scan with no predicate, an NC index or columnstore candidate. A full-table clustered scan or heap
+        // scan that outputs few columns could be covered by a narrower index, and analytical workloads may suit columnstore.
         var isBareScanCandidate = (node.PhysicalOp == "Clustered Index Scan" || node.PhysicalOp == "Table Scan")
             && !node.Lookup
             && string.IsNullOrEmpty(node.Predicate)
@@ -1354,13 +1316,9 @@ public static partial class PlanAnalyzer
             }
         }
 
-        // Rule 33: Estimated plan CE guess detection — scans with telltale default selectivity
-        // When the optimizer has no statistics to use (a local variable it can't sniff, a column with
-        // no statistics, an expression), it falls back on fixed guesses: 30% for an inequality, 9%
-        // for BETWEEN or LIKE, ~16.4% for two inequalities, 10% for comparing two columns, and an
-        // equality guess that grows with the table. DetectCeGuess has the measured details and
-        // which estimator (CE 70 or 120+) each one belongs to. On large tables, these guesses can
-        // hide the need for an index (#4687).
+        // Rule 33: Estimated plan CE guess detection. With no statistics to use (an unsniffable local variable, a column
+        // without statistics, an expression) the optimizer falls back on fixed selectivity guesses, which can hide the
+        // need for an index on large tables (#4687). DetectCeGuess has the guesses and which estimator each belongs to.
         if (!cfg.IsRuleDisabled(33) && !node.HasActualStats && IsRowstoreScan(node)
             && node.TableCardinality >= CeGuessMinTableRows && node.EstimateRows > 0
             && !string.IsNullOrEmpty(node.Predicate))
@@ -1487,11 +1445,9 @@ public static partial class PlanAnalyzer
                 // Core fact
                 details.Add(string.Create(CultureInfo.InvariantCulture, $"Nested Loops inner side executed {innerChild.ActualExecutions:N0} times (DOP {dop})."));
 
-                // Outer side estimate mismatch — explains WHY the optimizer chose NL.
-                // #594 (PerformanceStudio): outerChild is this join's OUTER input, but if this Nested Loops is
-                // itself nested inside an ancestor join's inner side, outerChild inherits that — walk the whole
-                // ancestor chain (RowEstimateHelper) rather than assuming one execution. In a parallel zone its
-                // ActualExecutions is a thread count, so dividing the actual by it understated the actual by DOP (#4627).
+                // Outer side estimate mismatch, explains WHY the optimizer chose NL. #594 (PerformanceStudio): outerChild
+                // inherits an ancestor join's inner side, so walk the ancestor chain (RowEstimateHelper). In a parallel
+                // zone its ActualExecutions is a thread count, which understated the actual by DOP (#4627).
                 if (outerChild.HasActualStats && outerChild.EstimateRows > 0)
                 {
                     var outerIsInnerSide = RowEstimateHelper.IsInnerSideOfNestedLoops(outerChild);
@@ -1566,11 +1522,9 @@ public static partial class PlanAnalyzer
         // the table variable in OriginNodeIds. #7899: it used to be reported again here, per
         // operator, so warning_count and critical_count read one higher than the facts found.
 
-        // Rule 23: Table-valued functions
-        // A function the engine supplies runs as the same operator: STRING_SPLIT, OPENJSON,
-        // GENERATE_SERIES, and every DMV and DMF. Its Object names no database and no schema,
-        // and a function a user wrote always has both. The advice below is about code the
-        // user can rewrite, so the engine's own functions are skipped.
+        // Rule 23: Table-valued functions. A function the engine supplies (STRING_SPLIT, OPENJSON, GENERATE_SERIES, every
+        // DMV and DMF) runs as the same operator, with an Object naming no database and no schema, where a user-written
+        // function has both. The advice is about code the user can rewrite, so engine functions are skipped.
         var isEngineFunction = string.IsNullOrEmpty(node.DatabaseName) && string.IsNullOrEmpty(node.SchemaName);
         if (!cfg.IsRuleDisabled(23) && node.LogicalOp == "Table-valued function" && !isEngineFunction)
         {

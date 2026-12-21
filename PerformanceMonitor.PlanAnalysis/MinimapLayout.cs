@@ -11,10 +11,8 @@ using System;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Pure geometry for the plan viewer's minimap: the scale from the minimap canvas and full plan
-/// sizes, node and subtree rectangles in minimap space, the viewport box from the main scroll
-/// viewer's offset/zoom/size, and the click-to-center scroll offset. No UI types: the WPF
-/// control converts these numbers into shapes.
+/// Pure geometry for the plan viewer's minimap: scale, node and subtree rectangles in minimap space, the viewport box,
+/// and the click-to-center scroll offset. No UI types.
 /// </summary>
 public static class MinimapLayout
 {
@@ -39,9 +37,8 @@ public static class MinimapLayout
         => BranchColors[rootChildIndex % BranchColors.Length];
 
     /// <summary>
-    /// The minimap scale: the canvas is shrunk to fit inside the minimap panel while preserving
-    /// aspect ratio, so the binding dimension (width or height) sets the scale for both axes.
-    /// Returns 1 when either the canvas or the plan has no usable size.
+    /// The minimap scale: the canvas is shrunk to fit the minimap panel preserving aspect ratio. Returns 1 when either
+    /// the canvas or the plan has no usable size.
     /// </summary>
     public static double GetScale(double minimapCanvasWidth, double minimapCanvasHeight, double planWidth, double planHeight)
     {
@@ -54,9 +51,7 @@ public static class MinimapLayout
     }
 
     /// <summary>
-    /// Collects the bounding box of a subtree in plan coordinates: min/max of each node's X, and
-    /// min Y down to the deepest node's bottom edge (Y + its rendered height). Matches the main
-    /// canvas' node placement, so the box lines up with the full-size subtree.
+    /// The bounding box of a subtree in plan coordinates, to the deepest node's bottom edge (Y + its rendered height).
     /// </summary>
     public static void CollectSubtreeBounds(PlanNode node, ref double minX, ref double minY, ref double maxX, ref double maxY)
     {
@@ -72,9 +67,8 @@ public static class MinimapLayout
     }
 
     /// <summary>
-    /// The minimap-space rectangle for a root child's whole subtree (the translucent branch
-    /// background). A 2px margin on each side (4px total on width/height) keeps the rectangle
-    /// from hugging the node edges exactly.
+    /// The minimap-space rectangle for a root child's whole subtree (the translucent branch background), with a 2px
+    /// margin on each side.
     /// </summary>
     public static (double X, double Y, double Width, double Height) GetSubtreeRect(PlanNode rootChild, double scale)
     {
@@ -103,9 +97,7 @@ public static class MinimapLayout
     }
 
     /// <summary>
-    /// The minimap elbow-connector thickness: the same logarithmic row-count rule the main
-    /// canvas uses for its own connector thickness, scaled down, floored at 0.5px so a thin
-    /// edge still shows.
+    /// The minimap elbow-connector thickness: the main canvas's logarithmic row-count rule, scaled down, floored at 0.5px.
     /// </summary>
     public static double GetEdgeThickness(double rows, double scale)
     {
@@ -114,10 +106,8 @@ public static class MinimapLayout
     }
 
     /// <summary>
-    /// The minimap viewport box: the visible portion of the plan canvas, in minimap coordinates,
-    /// from the main scroll viewer's offset, zoom level and viewport size. Never smaller than 4px
-    /// on either axis. Returns a zero-size box at the origin if the viewport or plan has no usable
-    /// size (nothing to show yet).
+    /// The minimap viewport box: the visible portion of the plan canvas in minimap coordinates, at least 4px on either
+    /// axis. A zero-size box at the origin when the viewport or plan has no usable size.
     /// </summary>
     public static (double X, double Y, double Width, double Height) GetViewportRect(
         double scale,
@@ -152,18 +142,17 @@ public static class MinimapLayout
     public static double ClampPanelSize(double size) => Math.Max(MinPanelSize, Math.Min(MaxPanelSize, size));
 
     /// <summary>
-    /// The panel's new width/height from a resize-grip drag. The grip sits in the panel's top-left
-    /// corner while the panel itself is pinned bottom-right, so dragging toward the top-left (away
-    /// from the pinned corner) is what grows the panel: the deltas subtract from the size the drag
-    /// started at. Both dimensions are clamped to <see cref="MinPanelSize"/>..<see cref="MaxPanelSize"/>.
+    /// The panel's new size from a resize-grip drag. The grip is top-left while the panel is pinned bottom-right, so
+    /// dragging toward the top-left grows it and the deltas subtract. Clamped to
+    /// <see cref="MinPanelSize"/>..<see cref="MaxPanelSize"/>.
     /// </summary>
     public static (double Width, double Height) ResizeFromDrag(double startWidth, double startHeight, double deltaX, double deltaY)
         => (ClampPanelSize(startWidth - deltaX), ClampPanelSize(startHeight - deltaY));
 
     /// <summary>
-    /// The zoom level that fits a node to about a third of the viewport, for double-click-to-zoom.
-    /// Clamped to <paramref name="minZoom"/>..<paramref name="maxZoom"/>. Returns <paramref name="minZoom"/>
-    /// when the viewport or node has no usable size (nothing sensible to fit to).
+    /// The zoom level that fits a node to about a third of the viewport, for double-click-to-zoom, clamped to
+    /// <paramref name="minZoom"/>..<paramref name="maxZoom"/>. <paramref name="minZoom"/> when the viewport or node has
+    /// no usable size.
     /// </summary>
     public static double GetZoomToNodeLevel(double nodeWidth, double nodeHeight, double viewportWidth, double viewportHeight, double minZoom, double maxZoom)
     {
@@ -175,10 +164,8 @@ public static class MinimapLayout
     }
 
     /// <summary>
-    /// The main scroll viewer's offset that centers <paramref name="nodeX"/>/<paramref name="nodeY"/>
-    /// (a node's plan-space position) in the viewport at <paramref name="zoomLevel"/>. Clamped to zero
-    /// so a node near the top-left edge never asks for a negative offset. Used for both double-click
-    /// zoom-and-center and single-click center-on-node.
+    /// The main scroll viewer's offset that centers <paramref name="nodeX"/>/<paramref name="nodeY"/> (a plan-space
+    /// position) in the viewport at <paramref name="zoomLevel"/>, clamped to zero.
     /// </summary>
     public static (double OffsetX, double OffsetY) GetNodeCenterOffset(
         double nodeX, double nodeY, double nodeWidth, double nodeHeight,
@@ -190,9 +177,8 @@ public static class MinimapLayout
     }
 
     /// <summary>
-    /// Finds the node whose minimap rectangle (see <see cref="GetNodeRect"/>) contains a minimap-space
-    /// point, searching this node then its descendants depth-first. Returns null when no node's
-    /// rectangle contains the point.
+    /// Finds the node whose minimap rectangle (<see cref="GetNodeRect"/>) contains a minimap-space point, depth-first.
+    /// Null when none does.
     /// </summary>
     public static PlanNode? FindNodeAt(PlanNode node, double pointX, double pointY, double scale)
     {
@@ -210,9 +196,8 @@ public static class MinimapLayout
     }
 
     /// <summary>
-    /// The main scroll viewer's target offset for a click at a minimap point: convert the click
-    /// back to plan content coordinates, then center the viewport on that point. Clamped to zero
-    /// so a click near the top-left edge never asks for a negative offset.
+    /// The main scroll viewer's target offset for a click at a minimap point: the click in plan coordinates with the
+    /// viewport centered on it, clamped to zero.
     /// </summary>
     public static (double OffsetX, double OffsetY) ClickToScrollOffset(
         double minimapClickX,
