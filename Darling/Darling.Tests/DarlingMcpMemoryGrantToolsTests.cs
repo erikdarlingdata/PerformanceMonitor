@@ -9,9 +9,11 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -527,6 +529,32 @@ FROM generate_series(1, " + samples + ") g",
             /* A limit outside 1-1000 is refused by name. */
             Assert.Contains("limit", await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 0), StringComparison.Ordinal);
             Assert.Contains("exceeds maximum", await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 1001), StringComparison.Ordinal);
+        });
+
+    /// <summary>#12519: a window one row over the limit names the one older event left out, its verb and noun agreeing with that count.</summary>
+    [Fact]
+    public async Task AWindowOneOverTheLimit_SaysTheOneOlderEventWasLeftOut_AgainstDevPostgres() =>
+        await RunWindowAsync("rowcap", async (c, ds, end) =>
+        {
+            await SeedWindowAsync(c, "rowcap", end.AddDays(-2), end.AddDays(-2), 30, end);
+            await SeedPagedEventsAsync(c, "rowcap", end, 4);
+            var asOf = WebDataStartNote.FormatWindowEnd(end);
+
+            foreach (var limit in new[] { 3, 2 })
+            {
+                var root = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("rowcap"), 24, limit, asOf));
+                Assert.True(root.GetProperty("truncated").GetBoolean());
+                var expected = root.GetProperty("summary").GetProperty("total_events").GetInt64() - root.GetProperty("events_returned").GetInt64();
+                Assert.Equal(4 - limit, expected);
+
+                var note = root.GetProperty("limit_note").GetString()!;
+                var m = Regex.Match(note, @"(?<n>[\d,]+) older (?<noun>events?) (?<verb>was|were) left out");
+                Assert.True(m.Success, note);
+                var leftOut = long.Parse(m.Groups["n"].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
+                Assert.Equal(expected, leftOut);
+                Assert.Equal(leftOut == 1 ? "event" : "events", m.Groups["noun"].Value);
+                Assert.Equal(leftOut == 1 ? "was" : "were", m.Groups["verb"].Value);
+            }
         });
 
     [Fact]

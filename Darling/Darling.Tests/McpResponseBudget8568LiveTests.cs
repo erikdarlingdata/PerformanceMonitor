@@ -781,7 +781,7 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
                 Assert.Equal(newestChange.AddMinutes(-(changes.Count - 1)), ParseUtc(changes[0].GetProperty("change_time").GetString()!));
                 Assert.True(root.GetProperty("budget_truncated").GetBoolean());
                 var note = root.GetProperty("budget_note").GetString()!;
-                Assert.Contains($"{leftOut:#,0} of its {total:#,0} changes were left out", note, StringComparison.Ordinal);
+                Assert.Contains($"{leftOut:#,0} of its {total:#,0} changes {CountText.WasOrWere(leftOut)} left out", note, StringComparison.Ordinal);
                 Assert.Contains("32,768-byte response budget", note, StringComparison.Ordinal);
             }
 

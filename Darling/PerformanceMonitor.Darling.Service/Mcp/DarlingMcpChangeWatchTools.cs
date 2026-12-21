@@ -281,7 +281,7 @@ public sealed class DarlingMcpChangeWatchTools
             node["watch_count"] = 1;
             node["budget_truncated"] = true;
             var cutText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{leftOut:#,0} of its {changes.Count:#,0} changes were left out and the newest {CountText.Plural(keptChanges, "change")} {(keptChanges == 1 ? "is" : "are")} kept.");
+                $"{leftOut:#,0} of its {changes.Count:#,0} changes {CountText.WasOrWere(leftOut)} left out and the newest {CountText.Plural(keptChanges, "change")} {(keptChanges == 1 ? "is" : "are")} kept.");
             node["budget_note"] = inScope > 1
                 ? McpResponseBudget.PageCutNote(inScope, 1, "newest first", "watches", "The newest watch is over the budget by itself, so " + cutText + " " + WatchesCutRemedy)
                 : string.Create(System.Globalization.CultureInfo.InvariantCulture,

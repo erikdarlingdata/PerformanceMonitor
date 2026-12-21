@@ -31,6 +31,18 @@ public static class McpEventListBudget
     }
 
     /// <summary>
+    /// The <c>limit_note</c> of a page the row cap (<paramref name="limit"/>) cut while the response budget did not (#12519): the events
+    /// shown of the window's total, how many older events were left out, and the ways to read them. <paramref name="maxLimit"/> is the
+    /// tool's largest accepted <c>limit</c>.
+    /// </summary>
+    public static string RowCapLimitNote(long shownEvents, long totalEvents, int? limit, int maxLimit)
+    {
+        var leftOut = Math.Max(0, totalEvents - shownEvents);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window (limit {limit:#,0}); {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out. Raise limit (max {maxLimit:#,0}) or narrow the window with hours_back and as_of to see them. summary counts the whole window.");
+    }
+
+    /// <summary>
     /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the
     /// events not shown: a shorter <c>hours_back</c>, and an earlier <c>as_of</c> when <paramref name="oldestShownUtc"/> is known.
     /// A smaller limit returns the same newest events, so it is offered only as the size that fits.
