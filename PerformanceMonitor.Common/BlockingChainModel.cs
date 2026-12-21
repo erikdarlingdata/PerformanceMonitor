@@ -12,9 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// A tree view of one or more reconstructed blocking chains: each root is an apex (lead blocker) with its transitive
-    /// victims beneath it. Built by <see cref="BlockingChainTreeBuilder"/>, laid out by <see cref="BlockingChainLayout"/>.
-    /// No WPF, so Dashboard and Lite share it.
+    /// A rendered, tree-shaped view of one or more reconstructed blocking chains. Each root is an apex
+    /// (lead/head blocker) with its transitive victims beneath it. Built by <see cref="BlockingChainTreeBuilder"/>
+    /// from the per-app projection of the analysis engine's reconstruction; laid out by
+    /// <see cref="BlockingChainLayout"/>. App-agnostic (no WPF), so it lives in Common and is shared by
+    /// the Dashboard and Lite block-chain viewers.
     /// </summary>
     public sealed class BlockingChainModel
     {
@@ -87,9 +89,10 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// Public input to <see cref="BlockingChainTreeBuilder.Build"/>, one per reconstructed chain, filled by a field copy
-    /// from the analysis engine's reconstruction (internal to that assembly). Magnitude and the sleeping flag are per
-    /// chain, not per edge.
+    /// Public input to <see cref="BlockingChainTreeBuilder.Build"/> — one per reconstructed chain. The
+    /// per-app launch handler fills this by a mechanical field copy from the analysis engine's
+    /// reconstruction (which is internal to the analysis assembly and invisible here). Magnitude and the
+    /// sleeping flag live here because they are per-chain, not per-edge.
     /// </summary>
     public sealed class BlockingChainInput
     {

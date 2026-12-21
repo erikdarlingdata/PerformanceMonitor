@@ -11,11 +11,15 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The ONE rule for whether a <c>sys.configurations</c> row's configured value matches its in-use value (#5633), shared
-/// by Darling's <c>get_server_config</c>, Lite's twin, and both Configuration tabs.
+/// The ONE rule for whether a <c>sys.configurations</c> row's configured value matches its in-use value (#5633 item 9).
+/// Authored once here because four consumers compute the flag (Darling's <c>get_server_config</c>, Lite's twin, the
+/// Darling viewer's Configuration tab and Lite's), and a rule written four times drifts.
 ///
-/// <para>Configured 0 with in use 16 for <c>min server memory (MB)</c> is a match: SQL Server's floor for that setting is
-/// 16 MB, so a configured 0 (the default) runs as 16 and is not a pending change. Nothing else is special-cased.</para>
+/// <para><b>Configured 0 and in use 16 for <c>min server memory (MB)</c> is a match.</b> SQL Server's floor for that
+/// setting is 16 MB: a configured 0 (the default) is run as 16, so <c>value</c> 0 beside <c>value_in_use</c> 16 is the
+/// engine behaving normally, not a pending change. Plain equality flagged every default install as "not matching" and
+/// sent people to look for a restart that was never needed. Nothing else is special-cased: any other pair that differs
+/// still reports a mismatch.</para>
 /// </summary>
 public static class ConfigValuesMatch
 {

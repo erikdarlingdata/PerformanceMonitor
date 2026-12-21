@@ -12,10 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Left-to-right tree layout for blocking chains, apex at the left, victims flowing right. It mirrors the query-plan
-    /// layout's "parent aligns to its first child" approach but works on <see cref="BlockingChainNode"/>, because Common
-    /// cannot reference the plan-analysis layout engine without a dependency cycle. Node heights come from a caller
-    /// measure callback, so it stays WPF-free.
+    /// Left-to-right tree/forest layout for blocking chains — apex at the left, victims flowing right.
+    /// The algorithm mirrors the query-plan layout's SSMS-style "parent aligns to its first child"
+    /// approach, but is reimplemented against <see cref="BlockingChainNode"/> (Common cannot reference
+    /// the plan-analysis layout engine without a dependency cycle). Pure; node heights come from a caller
+    /// measure callback so this stays WPF-free and unit-testable.
     /// </summary>
     public static class BlockingChainLayout
     {

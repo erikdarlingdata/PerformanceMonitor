@@ -109,12 +109,8 @@ public static class EntraBrokerFailure
     }
 
     /// <summary>
-    /// The user-facing explanation for a broker failure stage, or null for
-    /// <see cref="EntraBrokerFailureKind.None"/>.
-    ///
-    /// <para>Each arm says which side the failure is on and stops there. None of them offers a retry
-    /// that would work, because for a broker refusal there is not one: the driver has no browser
-    /// fallback to reach for.</para>
+    /// The user-facing explanation for a broker failure stage, or null for <see cref="EntraBrokerFailureKind.None"/>.
+    /// None of the explanations offers a retry, because a broker refusal has no browser fallback.
     /// </summary>
     /// <param name="kind">The stage from <see cref="Classify"/>.</param>
     /// <returns>Text to show beneath the driver's own error, or null when there is nothing to add.</returns>

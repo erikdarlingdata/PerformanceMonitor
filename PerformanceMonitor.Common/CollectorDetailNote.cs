@@ -9,10 +9,11 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// get_collection_health's <c>collector_detail_note</c>, shared by both products. It says how the default cut shaped the
-/// rows: how many collectors that run on the server are healthy and compacted, how many need a look and carry the
-/// partial shape, and how many listed collectors the server does not run, so the note's count and the reply's
-/// <c>collectors_total</c> describe the same list.
+/// get_collection_health's <c>collector_detail_note</c>, shared by both products so the words cannot drift. It says how the
+/// default cut shaped the rows: how many of the collectors that run on the server are healthy and compacted, how many need a
+/// look and carry the leaner partial shape, and, when the reply also lists collectors the server does not run (an engine that
+/// never runs them, Always On off, a Query Store that is a readable secondary), how many of those sit below as not collected,
+/// so the note's count and the reply's <c>collectors_total</c> describe the same list. Every verb agrees with its count.
 /// </summary>
 public static class CollectorDetailNote
 {
@@ -20,10 +21,9 @@ public static class CollectorDetailNote
     public const string FullDetail = "full_detail=true: every field is served for every collector below.";
 
     /// <summary>
-    /// The default cut's note. <paramref name="compactCount"/> healthy rows of the <paramref name="shownCount"/>
-    /// collectors that run on the server are compacted, <paramref name="partialCount"/> need a look, and
-    /// <paramref name="notCollectedCount"/> more rows are collectors the server does not run, counted in
-    /// <c>collectors_total</c> but not here.
+    /// The default cut's note. <paramref name="compactCount"/> healthy rows of the <paramref name="shownCount"/> collectors that run on the
+    /// server are compacted, <paramref name="partialCount"/> need a look, and <paramref name="notCollectedCount"/> more rows below are
+    /// collectors the server does not run, listed as not collected and counted in <c>collectors_total</c> but not here.
     /// </summary>
     public static string Build(int compactCount, int shownCount, int partialCount, int notCollectedCount, int explainedZeroCount = 0)
     {
