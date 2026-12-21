@@ -12,33 +12,25 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_replication</c> — replication lag and slot retention (filled by lane 12 of #3691, design §3.5 / §3.10):
-/// <c>PG_REPLICATION_LAG</c> from <c>pg_replication_stats</c>, <c>PG_SLOT_RETENTION</c> / <c>PG_SLOT_XMIN</c> from
-/// <c>pg_replication_slot_stats</c>.
+/// <c>pg_replication</c>: replication lag and slot retention (#3691). <c>PG_REPLICATION_LAG</c> comes from
+/// <c>pg_replication_stats</c>, <c>PG_SLOT_RETENTION</c> / <c>PG_SLOT_XMIN</c> from <c>pg_replication_slot_stats</c>.
 ///
-/// <para><b>Lineage, by arm.</b> Every bar the Tier-0 slot alert grades on is referenced from
-/// <see cref="PostgresOutagePredictorThresholds"/> (D9: the alert pages, this narrates, the two cannot disagree
-/// because there is one symbol) — <c>SlotRetainedWalWarningBytes</c> for retained WAL, and the SAME symbol as the
-/// absolute arm of the lag fact, because the WAL a standby has not replayed IS the WAL a slotted primary must
-/// retain for it: one quantity, one bar, one place a number can move. The terminal <c>wal_status</c> values are
-/// the engine's own verdict ("the WAL is gone / about to go") and grade CRITICAL at any size, as the alert does.
-/// The slot-xmin bars are the xmin family's (<c>XminAgeWarningThreshold</c>, majority persistence, minimum
-/// observations, the server's own <c>autovacuum_freeze_max_age</c> as the ramp's top) — referenced through the
-/// same symbols <c>PgTargetScorer.Vacuum.cs</c> reads, never copied. The DRIFT arm of the lag fact — second-half
-/// mean more than <see cref="ReplayLagDriftMultiple"/> times the first-half mean — is <b>unmeasured</b> (the dogfood
-/// fleet has ONE standby, sitting steady at under a megabyte, 2026-09-19 — n = 1 cannot calibrate a multiple) and a
-/// fact whose drift arm was consulted carries <c>threshold_lineage = 0</c>. The noise floor under the drift arm and
-/// the anomaly detector is PostgreSQL's default <c>wal_segment_size</c>: WAL is shipped and replayed a segment at a
-/// time, so a standby less than one segment behind is inside the unit of measurement.</para>
+/// <para>Every bar the Tier-0 slot alert grades on is referenced from <see cref="PostgresOutagePredictorThresholds"/>,
+/// so the alert and this scorer cannot disagree. <c>SlotRetainedWalWarningBytes</c> is also the absolute arm of the
+/// lag fact, because WAL a standby has not replayed is WAL a slotted primary must retain. Terminal <c>wal_status</c>
+/// values are the engine's own verdict and grade CRITICAL at any size. The slot-xmin bars are the xmin family's
+/// symbols from <c>PgTargetScorer.Vacuum.cs</c>. The drift arm (second-half mean more than
+/// <see cref="ReplayLagDriftMultiple"/> times the first-half mean) is unmeasured, and a fact that consulted it
+/// carries <c>threshold_lineage = 0</c>. The noise floor under the drift arm and the anomaly detector is
+/// PostgreSQL's default <c>wal_segment_size</c>.</para>
 ///
-/// <para><b>Cadence.</b> The replication collectors run every five minutes, not every minute, so every fact here
-/// states its own <c>samples_in_window</c> / <c>collections_in_window</c> and never borrows the one-minute
-/// coverage fraction the pass computes over <c>pg_database_stats</c>. The scorer's gates are ratios of the fact's
-/// own samples for the same reason.</para>
+/// <para>The replication collectors run every five minutes, so every fact states its own
+/// <c>samples_in_window</c> / <c>collections_in_window</c> and never borrows the one-minute coverage fraction over
+/// <c>pg_database_stats</c>.</para>
 ///
-/// <para><b>Metadata contract with the collector</b> (<c>PgTargetFactCollector.Replication.cs</c>): the keys below
-/// are the whole interface between the read and the grade, and the advice partial reads the same names. A missing
-/// key reads as 0 through <c>GetValueOrDefault</c>, which for every gate here means "does not fire".</para>
+/// <para>Metadata contract with the collector (<c>PgTargetFactCollector.Replication.cs</c>): the keys below are the
+/// whole interface between the read and the grade, and the advice partial reads the same names. A missing key reads
+/// as 0 through <c>GetValueOrDefault</c>, which for every gate here means "does not fire".</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -114,20 +106,15 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The noise floor under the drift arm and the anomaly detector's magnitude floor: PostgreSQL's default
-    /// <c>wal_segment_size</c>, 16 MB. Lineage: <b>engine-defined</b> — WAL is written, shipped and replayed a
-    /// segment at a time, so a standby less than one segment behind is within the unit the quantity is measured in
-    /// (the segment size is an <c>initdb</c> option this fact does not read; the shipped default is the line, the
-    /// same posture <c>CONFIG_PG_MAX_WAL_SIZE</c> takes against its default).
+    /// <c>wal_segment_size</c>, 16 MB. engine-defined: WAL is shipped and replayed a segment at a time. The segment
+    /// size is an <c>initdb</c> option this fact does not read.
     /// </summary>
     public const long ReplayLagNoiseFloorBytes = 16L * 1024 * 1024;
 
     /// <summary>
     /// The drift arm's CONCERNING multiple: the second-half mean of <c>replay_bytes_behind</c> more than twice the
-    /// first-half mean, with the second half at least <see cref="ReplayLagNoiseFloorBytes"/>. A standby steadily N
-    /// bytes behind is a consumer keeping pace at a distance; one whose distance doubles within the window is
-    /// falling behind — the design's steady-versus-drifting distinction as a number. Lineage: <b>unmeasured</b> —
-    /// chosen, not measured; the dogfood fleet has one standby (n = 1, steady), so calibrate against
-    /// <c>pg_replication_stats</c> once the population exists. A fact graded through it carries
+    /// first-half mean, with the second half at least <see cref="ReplayLagNoiseFloorBytes"/>. unmeasured: chosen,
+    /// the measured fleet has too few standbys to calibrate (#3691). A fact graded through it carries
     /// <c>threshold_lineage = 0</c>.
     /// </summary>
     public const double ReplayLagDriftMultiple = 2.0;
@@ -139,20 +126,16 @@ public static partial class PgTargetScorer
     public const double ReplayLagDriftCriticalMultiple = 10.0;
 
     /// <summary>
-    /// The <c>ANOMALY_PG_REPLICATION_LAG</c> detector's magnitude floor on the trusted (z) path — an alias of
-    /// <see cref="ReplayLagNoiseFloorBytes"/>, so the anomaly and the fact it folds into share one floor. Declared
-    /// here rather than in <c>AnomalyThresholds</c> because that file's PostgreSQL block is pinned by a hand list
-    /// (<c>PgTargetAnomalyTests</c>) that every v2 lane would otherwise edit at once; the deadlock-rate fallback set
-    /// the precedent of a detector bar living beside its fact's scorer. Lineage: <b>engine-defined</b>, as the alias target.
+    /// The <c>ANOMALY_PG_REPLICATION_LAG</c> detector's magnitude floor on the trusted (z) path, an alias of
+    /// <see cref="ReplayLagNoiseFloorBytes"/> so the anomaly and its fact share one floor. Declared here because
+    /// <c>AnomalyThresholds</c>' PostgreSQL block is pinned by a hand list (<c>PgTargetAnomalyTests</c>). engine-defined.
     /// </summary>
     public const double PgReplayLagBytesFloor = ReplayLagNoiseFloorBytes;
 
     /// <summary>
-    /// The detector's absolute-fallback bar on an untrustworthy baseline — the slot alert's
-    /// <see cref="PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes"/> BY REFERENCE: a young store's lag
-    /// anomaly fires exactly where the alert would page a slot retaining the same WAL, which is the honest reading
-    /// of "no baseline yet" — the alert band, not an invented multiple. Lineage: <b>engine-shared</b> (the alert's
-    /// own bar; in the lineage vocabulary, engine-defined by reference — the design's D9 shape).
+    /// The detector's absolute-fallback bar on an untrustworthy baseline: the slot alert's
+    /// <see cref="PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes"/> by reference, so a young store's
+    /// lag anomaly fires where the alert would page. engine-defined by reference (#3691 D9).
     /// </summary>
     public const double PgReplayLagBytesFallback = PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
 
@@ -236,15 +219,12 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// Two arms, the worse taken. ABSOLUTE: the window peak at or past the slot alert's byte bar scores 0.5 flat
-    /// (the alert's Warning; there is no lag Critical in the evaluator, and a bar is not invented here). DRIFT:
-    /// second-half mean over first-half mean against <see cref="ReplayLagDriftMultiple"/> → 0.5, ramping to 1.0 at
-    /// <see cref="ReplayLagDriftCriticalMultiple"/>, gated on the second half being at least one WAL segment. A
-    /// first half that was caught up (mean 0) has nothing to multiply, so its ratio is the second-half mean in
-    /// segments — how far it fell behind from nothing — which keeps a 20 MB wobble below the bar and a 200 MB slide
-    /// past it. Steady at any distance under the byte bar scores 0 and stays visible as context with its stage
-    /// and sync state; the baseline-relative judgment is <c>ANOMALY_PG_REPLICATION_LAG</c>'s, which folds into
-    /// this fact.
+    /// Two arms, the worse taken. ABSOLUTE: the window peak at or past the slot alert's byte bar scores 0.5 flat (the
+    /// alert's Warning, the evaluator has no lag Critical). DRIFT: second-half mean over first-half mean against
+    /// <see cref="ReplayLagDriftMultiple"/> scores 0.5, ramping to 1.0 at <see cref="ReplayLagDriftCriticalMultiple"/>,
+    /// gated on the second half being at least one WAL segment. A first half with mean 0 has nothing to multiply, so
+    /// its ratio is the second-half mean in segments. Steady lag under the byte bar scores 0 and stays visible as
+    /// context. The baseline-relative judgment is <c>ANOMALY_PG_REPLICATION_LAG</c>'s, which folds into this fact.
     /// </summary>
     private static double ScoreReplicationLag(Fact fact)
     {
@@ -277,16 +257,12 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The slot grade, on the SHARED bars — the same walk <c>PostgresAlertEvaluator.EvaluateSlot</c> takes: a
-    /// terminal <c>wal_status</c> (<c>unreserved</c> / <c>lost</c>) is Critical at any size; over the byte bar,
-    /// inactive and still growing is Critical (the disk-fill emergency — unbounded by default, nothing will stop
-    /// it); anything else over the bar is Warning; under the bar with a live status is nothing. Public because the
-    /// collector uses the same function to choose WHICH slot the one fact carries, and because
-    /// <c>PgTargetReplicationTests</c> pins it against the evaluator's verdict across a grid so the two walks cannot
-    /// drift.
+    /// The slot grade on the shared bars, the same walk as <c>PostgresAlertEvaluator.EvaluateSlot</c>: a terminal
+    /// <c>wal_status</c> (<c>unreserved</c> / <c>lost</c>) is Critical at any size. Over the byte bar, inactive and
+    /// still growing is Critical (the disk-fill emergency). Anything else over the bar is Warning. Public because the
+    /// collector uses it to choose which slot the fact carries, and <c>PgTargetReplicationTests</c> pins it against
+    /// the evaluator across a grid so the two walks cannot drift.
     /// </summary>
-    /// <returns>Severity on the shared 0–1 base scale (0 = not graded) and the arm that produced it (the
-    /// <see cref="SlotArmKey"/> encoding).</returns>
     public static (double Severity, int Arm) GradeSlotRetention(long retainedWalBytes, int walStatus, bool isActive, long growthBytes)
     {
         var terminal = walStatus is WalStatusUnreserved or WalStatusLost;
@@ -325,13 +301,10 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The xmin alert's IDENTITY arm applied to a slot's own horizon: the older of <c>xmin_age</c> and
-    /// <c>catalog_xmin_age</c> at the shared warning bar, held there in a majority of the slot's own samples in the
-    /// window, over at least the minimum observations — a slot is durable, but its horizon advances whenever its
-    /// consumer confirms, so a single high sample is a consumer that was briefly behind, not a hold. Base 0.5 at
-    /// the bar (the alert's Warning), ramping to 1.0 where the age reaches the server's own
-    /// <c>autovacuum_freeze_max_age</c> (handed over from the wraparound fact by the collector; flat 0.5 when
-    /// unknown) — the <c>PgTargetScorer.Vacuum.cs</c> ramp, same symbols, same shape, so the slot leaf and
-    /// <c>PG_XMIN_HOLD</c> grade one horizon one way.
+    /// <c>catalog_xmin_age</c> at the shared warning bar, held in a majority of the slot's samples over at least the
+    /// minimum observations, because one high sample is a consumer briefly behind, not a hold. Base 0.5 at the bar,
+    /// ramping to 1.0 at the server's <c>autovacuum_freeze_max_age</c> (flat 0.5 when unknown), the same ramp as
+    /// <c>PgTargetScorer.Vacuum.cs</c> so the slot leaf and <c>PG_XMIN_HOLD</c> grade one horizon one way.
     /// </summary>
     private static double ScoreSlotXmin(Fact fact)
     {
@@ -423,21 +396,16 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// Layer-2 amplifiers for the replication family. Every boost is a co-fire read from the fact set — the
-    /// §3.5 chain made numeric: a standby's unreplayed WAL is its slot's retained WAL, a slot pins the horizon
-    /// as well as the disk, a synchronous standby's lag is commit latency on the primary, and a WAL-volume shift
-    /// on the primary is more being offered than the standby can apply. Boost values are <b>unmeasured</b> —
-    /// chosen, not measured; calibrate against the dogfood PostgreSQL fleet's co-fire rates before the next
-    /// release. Every predicate reads the sibling's <see cref="Fact.BaseSeverity"/>, never its
-    /// <see cref="Fact.Severity"/> (the vacuum family's emission-order lesson).
+    /// Layer-2 amplifiers for the replication family. Every boost is a co-fire read from the fact set: a standby's
+    /// unreplayed WAL is its slot's retained WAL, a slot pins the horizon as well as the disk, a synchronous standby's
+    /// lag is commit latency on the primary, and a WAL-volume shift is more being offered than the standby can apply.
+    /// Boost values are unmeasured: chosen. Every predicate reads the sibling's <see cref="Fact.BaseSeverity"/>, never
+    /// its <see cref="Fact.Severity"/>.
     ///
-    /// <para><b>The WAL-volume co-fire reads the ANOMALY, not the shift (#3691 between waves, lane 15's report).</b>
-    /// Lane 12 wrote both WAL predicates against <c>PG_WAL_VOLUME_SHIFT</c>; lane 15 shipped that key as a CONTEXT
-    /// fact — base severity 0 by design, the numbers for the advice to state — and put the judgment in
-    /// <c>ANOMALY_PG_WAL_VOLUME</c>, so <c>BaseSeverity &gt; 0</c> on the shift was never true and both amplifiers
-    /// were inert. They now read the anomaly's base severity, the shape lane 15 used for the checkpoint family's
-    /// trigger amplifier (<c>PgTargetScorer.Write.cs</c>; <c>PgTargetWriteTests.TheCheckpointTriggerAmplifier_ReadsTheAnomaly_NotTheContextFact</c>),
-    /// and the graph's dead shift → slot edge is gone with them (<c>PgTargetRelationshipGraph.Replication.cs</c>).</para>
+    /// <para>The WAL-volume co-fire reads <c>ANOMALY_PG_WAL_VOLUME</c>, not <c>PG_WAL_VOLUME_SHIFT</c>: the shift is a
+    /// CONTEXT fact with base severity 0, so <c>BaseSeverity &gt; 0</c> on it is never true. This is the same shape as
+    /// the checkpoint trigger amplifier (<c>PgTargetScorer.Write.cs</c>,
+    /// <c>PgTargetWriteTests.TheCheckpointTriggerAmplifier_ReadsTheAnomaly_NotTheContextFact</c>).</para>
     /// </summary>
     private static partial List<AmplifierDefinition> ReplicationAmplifiers(string key) => key switch
     {
