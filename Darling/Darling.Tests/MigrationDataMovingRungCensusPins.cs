@@ -645,6 +645,13 @@ public sealed class MigrationDataMovingRungCensusPins
             + "collect.pg_plan_capture is NOT NULL with a constant default and a CHECK in the column clause, which PostgreSQL 11 and later add without rewriting the table "
             + "and checks against the default only, so it reads no existing row. It does not set the floor and does not move the "
             + "MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            394,
+            SetsTheFloor: false,
+            "#12363: DROP then ADD CONSTRAINT ... CHECK on config.query_tag_rules (created by V192) to add comment to the allowed match fields. The ADD validates every "
+            + "existing row, but the table holds the operator-written tag rules, a handful per server, so the scan is milliseconds. The two ADD COLUMNs on "
+            + "collect.pg_session_states (comment_tags and comment_maybe_cut) are nullable with no default, so each is catalog-only and rewrites no row. It does not set the floor "
+            + "and does not move the MigrationLockWaitTimeoutSeconds multiple."),
     ];
 
     /// <summary>

@@ -9455,7 +9455,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_session_states (
     total_sessions integer,
     active_sessions integer,
     idle_in_transaction_sessions integer,
-    reportable_sessions integer
+    reportable_sessions integer,
+    comment_tags jsonb,
+    comment_maybe_cut boolean
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_session_states_time

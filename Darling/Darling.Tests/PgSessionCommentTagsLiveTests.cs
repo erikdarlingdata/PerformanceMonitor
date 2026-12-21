@@ -154,9 +154,9 @@ public sealed class PgSessionCommentTagsLiveTests
             var store = new QueryTagRuleStore(c.Source);
 
             using var created = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.CreateCore(store, "comment", "route=/cart*", cart, 10, true, PgServer, "test", c.Ct));
-            Assert.Equal("ok", created.RootElement.GetProperty("status").GetString());
+            Assert.Equal("created", created.RootElement.GetProperty("status").GetString());
             using var keyOnly = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.CreateCore(store, "comment", "team", any, 20, true, null, "test", c.Ct));
-            Assert.Equal("ok", keyOnly.RootElement.GetProperty("status").GetString());
+            Assert.Equal("created", keyOnly.RootElement.GetProperty("status").GetString());
 
             await SampleAsync(c, end.AddMinutes(-30), "web", """{"route":"/Cart/add","team":"a"}""");
             await SampleAsync(c, end.AddMinutes(-29), "web", """{"route":"/cart"}""");
