@@ -19,9 +19,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The host a target connects to is not the endpoint AWS reports for the RDS instance or cluster that host's name
-/// spells, or AWS does not know that id. Raised before any RDS or Performance Insights read for that target; the runner
-/// records it as a PERMISSIONS outcome and nothing else is read.
+/// The connected host is not the endpoint AWS reports for the instance or cluster its name spells, or AWS does not
+/// know that id. Raised before any RDS or Performance Insights read, and the runner records a PERMISSIONS outcome.
 /// </summary>
 public class RdsEndpointMismatchException : Exception
 {
@@ -31,9 +30,8 @@ public class RdsEndpointMismatchException : Exception
 }
 
 /// <summary>
-/// The target did not accept a fresh, unpooled login, so no RDS or Performance Insights read runs for it. Raised in
-/// the place <see cref="RdsEndpointMismatchException"/> is, and travels the same way (the ingestors let it through
-/// unwrapped and the runner records it as a PERMISSIONS outcome); it names the login, never the AWS side.
+/// The target refused a fresh, unpooled login, so no RDS or Performance Insights read runs. Travels like
+/// <see cref="RdsEndpointMismatchException"/> and names the login, never the AWS side.
 /// </summary>
 public sealed class RdsTargetLoginException : RdsEndpointMismatchException
 {
@@ -47,8 +45,8 @@ public sealed class RdsTargetLoginException : RdsEndpointMismatchException
 /// <param name="Role">writer or reader for a cluster member, instance for a stand-alone instance, replica for a read replica.</param>
 /// <param name="ParameterGroupStatus">AWS's text: for a cluster member <c>DBClusterParameterGroupStatus</c>, for an instance the distinct
 /// <c>ParameterApplyStatus</c> of its parameter groups. <c>pending-reboot</c> means a parameter change waits for a reboot.</param>
-/// <param name="AllocatedStorageGb">#12274: a stand-alone instance's allocated storage in GiB, as the same describe call reports it. Null for a cluster member, which has no fixed size.</param>
-/// <param name="MaxAllocatedStorageGb">#12274: the storage autoscaling ceiling in GiB when it is on (<c>MaxAllocatedStorage</c> is set), else null.</param>
+/// <param name="AllocatedStorageGb">#12274: a stand-alone instance's allocated storage in GiB. Null for a cluster member.</param>
+/// <param name="MaxAllocatedStorageGb">#12274: the storage autoscaling ceiling in GiB when autoscaling is on, else null.</param>
 public sealed record RdsMemberShape(string MemberId, string Role, string? ParameterGroupStatus, int? AllocatedStorageGb = null, int? MaxAllocatedStorageGb = null);
 
 /// <summary>The members the ownership check's describe call reported, and the time AWS was asked (#12056).</summary>
@@ -56,34 +54,25 @@ public sealed record RdsEndpointShape(DateTime ObservedUtc, IReadOnlyList<RdsMem
 
 /// <summary>
 /// Before an RDS or Performance Insights read, confirm with AWS that the connected host is the endpoint of the instance
-/// or cluster the host names. <see cref="RdsEndpoint.TryParse"/> takes the id from the first label of the host name;
-/// this asks AWS for the addresses it reports for that id and compares them with the host Darling connects to
-/// (ASCII only, case-insensitive, trailing dot trimmed).
+/// or cluster the host names (<see cref="RdsEndpoint.TryParse"/> takes the id from the first label). An instance is
+/// checked against <c>DescribeDBInstances</c> <c>Endpoint.Address</c>, a cluster, reader or custom endpoint against
+/// <c>DescribeDBClusters</c>. An id AWS does not know reads as a mismatch. Host comparison is ASCII, case-insensitive,
+/// trailing dot trimmed.
 ///
-/// <para>An instance is checked against <c>DescribeDBInstances</c> <c>Endpoint.Address</c>; a cluster, reader or custom
-/// endpoint against <c>DescribeDBClusters</c> <c>Endpoint</c>, <c>ReaderEndpoint</c> and <c>CustomEndpoints</c>. An id AWS
-/// does not know reads as a mismatch.</para>
+/// <para>The verdict is cached per (server id, host, id, credential scope). A match lasts an hour and a mismatch five
+/// minutes, so a fixed AWS side heals quickly and a recreated instance is not trusted for long. A failed Describe call
+/// (denied, throttled) is not cached and propagates like a denied log call. Each cache holds at most
+/// <see cref="MaxEntries"/> entries.</para>
 ///
-/// <para>The verdict is cached per (server id, host, id, credential scope), so an edit of the host asks again. A match is
-/// kept for an hour and a mismatch for five minutes, so a fixed AWS side heals within one cycle of the shorter window
-/// and a stale match cannot outlive an instance that was recreated under the same id. A Describe call that fails (a
-/// denied <c>rds:DescribeDBInstances</c>, a throttle) is not cached: it propagates, and the runner reads it exactly as it
-/// reads a denied log call. Each cache holds at most <see cref="MaxEntries"/> entries and drops an expired entry when it
-/// is read.</para>
+/// <para>A match is honoured only while the target has accepted an unpooled login within the match lifetime, so a
+/// revoked role ends the reads even when a pooled session is open. A refused login is remembered for five minutes, so
+/// the target sees at most one fresh login in that window per server.</para>
 ///
-/// <para>A login the target refuses is remembered for the same five minutes and the read still ends, so the target sees
-/// at most one fresh login in that window for each server; a changed definition forgets it.</para>
+/// <para>The describe answer is kept beside the verdict (cluster members, roles, parameter group status) and read
+/// back with <see cref="ShapeOf"/> (#12056), with the time AWS was asked. A mismatch keeps no shape.</para>
 ///
-/// <para>A match is honoured only while the target has accepted an unpooled login within the match lifetime: a login the
-/// target refuses (a revoked role, a changed password) ends the reads even when a pooled session is still open. With no
-/// fresh login there is no RDS or Performance Insights read, and the row names the login.</para>
-///
-/// <para>The describe answer is also kept beside the verdict, as the cluster members with their roles and parameter group status, and read
-/// back with <see cref="ShapeOf"/> (#12056). That makes no new AWS call: it is what the ownership check already received. It is as old as the
-/// verdict, up to an hour, so it carries the time AWS was asked. A mismatch keeps no shape.</para>
-///
-/// <para>The credential scope is "" for the process credentials every call uses today. It is the place for the role
-/// identity when a server reads under its own role (#5452), so a role edit never reuses a verdict made under another.</para>
+/// <para>The credential scope is "" for process credentials and the role identity when a server reads under its own
+/// role (#5452).</para>
 /// </summary>
 public sealed class RdsEndpointVerifier
 {
@@ -138,9 +127,8 @@ public sealed class RdsEndpointVerifier
         => new(clock, enforce, loginProbe);
 
     /// <summary>
-    /// Host names compare equal ignoring case and any trailing dots (the absolute form of a DNS name). A host with a
-    /// non-ASCII or control character normalizes to the empty string, which matches nothing. The check runs on the string
-    /// as given, so only ordinary spaces at either end are trimmed.
+    /// Host names compare equal ignoring case and trailing dots. A host with a non-ASCII or control character
+    /// normalizes to the empty string, which matches nothing. Only ordinary spaces at either end are trimmed.
     /// </summary>
     public static string Normalize(string? host)
     {
@@ -203,8 +191,8 @@ public sealed class RdsEndpointVerifier
         }
     }
 
-    /// <param name="loginConnectionString">The target's connection string, for the fresh login a cached or new match
-    /// requires. Null or empty is a failed login: with no way to log in there is nothing to confirm.</param>
+    /// <param name="loginConnectionString">The target's connection string, for the fresh login a match requires.
+    /// Null or empty is a failed login.</param>
     /// <param name="credentialScope">"" for the process credentials; the role identity under #5452.</param>
     /// <exception cref="RdsEndpointMismatchException">AWS reports no endpoint equal to <paramref name="host"/>.</exception>
     /// <exception cref="RdsTargetLoginException">The target did not accept a fresh login.</exception>

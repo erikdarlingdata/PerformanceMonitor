@@ -14,12 +14,11 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// What one read tool contributes to the web read surface (#9477): the handler the <c>/api/read/*</c> dispatch calls, and the catalog
-/// entry (category, description, parameters) the web catalog and Custom Views validation read. A tool registers these from its own
-/// file, so a new tool never edits the shared alphabetical lists in <c>DarlingWebEndpoints.WebReads.cs</c> and
-/// <c>DarlingWebEndpoints.Views.cs</c>. The Custom Views parameter list is the other half: a small class in the Storage project
-/// (<c>IReadParamsRegistration</c>) that Storage finds itself, so the Viewer, which has no Service, sees the same reads. A test pins
-/// the two parameter lists equal.
+/// What one read tool contributes to the web read surface (#9477): the handler the <c>/api/read/*</c> dispatch calls, and the
+/// catalog entry (category, description, parameters) the web catalog and Custom Views validation read. A tool registers these
+/// from its own file, so a new tool never edits the shared lists in <c>DarlingWebEndpoints.WebReads.cs</c> and
+/// <c>DarlingWebEndpoints.Views.cs</c>. The Custom Views parameter list is the other half, a class in the Storage project
+/// (<c>IReadParamsRegistration</c>) that the Viewer, which has no Service, also sees. A test pins the two lists equal.
 /// </summary>
 internal sealed record ReadToolRegistration(
     string Name,

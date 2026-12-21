@@ -21,18 +21,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores the CloudWatch instance signals of an Aurora or RDS PostgreSQL target (#12056): free local storage, serverless capacity,
-/// replica lag and billed volume I/O. The watermark read, <see cref="RdsCloudWatchReader"/> and the COPY into
-/// <c>collect.pg_instance_metrics</c>, the fourth "reach the target a different way" ingest beside the log, Performance Insights and
-/// events ones.
+/// Stores the CloudWatch instance signals of an Aurora or RDS PostgreSQL target (#12056): free local storage, serverless
+/// capacity, replica lag and billed volume I/O, into <c>collect.pg_instance_metrics</c> via <see cref="RdsCloudWatchReader"/>.
 ///
-/// <para><b>One row per new datapoint.</b> CloudWatch's newest datapoint of a metric does not change between two collections that
-/// fall inside one publishing period, so a datapoint at or before the newest stored one for its metric is dropped. A signal that
-/// stops publishing stores nothing, and the read shows its last datapoint with its own time.</para>
+/// <para>A datapoint at or before the newest stored one for its metric is dropped, because CloudWatch's newest datapoint
+/// does not change between two collections inside one publishing period.</para>
 ///
-/// <para><b>A refused call is not a failure.</b> The reader raises <see cref="RdsControlPlaneUnavailableException"/> with its
-/// authorization flag set and the worker stores PERMISSIONS naming <c>cloudwatch:GetMetricData</c>. The endpoint ownership check that
-/// precedes the read uses the RDS client and is wrapped the same way, naming its own actions, so the worker has one arm.</para>
+/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set, and the
+/// worker stores PERMISSIONS naming <c>cloudwatch:GetMetricData</c>. The ownership check uses the RDS client and is
+/// wrapped the same way, naming its own actions.</para>
 /// </summary>
 public sealed class RdsInstanceMetricsIngestor
 {

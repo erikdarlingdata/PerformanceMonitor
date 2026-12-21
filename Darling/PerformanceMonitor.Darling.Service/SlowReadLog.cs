@@ -50,12 +50,10 @@ internal sealed record SlowReadRecord(
     int? ConnectionOpenMs = null);
 
 /// <summary>
-/// The slow-read record's write path (#5097). The three recorders (the MCP tool filter, the <c>/api/read/*</c> loop
-/// and the composed-panel runner) call <see cref="Offer"/> when a read finishes; it decides whether the read is worth
-/// a row and hands it to a bounded channel (capacity 256, oldest dropped and counted). One background writer
-/// (<see cref="RunAsync"/>) inserts each record and then purges, on the stall-probe store's shape: failure-isolated, at
-/// Debug, never reaching a request. Retention and the row cap are paid by the insert, not by the daily sweep, because
-/// that sweep enumerates the collector catalog and this table is deliberately not in it.
+/// The slow-read record's write path (#5097). <see cref="Offer"/> decides whether a finished read is worth a row and
+/// hands it to a bounded channel (capacity 256, oldest dropped and counted). One writer (<see cref="RunAsync"/>)
+/// inserts and purges, failure-isolated, at Debug, never reaching a request. The insert pays retention and the row
+/// cap because the daily sweep enumerates the collector catalog and this table is not in it.
 /// </summary>
 public sealed class SlowReadLog
 {
@@ -335,11 +333,10 @@ WHERE slow_read_id IN
     internal static bool IsSecretKey(string key) => SecretTextGuard.IsSecretKey(key);
 
     /// <summary>
-    /// The one argument policy for the MCP, web and compose surfaces. Numbers, booleans and nulls are kept. A string is
-    /// kept only when it is at most <see cref="MaxStringLength"/> characters and does not parse as a JSON object or
-    /// array; anything else becomes <see cref="OmittedMarker"/>, so a JSON-bearing argument (a server batch, a settings
-    /// document) never reaches the table. Objects and arrays are walked to <see cref="MaxDepth"/> levels (deeper is
-    /// omitted) and <see cref="MaxArrayElements"/> elements; a key naming a secret is redacted at any depth.
+    /// The argument policy for the MCP, web and compose surfaces. Numbers, booleans and nulls are kept. A string is
+    /// kept only when it is at most <see cref="MaxStringLength"/> characters and not a JSON object or array, else it
+    /// becomes <see cref="OmittedMarker"/>. Depth and element counts are capped, and a key naming a secret is
+    /// redacted at any depth.
     /// </summary>
     internal static JsonNode? Scrub(JsonNode? node, int depth)
     {

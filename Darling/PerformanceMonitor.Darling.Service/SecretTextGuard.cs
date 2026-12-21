@@ -12,11 +12,10 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The one policy for what counts as a secret in a key name or in a text value. The slow-read log applies it at
-/// write time and the diagnostics bundle applies it to every key and string it exports, so the two cannot drift.
-/// A key is a secret when its lower-cased name carries one of <see cref="IsSecretKey"/>'s fragments; a value is a
-/// secret when it names a credential (<see cref="ValueLooksSecret"/>). <see cref="RedactText"/> removes the secret
-/// part of a longer text where it can be bounded.
+/// The one policy for what counts as a secret in a key name or a text value, shared by the slow-read log (at write time) and the
+/// diagnostics bundle (on every key and string it exports), so the two cannot drift. A key is a secret when its lower-cased name
+/// carries one of <see cref="IsSecretKey"/>'s fragments, and a value is a secret when it names a credential
+/// (<see cref="ValueLooksSecret"/>). <see cref="RedactText"/> removes the secret part of a longer text where it can be bounded.
 /// </summary>
 internal static class SecretTextGuard
 {
