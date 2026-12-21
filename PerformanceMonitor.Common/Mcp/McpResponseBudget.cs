@@ -431,7 +431,7 @@ public static class McpResponseBudget
     /// <paramref name="serialize"/> writes the reply for the cells it is given (oldest bin first), exactly as the tool answers when nothing is
     /// cut, and that is what comes back when the cells fit. A cut reply is the same reply for the kept cells plus <c>budget_truncated</c> true,
     /// <c>truncated</c> true (#12398: either cut leaves cells out, <c>budget_truncated</c> is the budget part alone) and <c>budget_note</c>, which names the bin width (<c>bucket_minutes</c>) that would put the window in the bins that fit, and
-    /// <c>as_of</c> for the bins before the first one kept. At least one bin is always kept. A reply that fits carries neither key.
+    /// <c>as_of</c> for the bins before the first one kept. At least one bin is always kept. A reply that fits carries neither budget key, and its <c>truncated</c> is the cell cap's.
     /// </summary>
     public static string CapBinnedGrid<TCell>(
         IReadOnlyList<TCell> cells, Func<TCell, DateTime> binOf, Func<IReadOnlyList<TCell>, string> serialize,

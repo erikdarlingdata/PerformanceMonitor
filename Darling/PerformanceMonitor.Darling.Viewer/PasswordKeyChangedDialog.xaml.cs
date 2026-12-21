@@ -11,9 +11,9 @@ using System.Windows;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Shown when a store publishes a password key that differs from the one this viewer saved for it (#5366). It shows both
-/// keys. "Trust the new key" stays disabled until the operator ticks that the new key matches the 'Password key' line in
-/// the service log; trusting replaces the saved key. The dialog returns true only for a trusted key.
+/// Shown when a store publishes a password key that differs from the one saved for it (#5366). "Trust the new key"
+/// stays disabled until the operator ticks that it matches the 'Password key' line in the service log. Returns true only
+/// for a trusted key.
 /// </summary>
 public partial class PasswordKeyChangedDialog : Window
 {

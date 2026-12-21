@@ -135,6 +135,33 @@ cut AS (
         )
 """;
 
+    /// <summary>
+    /// A lateral per <c>cut</c> row, so the stats index is bounded by each server's own <c>raw_from</c>. Rows are summed per
+    /// (server, queryid, database, user, hour) before the text probe (#12121), so <c>collect.pg_statement_text</c> is read once
+    /// per summed key by its primary key (<see cref="TextProbeStartSql"/>, #12409).
+    /// </summary>
+    internal const string RawTailJoinSql = $"""
+CROSS JOIN LATERAL (
+                SELECT x.server_id, x.queryid, x.database_id, x.user_id, max(x.database_name) AS database_name, date_trunc('hour', x.collection_time) AS hr,
+                       sum(x.delta_calls) AS delta_calls, coalesce(sum(x.delta_total_exec_time_ms), 0) AS delta_total_exec_time_ms
+                FROM collect.pg_statement_stats AS x
+                WHERE x.server_id = cut.server_id AND x.collection_time >= cut.raw_from AND x.collection_time <= $2::timestamp
+                  AND x.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
+                  AND x.delta_calls > 0
+                GROUP BY x.server_id, x.queryid, x.database_id, x.user_id, date_trunc('hour', x.collection_time)) AS s
+""";
+
+    /// <summary>
+    /// The start of the text probe the raw arms use (#12409): one lateral probe of <c>collect.pg_statement_text</c> by its primary key (server_id, queryid) for each summed stats row <c>s</c>,
+    /// with the arm's own test on the probed row between <see cref="TextProbeStartSql"/> and <see cref="TextProbeEndSql"/>. The row is the same one the plain join returned, as the key is unique.
+    /// <c>LIMIT 1</c> keeps the planner from turning the probe back into a join over the fingerprint index. Columns: the fingerprint and <c>own_entries</c>, the two the arms read.
+    /// </summary>
+    internal const string TextProbeStartSql =
+        "(SELECT u.statement_fingerprint, u.own_entries FROM collect.pg_statement_text AS u WHERE u.server_id = s.server_id AND u.queryid = s.queryid AND ";
+
+    /// <summary>The end of the text probe, see <see cref="TextProbeStartSql"/>.</summary>
+    internal const string TextProbeEndSql = " LIMIT 1) AS t";
+
     /// <summary>The rollup arm's hour range as constants, <c>r</c> the rollup row (#12311): <c>roll_from</c> is at or above $1 and <c>cut_at</c> is at most the end hour (or $1 when that is later), so no row is removed.</summary>
     internal const string RollupWindowBoundSql = "r.hour_start >= $1::timestamp AND r.hour_start < greatest(date_trunc('hour', $2::timestamp), $1::timestamp)";
 
@@ -152,12 +179,11 @@ cut AS (
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
             WHERE r.statement_fingerprint = $3::uuid AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at AND {RollupWindowBoundSql}
             UNION ALL
-            SELECT s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
+            SELECT s.server_id, s.database_id, s.database_name, s.hr, s.delta_calls, s.delta_total_exec_time_ms
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
-            JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint = $3::uuid
-            WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
+            {RawTailJoinSql}
+            CROSS JOIN LATERAL {TextProbeStartSql}u.statement_fingerprint = $3::uuid{TextProbeEndSql}
+            WHERE {NotServiceStatementSql}
         )
         SELECT sv.server_name, sv.display_name, seg.database_id, max(seg.database_name) AS database_name,
                sum(seg.calls)::bigint AS calls, sum(seg.total_exec_time_ms)::bigint AS total_exec_time_ms,
@@ -184,12 +210,11 @@ cut AS (
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
             WHERE cut.server_id = $3::integer AND r.statement_fingerprint IS NOT NULL AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at AND {RollupWindowBoundSql}
             UNION ALL
-            SELECT t.statement_fingerprint, s.database_id, s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
+            SELECT t.statement_fingerprint, s.database_id, s.delta_calls, s.delta_total_exec_time_ms
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
-            JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint IS NOT NULL
-            WHERE cut.server_id = $3::integer AND s.delta_calls > 0 AND {NotServiceStatementSql}
+            {RawTailJoinSql}
+            CROSS JOIN LATERAL {TextProbeStartSql}u.statement_fingerprint IS NOT NULL{TextProbeEndSql}
+            WHERE cut.server_id = $3::integer AND {NotServiceStatementSql}
         ),
         per_database AS (
             SELECT statement_fingerprint, database_id, sum(calls) AS calls, sum(total_exec_time_ms) AS total_exec_time_ms
@@ -210,6 +235,9 @@ cut AS (
             ORDER BY k.total_exec_time_ms DESC, k.statement_fingerprint
             LIMIT $5::integer
         ),
+        candidate_array AS (
+            SELECT array_agg(c.statement_fingerprint) AS fingerprints FROM candidates AS c
+        ),
         seg AS (
             SELECT r.statement_fingerprint, r.server_id, r.database_id, r.database_name, r.hour_start AS hr, r.calls, r.total_exec_time_ms
             FROM cut
@@ -217,13 +245,11 @@ cut AS (
             WHERE r.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates) AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at
                  AND {RollupWindowBoundSql}
             UNION ALL
-            SELECT t.statement_fingerprint, s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
+            SELECT t.statement_fingerprint, s.server_id, s.database_id, s.database_name, s.hr, s.delta_calls, s.delta_total_exec_time_ms
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
-            JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
-                 AND t.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates)
-            WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
+            {RawTailJoinSql}
+            CROSS JOIN LATERAL {TextProbeStartSql}u.statement_fingerprint = ANY ((SELECT fingerprints FROM candidate_array)::uuid[]){TextProbeEndSql}
+            WHERE {NotServiceStatementSql}
         )
         SELECT seg.statement_fingerprint::text, (seg.server_id = $3::integer) AS is_target_server, sv.server_name, sv.display_name, seg.database_id,
                max(seg.database_name) AS database_name, sum(seg.calls)::bigint AS calls, sum(seg.total_exec_time_ms)::bigint AS total_exec_time_ms,
@@ -246,12 +272,11 @@ cut AS (
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
             WHERE r.statement_fingerprint IS NULL AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at AND {RollupWindowBoundSql}
             UNION ALL
-            SELECT s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
+            SELECT s.delta_calls, s.delta_total_exec_time_ms
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
-            LEFT JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
-            WHERE s.delta_calls > 0 AND t.statement_fingerprint IS NULL AND {NotServiceStatementSql}
+            {RawTailJoinSql}
+            LEFT JOIN LATERAL {TextProbeStartSql}TRUE{TextProbeEndSql} ON TRUE
+            WHERE t.statement_fingerprint IS NULL AND {NotServiceStatementSql}
         )
         SELECT coalesce(sum(calls), 0)::bigint, coalesce(sum(total_exec_time_ms), 0)::bigint FROM seg
 """;

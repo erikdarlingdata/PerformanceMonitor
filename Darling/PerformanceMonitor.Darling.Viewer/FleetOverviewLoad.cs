@@ -16,11 +16,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #11954: the fleet Overview's load, with no window and no store of its own so a test drives it with held reads. The first load of a wide fleet
-/// used to paint nothing until the slowest of every server's summary read had returned (13.6 to 16.5 s after launch in the field). Now the
-/// cards are painted from the server list at once, each as a "Loading" card, and each one is replaced by its own read's card the moment that
-/// read returns, so one slow read holds one card. The cards the load finally hands over are the same cards, in the same order, as before.
-/// The whole load runs on one <see cref="ViewerLoadTimer"/> that names every read and writes the slow-load line, so the log says which read held it.
+/// #11954: the fleet Overview's load, with no window and no store of its own so a test drives it with held reads. Cards
+/// paint from the server list at once as "Loading" cards, and each is replaced by its own read's card as it returns, so one
+/// slow read holds one card. One <see cref="ViewerLoadTimer"/> names every read and writes the slow-load line.
 /// </summary>
 internal static class FleetOverviewLoad
 {
@@ -33,9 +31,9 @@ internal static class FleetOverviewLoad
     internal sealed record ExtrasPart(string Phase, Func<IReadOnlyList<DarlingServer>, Task<Action<ServerSummaryItem>>> Read);
 
     /// <summary>
-    /// The reads the Overview waits for. <see cref="Fleet"/> reads every server's card in one set-based pass (#11968) and stamps the registry facts on
-    /// each. <see cref="Extras"/> are the facts the pass leaves off, each read for the whole fleet beside the pass (none needs its answer) and stamped on the
-    /// cards once both are in. <see cref="Summary"/> reads one server whole: it is the path a failed fleet read falls back to.
+    /// The reads the Overview waits for. <see cref="Fleet"/> reads every server's card in one set-based pass (#11968).
+    /// <see cref="Extras"/> are facts the pass leaves off, each read for the whole fleet beside it. <see cref="Summary"/>
+    /// reads one server whole and is the fallback when the fleet read fails.
     /// </summary>
     internal sealed record Reads(
         Func<Task<DeadlockRateThresholds>> DeadlockTiers,
@@ -58,10 +56,10 @@ internal static class FleetOverviewLoad
     internal static string SummaryPhase(DarlingServer server) => $"server summary {server.DisplayName}";
 
     /// <summary>
-    /// Runs the load. <paramref name="paint"/> gets the cards in fleet order (placeholders and finished cards) when <paramref name="progressive"/>,
-    /// once at the start and after every finished read. <paramref name="cardsRead"/> gets the finished cards, in fleet order and without the servers
-    /// whose read failed, once every summary read is in. <paramref name="totalsRead"/> gets the fleet totals (null when that read failed).
-    /// Every callback runs on the caller's context, one at a time.
+    /// Runs the load. <paramref name="paint"/> gets the cards in fleet order (placeholders and finished) when
+    /// <paramref name="progressive"/>, at the start and after every finished read. <paramref name="cardsRead"/> gets the
+    /// finished cards once every summary read is in, without servers whose read failed. <paramref name="totalsRead"/> gets
+    /// the fleet totals (null when that read failed). Callbacks run on the caller's context, one at a time.
     /// </summary>
     internal static async Task RunAsync(
         IReadOnlyList<DarlingServer> servers,

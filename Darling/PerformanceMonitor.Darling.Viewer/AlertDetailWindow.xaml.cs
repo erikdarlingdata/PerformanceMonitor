@@ -16,11 +16,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The modal alert-detail window — copied from Lite's <c>AlertDetailWindow</c>
-/// (Lite/Windows/AlertDetailWindow.xaml.cs) for the W2a Alert History parity, over the viewer's
-/// <see cref="ViewerAlertRow"/> instead of Lite's <c>AlertHistoryRow</c>. Prefers the structured
-/// context (advice / remediation T-SQL / drill-down fields) persisted as <c>context_json</c>, falling
-/// back to the flat <c>detail_text</c> for rows written before the structured context existed.
+/// The modal alert-detail window, over <see cref="ViewerAlertRow"/>. Prefers the structured context (advice, remediation
+/// T-SQL, drill-down fields) persisted as <c>context_json</c> and falls back to the flat <c>detail_text</c> for rows
+/// written before the structured context existed.
 /// </summary>
 public partial class AlertDetailWindow : Window
 {
@@ -32,11 +30,11 @@ public partial class AlertDetailWindow : Window
     private bool _shown;
 
     /// <param name="item">The alert-history row.</param>
-    /// <param name="openFullChain">The link to the server's Blocking or Deadlocks view, or the tab the alert belongs on, at the alert's
-    /// time (#5847): its text names where it opens, since the shell, which knows the engine, chose both; null hides the link.</param>
-    /// <param name="sizeStore">Where the window's last size is kept (#5847); null keeps no size.</param>
-    /// <param name="attachedFindings">The findings held back from paging because this engine alert was open (#7084 part 4), one
-    /// display line each, read by the caller when the window opens; null or empty hides the row.</param>
+    /// <param name="openFullChain">The link to the server's Blocking or Deadlocks view, or the tab the alert belongs on, at the
+    /// alert's time (#5847). The shell chose both, so its text names where it opens. Null hides the link.</param>
+    /// <param name="sizeStore">Where the window's last size is kept (#5847). Null keeps no size.</param>
+    /// <param name="attachedFindings">The findings held back from paging because this engine alert was open (#7084), one
+    /// display line each, read by the caller. Null or empty hides the row.</param>
     public AlertDetailWindow(ViewerAlertRow item, AlertChainOpener? openFullChain = null, ISizeStore? sizeStore = null,
         IReadOnlyList<string>? attachedFindings = null)
     {
@@ -179,10 +177,10 @@ public partial class AlertDetailWindow : Window
     }
 
     /// <summary>
-    /// #7554: the link's action, held back until the dialog is gone. The link used to run it right after <c>Close()</c>, inside the
-    /// dialog's own click handler: it selected the server tab, then WPF gave keyboard focus back to the Alert History grid that
-    /// had it before the dialog, and a tab selects itself when focus lands inside it, so the user stayed on Alert History.
-    /// The caller takes this once <c>ShowDialog</c> has returned (<see cref="AlertsHistoryTab.ShowDetailDialog"/>).
+    /// #7554: the link's action, held back until the dialog is gone. Run inside the dialog's own click handler, it selected
+    /// the server tab, then WPF gave focus back to the Alert History grid that had it before the dialog, and a tab selects
+    /// itself when focus lands inside it. The caller takes this once <c>ShowDialog</c> has returned
+    /// (<see cref="AlertsHistoryTab.ShowDetailDialog"/>).
     /// </summary>
     internal Action? DeferredOpen { get; private set; }
 

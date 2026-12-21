@@ -23,13 +23,10 @@ public static class ViewerArgs
         && !args[i + 1].StartsWith("--", StringComparison.Ordinal);
 
     /// <summary>
-    /// The explicit config path for a <c>--test</c> run, PURE: an explicit <c>--config &lt;path&gt;</c> pair
-    /// wins; otherwise the startup convention applies (first argument that is not an option flag or an
-    /// option pair's value — the startup rule, which skips
-    /// any <c>--</c>-prefixed flag so <c>--test</c> itself, or the upgrade-takeover flag, is never
-    /// mistaken for a file path). Null falls through to <see cref="ViewerSettings.ResolveConfigLocation"/>'s
-    /// remaining rules (DARLING_CONFIG, then the conventional locations), exactly like startup.
-    /// An option whose next argument is a <c>--</c> flag is dangling and has no value.
+    /// The explicit config path for a <c>--test</c> run, PURE: an explicit <c>--config &lt;path&gt;</c> pair wins, otherwise the
+    /// first argument that is not a <c>--</c> flag or an option's value (so <c>--test</c> is never a file path). Null falls
+    /// through to <see cref="ViewerSettings.ResolveConfigLocation"/>, as startup does. An option followed by a <c>--</c> flag
+    /// is dangling and has no value.
     /// </summary>
     public static string? ExplicitConfigPath(string[] args)
     {
@@ -61,9 +58,8 @@ public static class ViewerArgs
     }
 
     /// <summary>
-    /// True when <c>--add-server</c> is among <paramref name="args"/> (#6480): the MSI's finish page starts the viewer
-    /// with it so a new install opens the add-server dialog the empty state offers. A bare flag, it takes no value and
-    /// is skipped by <see cref="ExplicitConfigPath"/> like every other <c>--</c> flag, so it is never a config path.
+    /// True when <c>--add-server</c> is among <paramref name="args"/> (#6480): the MSI's finish page passes it so a new install
+    /// opens the add-server dialog. A bare flag, skipped by <see cref="ExplicitConfigPath"/>, so never a config path.
     /// </summary>
     public static bool AddServerRequested(string[] args) =>
         Array.Exists(args, a => string.Equals(a, "--add-server", StringComparison.OrdinalIgnoreCase));
@@ -84,22 +80,19 @@ public static class ViewerArgs
 
     /// <summary>
     /// The servers a <c>--open-server</c> name answers to, PURE: every server whose <see cref="DarlingServer.ServerName"/>
-    /// equals the name, in any letter case. <see cref="ChooseServerToOpen"/> opens a server only when exactly one answers.
+    /// equals the name in any letter case. <see cref="ChooseServerToOpen"/> opens one only when exactly one answers.
     ///
-    /// <para>Several databases on one Azure SQL Database server are separate servers. Once the service has
-    /// connected to one, its name is its storage name (<c>host:database</c>) and is its own. Until then the list
-    /// names it by its host (the managed-servers read falls back to the host for a server with no registry row yet),
-    /// and the host is the same for all of them, so a name can answer to several servers and must not open the
-    /// first of them.</para>
+    /// <para>Several databases on one Azure SQL Database server are separate servers. Until the service has connected to one, the
+    /// list names it by its host (the managed-servers read falls back to the host), which all of them share, so a name can answer
+    /// to several servers and must not open the first.</para>
     /// </summary>
     public static IReadOnlyList<DarlingServer> ServersNamed(IEnumerable<DarlingServer> servers, string name) =>
         servers.Where(s => string.Equals(s.ServerName, name, StringComparison.OrdinalIgnoreCase)).ToList();
 
     /// <summary>
-    /// What the <c>--open-server</c> deep link does with the servers its name matched (<see cref="ServersNamed"/>),
-    /// PURE: <see cref="OpenServerChoice.Open"/> is the one server to open, and is null unless EXACTLY one matched;
-    /// <see cref="OpenServerChoice.Ambiguous"/> is every server to list when several matched, so the caller can say
-    /// none was opened, and is empty otherwise. A name nothing answers to opens nothing and lists nothing.
+    /// What the <c>--open-server</c> deep link does with the servers its name matched (<see cref="ServersNamed"/>), PURE:
+    /// <see cref="OpenServerChoice.Open"/> is the one server to open, null unless EXACTLY one matched, and
+    /// <see cref="OpenServerChoice.Ambiguous"/> lists every server when several matched, so the caller can say none was opened.
     /// </summary>
     public static OpenServerChoice ChooseServerToOpen(IReadOnlyList<DarlingServer> named) =>
         named.Count == 1

@@ -16,11 +16,8 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's threshold-overrides manager (#5916 part 4): the overrides, each with the global value it replaces, and a form to
-/// add, change or remove one. Opened from the Settings window's Alert rules tab, beside the global thresholds. All checks are
-/// <see cref="ThresholdOverridesViewModel"/>'s, so a refused key or bound never reaches the store. Every write is awaited and the
-/// list is read again from the store, so the grid shows what was persisted. A read-only seat (<c>postgres.connectAs = "viewer"</c>)
-/// sees the grid and none of the form.
+/// The threshold-overrides manager (#5916 part 4), opened from the Settings window's Alert rules tab. Checks live in
+/// <see cref="ThresholdOverridesViewModel"/>. A read-only seat (<c>postgres.connectAs = "viewer"</c>) sees the grid and no form.
 /// </summary>
 public partial class ThresholdOverridesWindow : Window
 {

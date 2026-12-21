@@ -45,10 +45,11 @@ public sealed partial class ViewerDataService
     public static readonly TimeSpan UndoPlanChangeTimeout = TimeSpan.FromSeconds(90);
 
     /// <summary>
-    /// A person's undo of a plan force or unforce (#5632, step 9). The Viewer cannot write to a monitored server and cannot resolve its
+    /// A person's undo of a plan force or unforce (#5632). The Viewer cannot write to a monitored server or resolve its
     /// remediation credential, so it asks the service through the command queue and reads the answer from <c>result_json</c>.
-    /// Without <paramref name="confirm"/> the answer is the exact statement and the state read, and nothing is written; with it (and the
-    /// statement that was shown) the service writes. <paramref name="login"/> is the person, sent as <c>requested_by</c>. A read-only role throws.
+    /// Without <paramref name="confirm"/> the answer is the exact statement and the state read and nothing is written. With it
+    /// (and the statement that was shown) the service writes. <paramref name="login"/> is sent as <c>requested_by</c>. A
+    /// read-only role throws.
     /// </summary>
     public async Task<PlanUndoAnswer> UndoPlanChangeAsync(long calledId, string login, bool confirm, string? statement, CancellationToken cancellationToken = default)
     {

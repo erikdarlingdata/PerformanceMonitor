@@ -22,11 +22,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Runs a saved Custom View (#6390 S6). Each composed panel goes through <see cref="ViewerDataService.RunComposedPanelAsync"/>, which is
-/// <c>ComposePanelRunner.RunComposedPanelCoreAsync</c> (Storage), the call the web makes. A table panel is a grid, a line panel a
-/// chart in the viewer's chart theme, a stat panel a tile, a bandlist a list; a notebook shows its markdown cells as text between its
-/// composed cells. A v1 read panel is not run (the 82-read dispatch is in the service only): it says to open the web dashboard. A
-/// refusal or error shows the runner's own sentence on that panel.
+/// Runs a saved Custom View (#6390 S6). Each composed panel goes through <see cref="ViewerDataService.RunComposedPanelAsync"/>,
+/// the call the web makes. A v1 read panel is not run: it says to open the web dashboard. A refusal or error shows the
+/// runner's own sentence on that panel.
 /// </summary>
 public partial class CustomViewRunWindow : Window
 {

@@ -6,10 +6,9 @@ using System.Windows.Controls.Primitives;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #8115: on a read-only seat the Settings dialog's monitoring fields are shown for reference, as its banner says, so the
-/// fields themselves refuse edits. Text boxes become read-only (their text still selects and copies); check boxes, combo
-/// boxes, radio buttons, sliders and password boxes are disabled. Buttons are left alone: the ones that write guard
-/// themselves, and the rest open windows that have their own read-only view.
+/// #8115: on a read-only seat the Settings dialog's monitoring fields are for reference, so the fields refuse edits. Text boxes
+/// become read-only (text still selects and copies). Check boxes, combo boxes, radio buttons, sliders and password boxes are
+/// disabled. Buttons are left alone: the ones that write guard themselves and the rest open windows with their own read-only view.
 /// </summary>
 public static class ReadOnlySettingsGate
 {

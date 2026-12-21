@@ -43,10 +43,11 @@ public sealed record AlertRuleRow(
 }
 
 /// <summary>
-/// The viewer's custom alert rule manager (#6390, S4): New, New from template, Edit, Pause/Resume and Delete over
-/// <c>custom_alert_rules</c>, all through <see cref="ViewerDataService"/>'s calls into <see cref="CustomAlertRuleStore"/>. The write buttons
-/// are on only when the store login itself holds INSERT, UPDATE and DELETE on the table (<see cref="ViewerDataService.CanWriteCustomAlertRulesAsync"/>);
-/// otherwise they are off and a banner says why. A save carries the version the row was loaded at, and a stale one shows the store's own text.
+/// The viewer's custom alert rule manager (#6390): New, New from template, Edit, Pause/Resume and Delete over
+/// <c>custom_alert_rules</c>, through <see cref="ViewerDataService"/>'s calls into <see cref="CustomAlertRuleStore"/>. The
+/// write buttons are on only when the store login holds INSERT, UPDATE and DELETE on the table
+/// (<see cref="ViewerDataService.CanWriteCustomAlertRulesAsync"/>), otherwise a banner says why. A save carries the
+/// version the row was loaded at, and a stale one shows the store's own text.
 /// </summary>
 public partial class AlertRulesWindow : Window
 {

@@ -20,14 +20,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Excluded Databases editor — a checkbox picker over the databases the Darling service has
-/// COLLECTED for this server, adapted from Lite's dialog. Lite reads the server's LIVE database list (it
-/// connects to the monitored server); the viewer never connects, but the store already holds the
-/// collected databases (<c>v_database_config</c> / <c>v_database_size_stats</c>), so the picker offers
-/// those instead of a free-text editor. A not-yet-collected database can still be added by hand (the
-/// manual fallback). Persists the checked names to <c>config.config_monitored_servers.excluded_databases</c>
-/// (Stage 3) so the Darling service honors them on its next reload — keyed by the shared <c>server_id</c>,
-/// which is why the collected-database read needs no name→id lookup.
+/// The viewer's Excluded Databases editor: a checkbox picker over the databases the service has collected for this server
+/// (<c>v_database_config</c> / <c>v_database_size_stats</c>), since the viewer never connects to the monitored server. A
+/// not-yet-collected database can be added by hand. Persists to <c>config.config_monitored_servers.excluded_databases</c>,
+/// keyed by <c>server_id</c>.
 /// </summary>
 public partial class ExcludedDatabasesDialog : Window
 {
@@ -41,8 +37,8 @@ public partial class ExcludedDatabasesDialog : Window
     /// <param name="dataService">The store this reads the collected-database list from and writes the exclusions to.</param>
     /// <param name="row">The store row being edited (its <c>ExcludedDatabases</c> is updated in place on save).</param>
     /// <param name="displayName">The header label (the server's display name with its read-only-intent suffix).</param>
-    /// <param name="xeSessionsMode">#7639: true to edit the databases that get Extended Events sessions on Azure SQL Database (V247) instead of the
-    /// excluded databases. Same picker: a checked database is on the list, and an empty list means every database.</param>
+    /// <param name="xeSessionsMode">#7639: true to edit the databases that get Extended Events sessions on Azure SQL Database (V247)
+    /// instead of the excluded databases. An empty list means every database.</param>
     public ExcludedDatabasesDialog(ViewerDataService dataService, MonitoredServerRow row, string displayName, bool xeSessionsMode = false)
     {
         InitializeComponent();
@@ -131,11 +127,8 @@ public partial class ExcludedDatabasesDialog : Window
     }
 
     /// <summary>
-    /// Merges the store's collected user-database names with the entry's existing exclusions into the
-    /// checkbox list: every collected database is a checkbox (checked when already excluded), and any
-    /// existing exclusion the store has NOT collected is preserved as a checked "(not collected)" row so
-    /// saving never silently drops it (the viewer can't verify liveness, so it stays enabled/removable).
-    /// Pure so it is unit-testable without a store. Case-insensitive throughout.
+    /// Merges the store's collected user-database names with the entry's existing exclusions into the checkbox list. An existing
+    /// exclusion the store has not collected is kept as a checked "(not collected)" row so saving never drops it. Case-insensitive.
     /// </summary>
     public static List<ExcludedDatabaseItem> BuildDatabaseItems(IEnumerable<string> collectedNames, IEnumerable<string> existingExclusions)
     {
@@ -266,9 +259,8 @@ public partial class ExcludedDatabasesDialog : Window
 }
 
 /// <summary>
-/// One row of the Excluded Databases picker — a database name, its checked (excluded) state, and whether
-/// the store has actually collected it. Mirrors Lite's <c>DatabaseExclusionItem</c>; the viewer keeps
-/// not-collected rows enabled (Lite disabled its stale rows) because the viewer can't verify liveness.
+/// One row of the Excluded Databases picker. Mirrors Lite's <c>DatabaseExclusionItem</c>, but not-collected rows stay enabled
+/// because the viewer cannot verify liveness.
 /// </summary>
 public sealed class ExcludedDatabaseItem : INotifyPropertyChanged
 {

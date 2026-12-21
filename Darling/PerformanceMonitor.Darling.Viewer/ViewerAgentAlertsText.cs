@@ -24,9 +24,9 @@ public sealed record ViewerAgentAlertRow(
     string FiredInWindow, string TimesFired, string LastFired, DateTime? LastFiredAt = null);
 
 /// <summary>
-/// The words of the Agent Alerts tab (#6874), as functions of <see cref="ViewerAgentAlertsRead"/>. They match the Configuration
-/// tab on the web page: the same empty sentences, the same column words, "yes" and "no" for a flag and a dash for an unknown. The last
-/// fired time is the monitored server's own clock, as msdb stores it and the web page shows it, so it carries no zone and is written in the current culture's date and time format (#7243), sorted by the time itself.
+/// The words of the Agent Alerts tab (#6874), as functions of <see cref="ViewerAgentAlertsRead"/>. They match the web page's
+/// Configuration tab ("yes"/"no" flags, a dash for unknown). The last fired time is the monitored server's own clock as msdb
+/// stores it, with no zone, in the current culture's format (#7243), sorted by the time itself.
 /// </summary>
 public static class ViewerAgentAlertsText
 {
@@ -51,10 +51,9 @@ public static class ViewerAgentAlertsText
     private const string Dash = "—";
 
     /// <summary>
-    /// The status line: the alert setup word, the alerts defined and when the newest capture was taken. The capture time is stored
-    /// naive UTC and is stamped to the second with its zone's label on the same clock as the tab's "Last refreshed" stamp (#8576), through
-    /// <see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string, TimeDisplayMode)"/>: this machine's zone in Local mode, UTC in every
-    /// other mode. It used to read the server's own offset next to a refresh stamp in UTC, so one tab showed two clocks.
+    /// The status line: alert setup word, alerts defined and the newest capture time. The capture time is naive UTC, stamped
+    /// to the second with its zone label on the same clock as the tab's "Last refreshed" stamp (#8576), through
+    /// <see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string, TimeDisplayMode)"/>: local zone in Local mode, UTC otherwise.
     /// </summary>
     public static string StatusLine(ViewerAgentAlertsRead read)
     {

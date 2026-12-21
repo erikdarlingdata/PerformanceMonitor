@@ -16,14 +16,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Custom Views manager (#6390 S5): list, create, edit, rename, move and delete over <c>config.custom_views</c>, the same
-/// rows the web dashboard's Views pages write. Every statement is <see cref="CustomViewStore"/>'s (Storage), and every definition passes
-/// <see cref="CustomViewValidation.ValidateDefinition(string?)"/> first, so a view the viewer saves reads back identically on the web and
-/// a definition the web refuses gets the same sentence here. There are no personal views in the viewer: a write is shared, stamped with
-/// the Windows user name, and the list shows shared views only.
+/// The viewer's Custom Views manager (#6390): list, create, edit, rename, move and delete over <c>config.custom_views</c>, with
+/// <see cref="CustomViewStore"/>'s statements and <see cref="CustomViewValidation.ValidateDefinition(string?)"/> on every
+/// definition. The viewer has no personal views: writes are shared and stamped with the Windows user name.
 ///
-/// <para><b>The write gate is the login's own privilege on the table</b>, not <see cref="IsReadOnly"/>: a locked-down
-/// <c>viewer</c> seat holds the narrow INSERT/UPDATE/DELETE grant on <c>custom_views</c> that the config tables do not give it
+/// <para>The write gate is the login's own privilege on the table, not <see cref="IsReadOnly"/>
 /// (<see cref="GetCustomViewWriteAccessAsync"/>).</para>
 /// </summary>
 public sealed partial class ViewerDataService

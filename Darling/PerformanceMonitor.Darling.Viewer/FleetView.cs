@@ -15,25 +15,16 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Owns the fleet: the AUTHORITATIVE full server set (<see cref="All"/>) and the projected rows the
-/// sidebar renders (<see cref="Visible"/>) — now a mix of group headers and servers, not a flat server
-/// list.
+/// Owns the fleet: the authoritative full server set (<see cref="All"/>) and the projected rows the sidebar renders
+/// (<see cref="Visible"/>), a mix of group headers and servers.
 ///
-/// <para><b>Why this exists.</b> Before this class, <c>ServerList.ItemsSource</c> WAS the fleet: call
-/// sites read it back with <c>as IEnumerable&lt;DarlingServer&gt;</c> to answer "what servers exist?" —
-/// the alert-badge painter, the Overview builder, the deep-link resolver, the card click handlers, the
-/// schedule editor. That is fine only while the bound list is the complete list. The moment the sidebar
-/// shows a SUBSET or a MIXED row type (tag headers above servers), every one of those consumers silently
-/// answers the wrong question. So the two ideas are separated permanently: ask <see cref="All"/> "does
-/// this server exist / give me the whole fleet", and bind <see cref="Visible"/> to the list.</para>
+/// <para>Consumers that ask "does this server exist" or "give me the whole fleet" use <see cref="All"/>, never the bound
+/// list, which may be a subset or mixed row type.</para>
 ///
-/// <para><b>Tags are opt-in.</b> With no tags defined, <see cref="Visible"/> is exactly the flat, ordered
-/// server list it always was — a viewer that never touches tags sees no change. The grouped tree
-/// (Favorites → tags → Untagged) appears only once the user creates their first tag.</para>
+/// <para>Tags are opt-in. With none defined, <see cref="Visible"/> is the flat ordered server list. The grouped tree
+/// (Favorites, tags, Untagged) appears once the first tag exists.</para>
 ///
-/// <para>Free of any WPF dependency — <see cref="FleetRow"/> is a plain POCO — so the projection and
-/// lookup rules are unit-testable without a window. Filtering (search, tag filter) will slot into
-/// <see cref="Rebuild"/> alone, the one seam, so no consumer changes again when it lands.</para>
+/// <para>No WPF dependency, so the projection and lookup rules are unit-testable without a window.</para>
 /// </summary>
 internal sealed class FleetView
 {
@@ -84,9 +75,8 @@ internal sealed class FleetView
     }
 
     /// <summary>
-    /// Replaces the tag forest and the server→tag assignments, then reprojects. Passing an empty tag list
-    /// collapses the view back to the flat server list (the opt-in default). Assignments referencing a
-    /// server not in <see cref="All"/> are simply never rendered; the reverse index is rebuilt each call.
+    /// Replaces the tag forest and the server-to-tag assignments, then reprojects. An empty tag list collapses the view to
+    /// the flat server list. Assignments for a server not in <see cref="All"/> are never rendered.
     /// </summary>
     public void SetTags(IEnumerable<DarlingTag> tags, IEnumerable<DarlingTagAssignment> assignments)
     {
@@ -111,12 +101,9 @@ internal sealed class FleetView
     }
 
     /// <summary>
-    /// Sets the sidebar search term and reprojects — the one seam the class summary reserves for filtering.
-    /// A server matches when the term is a case-insensitive substring of its display name, its instance
-    /// name, OR any tag name assigned to it (so "prod" finds both <c>sql-prod-01</c> and every server tagged
-    /// "Production"). Empty/whitespace clears the filter. While a search is active every group renders
-    /// expanded so matches are never hidden behind a collapsed header, and tag groups with no match anywhere
-    /// in their subtree drop out entirely; clearing the term restores the persisted collapse state untouched.
+    /// Sets the sidebar search term and reprojects. A server matches when the term is a case-insensitive substring of its
+    /// display name, instance name or any assigned tag name. Empty or whitespace clears the filter. While a search is active
+    /// every group renders expanded and tag groups with no match in their subtree drop out. Clearing restores the persisted collapse state.
     /// </summary>
     public void SetSearch(string? term)
     {
@@ -166,11 +153,9 @@ internal sealed class FleetView
     private bool IsExpanded(FleetGroupKey key) => _search is not null || !_collapsed.Contains(key);
 
     /// <summary>
-    /// Recomputes <see cref="Visible"/> from the fleet, the tag forest, and the collapse state — the
-    /// SINGLE place projection happens. Projection order: the Favorites pseudo-group (when any favourite
-    /// exists), the root tags depth-first (child tags before that tag's own servers), then the Untagged
-    /// pseudo-group (when any untagged server exists). A collapsed header emits itself and nothing
-    /// beneath it. A server carrying multiple tags appears under each — the intended label model.
+    /// Recomputes <see cref="Visible"/> from the fleet, the tag forest and the collapse state. Order: the Favorites
+    /// pseudo-group (when any favourite exists), root tags depth-first (child tags before that tag's servers), then
+    /// Untagged. A collapsed header emits nothing beneath it. A server with several tags appears under each.
     /// </summary>
     public void Rebuild()
     {
@@ -423,18 +408,14 @@ internal sealed class FleetView
     }
 
     /// <summary>
-    /// The server with this id, or null. Resolves against <see cref="All"/> ON PURPOSE: a deep link, an
-    /// Overview card click, or a selection restore must still find a server the current view happens to be
-    /// hiding (collapsed, or filtered) — otherwise the action silently does nothing, which is exactly the
-    /// class of bug this type exists to prevent.
+    /// The server with this id, or null. Resolves against <see cref="All"/> so a deep link, card click or selection restore
+    /// still finds a server the view is hiding (collapsed or filtered).
     /// </summary>
     public DarlingServer? Find(int serverId) => _all.Find(s => s.ServerId == serverId);
 
     /// <summary>
-    /// The row to select after a rebuild: the server row for the previously-selected server if it is still
-    /// visible (by id, so a rename or re-sort still resolves), else the first visible SERVER row, else
-    /// null when nothing is showing. Returns a server row, never a header — callers must not fall back to
-    /// index 0 of the bound list, since row 0 is now often a group header.
+    /// The row to select after a rebuild: the prior selection's server row if still visible (by id), else the first
+    /// visible server row, else null. Never a header, so callers must not fall back to index 0 of the bound list.
     /// </summary>
     public FleetServerRow? ResolveSelection(int? previousServerId)
     {
