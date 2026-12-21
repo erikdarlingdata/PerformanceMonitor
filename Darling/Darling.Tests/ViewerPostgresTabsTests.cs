@@ -1036,6 +1036,59 @@ public sealed class ViewerPostgresTabsTests
     }
 
     /// <summary>
+    /// #12451: a stock server below PostgreSQL 14 has no pg_stat_wal, so each blank WAL row carries the reason the MCP reply and the web panel give (the shared
+    /// clause), and the Full Page Images row drops its checkpoint_timeout reading with its value. A major 16 target with WAL values reads as before, whatever
+    /// the major of a target whose row carries WAL values, and an Aurora target keeps its own reason at any major.
+    /// </summary>
+    [Fact]
+    public void AStockServerBelow14_WithNoWalValues_GivesEachWalRowTheBelow14Reason_AndNoFullPageImagesReading()
+    {
+        var noWal = WriteStats(restarted: false) with
+        {
+            WalRecords = null, WalFpi = null, WalBytes = null, WalBuffersFull = null, WalWrite = null, WalSync = null, WalWriteTimeMs = null, WalSyncTimeMs = null,
+        };
+        var clause = PerformanceMonitor.Common.PgWriteStatsText.WalBelowViewClause(12);
+
+        var below14 = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.Postgres, postgresMajor: 12);
+        var with16 = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.Postgres, postgresMajor: 16);
+        var unknownMajor = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.Postgres);
+
+        var walBelow14 = below14.Where(r => r.Group == "WAL").ToList();
+        Assert.Equal(8, walBelow14.Count);
+        foreach (var wal in walBelow14)
+        {
+            Assert.Equal(PgDisplay.NotApplicableText, wal.Value);
+            Assert.Contains(clause, wal.Note, StringComparison.Ordinal);
+        }
+
+        /* The Full Page Images reading is what the 16 row says after its opening sentence; the blank row does not say it. */
+        var fullPageImages16 = Assert.Single(with16, r => r.Group == "WAL" && r.Metric == "Full Page Images").Note;
+        var readingStart = fullPageImages16.IndexOf(". ", StringComparison.Ordinal);
+        Assert.True(readingStart > 0, fullPageImages16);
+        Assert.DoesNotContain(fullPageImages16[(readingStart + 2)..], Assert.Single(walBelow14, r => r.Metric == "Full Page Images").Note, StringComparison.Ordinal);
+
+        /* Every row outside the WAL group reads the same on both targets, and no WAL row of the 16 target carries the reason. */
+        Assert.Equal(
+            with16.Where(r => r.Group != "WAL").Select(r => r.Note),
+            below14.Where(r => r.Group != "WAL").Select(r => r.Note));
+        Assert.All(with16.Where(r => r.Group == "WAL"), r => Assert.DoesNotContain(PerformanceMonitor.Common.PgWriteStatsText.WalBelowViewClause(16), r.Note, StringComparison.Ordinal));
+
+        /* No registry major, no reason: the rows read as the stock rows do, and the blank Full Page Images row still has no reading. */
+        Assert.All(unknownMajor.Where(r => r.Group == "WAL"), r => Assert.DoesNotContain(clause, r.Note, StringComparison.Ordinal));
+        Assert.DoesNotContain(fullPageImages16[(readingStart + 2)..], Assert.Single(unknownMajor, r => r.Group == "WAL" && r.Metric == "Full Page Images").Note, StringComparison.Ordinal);
+
+        /* A registry major that lags an upgrade sits beside real WAL values: the rows read as the 16 target's do. */
+        var lagging = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.Postgres, postgresMajor: 12);
+        Assert.Equal(with16.Select(r => r.Note), lagging.Select(r => r.Note));
+
+        /* Aurora keeps its own reason on a major below 14, and does not take this one. */
+        var aurora12 = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.AuroraPostgres, postgresMajor: 12);
+        var aurora16 = PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.AuroraPostgres, postgresMajor: 16);
+        Assert.Equal(aurora16.Select(r => r.Note), aurora12.Select(r => r.Note));
+        Assert.All(aurora12.Where(r => r.Group == "WAL"), r => Assert.DoesNotContain(clause, r.Note, StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// #12169: a restart inside the window on an Aurora server. The blank checkpoint rows say it without the shutdown checkpoint and without sending
     /// the reader to a later window, the Requested and Sync Time rows keep their Aurora wording, and the caption's restart sentence does not explain
     /// a shutdown checkpoint. The stock text of each (cut from the stock result here) is not said on Aurora, and a stock or unrecognised engine kind gets it.

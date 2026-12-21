@@ -1677,11 +1677,16 @@ internal static class PgDisplay
     /// a mixed-version fleet the answer differs per target: PostgreSQL 17 moved that counter to
     /// <c>pg_stat_io</c>, and 18 removed the WAL timing columns outright.</para>
     /// </summary>
-    internal static List<WriteStatRow> WriteStatsRows(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind = null)
+    internal static List<WriteStatRow> WriteStatsRows(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind = null, int? postgresMajor = null)
     {
         ArgumentNullException.ThrowIfNull(row);
 
         var isAurora = MonitoredEngineKind.IsAurora(engineKind);
+        /* #12451: a stock server below 14 has no pg_stat_wal, so a blank WAL row names the major, by the rule the MCP reply uses. Aurora keeps its own reason. */
+        var walBelowView = !isAurora && PgWriteStatsText.WalAbsentBelowView(postgresMajor, row.WalRecords is not null || row.WalBytes is not null);
+        var walBlank = isAurora ? AuroraWalBlankNote : walBelowView ? "Blank: " + PgWriteStatsText.WalBelowViewClause(postgresMajor) + "." : string.Empty;
+        string WalNote(string note) => walBlank.Length > 0 ? note + " " + walBlank : note;
+        string WalBlankOr(string note) => walBlank.Length > 0 ? walBlank : note;
 
         /* #3955: the five checkpoint figures a shutdown checkpoint lands in are blank across a restart, for a reason
            neither the version notes nor the reset note cover, so each of those rows says it in its own note.
@@ -1732,21 +1737,20 @@ internal static class PgDisplay
             Metric("Background Writer", "Backend fsyncs", row.BuffersBackendFsync,
                 "Blank on PostgreSQL 17+ for the same reason."),
             /* #12169: Aurora has no pg_stat_wal, so every WAL row is blank there and says why. The full-page images row also drops its checkpoint_timeout reading. */
-            Metric("WAL", "Records", row.WalRecords, "WAL records generated." + (isAurora ? " " + AuroraWalBlankNote : string.Empty)),
+            Metric("WAL", "Records", row.WalRecords, WalNote("WAL records generated.")),
+            /* #12451: the checkpoint_timeout reading is a claim about a value, so a blank value carries none. */
             Metric("WAL", "Full Page Images", row.WalFpi,
-                isAurora
-                    ? "Full-page writes. " + AuroraWalBlankNote
+                isAurora || row.WalFpi is null
+                    ? WalNote("Full-page writes.")
                     : "Full-page writes. Spiking right after each checkpoint is the checkpoint_timeout-too-low "
                       + "shape, and it is only legible next to the checkpoint counts above."),
-            MetricBytes("WAL", "Bytes", row.WalBytes,
-                "WAL volume generated across the window." + (isAurora ? " " + AuroraWalBlankNote : string.Empty)),
-            Metric("WAL", "Buffers Full", row.WalBuffersFull,
-                "Times a backend had to flush WAL because wal_buffers was full." + (isAurora ? " " + AuroraWalBlankNote : string.Empty)),
+            MetricBytes("WAL", "Bytes", row.WalBytes, WalNote("WAL volume generated across the window.")),
+            Metric("WAL", "Buffers Full", row.WalBuffersFull, WalNote("Times a backend had to flush WAL because wal_buffers was full.")),
             Metric("WAL", "Writes", row.WalWrite,
-                isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+, which removed the WAL write/sync counters."),
-            Metric("WAL", "Syncs", row.WalSync, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
-            MetricMs("WAL", "Write Time (ms)", row.WalWriteTimeMs, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
-            MetricMs("WAL", "Sync Time (ms)", row.WalSyncTimeMs, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
+                WalBlankOr("Blank on PostgreSQL 18+, which removed the WAL write/sync counters.")),
+            Metric("WAL", "Syncs", row.WalSync, WalBlankOr("Blank on PostgreSQL 18+.")),
+            MetricMs("WAL", "Write Time (ms)", row.WalWriteTimeMs, WalBlankOr("Blank on PostgreSQL 18+.")),
+            MetricMs("WAL", "Sync Time (ms)", row.WalSyncTimeMs, WalBlankOr("Blank on PostgreSQL 18+.")),
         };
 
         /* Three overloads rather than one taking a formatted string, so a caller cannot accidentally pass
