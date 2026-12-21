@@ -33,6 +33,10 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
     private const string AbandonedStatus = "ABANDONED";
     private const string YieldedStatus = "YIELDED";
 
+    /* Where a run is added to an old-error window: after its last error, and between its errors. */
+    private const int AfterTheLastError = 30;
+    private const int BetweenTheErrors = 65;
+
     private sealed record Run(DateTime At, string Status, int Rows);
 
     /// <summary>Hourly runs of one status from <paramref name="fromHoursAgo"/> down to <paramref name="toHoursAgo"/>.</summary>
@@ -378,17 +382,25 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
 
     /// <summary>
     /// #12436: old errors are forgiven only when the window holds nothing but successes, errors and EXTENSION_MISSING runs. One refusal, one
-    /// abandoned run or one yielded run anywhere in the window keeps the ordinary ladder, which bands FAILING for a collector with no recent
-    /// success: on the one-server row, the Viewer rows and the fleet liveness form alike.
+    /// abandoned run or one yielded run keeps the ordinary ladder, which bands FAILING for a collector with no recent success: on the
+    /// one-server row, the Viewer rows and the fleet liveness form alike. The extra run sits after the last error or between the errors,
+    /// in a window with and without earlier successes.
     /// </summary>
     [Theory]
-    [InlineData(PgCpu, CollectorRuntimePrecondition.DegradedStatus)]
-    [InlineData(PgCpu, AbandonedStatus)]
-    [InlineData(PgCpu, YieldedStatus)]
-    [InlineData(PgWaitInsights, CollectorRuntimePrecondition.DegradedStatus)]
-    [InlineData(PgWaitInsights, AbandonedStatus)]
-    [InlineData(PgWaitInsights, YieldedStatus)]
-    public void PerformanceInsightsCollector_OldErrorsThenExtensionMissing_WithOneOtherRun_StaysFailing(string collector, string otherStatus)
+    [InlineData(PgCpu, CollectorRuntimePrecondition.DegradedStatus, AfterTheLastError)]
+    [InlineData(PgCpu, AbandonedStatus, AfterTheLastError)]
+    [InlineData(PgCpu, YieldedStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, CollectorRuntimePrecondition.DegradedStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, AbandonedStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, YieldedStatus, AfterTheLastError)]
+    [InlineData(PgCpu, CollectorRuntimePrecondition.DegradedStatus, BetweenTheErrors)]
+    [InlineData(PgCpu, AbandonedStatus, BetweenTheErrors)]
+    [InlineData(PgCpu, YieldedStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, CollectorRuntimePrecondition.DegradedStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, AbandonedStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, YieldedStatus, BetweenTheErrors)]
+    public void PerformanceInsightsCollector_OldErrorsThenExtensionMissing_WithOneOtherRun_StaysFailing(
+        string collector, string otherStatus, int otherRunHoursAgo)
     {
         var now = DateTime.UtcNow;
         var oldErrorWindows = new[] { ErrorsThenOnlyExtensionMissing(now), SuccessesThenErrorsThenExtensionMissing(now) };
@@ -397,7 +409,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
         {
             AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, oldErrors, collector);
 
-            var withOtherRun = oldErrors.Append(new Run(now.AddHours(-30), otherStatus, 0)).ToList();
+            var withOtherRun = oldErrors.Append(new Run(now.AddHours(-otherRunHoursAgo), otherStatus, 0)).ToList();
             AssertEverySurface(CollectorHealthClassifier.Failing, withOtherRun, collector);
         }
     }
