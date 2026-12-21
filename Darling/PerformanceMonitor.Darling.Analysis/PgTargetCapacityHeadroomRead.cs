@@ -17,10 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12134: the decision behind <see cref="PgTargetFactKeys.WalSenderHeadroom"/> and <see cref="PgTargetFactKeys.ReplicationSlotHeadroom"/>. Each compares the rows the
-/// newest stored sample holds (one <c>pg_stat_replication</c> row per walsender, one <c>pg_replication_slots</c> row per slot) with the limit the newest config snapshot
-/// states, and fires when the rows are at or above <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of it. The limits are fixed at server start, so a share that
-/// was reached an hour ago and is gone now is not a finding: only the newest sample counts.
+/// #12134: the decision behind <see cref="PgTargetFactKeys.WalSenderHeadroom"/> and <see cref="PgTargetFactKeys.ReplicationSlotHeadroom"/>.
+/// Each compares the rows the newest stored sample holds with the limit the newest config snapshot states, and fires when the rows are at or
+/// above <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of it. The limits are fixed at server start, so only the newest sample counts.
 /// </summary>
 public static class PgCapacityHeadroomFinding
 {
@@ -67,15 +66,13 @@ public static class PgCapacityHeadroomFinding
     public sealed record Gauges(long? LockTableEntries, long? BackgroundWorkers, long? PreparedCount, long? OldestPreparedSeconds, double SampleAgeSeconds);
 
     /// <summary>
-    /// The lock table limit (#12134): <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>),
-    /// the product PostgreSQL's <c>InitLocks</c> sizes the table with. MaxBackends is <c>max_connections</c> + the
-    /// autovacuum workers (<c>autovacuum_worker_slots</c> on 18, else <c>autovacuum_max_workers</c>) + the special worker
-    /// processes (the autovacuum launcher, plus the slot sync worker from 17) + <c>max_worker_processes</c> +
-    /// <c>max_wal_senders</c>. The documentation gives the product with <c>max_connections</c> alone, about a fifth short
-    /// on the defaults. When a MaxBackends term is missing the limit falls back to that product and is flagged
-    /// <c>LowerBound</c>, since the true table is at least that big. Also whether any term waits for a restart. Null when
-    /// <c>max_locks_per_transaction</c>, <c>max_connections</c> or <c>max_prepared_transactions</c> is missing, so a
-    /// missing setting is "limit not read" and never a small limit.
+    /// The lock table limit (#12134): <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), the product
+    /// PostgreSQL's <c>InitLocks</c> sizes the table with. MaxBackends is <c>max_connections</c> + the autovacuum workers
+    /// (<c>autovacuum_worker_slots</c> on 18, else <c>autovacuum_max_workers</c>) + the special worker processes (the autovacuum launcher, plus
+    /// the slot sync worker from 17) + <c>max_worker_processes</c> + <c>max_wal_senders</c>. The documentation's product with
+    /// <c>max_connections</c> alone is about a fifth short on the defaults. When a MaxBackends term is missing the limit falls back to that
+    /// product and is flagged <c>LowerBound</c>. Null when <c>max_locks_per_transaction</c>, <c>max_connections</c> or
+    /// <c>max_prepared_transactions</c> is missing, so a missing setting is "limit not read", never a small limit.
     /// </summary>
     public static (long Limit, bool PendingRestart, long LocksPerTransaction, bool LowerBound)? LockTableLimit(IReadOnlyDictionary<string, (long Limit, bool PendingRestart)> limits, int? serverMajor = null)
     {
@@ -120,11 +117,11 @@ public static class PgCapacityHeadroomFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12134: <c>PG_WAL_SENDER_HEADROOM</c> and <c>PG_REPLICATION_SLOT_HEADROOM</c>. Reads the rows of the newest <c>pg_replication_stats</c> and
-    /// <c>pg_replication_slot_stats</c> sample at or before the window's end (no older than <see cref="PgCapacityHeadroomFinding.MaxSampleAge"/>) and the
-    /// <c>max_wal_senders</c> and <c>max_replication_slots</c> of the newest server-wide config snapshot, through the same lower bounds the config facts use. No snapshot, no
-    /// sample, a limit of 0 or a share under the warning share emits nothing. <c>max_prepared_transactions</c> has no numerator here: <c>pg_xmin_horizon</c> stores only the
-    /// oldest prepared transaction, not how many there are.
+    /// #12134: <c>PG_WAL_SENDER_HEADROOM</c> and <c>PG_REPLICATION_SLOT_HEADROOM</c>. Reads the newest <c>pg_replication_stats</c> and
+    /// <c>pg_replication_slot_stats</c> sample at or before the window's end (no older than <see cref="PgCapacityHeadroomFinding.MaxSampleAge"/>)
+    /// and the <c>max_wal_senders</c> and <c>max_replication_slots</c> of the newest server-wide config snapshot. No snapshot, no sample, a limit
+    /// of 0 or a share under the warning share emits nothing. <c>max_prepared_transactions</c> has no numerator: <c>pg_xmin_horizon</c> stores
+    /// only the oldest prepared transaction, not how many there are.
     /// </summary>
     private async Task ReadCapacityHeadroomFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -279,9 +276,9 @@ AND   collection_time = (
           AND   collection_time <= $2)";
 
     /// <summary>
-    /// #12134: the gauges the newest <c>pg_database_stats</c> capture at or before $2 and after $3 keeps on its shared-objects row (<c>database_name IS NULL</c>): lock table entries,
-    /// background worker slots, prepared transactions and the age in seconds of the oldest. One row at most, newest first, so a newer capture whose gauges are NULL is not
-    /// replaced by an older one that has them. The bound on <c>collection_time</c> lets TimescaleDB plan only the chunks of the last minutes.
+    /// #12134: the gauges the newest <c>pg_database_stats</c> capture at or before $2 and after $3 keeps on its shared-objects row
+    /// (<c>database_name IS NULL</c>). One row at most, newest first, so a newer capture whose gauges are NULL is not replaced by an older one.
+    /// The bound on <c>collection_time</c> lets TimescaleDB plan only the chunks of the last minutes.
     /// </summary>
     public const string PgTargetCapacityGaugeSql = @"
 SELECT lock_table_entries::bigint, background_worker_count::bigint, prepared_xact_count::bigint, oldest_prepared_xact_seconds, collection_time
@@ -295,8 +292,8 @@ LIMIT 1";
 
     /// <summary>
     /// #12134: the limits in the newest server-wide <c>pg_server_config</c> snapshot at or before $2, bounded below by $3 as
-    /// <see cref="PgTargetConfigSnapshotSql"/> is (#3928). It returns one all-NULL row when the snapshot holds neither setting, so the caller can tell "a snapshot without
-    /// them" from "no snapshot in the bound" and skip the unbounded fallback only for the first.
+    /// <see cref="PgTargetConfigSnapshotSql"/> is (#3928). It returns one all-NULL row when the snapshot holds neither setting, so the caller can
+    /// tell that from "no snapshot in the bound" and skip the unbounded fallback only for the first.
     /// </summary>
     public const string PgTargetCapacityLimitSql = @"
 WITH snap AS (
