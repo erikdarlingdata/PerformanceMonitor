@@ -285,7 +285,7 @@ public sealed class WebReadReachTests
 
         /* A read the MCP deliberately never capped (ValidateUncappedWindow) keeps its validator: the table row only tells the page how far to offer. */
         var uncapped = new[] { "get_blocking_stats" };
-        var dataTools = System.IO.File.ReadAllText(System.IO.Path.Combine(serviceDir, "Mcp", "DarlingMcpDataTools.cs"));
+        var dataTools = ReadRepoFile(System.IO.Path.Combine(serviceDir, "Mcp", "DarlingMcpDataTools.cs"));
         foreach (var read in uncapped)
         {
             Assert.True(WebReadReach.All[read].MaxHours > McpHelpers.MaxHoursBack);

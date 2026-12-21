@@ -336,7 +336,7 @@ public class CollectionLogFetchPhaseSumsStoreTests
     public void EveryColumnIsWrittenByBothWriters_SelectedBack_AndActuallyEmitted()
     {
         var observability = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingObservability.cs");
-        var tools = ReadSource("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs");
+        var tools = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs");
 
         foreach (var column in ExpectedColumns)
         {
