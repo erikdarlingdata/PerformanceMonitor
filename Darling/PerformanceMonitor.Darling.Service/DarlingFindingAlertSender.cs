@@ -17,16 +17,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's <see cref="IFindingAlertSender"/>, the seam the shared <see cref="AnalysisNotificationService"/> dispatches composed
-/// analysis-finding alerts through. It is Lite's <c>EmailAlertService.SendFindingAlertAsync</c> cadence on the same
-/// <see cref="EmailSendCore"/> and webhook flow <see cref="DarlingAlertDeliverer"/> uses: the core attempts email and fans out to
-/// Teams/Slack, then one combined <c>config_alert_log</c> row is written per finding alert regardless of channel outcome (no channel
-/// configured states <see cref="AlertDelivery.ChannelNoneConfigured"/>). Never throws. <see cref="AlertDelivery.FromFanout"/> is
-/// called with <c>trayChannelPresent: false</c> because this service has no tray (#3169).
-///
-/// <para>Separate from <see cref="DarlingAlertDeliverer"/> because the seams belong to different engines. Each holds its own
-/// <see cref="EmailSendCore"/>. The cooldown namespaces are disjoint ("Analysis: ..." vs the engine metrics) and both cores seed
-/// cooldowns from the same history store across restarts (#1145), so the split changes no delivery behavior.</para>
+/// Darling's <see cref="IFindingAlertSender"/> for <see cref="AnalysisNotificationService"/>. Sends through
+/// <see cref="EmailSendCore"/> and the webhook fan-out like <see cref="DarlingAlertDeliverer"/>, then writes one
+/// <c>config_alert_log</c> row per finding alert. Never throws. No tray here, so <see cref="AlertDelivery.FromFanout"/>
+/// gets <c>trayChannelPresent: false</c> (#3169). Cooldown namespaces are disjoint from the deliverer's and both seed from history (#1145).
 /// </summary>
 public sealed class DarlingFindingAlertSender : IFindingAlertSender
 {
@@ -106,10 +100,8 @@ public sealed class DarlingFindingAlertSender : IFindingAlertSender
     }
 
     /// <summary>
-    /// <see cref="IFindingAlertSender"/>: dispatches a composed analysis-finding alert with one combined alert-history row written
-    /// unconditionally, so no separate fallback row is needed.
-    /// <para>The channels get <see cref="FindingAlert.DeliveredProse"/> and the row gets <c>DetailText</c>. See <see cref="FindingAlert"/>.</para>
-    /// <para>#3916: returns the delivery the row recorded, null only when this method caught.</para>
+    /// Dispatches a composed finding alert. Channels get <see cref="FindingAlert.DeliveredProse"/>, the row gets <c>DetailText</c>.
+    /// Returns the delivery the row recorded, null only when this method caught (#3916).
     /// </summary>
     public async Task<AlertDelivery?> SendFindingAlertAsync(FindingAlert alert)
     {
