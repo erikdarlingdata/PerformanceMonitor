@@ -139,6 +139,13 @@ const scenarios = {
     const plans = sectionsOf(body).find((s) => s.attrs["data-part"] === "Plans");
     out.rows = plans.all((n) => n.tag === "tr").map((r) => r.all((c) => c.tag === "td").map((c) => c.textContent));
   },
+  /* #12494: the page is fed the service's own get_pg_query_detail reply (argv[4]), so the waits table shows the scale the service writes. */
+  waitsShare() {
+    const { deps } = spies();
+    const body = parts.buildPgQueryBody(JSON.parse(process.argv[4]), deps);
+    const waits = sectionsOf(body).find((s) => s.attrs["data-part"] === "Waits");
+    out.rows = waits.all((n) => n.tag === "tr").map((r) => r.all((c) => c.tag === "td").map((c) => c.textContent)).filter((cells) => cells.length > 0);
+  },
   /* The same page with every part ok draws them, so the check above is not vacuous. */
   allOk() {
     const { calls, deps } = spies();

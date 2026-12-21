@@ -87,7 +87,7 @@ public sealed class DarlingMcpPgSubscriptionTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(
                         "empty",
-                        $"No logical replication subscription{which} on {resolved.DisplayName} in the {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. " +
+                        $"No logical replication subscription{which} on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. " +
                         "A server that is only a publisher, or has no logical replication, has none, and that is the expected answer there.",
                         notice.AsHints()), notice),
                     cancellationToken, start);
