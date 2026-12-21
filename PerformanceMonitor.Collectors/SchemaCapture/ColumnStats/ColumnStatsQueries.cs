@@ -14,11 +14,9 @@ using System.Text;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #8798: the T-SQL for the column_stats collector, as text only. Every batch runs inside the target database (the caller wraps it in
-/// <c>EXECUTE [db].sys.sp_executesql</c>, or runs it directly on Azure SQL Database), so it uses database-local catalog views and
-/// <c>DB_NAME()</c>, never three-part names. The prologue is the catalog collectors' one: LOCK_TIMEOUT 5000 so a blocked read fails
-/// fast (error 1222) instead of holding the database budget, and no READ UNCOMMITTED. Only the density vector and header are ever
-/// requested; the histogram is never read.
+/// #8798: the T-SQL for the column_stats collector, as text only. Every batch runs inside the target database, so it uses
+/// database-local catalog views and <c>DB_NAME()</c>, never three-part names. LOCK_TIMEOUT 5000 fails a blocked read fast (error
+/// 1222). Only the density vector and header are requested, never the histogram.
 /// </summary>
 public static class ColumnStatsQueries
 {
@@ -34,33 +32,25 @@ public static class ColumnStatsQueries
     public const string HasSelectSql = "SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'SELECT')";
 
     /// <summary>
-    /// Result set 1: one row per candidate statistic, largest tables first, at most <see cref="ColumnStatsModel.MaxStatisticsPerDatabase"/>.
-    /// Columns: object_id, schema_name, object_name, stats_id, stats_name, origin ('index', 'user' or 'auto'), stats_date, table_rows
-    /// (heap or clustered partitions), stat_columns (the statistic's columns in order), clustered_key_columns (the clustering key
-    /// columns of the table, only for a nonclustered index statistic, where SQL Server appends them to the density vector),
-    /// stats_date_utc. stats_date is <c>STATS_DATE</c> in the server's local time, kept as it is for the change check; stats_date_utc is
-    /// the same instant in UTC, for display: converted with <c>AT TIME ZONE</c> from the server's own time zone where SQL Server reports
-    /// it (<c>CURRENT_TIMEZONE_ID()</c>: SQL Server 2022 and later, Azure SQL Database and Managed Instance), else moved by the server's
-    /// current offset from UTC, which is an hour off for a statistic updated on the other side of a daylight saving change. Both lists
-    /// are comma-joined with a backslash escaping <c>\</c> and <c>,</c> inside a name, as SchemaCatalogQueries writes its lists, and
-    /// NULL when empty. Candidates are user tables and indexed views. The cap is applied to ids before any name or column list is
-    /// resolved, so a database over the cap pays for the names of the capped statistics only.
-    /// Result set 2: one row of counts of statistics left out, each in exactly one bucket, first match winning: filtered,
-    /// memory_optimized, xml_spatial_columnstore (the statistic belongs to an XML, spatial, or clustered or nonclustered columnstore
-    /// index), never_updated (STATS_DATE is NULL), and over_cap (candidates beyond the cap). Priority: memory_optimized, then
-    /// xml_spatial_columnstore, then filtered, then never_updated.
-    /// Result set 3: object_id, stats_id of EVERY candidate, only when the database is over the cap (empty otherwise): set 1 is then not
-    /// the whole database, and the caller needs every id to tell a dropped statistic from one beyond the cap.
+    /// Result set 1: one row per candidate statistic, largest tables first, capped at <see cref="ColumnStatsModel.MaxStatisticsPerDatabase"/>.
+    /// stats_date is <c>STATS_DATE</c> in server local time, for the change check. stats_date_utc is the same instant in UTC,
+    /// converted with <c>AT TIME ZONE</c> where SQL Server reports its zone (<c>CURRENT_TIMEZONE_ID()</c>: 2022 and later, Azure),
+    /// else shifted by the current offset, which is an hour off across a daylight saving change. Lists are comma-joined with a
+    /// backslash escaping <c>\</c> and <c>,</c> inside a name, as SchemaCatalogQueries writes them. The cap applies to ids before
+    /// names are resolved.
+    /// Result set 2: counts of statistics left out, each in one bucket, first match winning: memory_optimized,
+    /// xml_spatial_columnstore, filtered, never_updated, over_cap.
+    /// Result set 3: object_id, stats_id of EVERY candidate, only when over the cap, so the caller can tell a dropped statistic
+    /// from one beyond the cap.
     /// </summary>
     public static string BuildCandidatesSql(bool serverTimeZone) =>
         BuildCandidatesSql(ColumnStatsModel.MaxStatisticsPerDatabase, serverTimeZone);
 
     /// <summary>
-    /// <see cref="BuildCandidatesSql(bool)"/> with another cap, so a test can put a small database over it. <paramref name="serverTimeZone"/>
-    /// is true on SQL Server 2022 and later, Azure SQL Database and Managed Instance: the batch then carries the time zone conversion as
-    /// plain T-SQL. A build that has no <c>CURRENT_TIMEZONE_ID()</c> cannot compile that text, so the caller, which knows the build,
-    /// asks for the text without it. The conversion is not dynamic SQL: a dynamic statement that names <c>#pm_cs_top</c>, which this
-    /// batch creates, is cached with the session id in its key, one single-use plan per database per connection (#11300).
+    /// <see cref="BuildCandidatesSql(bool)"/> with another cap, so a test can put a small database over it.
+    /// <paramref name="serverTimeZone"/> is true where <c>CURRENT_TIMEZONE_ID()</c> exists. The conversion is not dynamic SQL: a
+    /// dynamic statement naming <c>#pm_cs_top</c> is cached with the session id in its key, one single-use plan per database per
+    /// connection (#11300).
     /// </summary>
     public static string BuildCandidatesSql(int cap, bool serverTimeZone) =>
         Prologue + CandidatesBody
@@ -182,9 +172,8 @@ DROP TABLE #pm_cs_base;
 """;
 
     /// <summary>
-    /// STAT_HEADER gained Persisted Sample Percent in SQL Server 2016 SP1 CU4 (13.0.4446) and 2017 CU1 (14.0.3006); every later major
-    /// has it. The column count of the header decides whether <c>INSERT ... EXEC</c> succeeds, so the caller picks the shape from the
-    /// build. Minor is accepted for symmetry with the version triple and does not change the answer.
+    /// STAT_HEADER gained Persisted Sample Percent in SQL Server 2016 SP1 CU4 (13.0.4446) and 2017 CU1 (14.0.3006). The column
+    /// count decides whether <c>INSERT ... EXEC</c> succeeds. <paramref name="minor"/> does not change the answer.
     /// </summary>
     public static bool HeaderHasPersistedSamplePercent(int major, int minor, int build)
     {
@@ -199,21 +188,14 @@ DROP TABLE #pm_cs_base;
     }
 
     /// <summary>
-    /// A loop over the given statistics that reads each one's header and density vector with DBCC SHOW_STATISTICS (never the histogram),
-    /// each inside its own TRY/CATCH so one failing statistic does not stop the rest. Names are resolved in the batch from the ids and
-    /// quoted, apostrophes doubled for the dynamic string. A statistic that fails leaves no rows in sets 1 and 2 and one row in set 3.
-    /// Result sets, in order: (1) headers keyed by object_id, stats_id: Rows, Rows Sampled, Steps, Density, Average key length, String
-    /// Index, Unfiltered Rows and, when <paramref name="headerHasPersistedSamplePercent"/>, Persisted Sample Percent (the filter expression
-    /// and DBCC's Updated text are captured by the DBCC call and never returned: Updated is text in the login's language, so it is kept as
-    /// text and never converted); (2) density rows keyed by object_id, stats_id, with
-    /// ord (1-based position within that statistic's vector), all_density and average_length: row ord describes the leading ord columns, and the Columns
-    /// text of DBCC is discarded because the names come from the catalog; (3) errors: object_id, stats_id, error_number, error_message.
-    /// Header shape contract: the header call fails with error 213 (column count mismatch) when the chosen shape is wrong for the
-    /// server. That is systematic, so the loop stops at the first such failure, records it as an errors row with error_number 213, and
-    /// returns what it has; the caller sees 213 and runs the batch again with the other value of the flag.
-    /// Lock contract: after a lock timeout (1222) on one statistic, every later statistic of the same object_id in the batch is not tried
-    /// and gets its own errors row with error_number 1222, so a table under a schema lock costs one LOCK_TIMEOUT wait, not one per
-    /// statistic.
+    /// Reads each statistic's header and density vector with DBCC SHOW_STATISTICS (never the histogram), each in its own TRY/CATCH.
+    /// Result sets: (1) headers keyed by object_id, stats_id, with Persisted Sample Percent when
+    /// <paramref name="headerHasPersistedSamplePercent"/> (Updated is login-language text, so it is never converted);
+    /// (2) density rows with ord (1-based), all_density and average_length (DBCC's Columns text is discarded, names come from
+    /// the catalog); (3) errors: object_id, stats_id, error_number, error_message.
+    /// Error 213 (column count mismatch) means the header shape is wrong: the loop stops, records it, and the caller reruns with
+    /// the other flag value. After a lock timeout (1222) on one statistic, later statistics of the same object_id are not tried and
+    /// each gets a 1222 errors row, so a table under a schema lock costs one LOCK_TIMEOUT wait.
     /// </summary>
     public static string BuildReadBatch(IReadOnlyList<(int ObjectId, int StatsId)> stats, bool headerHasPersistedSamplePercent)
     {
