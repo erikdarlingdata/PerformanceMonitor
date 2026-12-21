@@ -21,8 +21,9 @@ public sealed partial class PgTargetDrillDownCollector
 {
     /// <summary>
     /// How much of the normalised statement text the drill-down carries. Longer than the SQL Server
-    /// <c>BadActorDetailSql</c>'s 500 because the PostgreSQL text is already normalised at capture (placeholders for
-    /// literals, whitespace collapsed). The cap is the finding row's size.
+    /// <c>BadActorDetailSql</c>'s 500 because the PostgreSQL text is already NORMALISED at capture (literals
+    /// replaced by <c>$1</c>-style placeholders, whitespace collapsed) and carries no literal a privacy cut
+    /// would want removed; the cap is the finding row's size, not the reader's eyes.
     /// </summary>
     internal const int StatementTextCap = 2000;
 
@@ -31,21 +32,24 @@ public sealed partial class PgTargetDrillDownCollector
     internal const int TempSpillStatementCap = 5;
 
     /// <summary>
-    /// The statements that wrote the most temp blocks in the window, for a <c>PG_TEMP_SPILL</c> root (#3542): <c>$1</c>
-    /// server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the row cap. The text comes back whole and the reader
-    /// cuts it to <see cref="StatementTextCap"/> (#5320). <c>temp_blks_written</c> is a lifetime counter, so it is
-    /// differenced inside the window (<c>GREATEST(x − LAG(x), 0)</c> over the full series identity) and summed per
-    /// <c>queryid</c>. This list ranks offenders and is not seeded the way <see cref="PgTargetBadActorDetailSql"/> is. The
-    /// calls and time are the stored deltas. <c>temp_blks_read</c> rides along, since a statement that writes temp blocks
-    /// and reads them back is a sort or hash that overflowed, and one that only writes is a materialize. Blocks are 8 kB.
+    /// The statements that wrote the most temp blocks in the window, for a <c>PG_TEMP_SPILL</c> root (lane 6 of
+    /// #3542): <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the row cap. The text comes back whole and the reader judges it, then cuts it to
+    /// <see cref="StatementTextCap"/> (#5320). <c>temp_blks_written</c> is a lifetime counter on <c>pg_statement_stats</c>, so it is
+    /// differenced inside the window — <c>GREATEST(x − LAG(x), 0)</c> over the full series identity — and summed per
+    /// <c>queryid</c>; this list ranks offenders and is not seeded the way <see cref="PgTargetBadActorDetailSql"/> is. The calls
+    /// and time beside it are the stored deltas, so the reader can see whether the spill is one heavy report or
+    /// a hot statement spilling a little every call. <c>temp_blks_read</c> rides along: a statement that writes
+    /// temp blocks and reads them back is a sort or hash that overflowed; one that only writes is a
+    /// materialize. Blocks are 8 kB pages, and the C# states bytes beside them.
     ///
-    /// <para>The text is <c>pg_statement_text</c>'s: normalised, captured hourly, never live SQL (V86 privacy design),
-    /// NULL until captured. Only shapes that wrote at least one temp block are returned (<c>HAVING</c>).</para>
+    /// <para>The text is <c>pg_statement_text</c>'s — normalised, captured hourly, never live SQL (the V86
+    /// privacy design) — NULL when none has been captured yet. Only shapes that wrote at least one temp block
+    /// in the window are returned (<c>HAVING</c>): a statement with no spill is not an offender.</para>
     ///
-    /// <para>#8054: the text is joined after the ranking and the cap, in a wrapper over the ranked offenders, so the store
-    /// is read once per returned row. The text store is keyed on <c>(server_id, queryid)</c>, the list's own grain, so the
-    /// join is one primary-key lookup per row. The hash is <c>hashtext()</c> over the whole text, the figure the detail
-    /// read also computes.</para>
+    /// <para>#8054: the text is joined AFTER the ranking and the cap, in a wrapper over the ranked offenders, so the
+    /// store is read once per returned row, never once per sample. The text store is keyed on
+    /// <c>(server_id, queryid)</c>, the list's own grain, so the join is one primary-key lookup per row and cannot
+    /// multiply one. The hash is <c>hashtext()</c> over that whole text, the figure the detail read also computes.</para>
     /// </summary>
     public const string PgTargetTempSpillStatementsSql = @"
 WITH stmt_series AS (
@@ -98,29 +102,33 @@ ORDER BY r.temp_blks_written DESC
 LIMIT $4";
 
     /// <summary>
-    /// One statement's window, for a <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> root or leaf: the deltas the fact was graded on,
-    /// the block figures the fact does not carry, the per-database breakdown, and the normalised text with its hash.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> queryid. The text comes back whole and the
-    /// reader cuts it to <see cref="StatementTextCap"/> (#5320).
+    /// One statement's window, for a <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> root or leaf: the deltas the fact was
+    /// graded on, the block figures the fact does not carry, the per-database breakdown, and the normalised
+    /// text with its hash. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> queryid. The text comes back whole and the reader judges it, then cuts it to
+    /// <see cref="StatementTextCap"/> (#5320).
     ///
-    /// <para>Same differencing as <c>DarlingPgStatementReader.PgTopQueriesSql</c> (#7909), so a statement reads the same
-    /// figures here as in <c>get_pg_top_queries</c>. Calls, time and rows are stored deltas and high-water marks are
-    /// <c>MAX</c>. For block and WAL counters each series' first in-window sample is differenced against its latest
-    /// stored row before the window (the <c>seed</c> CTE, bounded by <see cref="DarlingPgStatementReader.SeedLookbackSql"/>).
-    /// A sample stored with <c>delta_calls = calls</c> contributes its cumulative figure, one stored with
-    /// <c>delta_calls = 0</c> contributes nothing, and otherwise the increment is <c>GREATEST(x − LAG(x), 0)</c> over the
-    /// full series identity. Seed rows are dropped before the aggregates, so <c>snapshot_count</c>, the first and last
-    /// snapshot and the per-database rows cover the window's rows alone. The per-database rows are an ARRAY aggregate so
-    /// the detail is one row, and <c>database_id</c> OIDs (the collector's key, reused across DROP / CREATE, #3540 A11c)
-    /// are listed rather than summed away.</para>
+    /// <para>The same differencing as <c>DarlingPgStatementReader.PgTopQueriesSql</c> (#7909), so a statement reads
+    /// the same block and WAL figures here as in <c>get_pg_top_queries</c>: stored deltas for calls / time / rows,
+    /// high-water marks as <c>MAX</c>, and for the block and WAL counters each series' first in-window sample is
+    /// differenced against the series' latest stored row before the window (the <c>seed</c> CTE, bounded to
+    /// <see cref="DarlingPgStatementReader.SeedLookbackSql"/> before the window start), a sample the collector stored
+    /// with <c>delta_calls = calls</c> contributes its cumulative figure, one stored with <c>delta_calls = 0</c>
+    /// contributes nothing, and otherwise the increment is <c>GREATEST(x − LAG(x), 0)</c> over the full series
+    /// identity. The seed rows are the baseline and are dropped before the aggregates, so <c>snapshot_count</c>, the
+    /// first and last snapshot and the per-database rows cover the window's rows alone. The per-database rows are an
+    /// ARRAY aggregate over the same grouped result so the detail is one row and one statement, and so the
+    /// <c>database_id</c> OIDs (the collector's key; #3540 A11c — an OID is reused across DROP / CREATE and this
+    /// read reproduces the key as written) are listed rather than summed away.</para>
     ///
-    /// <para><c>wal_bytes</c> is NULL on a server where no statement in the window carries a WAL figure above zero (#12244).
-    /// The <c>wal_signal</c> CTE asks every statement row of the server in the window, not this statement alone, while
-    /// <c>get_pg_top_queries</c> asks the statements its rank pass keeps.</para>
+    /// <para><c>wal_bytes</c> is NULL on a server where no statement in the window carries a WAL figure above zero (#12244). The
+    /// <c>wal_signal</c> CTE asks every statement row of the server in the window, not this statement alone; <c>get_pg_top_queries</c>
+    /// asks the statements its rank pass keeps (sampler sleep out, execution time in the window, service statements only when asked for).</para>
     ///
-    /// <para>The text is what <c>pg_statement_text</c> holds: normalised, captured hourly, keyed on
-    /// <c>(server_id, queryid)</c>, never live SQL (V73, V86). NULL when none is captured, and the JSON says <c>null</c>.
-    /// <c>hashtext()</c> of it survives the <c>queryid</c> re-key a major upgrade performs, as does <c>first_seen</c>.</para>
+    /// <para><b>The text is what <c>pg_statement_text</c> holds — normalised, captured hourly, keyed on
+    /// <c>(server_id, queryid)</c>, never live SQL</b> (V73 / the V86 privacy design). NULL when none has been
+    /// captured yet, and the JSON then says <c>null</c> rather than an empty string. <c>hashtext()</c> of it is
+    /// the breadcrumb that survives the <c>queryid</c> re-key a major upgrade performs; <c>first_seen</c> is the
+    /// one record of when the shape first appeared on this server that survives the same re-key.</para>
     /// </summary>
     public const string PgTargetBadActorDetailSql = @"
 WITH in_window AS (
@@ -189,10 +197,10 @@ differenced AS (
         delta_rows,
         max_exec_time_ms,
         /* #7909: the increment follows how the collector classified the sample's interval, as PgTopQueriesSql reads it.
-           delta_calls equal to calls is a first sighting or a reset the collector could date, credited with the whole
-           accrual, so the block figure is the cumulative value. delta_calls of 0 is an interval it could not measure, so
-           the block figure is 0. Otherwise it is the difference from the previous row (the seed row for the first
-           in-window sample), clamped at 0. */
+           delta_calls equal to calls is a first sighting or a reset the collector could date, credited with the entry's
+           whole accrual, so the block figure is the cumulative value. delta_calls of 0 is an interval it could not
+           measure, and the block figure is 0 beside it. Otherwise the increment is the difference from the series'
+           previous row, the seed row for the first in-window sample, clamped at 0. */
         CASE WHEN delta_calls = calls THEN shared_blks_hit   WHEN delta_calls = 0 THEN 0 ELSE GREATEST(shared_blks_hit   - LAG(shared_blks_hit)   OVER identity, 0) END AS d_shared_blks_hit,
         CASE WHEN delta_calls = calls THEN shared_blks_read  WHEN delta_calls = 0 THEN 0 ELSE GREATEST(shared_blks_read  - LAG(shared_blks_read)  OVER identity, 0) END AS d_shared_blks_read,
         CASE WHEN delta_calls = calls THEN temp_blks_read    WHEN delta_calls = 0 THEN 0 ELSE GREATEST(temp_blks_read    - LAG(temp_blks_read)    OVER identity, 0) END AS d_temp_blks_read,
@@ -256,19 +264,24 @@ LEFT JOIN pg_statement_text AS t
 HAVING COUNT(*) > 0";
 
     /// <summary>
-    /// The statement leaf: for every <c>PG_BAD_ACTOR_*</c> key on the story path, one detail object under
-    /// <c>pg_bad_actor_statements</c>, keyed by the fact key, from <see cref="PgTargetBadActorDetailSql"/>. The
-    /// <c>queryid</c> is parsed back out of the key with the invariant culture (the inverse of
-    /// <see cref="PgTargetFactKeys.BadActorKey"/>) and a key that does not parse is skipped.
+    /// The statement leaf (filled by lane 7): for every <c>PG_BAD_ACTOR_*</c> key on the story path — the root
+    /// on a standalone card, the leaf when lane 6's or lane 9's edge led here — one detail object under
+    /// <c>pg_bad_actor_statements</c>, keyed by the fact key, from <see cref="PgTargetBadActorDetailSql"/>.
+    /// The <c>queryid</c> is parsed back out of the key with the invariant culture, the inverse of
+    /// <see cref="PgTargetFactKeys.BadActorKey"/>; a key that does not parse is skipped, never guessed.
     ///
-    /// <para>Every command sets <c>CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c> and every
-    /// store call passes <c>context.CancellationToken</c>. The window binds naive-UTC via <c>AsNaive</c>. There is no
-    /// <c>DeSkew</c>, because <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC
-    /// (<c>CreationTimeClockFrameDisciplineTests</c> lists only the SQL Server twins).</para>
+    /// <para>Every command sets <c>CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c>
+    /// and every store call passes <c>context.CancellationToken</c>; the window binds naive-UTC via
+    /// <c>AsNaive</c>. No <c>DeSkew</c>: <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC
+    /// (<c>CreationTimeClockFrameDisciplineTests</c> lists the SQL Server twins by path and not these files,
+    /// and that is correct).</para>
     ///
-    /// <para>With <c>PG_TEMP_SPILL</c> on the path, the per-statement <c>temp_blks_written</c> offenders go under
-    /// <c>pg_temp_spill_statements</c>, heaviest first, from <see cref="PgTargetTempSpillStatementsSql"/>. It runs beside
-    /// any bad-actor detail, since the two answer different questions. An empty list is not written.</para>
+    /// <para><c>PG_TEMP_SPILL</c> on the path: the per-statement <c>temp_blks_written</c> offenders are lane 6's
+    /// arm of this method (filled by lane 6 of #3542) — one list under <c>pg_temp_spill_statements</c>, heaviest
+    /// first, from <see cref="PgTargetTempSpillStatementsSql"/>. It runs whenever the spill is on the path,
+    /// beside any bad-actor detail rather than instead of it: the two answer different questions ("what is this
+    /// statement's window" and "which statements spilled"), and a story that has both deserves both. "Offender"
+    /// means wrote at least one temp block in the window; an empty list is not written.</para>
     /// </summary>
     private async partial Task CollectTopStatementsAsync(AnalysisFinding finding, AnalysisContext context, HashSet<string> pathKeys)
     {
