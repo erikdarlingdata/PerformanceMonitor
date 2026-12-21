@@ -14,42 +14,14 @@ using PerformanceMonitor.Darling.Service.Hosting;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// PURE, comment-preserving TEXT SURGERY on darling.json for the <c>--configure-network</c> wizard
-/// (issue #1561). This type has NO I/O, NO DPAPI, and NO Windows dependency by design: it is the
-/// single correctness-critical piece, so it is fully unit-testable against the REAL
-/// <c>darling.sample.json</c> as a fixture.
-///
-/// <para><b>Why text surgery and not a re-serialize.</b> darling.json / darling.sample.json are
-/// comment-rich BY DESIGN — the comments ARE the documentation (see the sample header). Round-tripping
-/// through <see cref="JsonSerializer"/> would silently delete every comment, so instead we splice the
-/// three <c>network</c> blocks (<c>postgres.network</c>, <c>mcp.network</c>, <c>web.network</c>) in/out
-/// while leaving every other byte — including the heavily-commented template blocks the sample ships
-/// COMMENTED OUT — untouched.</para>
-///
-/// <para><b>Why a real scanner and not IndexOf.</b> The sample ships all three network blocks commented out
-/// (the <c>// "network": { ... }</c> templates), so a naive <c>IndexOf("\"network\"")</c> would match
-/// the TEMPLATE and corrupt the file. <see cref="Classify"/> walks the text once and labels every
-/// character as code / string / line-comment / block-comment; every structural scan below
-/// (brace matching, key finding) then counts ONLY characters in a code region, so a commented-out
-/// <c>network</c> key is invisible to the surgery. That "scanner ignores the commented template"
-/// property is the core correctness proof and is pinned by the fixture tests.</para>
-///
-/// <para>The parser is comment-tolerant (<c>ReadCommentHandling.Skip</c> + <c>AllowTrailingCommas</c>,
-/// see <see cref="DarlingConfig"/>), so a spliced-in LIVE block that sits AFTER the surviving commented
-/// template parses cleanly, and a removed block can leave a trailing comma behind without breaking the
-/// parse. The wizard still re-parses (<see cref="DarlingConfig.Parse"/>) AND re-runs the resolvers on
-/// the result before it ever writes, so an edit can never leave an unparseable or fail-closed file.</para>
+/// Comment-preserving text surgery on darling.json for the <c>--configure-network</c> wizard (#1561). Pure: no I/O or DPAPI.
+/// Splices the <c>postgres.network</c>, <c>mcp.network</c> and <c>web.network</c> blocks instead of re-serializing, which drops every comment.
+/// <see cref="Classify"/> labels code, string and comment characters so the commented-out template blocks in the sample are never matched.
+/// The wizard re-parses (<see cref="DarlingConfig.Parse"/>) and re-runs the resolvers before it writes.
 /// </summary>
 internal static class DarlingNetworkConfigEditor
 {
-    /// <summary>
-    /// The direct children of the <c>postgres</c> / <c>mcp</c> objects are indented four spaces in the
-    /// sample (a two-space step: root fields at two, their object children at four). The spliced-in
-    /// <c>network</c> block mirrors that: the <c>"network":</c> line rides the four-space child indent
-    /// the caller prepends, its fields ride six, and its closing brace rides four. Indentation is purely
-    /// cosmetic to the parser — a reformatted darling.json still parses, it just would not match its own
-    /// two-space style — so this is a faithful-to-the-sample default, not a correctness requirement.
-    /// </summary>
+    /// <summary>Indents of the spliced-in <c>network</c> block, matching the sample's two-space style. Cosmetic.</summary>
     private const string ChildIndent = "    ";
     private const string FieldIndent = "      ";
 
@@ -70,11 +42,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Single-pass classifier: labels every character of <paramref name="json"/> as
-    /// code / string / line-comment / block-comment. This is the foundation every structural scan
-    /// stands on — a <c>{</c> inside a string or a comment is NOT a real brace, and a
-    /// <c>"network"</c> inside a comment is NOT a real key. String escapes (<c>\"</c>, <c>\\</c>) are
-    /// honored so an embedded quote never falsely closes a string. Pure.
+    /// Labels every character of <paramref name="json"/> as code, string, line-comment or block-comment, so braces and keys
+    /// inside strings or comments are ignored. String escapes are honored. Pure.
     /// </summary>
     internal static RegionKind[] Classify(string json)
     {
@@ -192,10 +161,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Index of the code brace/bracket that closes the one at <paramref name="openIndex"/>, or -1 if the
-    /// text is unbalanced. Combined <c>{[</c>/<c>}]</c> depth counting is correct for well-formed JSON
-    /// (which nests properly), and only code-region braces are counted, so braces inside strings/comments
-    /// are ignored. Pure.
+    /// Index of the code brace or bracket that closes the one at <paramref name="openIndex"/>, or -1 if unbalanced.
+    /// Counts only code-region characters. Pure.
     /// </summary>
     internal static int FindMatchingClose(string json, RegionKind[] regions, int openIndex)
     {
@@ -232,11 +199,9 @@ internal static class DarlingNetworkConfigEditor
     internal readonly record struct ObjectMemberSpan(int KeyStart, int ValueStart, int ValueEnd);
 
     /// <summary>
-    /// Finds a DIRECT-CHILD member named <paramref name="key"/> inside the object whose braces are
-    /// <paramref name="objectOpen"/>/<paramref name="objectClose"/>, returning the key's start and its
-    /// value's extent, or null if there is no such LIVE (code-region) key. A <paramref name="key"/> that
-    /// appears only inside a comment (the sample's commented template) or nested deeper is not matched.
-    /// Pure.
+    /// Finds a direct-child member named <paramref name="key"/> inside the object at
+    /// <paramref name="objectOpen"/>/<paramref name="objectClose"/>. Returns the key start and value extent, or null when no LIVE
+    /// key matches (a key in a comment or nested deeper does not). Pure.
     /// </summary>
     internal static ObjectMemberSpan? FindObjectValueSpan(
         string json, RegionKind[] regions, int objectOpen, int objectClose, string key)
@@ -291,21 +256,13 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Insert or replace <c>parentKey.network</c> with <paramref name="networkBlock"/> (the block text
-    /// starting at <c>"network":</c>, with no leading indent on its first line — this method supplies the
-    /// child indent). If a LIVE <c>network</c> key already exists it is replaced in place; otherwise the
-    /// block is appended as the parent's last member (after any surviving commented template), with a
-    /// separating comma synthesized only when the previous member lacks a trailing one. If the parent
-    /// section itself is absent it is created at the root (the <c>mcp</c>-omitted case).
+    /// Insert or replace <c>parentKey.network</c> with <paramref name="networkBlock"/> (text starting at <c>"network":</c>,
+    /// no leading indent). A LIVE block is replaced in place, otherwise the block is appended as the parent's last member,
+    /// and a missing parent is created at the root.
     ///
-    /// <para><b>Replacing keeps what the wizard does not own (#4743).</b> The block the wizard builds holds
-    /// only the keys it prompts for, so replacing the old block wholesale silently deleted every other
-    /// member — <c>web.network.tls</c> and <c>web.network.oidc</c> among them, which turned the dashboard
-    /// back into plain HTTP with no SSO after the restart. Every member of the old block whose name is not
-    /// in <paramref name="ownedKeys"/> is copied into the new block verbatim (key through value, plus a
-    /// comment on the same line), so keys added later survive too. Names are compared case-insensitively
-    /// because the config parser is: a kept <c>"Listen"</c> beside the new <c>"listen"</c> would win at
-    /// parse time and undo the operator's answer. The insert path has no old block and ignores
+    /// <para>Replacing keeps members the wizard does not own (#4743), such as <c>web.network.tls</c> and
+    /// <c>web.network.oidc</c>. Every old member not in <paramref name="ownedKeys"/> is copied verbatim with its same-line
+    /// comment. Names compare case-insensitively like the config parser. The insert path ignores
     /// <paramref name="ownedKeys"/>. Pure.</para>
     /// </summary>
     internal static string UpsertNetworkBlock(
@@ -314,8 +271,7 @@ internal static class DarlingNetworkConfigEditor
 
     /// <summary>
     /// <see cref="UpsertNetworkBlock(string, string, string, IReadOnlyCollection{string})"/> that also reports
-    /// the names of the old members it kept (document order; empty when nothing was kept or nothing was
-    /// replaced), so the wizard can tell the operator exactly what survived. Pure.
+    /// the names of the old members it kept, in document order. Pure.
     /// </summary>
     internal static string UpsertNetworkBlock(
         string json, string parentKey, string networkBlock, IReadOnlyCollection<string> ownedKeys,
@@ -368,10 +324,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Remove a LIVE <c>parentKey.network</c> block, taking one adjacent separating comma with it so the
-    /// result stays valid JSON (trailing comma preferred; else the leading comma; else the block is the
-    /// sole member). A missing parent or a missing LIVE network key is a no-op. The surviving commented
-    /// template is untouched. Pure.
+    /// Removes a LIVE <c>parentKey.network</c> block with one adjacent comma (trailing preferred, else leading).
+    /// No-op when the parent or block is missing. Pure.
     /// </summary>
     internal static string RemoveNetworkBlock(string json, string parentKey)
     {
@@ -439,9 +393,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// The keys <see cref="BuildStoreNetworkBlock"/> writes (#4743) — exactly the ones the wizard owns in
-    /// <c>postgres.network</c>. Any other member of an old block is the operator's and is kept when the
-    /// block is replaced. Keep in step with the builder; a test pins that every key it writes is listed.
+    /// The keys <see cref="BuildStoreNetworkBlock"/> writes (#4743). Other members of an old block are the operator's
+    /// and are kept. A test pins that every key the builder writes is listed.
     /// </summary>
     internal static readonly IReadOnlyList<string> StoreNetworkOwnedKeys = ["listen", "allowFrom", "role"];
 
@@ -451,9 +404,8 @@ internal static class DarlingNetworkConfigEditor
 
     /// <summary>
     /// Removes the <see cref="EndpointExposureKeys"/> from a LIVE <c>parentKey.network</c> block and keeps every other
-    /// member (the token, <c>encryptedToken</c>, and anything else) with its same-line comment, so the endpoint goes
-    /// back to loopback-only and keeps asking for its token there. A block left with no member is removed whole
-    /// (<see cref="RemoveNetworkBlock"/>); a block with no exposure key, or no live block, is a no-op. Pure.
+    /// member with its same-line comment. A block left with no member is removed whole (<see cref="RemoveNetworkBlock"/>).
+    /// No-op without an exposure key or a live block. Pure.
     /// </summary>
     internal static string RemoveEndpointExposure(string json, string parentKey)
     {
@@ -510,10 +462,7 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// The active (uncommented) <c>postgres.network</c> block the wizard writes — a sample-styled block
-    /// (per-field trailing comments, no fragile column alignment) whose VALUES are live so the store
-    /// resolver picks it up. The values are pre-validated by the wizard through the real resolver; they
-    /// are JSON-encoded here so any character is emitted safely. Pure.
+    /// The active <c>postgres.network</c> block the wizard writes. Values are JSON-encoded. Pure.
     /// </summary>
     internal static string BuildStoreNetworkBlock(string listen, string allowFrom, string role) =>
         "\"network\": {\n" +
@@ -523,22 +472,14 @@ internal static class DarlingNetworkConfigEditor
         ChildIndent + "}";
 
     /// <summary>
-    /// #5288: the text the wizard writes as <c>mcp.network.allowFrom</c> / <c>web.network.allowFrom</c> (and
-    /// builds the firewall hint from) for what the operator typed. ONE entry comes back exactly as typed, so a
-    /// single-CIDR block is byte-for-byte what it was before the list existed. A LIST (two or more entries, or a
-    /// comma list that de-duplicates to one) comes back as <c>CidrAllowList.ToString()</c> — each entry masked,
-    /// duplicates dropped, joined by <c>,</c> with no spaces — so the file holds the text the hosts themselves
-    /// compute, and the firewall hint carries the exact scope the service enforces.
+    /// #5288: the text written as <c>mcp.network.allowFrom</c> / <c>web.network.allowFrom</c>. One entry comes back as typed.
+    /// A list (two or more entries, or a comma list that de-duplicates to one) comes back as
+    /// <c>CidrAllowList.ToString()</c>: masked, de-duplicated, joined by <c>,</c> with no spaces.
     ///
-    /// <para><b>Always ONE JSON string, never a JSON array</b>, whatever the count. The settings converter
-    /// still READS an array (for hand edits), but a service older than #5288 cannot deserialize one: the whole
-    /// service then fails to start, collection included. The same service reads a comma string as an invalid
-    /// range and degrades only that listener to loopback-only. After a rollback the wizard's output must
-    /// therefore stay the safe shape.</para>
+    /// <para>Always ONE JSON string, never an array. The settings converter still reads an array, but a service older
+    /// than #5288 cannot deserialize one and fails to start, collection included.</para>
     ///
-    /// <para>Text <see cref="CidrAllowList.TryParse"/> refuses comes back as typed: the wizard validates through
-    /// the bind resolvers before it builds a block and re-checks the final text, so that is only a direct
-    /// caller's input. No second split, trim or de-dupe lives here. Pure.</para>
+    /// <para>Text <see cref="CidrAllowList.TryParse"/> refuses comes back as typed. Pure.</para>
     /// </summary>
     internal static string AllowFromText(string allowFrom)
         => CidrAllowList.TryParse(allowFrom, out var list)
@@ -547,18 +488,14 @@ internal static class DarlingNetworkConfigEditor
             : allowFrom;
 
     /// <summary>
-    /// The keys <see cref="BuildMcpNetworkBlock"/> writes (#4743). BOTH token keys are owned even though a
-    /// block carries only one: switching a plaintext <c>token</c> to an <c>encryptedToken</c> must not
-    /// leave both behind. A test pins that every key the builder writes is listed.
+    /// The keys <see cref="BuildMcpNetworkBlock"/> writes (#4743). Both token keys are owned so switching a plaintext
+    /// <c>token</c> to an <c>encryptedToken</c> leaves no stale one. A test pins that every key the builder writes is listed.
     /// </summary>
     internal static readonly IReadOnlyList<string> McpNetworkOwnedKeys = ["listen", "allowFrom", "token", "encryptedToken"];
 
     /// <summary>
-    /// The active (uncommented) <c>mcp.network</c> block the wizard writes. Exactly one of
-    /// <paramref name="encryptedToken"/> / <paramref name="plaintextToken"/> is non-null: the wizard
-    /// prefers <c>encryptedToken</c> (a DPAPI blob) and only emits a plaintext <c>token</c> when
-    /// preserving an existing plaintext value the operator chose to keep. #5288: <paramref name="allowFrom"/>
-    /// may be one CIDR or a comma list, and is written as ONE JSON string either way, never an array
+    /// The active <c>mcp.network</c> block the wizard writes. Exactly one of <paramref name="encryptedToken"/> /
+    /// <paramref name="plaintextToken"/> is non-null. #5288: <paramref name="allowFrom"/> is written as ONE JSON string
     /// (<see cref="AllowFromText"/>). Pure.
     /// </summary>
     internal static string BuildMcpNetworkBlock(
@@ -577,19 +514,15 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// The keys <see cref="BuildWebNetworkBlock"/> writes (#4743), with both token keys owned for the reason
-    /// <see cref="McpNetworkOwnedKeys"/> gives. <c>tls</c>, <c>oidc</c> and any key added later are NOT
-    /// listed on purpose: everything the wizard does not own is kept, so this list never has to learn a
-    /// new setting before the wizard stops deleting it.
+    /// The keys <see cref="BuildWebNetworkBlock"/> writes (#4743). Both token keys are owned, as in
+    /// <see cref="McpNetworkOwnedKeys"/>. <c>tls</c>, <c>oidc</c> and later keys are deliberately not listed, so
+    /// they are kept.
     /// </summary>
     internal static readonly IReadOnlyList<string> WebNetworkOwnedKeys = ["listen", "allowFrom", "token", "encryptedToken"];
 
     /// <summary>
-    /// The active (uncommented) <c>web.network</c> block the wizard writes (#1617) — the web-dashboard twin
-    /// of <see cref="BuildMcpNetworkBlock"/>, same exactly-one-of token contract: the wizard prefers
-    /// <c>encryptedToken</c> (a DPAPI blob) and only emits a plaintext <c>token</c> when preserving an
-    /// existing plaintext value the operator chose to keep. #5288: <paramref name="allowFrom"/> may be one CIDR
-    /// or a comma list, and is written as ONE JSON string either way, never an array
+    /// The active <c>web.network</c> block the wizard writes (#1617). Same token contract as
+    /// <see cref="BuildMcpNetworkBlock"/>. #5288: <paramref name="allowFrom"/> is written as ONE JSON string
     /// (<see cref="AllowFromText"/>). Pure.
     /// </summary>
     internal static string BuildWebNetworkBlock(
@@ -608,10 +541,9 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// The one line the wizard prints after writing when
+    /// The line the wizard prints after
     /// <see cref="UpsertNetworkBlock(string, string, string, IReadOnlyCollection{string}, out IReadOnlyList{string})"/>
-    /// kept old members (#4743): <c>Kept web.network.tls and web.network.oidc from the existing darling.json.</c>
-    /// Null when nothing was kept, so the caller prints nothing. A repeated path is named once. Pure.
+    /// kept old members (#4743), or null when nothing was kept. A repeated path is named once. Pure.
     /// </summary>
     internal static string? FormatKeptLine(IReadOnlyList<string> keptPaths)
     {
@@ -656,10 +588,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// One surface's exposure verdict, formatted for the wizard's status display. The caller derives
-    /// these fields from the REAL resolvers (<c>ResolveNetworkExposure</c> / <c>ResolveMcpBind</c>) so
-    /// this only formats; it never decides. <paramref name="role"/> is null for MCP (no remote role).
-    /// Pure.
+    /// Formats one surface's exposure verdict for the wizard's status display. The caller derives the fields from the
+    /// real resolvers, so this never decides. <paramref name="role"/> is null for MCP. Pure.
     /// </summary>
     internal static string FormatExposureState(
         string surfaceLabel, bool exposed, string? listen, string? cidr, string? role, string? degradeReason)
@@ -679,11 +609,9 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// The replacement for an old LIVE <c>network</c> object (#4743): <paramref name="newBlock"/> with every
-    /// old member the wizard does not own appended before its closing brace. Each kept member is its text
-    /// from the key through the value, verbatim, plus a comment on the same line; the commas are ours, so
-    /// the last builder member gains one and the last kept member has none. An old value that is not an
-    /// object (<c>"network": null</c>) has nothing to keep. Pure.
+    /// The replacement for an old LIVE <c>network</c> object (#4743): <paramref name="newBlock"/> plus every old member the
+    /// wizard does not own, verbatim with its same-line comment. Commas are added here. An old value that is not an object
+    /// (<c>"network": null</c>) keeps nothing. Pure.
     /// </summary>
     private static string CarryUnownedMembers(
         string json, RegionKind[] regions, ObjectMemberSpan oldNetwork, string newBlock,
@@ -748,10 +676,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Every DIRECT-CHILD member of the object whose braces are <paramref name="objectOpen"/>/<paramref name="objectClose"/>,
-    /// in document order, with the key's unescaped name and its text extent (key start through value end). The
-    /// sibling of <see cref="FindObjectValueSpan"/> that yields all members instead of matching one. Keys and
-    /// braces inside comments and strings are invisible, like everywhere else in this type. Pure.
+    /// Every direct-child member of the object at <paramref name="objectOpen"/>/<paramref name="objectClose"/>, in document
+    /// order, with the unescaped key name and its extent. Sibling of <see cref="FindObjectValueSpan"/>. Pure.
     /// </summary>
     private static List<(string Name, int KeyStart, int ValueEnd)> EnumerateObjectMembers(
         string json, RegionKind[] regions, int objectOpen, int objectClose)
@@ -802,10 +728,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// The comment that trails a member's value on the SAME line, with the whitespace before it and WITHOUT
-    /// the member's own separating comma (the caller places commas): for <c>"tls": {...},  // note</c> this
-    /// returns <c>  // note</c>. Empty when no comment follows on that line. A block comment counts only when
-    /// it ends the line, because otherwise it may belong to the next member. Pure.
+    /// The comment trailing a member's value on the same line, with the whitespace before it and without the member's comma.
+    /// Empty when none. A block comment counts only when it ends the line, since otherwise it may belong to the next member. Pure.
     /// </summary>
     private static string SameLineComment(string json, RegionKind[] regions, int valueEnd, int limit)
     {
@@ -874,9 +798,8 @@ internal static class DarlingNetworkConfigEditor
     private readonly record struct StringToken(int Start, int End, string Content);
 
     /// <summary>
-    /// Reads the string token that starts at <paramref name="quoteIndex"/> (a code-adjacent opening
-    /// quote), returning its extent (End is one past the closing quote) and its raw inner content. Our
-    /// target keys have no escapes, so the raw slice is the name.
+    /// Reads the string token starting at <paramref name="quoteIndex"/>: its extent (End is one past the closing quote)
+    /// and raw inner content. Target keys have no escapes, so the raw slice is the name.
     /// </summary>
     private static StringToken ReadStringToken(string json, RegionKind[] regions, int quoteIndex)
     {
@@ -909,9 +832,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Index where the value after a colon starts: like <see cref="NextCodeIndex"/> but a string value counts
-    /// too. A string is entirely <see cref="RegionKind.StringLiteral"/> (quotes included), so the code-only
-    /// walk skipped a string value and reported the comma after it — or, for a last member, found nothing (#4743).
+    /// Index where the value after a colon starts. Like <see cref="NextCodeIndex"/> but a string value counts, since a
+    /// string is entirely <see cref="RegionKind.StringLiteral"/> and a code-only walk would skip it (#4743).
     /// </summary>
     private static int NextValueIndex(string json, RegionKind[] regions, int from, int limit)
     {
@@ -949,14 +871,9 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Index of the end of the previous MEMBER before <paramref name="before"/> — the last character that
-    /// is either code (skipping ws + comments, like <see cref="PreviousCodeIndex"/>) or part of a string
-    /// literal; -1 if none. The distinction is the #2073 bug: a string VALUE is entirely
-    /// <see cref="RegionKind.StringLiteral"/> (quotes included), so the code-only walk skips the whole
-    /// value and lands on the colon BEFORE it — and a comma synthesized "after the previous member" then
-    /// splices in after the colon (<c>"dataDirectory":, "…"</c>), invalid JSON. A string-literal hit here
-    /// is always a real value's closing quote: quoted runs inside comments classify as Comment, and any
-    /// trailing comma after the string is Code and would be found first.
+    /// Index of the end of the previous member before <paramref name="before"/>, counting code and string-literal
+    /// characters, or -1. A code-only walk skips a string value and lands on the colon before it, so a synthesized comma
+    /// splices in after the colon and breaks the JSON (#2073).
     /// </summary>
     private static int PreviousMemberEndIndex(string json, RegionKind[] regions, int before, int floor)
     {
@@ -973,9 +890,8 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// End (exclusive) of the value that starts at <paramref name="valueStart"/>: the matching brace for
-    /// an object/array, the closing quote for a string, or the char after the last non-whitespace token
-    /// for a primitive (up to the next code comma or closing brace/bracket).
+    /// End (exclusive) of the value at <paramref name="valueStart"/>: the matching brace, the closing quote, or the char
+    /// after the last non-whitespace token of a primitive.
     /// </summary>
     private static int ValueEndFrom(string json, RegionKind[] regions, int valueStart, int limit)
     {
@@ -1016,11 +932,9 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Insert <paramref name="member"/> as the last member of the object whose braces are
-    /// <paramref name="objectOpen"/>/<paramref name="objectClose"/>, on its own line(s) just before the
-    /// closing brace's line, prepending <paramref name="childIndent"/>. A separating comma is synthesized
-    /// right after the previous member's value only when it lacks a trailing comma (comments in between
-    /// are irrelevant — they are whitespace to the parser). Pure.
+    /// Inserts <paramref name="member"/> as the last member of the object at
+    /// <paramref name="objectOpen"/>/<paramref name="objectClose"/>, on its own line before the closing brace, with
+    /// <paramref name="childIndent"/>. A comma is added after the previous member only when it lacks one. Pure.
     /// </summary>
     private static string InsertAsLastMember(
         string json, RegionKind[] regions, int objectOpen, int objectClose, string member, string childIndent)

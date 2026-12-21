@@ -16,14 +16,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Where the MCP <c>new_password_key</c> tool writes a new password key (#9644): one folder the service owns,
-/// <c>pending-password-keys</c>, inside the folder that holds the service's active password key file, with a file name
-/// the service makes (<c>new-password-key-&lt;fingerprint&gt;.key</c>). The caller names no path. The folder is created
-/// with its owner-only mode (Unix) or hardened ACL (Windows) at creation, never locked afterwards, and a folder that is
-/// already there is used only when it is a real folder, owned by the service's account, that nobody else can read or change. One
-/// that is not is refused and left as it is. A credentials folder on a network location is refused before anything is made.
-/// On Windows the folders from the volume root down to the pending folder are held open without following a link from the
-/// check until the key file is made, so the folder written into is the folder checked.
+/// Where the MCP <c>new_password_key</c> tool writes a new password key (#9644): the service-owned
+/// <c>pending-password-keys</c> folder inside the folder holding the active key file, with a service-made name
+/// (<c>new-password-key-&lt;fingerprint&gt;.key</c>). The caller names no path. The folder is created owner-only (Unix) or
+/// with a hardened ACL (Windows) at creation. An existing one is used only when it is a real folder owned by the service's
+/// account that nobody else can read or change, otherwise it is refused and left alone. A credentials folder on a network
+/// location is refused before anything is made. On Windows the folders from the volume root down are held open without
+/// following links until the key file is made, so the folder written into is the folder checked.
 /// </summary>
 internal static class DarlingPendingPasswordKeys
 {
@@ -87,9 +86,9 @@ internal static class DarlingPendingPasswordKeys
 
     /// <summary>
     /// Makes a new password key in the pending folder. <paramref name="credentialsDirectory"/> is where the service keeps its
-    /// active key file, or null when it cannot be resolved. <paramref name="keyFromSetting"/> is true when darling.json sets
-    /// <c>passwordKey</c>, so the active key is not a file the service keeps. Both of those, and a service that has no key file yet,
-    /// are refused: there is then no folder the service owns to put a key in, and nothing falls back to another place.
+    /// active key file, or null when unresolved. <paramref name="keyFromSetting"/> is true when darling.json sets
+    /// <c>passwordKey</c>. Those two cases, and a service with no key file yet, are refused: no service-owned folder exists
+    /// and nothing falls back elsewhere.
     /// </summary>
     internal static PendingKeyOutcome Create(string? credentialsDirectory, bool keyFromSetting, ILogger? logger) =>
         Create(credentialsDirectory, keyFromSetting, logger, afterFolderChecked: null);
