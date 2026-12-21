@@ -1586,12 +1586,21 @@ public partial class DuckDbInitializer : IDisposable
                     try
                     {
                         await connection.OpenAsync();
-                        foreach (var table in tables)
+                        /* The day-sums catalog vouches for the other sums tables (#12496): it is restored last, and only when each of them is back. */
+                        var sumsBack = true;
+                        foreach (var table in PreservedTableRestore.CatalogLast(tables))
                         {
+                            if (!sumsBack && table == ObjectUsageDaySums.CatalogTable)
+                            {
+                                _logger?.LogError("Preserved table {Table} is not restored while a day-sums table it vouches for is missing; the next start retries", table);
+                                continue;
+                            }
+
                             var parquet = Path.Combine(dirPath, table + ".parquet");
                             if (!File.Exists(parquet))
                             {
                                 failed = true;
+                                sumsBack &= !PreservedTableRestore.IsCatalogSource(table);
                                 _logger?.LogError("Preserved table {Table} is listed in the restore marker but its copy {File} is missing", table, parquet);
                                 continue;
                             }
@@ -1604,6 +1613,7 @@ public partial class DuckDbInitializer : IDisposable
                             catch (Exception ex)
                             {
                                 failed = true;
+                                sumsBack &= !PreservedTableRestore.IsCatalogSource(table);
                                 _logger?.LogError(ex, "Could not restore preserved table {Table} from {File}", table, parquet);
                             }
                         }

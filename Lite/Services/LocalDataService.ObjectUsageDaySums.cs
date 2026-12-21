@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.ObjectReferences;
@@ -44,39 +43,30 @@ public partial class LocalDataService
             }
         }
 
-        long usableDays;
         using (var usable = connection.CreateCommand())
         {
             usable.CommandText = ObjectUsageDaySums.UsableDaysSql;
             usable.Parameters.Add(new DuckDBParameter { Value = serverId });
-            usableDays = Convert.ToInt64(await usable.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
-            if (usableDays == 0)
+            if (Convert.ToInt64(await usable.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 0)
             {
                 return ObjectUsageDayPlan.None;
             }
         }
 
-        /* The whole days before the recent ones are read against the catalog once per watermark of their rows (#12496). The window's first partial
-           day and the recent days are read every time. */
-        var recentFrom = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-ObjectUsageDaySums.RecentDays), DateTimeKind.Unspecified);
-        var wholeFrom = start == start.Date ? start : start.Date.AddDays(1);
-        var days = new List<ObjectUsageDaySums.PlanDay>();
-        if (wholeFrom < recentFrom)
+        var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)>();
+        var anyNoStart = false;
+        using (var command = connection.CreateCommand())
         {
-            if (wholeFrom > start)
+            command.CommandText = ObjectUsageDaySums.PlanSql;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = start });
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
             {
-                days.AddRange(await ReadPlanDaysAsync(connection, ObjectUsageDaySums.PlanBeforeSql, serverId, start, wholeFrom));
+                days.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2), reader.GetBoolean(3)));
+                anyNoStart |= Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture) > 0;
             }
-
-            days.AddRange(await ReadOldPlanDaysAsync(connection, serverId, wholeFrom, recentFrom, usableDays));
-            days.AddRange(await ReadPlanDaysAsync(connection, ObjectUsageDaySums.PlanSql, serverId, recentFrom, null));
         }
-        else
-        {
-            days.AddRange(await ReadPlanDaysAsync(connection, ObjectUsageDaySums.PlanSql, serverId, start, null));
-        }
-
-        var anyNoStart = days.Any(d => d.NullStarts > 0);
 
         /* A day that holds a row of an interval with a no-start snapshot is read from its rows, whichever day that snapshot sits on. */
         if (anyNoStart)
@@ -96,74 +86,12 @@ public partial class LocalDataService
             {
                 if (tied.Contains(days[i].Day))
                 {
-                    days[i] = days[i] with { Summed = false };
+                    days[i] = (days[i].Day, days[i].MinCt, days[i].MaxCt, false);
                 }
             }
         }
 
-        return ObjectUsageDaySums.BuildPlan(days.Select(d => (d.Day, d.MinCt, d.MaxCt, d.Summed)).ToList());
-    }
-
-    private static async Task<List<ObjectUsageDaySums.PlanDay>> ReadPlanDaysAsync(
-        LockedConnection connection, string sql, int serverId, DateTime from, DateTime? before)
-    {
-        var days = new List<ObjectUsageDaySums.PlanDay>();
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = from });
-        if (before is { } upTo)
-        {
-            command.Parameters.Add(new DuckDBParameter { Value = upTo });
-        }
-
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            days.Add(new ObjectUsageDaySums.PlanDay(
-                reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2), reader.GetBoolean(3),
-                Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture)));
-        }
-
-        return days;
-    }
-
-    /// <summary>The plan's days before <paramref name="recentFrom"/>, from the plan held for this window while the watermark of those days' rows,
-    /// the catalog and the archive files are unchanged (#12496), else read now and held.</summary>
-    private async Task<IReadOnlyList<ObjectUsageDaySums.PlanDay>> ReadOldPlanDaysAsync(
-        LockedConnection connection, int serverId, DateTime start, DateTime recentFrom, long usableDays)
-    {
-        var catalogGeneration = ObjectUsageDaySums.CatalogGeneration(_duckDb);
-        var archiveGeneration = _duckDb.ArchiveViewGeneration;
-        ObjectUsageDaySums.Watermark mark;
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = ObjectUsageDaySums.WatermarkSql;
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = start });
-            command.Parameters.Add(new DuckDBParameter { Value = recentFrom });
-            using var reader = await command.ExecuteReaderAsync();
-            await reader.ReadAsync();
-            mark = new ObjectUsageDaySums.Watermark(
-                Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
-                reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
-        }
-
-        var held = ObjectUsageDaySums.OldPlans(_duckDb);
-        if (held.TryGetValue((serverId, start), out var plan) && plan.Mark == mark && plan.UsableDays == usableDays
-            && plan.CatalogGeneration == catalogGeneration && plan.ArchiveGeneration == archiveGeneration)
-        {
-            return plan.Days;
-        }
-
-        var days = await ReadPlanDaysAsync(connection, ObjectUsageDaySums.PlanBeforeSql, serverId, start, recentFrom);
-        if (held.Count >= ObjectUsageDaySums.MaxCachedPlans)
-        {
-            held.Clear();
-        }
-
-        held[(serverId, start)] = new ObjectUsageDaySums.OldPlan(mark, usableDays, catalogGeneration, archiveGeneration, days);
-        return days;
+        return ObjectUsageDaySums.BuildPlan(days);
     }
 
     /// <summary>The executions and references reads of one window and their plan, on one connection in one transaction (#12402), so a build of a

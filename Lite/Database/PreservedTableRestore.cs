@@ -180,6 +180,16 @@ WHERE NOT EXISTS (
         }
         await cmd.ExecuteNonQueryAsync();
     }
+
+    /// <summary>The tables in restore order: the day-sums catalog after the tables it vouches for (#12496), whatever order the caller holds them in.</summary>
+    internal static IEnumerable<string> CatalogLast(IEnumerable<string> tables)
+    {
+        var all = tables.ToList();
+        return all.Where(t => t != ObjectUsageDaySums.CatalogTable).Concat(all.Where(t => t == ObjectUsageDaySums.CatalogTable));
+    }
+
+    /// <summary>True for a day-sums table the catalog vouches for: the catalog is restored only while every one of them is back.</summary>
+    internal static bool IsCatalogSource(string table) => table != ObjectUsageDaySums.CatalogTable && ObjectUsageDaySums.AllTables.Contains(table);
 }
 
 /// <summary>A user-initiated write was refused because a restore of that table's saved rows is pending.</summary>

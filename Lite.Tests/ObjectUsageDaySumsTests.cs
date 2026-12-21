@@ -776,7 +776,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
 
         /* Every reading of the slow clock is past the budget: the pass builds the one day it always builds, and stops. */
         var slow = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
-        Assert.InRange(slow, 1, 8);
+        Assert.Equal(1, slow);
 
         /* A quick clock never reaches the budget, so the count cap is what ends the pass. */
         var capped = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 2, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
@@ -794,40 +794,54 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task APlanOfOldDays_IsHeldUntilTheirRowsOrTheCatalogMove_AndAMovedDayIsReadFromItsRows()
+    /// <summary>Counts the warnings of a pass: a day that fails to build and fails to be cataloged unusable logs two, one for each.</summary>
+    private sealed class WarningCounter : Microsoft.Extensions.Logging.ILogger
     {
-        var service = await OpenAsync();
-        var oldDay = DateOnly.FromDateTime(_today.AddDays(-6));
-        var start = _today.AddDays(-8).AddHours(12);
+        public int Warnings { get; private set; }
 
-        var first = await service.PlanObjectUsageDaysAsync(ServerId, start);
-        Assert.Contains(oldDay, first.SummedDays);
-        var held = Assert.Single(ObjectUsageDaySums.OldPlans(_store!)).Value;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
-        /* A window that starts on the same whole day takes the same held plan. */
-        var again = await service.PlanObjectUsageDaysAsync(ServerId, _today.AddDays(-8).AddHours(5));
-        Assert.Equal(first.SummedDays, again.SummedDays);
-        Assert.Same(held, Assert.Single(ObjectUsageDaySums.OldPlans(_store!)).Value);
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
 
-        /* A late snapshot of the old day moves the old rows' watermark: the day is read from its rows and the plan is made again. */
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                Warnings++;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APassWhoseEveryDayFails_StopsAtTheBudgetAfterItsFirstTry_WhileACappedOneTriesEachDay()
+    {
+        await InitStoreAsync();
         using (_store!.AcquireReadLock())
         using (var c = _store.CreateConnection())
         {
             c.Open();
-            var at = _today.AddDays(-6).AddHours(20);
-            Snapshot(c, at, at, "Sales", 61, 661, 12, "Adhoc", "select 1 from dbo.Changed", viaDimension: false);
+            /* Days whose rows hold no count: a day's catalog row then has a null sum, which the column refuses for the build and for the unusable mark alike. */
+            for (var d = 2; d <= 6; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, null, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+
+            Run(c, "ALTER TABLE object_usage_day_catalog ALTER COLUMN exec_sum SET NOT NULL");
         }
 
-        var moved = await service.PlanObjectUsageDaysAsync(ServerId, start);
-        Assert.DoesNotContain(oldDay, moved.SummedDays);
-        var remade = Assert.Single(ObjectUsageDaySums.OldPlans(_store)).Value;
-        Assert.NotSame(held, remade);
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+        var budget = TimeSpan.FromSeconds(20);
 
-        /* The builder's rebuild moves the catalog: the day is summed again and the plan is made again. */
-        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
-        var rebuilt = await service.PlanObjectUsageDaysAsync(ServerId, start);
-        Assert.Contains(oldDay, rebuilt.SummedDays);
-        Assert.NotSame(remade, Assert.Single(ObjectUsageDaySums.OldPlans(_store)).Value);
+        var slow = new WarningCounter();
+        var built = await ObjectUsageDaySums.BuildAsync(_store!, slow, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, built);
+        Assert.Equal(2, slow.Warnings);
+
+        var quick = new WarningCounter();
+        await ObjectUsageDaySums.BuildAsync(_store!, quick, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(10, quick.Warnings);
     }
 }

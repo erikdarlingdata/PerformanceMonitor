@@ -192,10 +192,6 @@ LEFT JOIN object_usage_day_catalog AS k
   AND k.max_ct = c.max_ct
 ORDER BY c.day";
 
-    /// <summary><see cref="PlanSql"/> over the days before $3, the old part of a window's plan (#12496).</summary>
-    internal static readonly string PlanBeforeSql =
-        PlanSql.Replace("GROUP BY 1", "AND   COALESCE(interval_start_time_utc, collection_time) < $3\nGROUP BY 1", StringComparison.Ordinal);
-
     /// <summary>The days of a window holding a row that shares the dedup key (the seven columns the reads group on) with a row that has no interval
     /// start: its interval's other snapshots can sit on any day, so a summed day would count it twice. Run when <see cref="PlanSql"/> finds a
     /// row with no start. $1 server_id, $2 the window start.</summary>
@@ -252,10 +248,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     }
 
     /// <summary>
-    /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, until <paramref name="maxDays"/> days are
-    /// settled or the pass has used <paramref name="budget"/> (null: no time limit), and always at least one. The due scan takes one hold of
-    /// the read lock for each server and each build one for each day. Returns the days built. A day whose build fails is logged and cataloged
-    /// unusable, so it is read from its rows and no longer blocks the older days. <paramref name="time"/> is the clock the budget runs on.
+    /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, until <paramref name="maxDays"/> days are tried
+    /// or the pass has used <paramref name="budget"/> (null: no time limit), and always one. Returns the days built. A day whose build fails is
+    /// logged and cataloged unusable, so it is read from its rows. <paramref name="time"/> is the clock the budget runs on.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
@@ -265,35 +260,14 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     }
 
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
-    internal readonly record struct Watermark(long Rows, long? MaxCollectionId);
-
-    /// <summary>One day of a window's plan as the plan query returns it, with how many of its rows have no interval start.</summary>
-    internal readonly record struct PlanDay(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed, long NullStarts);
-
-    /// <summary>The old part of a window's plan (the days before the recent ones) and what it was read against (#12496): it holds while the
-    /// old rows' watermark, the catalog and the archive files are the same.</summary>
-    internal sealed record OldPlan(Watermark Mark, long UsableDays, long CatalogGeneration, long ArchiveGeneration, IReadOnlyList<PlanDay> Days);
-
-    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<(int ServerId, DateTime Start), OldPlan>> s_oldPlans = new();
-
-    private static readonly ConditionalWeakTable<DuckDbInitializer, StrongBox<long>> s_catalogGenerations = new();
-
-    /// <summary>A window's old plans held per store: a window start moves daily, so older entries are dropped at this count.</summary>
-    internal const int MaxCachedPlans = 64;
-
-    internal static ConcurrentDictionary<(int ServerId, DateTime Start), OldPlan> OldPlans(DuckDbInitializer duckDb) => s_oldPlans.GetOrCreateValue(duckDb);
-
-    /// <summary>Counts the catalog writes of a store, so a cached plan made before one is not reused after it.</summary>
-    internal static long CatalogGeneration(DuckDbInitializer duckDb) => Interlocked.Read(ref s_catalogGenerations.GetOrCreateValue(duckDb).Value);
-
-    private static void BumpCatalogGeneration(DuckDbInitializer duckDb) => Interlocked.Increment(ref s_catalogGenerations.GetOrCreateValue(duckDb).Value);
+    private readonly record struct Watermark(long Rows, long? MaxCollectionId);
 
     /// <summary>The watermark each store's builder saw per server when it last found nothing left to build in the old days.</summary>
     private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, Watermark>> s_marks = new();
 
     /* The old days by the day key the due scan uses (#12459): a late row of an old day, collected inside the recent days, moves the
        watermark, so the next pass rebuilds that day. A collection_time bound would not count it. */
-    internal const string WatermarkSql = @"
+    private const string WatermarkSql = @"
 SELECT count(*), max(collection_id)
 FROM v_query_store_stats
 WHERE server_id = $1
@@ -389,17 +363,19 @@ AND   c.day < CAST($3 AS DATE)";
         }
 
         var built = 0;
+        var attempted = 0;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
         foreach (var (serverId, day) in due.OrderByDescending(d => d.Day).Take(maxDays))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            /* The next day starts only while the pass is inside its budget (#12496): a store of quick days fills in few passes and a slow one is bounded. */
-            if (settled.Count > 0 && budget is { } limit && time.GetElapsedTime(started) >= limit)
+            /* The next day starts only while the pass is inside its budget, a failed try counting as one (#12496). */
+            if (attempted > 0 && budget is { } limit && time.GetElapsedTime(started) >= limit)
             {
                 break;
             }
 
+            attempted++;
             var dayStart = DateTime.SpecifyKind(day, DateTimeKind.Unspecified);
             try
             {
@@ -410,7 +386,6 @@ AND   c.day < CAST($3 AS DATE)";
                 });
                 built++;
                 settled.Add((serverId, day));
-                BumpCatalogGeneration(duckDb);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -423,7 +398,6 @@ AND   c.day < CAST($3 AS DATE)";
                         return 0;
                     });
                     settled.Add((serverId, day));
-                    BumpCatalogGeneration(duckDb);
                 }
                 catch (Exception markEx) when (markEx is not OperationCanceledException)
                 {
@@ -453,7 +427,6 @@ AND   c.day < CAST($3 AS DATE)";
                     Prune(connection, nowUtc);
                     return 0;
                 });
-                BumpCatalogGeneration(duckDb);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

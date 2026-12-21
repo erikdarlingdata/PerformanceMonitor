@@ -255,7 +255,7 @@ public class ArchiveService
                                           max + 1 ids continue from the restored rows.
          object_usage_day_* / object_usage_text_dim : the per-day sums of get_object_usage (#12496). They are derived from
                                           archived rows, which the reset keeps, so the restored sums still equal their days. The
-                                          catalog goes last and only after the four tables it vouches for are back.
+                                          catalog goes last and only after the sums tables it vouches for are back.
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -3142,10 +3142,13 @@ COPY (
                     {
                         using var connection = _duckDb.CreateConnection();
                         await connection.OpenAsync(CancellationToken.None);
-                        foreach (var (table, path) in preservedFiles)
+                        var sumsBack = true;
+                        foreach (var table in PreservedTableRestore.CatalogLast(preservedFiles.Keys))
                         {
-                            /* The catalog vouches for the other sums tables (#12496), so it stays out until the next start while one of them is missing. */
-                            if (!allRestoresSucceeded && table == ObjectUsageDaySums.CatalogTable)
+                            var path = preservedFiles[table];
+
+                            /* The catalog vouches for the other sums tables (#12496): it is restored last, and only when each of them is back. */
+                            if (!sumsBack && table == ObjectUsageDaySums.CatalogTable)
                             {
                                 continue;
                             }
@@ -3160,6 +3163,7 @@ COPY (
                             catch (Exception ex) when (ex is not SimulatedKillException)
                             {
                                 allRestoresSucceeded = false;
+                                sumsBack &= !PreservedTableRestore.IsCatalogSource(table);
                                 _logger?.LogError(ex, "Failed to restore {Table} from {Path}; the preserved copy is kept and the next start retries", table, path);
                             }
                         }
