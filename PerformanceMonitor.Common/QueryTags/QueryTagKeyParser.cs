@@ -19,9 +19,8 @@ public sealed record QueryTagKeyParts(string Kind, int? ServerId, string? Hash, 
 public sealed record QueryTagKeyProblem(string Code, string Message);
 
 /// <summary>
-/// The one parse-and-validate of a query-tag key's arguments (#7224), shared by Lite's and Darling's MCP query-tag tools so
-/// the two products cannot drift on what a key may hold. Each host wraps the problem in its own refusal envelope, as it does
-/// for <see cref="QueryTagRuleValidator"/>.
+/// The one parse-and-validate of a query-tag key's arguments (#7224), shared by Lite's and Darling's MCP query-tag tools.
+/// Each host wraps the problem in its own refusal envelope, as for <see cref="QueryTagRuleValidator"/>.
 /// </summary>
 public static class QueryTagKeyParser
 {
@@ -32,8 +31,8 @@ public static class QueryTagKeyParser
 
     /// <summary>
     /// Validates and trims a key's arguments. Null plus <paramref name="problem"/> when they cannot be used.
-    /// <paramref name="requireHashShape"/> (#6455) makes a NEW hash assignment name something a query hash can be; unassign
-    /// leaves it off so a key stored before the check can still be removed.
+    /// <paramref name="requireHashShape"/> (#6455) makes a new hash assignment name something a query hash can be. Unassign
+    /// leaves it off so an existing key can still be removed.
     /// </summary>
     public static QueryTagKeyParts? TryParse(
         string? kind, string? queryHash, string? databaseName, string? schemaName, string? objectName, int? serverId,
