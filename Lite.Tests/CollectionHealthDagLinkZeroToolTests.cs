@@ -13,6 +13,8 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -35,6 +37,9 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
     {
         "ag_replica_states", "ag_database_replica_states", "dag_link_states", "dag_link_db_states",
     };
+
+    /// <summary>Seven days of one run a minute, the most runs one collector can have inside the health window.</summary>
+    private const int SevenDayMinuteRuns = 7 * 24 * 60;
 
     private readonly int _serverId;
     private readonly DuckDbInitializer _duckDb;
@@ -71,17 +76,67 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
             await SeedRunsAsync(name, 0);
         }
 
-        var cut = Rows(await ReadAsync(fullDetail: false));
+        var cutRoot = await ReadAsync(fullDetail: false);
+        var cut = Rows(cutRoot);
         var whole = Rows(await ReadAsync(fullDetail: true));
-        var established = whole["running_jobs"].GetProperty("output_finding").GetString();
-        Assert.False(string.IsNullOrWhiteSpace(established));
+        var jobsFinding = whole["running_jobs"].GetProperty("output_finding").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(jobsFinding));
 
         foreach (var name in FeatureCollectors)
         {
+            var finding = whole[name].GetProperty("output_finding").GetString();
             Assert.Equal("HEALTHY", cut[name].GetProperty("status").GetString());
-            Assert.Equal(established, whole[name].GetProperty("output_finding").GetString());
-            Assert.Equal(established, cut[name].GetProperty("output_finding").GetString());
+            Assert.Equal(finding, cut[name].GetProperty("output_finding").GetString());
             Assert.False(cut[name].TryGetProperty("output_finding_truncated", out var truncated) && truncated.GetBoolean());
+            Assert.NotEqual(jobsFinding, finding);
+            Assert.Contains("VIEW ANY DEFINITION", finding, StringComparison.Ordinal);
+        }
+
+        /* The collectors counted as needing a look are the ones that are not compact and not an explained zero: none here. */
+        var compactCount = cut.Values.Count(r => r.TryGetProperty("compact", out var compact) && compact.GetBoolean());
+        var explainedCount = FeatureCollectors.Length + 1;
+        Assert.Equal(explainedCount, cut.Count - compactCount);
+        Assert.Equal(
+            CollectorDetailNote.Build(compactCount, cut.Count, partialCount: 0, notCollectedCount: 0, explainedZeroCount: explainedCount),
+            cutRoot.GetProperty("collector_detail_note").GetString());
+    }
+
+    [Fact]
+    public async Task TheFeatureCollectorSentence_FitsTheDefaultCutWhole_AtTheMostRunsASevenDayWindowHolds()
+    {
+        await SeedRunsAsync("wait_stats", 40);
+        foreach (var name in FeatureCollectors)
+        {
+            await SeedOneRunAMinuteAsync(name);
+        }
+
+        var cut = Rows(await ReadAsync(fullDetail: false));
+        var whole = Rows(await ReadAsync(fullDetail: true));
+
+        foreach (var name in FeatureCollectors)
+        {
+            Assert.Equal(SevenDayMinuteRuns, whole[name].GetProperty("total_runs").GetInt64());
+            Assert.Equal("HEALTHY", cut[name].GetProperty("status").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(whole[name].GetProperty("output_finding").GetString()));
+            Assert.Equal(whole[name].GetProperty("output_finding").GetString(), cut[name].GetProperty("output_finding").GetString());
+            Assert.False(cut[name].TryGetProperty("output_finding_truncated", out var truncated) && truncated.GetBoolean());
+        }
+    }
+
+    [Fact]
+    public void TheFeatureCollectorList_NamesOnlyRealCollectors_ThatAreStillJudgedForStopping()
+    {
+        var catalog = new HashSet<string>(CollectorCatalog.All.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+
+        Assert.NotEmpty(CollectorHealthClassifier.EmptyWithoutFeatureCollectorNamesForPinning);
+        foreach (var name in CollectorHealthClassifier.EmptyWithoutFeatureCollectorNamesForPinning)
+        {
+            Assert.Contains(name, catalog);
+            Assert.True(CollectorHealthClassifier.IsEmptyWithoutFeatureCollector(name), name);
+            Assert.True(CollectorHealthClassifier.IsZeroAnswerNormal(name), name);
+            Assert.False(CollectorHealthClassifier.IsZeroNormalCollector(name), name);
+            Assert.False(CollectorHealthClassifier.IsEventCollector(name), name);
+            Assert.True(CollectorHealthClassifier.CanProduceThenStop(name), name);
         }
     }
 
@@ -143,6 +198,28 @@ public sealed class CollectionHealthDagLinkZeroToolTests : IClassFixture<SharedD
         {
             await SeedLogAsync(collector, now.AddMinutes(-i * 30 - 2), rowsCollected);
         }
+    }
+
+    private async Task SeedOneRunAMinuteAsync(string collector)
+    {
+        var baseId = _nextId;
+        _nextId += SevenDayMinuteRuns;
+        using var readLock = _duckDb.AcquireReadLock();
+        _seedConn ??= await OpenAsync();
+        using var cmd = _seedConn.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO collection_log
+    (log_id, server_id, server_name, collector_name, collection_time,
+     duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+SELECT CAST($1 AS BIGINT) + i, $2, $3, $4, CAST($5 AS TIMESTAMP) - to_minutes(CAST(i AS INTEGER)), 50, 'SUCCESS', NULL, 0, 40, 10
+FROM range(CAST($6 AS BIGINT)) AS r(i)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = baseId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = collector });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-5), DateTimeKind.Unspecified) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = SevenDayMinuteRuns });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedLogAsync(string collector, DateTime collectionTimeUtc, int rowsCollected)

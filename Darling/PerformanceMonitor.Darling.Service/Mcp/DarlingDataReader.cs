@@ -6823,11 +6823,10 @@ internal sealed class CollectorHealth
            carry the whole story, extension named. */
         string.Equals(HealthStatus, CollectorHealthClassifier.ExtensionMissing, StringComparison.Ordinal)
             ? null
-            : CollectorHealthClassifier.FormatOutputFinding(
+            : CollectorHealthClassifier.FormatOutputFindingForCollector(
+                    CollectorName,
                     RowsStored, TotalRuns, DeniedSinceLastSuccess, NoteCount,
                     faultedRuns: ErrorCount + SessionMissingCount,
-                    isEventCollector: CollectorHealthClassifier.IsEventCollector(CollectorName),
-                    isZeroNormal: CollectorHealthClassifier.IsZeroAnswerNormal(CollectorName),
                     bandedNoPermissions: string.Equals(HealthStatus, CollectorHealthClassifier.NoPermissions, StringComparison.Ordinal),
                     newestRunDidNotLook: CollectorHealthClassifier.IsDidNotLookNote(LatestRunNote))
                 is { Length: > 0 } finding

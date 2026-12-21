@@ -254,7 +254,8 @@ internal static class McpHelpers
     /// <summary>
     /// <see cref="Truncate"/> for prose (#12396): the cut lands at the last word boundary within <paramref name="maxLength"/>,
     /// so the kept text never ends mid-word. Text with no word end inside the limit (no whitespace, or only leading whitespace)
-    /// is cut as <see cref="Truncate"/> cuts it.
+    /// is cut as <see cref="Truncate"/> cuts it. The kept text is trimmed at the end, so a text whose first
+    /// <paramref name="maxLength"/> characters are all whitespace yields only the truncation suffix.
     /// </summary>
     public static string? TruncateAtWord(string? value, int maxLength)
     {

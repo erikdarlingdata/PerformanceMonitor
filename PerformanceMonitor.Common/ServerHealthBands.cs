@@ -2279,7 +2279,8 @@ namespace PerformanceMonitor.Common
         /// event sentence's "stores a row only when an event occurs" is not said of them. Same polarity rule as the event
         /// list: a name is added only for a source that is genuinely empty by default, so an omission fails loud (the
         /// "needs a look" sentence) rather than reassuring over a broken zero. Pinned against the catalog's real names by
-        /// both suites. The AG state collectors are handled separately (a not-applicable row where Always On is off).
+        /// both suites. The AG state collectors are handled separately: a not-applicable row where Always On is off, and
+        /// <see cref="EmptyWithoutFeatureCollectorNames"/> where it is on.
         /// </summary>
         private static readonly HashSet<string> ZeroIsNormalCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2305,7 +2306,8 @@ namespace PerformanceMonitor.Common
         /// <summary>
         /// #12396: collectors whose source holds no row on a server without the feature (the availability group reads and their distributed links).
         /// Kept out of <see cref="ZeroIsNormalCollectorNames"/> so <see cref="CanProduceThenStop"/> still judges a read that stored rows and then stopped.
-        /// A listed collector that never produced rows on a server that has the feature reads as explained, the accepted cost of a closed list.
+        /// Without VIEW ANY DEFINITION the AG views hide their rows instead of failing, so a server that has the feature also reads zero:
+        /// a listed collector reads as explained, and its sentence names that grant instead of claiming the feature is absent.
         /// </summary>
         private static readonly HashSet<string> EmptyWithoutFeatureCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2319,7 +2321,14 @@ namespace PerformanceMonitor.Common
         /// or <see cref="EmptyWithoutFeatureCollectorNames"/>, #12396). False for every other collector and for a null name.</summary>
         public static bool IsZeroAnswerNormal(string? collectorName) =>
             IsZeroNormalCollector(collectorName)
-            || (collectorName is not null && EmptyWithoutFeatureCollectorNames.Contains(collectorName));
+            || IsEmptyWithoutFeatureCollector(collectorName);
+
+        /// <summary>True for a collector in <see cref="EmptyWithoutFeatureCollectorNames"/> (#12396). False for every other collector and for a null name.</summary>
+        public static bool IsEmptyWithoutFeatureCollector(string? collectorName) =>
+            collectorName is not null && EmptyWithoutFeatureCollectorNames.Contains(collectorName);
+
+        /// <summary>The names in <see cref="EmptyWithoutFeatureCollectorNames"/>, so both suites can pin them against the catalog.</summary>
+        public static IReadOnlyCollection<string> EmptyWithoutFeatureCollectorNamesForPinning => EmptyWithoutFeatureCollectorNames;
 
         /// <summary>
         /// #9086: a HEALTHY row whose only remark is a zero the finding explains - a collector whose zero-row window is its normal answer
@@ -3795,7 +3804,39 @@ namespace PerformanceMonitor.Common
             bool isEventCollector,
             bool isZeroNormal = false,
             bool bandedNoPermissions = false,
-            bool newestRunDidNotLook = false)
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, isEventCollector, isZeroNormal,
+                bandedNoPermissions, newestRunDidNotLook, isEmptyWithoutFeature: false);
+
+        /// <summary>
+        /// <see cref="FormatOutputFinding"/> for a named collector (#12396): the event, zero-is-normal and empty-without-feature readings
+        /// come from the collector's name, so the availability group and link reads get the sentence that names the VIEW ANY DEFINITION grant.
+        /// </summary>
+        public static string FormatOutputFindingForCollector(
+            string? collectorName,
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool bandedNoPermissions = false,
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, IsEventCollector(collectorName),
+                IsZeroAnswerNormal(collectorName), bandedNoPermissions, newestRunDidNotLook, IsEmptyWithoutFeatureCollector(collectorName));
+
+        private static string FormatOutputFindingCore(
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool isEventCollector,
+            bool isZeroNormal,
+            bool bandedNoPermissions,
+            bool newestRunDidNotLook,
+            bool isEmptyWithoutFeature)
         {
             if (rowsStored > 0 || totalRuns <= 0)
             {
@@ -3916,19 +3957,32 @@ namespace PerformanceMonitor.Common
                     totalRuns);
             }
 
+            /* #12396: the availability group and distributed link reads (EmptyWithoutFeatureCollectorNames). Without VIEW ANY
+               DEFINITION the AG views hide rows instead of failing, so a zero can mean no group or a login that cannot see
+               one. The sentence leads with the reason, names the grant, claims no certainty and fits the 200-character
+               partial-row preview whole at any run count a 7-day window holds. */
+            if (isEmptyWithoutFeature)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Zero needs no action if the server has no availability group or distributed link, but a login without "
+                    + "VIEW ANY DEFINITION sees none even where they exist. {0:N0} runs read and found nothing.",
+                    totalRuns);
+            }
+
             /* #5644 W13: a source that is empty unless something is enabled or running (ZeroIsNormalCollectorNames). Same
                preconditions as the event sentence above (no denial, no fault, no note), so the reading rests on the same
                facts; what differs is the reason a zero is fine - there is nothing set up to report - and it does not
-               claim the collector waits for an event. The sentence names no cause that fits only some of the set: #11009
-               put server_config here, where an hourly check that found no change stores nothing, so trace flags and
-               running jobs alone no longer explain every member. #12396: the reason leads and the whole sentence fits
-               the 200-character partial-row preview, so the default read shows it. */
+               claim the collector waits for an event. The examples span the whole set (#11009 put server_config here,
+               where an hourly check that found no change stores nothing). The reason and the run count lead, ahead of the
+               shared caveat, so the 200-character partial-row preview keeps them and cuts inside the caveat. */
             if (isZeroNormal)
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
                     "Zero is a normal answer and needs no action: a row is stored only when something exists to report "
-                    + "(a trace flag, a job, an availability group, a distributed link). {0:N0} runs read and found nothing.",
+                    + "(a flag, a job, a slot, a subscription, a change). {0:N0} runs read and found nothing. "
+                    + ZeroOutputCaveat,
                     totalRuns);
             }
 
