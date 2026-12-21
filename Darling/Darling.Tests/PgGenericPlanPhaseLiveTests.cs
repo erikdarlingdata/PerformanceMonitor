@@ -271,6 +271,37 @@ public sealed class PgGenericPlanPhaseLiveTests
     }
 
     [Fact]
+    public async Task TheEstimatedPlansSwitch_IsSetAndClearedThroughTheActionRoute_ReadByThePhaseAndReadiness_AndRefusedForSqlServer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        await ExecAsync(store, "INSERT INTO config.config_monitored_servers (server_id, name, host, auth, engine) VALUES (81, 'pg-a', 'pg-a.example.test', 'integrated', 'postgres')", ct);
+        await ExecAsync(store, "INSERT INTO config.config_monitored_servers (server_id, name, host, auth, engine) VALUES (82, 'sql-a', 'sql-a.example.test', 'integrated', 'sqlserver')", ct);
+
+        Assert.False(await ServerActionSwitches.IsOnAsync(store, 81, ServerActionNames.EstimatedPlans, ct));
+        Assert.False(await DarlingPgPlanCaptureReadinessReader.GetEstimatedPlansEnabledAsync(store, 81, ct));
+
+        var on = await ServerActionSwitches.SetAsync(store, 81, "estimated_plans", true, "person:test", ServerActionSurfaces.Mcp, ct);
+        Assert.True(on.Succeeded);
+        Assert.True(await ServerActionSwitches.IsOnAsync(store, 81, ServerActionNames.EstimatedPlans, ct));
+        Assert.True(await DarlingPgPlanCaptureReadinessReader.GetEstimatedPlansEnabledAsync(store, 81, ct));
+
+        var off = await ServerActionSwitches.SetAsync(store, 81, "estimated_plans", false, "person:test", ServerActionSurfaces.Mcp, ct);
+        Assert.True(off.Succeeded);
+        Assert.False(await ServerActionSwitches.IsOnAsync(store, 81, ServerActionNames.EstimatedPlans, ct));
+
+        var sql = await ServerActionSwitches.SetAsync(store, 82, "estimated_plans", true, "person:test", ServerActionSurfaces.Mcp, ct);
+        Assert.False(sql.Succeeded);
+        Assert.Equal("not_for_engine", sql.Code);
+    }
+
+    [Fact]
     public void Readiness_OffServer_IsNotOffered_AndTheReasonNamesTheSwitch()
     {
         using var off = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(17, null, false)));
