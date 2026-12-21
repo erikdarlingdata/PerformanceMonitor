@@ -191,7 +191,7 @@ const browser = await chromium.launch({ channel, headless: true });
       fromFleet: true,
       cardExtra: {
         is_postgres: true, engine_description: "PostgreSQL", total_cpu_percent: null, other_process_cpu_percent: null, total_threads: null, has_memory_pressure: null, memory_mb: null,
-        blocking_measured: true, blocking_captures: 60, pg_connections: 42, pg_max_connections: 100, pg_connection_percent: 42, pg_uptime_seconds: 90000,
+        blocking_measured: true, blocking_captures: 2, blocking_detail: "fewer than 3 captures in this window, so this is not banded", pg_connections: 42, pg_max_connections: 100, pg_connection_percent: 42, pg_uptime_seconds: 90000,
         pg_pending_restart_count: 7, pg_pending_restart_advisory: "7 settings are waiting for a restart: autovacuum_freeze_max_age, autovacuum_max_workers, max_logical_replication_workers, max_worker_processes, shared_preload_libraries and 2 more",
       },
     },

@@ -947,28 +947,22 @@ export const DARK_PAST_WINDOW = "last collected more than 2 days ago";
  *  still add, and a band that turns out shorter shrinks. */
 export function metricBandsPending(engine, holdReason, usualExtra) {
   const line = () => el("span", { text: "\u00a0" });
-  const tile = () =>
-    el("div", { class: "metric-chip sev-Unknown" }, [
+  const tile = (lines = 1) => {
+    const detail = [line()];
+    for (let i = 1; i < lines; i++) detail.push(el("br"), line());
+    return el("div", { class: "metric-chip sev-Unknown" }, [
       el("div", { class: "label" }, [line()]),
       el("div", { class: "value", text: "\u00a0" }),
-      el("div", { class: "detail" }, [line()]),
+      el("div", { class: "detail" }, detail),
     ]);
+  };
   /* metricBands' standard tiles: CPU, Threads or Connections, Memory, Blocking, Deadlocks, Collectors, and a PostgreSQL target's Uptime. */
-  const tiles = [tile(), tile(), tile(), tile(), tile(), tile()];
+  const tiles = [tile(), tile(), tile(), tile(usualExtra === true && engine === "postgres" ? 2 : 1), tile(), tile()];
   if (engine !== "sqlserver") tiles.push(tile());
-  /* #12527: a server with no remembered height also holds the one extra chip its engine's card usually draws, with that chip's wrapped detail lines:
-     Protection (three) on SQL Server, Restart pending (four) on PostgreSQL. A tile rather than a pixel height, so it wraps as the band does at any width. */
-  if (usualExtra === true) {
-    const detail = [line()];
-    for (let i = engine === "postgres" ? 4 : 3; i > 1; i--) detail.push(el("br"), line());
-    tiles.push(
-      el("div", { class: "metric-chip sev-Unknown" }, [
-        el("div", { class: "label" }, [line()]),
-        el("div", { class: "value", text: "\u00a0" }),
-        el("div", { class: "detail wrap" }, detail),
-      ])
-    );
-  }
+  /* #12527: a server with no remembered height also holds what its engine's card usually draws past those: one more chip whose detail wraps to the
+     three lines a tile clamps at (Protection on SQL Server, Restart pending on PostgreSQL), and on PostgreSQL one first-row detail on two lines.
+     Tiles rather than a pixel height, so the room wraps as the band does at any width. */
+  if (usualExtra === true) tiles.push(tile(3));
   return el("div", { class: "pending", "aria-hidden": "true" }, [
     holdReason === true ? el("div", { class: "server-reason" }, [line()]) : null,
     el("div", { class: "metric-bands" }, tiles),
