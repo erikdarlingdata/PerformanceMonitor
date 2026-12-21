@@ -336,14 +336,15 @@ public sealed class DarlingCliCommandsTests
         var postgres = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql).ToList();
         var skipped = postgres.Where(d => !CollectorCatalog.AppliesTo(d, target)).Select(d => d.Name).ToList();
         /* #12099, #12096, #12100: pg_standby_stats reads a standby's own state and runs only in recovery off Aurora, and pg_disk_usage reads the local pg_wal and the WAL archiver, which an Aurora cluster does not have, and pg_host_stats reads the host through the system_stats extension, which an Aurora cluster does not allow, so an Aurora writer skips those three. Every other PostgreSQL collector still applies. */
-        Assert.Equal(new[] { "pg_standby_stats", "pg_disk_usage", "pg_host_stats" }, skipped);
+        /* #12551: pg_kernel_stats and pg_predicate_stats read an extension Aurora does not offer. */
+        Assert.Equal(
+            new[] { "pg_disk_usage", "pg_host_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_standby_stats" },
+            skipped.Order(StringComparer.Ordinal));
 
         var line = DarlingCliCommands.FormatProbeLine("aurora-writer", PostgresProbe());
 
-        Assert.Contains($"{postgres.Count - 3} of {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
-        Assert.Contains("pg_standby_stats", line, StringComparison.Ordinal);
-        Assert.Contains("pg_disk_usage", line, StringComparison.Ordinal);
-        Assert.Contains("pg_host_stats", line, StringComparison.Ordinal);
+        Assert.Contains($"{postgres.Count - skipped.Count} of {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        Assert.All(skipped, name => Assert.Contains(name, line, StringComparison.Ordinal));
     }
 
     /// <summary>A STOCK writer with the extension present also gets the every-collector-applies shape

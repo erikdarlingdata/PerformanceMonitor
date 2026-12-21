@@ -175,14 +175,7 @@ public sealed class ViewerPgIndexSourceMissLiveTests
         Task<PgIndexCandidateComposition.SourceResult> Miss() => ViewerDataService.PgIndexSourceMissAsync(
             source, ServerId, ServerName, PgIndexCandidates.SourceQualstats, PgIndexCandidateComposition.QualstatsCollector, now.AddHours(-48), now, ct);
 
-        /* The census has not run: no claim, so the clean run reads empty. */
-        Assert.Equal("empty", (await Miss()).State);
-
-        await DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state, is_monitoring_relevant)
-              VALUES ($1, $2, $3, $4, 'postgres', 'pg_qualstats', 'absent', TRUE)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddHours(-1)), ServerId, ServerName);
-
+        /* #12551: Aurora never offers pg_qualstats, so the engine kind answers with no census row. */
         var viewer = await Miss();
         var envelope = await DarlingEngineCapability.NotCollectedStatusAsync(source, ServerId, ServerName, PgIndexCandidateComposition.QualstatsCollector, ct);
         Assert.NotNull(envelope);
