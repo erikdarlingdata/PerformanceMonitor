@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -62,15 +63,34 @@ public sealed class CollectionHealthDagLinkZeroLiveTests
             var jobsFinding = whole["running_jobs"].GetProperty("output_finding").GetString();
             Assert.False(string.IsNullOrWhiteSpace(jobsFinding));
 
+            var jobsRuns = whole["running_jobs"].GetProperty("total_runs").GetInt64();
+            var findings = new HashSet<string?>();
             foreach (var name in FeatureCollectors)
             {
-                var finding = whole[name].GetProperty("output_finding").GetString();
+                var row = whole[name];
+                var finding = row.GetProperty("output_finding").GetString();
+                var runs = row.GetProperty("total_runs").GetInt64();
                 Assert.Equal("HEALTHY", cut[name].GetProperty("status").GetString());
                 Assert.Equal(finding, cut[name].GetProperty("output_finding").GetString());
                 Assert.False(cut[name].TryGetProperty("output_finding_truncated", out var truncated) && truncated.GetBoolean());
+
+                /* The row carries the shared formatter's answer for its own collector name and counts. */
+                Assert.Equal(
+                    CollectorHealthClassifier.FormatOutputFindingForCollector(
+                        name, row.GetProperty("rows_stored").GetInt64(), runs, row.GetProperty("denied_since_last_success").GetBoolean(),
+                        row.GetProperty("note_count").GetInt64(), faultedRuns: 0),
+                    finding);
+
+                /* Same run count as a zero-normal collector, and not that collector's sentence or the generic snapshot one. */
+                Assert.Equal(jobsRuns, runs);
                 Assert.NotEqual(jobsFinding, finding);
-                Assert.Contains("VIEW ANY DEFINITION", finding, StringComparison.Ordinal);
+                Assert.NotEqual(
+                    CollectorHealthClassifier.FormatOutputFinding(0, runs, deniedSinceLastSuccess: false, noteCount: 0, faultedRuns: 0, isEventCollector: false),
+                    finding);
+                findings.Add(finding);
             }
+
+            Assert.Single(findings);
 
             /* The collectors counted as needing a look are the ones that are not compact and not an explained zero: none here. */
             var compactCount = cut.Values.Count(r => r.TryGetProperty("compact", out var compact) && compact.GetBoolean());
@@ -106,6 +126,23 @@ public sealed class CollectionHealthDagLinkZeroLiveTests
                 Assert.Equal(whole[name].GetProperty("output_finding").GetString(), cut[name].GetProperty("output_finding").GetString());
                 Assert.False(cut[name].TryGetProperty("output_finding_truncated", out var truncated) && truncated.GetBoolean());
             }
+        });
+    }
+
+    [Fact]
+    public async Task TheZeroIsNormalSentence_KeepsItsRunCountInTheDefaultCut_AtTheMostRunsASevenDayWindowHolds()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            await InsertRunsAsync(connection, "wait_stats", 40, ct);
+            await InsertOneRunAMinuteAsync(connection, "running_jobs", ct);
+
+            using var cutDoc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName));
+            using var wholeDoc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true));
+            var cut = Rows(cutDoc)["running_jobs"].GetProperty("output_finding").GetString()!;
+
+            Assert.Equal(SevenDayMinuteRuns, Rows(wholeDoc)["running_jobs"].GetProperty("total_runs").GetInt64());
+            Assert.Contains(SevenDayMinuteRuns.ToString("N0", CultureInfo.InvariantCulture), cut, StringComparison.Ordinal);
         });
     }
 

@@ -3973,15 +3973,16 @@ namespace PerformanceMonitor.Common
             /* #5644 W13: a source that is empty unless something is enabled or running (ZeroIsNormalCollectorNames). Same
                preconditions as the event sentence above (no denial, no fault, no note), so the reading rests on the same
                facts; what differs is the reason a zero is fine - there is nothing set up to report - and it does not
-               claim the collector waits for an event. The examples span the whole set (#11009 put server_config here,
-               where an hourly check that found no change stores nothing). The reason and the run count lead, ahead of the
-               shared caveat, so the 200-character partial-row preview keeps them and cuts inside the caveat. */
+               claim the collector waits for an event. Each member has an example: a flag (trace_flags), a job (running_jobs),
+               a slot (pg_replication_slots), a standby (pg_replication_stats), a subscription (pg_subscription_stats), a
+               recommendation (plan_correction) and a change (server_config, pg_slru_stats, #11009). The reason and the run
+               count lead, ahead of the shared caveat, so the 200-character partial-row preview keeps them and cuts inside it. */
             if (isZeroNormal)
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "Zero is a normal answer and needs no action: a row is stored only when something exists to report "
-                    + "(a flag, a job, a slot, a subscription, a change). {0:N0} runs read and found nothing. "
+                    "Zero is a normal answer and needs no action: a row is stored only when one exists "
+                    + "(a flag, a job, a slot, a standby, a subscription, a recommendation, a change). {0:N0} runs read and found nothing. "
                     + ZeroOutputCaveat,
                     totalRuns);
             }
