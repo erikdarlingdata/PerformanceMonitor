@@ -377,7 +377,8 @@ JOIN wanted AS w
                 "Lite's stored Query Store rows, the newest snapshot of each interval summed.",
                 modules,
                 daysWithData,
-                captureMode);
+                captureMode,
+                dayPlan.SummedDays.Count);
         }
         finally
         {
