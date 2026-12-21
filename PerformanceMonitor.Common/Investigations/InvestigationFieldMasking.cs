@@ -5,11 +5,10 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one masking rule for investigation fields at <c>mcp.dataDetail</c> (#5632 R3), shared by the brief composer and
-/// <c>get_investigation_reports</c> (#5632 review round 2, M1): structured fields are masked by key through the field
-/// table, so category, times, names, verdicts, hashes and counts stay at every level; text a person or an agent wrote, or
-/// engine prose that can quote collected text, is masked as free text (its literals replaced under <c>maskLiterals</c>,
-/// withheld under <c>metadataOnly</c>).
+/// The one masking rule for investigation fields at <c>mcp.dataDetail</c> (#5632), shared by the brief composer and
+/// <c>get_investigation_reports</c>: structured fields are masked by key through the field table, so category, times, names,
+/// verdicts, hashes and counts stay at every level. Text a person or an agent wrote, or engine prose that can quote
+/// collected text, is masked as free text (literals replaced under <c>maskLiterals</c>, withheld under <c>metadataOnly</c>).
 /// </summary>
 internal static class InvestigationFieldMasking
 {
@@ -30,9 +29,7 @@ internal static class InvestigationFieldMasking
     /// a note's, a profile's and a change's <c>text</c>, a feedback's missed step and comment, a journal row's reason, a
     /// known pattern's note). They are masked with <see cref="McpDataDetailMasker.FreeProse"/>, so an apostrophe in
     /// <c>session's</c> does not turn the rest of the sentence into <c>'?'</c>. Every other key passed to <see cref="Mask"/>
-    /// stays on <see cref="McpDataDetailMasker.FreeText"/>: a finding's <c>story</c> (engine prose that quotes collected
-    /// text), a link's <c>url</c> and <c>key</c>, an evidence item's <c>key_numbers</c>, and an image's or a journal row's
-    /// <c>error</c>, name, description, definition and <c>*_pattern</c> (a regular expression or SQL).
+    /// stays on <see cref="McpDataDetailMasker.FreeText"/>.
     /// </summary>
     internal static readonly IReadOnlySet<string> ProseKeys =
         new HashSet<string>(StringComparer.Ordinal) { "root_cause", "summary", "text", "missed_step", "comment", "reason", "note" };
@@ -47,16 +44,15 @@ internal static class InvestigationFieldMasking
     /// <summary>
     /// #11269: the top-level parts of those answers that the tool masked itself: the stored <c>brief</c>, the <c>reports</c> and the
     /// <c>journal</c>. The host filter keeps <see cref="ProseKeys"/> inside these parts only, because <c>text</c> is a statement key
-    /// there and would be masked a second time as SQL. Every other part, the claim answer's <c>person_requests</c> (a person's own
-    /// words, masked by nothing else) included, is masked by the field table.
+    /// there and would be masked a second time as SQL. Every other part is masked by the field table.
     /// </summary>
     internal static readonly IReadOnlySet<string> SelfMaskedAnswerParts =
         new HashSet<string>(StringComparer.Ordinal) { "brief", "reports", "journal" };
 
     /// <summary>
     /// Masks <paramref name="node"/>'s structured fields by key, then sets each of <paramref name="freeText"/>, masked as
-    /// free text, in place of its <c>null</c> placeholder. A node the masker cannot read becomes
-    /// <c>{"withheld": Refusal}</c>. Under <c>full</c> the node comes back as built.
+    /// free text, in place of its <c>null</c> placeholder. A node the masker cannot read becomes <c>{"withheld": Refusal}</c>.
+    /// Under <c>full</c> the node comes back as built.
     /// </summary>
     internal static JsonObject Mask(JsonObject node, McpDataDetailMasker masker, params (string Key, string? Text)[] freeText)
     {
@@ -84,8 +80,8 @@ internal static class InvestigationFieldMasking
 
     /// <summary>
     /// A journal actor at <paramref name="masker"/>'s level: the login part of a person's action (<c>person:&lt;login&gt;</c>)
-    /// is masked as a login, as the brief masks a note's author; <c>agent:</c> and <c>service</c> are Darling's own words
-    /// and an agent id is limited to <c>[A-Za-z0-9._:-]</c>, so they are kept.
+    /// is masked as a login. <c>agent:</c> and <c>service</c> are Darling's own words and an agent id is limited to
+    /// <c>[A-Za-z0-9._:-]</c>, so they are kept.
     /// </summary>
     internal static string? Actor(string? actor, McpDataDetailMasker masker)
     {
@@ -96,10 +92,10 @@ internal static class InvestigationFieldMasking
     }
 
     /// <summary>
-    /// A stored brief re-masked at the current level when it was composed at a weaker one (an operator moved from
-    /// <c>full</c> to <c>metadataOnly</c> after the brief was stored): each section item's free text through
-    /// <see cref="McpDataDetailMasker.FreeText"/>, the rest by key. A brief composed at the current level or a stronger
-    /// one comes back as stored. Its <c>data_detail</c> then names the level it is served at.
+    /// A stored brief re-masked at the current level when it was composed at a weaker one (an operator moved from <c>full</c>
+    /// to <c>metadataOnly</c> after storing): each section item's free text through <see cref="McpDataDetailMasker.FreeText"/>,
+    /// the rest by key. A brief composed at the current level or a stronger one comes back as stored. Its <c>data_detail</c>
+    /// names the level it is served at.
     /// </summary>
     internal static JsonNode? StoredBrief(string brief, McpDataDetail mode, McpDataDetailMasker masker)
     {
@@ -179,9 +175,8 @@ internal static class InvestigationFieldMasking
     }
 
     /// <summary>
-    /// Evidence items masked as a report's are (#5632 review round 2, M1): each item's <c>key_numbers</c> as free text, the
-    /// rest by key. Shared by the report read and the journal (#5912), so a Level 2 change's evidence is masked exactly as
-    /// the report's is.
+    /// Evidence items masked as a report's are (#5632): each item's <c>key_numbers</c> as free text, the rest by key. Shared by
+    /// the report read and the journal (#5912), so a Level 2 change's evidence is masked as the report's is.
     /// </summary>
     internal static JsonArray Evidence(JsonNode? evidence, McpDataDetailMasker masker)
     {
@@ -212,11 +207,10 @@ internal static class InvestigationFieldMasking
         new HashSet<string>(StringComparer.Ordinal) { "reason", "name", "description", "definition", "error" };
 
     /// <summary>
-    /// A journal row's <c>detail</c> at <paramref name="masker"/>'s level: the one helper the MCP read and the web journal
-    /// endpoint share (#5912). <c>evidence</c> goes through <see cref="Evidence"/>; the <c>before</c> and <c>after</c> images
-    /// and an <c>error</c> have their free text (<see cref="ImageFreeTextKeys"/> and every <c>*_pattern</c>) through
-    /// <see cref="McpDataDetailMasker.FreeText"/>, so it is masked under <c>maskLiterals</c> and withheld under
-    /// <c>metadataOnly</c>, and the rest by key. Under <c>full</c> (the Viewer's and the web's level) it comes back as stored.
+    /// A journal row's <c>detail</c> at <paramref name="masker"/>'s level, shared by the MCP read and the web journal endpoint
+    /// (#5912). <c>evidence</c> goes through <see cref="Evidence"/>. The <c>before</c> and <c>after</c> images and an <c>error</c>
+    /// have their free text (<see cref="ImageFreeTextKeys"/> and every <c>*_pattern</c>) through
+    /// <see cref="McpDataDetailMasker.FreeText"/>, the rest by key. Under <c>full</c> it comes back as stored.
     /// </summary>
     internal static JsonNode? JournalDetail(string? detailJson, McpDataDetailMasker masker)
     {

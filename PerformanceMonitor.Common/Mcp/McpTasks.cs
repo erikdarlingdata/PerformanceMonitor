@@ -22,10 +22,10 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Which task and who made it (#9563). The SDK's task store is one dictionary shared by every caller of the host: its
-/// <c>tasks/get</c>, <c>tasks/update</c> and <c>tasks/cancel</c> handlers take only a task id, so a caller that learns another caller's id
-/// reads that caller's finished result, and a <c>tasks/cancel</c> on any id, known or not, answers success. This map is the
-/// owner of each id this host handed out. An id that is unknown, expired or another caller's is answered as an unknown task.
+/// Which task and who made it (#9563). The SDK's task store is one dictionary shared by every caller: its <c>tasks/get</c>,
+/// <c>tasks/update</c> and <c>tasks/cancel</c> handlers take only an id, so a caller that learns another's id reads that
+/// result, and <c>tasks/cancel</c> on any id answers success. This map holds the owner of each id this host handed out. An id that is
+/// unknown, expired or another caller's is answered as an unknown task.
 /// </summary>
 internal sealed class McpTaskOwners(TimeSpan lifetime)
 {
@@ -71,40 +71,31 @@ internal sealed class McpTaskOwners(TimeSpan lifetime)
 }
 
 /// <summary>
-/// Serves chosen long tools as MCP Tasks on both SKUs (#9563), from one implementation. A client that sends the Tasks extension gets a
-/// task handle at once and reads the tool's result with <c>tasks/get</c>. Any other client gets the result in the call, as before. The
-/// result a task holds is the one the call returns: the tool runs through the same call-tool filters.
+/// Serves chosen long tools as MCP Tasks on both SKUs (#9563). A client that sends the Tasks extension gets a task handle and reads
+/// the result with <c>tasks/get</c>. Any other client gets the result in the call. The tool runs through the same call-tool filters.
 /// </summary>
 public static class McpTasks
 {
     /// <summary>
-    /// How long a task and its finished result stay in the in-memory store. One hour: a client polls a task for minutes, not hours,
-    /// so an hour covers the slowest reader and a client that returns later, while a result nobody reads (an analysis payload is
-    /// tens of kilobytes) does not stay in service memory for the life of the process. The store drops an expired task on its next
-    /// create or read, so a task nobody asks about again stays until the next one is created.
+    /// How long a task and its finished result stay in the in-memory store. A client polls for minutes, not hours, and an unread
+    /// result (tens of kilobytes) should not live for the process. The store drops an expired task on its next create or read.
     /// </summary>
     public static readonly TimeSpan FinishedResultLifetime = TimeSpan.FromHours(1);
 
-    /// <summary>
-    /// The poll interval every task handle tells a client: 250 ms. A client that honours it asks <c>tasks/get</c> four times a second, so a
-    /// finished result waits at most about a quarter second for the next ask. A poll is a dictionary read plus the owner check, so four a
-    /// second for the life of a task is cheap.
-    /// </summary>
+    /// <summary>The poll interval every task handle tells a client: 250 ms. A poll is a dictionary read plus the owner check.</summary>
     public static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
     private const string PinnedItemKey = "pm.mcp.tasks.pinned-context";
 
     /// <summary>
-    /// Registers MCP Tasks for <paramref name="taskTools"/>, each in the optional task mode, and puts three guards around them.
+    /// Registers MCP Tasks for <paramref name="taskTools"/>, each in the optional task mode, with three guards.
     /// <list type="bullet">
-    /// <item>Callers (#9563): <c>tasks/get</c>, <c>tasks/update</c> and <c>tasks/cancel</c> are answered as an unknown task unless the id was handed to
+    /// <item>Callers (#9563): <c>tasks/get</c>, <c>tasks/update</c> and <c>tasks/cancel</c> answer an unknown task unless the id was handed to
     /// <paramref name="callerOf"/>'s caller (the SDK's store does not scope by caller).</item>
     /// <item>Shutdown (#9563, SDK issue 1707): the SDK runs a task detached and does not cancel it when the host stops. The tool's token is
-    /// linked to the host's <see cref="IHostApplicationLifetime.ApplicationStopping"/>, so stopping the host cancels every running task, and a
-    /// task started after the stop begins starts cancelled.</item>
-    /// <item>Caller context: a task runs after its request has ended, when <c>HttpContext</c> is gone. <paramref name="captureContext"/> runs
-    /// in the request, before the task starts, and <paramref name="pinContext"/> restores what it captured around the tool, so a service that
-    /// reads the caller's token or headers sees the same caller it sees in a synchronous call.</item>
+    /// linked to <see cref="IHostApplicationLifetime.ApplicationStopping"/>, so a task started after the stop begins cancelled.</item>
+    /// <item>Caller context: a task runs after its request ended and <c>HttpContext</c> is gone. <paramref name="captureContext"/> runs
+    /// in the request and <paramref name="pinContext"/> restores what it captured around the tool.</item>
     /// </list>
     /// Register this before the host's own call-tool filters: the first filter added is the outermost.
     /// </summary>

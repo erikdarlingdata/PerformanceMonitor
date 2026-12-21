@@ -16,10 +16,8 @@ public static partial class McpToolGuideTopics
     public const string SystemHealthEmptyWindowsName = "system_health_empty_windows";
 
     /// <summary>
-    /// What zero rows means for a <c>get_health_parser_*</c> read: the four-rung ladder both SKUs'
-    /// <c>EmptyAsync</c> implement (#3541 A12). It was the same 400-character sentence in all nine
-    /// descriptions on both SKUs; the heads keep the guardrail (an empty answer is not a clean bill; read the
-    /// witness keys) and this carries the rungs.
+    /// What zero rows means for a <c>get_health_parser_*</c> read: the four-rung ladder both SKUs' <c>EmptyAsync</c> implement (#3541).
+    /// The heads keep the guardrail (an empty answer is not a clean bill, read the witness keys) and this carries the rungs.
     /// </summary>
     public const string SystemHealthEmptyWindows =
         "Every get_health_parser_* answer carries source_observed (whether this server's system_health session has EVER " +

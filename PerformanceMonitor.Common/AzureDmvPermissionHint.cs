@@ -11,54 +11,38 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Turns the bare "permission was denied on object 'server', database 'master'" that Azure SQL
-/// Database returns for a server-scoped DMV into something that answers the question it provokes,
-/// which is always the same one (#1631): "does this really need master?"
+/// Turns the bare "permission was denied on object 'server', database 'master'" that Azure SQL Database returns for a
+/// server-scoped DMV into an answer to the question it provokes (#1631): "does this really need master?"
 ///
-/// <para>It does not. The permission is not grantable at the server on Azure SQL Database at all —
-/// the server is a logical concept there — so the message's mention of <c>master</c> reads as a
-/// missing GRANT when it is really a statement about SERVICE OBJECTIVE. MS Learn documents
-/// <c>VIEW DATABASE STATE</c> as sufficient for these DMVs on every Azure SQL Database service
-/// objective EXCEPT Basic, S0, S1, and any database in an ELASTIC POOL; on those, only the server
-/// admin, the Microsoft Entra admin, or a login in <c>##MS_ServerStateReader##</c> can read them.
-/// A contained database user on a pooled database therefore cannot reach them however many database
-/// grants it is given, and no amount of <c>master</c> access would change that either.</para>
+/// <para>It does not. The permission is not grantable at the server on Azure SQL Database, so the message's mention of
+/// <c>master</c> reads as a missing GRANT when it is a statement about service objective. MS Learn documents
+/// <c>VIEW DATABASE STATE</c> as sufficient for these DMVs on every Azure SQL Database service objective except Basic, S0,
+/// S1, and any database in an elastic pool. On those, only the server admin, the Microsoft Entra admin, or a login in
+/// <c>##MS_ServerStateReader##</c> can read them, however many database grants a contained user has.</para>
 ///
-/// <para>Error 262 (#2512) is the DATABASE-scoped twin, and it is the denial that got tempdb
-/// monitoring switched off for the whole Azure SQL Database tier: "VIEW DATABASE PERFORMANCE STATE
-/// permission denied in database 'tempdb'". It provokes the same wrong question — people go looking
-/// for a GRANT to issue in tempdb, and on Azure SQL Database there is not one to issue. The gate is
-/// gone (the DMVs read fine for a login that can reach them), so this is now the sentence a login
-/// that CANNOT reach them gets, alongside the PERMISSIONS classification that keeps it out of the
-/// error counts.</para>
+/// <para>Error 262 (#2512) is the database-scoped twin: "VIEW DATABASE PERFORMANCE STATE permission denied in database
+/// 'tempdb'". People look for a GRANT to issue in tempdb, and on Azure SQL Database there is none. This is the sentence a
+/// login that cannot reach the DMVs gets, beside the PERMISSIONS classification that keeps it out of the error counts.</para>
 ///
-/// <para><b>262 needs the message, not just the number, and that is the whole difference between this
-/// arm and the 300 one.</b> 300 is server-scoped: on Azure SQL Database it can only ever be the service
-/// objective, so the number alone settles it. 262 names a DATABASE, and the advice is opposite depending
-/// on which one — in tempdb there is no grant to issue and the answer is server-level state access,
-/// while in a user database there IS one and the raw error already says what it is. Keying purely off
-/// the number would append tempdb guidance to a denial in someone's user database, which is worse than
-/// appending nothing: it sends them looking for a role membership that would not have helped. So this
-/// arm reads the database name out of the message, and says nothing when it is not tempdb or when no
-/// message was supplied. The failure direction is deliberate — a caller that forgets the message
-/// loses a helpful sentence rather than gaining a wrong one.</para>
+/// <para>262 needs the message, not just the number. 300 is server-scoped, so on Azure SQL Database it is always the
+/// service objective. 262 names a database, and the advice differs: in tempdb there is no grant to issue, while in a user
+/// database there is one and the raw error says what it is. Keying on the number alone would append tempdb guidance to a
+/// denial in a user database. So this arm reads the database name from the message, and says nothing when it is not tempdb
+/// or no message was supplied.</para>
 ///
-/// <para>Appended to the stored error rather than replacing it: the raw SQL error number and text
-/// stay intact for searching and for support, and the explanation rides along wherever the error is
-/// already displayed — no new surface, no silent empty tab (#1591/#1679).</para>
+/// <para>Appended to the stored error rather than replacing it, so the raw SQL error number and text stay searchable and
+/// the explanation shows wherever the error already displays (#1591, #1679).</para>
 /// </summary>
 public static class AzureDmvPermissionHint
 {
     /// <summary>
-    /// The explanatory suffix for <paramref name="sqlErrorNumber"/>, or an empty string when none
-    /// applies. Empty for every non-Azure target, so an on-prem 300 or 262 (a genuinely missing GRANT,
-    /// which IS the fix there) keeps reading as one.
+    /// The explanatory suffix for <paramref name="sqlErrorNumber"/>, or an empty string when none applies. Empty for every
+    /// non-Azure target, so an on-prem 300 or 262 (a missing GRANT, which is the fix there) keeps reading as one.
     /// </summary>
     /// <param name="sqlErrorNumber">The SQL Server error number.</param>
     /// <param name="isAzureSqlDb">Whether the target is Azure SQL Database.</param>
     /// <param name="errorMessage">
-    /// The driver's message text. Only 262 reads it, and only to learn WHICH database was denied —
-    /// see the type remarks. Omit it and the 262 arm stays silent rather than guessing.
+    /// The driver's message text. Only 262 reads it, to learn which database was denied. Omit it and the 262 arm stays silent.
     /// </param>
     public static string For(int sqlErrorNumber, bool isAzureSqlDb, string? errorMessage = null)
     {
@@ -76,12 +60,10 @@ public static class AzureDmvPermissionHint
     }
 
     /// <summary>
-    /// Whether a 262 message names tempdb as the database that denied it. Matched on the QUOTED
-    /// identifier, which is what error 262's format string interpolates ("... permission denied in
-    /// database '%.*ls'") and which no user database can collide with — tempdb is a reserved name, so
-    /// a database merely CONTAINING "tempdb" cannot produce <c>'tempdb'</c> in that position. Matching
-    /// the bare word would have: a database called <c>reporting_tempdb_stage</c> would read as tempdb.
-    /// Case-insensitive because the quoted name follows the server's collation, not this code's.
+    /// Whether a 262 message names tempdb as the database that denied it. Matched on the quoted identifier, which error 262's
+    /// format string interpolates ("... permission denied in database '%.*ls'"). tempdb is a reserved name, so a database
+    /// containing "tempdb" cannot produce <c>'tempdb'</c> there, whereas the bare word would match
+    /// <c>reporting_tempdb_stage</c>. Case-insensitive because the quoted name follows the server's collation.
     /// </summary>
     private static bool NamesTempDb(string? errorMessage)
         => errorMessage is not null

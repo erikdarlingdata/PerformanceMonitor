@@ -15,12 +15,12 @@ namespace PerformanceMonitor.Common;
 /* #5820: the Level 1 investigation contracts, shared by Darling's PostgreSQL store and Lite's DuckDB store. Moved
    unchanged from Darling.Storage's InvestigationRequestStore.cs. */
 
-/// <summary>One alert handed to the investigation store by the dispatcher (#5632 Phase A). Every time is UTC.</summary>
+/// <summary>One alert handed to the investigation store by the dispatcher (#5632). Every time is UTC.</summary>
 /// <param name="RouteId">The route whose agent level answered 1; its limits are the next four members.</param>
 /// <param name="DedupKeys">Every incident dedup key of the alert (a row is recorded per key); empty when it has none.</param>
 /// <param name="Facts">
 /// #5821: what the alert's history row will hold, written on its link rows (V188) so the brief's alerts section reads them
-/// even when an agent claims the request before that row exists. Null writes NULLs, and the brief then reads the history row.
+/// even when an agent claims the request before that row exists. Null writes NULLs and the brief reads the history row.
 /// </param>
 public sealed record InvestigationAlert(
     int RouteId,
@@ -76,9 +76,8 @@ public static class InvestigationTriggerKinds
 }
 
 /// <summary>
-/// #5821: the alert's values as its <c>config_alert_log</c> row stores them: <c>current_value</c> and
-/// <c>threshold_value</c> as that row's doubles, <c>muted</c>, <c>detail_text</c> and <c>context_json</c>. The two texts are
-/// scrubbed where they are written, as the history row's are.
+/// #5821: the alert's values as its <c>config_alert_log</c> row stores them (<c>current_value</c> and <c>threshold_value</c>
+/// as doubles, <c>muted</c>, <c>detail_text</c>, <c>context_json</c>). The two texts are scrubbed where they are written.
 /// </summary>
 public sealed record InvestigationAlertFacts(
     double CurrentValue,
@@ -179,9 +178,10 @@ public enum InvestigationSubmitOutcome
 
 /// <summary>A report an agent returns under its claim. <see cref="EvidenceJson"/> is a JSON array of at least one item.
 /// <see cref="Links"/> (#5914) are checked by <see cref="InvestigationReportLinks.Validate"/> and stored once per URL.
-/// <see cref="FamilyOf"/> (#6004) is the first report's request id, which must name a request; <see cref="QueriesRunJson"/>
+/// <see cref="FamilyOf"/> (#6004) is the first report's request id, which must name a request. <see cref="QueriesRunJson"/>
 /// is a JSON array of statement strings within <see cref="InvestigationReportFields"/>'s caps. <see cref="FollowUpAtUtc"/>
-/// (#6008) is when Darling opens a follow-up request; <see cref="FollowUpCondition"/> (#6009) is a <c>module:db.schema.object</c> deploy that opens it sooner; the store keeps it on the report's request (Lite ignores it, #6012).</summary>
+/// (#6008) is when Darling opens a follow-up request. <see cref="FollowUpCondition"/> (#6009) is a <c>module:db.schema.object</c>
+/// deploy that opens it sooner. The store keeps both on the report's request (Lite ignores them, #6012).</summary>
 public sealed record InvestigationReportSubmission(
     Guid RequestId,
     Guid ClaimId,
@@ -238,13 +238,11 @@ public sealed record InvestigationJournalRow(
     string? DetailJson);
 
 /// <summary>What <see cref="IInvestigationRequestStore.ReadReportsAsync"/> read; <see cref="Brief"/> only for one request.
-/// <see cref="RequestsTruncated"/> says the window held more requests than the page (the reports and the journal are
-/// those of the page's requests only), and <see cref="JournalTruncated"/> that those requests held more journal rows
-/// than the journal page (#5834). <see cref="Feedback"/> is the people's feedback on the page's reports and
-/// <see cref="FamilyCounts"/> the false-positive counts per family over the same window (#5913); both are null from a store
-/// that keeps no feedback (Lite's). <see cref="EvidenceByBasis"/> (#6011) says whether the answer serves each report's evidence as
-/// two lists by basis; both stores set it true. Left null it follows <see cref="Feedback"/> (a read built before the flag existed),
-/// so an empty feedback list is never what claims Lite keeps feedback.</summary>
+/// <see cref="RequestsTruncated"/> says the window held more requests than the page (reports and journal are those of the
+/// page's requests only), <see cref="JournalTruncated"/> that those requests held more journal rows than the journal page (#5834).
+/// <see cref="Feedback"/> and <see cref="FamilyCounts"/> (false positives per family over the window, #5913) are null from
+/// a store that keeps no feedback (Lite's). <see cref="EvidenceByBasis"/> (#6011) says the answer serves each report's evidence
+/// as two lists by basis. Left null it follows <see cref="Feedback"/>, so an empty feedback list never claims Lite keeps feedback.</summary>
 public sealed record InvestigationReportsRead(
     IReadOnlyList<InvestigationRequestRow> Requests,
     IReadOnlyList<InvestigationReportRow> Reports,
@@ -259,7 +257,7 @@ public sealed record InvestigationReportsRead(
 /// <summary>
 /// One request as the long-poll's catch-up read returns it (#5822): the request id, its route, the server name, the family
 /// and when it opened (UTC), and the registry's names (#5999: <see cref="DisplayName"/> always set on Darling,
-/// <see cref="InstanceName"/> null once the server has left the registry; both null where the read has no registry join).
+/// <see cref="InstanceName"/> null once the server has left the registry, both null where the read has no registry join).
 /// </summary>
 public sealed record InvestigationOpenedRow(
     Guid RequestId, int RouteId, string ServerName, string Family, DateTime OpenedAtUtc,
@@ -291,12 +289,12 @@ public sealed record InvestigationOpenedRow(
 
 /// <summary>One request as a list reads it, with the state computed from the lease and the expiry, not the stored word.
 /// <see cref="PracticeOf"/> (#5918) is the request a practice request replays; null for every other request, and then absent from the answer.
-/// <see cref="DisplayName"/> and <see cref="InstanceName"/> (#5999) are the registry's names for the server, read when the row is served so a
-/// rename shows on the next read (<see cref="ServerName"/> stays the name the request was opened with). Darling always fills
-/// <see cref="DisplayName"/> (it falls back to the opened name) and leaves <see cref="InstanceName"/> null once the server has left the
-/// registry; a store built with no server list to read leaves both null. Lite names them from its server list (ServerManager, #6011). A null is absent from the answer.
+/// <see cref="DisplayName"/> and <see cref="InstanceName"/> (#5999) are the registry's names for the server, read when the row is served
+/// (<see cref="ServerName"/> stays the name the request was opened with). Darling always fills <see cref="DisplayName"/> and leaves
+/// <see cref="InstanceName"/> null once the server has left the registry. A store with no server list leaves both null, and Lite names
+/// them from ServerManager (#6011). A null is absent from the answer.
 /// The answer key is <c>instance_name</c>, not <c>host_name</c>, which the MCP data-detail filter numbers as a client host.
-/// <see cref="DetailText"/> (#6551) is a change-watch request's alert detail, read for the list; null for every other request, and then absent from the answer.
+/// <see cref="DetailText"/> (#6551) is a change-watch request's alert detail; null for every other request, and then absent from the answer.
 /// <see cref="HeldBy"/> (#9485) is the planned change window that held the request at open; Darling only, null for a request never held and for every Lite row.</summary>
 public sealed record InvestigationRequestRow(
     Guid RequestId,
@@ -349,16 +347,16 @@ public sealed record InvestigationSweepResult(int LeasesLapsed, int Expired)
 
 /// <summary>
 /// The <c>agent_action</c> argument a Level 2 tool carries under the investigations arm (#5912), validated: the request and
-/// the live claim the change is made under, the caller's declared agent id, why, and the evidence (shaped and capped like a
-/// report's). <c>agent_id</c> is the caller's word; the claim is what confines it to one server and one lease.
+/// the live claim the change is made under, the declared agent id, why, and the evidence (shaped and capped like a report's).
+/// <c>agent_id</c> is the caller's word. The claim is what confines it to one server and one lease.
 /// </summary>
 public sealed record AgentAction(Guid RequestId, Guid ClaimId, string AgentId, string Reason, string EvidenceJson);
 
 /// <summary>
 /// What a Level 2 change targets (#5912): the server, the object's id when it has one, and the database. A target that names no
-/// server (a rule for every server, an id that matches nothing) is built with <see cref="NoServer"/>. Every whole number other
-/// than 0 is a server's id, so no id stands for "no server": the gate reads <see cref="NamesServer"/> and refuses such a target
-/// as another server's, whatever the request's server id is.
+/// server (a rule for every server, an id that matches nothing) is built with <see cref="NoServer"/>. No id stands for "no
+/// server" (every whole number other than 0 is a server's id), so the gate reads <see cref="NamesServer"/> and refuses such a
+/// target as another server's, whatever the request's server id is.
 /// </summary>
 public sealed record AgentActionTarget(int ServerId, string ServerName, string? Id, string? Database)
 {
@@ -370,9 +368,7 @@ public sealed record AgentActionTarget(int ServerId, string ServerName, string? 
 }
 
 /// <summary>
-/// The fixed list of server actions (#5632, step 5), the words of <c>config.config_server_actions.action</c>'s CHECK. Nothing
-/// implements one yet: step 7 (<c>force_plan</c>), step 10 (<c>evict_plan</c>) and step 12 (<c>kill_session</c>) will call the
-/// server-action gate with these names.
+/// The fixed list of server actions (#5632), the words of <c>config.config_server_actions.action</c>'s CHECK.
 /// </summary>
 public static class ServerActionNames
 {
@@ -384,9 +380,9 @@ public static class ServerActionNames
     public const string DropPlanGuide = "drop_plan_guide";
 
     /// <summary>
-    /// #12361: the switch of the estimated-plan phase of the PostgreSQL plan capture. Not an agent action, so it is not in <see cref="All"/> (person grants,
-    /// the proposal tools and both switch screens list those): it is a word of the table's CHECK and of <see cref="Switchable"/>, set with <c>set_server_action</c>.
-    /// No row means off.
+    /// #12361: the switch of the estimated-plan phase of the PostgreSQL plan capture. Not an agent action, so it is not in
+    /// <see cref="All"/> (person grants, proposal tools and both switch screens list those). It is a word of the table's CHECK and
+    /// of <see cref="Switchable"/>, set with <c>set_server_action</c>. No row means off.
     /// </summary>
     public const string EstimatedPlans = "estimated_plans";
 
@@ -417,11 +413,11 @@ public static class ServerActionNames
 
     /// <summary>
     /// Whether <paramref name="action"/> can ever run on a server of that engine (#6269): a Query Store plan force and a plan-cache
-    /// eviction are SQL Server only, and a session kill runs on SQL Server and on PostgreSQL. A switch for an action the engine
-    /// cannot run is refused, so no row says "on" for something the server can never do. False for a name not in <see cref="All"/>.
-    /// <para>#6727: <paramref name="sqlEngineEdition"/> is the probed edition of a SQL Server target. An Azure SQL Database has no plan handle
-    /// eviction and no plan guides, and an Azure SQL Managed Instance has no plan guides; the tools refuse those every time, so the switch does
-    /// not turn on for them. Null (not collected yet) answers as an ordinary SQL Server: the tool still refuses at run time.</para>
+    /// eviction are SQL Server only, a session kill runs on SQL Server and PostgreSQL. A switch for an action the engine
+    /// cannot run is refused. False for a name not in <see cref="All"/>.
+    /// <para>#6727: <paramref name="sqlEngineEdition"/> is the probed edition of a SQL Server target. Azure SQL Database has no plan handle
+    /// eviction and no plan guides, and Azure SQL Managed Instance has no plan guides, so the switch does not turn on for them.
+    /// Null (not collected yet) answers as an ordinary SQL Server, and the tool still refuses at run time.</para>
     /// </summary>
     public static bool IsValidForEngine(string? action, bool postgres, int? sqlEngineEdition)
     {
