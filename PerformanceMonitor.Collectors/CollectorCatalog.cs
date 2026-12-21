@@ -184,7 +184,9 @@ public static class CollectorCatalog
     /// exists today.</para>
     /// </summary>
     public static bool AppliesTo(ICollectorSchemaInfo definition, CollectorTargetInfo target) =>
-        EngineMatches(definition, target) && definition.AppliesTo(target);
+        EngineMatches(definition, target) && definition.AppliesTo(target)
+        /* #12551: a managed service that does not offer the extension a collector reads has nothing to send it. */
+        && !(ManagedPostgresExtensions.IsManaged(target) && ManagedPostgresExtensions.HasNoSourceOnManaged(definition));
 
     /// <summary>
     /// The engine half of the gate alone, by name — for callers that want to drop a foreign-dialect

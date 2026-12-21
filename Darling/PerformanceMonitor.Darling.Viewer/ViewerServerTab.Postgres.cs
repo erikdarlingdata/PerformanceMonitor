@@ -320,7 +320,7 @@ public partial class ViewerServerTab
     /// The server's role is left out (#12033).</summary>
     private string? PgCollectorEngineGap(string collectorName) =>
         CollectorEngineCapability.NotCollectedMessage(
-            _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, awsRdsKind: AwsRdsKind.None, _extensionsNotOffered)
+            _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered)
         ?? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan)
         ?? ViewerDataService.PostgresVersionGap(_server, collectorName);
 
@@ -329,7 +329,7 @@ public partial class ViewerServerTab
     private string? PgCollectorReplicaGap(string collectorName) =>
         PgCollectorEngineGap(collectorName) is null
             ? CollectorEngineCapability.NotCollectedMessage(
-                _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, awsRdsKind: AwsRdsKind.None, _extensionsNotOffered,
+                _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, _server.AwsRdsKind, _extensionsNotOffered,
                 postgresIsInRecovery: _postgresIsInRecovery)
             : null;
 
