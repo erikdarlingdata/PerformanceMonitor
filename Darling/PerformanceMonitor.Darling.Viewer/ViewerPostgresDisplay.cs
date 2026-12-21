@@ -2803,6 +2803,11 @@ internal static class PgDisplay
             parts.Add("More tables fell behind than shown.");
         }
 
+        if (!string.IsNullOrEmpty(section.Result.FreezeListNote))
+        {
+            parts.Add(section.Result.FreezeListNote);
+        }
+
         parts.Add(section.Result.Items.Count == 0 ? "No vacuum recommendations for this window." : section.Result.LargeTableNote);
         return string.Join(" ", parts);
     }

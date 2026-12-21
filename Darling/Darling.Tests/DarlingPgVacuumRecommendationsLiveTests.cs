@@ -416,11 +416,86 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             1_000_000L, deadTuples, vacuumThreshold, 0L, 500L,
             0L, 200_000L, autovacuumDisabled, 1_000_000L, 1L);
 
+    /// <summary>
+    /// #12430: a due table autovacuum vacuumed after the list was captured gets no freeze item, one vacuumed before it does, and a database whose age is
+    /// past the due point while the list holds no relation of it gets the one-sentence note.
+    /// </summary>
+    [Fact]
+    public async Task AFreezeItem_IsSkippedForATableVacuumedAfterTheSample_AndADatabaseOutsideTheListIsNamed()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            foreach (var database in new[] { "appdb", "otherdb" })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_wraparound_stats
+    (collection_id, collection_time, server_id, server_name, database_name, frozen_xid_age, min_multixid_age, autovacuum_freeze_max_age, autovacuum_multixact_freeze_max_age,
+     pct_toward_emergency_vacuum, pct_toward_wraparound, pct_toward_multixact_emergency, pct_toward_multixact_wraparound, xids_remaining, multixids_remaining, allows_connections)
+VALUES ($1, $2, $3, $4, $5, 230000000, 1000, 200000000, 400000000, 0, 0, 0, 0, 2000000000, 2147482648, TRUE)",
+                    CollectionIdGenerator.Next(), MinutesAgo(5), ServerId, ServerName, database);
+            }
+
+            /* The list was captured 30 minutes ago: two tables past the 200,000,000 due point, in the one database it holds. */
+            foreach (var (relation, age) in new[] { ("events", 230_000_000L), ("logs", 215_000_000L) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_wraparound_tables
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, relation_name, relkind, owner_schema, owner_table, xid_age, multixid_age, relpages, is_temp)
+VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 'r', NULL, NULL, $6, 10, 10, false)",
+                    CollectionIdGenerator.Next(), MinutesAgo(30), ServerId, ServerName, relation, age);
+            }
+
+            /* Autovacuum finished events 10 minutes ago (after the capture) and logs 45 minutes ago (before it). */
+            foreach (var (relation, ago) in new[] { ("public.events", 10), ("public.logs", 45) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_log_events
+    (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, message, raw_line_hash,
+     database_name, relation_name, is_analyze, duration_ms, tuples_removed, wal_bytes)
+VALUES ($1, $2, $3, $4, $5, 'autovacuum', 'LOG', 'automatic vacuum', $6, 'appdb', $7, false, 4000, 5000, 2000000)",
+                    CollectionIdGenerator.Next(), MinutesAgo(5), ServerId, ServerName, MinutesAgo(ago), "pg-freeze-skip-" + relation, relation);
+            }
+
+            var now = DateTime.UtcNow;
+            var section = await DarlingPgVacuumAdvice.ReadAsync(
+                dataSource, ServerId, now.AddHours(-4), now, c => DarlingPgVacuumAdvice.ReadEngineAsync(dataSource, ServerId, c), null, ct);
+
+            var item = Assert.Single(section.Result.Items, i => i.Kind == "freeze_now");
+            Assert.Equal("\"public\".\"logs\"", item.Target);
+            Assert.NotNull(section.Result.FreezeListNote);
+            Assert.Contains("otherdb", section.Result.FreezeListNote, StringComparison.Ordinal);
+            Assert.DoesNotContain("appdb", section.Result.FreezeListNote, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_autovacuum_stats WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_autovacuum_workers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_log_events WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_wraparound_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_wraparound_tables WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_server_config WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);

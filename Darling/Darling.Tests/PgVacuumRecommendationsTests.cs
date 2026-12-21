@@ -33,10 +33,11 @@ public sealed class PgVacuumRecommendationsTests
 
     private static PgVacuumRecommendations.Result Build(
         PgVacuumRecommendations.TableBasis[]? tables = null, PgVacuumRecommendations.WraparoundBasis[]? wraparound = null,
-        PgVacuumRecommendations.ServerBasis? server = null, PgVacuumRecommendations.IndexPhaseBasis[]? indexPhase = null, bool managed = false) =>
+        PgVacuumRecommendations.ServerBasis? server = null, PgVacuumRecommendations.IndexPhaseBasis[]? indexPhase = null, bool managed = false,
+        PgVacuumRecommendations.DatabaseAgeBasis[]? databaseAges = null) =>
         PgVacuumRecommendations.Build(
             tables ?? [], wraparound ?? [], server, indexPhase, managed,
-            (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table));
+            (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table), databaseAges);
 
     [Fact]
     public void ATableBehindInThreeSamples_GetsASizedAlterTable_AndOneBehindInTwoGetsNone()
@@ -195,8 +196,8 @@ public sealed class PgVacuumRecommendationsTests
     [Fact]
     public void FreezeNow_FiresOnlyForATableOverTheFreezeDuePoint_WithItsOwnAge_AndTheWraparoundReadAgrees()
     {
-        /* #12406: the database age (the oldest table) is past the due point. The older table is over it, the other is at 95 percent of it: the old
-           80 percent rule called both "freeze now" while get_pg_wraparound_risk said freeze_not_due for the second age. */
+        /* #12406: the database age (the oldest table) is past the due point. The older table is over the due point and the other is at 95 percent of
+           it, which get_pg_wraparound_risk reads as freeze_not_due, so only the first gets freeze_now. */
         var over = Aged("events", 230_000_000);
         var under = Aged("quiet", 190_000_000);
 
@@ -227,6 +228,78 @@ public sealed class PgVacuumRecommendationsTests
         /* No autovacuum_freeze_max_age collected: no judgement, so no advice. */
         var none = Aged("a", 900_000_000) with { FreezeMaxAge = 0 };
         Assert.Empty(Build(wraparound: [none]).Items);
+    }
+
+    [Fact]
+    public void FreezeNow_IsLeftOut_WhenAutovacuumRanOnTheTableAfterTheAgeWasSampled()
+    {
+        /* #12430: the age was sampled at 10:00. A run at 10:30 is newer than the sample, so the age is stale and the table gets no freeze item. */
+        var sampled = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
+        var due = Aged("events", 230_000_000) with { SampledAtUtc = sampled };
+
+        Assert.Empty(Build(wraparound: [due with { LastVacuumRunUtc = sampled.AddMinutes(30) }]).Items);
+
+        /* A run before the sample is already in the age, and no run read leaves the item in. */
+        Assert.Single(Build(wraparound: [due with { LastVacuumRunUtc = sampled.AddMinutes(-30) }]).Items);
+        Assert.Single(Build(wraparound: [due]).Items);
+
+        /* A TOAST table is judged by its owner's run: the heap and TOAST rows share it, so both are left out. */
+        var toast = due with { RelKind = "t", Relation = "pg_toast_1", Schema = "pg_toast", OwnerSchema = "public", OwnerTable = "events", LastVacuumRunUtc = sampled.AddMinutes(30) };
+        Assert.Empty(Build(wraparound: [due with { LastVacuumRunUtc = sampled.AddMinutes(30) }, toast]).Items);
+    }
+
+    [Fact]
+    public void ADatabaseAgePastTheDuePoint_WithNoRelationInTheListPastIt_IsExplained_AndOtherwiseNothingIsSaid()
+    {
+        var measured = new DateTime(2026, 12, 21, 11, 0, 0, DateTimeKind.Utc);
+        var captured = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
+        var dbAge = new PgVacuumRecommendations.DatabaseAgeBasis("appdb", 230_000_000, FreezeMax, measured, captured);
+
+        /* The list holds nothing past the due point: its oldest relation holds the database age, and the reply says so. */
+        var note = Build(wraparound: [Aged("quiet", 150_000_000)], databaseAges: [dbAge]).FreezeListNote;
+        Assert.NotNull(note);
+        Assert.Contains("appdb", note, StringComparison.Ordinal);
+        Assert.Contains("230,000,000", note, StringComparison.Ordinal);
+        Assert.Contains("150,000,000", note, StringComparison.Ordinal);
+
+        /* A database with no row in the list was not read: the reply says the list was not captured for it, not that a relation is missing from it. */
+        var unread = Build(databaseAges: [dbAge with { ListCapturedAtUtc = null }]).FreezeListNote;
+        Assert.NotNull(unread);
+        Assert.Contains("not captured for this database", unread, StringComparison.Ordinal);
+        Assert.DoesNotContain("not in the list", unread, StringComparison.Ordinal);
+
+        /* A relation of the list past the due point explains the age: no note. A database under the due point needs none. */
+        Assert.Null(Build(wraparound: [Aged("events", 225_000_000)], databaseAges: [dbAge]).FreezeListNote);
+        Assert.Null(Build(wraparound: [Aged("quiet", 150_000_000)], databaseAges: [dbAge with { XidAge = 150_000_000 }]).FreezeListNote);
+        Assert.Null(Build(wraparound: [Aged("quiet", 150_000_000)]).FreezeListNote);
+    }
+
+    [Fact]
+    public void ADatabaseAgePastTheDuePoint_WithTheOldestListedRelationJustUnderIt_NamesThatRelationAndBothSampleTimes()
+    {
+        /* #12430 review: the list is captured hourly and the database age every 5 minutes, so the oldest relation of the list is the one that holds the
+           database age, shown at its age from the older capture. It is never "not in the list". */
+        var measured = new DateTime(2026, 12, 21, 11, 0, 0, DateTimeKind.Utc);
+        var captured = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
+        var dbAge = new PgVacuumRecommendations.DatabaseAgeBasis("appdb", 201_000_000, FreezeMax, measured, captured);
+        var oldest = Aged("events", 199_000_000);
+
+        var note = Build(wraparound: [Aged("quiet", 150_000_000), oldest, Aged("logs", 120_000_000)], databaseAges: [dbAge]).FreezeListNote;
+
+        Assert.NotNull(note);
+        Assert.Contains("public.events", note, StringComparison.Ordinal);
+        Assert.Contains("199,000,000", note, StringComparison.Ordinal);
+        Assert.Contains("2026-12-21 10:00 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("2026-12-21 11:00 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("get_pg_wraparound_tables", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("not in the list", note, StringComparison.Ordinal);
+
+        /* Within 90 percent of the database age the capture timing explains the gap: no drop or lag sentence. Far below it, datfrozenxid lag is named too. */
+        Assert.DoesNotContain("datfrozenxid", note, StringComparison.Ordinal);
+        var far = Build(wraparound: [Aged("events", 120_000_000)], databaseAges: [dbAge]).FreezeListNote;
+        Assert.NotNull(far);
+        Assert.Contains("public.events", far, StringComparison.Ordinal);
+        Assert.Contains("datfrozenxid", far, StringComparison.Ordinal);
     }
 
     [Fact]
