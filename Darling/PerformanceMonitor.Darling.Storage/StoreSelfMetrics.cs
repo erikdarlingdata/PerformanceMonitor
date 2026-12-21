@@ -15,142 +15,93 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly store self-metrics sweep (#2068) — the service measuring ITS OWN store into
-/// <c>collect.store_metrics</c>, so capacity forecasting is a query instead of ad-hoc archaeology over the
-/// TimescaleDB chunk catalog. The archaeology is doable (1-day chunks make per-day ingest reconstructible)
-/// but ephemeral: raw chunks age out in 4 days, so the reconstructable window is always tiny — measured on
-/// the production 52-replica store, compressed daily ingest jumped ~3x (620 MB/day to ~2.3 GB/day) and
-/// nothing recorded it; the evidence only existed because the chunk catalog still held both eras. Each run
-/// writes, under ONE <paramref name="metric_time"/> so a run's rows join:
+/// The hourly store self-metrics sweep (#2068): the service measuring ITS OWN store into <c>collect.store_metrics</c>, so
+/// capacity forecasting is a query. Raw chunks age out in 4 days, so the chunk catalog cannot reconstruct ingest history (a
+/// ~3x jump in compressed daily ingest went unrecorded). Each run writes, under ONE <paramref name="metric_time"/> so a run's
+/// rows join:
 /// <list type="bullet">
-/// <item>one row per hypertable (<c>object_kind = 'hypertable'</c>): total bytes
-/// (<c>hypertable_detailed_size</c>), pre/post-compression bytes (<c>chunk_compression_stats</c>, summed
-/// over compressed chunks), and the chunk count — only when TimescaleDB is available (the
-/// <see cref="TimescaleSupport"/> detection idiom: the caller passes the worker's cached flag, and on a
-/// plain-PostgreSQL store this arm is skipped silently because the timescaledb_information views it reads
-/// do not exist there);</item>
-/// <item>one row per payload dimension table (<c>object_kind = 'dimension'</c>): total bytes
-/// (<c>pg_total_relation_size</c> — heap + indexes + TOAST, where the plan XML actually lives), the
-/// row count (the planner's <c>reltuples</c> estimate since #5520, not a scan) and, since V137 (#3783), the TOAST file's own size (<c>toast_bytes</c>) beside a
-/// <c>toast_live_bytes</c> that is NULL unless the store happens to carry <c>pg_freespacemap</c> — see
-/// <see cref="DimensionInsertSql"/> and <see cref="ToastLiveBytesUpdateSql"/>. The dims are the store's dominant payloads (measured: query_plan_dim
-/// alone was 101 GB of a 147 GB store, 69%) and invisible to every hypertable-shaped surface because they
-/// are deliberately PLAIN tables (see <see cref="PayloadDimensions.CreateDimTable"/>);</item>
-/// <item>one row per continuous aggregate (<c>object_kind = 'continuous_aggregate'</c>, #3582): the same
-/// three facts as a hypertable row, taken from the aggregate's MATERIALIZATION hypertable and reported
-/// under the aggregate's user-facing view name. TimescaleDB-only, like the hypertable arm. These rows
-/// exist because the hypertable arm structurally cannot see them: <c>timescaledb_information.hypertables</c>
-/// ends <c>AND ca.mat_hypertable_id IS NULL</c> (verified against the 2.28.1 view definition), so a
-/// materialization is never enumerated there under any name. Measured on the largest production store,
-/// the twenty materializations were ~235 GiB of a 415 GiB database — 57% — and the inventory reported
-/// none of it;</item>
-/// <item>one row per product-owned plain table the walk would otherwise lump (<c>object_kind = 'table'</c>,
-/// #3582): <c>collect.query_store_text</c> (V74 stores statement text INLINE by design — 15 GiB on that
-/// store), <c>collect.query_store_plan_map</c>, <c>config.config_alert_log</c> and, since #8817,
-/// <c>collect.oversized_plan_backlog</c> (the over-cap plan XML it holds reached 15.6 GiB on one store with
-/// no growth history anywhere in the inventory). Every store shape;</item>
-/// <item>two catch-all rows that make the inventory RECONCILABLE against <c>pg_database_size</c> (#3582):
-/// <c>object_kind = 'other'</c> sums every user-schema relation none of the rows above accounts for, with
-/// the relation count, and <c>object_kind = 'system'</c> does the same for the system catalogs and
-/// TimescaleDB's own bookkeeping schemas. With those two, every byte the database directory holds is
-/// attributed to some row or is an honest residual, and <c>get_store_metrics</c> can state its own
-/// coverage instead of answering "here is the store" for 38% of it;</item>
-/// <item>one row carrying the OWNER's reading of <c>timescaledb_information.job_history</c>
-/// (<c>object_kind = 'job_history'</c>, #3574): how many history rows the sweep's role — which created the
-/// jobs and is admitted by the view's ownership filter — saw over the fixed 24-hour evidence window, when
-/// the newest one started, and how many jobs started a run in that window. TimescaleDB-only. This is the
-/// managed-mode self-proof: the MCP host reads as the least-privilege <c>mcp</c> role, which that filter
-/// shows NOTHING, so the tool's own count is zero by construction on every managed store and only this
-/// row can make <c>recording</c> a measurement there;</item>
-/// <item>one row carrying the store's OWN checkpointer counters (<c>object_kind = 'checkpointer'</c>,
-/// #3783): the CUMULATIVE write-phase and sync-phase milliseconds and the cumulative count of REQUESTED
-/// checkpoints (started by WAL volume reaching <c>max_wal_size</c>, a base backup, or a <c>CHECKPOINT</c>
-/// statement rather than by the clock), from <c>pg_stat_checkpointer</c> on PostgreSQL 17+ and <c>pg_stat_bgwriter</c>
-/// before it. Every store shape. The row exists because three unattributed read kills on a production store
-/// in one day all sat inside checkpoint sync phases of 25.2 s and 14.0 s and nothing in the store recorded
-/// that the checkpointer had been there; the per-interval figures the MCP surface and the self-alert judge
-/// are DIFFERENCES between consecutive rows, computed at read time — see <see cref="CheckpointerInsertSql"/>
-/// for why the counters are stored raw;</item>
-/// <item>one row carrying the store's own WAL figures (<c>object_kind = 'wal'</c>, #9419): <c>pg_stat_wal</c>'s cumulative counters and the size and file count of <c>pg_wal</c>, written by <see cref="StoreWalFigures"/> into its own columns (V305)</item>
-/// <item>one summary row (<c>object_kind = 'store'</c>): <c>pg_database_size</c> plus the enabled-server
-/// count (the fleet reader's <c>WHERE is_enabled</c> registry predicate), so the per-server ingest rate —
-/// daily growth divided by servers, the number onboarding N primaries multiplies — is derivable from the
-/// stored series alone.</item>
+/// <item>one row per hypertable (<c>object_kind = 'hypertable'</c>): total bytes (<c>hypertable_detailed_size</c>),
+/// pre/post-compression bytes (<c>chunk_compression_stats</c>, summed over compressed chunks) and the chunk count. Only when
+/// TimescaleDB is available (<see cref="TimescaleSupport"/>: the caller passes the worker's cached flag, and a plain-PostgreSQL
+/// store skips the arm because the <c>timescaledb_information</c> views do not exist);</item>
+/// <item>one row per payload dimension table (<c>object_kind = 'dimension'</c>): total bytes (<c>pg_total_relation_size</c>,
+/// where the plan XML lives), the planner's <c>reltuples</c> row count (#5520) and, since V137 (#3783), the TOAST file's size
+/// (<c>toast_bytes</c>) beside a <c>toast_live_bytes</c> that is NULL unless the store carries <c>pg_freespacemap</c> (see
+/// <see cref="DimensionInsertSql"/>, <see cref="ToastLiveBytesUpdateSql"/>). The dims are plain tables
+/// (<see cref="PayloadDimensions.CreateDimTable"/>), so every hypertable-shaped surface misses them;</item>
+/// <item>one row per continuous aggregate (<c>object_kind = 'continuous_aggregate'</c>, #3582): a hypertable row's three facts
+/// from the aggregate's MATERIALIZATION hypertable, under the view's name. TimescaleDB-only. The hypertable arm cannot see
+/// them: <c>timescaledb_information.hypertables</c> ends <c>AND ca.mat_hypertable_id IS NULL</c> (2.28.1 view definition);</item>
+/// <item>one row per product-owned plain table the walk would lump (<c>object_kind = 'table'</c>, #3582):
+/// <c>collect.query_store_text</c>, <c>collect.query_store_plan_map</c>, <c>config.config_alert_log</c> and, since #8817,
+/// <c>collect.oversized_plan_backlog</c>. Every store shape;</item>
+/// <item>two catch-all rows that reconcile the inventory with <c>pg_database_size</c> (#3582): <c>object_kind = 'other'</c>
+/// sums every user-schema relation no row above accounts for, with the relation count, and <c>object_kind = 'system'</c> does
+/// the same for system catalogs and TimescaleDB's bookkeeping schemas;</item>
+/// <item>one row with the OWNER's reading of <c>timescaledb_information.job_history</c> (<c>object_kind = 'job_history'</c>,
+/// #3574). The MCP host reads as the least-privilege <c>mcp</c> role, which the view's ownership filter shows NOTHING, so the
+/// tool's own count is zero by construction on a managed store and only this row makes <c>recording</c> a measurement.
+/// TimescaleDB-only;</item>
+/// <item>one row with the store's OWN checkpointer counters (<c>object_kind = 'checkpointer'</c>, #3783): CUMULATIVE write and
+/// sync milliseconds and the cumulative count of REQUESTED checkpoints (WAL volume reaching <c>max_wal_size</c>, a base backup
+/// or a <c>CHECKPOINT</c> statement), from <c>pg_stat_checkpointer</c> on PostgreSQL 17+ and <c>pg_stat_bgwriter</c> before.
+/// Every store shape. Per-interval figures are DIFFERENCES between consecutive rows computed at read time (see
+/// <see cref="CheckpointerInsertSql"/>);</item>
+/// <item>one row with the store's WAL figures (<c>object_kind = 'wal'</c>, #9419): <c>pg_stat_wal</c>'s cumulative counters and
+/// the size and file count of <c>pg_wal</c>, written by <see cref="StoreWalFigures"/> into its own columns (V305);</item>
+/// <item>one summary row (<c>object_kind = 'store'</c>): <c>pg_database_size</c> plus the enabled-server count, so per-server
+/// ingest rate derives from the stored series alone.</item>
 /// </list>
 ///
-/// <para><b>Which column means what, per kind.</b> The table has one set of nullable columns and every kind
-/// leaves the ones it has no use for NULL; the two catch-all kinds and the <c>job_history</c> kind reuse
-/// columns whose names were chosen for hypertables and jobs, and the mapping is stated HERE, once, because
-/// a raw read of the table has nothing else to go on. <c>chunk_count</c> on an <c>other</c> or
-/// <c>system</c> row is the RELATION count the sum spans (the number of physical pieces, which is what it
-/// means on a hypertable row too). On a <c>job_history</c> row: <c>object_name</c> is the role that
-/// counted; <c>row_count</c> is the history rows with a start inside the window that the view showed that
-/// role — NULL when the role was not admitted to every job's history, because a count the filter
-/// truncated is not a count; <c>total_runs</c> is the jobs whose newest start falls inside the same window
-/// (the unfiltered <c>job_stats</c> population half); <c>schedule_interval_ms</c> is the window's width;
-/// and <c>last_run_duration_ms</c> is the AGE of the newest history row at the sweep — milliseconds from
-/// its start to <c>metric_time</c> — NOT a run's duration. That last one is the single overload that bends
-/// a column's name, and it is taken rather than a migration rung because the store has no timestamp
-/// column besides <c>metric_time</c>, a rung was not free when this landed, and the MCP reader decodes it
-/// back into an absolute instant before anyone reads it; a dedicated column is the clean follow-up. On a
-/// <c>checkpointer</c> row (V137, #3783) the three columns named for it — <c>checkpoint_write_ms</c>,
-/// <c>checkpoint_sync_ms</c>, <c>checkpoints_requested</c> — hold the server's CUMULATIVE counters as the
-/// sweep read them, NOT the interval's delta, and since V139 (#3955) <c>postmaster_start_time</c> holds the
-/// <c>pg_postmaster_start_time()</c> of the postmaster that produced them, as naive UTC, so a reader can tell an
-/// interval that spans a restart, and since V156 (#4834) <c>checkpoint_longest_sync_ms</c> and
-/// <c>checkpoint_longest_sync_at</c> hold the hour's LONGEST single sync and the naive-UTC time of the minute sample
-/// that saw it (both NULL when the sampler took no difference in the hour); every other kind leaves all of
-/// them NULL, and the two TOAST columns are filled on <c>dimension</c> rows only. That is the same convention every <c>pg_stat_*</c>-sourced
-/// collector table in this store follows (the columns are raw counters; the read differences them), and
-/// <see cref="CheckpointerInsertSql"/> says why it was chosen over an in-process baseline here.</para>
+/// <para>Column meaning per kind. The table has one set of nullable columns and each kind leaves unused ones NULL. The
+/// catch-all and <c>job_history</c> kinds reuse columns named for hypertables and jobs, mapped here because a raw read has
+/// nothing else. <c>chunk_count</c> on an <c>other</c> or <c>system</c> row is the RELATION count the sum spans. On a
+/// <c>job_history</c> row: <c>object_name</c> is the role that counted, <c>row_count</c> the history rows with a start inside
+/// the window the view showed that role (NULL when the role was not admitted to every job's history, since a truncated count
+/// is not a count), <c>total_runs</c> the jobs whose newest start falls inside the window (the unfiltered <c>job_stats</c>
+/// half), <c>schedule_interval_ms</c> the window's width, and <c>last_run_duration_ms</c> the AGE of the newest history row at
+/// the sweep (milliseconds from its start to <c>metric_time</c>), NOT a run's duration. That overload was taken instead of a
+/// migration rung (the store has no timestamp column besides <c>metric_time</c>) and the MCP reader decodes it back into an
+/// absolute instant. On a <c>checkpointer</c> row (V137, #3783) <c>checkpoint_write_ms</c>, <c>checkpoint_sync_ms</c> and
+/// <c>checkpoints_requested</c> hold the CUMULATIVE counters as read, NOT the interval's delta. Since V139 (#3955)
+/// <c>postmaster_start_time</c> holds the postmaster's <c>pg_postmaster_start_time()</c> as naive UTC, so a reader can tell an
+/// interval that spans a restart. Since V156 (#4834) <c>checkpoint_longest_sync_ms</c> and <c>checkpoint_longest_sync_at</c>
+/// hold the hour's LONGEST single sync and the naive-UTC time of the minute sample that saw it (NULL when the sampler took no
+/// difference in the hour). Every other kind leaves all of these NULL, and the two TOAST columns are filled on
+/// <c>dimension</c> rows only. Raw counters follow every <c>pg_stat_*</c>-sourced collector table in this store
+/// (<see cref="CheckpointerInsertSql"/> says why not an in-process baseline).</para>
 ///
-/// <para>Retention is ONE bounded DELETE inside the same sweep — deliberately no policy machinery.
-/// <c>collect.store_metrics</c> is a PLAIN table and must stay one: it is not in the collector catalog, so
-/// <see cref="TimescaleSupport"/>'s catalog-driven hypertable conversion and DarlingRetention's catalog
-/// purge can never recurse onto the table that measures them (pinned by test). At ~30 rows/hour,
-/// <see cref="RetentionDays"/> days is ~100k narrow rows — nothing.</para>
+/// <para>Retention is ONE bounded DELETE inside the sweep. <c>collect.store_metrics</c> is a PLAIN table and must stay one: it
+/// is not in the collector catalog, so <see cref="TimescaleSupport"/>'s hypertable conversion and DarlingRetention's purge
+/// never recurse onto the table that measures them (pinned by test). At about 30 rows an hour, <see cref="RetentionDays"/>
+/// days is about 100k narrow rows.</para>
 ///
-/// <para>Failure isolation is the caller's (the worker wraps the sweep like the compression-job check);
-/// the statements here run sequentially on one connection and a failed run simply leaves a one-hour gap in
-/// the series.</para>
+/// <para>Failure isolation is the caller's (the worker wraps the sweep). The statements run sequentially on one connection
+/// and a failed run leaves a one-hour gap in the series.</para>
 /// </summary>
 public static class StoreSelfMetrics
 {
     /// <summary>
-    /// The TimescaleDB GUC that decides whether <c>timescaledb_information.job_history</c> records anything
-    /// (#3175). Named ONCE, because the string has two consumers that must never disagree: the managed
-    /// provisioner writes it into postgresql.conf (<c>DarlingManagedPostgres.BuildJobExecutionLoggingConfAppend</c>)
-    /// and the MCP read probes <c>pg_settings</c> for it (<c>DarlingStoreMetricsReader.JobExecutionLoggingSql</c>).
-    /// A retyped copy that drifted would not error — <c>pg_settings</c> would simply return no row for a name
-    /// nobody registered, which this read reports as "the server has no such setting". A wrong name and a
-    /// plain-PostgreSQL store would be indistinguishable.
+    /// The TimescaleDB GUC that decides whether <c>timescaledb_information.job_history</c> records anything (#3175). Named
+    /// ONCE because two consumers must agree: the managed provisioner writes it into postgresql.conf
+    /// (<c>DarlingManagedPostgres.BuildJobExecutionLoggingConfAppend</c>) and the MCP read probes <c>pg_settings</c> for it
+    /// (<c>DarlingStoreMetricsReader.JobExecutionLoggingSql</c>). A drifted copy would not error: <c>pg_settings</c> returns no
+    /// row and the read reports "the server has no such setting", indistinguishable from a plain-PostgreSQL store.
     ///
-    /// <para><b>Why it lives HERE and not on the provisioner that writes it.</b>
-    /// <c>DarlingManagedPostgres</c> is <c>[SupportedOSPlatform("windows")]</c>, so a constant declared
-    /// there makes every call site platform-dependent — CA1416 on a read that is not Windows-specific and
-    /// has no reason to be, for the sake of a string. This class is the platform-neutral owner of the
-    /// store's own background-job telemetry, and it is the class whose recorded series
-    /// (<see cref="BackgroundJobInsertSql"/>, one hourly sample per job) is the reason the per-run route
-    /// matters at all: a maximum question cannot be answered from a sample.</para>
+    /// <para>It lives here, not on the provisioner, because <c>DarlingManagedPostgres</c> is
+    /// <c>[SupportedOSPlatform("windows")]</c> and a constant there makes every call site raise CA1416.</para>
     /// </summary>
     public const string JobExecutionLoggingSetting = "timescaledb.enable_job_execution_logging";
 
     /// <summary>
-    /// Per-statement command timeout for the sweep (#2317) — and, at the worker's call site, the
-    /// budget for the WHOLE sweep via a linked CTS (see SweepStoreSelfMetricsAsync: this sweep is
-    /// awaited on the main loop, so the sequential per-statement timeouts must not stack). The
-    /// sizing queries called <c>hypertable_detailed_size</c> across every hypertable (whose inner
-    /// <c>hypertable_local_size</c> is the frame the server log names when it cancels; they now size every
-    /// chunk in one pass, #5857, which is cheaper but still a file call per relation) and
-    /// <c>pg_database_size</c> over the whole
-    /// store, and on the dogfood fleet (141 objects, a 100+ GB dimension) they outgrew Npgsql's default
-    /// 30 seconds ~5x/day under load — surfacing as "Exception while reading from stream" (Npgsql
-    /// cancels the statement; the server logs 'canceling statement due to user request'; the client
-    /// holds a torn stream), an ERROR that reads as a network fault and pollutes the count every health
-    /// check watches. Five minutes matches DarlingRetention's destructive-statement budget: this sweep
-    /// runs hourly on its own connection, so a slow sizing pass costs patience, not correctness — and a
-    /// sweep that cannot finish in five minutes should skip the tick (one-hour series gap, self-healing)
-    /// rather than retry into the same load.
+    /// Per-statement command timeout for the sweep (#2317), and at the worker's call site the budget for the WHOLE sweep via a
+    /// linked CTS (see SweepStoreSelfMetricsAsync: the sweep is awaited on the main loop, so the sequential timeouts must not
+    /// stack). The sizing queries (<c>hypertable_detailed_size</c> across every hypertable, sizing every chunk in one pass since
+    /// #5857, and <c>pg_database_size</c>) outgrew Npgsql's default 30 seconds about 5 times a day on a 141-object store with
+    /// a 100+ GB dimension. That surfaced as "Exception while reading from stream": Npgsql cancels the statement, the server
+    /// logs 'canceling statement due to user request', and the client holds a torn stream, an ERROR that reads as a network
+    /// fault. Five minutes matches DarlingRetention's destructive-statement budget. A sweep that cannot finish in that time
+    /// should skip the tick (a self-healing one-hour gap) rather than retry into the same load.
     /// </summary>
     public const int SweepTimeoutSeconds = 300;
     /// <summary>How long the series is kept — 400 days, so a year-over-year forecast always has a full
@@ -169,37 +120,27 @@ public static class StoreSelfMetrics
     public const string BackgroundJobObjectKind = "background_job";
 
     /// <summary>
-    /// The sizing CTEs the hypertable and continuous-aggregate size statements share (#5857). The caller
-    /// puts a <c>targets(hypertable_schema, hypertable_name)</c> CTE in front of them: the hypertables, or
-    /// the aggregates' materialization hypertables. They then read every target's sizes in ONE pass over
-    /// the catalogs, where each statement used to call <c>hypertable_detailed_size</c> and
-    /// <c>chunk_compression_stats</c> once per hypertable.
+    /// The sizing CTEs the hypertable and continuous-aggregate size statements share (#5857). The caller puts a
+    /// <c>targets(hypertable_schema, hypertable_name)</c> CTE in front: the hypertables, or the aggregates' materialization
+    /// hypertables. They read every target's sizes in ONE pass over the catalogs instead of a
+    /// <c>hypertable_detailed_size</c> and <c>chunk_compression_stats</c> call per hypertable.
     ///
-    /// <para><b>Why.</b> On a store with 1,904 chunks, <c>hypertable_detailed_size</c> took 5.3 s across 72
-    /// hypertables a sweep, and <c>chunk_compression_stats</c> 0.1 s, so the cost is the size function:
-    /// one <c>relation_size</c> (file opens, one per fork of the table, its TOAST and each index) per chunk
-    /// and per compressed relation, plus one function call and one catalog walk per hypertable. This is
-    /// the same population <c>hypertable_detailed_size</c> adds up, taken in one pass and sized with
-    /// <c>pg_total_relation_size</c>: the root, each chunk the public <c>chunks</c> view lists, and each
-    /// chunk's compressed relation named by <c>compression_settings.compress_relid</c> (the join
-    /// <see cref="TimescaleInventoriedPredicateSql"/> documents, identical on 2.28.1 and 2.30.1). The
-    /// chunks come from the public <c>chunks</c> view and the relations from a name join to
-    /// <c>pg_class</c>, because the chunk catalog was rebuilt in 2.29.0 (#3918) and a join on its columns
-    /// fails on one side of it. The pre- and post-compression bytes still come from the public
-    /// <c>chunk_compression_stats</c>, once per hypertable: it reads stored catalog sizes and makes no file
-    /// call (0.1 s across 72 hypertables and 1,904 chunks on store A), and naming no internal object keeps the
-    /// statement from failing after a TimescaleDB upgrade renames one. It has zero rows for a hypertable
-    /// whose compression is off, so the sums stay NULL there.</para>
+    /// <para>Why. The cost of <c>hypertable_detailed_size</c> (5.3 s across 72 hypertables and 1,904 chunks, against 0.1 s for
+    /// <c>chunk_compression_stats</c>) is one <c>relation_size</c> (file opens per fork, TOAST and index) per chunk and per
+    /// compressed relation plus a catalog walk per hypertable. This form sizes the same population with
+    /// <c>pg_total_relation_size</c>: the root, each chunk the public <c>chunks</c> view lists, and each chunk's compressed
+    /// relation named by <c>compression_settings.compress_relid</c> (the join <see cref="TimescaleInventoriedPredicateSql"/>
+    /// documents, identical on 2.28.1 and 2.30.1). Chunks come from the public view and relations from a name join to
+    /// <c>pg_class</c> because the chunk catalog was rebuilt in 2.29.0 (#3918) and a join on its columns fails on one side. The
+    /// compression bytes come from the public <c>chunk_compression_stats</c>, which reads stored catalog sizes with no file
+    /// call, and naming no internal object survives a TimescaleDB rename. It has zero rows for a hypertable with compression
+    /// off, so the sums stay NULL there.</para>
     ///
-    /// <para><b>What stays exact, and what could not be made cheaper.</b> Totals equal
-    /// <c>hypertable_detailed_size</c> byte for byte (the equality test in StoreSelfMetricsTests). An
-    /// estimate from <c>pg_class.relpages</c> costs no file calls (13 ms for 1,000 chunks) but is not the
-    /// bytes: relpages is 0 until a relation is vacuumed or analysed, and a gap that size is not a size
-    /// column's meaning. So the file calls remain, and the cost still grows with chunk count, about 1.6 times
-    /// lower than the function's. <c>chunk_counts</c> counts the <c>chunks</c> view's rows, the way the
-    /// aggregate arm always did. The hourly sweep therefore does not use this form: it writes
-    /// <see cref="HypertableEstimateSizingCtesSql"/>, whose cost does not grow with the compressed chunk count, and runs
-    /// this exact form once a day (#5857).</para>
+    /// <para>Totals equal <c>hypertable_detailed_size</c> byte for byte (pinned in StoreSelfMetricsTests). A <c>relpages</c>
+    /// estimate costs no file call but is 0 until a relation is vacuumed or analysed, so the file calls remain and the cost
+    /// still grows with chunk count, about 1.6 times lower than the function's. <c>chunk_counts</c> counts the <c>chunks</c>
+    /// view's rows, as the aggregate arm always did. The hourly sweep writes <see cref="HypertableEstimateSizingCtesSql"/>
+    /// instead and runs this exact form once a day (#5857).</para>
     /// </summary>
     public const string HypertableSizingCtesSql = @"all_chunks AS MATERIALIZED (
     SELECT hypertable_schema, hypertable_name, chunk_schema, chunk_name
@@ -247,35 +188,26 @@ compression AS (
 )";
 
     /// <summary>
-    /// The ESTIMATE twin of <see cref="HypertableSizingCtesSql"/> (#5857): the same <c>targets</c> contract and the
-    /// same output CTEs (<c>sizes</c>, <c>compression</c>, <c>chunk_counts</c>), but a compressed chunk is not sized
-    /// from the file system. The exact form makes a file call for every chunk and every compressed relation, so its
-    /// insert grows with the chunk count (0.7 s on day 1 to 3.3 s on day 9 of a 2.4 GB store). This form sizes:
+    /// The ESTIMATE twin of <see cref="HypertableSizingCtesSql"/> (#5857): the same <c>targets</c> contract and output CTEs
+    /// (<c>sizes</c>, <c>compression</c>, <c>chunk_counts</c>), but a compressed chunk is not sized from the file system, whose
+    /// call per chunk made the exact insert grow with the chunk count (0.7 s on day 1 to 3.3 s on day 9 of a 2.4 GB store).
     /// <list type="bullet">
-    /// <item>the root, and every chunk that is NOT compressed (it has no <c>after_compression_total_bytes</c> in
-    /// <c>chunk_compression_stats</c>); on a product store that is about two chunks per hypertable
-    /// (<c>TimescaleSupport.CompressAfterDays</c> is 1). #6971: these are summed from <c>pg_class.relpages</c> times the
-    /// block size over the relation, its TOAST table and every index of either, the population
-    /// <c>pg_total_relation_size</c> adds up, so this statement makes no file call (the named-table and dimension
-    /// statements of the same sweep still size their files every hour). The call it replaces cost 3 to 5 ms
-    /// per chunk on Windows (a stat of every fork of every index), 0.4 to 0.8 s for 120 uncompressed chunks and 111
-    /// roots on the rig, and was the one cost of this form that still grew with the chunk and index count. relpages
-    /// is what the last VACUUM, ANALYZE or index build recorded, so a chunk still taking inserts reads a little low
-    /// until autovacuum visits it, and the free-space and visibility forks are not counted; the daily exact sweep
-    /// corrects both;</item>
-    /// <item>every compressed chunk by <c>after_compression_total_bytes</c>, which TimescaleDB recorded in its catalog
-    /// when it compressed the chunk (heap, TOAST and indexes of the compressed relation). Reading it makes no file
-    /// call: <c>chunk_compression_stats</c> took 3 to 5 ms for 1,000 chunks on the rig.</item>
+    /// <item>The root and every chunk that is NOT compressed (no <c>after_compression_total_bytes</c> in
+    /// <c>chunk_compression_stats</c>, about two chunks per hypertable since <c>TimescaleSupport.CompressAfterDays</c> is 1)
+    /// are summed from <c>pg_class.relpages</c> times the block size over the relation, its TOAST table and every index of
+    /// either (#6971). That replaced a call costing 3 to 5 ms per chunk on Windows, a stat of every fork of every index.
+    /// relpages is what the last VACUUM, ANALYZE or index build recorded, so a chunk still taking inserts reads a little low,
+    /// and the free-space and visibility forks are not counted. The daily exact sweep corrects both;</item>
+    /// <item>every compressed chunk by <c>after_compression_total_bytes</c>, which TimescaleDB recorded in its catalog (heap,
+    /// TOAST and indexes of the compressed relation), with no file call.</item>
     /// </list>
-    /// The compressed chunks' own relations are NOT sized, and that is both the saving and the main systematic error (the page-count lag above is the other).
-    /// After compression TimescaleDB truncates the chunk's own relation, so it holds only index metapages (16 KB on
-    /// the rig, two 8 KB pages) plus any rows inserted after compression and not yet recompressed. The estimate is
-    /// therefore a slight underestimate: 16 KB per compressed chunk on the rig, a fixed amount, so its share shrinks as
-    /// chunks grow (7.3% on the live test's few-KB chunks, 18% on the rig's 1,000-chunk bench). The hourly
-    /// sweep writes this form and marks the rows <c>size_estimated = true</c>; one sweep a day writes the exact form
+    /// The compressed chunks' own relations are NOT sized, the saving and the main systematic error. After compression
+    /// TimescaleDB truncates the chunk's relation to index metapages (16 KB) plus rows inserted since, so the estimate is a
+    /// fixed 16 KB low per compressed chunk (7.3% on few-KB test chunks, 18% on a 1,000-chunk bench). The hourly sweep writes
+    /// this form with <c>size_estimated = true</c> and one sweep a day writes the exact form
     /// (<see cref="ExactSizeIntervalHours"/>). <c>compressed_before_bytes</c>, <c>compressed_after_bytes</c> and
-    /// <c>chunk_count</c> are computed as the exact form computes them. An uncompressed hypertable (compression off)
-    /// has zero stats rows, so every chunk is sized and the estimate equals the exact total.
+    /// <c>chunk_count</c> are computed as the exact form does. A hypertable with compression off has zero stats rows, so every
+    /// chunk is sized and the estimate equals the exact total.
     /// </summary>
     public const string HypertableEstimateSizingCtesSql = @"all_chunks AS MATERIALIZED (
     SELECT hypertable_schema, hypertable_name, chunk_schema, chunk_name
@@ -357,10 +289,10 @@ compression AS (
 )";
 
     /// <summary>
-    /// Whether an exact hypertable row exists at or after $1 (#5857). The sweep writes the estimate form when this is
-    /// true and the exact form when it is false (none, or only older ones). The time bound lets the
-    /// <c>idx_store_metrics_time</c> range serve it. $1 is a naive UTC timestamp: the sweep's clock minus
-    /// <see cref="ExactSizeIntervalHours"/>. A pre-rung row has <c>size_estimated</c> NULL and does not count.
+    /// Whether an exact hypertable row exists at or after $1 (#5857). The sweep writes the estimate form when true, the exact
+    /// form when false. The time bound lets the <c>idx_store_metrics_time</c> range serve it. $1 is a naive UTC timestamp: the
+    /// sweep's clock minus <see cref="ExactSizeIntervalHours"/>. A pre-rung row has <c>size_estimated</c> NULL and does not
+    /// count.
     /// </summary>
     public const string RecentExactSizeSql = $@"
 SELECT EXISTS (
@@ -371,9 +303,9 @@ SELECT EXISTS (
       AND size_estimated = false)";
 
     /// <summary>
-    /// <see cref="RecentExactSizeSql"/> for a store without TimescaleDB (#6245), which has no hypertable rows to decide
-    /// by: whether an exact whole-store row exists at or after $1. A TimescaleDB store keeps deciding by the hypertable
-    /// rows, so its whole-store row is exact on the same sweep as its hypertables.
+    /// <see cref="RecentExactSizeSql"/> for a store without TimescaleDB (#6245), which has no hypertable rows: whether an exact
+    /// whole-store row exists at or after $1. A TimescaleDB store decides by its hypertable rows, so its whole-store row is
+    /// exact on the same sweep.
     /// </summary>
     public const string RecentExactStoreSizeSql = $@"
 SELECT EXISTS (
@@ -384,31 +316,24 @@ SELECT EXISTS (
       AND size_estimated = false)";
 
     /// <summary>
-    /// How old the newest exact hypertable row may be before the sweep writes the exact form again instead of the
-    /// estimate (#5857). 23 hours, not 24: a host that is stopped nightly still gets an exact row on every day it
-    /// runs, and the schedule is not keyed to the 00:00 tick. The first sweep after the upgrade finds no exact row
+    /// How old the newest exact hypertable row may be before the sweep writes the exact form again (#5857). 23 hours, not 24,
+    /// so a host stopped nightly still gets an exact row each day it runs. The first sweep after the upgrade finds no exact row
     /// and is exact.
     /// </summary>
     public const int ExactSizeIntervalHours = 23;
 
     /// <summary>
-    /// The per-hypertable rows — TimescaleDB stores only (the caller gates on the detected flag; the
-    /// timescaledb_information views referenced here do not exist on plain PostgreSQL).
-    /// Sized in one pass over the catalogs (<see cref="HypertableSizingCtesSql"/>, #5857), not by a
-    /// <c>hypertable_detailed_size</c> / <c>chunk_compression_stats</c> call per hypertable.
-    /// <c>compressed_*_bytes</c> are NULL for a hypertable with no compressed chunks yet. $1 metric_time
-    /// (naive UTC, one value per run).
+    /// The per-hypertable rows, TimescaleDB stores only (the caller gates on the detected flag, and the
+    /// <c>timescaledb_information</c> views do not exist on plain PostgreSQL). Sized in one pass over the catalogs
+    /// (<see cref="HypertableSizingCtesSql"/>, #5857). <c>compressed_*_bytes</c> are NULL for a hypertable with no compressed
+    /// chunks yet. $1 metric_time (naive UTC, one value per run).
     ///
-    /// <para><b>What this arm cannot see, and why that is not a filter of ours (#3582).</b> Nothing here
-    /// restricts the walk to collector tables — it enumerates every row the view returns — but the view
-    /// itself excludes two classes of hypertable: the internal compressed hypertables
-    /// (<c>compression_state &lt;&gt; 2</c>, which exist only before 2.29.0: from then on compression keeps
-    /// no internal hypertable) and every continuous aggregate's materialization
-    /// (<c>ca.mat_hypertable_id IS NULL</c>). The first is right — <c>hypertable_detailed_size</c> on a
-    /// user hypertable already includes its compressed chunk relations, byte-exact (verified on 2.28.1 and
-    /// 2.30.1 against <c>pg_total_relation_size</c> over root + chunks + compressed relations). The second
-    /// is the gap <see cref="ContinuousAggregateInsertSql"/> closes: a materialization is a hypertable that holds
-    /// real bytes and is enumerated by this view under NO name, internal or otherwise.</para>
+    /// <para>The view itself excludes two classes of hypertable (#3582), not a filter of ours. Internal compressed hypertables
+    /// (<c>compression_state &lt;&gt; 2</c>, which exist only before 2.29.0) are rightly excluded because
+    /// <c>hypertable_detailed_size</c> on a user hypertable already includes its compressed chunk relations, byte-exact
+    /// (verified on 2.28.1 and 2.30.1 against <c>pg_total_relation_size</c>). Every continuous aggregate's materialization
+    /// (<c>ca.mat_hypertable_id IS NULL</c>) holds real bytes and is enumerated under NO name, the gap
+    /// <see cref="ContinuousAggregateInsertSql"/> closes.</para>
     /// </summary>
     public const string HypertableInsertSql = $@"{HypertableInsertHeadSql}
 {HypertableSizingCtesSql}
@@ -417,8 +342,8 @@ SELECT EXISTS (
 
     /// <summary>
     /// The hypertable rows sized by the catalog estimate (#5857): <see cref="HypertableInsertSql"/> with
-    /// <see cref="HypertableEstimateSizingCtesSql"/>, and <c>size_estimated = true</c>. The hourly sweep writes this
-    /// one, and <see cref="HypertableInsertSql"/> once a day. Same columns, same row per hypertable, same $1.
+    /// <see cref="HypertableEstimateSizingCtesSql"/> and <c>size_estimated = true</c>. The hourly sweep writes this one and
+    /// <see cref="HypertableInsertSql"/> once a day. Same columns and $1.
     /// </summary>
     public const string HypertableEstimateInsertSql = $@"{HypertableInsertHeadSql}
 {HypertableEstimateSizingCtesSql}
@@ -456,32 +381,24 @@ LEFT JOIN compression c
     public const string ContinuousAggregateObjectKind = "continuous_aggregate";
 
     /// <summary>
-    /// The per-continuous-aggregate rows (#3582) — TimescaleDB stores only, like the hypertable arm. One
-    /// row per aggregate in <c>timescaledb_information.continuous_aggregates</c>, under the aggregate's
-    /// USER-FACING view name (<c>view_name</c>, bare, the way hypertable rows carry <c>hypertable_name</c>),
-    /// sized through its materialization hypertable by <see cref="HypertableSizingCtesSql"/> (#5857): the
-    /// total, the pre/post-compression bytes, and the chunk count from <c>timescaledb_information.chunks</c>.
+    /// The per-continuous-aggregate rows (#3582), TimescaleDB stores only. One row per aggregate in
+    /// <c>timescaledb_information.continuous_aggregates</c> under its USER-FACING bare <c>view_name</c>, sized through its
+    /// materialization hypertable by <see cref="HypertableSizingCtesSql"/> (#5857): total, pre/post-compression bytes and the
+    /// chunk count from <c>timescaledb_information.chunks</c>.
     ///
-    /// <para><b>Why the chunk count is its own CTE and not a column of the compression one.</b>
-    /// The compression stats have ZERO rows for a hypertable whose compression is not enabled
-    /// (measured on 2.28.1: a two-chunk materialization with compression off yields no rows at all, and
-    /// two rows the moment it is enabled), so a <c>count(*)</c> over them would report every uncompressed
-    /// aggregate as chunkless. The <c>chunks</c> view lists every non-OSM chunk of every hypertable,
-    /// materializations included, which is also how the <c>hypertables</c> view computes
-    /// <c>num_chunks</c> for the sibling rows — so the two kinds count chunks the same way.</para>
+    /// <para>The chunk count is its own CTE because the compression stats have ZERO rows for a hypertable with compression off
+    /// (measured on 2.28.1), so a <c>count(*)</c> over them would report every uncompressed aggregate as chunkless. The
+    /// <c>chunks</c> view lists every non-OSM chunk, materializations included, as the <c>hypertables</c> view does for
+    /// <c>num_chunks</c>.</para>
     ///
-    /// <para><b>What this row deliberately does NOT carry.</b> <c>compression_enabled</c> and whether a
-    /// refresh, compression or retention policy exists for the aggregate — the three facts the sibling
-    /// investigation (#3581) had to assemble by hand — are STATE, not series: they change when an operator
-    /// changes them and at no other time, and the table has no column that could hold a bool without
-    /// bending a byte or count column's meaning. They are read LIVE by <c>get_store_metrics</c> from the
-    /// same two catalog views (<c>DarlingStoreMetricsReader.ContinuousAggregateStateSql</c>), the #2813
-    /// precedent for a catalog fact the series does not carry, and joined to these rows by view name.
-    /// That keeps this table's schema where it is: no migration rung for three flags.</para>
+    /// <para>The row does not carry <c>compression_enabled</c> or whether a refresh, compression or retention policy exists
+    /// (#3581). They are STATE, not series, and the table has no column that could hold a bool without bending a byte or count
+    /// column's meaning. <c>get_store_metrics</c> reads them LIVE from the same catalog views
+    /// (<c>DarlingStoreMetricsReader.ContinuousAggregateStateSql</c>, the #2813 precedent) and joins by view name, so no
+    /// migration rung is needed.</para>
     ///
-    /// <para>Bare <c>view_name</c> has the same exposure the hypertable rows already accept: two aggregates
-    /// of the same name in different schemas would share one series. Every aggregate this product creates
-    /// lives in <c>collect</c>. $1 metric_time.</para>
+    /// <para>Bare <c>view_name</c> shares the hypertable rows' exposure: same-named aggregates in different schemas would share
+    /// a series. Every aggregate this product creates lives in <c>collect</c>. $1 metric_time.</para>
     /// </summary>
     public const string ContinuousAggregateInsertSql = $@"{ContinuousAggregateInsertHeadSql}
 {HypertableSizingCtesSql}
@@ -490,8 +407,7 @@ LEFT JOIN compression c
 
     /// <summary>
     /// The aggregate rows sized by the catalog estimate (#5857): <see cref="ContinuousAggregateInsertSql"/> with
-    /// <see cref="HypertableEstimateSizingCtesSql"/>, and <c>size_estimated = true</c>. See
-    /// <see cref="HypertableEstimateInsertSql"/>.
+    /// <see cref="HypertableEstimateSizingCtesSql"/> and <c>size_estimated = true</c>. See <see cref="HypertableEstimateInsertSql"/>.
     /// </summary>
     public const string ContinuousAggregateEstimateInsertSql = $@"{ContinuousAggregateInsertHeadSql}
 {HypertableEstimateSizingCtesSql}
@@ -528,29 +444,22 @@ LEFT JOIN chunk_counts n
     AND n.hypertable_name = ca.materialization_hypertable_name";
 
     /// <summary>
-    /// The <c>object_name</c> a <see cref="BackgroundJobObjectKind"/> row carries, over a
-    /// <c>timescaledb_information.jobs</c> row aliased <c>j</c>: <c>proc_name</c>, the hypertable or
-    /// aggregate it serves, and <c>[job_id]</c> (<see cref="BackgroundJobInsertSql"/> says why each part).
-    /// ONE expression because two statements must agree on it byte for byte: the sweep writes the name
-    /// with it, and the MCP reader's existence check (#4619) looks the name up with it — a copy that
-    /// drifted would call every live job dropped.
+    /// The <c>object_name</c> a <see cref="BackgroundJobObjectKind"/> row carries, over a <c>timescaledb_information.jobs</c>
+    /// row aliased <c>j</c>: <c>proc_name</c>, the hypertable or aggregate it serves, and <c>[job_id]</c>
+    /// (<see cref="BackgroundJobInsertSql"/> says why). ONE expression because the sweep's write and the MCP reader's existence
+    /// check (#4619) must agree byte for byte, and a drifted copy would call every live job dropped.
     /// </summary>
     public const string BackgroundJobObjectNameSql = "j.proc_name || coalesce(' ' || j.hypertable_name, '') || ' [' || j.job_id || ']'";
 
     /// <summary>
-    /// The background-job rows (#2136) — TimescaleDB stores only, like the hypertable arm (the
-    /// timescaledb_information views do not exist on plain PostgreSQL). The store's own background jobs
-    /// (CAGG refreshes, compression, retention) are its heaviest recurring work, their runtimes scale
-    /// SERIALLY with raw volume (the finalize hash-aggregate runs in one process — measured in #2136:
-    /// the four most expensive jobs are all the query_store_stats family, compression at 157s and the
-    /// interval_hourly refresh at 96s on a 52-server store), and a job that outgrows its own schedule
-    /// interval compounds refresh lag silently. One row per job per sweep makes that a queryable series:
-    /// object_name is <c>proc_name</c> plus the hypertable/CAGG it serves (the telemetry job has
-    /// neither) plus a <c>[job_id]</c> suffix — the uniqueness guarantee (review catch): two user-added
-    /// jobs sharing a proc_name, or two hypertable-less jobs, would otherwise collide into one
-    /// object_name and the readers' DISTINCT ON would silently drop one job's telemetry. job_id is
-    /// stable for a job's lifetime, so per-job series continuity holds. <c>schedule_interval_ms</c>
-    /// rides along so "duration vs cadence" — the honest tripwire — is one division. $1 metric_time.
+    /// The background-job rows (#2136), TimescaleDB stores only. The store's own background jobs (CAGG refreshes, compression,
+    /// retention) are its heaviest recurring work and their runtimes scale SERIALLY with raw volume (the finalize hash-aggregate
+    /// runs in one process: compression took 157 s and the interval_hourly refresh 96 s on a 52-server store). A job that
+    /// outgrows its schedule interval compounds refresh lag silently, so one row per job per sweep makes that a series.
+    /// object_name is <c>proc_name</c> plus the hypertable or CAGG it serves (the telemetry job has neither) plus a
+    /// <c>[job_id]</c> suffix: without it, two user-added jobs sharing a proc_name, or two hypertable-less jobs, collide and
+    /// the readers' DISTINCT ON drops one job's telemetry. job_id is stable for a job's lifetime. <c>schedule_interval_ms</c>
+    /// makes "duration vs cadence" one division. $1 metric_time.
     /// </summary>
     public const string BackgroundJobInsertSql = $@"
 INSERT INTO collect.store_metrics
