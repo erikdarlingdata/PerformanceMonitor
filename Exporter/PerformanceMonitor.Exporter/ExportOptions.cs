@@ -1,9 +1,8 @@
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// The set of raw tables that the exporter can pull from the `collect` schema.
-/// Every one of them is filtered on `collection_time` and has `server_id` dropped
-/// on the way out, because `server_id` is local to one store.
+/// The raw tables the exporter pulls from the `collect` schema. Each is filtered on `collection_time` and has `server_id`
+/// dropped, because `server_id` is local to one store.
 /// </summary>
 public static class RawTables
 {
@@ -36,11 +35,9 @@ public static class HourlyTables
 }
 
 /// <summary>
-/// The window table for Query Store: one row per (server, database, query, plan, interval,
-/// execution type, replica role), the last (highest collection_time) snapshot of each
-/// Query Store runtime-stats interval. Filtered on its interval start time, not its
-/// collection time, so the window selects a set of intervals rather than a set of
-/// snapshots.
+/// The window table for Query Store: one row per (server, database, query, plan, interval, execution type, replica role),
+/// the highest collection_time snapshot of each runtime-stats interval. Filtered on interval start time, so a window selects
+/// intervals rather than snapshots.
 /// </summary>
 public static class QueryStoreTables
 {
@@ -50,13 +47,10 @@ public static class QueryStoreTables
 }
 
 /// <summary>
-/// The two dimension tables the exporter builds from query_stats and Query Store keys plus
-/// the plan/text dimension tables (see DimensionTableExporter): plan_shape is keyed by
-/// (server_name, query_plan_hash) because showplan XML differs on every compile (one day on
-/// one store had 302,106 distinct plan digests but only 4,247 distinct plan hashes), and
-/// query_text is keyed by (server_name, database_name, query_hash). Each row carries an
-/// `origin` of `query_stats` or `query_store`; when both sources have the same key, the
-/// query_stats row wins.
+/// The dimension tables built from query_stats and Query Store keys (see DimensionTableExporter). plan_shape is keyed by
+/// (server_name, query_plan_hash), because showplan XML differs on every compile, and query_text by
+/// (server_name, database_name, query_hash). Each row's `origin` is `query_stats` or `query_store`, and query_stats wins a
+/// shared key.
 /// </summary>
 public static class DimensionTables
 {
@@ -68,10 +62,8 @@ public static class DimensionTables
 }
 
 /// <summary>
-/// The three companion tables `plan_shape` writes alongside itself: one row per (source_store, plan_digest,
-/// statement_ordinal, feature_version) parsed from the plan XML, plus the two child tables keyed the same way plus a
-/// sequence number. Not selectable with `--tables` and not in `AllTables` — they are produced by the plan_shape
-/// export, never on their own.
+/// The three companion tables `plan_shape` writes alongside itself, parsed from the plan XML. Not selectable with `--tables`
+/// and not in `AllTables`: they are produced by the plan_shape export only.
 /// </summary>
 public static class PlanFeatureTables
 {
@@ -83,12 +75,9 @@ public static class PlanFeatureTables
 }
 
 /// <summary>
-/// The nine system_health window tables, all filled by one pass over
-/// collect.system_health_events (see SystemHealthExporter): each output row keys on the
-/// same (source_store, server_name, collection_time, event_time) prefix, then carries one
-/// event category's shredded fields. Selecting any of these via --tables runs the single
-/// pass for the requested tables only; the tables not requested are skipped entirely, not
-/// written empty.
+/// The system_health window tables, all filled by one pass over collect.system_health_events (see SystemHealthExporter).
+/// Each row keys on the same (source_store, server_name, collection_time, event_time) prefix. Selecting any via --tables runs
+/// the pass for the requested tables only, and the others are not written empty.
 /// </summary>
 public static class SystemHealthTables
 {
@@ -110,30 +99,18 @@ public static class SystemHealthTables
 }
 
 /// <summary>
-/// The tables that may be exported over a window that is not a whole UTC hour (--from or --to off the hour,
-/// on a whole UTC minute). The one place this list lives; <see cref="ExportOptions.Validate"/> refuses a
-/// sub-hour window for any table not in it.
-///
-/// IN, because the store read is a plain `collection_time >= @from AND collection_time &lt; @to` range with no
-/// hour bucketing, no baseline and no snapshot window, so any [from, to) slice is exact and two adjacent
-/// slices never overlap or leave a gap:
-///   * <see cref="RawTables.All"/> -- all share <c>SqlBuilder.BuildRawSelect</c> (one generic range SELECT).
-///   * <see cref="SystemHealthTables.All"/> -- one pass over collect.system_health_events with the same
-///     range predicate (<c>SystemHealthExporter.WindowSql</c>).
-///   The compressed-chunk guard (<c>StoreCapabilities.CompressedChunksInWindowAsync</c>) tests chunk-range
-///   overlap with [from, to), so it is correct for any range; the straggler guard compares open transactions
-///   with the window end, which is also any instant.
-///
-/// OUT (whole-hour windows only), everything else:
-///   * <see cref="HourlyTables.All"/> -- rolled up with date_trunc('hour', collection_time), so a partial hour
-///     would yield a partial bucket that a later slice cannot complete.
-///   * <see cref="QueryStoreTables.All"/> -- selects whole Query Store intervals by interval start, with a
-///     to + 2h completeness margin.
-///   * <see cref="DimensionTables.All"/> (and the plan_features companions) -- derived from the hourly
-///     query_stats / Query Store windows and keyed on the dimension state store.
-///   * every optional table (--tables or --also) -- change-only tables diff against a UTC-midnight baseline
-///     (ChangeOnlyExporter.IsUtcMidnightWindow), daily snapshots use the midnight window
-///     (OptionalTableExporter.IsDailySnapshotWindow), and hourly-rollup grains bucket by hour.
+/// The tables that may be exported over a window that is not a whole UTC hour (--from or --to off the hour, on a whole UTC
+/// minute). <see cref="ExportOptions.Validate"/> refuses a sub-hour window for any table not in it.
+/// IN: the store read is a plain `collection_time >= @from AND collection_time &lt; @to` range with no bucketing, baseline or
+/// snapshot window, so any [from, to) slice is exact and adjacent slices neither overlap nor leave a gap
+/// (<see cref="RawTables.All"/> via <c>SqlBuilder.BuildRawSelect</c>, <see cref="SystemHealthTables.All"/> via
+/// <c>SystemHealthExporter.WindowSql</c>). The compressed-chunk and straggler guards are correct for any range.
+/// OUT (whole-hour windows only):
+///   * <see cref="HourlyTables.All"/>: date_trunc('hour', collection_time) would yield a partial bucket.
+///   * <see cref="QueryStoreTables.All"/>: selects whole Query Store intervals, with a to + 2h completeness margin.
+///   * <see cref="DimensionTables.All"/> and the plan_features companions: derived from the hourly windows.
+///   * every optional table: change-only tables diff against a UTC-midnight baseline (ChangeOnlyExporter.IsUtcMidnightWindow),
+///     daily snapshots use the midnight window (OptionalTableExporter.IsDailySnapshotWindow), rollups bucket by hour.
 /// </summary>
 public static class SubHourTables
 {
@@ -166,10 +143,9 @@ public sealed class ExportOptions
     public required string[] Tables { get; init; }
 
     /// <summary>
-    /// Optional-table names requested via `--also`. Distinct from <see cref="Tables"/>: this list accepts optional
-    /// names only, so `--also` cannot be used to change the core `--tables` set. An unknown or absent name is not
-    /// validated here -- that happens at run time against the registry (unknown) and the store (absent), because
-    /// "absent" needs a live connection.
+    /// Optional-table names requested via `--also`. Distinct from <see cref="Tables"/>, so `--also` cannot change the core
+    /// `--tables` set. An unknown or absent name is checked at run time against the registry and the store, because "absent"
+    /// needs a live connection.
     /// </summary>
     public string[] Also { get; init; } = [];
 
@@ -184,9 +160,8 @@ public sealed class ExportOptions
     public bool AllowOpenWindow { get; init; }
 
     /// <summary>
-    /// Manual catch-up escape hatch. Turns off the compressed-chunk guard's refusal and doubles <see
-    /// cref="ContentFetchPacer"/>'s sleeps. The scheduler never passes this -- it is for a human running a catch-up
-    /// export by hand.
+    /// Manual catch-up escape hatch for a human running an export by hand: turns off the compressed-chunk guard's refusal and
+    /// doubles <see cref="ContentFetchPacer"/>'s sleeps. The scheduler never passes it.
     /// </summary>
     public bool AllowCompressed { get; init; }
     public string? Upload { get; init; }
@@ -217,9 +192,8 @@ public sealed class ExportOptions
     public bool PlanFetchAll { get; init; }
 
     /// <summary>
-    /// `--procedure-plan-reuse off|shadow|on`: whether `procedure_plan` skips plan XML for a digest whose cached plan
-    /// was fetched less than 6 hours ago. Default shadow: decide and count, fetch everything. `--ignore-state` behaves
-    /// like off.
+    /// `--procedure-plan-reuse off|shadow|on`: whether `procedure_plan` skips plan XML for a digest whose cached plan was fetched
+    /// less than 6 hours ago. Shadow (the default) decides and counts but fetches everything. `--ignore-state` acts like off.
     /// </summary>
     public ProcedurePlanReuseMode ProcedurePlanReuse { get; init; } = ProcedurePlanReuseMode.Shadow;
 
@@ -230,10 +204,9 @@ public sealed class ExportOptions
     public QueryStoreSourceMode QueryStoreSource { get; init; } = QueryStoreSourceMode.Raw;
 
     /// <summary>
-    /// The Query Store family's lag setting: 3 (today's default), 2 or 1 (--query-store-lag-hours, or `families.query_store.lag_hours` in a config). Lag 3 and 2 make a window due 3 h / 2 h after its
-    /// start plus a 15-minute margin; lag 1 makes it due 1 h after its start plus a 45-minute margin. It sets the
-    /// open-window guard margin (<see cref="QueryStoreGuardMargin"/>) and the upper `collection_time` bound of the Query
-    /// Store read (<see cref="QueryStoreCollectionToUtc"/>).
+    /// The Query Store family's lag setting: 3 (default), 2 or 1 (--query-store-lag-hours, or `families.query_store.lag_hours`).
+    /// It sets the open-window guard margin (<see cref="QueryStoreGuardMargin"/>) and the upper `collection_time` bound of the
+    /// Query Store read (<see cref="QueryStoreCollectionToUtc"/>).
     /// </summary>
     public int QueryStoreLagHours { get; init; } = 3;
 
@@ -242,10 +215,8 @@ public sealed class ExportOptions
         lagHours == 1 ? TimeSpan.FromMinutes(45) : TimeSpan.FromMinutes((lagHours - 1) * 60 + 15);
 
     /// <summary>
-    /// The exclusive upper `collection_time` bound for the Query Store read: `--to` + 2 h for every lag. A run at lag 1, 2
-    /// or 3 happens at `--to` + 45 min, + 1 h 15 min or + 2 h 15 min at the earliest, so the read covers
-    /// `[window start, run time)` (the worst measured snapshot lag is To + 12 min); a bound beyond the run time reads
-    /// nothing extra, because those rows do not exist yet.
+    /// The exclusive upper `collection_time` bound for the Query Store read: `--to` + 2 h for every lag. The earliest run time at
+    /// any lag is `--to` + 45 min, so the read covers `[window start, run time)`, and a later bound reads nothing extra.
     /// </summary>
     public DateTime QueryStoreCollectionToUtc => ToUtc.AddHours(2);
 
@@ -522,10 +493,9 @@ public sealed class ExportOptions
         TryParseUtcMinute(text, out resultUtc) && resultUtc.Minute == 0;
 
     /// <summary>
-    /// Parses an ISO-8601 timestamp and requires it to land on a whole UTC minute (seconds and
-    /// sub-seconds zero). Whether a window off the hour is acceptable depends on the table set
-    /// (<see cref="SubHourTables"/>), because the hourly rollups' date_trunc('hour', ...) and the
-    /// midnight baselines would silently produce a partial, non-reproducible export.
+    /// Parses an ISO-8601 timestamp and requires a whole UTC minute (seconds and sub-seconds zero). Whether a window off the hour
+    /// is acceptable depends on the table set (<see cref="SubHourTables"/>), because date_trunc('hour', ...) rollups and midnight
+    /// baselines would produce a partial, non-reproducible export.
     /// </summary>
     public static bool TryParseUtcMinute(string text, out DateTime resultUtc)
     {
