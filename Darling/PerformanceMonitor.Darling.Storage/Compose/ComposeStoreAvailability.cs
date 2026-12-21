@@ -323,7 +323,7 @@ internal static class ComposeStoreAvailability
             var all = s_entries.GetOrCreateValue(postgres);
             lock (all)
             {
-                if (all.Probed && !CollectorCadence.IntervalElapsed(all.ProbedAtUtc, now, ReprobeInterval))
+                if (all.Probed && !CollectorCadence.IntervalElapsed(all.ProbedAtUtc, FreshNow(now, all.ProbedAtUtc, clock), ReprobeInterval))
                 {
                     return all.Answer;
                 }
@@ -335,6 +335,7 @@ internal static class ComposeStoreAvailability
         ProbeAnswer? stale = null;
         lock (entry)
         {
+            now = FreshNow(now, entry.ProbedAtUtc, clock);
             if (entry.Probed && !CollectorCadence.IntervalElapsed(entry.ProbedAtUtc, now, ReprobeInterval))
             {
                 return entry.Answer;
@@ -375,6 +376,11 @@ internal static class ComposeStoreAvailability
 
         return await shared.WaitAsync(cancellationToken);
     }
+
+    /// <summary>#12477: probes stamp under the entry's lock, so a stamp ahead of a <paramref name="now"/> read before the lock was
+    /// written after it; reread the clock so the answer's age is its true one. A stamp still ahead is a backwards step (#4732).</summary>
+    private static DateTime FreshNow(DateTime now, DateTime stampedAtUtc, Func<DateTime> clock)
+        => stampedAtUtc > now ? clock() : now;
 
     /// <summary>#10098: the entries a data source keeps for probes that measure a subset of the views, one per subset, apart from
     /// <see cref="s_entries"/> so a probe that left other floors unmeasured never shares a flight or a cached answer with a caller that reads them.</summary>

@@ -167,7 +167,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
     internal const int MaxObjectsPerRung = 40;
 
     private static string FilterText(string? host, int? hoursBack) =>
-        (host is null ? string.Empty : $" (service_host '{host}')") + (hoursBack is null ? string.Empty : $" (started in the last {hoursBack} hours)");
+        (host is null ? string.Empty : $" (service_host '{host}')") + (hoursBack is null ? string.Empty : $" (started in the last {CountText.Plural(hoursBack.Value, "hour")})");
 
     /// <summary>The objects one rung created, changed or dropped, for each start that applied it (#9438).</summary>
     private static async Task<string> ReadRungObjectsAsync(

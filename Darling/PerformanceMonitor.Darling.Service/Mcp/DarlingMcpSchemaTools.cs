@@ -458,7 +458,7 @@ public sealed class DarlingMcpSchemaTools
                     ?? DarlingMcpWindowNotice.FinishEmpty(
                         McpHelpers.Status(
                             "empty",
-                            $"No schema change was recorded in the {hours_back} hours ending {Utc(windowEnd)}"
+                            $"No schema change was recorded in the {CountText.Plural(hours_back, "hour")} ending {Utc(windowEnd)}"
                             + (database is null ? string.Empty : " for " + database)
                             + (include_baseline ? "." : ", apart from baseline versions (include_baseline lists them)."),
                             notice.AsHints()),
