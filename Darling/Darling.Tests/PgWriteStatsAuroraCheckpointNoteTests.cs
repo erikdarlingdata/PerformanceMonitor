@@ -129,7 +129,7 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
     /* ───────────────────────── fixtures ───────────────────────── */
 
     /// <summary>
-    /// Plants the same hour of one-minute rows for an Aurora and a stock target, reads both replies through the tool and hands over their roots.
+    /// Plants an hour of one-minute rows for an Aurora and a stock target (the stock rows also carry WAL counters), reads both replies through the tool and hands over their roots.
     /// <paramref name="withRestart"/> makes both series carry a postmaster restart half way through the window.
     /// </summary>
     private static async Task RunBothAsync(Action<JsonElement, JsonElement> assertReplies, bool withRestart = false)
@@ -155,8 +155,8 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, AuroraServerId, AuroraServerName, MonitoredEngineKind.AuroraPostgres, 16, ct);
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, StockServerId, StockServerName, MonitoredEngineKind.Postgres, 16, ct);
             var restartAtMinute = withRestart ? 30 : -1;
-            await PlantHeartbeatSeriesAsync(connection, AuroraServerId, AuroraServerName, seriesStart, minutes: 61, restartAtMinute, ct);
-            await PlantHeartbeatSeriesAsync(connection, StockServerId, StockServerName, seriesStart, minutes: 61, restartAtMinute, ct);
+            await PlantHeartbeatSeriesAsync(connection, AuroraServerId, AuroraServerName, seriesStart, minutes: 61, restartAtMinute, withWal: false, ct);
+            await PlantHeartbeatSeriesAsync(connection, StockServerId, StockServerName, seriesStart, minutes: 61, restartAtMinute, withWal: true, ct);
 
             var asOf = windowEnd.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
             using var aurora = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, AuroraServerName, 1, as_of: asOf));
@@ -180,11 +180,11 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
     /// <summary>
     /// One-minute <c>pg_write_stats</c> rows from <paramref name="start"/> for <paramref name="minutes"/> (both ends inclusive) in the
     /// shape an Aurora checkpointer view reports: a timed checkpoint a minute, a millisecond of write and sync time a minute, no buffers and
-    /// no WAL columns. <paramref name="restartAtMinute"/> below 0 stamps no postmaster start, so no restart is read into the window. From 0 up, the rows from that minute on
+    /// NULL WAL columns, unless <paramref name="withWal"/> plants rising WAL counters as a stock server carries. <paramref name="restartAtMinute"/> below 0 stamps no postmaster start, so no restart is read into the window. From 0 up, the rows from that minute on
     /// carry a postmaster start later than the rows before it, which is a restart between the two.
     /// </summary>
     private static async Task PlantHeartbeatSeriesAsync(
-        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, int restartAtMinute, CancellationToken ct)
+        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, int restartAtMinute, bool withWal, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_write_stats
@@ -196,7 +196,7 @@ INSERT INTO pg_write_stats
 SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4,
        500 + n, 1000, 1500 + n, n * 1.0, n * 1.0, 0, NULL,
        0, 0, 0, NULL, NULL, NULL,
-       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+       CASE WHEN $9 THEN n * 10 END, CASE WHEN $9 THEN n END, CASE WHEN $9 THEN n * 1000.0 END, NULL, NULL, NULL, NULL, NULL, NULL,
        CASE WHEN $6 < 0 THEN NULL WHEN n >= $6 THEN $8 ELSE $7 END
 FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 4_000_000L);
@@ -207,6 +207,7 @@ FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(restartAtMinute);
         command.Parameters.AddWithValue(start.AddDays(-3));
         command.Parameters.AddWithValue(start.AddMinutes(restartAtMinute).AddSeconds(-30));
+        command.Parameters.AddWithValue(withWal);
         await command.ExecuteNonQueryAsync(ct);
     }
 

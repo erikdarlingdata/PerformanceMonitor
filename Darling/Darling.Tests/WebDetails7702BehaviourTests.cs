@@ -186,6 +186,10 @@ public sealed class WebDetails7702BehaviourTests
 
         /* A not_collected status with no reason still says the WAL tiles are blank. */
         Assert.NotNull(notes[6]);
+
+        /* The below-14 reason (#12416) is cut at its first clause: the major stays, the detail after the comma does not. */
+        Assert.Contains("this server runs 12", notes[7], StringComparison.Ordinal);
+        Assert.DoesNotContain("cluster-wide", notes[7], StringComparison.Ordinal);
     }
 
     [Fact]
