@@ -334,7 +334,7 @@ public static class SqlBuilder
     /// Query Store's distinct (server_id, server_name, database_name, query_plan_hash) plan keys for the window. The
     /// collection_time bound is widened 2 hours past --to like <see cref="QueryStoreStatsRawSql"/> (a late snapshot of an
     /// interval that started just before --to can carry a key the window needs), and interval_start_time_utc gives the true
-    /// boundary. example_database_name/example_plan_id are the smallest (database_name, plan_id) pair for the key, and resolve
+    /// boundary. example_database_name/example_plan_id are the smallest (database_name, plan_id) pair for the key, and
     /// resolve one example plan through query_store_plan_map. server_id is kept for the plan_map lookup and never reaches the
     /// output file.
     /// </summary>
