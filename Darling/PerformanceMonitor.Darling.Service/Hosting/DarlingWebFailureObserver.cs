@@ -16,17 +16,10 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// The web host's one failure observer (#4276, W12): the FIRST middleware registered, ahead of response compression, the
-/// Host-allowlist guard, the method gate and the auth gate, so a throw from any of them is logged too. It replaces the #4276
-/// backstop that sat behind the gates and could not see them; a request still gets exactly one failure line, because the
-/// routes' own <see cref="DarlingWebFailureLog.Report(ILogger,string,long,Exception,System.Threading.CancellationToken)"/> calls tick the per-request tracking this
-/// reads, and a thrown exception is reported here only when nothing reported it first.
-///
-/// <para>It decides nothing about a request before <c>next</c> runs (no refusal, no write), so putting it ahead of the Host guard
-/// adds no unauthenticated surface: what it logs after the fact is the path, the status and the elapsed time, plus the server the
-/// read named, sanitized (<see cref="DarlingWebFailureLog.RouteOf"/>). A client that closed the page is not a failure and is not
-/// logged, and nothing is written to a caller who is gone. Context: two <c>/api/read</c> 503s on a real host left no line and no
-/// code path was found; this is how the next one is caught.</para>
+/// The web host's failure observer (#4276): registered first so a throw from the Host guard, method gate or auth gate is logged too.
+/// A request gets one failure line: a route's own <see cref="DarlingWebFailureLog.Report(ILogger,string,long,Exception,System.Threading.CancellationToken)"/>
+/// ticks the per-request tracking, and a thrown exception is reported here only when nothing reported it first.
+/// It decides nothing before <c>next</c> runs, so it adds no unauthenticated surface. A caller that closed the page is not logged.
 /// </summary>
 internal sealed class DarlingWebFailureObserver
 {
@@ -48,10 +41,8 @@ internal sealed class DarlingWebFailureObserver
     }
 
     /// <summary>
-    /// #5678: true when the request's caller has gone and the exception in flight is therefore not the service's failure to report:
-    /// the request token has fired. The token decides, not the exception's type, so every type the old filter swallowed (an
-    /// OperationCanceledException, an IOException, and so a BadHttpRequestException, which derives from IOException and was
-    /// swallowed here before its own arm) is still swallowed, and so is the NpgsqlException a connect timeout throws.
+    /// #5678: true when the caller has gone, so the exception in flight is not the service's failure to report. The request token
+    /// decides, not the exception type: an OperationCanceledException, an IOException (and BadHttpRequestException) and a connect-timeout NpgsqlException are all swallowed.
     /// </summary>
     internal static bool IsCallerGone(CancellationToken requestAborted) => requestAborted.IsCancellationRequested;
 

@@ -16,33 +16,21 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Where the retention pass's adopt step is in each liveness table, and how it is sized. The adopt step gives a row with
-/// no liveness row one (<see cref="PerformanceMonitor.Darling.Storage.LivenessAdoptSlice"/>), in keyset slices of the
-/// table's key, for at most <see cref="Budget"/> of slice run time per table per pass. A pass that stops on that budget
-/// leaves its cursor here, and the next pass goes on from it, so the whole key is covered over several passes. A pass that
-/// reaches the end of the keys clears the cursor, and the next one starts at the first key again, unless the cycle adopted
-/// nothing and the table rests.
+/// Where the retention pass's adopt step is in each liveness table. The step gives a row with no liveness row one
+/// (<see cref="PerformanceMonitor.Darling.Storage.LivenessAdoptSlice"/>), in keyset slices, for at most <see cref="Budget"/>
+/// per table per pass. A pass stopped by the budget leaves its cursor, and the next pass goes on from it.
 ///
-/// <para>The worker owns one and hands it to every pass. Its cursors are also kept in the store, in
-/// <c>collect.collector_state</c> under the fleet server id (<see cref="CursorStateCollectorName"/>, state key the liveness
-/// table), so a restart goes on from the key the last finished pass stopped at. On a large store one pass covers a small
-/// part of the key, and the service restarts at every install, so a cursor kept in memory alone would start over at the
-/// first key each time and never reach the end. A pass cut short by a service stop writes no cursor, so its slices are run
-/// again after the restart. A cursor that cannot be read back, or that does not fit the table's key, starts that table at
-/// its first key, and a cursor that cannot be written is tried again by the next pass. Neither fails the table.</para>
+/// <para>Cursors are also kept in <c>collect.collector_state</c> (<see cref="CursorStateCollectorName"/>) so a restart
+/// continues: the service restarts at every install, and an in-memory cursor would never get past the first keys on a large
+/// store. A cursor that cannot be read or does not fit the key starts the table over. A cursor that cannot be written is
+/// retried next pass. Neither fails the table.</para>
 ///
-/// <para>A cycle is the run of passes from the first key to the end of the keys. It counts the rows it adopted across all
-/// of its passes, and that count is kept with the cursor, so a restart keeps it too. A cycle that adopted a row is followed
-/// by the next cycle at once: the row was written with the insert trigger off, and so may others behind the cursor. A cycle
-/// that adopted nothing is followed by a rest of <see cref="DefaultRest"/>: the time the cycle ended is kept in the
-/// cursor's row in place of a cursor, and no pass of that table runs a slice until the rest is over. A rest that cannot be
-/// read back is no rest, and a rest that cannot be written is tried again by the next pass.</para>
+/// <para>A cycle is the run of passes from the first key to the end. A cycle that adopted a row is followed at once by
+/// another, since the row was written with the insert trigger off and others may sit behind the cursor. A cycle that adopted
+/// nothing rests for <see cref="DefaultRest"/>, kept in the cursor's row.</para>
 ///
-/// <para>A slice that runs into its command timeout halves the next slice of that table, down to
-/// <see cref="SliceKeysFloor"/>, and a slice that finishes in under a quarter of the timeout doubles it, up to
-/// <see cref="SliceKeys"/>. The size is kept here from pass to pass, in memory only: a restart starts every table at
-/// <see cref="SliceKeys"/> again, and a store that needs small slices times its way back down, one timed-out slice per
-/// halving.</para>
+/// <para>A slice that times out halves the next slice, down to <see cref="SliceKeysFloor"/>. One under a quarter of the
+/// timeout doubles it, up to <see cref="SliceKeys"/>. The size is memory only, so a restart starts at <see cref="SliceKeys"/>.</para>
 /// </summary>
 public sealed class LivenessAdoptState
 {
@@ -68,13 +56,9 @@ public sealed class LivenessAdoptState
     internal const string CursorStateCollectorName = "retention_liveness_adopt";
 
     /// <summary>
-    /// How long a table rests after a cycle that adopted no row, before its next cycle starts. A cycle reads both primary keys
-    /// of the table from end to end, and a row is without a liveness row only when it was written with the insert trigger off
-    /// (a restore that disables triggers, a session in replica mode), which is rare, so a cycle between two such writes finds
-    /// nothing and costs the store a full read of two large indexes. A row written with the trigger off during a rest is
-    /// adopted within the rest plus one cycle, and until then the prune cannot see it, so it is only kept longer than its
-    /// retention and nothing is lost. A week keeps that delay short against the retention, and a cycle that adopted a row
-    /// starts the next cycle at once, so one such write is followed up without waiting out a rest.
+    /// How long a table rests after a cycle that adopted nothing. A cycle reads two large primary keys end to end, and a row lacks
+    /// a liveness row only when written with the insert trigger off (restore, replica mode). Until adopted, the prune keeps such a
+    /// row longer than its retention and loses nothing.
     /// </summary>
     internal static readonly TimeSpan DefaultRest = TimeSpan.FromDays(7);
 
@@ -89,10 +73,8 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// The sizes and the clocks are a test's to set, so a live test covers several passes, a shrunk slice with a table of
-    /// a few rows, and a rest of days without waiting. <paramref name="secondsClock"/> measures a slice's run time and
-    /// <paramref name="utcClock"/> dates a rest. The worker uses the parameterless constructor, which keeps its cursors in
-    /// the store. Any other state keeps them in memory only unless <paramref name="keepsCursorInStore"/> says otherwise.
+    /// A test sets the sizes and clocks, so a live test covers several passes and a rest of days without waiting.
+    /// The worker uses the parameterless constructor, which keeps cursors in the store.
     /// </summary>
     internal LivenessAdoptState(
         int sliceKeys, int sliceKeysFloor, TimeSpan budget, int sliceTimeoutSeconds, Func<double>? secondsClock = null,
@@ -165,9 +147,8 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// When the rest of <paramref name="livenessTable"/> is over, or null when the table is not resting: its last cycle
-    /// adopted a row or it has none, or the rest is over. A rest dated after now is not a rest, because a clock that went
-    /// back, or a value that is not a time this host wrote, must not keep a table from its cycle.
+    /// When the rest of <paramref name="livenessTable"/> is over, or null when it is not resting. A rest dated after now is no rest,
+    /// since a clock that went back or a foreign value must not keep a table from its cycle.
     /// </summary>
     internal DateTime? RestEndsUtc(string livenessTable)
     {
@@ -205,9 +186,8 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// The cursor's text form for <c>collect.collector_state</c>: a JSON array with one tagged string per key column
-    /// (<c>x:</c> hex bytes, <c>i:</c> integer, <c>l:</c> bigint, <c>s:</c> text). An empty string is no cursor. Null when a
-    /// key value has a type this form does not hold, and then the cursor is not written.
+    /// The cursor's text form for <c>collect.collector_state</c>: a JSON array of tagged strings per key column
+    /// (<c>x:</c> hex, <c>i:</c> int, <c>l:</c> bigint, <c>s:</c> text). Empty is no cursor. Null for an unsupported key type.
     /// </summary>
     internal static string? EncodeCursor(IReadOnlyList<object>? cursor)
     {
@@ -247,16 +227,11 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// The text <see cref="DecodeProgress"/> reads back, for the cursor's row in <c>collect.collector_state</c>. A table
-    /// at its first key holds an empty string, a table part way through a cycle that has adopted nothing holds its cursor as
-    /// <see cref="EncodeCursor"/> writes it, and a cycle that has adopted rows adds one last part, <c>a:</c> and the count.
-    /// A resting table holds one part, <c>r:</c> and the time its last cycle ended as a round-trip UTC time. Null when a key
-    /// value has a type the form does not hold, and then nothing is written.
+    /// The text <see cref="DecodeProgress"/> reads back. An empty string is the first key, a cycle that adopted rows adds a last
+    /// part <c>a:</c> and the count, and a rest is one part <c>r:</c> and the round-trip UTC end time. Null for an unsupported key type.
     ///
-    /// <para>An older build reads the cursor with <see cref="DecodeCursor"/> alone, which takes exactly one part per key
-    /// column, each with a tag it knows. The last part of a cycle that adopted rows, and the part of a rest, fail that, so an
-    /// older build reads them as no cursor and starts the table at its first key, which is no rest and the cycle the older
-    /// build always ran. A cursor of a cycle that adopted nothing is the older form as it was.</para>
+    /// <para>An older build reads only <see cref="DecodeCursor"/>, which rejects the adopted and rest parts and so starts the table at
+    /// its first key, which is what that build always did.</para>
     /// </summary>
     internal static string? EncodeProgress(AdoptProgress progress)
     {
@@ -431,10 +406,8 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// Records a slice that ran: the cursor moves to <paramref name="upperKey"/>, or back to the first key when it is null
-    /// (the slice reached the end of the keys), <paramref name="adopted"/> joins the rows its cycle has adopted, and the next
-    /// slice is sized by how long this one took. A slice that reaches the end of the keys ends the cycle: the table rests
-    /// from now when the cycle adopted nothing, and its next cycle starts at the next pass when it adopted a row.
+    /// Records a slice that ran: the cursor moves to <paramref name="upperKey"/>, or to the first key when null (end of keys).
+    /// Reaching the end ends the cycle: a rest if nothing was adopted, else the next cycle starts at the next pass.
     /// </summary>
     internal void NoteSliceRan(string livenessTable, IReadOnlyList<object>? upperKey, double sliceSeconds, long adopted = 0)
     {
@@ -481,10 +454,8 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// The size of the slice after one of <paramref name="sliceKeys"/> keys: half after a timeout, double after a slice that
-    /// took under a quarter of <paramref name="sliceTimeoutSeconds"/>, the same otherwise, within
-    /// [<paramref name="floor"/>, <paramref name="ceiling"/>]. A quarter, so a slice twice the size still finishes in under
-    /// half the timeout at the same rate.
+    /// The next slice size: half after a timeout, double after a slice under a quarter of <paramref name="sliceTimeoutSeconds"/>
+    /// (so twice the size still finishes in half the timeout), else the same, within [<paramref name="floor"/>, <paramref name="ceiling"/>].
     /// </summary>
     internal static int NextSliceKeys(int sliceKeys, bool timedOut, double sliceSeconds, int sliceTimeoutSeconds, int floor, int ceiling)
     {
@@ -513,9 +484,8 @@ public sealed class LivenessAdoptState
     }
 
     /// <summary>
-    /// Where the adopt of one liveness table is: the cursor of the cycle under way (null at the first key), the rows that
-    /// cycle has adopted so far, and when its last cycle ended with nothing adopted, while the table rests (null otherwise).
-    /// A table that rests has no cursor and no adopted rows.
+    /// Where one liveness table's adopt is: the cursor (null at the first key), the rows adopted this cycle, and when the last
+    /// empty cycle ended while the table rests. A resting table has no cursor and no adopted rows.
     /// </summary>
     internal sealed record AdoptProgress(IReadOnlyList<object>? Cursor, long CycleAdopted, DateTime? RestStartedUtc)
     {

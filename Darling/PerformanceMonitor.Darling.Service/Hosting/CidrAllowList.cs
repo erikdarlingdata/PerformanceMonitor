@@ -16,41 +16,28 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// #5288: the parsed form of <c>mcp.network.allowFrom</c> / <c>web.network.allowFrom</c> — one CIDR or a LIST
-/// of them. The config property stays a <c>string?</c> (every consumer keeps compiling, and a JSON array is
-/// joined with <c>,</c> by <see cref="CidrListJsonConverter"/>), and THIS type is the one parser: the bind
-/// ladder (<see cref="DarlingHostBinding.ResolveBind"/>), the in-app gate
-/// (<see cref="DarlingHostBinding.IsRemoteAddressAllowed"/>) and both hosts' start-up all read the list through
-/// <see cref="TryParse"/>, so what the ladder validates is exactly what the gate enforces.
+/// #5288: the parsed form of <c>mcp.network.allowFrom</c> / <c>web.network.allowFrom</c>, one CIDR or a list of them. The config
+/// property stays a <c>string?</c> (a JSON array is joined with <c>,</c> by <see cref="CidrListJsonConverter"/>) and this is the
+/// one parser, so the bind ladder (<see cref="DarlingHostBinding.ResolveBind"/>), the in-app gate
+/// (<see cref="DarlingHostBinding.IsRemoteAddressAllowed"/>) and start-up all enforce what was validated.
 ///
-/// <para>The text is split on <c>,</c> and each entry is trimmed. An EMPTY entry (a trailing comma, <c>,,</c>,
-/// a blank array element) is refused rather than skipped: a hand-edit that leaves one behind is a typo worth
-/// failing loudly on, and a silently narrower or wider list is the wrong way to find out. Each entry must be
-/// CIDR form (<c>/32</c> or <c>/128</c> for one address, exactly as before the list existed), parsed by
-/// <c>IPNetwork.TryParse</c>, which MASKS host bits rather than refusing them:
-/// <c>192.168.1.5/24</c> is accepted as <c>192.168.1.0/24</c>, and <see cref="ToString"/> (and so the start
-/// line) shows the masked form, which is how a masked entry becomes visible. Duplicates (after masking) are
-/// dropped and the first-seen order is kept.</para>
+/// <para>The text is split on <c>,</c> and each entry trimmed. An empty entry (trailing comma, <c>,,</c>) is refused rather than
+/// skipped, so a hand-edit typo fails loudly. Each entry must be CIDR form (<c>/32</c> or <c>/128</c> for one address), parsed by
+/// <c>IPNetwork.TryParse</c>, which masks host bits: <c>192.168.1.5/24</c> becomes <c>192.168.1.0/24</c> and
+/// <see cref="ToString"/> shows the masked form. Duplicates after masking are dropped, first-seen order kept.</para>
 ///
-/// <para><b>An address must be spelled the plain way</b> (<see cref="IsPlainCidrText"/>): an IPv4 address, or the
-/// dotted tail of an IPv6 one, is exactly four decimal numbers 0-255 with no leading zero, and an IPv6 zone
-/// index (<c>%</c>) is refused, so the range written is the range enforced and opened in the firewall.
-/// <c>IPNetwork.TryParse</c> alone also takes the inet_aton spellings (<c>192.168.010.0/24</c> reads as
-/// <c>192.168.8.0/24</c> because a leading zero is octal, <c>0x0A.0.0.0/8</c> as <c>10.0.0.0/8</c>, <c>10/8</c>
-/// as <c>0.0.0.0/8</c>); those are refused. The text is checked as written, BEFORE masking, so
-/// <c>192.168.1.5/24</c> still parses.</para>
+/// <para><b>An address must be spelled the plain way</b> (<see cref="IsPlainCidrText"/>): four decimal numbers 0-255 with no
+/// leading zero, and no IPv6 zone index (<c>%</c>), so the range written is the range enforced. <c>IPNetwork.TryParse</c> alone
+/// takes inet_aton spellings (<c>192.168.010.0/24</c> reads as <c>192.168.8.0/24</c>, <c>10/8</c> as <c>0.0.0.0/8</c>). The text
+/// is checked as written, before masking.</para>
 ///
-/// <para><b>An IPv4-mapped IPv6 entry (<c>::ffff:10.0.0.0/104</c>) is refused.</b> <c>IPNetwork.Parse</c>
-/// accepts it, but <see cref="DarlingHostBinding.IsRemoteAddressAllowed"/> maps a mapped REMOTE to IPv4 before
-/// it tests the list, so a mapped entry can never match anything — dead config the family rule exists to
-/// refuse loudly.</para>
+/// <para><b>An IPv4-mapped IPv6 entry (<c>::ffff:10.0.0.0/104</c>) is refused.</b>
+/// <see cref="DarlingHostBinding.IsRemoteAddressAllowed"/> maps a mapped remote to IPv4 before testing the list, so such an entry
+/// could never match.</para>
 ///
-/// <para><b><c>default(CidrAllowList)</c> is EMPTY and admits nobody</b> (<see cref="Contains"/> is false,
-/// <see cref="ToString"/> is empty). That is the opposite of <c>default(IPNetwork)</c>, which is
-/// <c>0.0.0.0/0</c> and admits every IPv4 address, so the implicit conversion from <see cref="IPNetwork"/>
-/// below carries a REAL network only: no <c>IPNetwork</c> default may reach it, which is why every former
-/// <c>IPNetwork allowedCidr = default</c> is now <c>CidrAllowList allowedCidr = default</c>. Loopback is not a
-/// list matter: <see cref="DarlingHostBinding.IsRemoteAddressAllowed"/> admits it before it asks the list.</para>
+/// <para><b><c>default(CidrAllowList)</c> is empty and admits nobody</b>, unlike <c>default(IPNetwork)</c>, which is
+/// <c>0.0.0.0/0</c>. The implicit conversion from <see cref="IPNetwork"/> therefore carries a real network only. Loopback is
+/// admitted by <see cref="DarlingHostBinding.IsRemoteAddressAllowed"/> before it asks the list.</para>
 /// </summary>
 internal readonly struct CidrAllowList
 {
@@ -66,10 +53,9 @@ internal readonly struct CidrAllowList
     internal int Count => _entries?.Length ?? 0;
 
     /// <summary>
-    /// Parses <paramref name="text"/> (one CIDR, or CIDRs separated by commas) per the rules on the type.
-    /// Null, empty, whitespace-only, an empty entry, a non-CIDR entry (including a bare address with no prefix),
-    /// an address not spelled the plain way (<see cref="IsPlainCidrText"/>) and an IPv4-mapped IPv6 entry all
-    /// return false with <paramref name="list"/> left at <c>default</c>. Never throws.
+    /// Parses <paramref name="text"/> (one CIDR, or CIDRs separated by commas) per the rules on the type. Null, empty, an empty
+    /// entry, a bare address, a non-plain address or an IPv4-mapped IPv6 entry returns false with <paramref name="list"/> left at
+    /// <c>default</c>. Never throws.
     /// </summary>
     internal static bool TryParse(string? text, out CidrAllowList list)
     {
@@ -103,16 +89,12 @@ internal readonly struct CidrAllowList
     }
 
     /// <summary>
-    /// #5288: true when the ONE entry <paramref name="cidr"/> (<c>address/prefix</c>, already trimmed) spells its
-    /// address the plain way. The text before the LAST <c>/</c> is checked as written, BEFORE any masking, so
-    /// <c>192.168.1.5/24</c> is plain (the parser masks it to <c>192.168.1.0/24</c> afterwards). An IPv4 address,
-    /// or the dotted tail of an IPv6 address (<c>64:ff9b::192.0.2.33/96</c>), must be exactly four decimal
-    /// numbers 0-255 with no leading zero. An IPv6 address with no dotted tail is hex groups only and has no
-    /// second reading. Any <c>%</c> (an IPv6 zone index) is false.
+    /// #5288: true when the one entry <paramref name="cidr"/> (<c>address/prefix</c>, trimmed) spells its address the plain way.
+    /// The text before the last <c>/</c> is checked as written, before masking. An IPv4 address or the dotted tail of an IPv6
+    /// address must be four decimal numbers 0-255 with no leading zero. Any <c>%</c> (an IPv6 zone index) is false.
     ///
-    /// <para>This is shared by <see cref="TryParse"/> and the store's single-CIDR check
-    /// (<c>DarlingManagedPostgres.ResolveNetworkExposure</c>, which feeds <c>pg_hba.conf</c>). It does not
-    /// replace <c>IPNetwork.TryParse</c>: call it on an entry that parser already accepted. Pure; never throws.</para>
+    /// <para>Shared by <see cref="TryParse"/> and the store's single-CIDR check (<c>DarlingManagedPostgres.ResolveNetworkExposure</c>,
+    /// which feeds <c>pg_hba.conf</c>). Call it on an entry <c>IPNetwork.TryParse</c> already accepted.</para>
     /// </summary>
     internal static bool IsPlainCidrText(string cidr)
     {
@@ -178,8 +160,7 @@ internal readonly struct CidrAllowList
     }
 
     /// <summary>
-    /// <see cref="TryParse"/> for a caller that has ALREADY validated the text (the hosts, after
-    /// <see cref="DarlingHostBinding.ResolveBind"/> answered network mode): throws
+    /// <see cref="TryParse"/> for text already validated by <see cref="DarlingHostBinding.ResolveBind"/>: throws
     /// <see cref="FormatException"/> instead of returning false.
     /// </summary>
     internal static CidrAllowList Parse(string text)
@@ -241,15 +222,13 @@ internal readonly struct CidrAllowList
 }
 
 /// <summary>
-/// #5288: reads <c>allowFrom</c> from darling.json as a JSON string (one CIDR, or CIDRs separated by commas) OR a
-/// JSON array of strings, and hands the config property one <c>string?</c> either way: an array is joined with
-/// <c>,</c> (no spaces). The converter validates SHAPE only — it never parses a CIDR, so
-/// <see cref="CidrAllowList.TryParse"/> stays the one parser and a bad entry degrades the listener through the
-/// bind ladder (<c>AllowFromInvalid</c>, Critical, loopback-only) instead of failing the whole config load.
+/// #5288: reads <c>allowFrom</c> from darling.json as a JSON string or an array of strings and hands the config property one
+/// <c>string?</c>, joining an array with <c>,</c>. It checks shape only and never parses a CIDR, so
+/// <see cref="CidrAllowList.TryParse"/> stays the one parser and a bad entry degrades the listener through the bind ladder
+/// (<c>AllowFromInvalid</c>, Critical, loopback-only) instead of failing the config load.
 ///
-/// <para>Any other shape throws <see cref="JsonException"/>, which is what a non-string <c>allowFrom</c> already
-/// did: a number or object, or an array holding a non-string element (a number, <c>null</c>, a nested array).
-/// A JSON <c>null</c> is a null <c>allowFrom</c>, as before.</para>
+/// <para>Any other shape throws <see cref="JsonException"/>: a number, an object, or an array holding a non-string element.
+/// A JSON <c>null</c> is a null <c>allowFrom</c>.</para>
 /// </summary>
 internal sealed class CidrListJsonConverter : JsonConverter<string?>
 {

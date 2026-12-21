@@ -15,10 +15,8 @@ using static PerformanceMonitor.Common.DeadlockGraphProcessParser;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The per-process rows of one deadlock graph for <c>get_deadlock_detail</c>: the same rows the desktop
-/// viewer's Deadlocks grid shows, produced by the same shared walk (<see cref="DeadlockGraphProcessParser"/>)
-/// so the browser never parses the XML. A value the graph did not carry is left off the row rather than
-/// sent as an empty string.
+/// The per-process rows of one deadlock graph for <c>get_deadlock_detail</c>, from the same shared walk
+/// (<see cref="DeadlockGraphProcessParser"/>) as the viewer's Deadlocks grid. A value the graph did not carry is left off the row.
 /// </summary>
 public static class DarlingDeadlockProcessRows
 {

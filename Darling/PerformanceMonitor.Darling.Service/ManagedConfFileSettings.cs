@@ -12,10 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One row of PostgreSQL's <c>pg_file_settings</c> as Step A's verification needs it (#4336): the
-/// file and line the setting was found on (null when the row itself represents a parse error not tied to a
-/// resolved assignment), the setting's name, the raw value text as the file carries it, whether this row is
-/// the one actually in force (<c>applied</c>), and an error message when PostgreSQL rejected the line outright.
+/// One row of <c>pg_file_settings</c> (#4336). <c>SourceFile</c> and <c>SourceLine</c> are null for a parse error
+/// not tied to a resolved assignment. <c>Applied</c> marks the row in force, <c>Error</c> a line PostgreSQL rejected.
 /// </summary>
 internal readonly record struct FileSettingRow(
     string? SourceFile,
@@ -27,36 +25,20 @@ internal readonly record struct FileSettingRow(
 
 internal static class ManagedConfFileSettings
 {
-    /// <summary>
-    /// The query Step A's snapshot delegate runs, both before and after the two-step write: every row
-    /// <c>pg_file_settings</c> reports, re-parsed from the files on disk at query time with no reload or
-    /// restart required.
-    /// </summary>
+    /// <summary>Every <c>pg_file_settings</c> row, re-parsed from disk at query time (no reload needed).</summary>
     internal const string SnapshotSql =
         "SELECT sourcefile, sourceline, name, setting, applied, error FROM pg_file_settings";
 
     /// <summary>
-    /// Compares a <paramref name="before"/> snapshot (taken while the OLD conf is still in force) against an
-    /// <paramref name="after"/> snapshot (taken once both new files are written) for Step A's verification:
-    /// the migration must never change a value (design goal, #4215/#4336). Names are compared
-    /// case-insensitively (PostgreSQL's own GUC names are); <c>sourcefile</c> and <c>sourceline</c> are
-    /// ignored entirely — a setting's line moving (v1-v15's blocks collapsing into one included file, an
-    /// operator line moving below the include) is exactly what this migration is FOR, not a mismatch.
-    ///
-    /// <para>Only <c>applied</c> rows are compared for value equality: for every name that has an applied row
-    /// in EITHER snapshot, the applied setting text (raw, unescaped) must be identical in both — a name
-    /// applied in one snapshot and absent from the other's applied rows is itself a mismatch (rule: "no name
-    /// silently starts or stops being the one in force").</para>
-    ///
-    /// <para>An error row present in <paramref name="before"/> is not a mismatch by itself when the SAME name
-    /// still carries an error row in <paramref name="after"/> — a pre-existing bad line the migration did not
-    /// touch stays exactly as broken as it always was. A NEW error row in <paramref name="after"/> — a name
-    /// with no error row in <paramref name="before"/> that gained one — is always a mismatch: Step A must
-    /// never make a previously-clean setting start failing to parse.</para>
-    ///
-    /// <para><paramref name="allowedAdditions"/> names settings the migration itself adds: a name with no
-    /// applied row in <paramref name="before"/> whose applied row in <paramref name="after"/> carries exactly
-    /// the given value is not a mismatch. Any other value, and any name not in the map, still is.</para>
+    /// Compares the <paramref name="before"/> snapshot (old conf in force) with <paramref name="after"/> (both new
+    /// files written): the migration must never change a value (#4215, #4336). Names compare case-insensitively
+    /// and source file and line are ignored, since lines moving is the point of the migration.
+    /// <para>Only <c>applied</c> rows compare for value. A name applied in one snapshot and absent from the other's
+    /// applied rows is a mismatch.</para>
+    /// <para>An error row in <paramref name="before"/> is fine if the same name still has one in <paramref name="after"/>.
+    /// A new error row in <paramref name="after"/> is always a mismatch.</para>
+    /// <para><paramref name="allowedAdditions"/> names settings the migration adds: a name with no applied row before
+    /// and exactly the given value after is not a mismatch.</para>
     /// </summary>
     internal static (bool Match, IReadOnlyList<string> Mismatches) Compare(
         IReadOnlyList<FileSettingRow> before,

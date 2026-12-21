@@ -23,13 +23,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The current-config snapshot MCP tools — get_server_config, get_database_config, get_trace_flags — served
-/// over Darling's Postgres store, the same names Lite exposes. Where the sibling
-/// <see cref="DarlingMcpConfigHistoryTools"/> diffs config snapshots into a CHANGE history (empty on a stable
-/// server), these answer "what is it set to RIGHT NOW" — the most recent capture per server, via the
-/// <see cref="DarlingCurrentConfigReader"/> latest-snapshot reads (<c>MAX(capture_time)</c> over the config
-/// passthrough views). All STORED reads (no live monitored-server hit); each tool body mirrors Lite's
-/// <c>McpConfigTools</c> field-for-field so an MCP client sees one consistent product across the SKUs.
+/// The current-config snapshot tools (<c>get_server_config</c>, <c>get_database_config</c>, <c>get_trace_flags</c>) over Darling's store, the
+/// names Lite exposes. They answer "what is it set to right now" from the latest capture per server
+/// (<see cref="DarlingCurrentConfigReader"/>), where <see cref="DarlingMcpConfigHistoryTools"/> diffs snapshots. All are stored reads,
+/// and each body mirrors Lite's <c>McpConfigTools</c> field for field.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpConfigTools
@@ -89,10 +86,8 @@ public sealed class DarlingMcpConfigTools
         GetDatabaseConfig(postgres, server_name, DatabaseFilter.One(database_name), cancellationToken);
 
     /// <summary>
-    /// The same read over a SET of databases (#5245). The MCP tool passes <see cref="DatabaseFilter.One"/> of its one
-    /// <c>database_name</c> and the web route passes the repeated keys (#5244). <b>A whitespace-only name now means every database</b>
-    /// (it used to filter to nothing); any other name is matched as before, ignoring case, and a list matches any name in it.
-    /// "Nothing collected" is judged on the whole snapshot, before the filter.
+    /// The same read over a SET of databases (#5245; the web route passes repeated keys, #5244). A whitespace-only name means every database.
+    /// Other names match ignoring case, and a list matches any name in it. "Nothing collected" is judged on the whole snapshot, before the filter.
     /// </summary>
     internal static async Task<string> GetDatabaseConfig(
         NpgsqlDataSource postgres,
