@@ -12,36 +12,32 @@ using System.Globalization;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// When the Running Jobs surfaces (the Lite and Darling Viewer tabs, the MCP tool and the web page they feed) may still call a
-/// stored snapshot "running now". The alert read already decides this for the long-running-job alert (#1812): a snapshot older than
-/// <see cref="AnomalousJobsResult.MaxSnapshotAge"/> at the server's effective running_jobs cadence is no evidence of anything
-/// current. The display reads use the same bound, because the snapshot is written only while a job runs: after a server goes
-/// offline, the msdb login is lost or the collector is switched off, the newest snapshot stays the newest forever and a job read
-/// as running for days (31 hours on the reported store) that ended long before. Without the bound only the latest SUCCESSFUL
-/// run decided, and a run that stored rows followed by nothing but failed runs (or no runs) never changed that answer.
+/// When the Running Jobs surfaces (Lite and Darling Viewer tabs, the MCP tool and the web page) may still call a
+/// stored snapshot "running now". A snapshot older than <see cref="AnomalousJobsResult.MaxSnapshotAge"/> at the
+/// effective running_jobs cadence is no evidence of anything current (#1812). The snapshot is written only while a
+/// job runs, so after a server goes offline, the msdb login is lost or the collector is switched off, the newest
+/// snapshot stays newest forever and a long-ended job reads as running.
 /// </summary>
 public static class RunningJobsCurrency
 {
     /// <summary>
-    /// The oldest collection time still counted as current at <paramref name="nowUtc"/>: the same
-    /// <see cref="AnomalousJobsResult.MaxSnapshotAge"/> rule the alert read applies (three missed cycles at
-    /// <paramref name="cadenceMinutes"/>, floored at 10 minutes), a snapshot AT the cutoff still current.
+    /// The oldest collection time still counted as current: <see cref="AnomalousJobsResult.MaxSnapshotAge"/>
+    /// (three missed cycles at <paramref name="cadenceMinutes"/>, floored at 10 minutes) before <paramref name="nowUtc"/>.
+    /// A snapshot AT the cutoff is still current.
     /// </summary>
     public static DateTime Cutoff(DateTime nowUtc, int cadenceMinutes)
         => nowUtc - AnomalousJobsResult.MaxSnapshotAge(cadenceMinutes);
 
     /// <summary>
-    /// The last good collection when it is older than <paramref name="cutoffUtc"/> (collection is not current), otherwise null.
-    /// A store that holds no collection at all (<paramref name="lastGoodCollectionUtc"/> null) has nothing to call stale:
-    /// the other empty-state notes (not collected, no access) say why it is empty.
+    /// The last good collection when it is older than <paramref name="cutoffUtc"/>, otherwise null.
+    /// A store with no collection (<paramref name="lastGoodCollectionUtc"/> null) has nothing to call stale.
     /// </summary>
     public static DateTime? NotCurrentSince(DateTime? lastGoodCollectionUtc, DateTime cutoffUtc)
         => lastGoodCollectionUtc is DateTime last && last < cutoffUtc ? last : null;
 
     /// <summary>
-    /// The note shown where the jobs would be when collection is not current. <paramref name="formatTime"/> words the last good
-    /// collection's instant the way the page words its other times (#8307: the tab's selected time mode); without it the note names
-    /// the UTC instant, as the MCP tools do.
+    /// The note shown where the jobs would be when collection is not current. <paramref name="formatTime"/> words the
+    /// last good collection's instant like the page's other times (#8307). Without it the note names the UTC instant.
     /// </summary>
     public static string NotCurrentNote(DateTime lastGoodCollectionUtc, Func<DateTime, string>? formatTime = null)
     {

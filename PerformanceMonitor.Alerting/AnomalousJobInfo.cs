@@ -13,10 +13,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// A currently-running SQL Agent job whose duration exceeds the anomaly threshold (Nx its
-/// historical average), used by the long-running-job alert.
-/// Canonical shared copy (Phase-5 A0) — Lite and the Dashboard previously carried member-identical
-/// local twins; both apps now alias this type via a global using so call sites are unchanged.
+/// A running SQL Agent job whose duration exceeds the anomaly threshold (Nx its historical average), used by the
+/// long-running-job alert. Shared by Lite and the Dashboard through a global using.
 /// </summary>
 public class AnomalousJobInfo
 {
@@ -35,21 +33,16 @@ public class AnomalousJobInfo
 
     /// <summary>
     /// When the run started, on the MONITORED SERVER's own clock. <c>running_jobs.start_time</c> is
-    /// <c>ja.start_execution_date</c>, which <c>RunningJobsCollector</c> confirms local by taking the
-    /// running duration as <c>DATEDIFF(SECOND, ja.start_execution_date, GETDATE())</c> — a local-vs-local
-    /// subtraction — and which the collector stores unconverted.
+    /// <c>ja.start_execution_date</c>, stored unconverted by <c>RunningJobsCollector</c>.
     /// </summary>
     public DateTime StartTime { get; set; }
 
     /// <summary>
-    /// The monitored server's collected UTC offset in minutes (negative west of UTC), carried on the row
-    /// so <see cref="StartTimeUtc"/> can state <see cref="StartTime"/> in the frame the alert body and
-    /// <c>alert_time</c> share. Null when the store holds no offset for the server, which leaves the
-    /// instant unconvertible rather than assumed.
-    /// <para>Carried rather than de-skewed in the read's own SQL, which is what the MCP and grid reads do:
-    /// those take <c>COALESCE(utc_offset_minutes, 0)</c> and so hand back an unknown offset as UTC, and a
-    /// notification has no neighbouring column for a reader to catch that against. Keeping both the raw
-    /// instant and the offset is what lets the body say "server clock, offset not collected" instead.</para>
+    /// The monitored server's collected UTC offset in minutes (negative west of UTC), so <see cref="StartTimeUtc"/>
+    /// can state <see cref="StartTime"/> in the frame the alert body and <c>alert_time</c> share. Null when the
+    /// store holds no offset, which leaves the instant unconvertible rather than assumed.
+    /// <para>Carried rather than de-skewed in SQL: <c>COALESCE(utc_offset_minutes, 0)</c> would hand back an unknown
+    /// offset as UTC, and a notification has no neighbouring column to catch that.</para>
     /// </summary>
     public int? UtcOffsetMinutes { get; set; }
 
@@ -60,13 +53,10 @@ public class AnomalousJobInfo
 }
 
 /// <summary>
-/// The anomalous-jobs read with its evidence quality attached (#1812). <paramref name="SnapshotIsFresh"/>
-/// is FALSE when the newest running_jobs snapshot is older than the freshness bound (or the store has no
-/// snapshot at all): the rows describe what WAS running, not what IS, so the engine must treat the read
-/// as no evidence — neither firing (the reported defect: a historical run re-alerting every cooldown,
-/// forever, because the per-run cooldown key deliberately expires) nor fabricating a "jobs cleared"
-/// resolution off staleness. <paramref name="Jobs"/> is empty whenever the snapshot is stale — the
-/// adapters skip the row read entirely rather than hand the engine rows it must not use.
+/// The anomalous-jobs read with its evidence quality attached (#1812). <paramref name="SnapshotIsFresh"/> is FALSE
+/// when the newest running_jobs snapshot is older than the freshness bound or absent: the rows describe what WAS
+/// running, so the engine treats the read as no evidence. It neither fires (a historical run would re-alert every
+/// cooldown) nor fabricates a "jobs cleared" resolution. <paramref name="Jobs"/> is empty whenever the snapshot is stale.
 /// </summary>
 public sealed record AnomalousJobsResult(bool SnapshotIsFresh, List<AnomalousJobInfo> Jobs)
 {
@@ -74,13 +64,9 @@ public sealed record AnomalousJobsResult(bool SnapshotIsFresh, List<AnomalousJob
     public static readonly AnomalousJobsResult Stale = new(false, new List<AnomalousJobInfo>());
 
     /// <summary>
-    /// How old the newest running_jobs snapshot may be and still count as CURRENT: three missed
-    /// collection cycles at the server's effective cadence, floored at 10 minutes so the fastest
-    /// cadences keep slack for a slow sweep. Derived from the cadence rather than a fixed constant
-    /// because the shipped profiles span 2 to 30 minutes — a fixed bound is either meaningless for
-    /// the slow profile or blind for the fast one. The construction sites supply the effective
-    /// per-server cadence (Lite's ScheduleManager, Darling's resolved schedule); adapters fall back
-    /// to the shared default when a server has no entry.
+    /// How old the newest running_jobs snapshot may be and still count as CURRENT: three missed collection cycles at
+    /// the server's effective cadence, floored at 10 minutes. Derived from the cadence because the shipped profiles
+    /// span 2 to 30 minutes. Adapters fall back to the shared default when a server has no entry.
     /// </summary>
     public static TimeSpan MaxSnapshotAge(int cadenceMinutes)
         => TimeSpan.FromMinutes(Math.Max(cadenceMinutes * 3, 10));

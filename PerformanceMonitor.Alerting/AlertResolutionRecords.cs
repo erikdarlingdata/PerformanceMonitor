@@ -14,9 +14,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The history row both products write when an alert clears (#6003, #6010). One builder, so Lite's and Darling's rows
-/// cannot drift: the investigation <c>resolved</c> detector in each store reads exactly the <see cref="ResolvesMember"/>
-/// this writes. Darling's <c>DarlingSelfAlertEvaluator.BuildResolutionRecord</c> forwards here.
+/// The history row both products write when an alert clears (#6003, #6010). The investigation <c>resolved</c>
+/// detector in each store reads exactly the <see cref="ResolvesMember"/> this writes.
 /// </summary>
 public static class AlertResolutionRecords
 {
@@ -24,13 +23,10 @@ public static class AlertResolutionRecords
     public const string ResolvesMember = "Resolves";
 
     /// <summary>
-    /// Builds a resolved-flavored history row for a recovered condition: the resolution title as the row's metric,
-    /// <c>resolved</c> as its value, the statement-masked message, and a context naming the FIRING metric.
-    ///
-    /// <para>"No send channel" is stated by <see cref="AlertDelivery.NoChannelApplies"/> rather than spelled as a delivered
-    /// row. Saying it with <c>AlertSent: true</c> made <c>alert_sent</c> mean "delivered" on a fired row and "no channel
-    /// applies" here, so no aggregate over the column meant anything: the delivered fraction rose with the number of
-    /// resolutions.</para>
+    /// Builds a resolved-flavored history row: the resolution title as the metric, <c>resolved</c> as the value,
+    /// and a context naming the FIRING metric.
+    /// <para>"No send channel" is <see cref="AlertDelivery.NoChannelApplies"/>, not <c>AlertSent: true</c>, so
+    /// <c>alert_sent</c> keeps meaning "delivered" in every aggregate.</para>
     /// </summary>
     public static AlertHistoryRecord BuildResolutionRecord(AlertResolution resolution, string? contextJson = null) => new(
         resolution.ServerKey, resolution.ServerName, resolution.Title,
@@ -41,10 +37,9 @@ public static class AlertResolutionRecords
         ContextJson: ResolutionContextJson(contextJson, resolution.MetricName));
 
     /// <summary>
-    /// A resolution row's <c>context_json</c>: the caller's context, when it gave one, plus <see cref="ResolvesMember"/> naming
-    /// the FIRING metric. The row's <c>metric_name</c> is the resolution's title ("CPU Resolved"), not the metric that fired
-    /// ("High CPU"), so without this member nothing in the store ties a clear back to the alert it ends. A context that is
-    /// not a JSON object is replaced: no writer passes one.
+    /// A resolution row's <c>context_json</c>: the caller's context plus <see cref="ResolvesMember"/> naming the
+    /// FIRING metric, because the row's <c>metric_name</c> is the resolution title ("CPU Resolved").
+    /// A context that is not a JSON object is replaced.
     /// </summary>
     public static string ResolutionContextJson(string? contextJson, string metricName)
     {

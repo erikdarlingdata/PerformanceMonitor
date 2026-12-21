@@ -16,10 +16,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// Manages the list of <see cref="CredentialProfile"/> records (Add/Edit/Delete). Launched from
-/// ManageServersWindow (O-3). Delete is a constraint, not a cascade: a profile referenced by a server
-/// can't be deleted until the server is reassigned (the §2 fail-closed resolution is the safety net
-/// behind this best-effort check).
+/// Manages the list of <see cref="CredentialProfile"/> records (Add/Edit/Delete). A profile referenced by a server
+/// can't be deleted until the server is reassigned.
 /// </summary>
 public partial class ManageCredentialProfilesDialog : Window
 {

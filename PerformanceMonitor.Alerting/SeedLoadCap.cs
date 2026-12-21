@@ -15,28 +15,19 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Bounds how long a failing restart-seed read can hold an alert family back (#7295 round 3).
-///
-/// <para>A seed step (the saved count watermark, the failed-job watermark, a persistence record) is only done once its load
-/// worked, a row or no row. A load that cannot read the store leaves the step open and the check that depends on it skips
-/// the sweep, so the next sweep can read again: without that, a store that was briefly unreadable looks like an empty one, the
-/// watermark starts at 0, and a page that already went out is sent again. The cost of that rule is that a store which STAYS
-/// unreadable while the collected data is readable (a grant revoked on the state table, a Lite table a bad upgrade left missing)
-/// would hold the check back for as long as the failure lasts, and the only sign would be a count in <c>alert_read_health</c>.
-/// A gate that cannot read its counts must not silence the alert, so this caps the wait.</para>
-///
-/// <para>The cap is <see cref="MaxFailedLoads"/> failed loads in a row for one server key and step. The failed load that reaches
-/// it seeds the step as if no row had been found, which is what every sweep did before #7295: at worst one duplicate page.
-/// Once seeded the step is done for the life of the process, the same as after a load that worked, so a later working store never
-/// undoes a page that went out in between. A success also ends the step, so the failures counted here are always consecutive and
-/// need no reset.</para>
-///
-/// <para>One cap per host (the engine and the worker each hold one). It holds a count per key and step and nothing else:
-/// no clock, so the same code answers in the engine's tests (which drive sweeps, not time) and in a live worker.</para>
-///
-/// <para>Counting in <c>alert_read_health</c> stays as it was. A failed load that is rethrown is counted by the caller's own
-/// catch, and the engine counts every failed seed read in <c>SeedStepAsync</c>. The one failure the cap swallows is counted
-/// here, when the caller hands in the read name, so the worker's count does not lose the failure that reached the cap.</para>
+/// Bounds how long a failing restart-seed read can hold an alert family back (#7295).
+/// <para>A seed step is done only once its load worked, a row or no row. A failed load leaves the step open and the
+/// dependent check skips the sweep, so a briefly unreadable store is not mistaken for an empty one (which would
+/// restart the watermark at 0 and resend a page that already went out). A store that STAYS unreadable while the
+/// collected data is readable (a revoked grant, a missing Lite table) would hold the check back indefinitely, so
+/// the cap is <see cref="MaxFailedLoads"/> failed loads in a row for one server key and step. The load that reaches
+/// it seeds the step as if no row had been found: at worst one duplicate page. Once seeded the step is done for
+/// the life of the process. A success also ends the step, so the counted failures are always consecutive.</para>
+/// <para>One cap per host (the engine and the worker each hold one). It holds a count per key and step and no
+/// clock, so engine tests that drive sweeps, not time, behave as a live worker does.</para>
+/// <para>A rethrown failure is counted in <c>alert_read_health</c> by the caller's catch, and the engine counts
+/// every failed seed read in <c>SeedStepAsync</c>. The one failure the cap swallows is counted here, when the caller
+/// hands in the read name.</para>
 /// </summary>
 public sealed class SeedLoadCap
 {
@@ -49,12 +40,10 @@ public sealed class SeedLoadCap
     }
 
     /// <summary>
-    /// Failed loads in a row, for one key and step, after which the step seeds empty. Three: a single failed read is an ordinary
-    /// blip (a dropped connection, a statement cancelled for a lock), and the retry that follows it is the reason for the rule, so
-    /// one failure alone never seeds empty. A fault that is specific to the state table fails every sweep, so three in a row
-    /// tell it from a blip. The sweep is 30 seconds in Darling, so the longest an alert family waits behind a standing fault is the
-    /// two sweeps before the third (about a minute), against hours without the cap. A longer wait buys fewer duplicate pages
-    /// after a long outage and costs a longer silence; a duplicate page is the safe side, and silence is not.
+    /// Failed loads in a row, for one key and step, after which the step seeds empty. Three tells a fault specific
+    /// to the state table (every sweep fails) from a blip (a dropped connection, a statement cancelled for a lock).
+    /// At the 30-second Darling sweep the wait is about a minute, against hours without the cap. A duplicate page is
+    /// the safe side and silence is not.
     /// </summary>
     public const int MaxFailedLoads = 3;
 
@@ -62,15 +51,15 @@ public sealed class SeedLoadCap
 
     /// <summary>
     /// Counts one failed load for <paramref name="key"/> and <paramref name="step"/>. Returns true when it is the
-    /// <see cref="MaxFailedLoads"/>th in a row: the caller then marks the step done and carries on with an empty seed. Logs one
-    /// warning when it returns true, which can only happen once for a key and step because the step is done after that.
+    /// <see cref="MaxFailedLoads"/>th in a row: the caller then marks the step done and carries on with an empty seed.
+    /// Logs one warning when it returns true, which happens once per key and step.
     /// </summary>
     /// <param name="logger">Where the warning goes; null logs nothing.</param>
     /// <param name="store">The state store the read went to, named in the warning.</param>
     /// <param name="key">The server key.</param>
     /// <param name="step">The seed step, named in the warning.</param>
     /// <param name="error">The exception of the load that just failed.</param>
-    /// <param name="readName">The name this failure is counted under in <c>alert_read_health</c> when it is the one that reaches the cap.
+    /// <param name="readName">The name this failure is counted under in <c>alert_read_health</c> when it reaches the cap.
     /// Null counts nothing, for a caller that counts every failure itself.</param>
     /// <param name="elapsedMilliseconds">How long the failed load ran, for that count.</param>
     public bool RecordFailedLoad(
@@ -100,11 +89,10 @@ public sealed class SeedLoadCap
     }
 
     /// <summary>
-    /// Runs a seed load for a caller that lets a failure propagate to its own catch (the worker's PostgreSQL passes). A load that
-    /// worked answers its value. A load that failed rethrows, so the caller's catch counts it and the pass ends, until the failure
-    /// is the <see cref="MaxFailedLoads"/>th in a row: that one is swallowed after it is counted under <paramref name="readName"/>
-    /// (the rethrow would have been), and the answer is <c>default</c>, the same as a store with no row, so <typeparamref name="T"/> is a
-    /// nullable value type (the seeds answer <c>int?</c> or a nullable record). Cancellation always propagates.
+    /// Runs a seed load for a caller that lets a failure propagate to its own catch (the worker's PostgreSQL passes).
+    /// A failed load rethrows until it is the <see cref="MaxFailedLoads"/>th in a row: that one is counted under
+    /// <paramref name="readName"/> and swallowed, and the answer is <c>default</c>, so <typeparamref name="T"/> is a
+    /// nullable value type. Cancellation always propagates.
     /// </summary>
     /// <param name="load">The load.</param>
     /// <param name="logger">Where the warning goes.</param>
