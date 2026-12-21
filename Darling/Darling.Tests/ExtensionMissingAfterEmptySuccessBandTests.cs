@@ -32,6 +32,9 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
     private const string PgWaitInsights = "pg_wait_insights";
     private const string AbandonedStatus = "ABANDONED";
     private const string YieldedStatus = "YIELDED";
+    private const string SkippedStatus = "SKIPPED";
+    private const string SessionMissingStatus = CollectorRuntimePrecondition.CaptureSessionMissingStatus;
+    private const string EmptyStatus = "";
 
     /* Where a run is added to an old-error window: after its last error, and between its errors. */
     private const int AfterTheLastError = 30;
@@ -382,7 +385,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
 
     /// <summary>
     /// #12436: old errors are forgiven only when the window holds nothing but successes, errors and EXTENSION_MISSING runs. One refusal, one
-    /// abandoned run or one yielded run keeps the ordinary ladder, which bands FAILING for a collector with no recent success: on the
+    /// abandoned, yielded, skipped, session-missing or empty-status run keeps the ordinary ladder, which bands FAILING for a collector with no recent success: on the
     /// one-server row, the Viewer rows and the fleet liveness form alike. The extra run sits after the last error or between the errors,
     /// in a window with and without earlier successes.
     /// </summary>
@@ -399,6 +402,18 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
     [InlineData(PgWaitInsights, CollectorRuntimePrecondition.DegradedStatus, BetweenTheErrors)]
     [InlineData(PgWaitInsights, AbandonedStatus, BetweenTheErrors)]
     [InlineData(PgWaitInsights, YieldedStatus, BetweenTheErrors)]
+    [InlineData(PgCpu, SkippedStatus, AfterTheLastError)]
+    [InlineData(PgCpu, SessionMissingStatus, AfterTheLastError)]
+    [InlineData(PgCpu, EmptyStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, SkippedStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, SessionMissingStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, EmptyStatus, AfterTheLastError)]
+    [InlineData(PgCpu, SkippedStatus, BetweenTheErrors)]
+    [InlineData(PgCpu, SessionMissingStatus, BetweenTheErrors)]
+    [InlineData(PgCpu, EmptyStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, SkippedStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, SessionMissingStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, EmptyStatus, BetweenTheErrors)]
     public void PerformanceInsightsCollector_OldErrorsThenExtensionMissing_WithOneOtherRun_StaysFailing(
         string collector, string otherStatus, int otherRunHoursAgo)
     {
