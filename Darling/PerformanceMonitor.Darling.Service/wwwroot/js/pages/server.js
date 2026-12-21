@@ -357,12 +357,15 @@ export function renderServer(main, server, tabId, opts) {
   /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
      no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
   /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
-     named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band.
+     named it PostgreSQL, or left an id for a server that is not (SQL Server). The sidebar's fleet read names the PostgreSQL ones (sidebar.js).
      The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
-  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server))]);
+  /* #12527: with no remembered height the placeholder holds the engine's usual extra chip too, and an engine nothing has named holds SQL Server's. */
+  const height = rememberedHeaderHeight(server);
+  const pendingEngine = height === null ? knownEngine || "sqlserver" : knownEngine;
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(pendingEngine, isRememberedReason(server), height === null)]);
   /* #12486: a tile detail that wraps makes the band taller than its tile count, so the slot's minimum is the height the server's last band drew. */
-  if (!lastCard.has(server)) holdHeaderHeight(whySlot, rememberedHeaderHeight(server));
+  if (!lastCard.has(server)) holdHeaderHeight(whySlot, height);
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });

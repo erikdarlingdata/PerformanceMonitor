@@ -8,6 +8,7 @@
 //      Regressions) is as tall while its read is out as it is after the read answered with enough rows to fill its grid.
 //   3. A panel far above the view that never read (the lazy loader skips it) reads once the reader scrolls back up to it.
 //   4. On a revisit the header holds the height its band last drew, so the grid moves 2 px or less when a card with extra chips arrives (#12486).
+//   5. On a first visit the header holds the engine's usual room, so the grid moves 2 px or less when a SQL Server or a PostgreSQL card arrives (#12527).
 //
 // UI_SMOKE_CHANNEL picks the browser (default chrome). UI_LAYOUT_ROOT overrides the wwwroot folder (to compare against another checkout).
 import http from "node:http";
@@ -37,6 +38,11 @@ const bodies = {
   get_query_store_top: { queries: rows(20) },
   get_query_store_regressions: { regressions: rows(50) },
   get_top_queries_by_cpu: { queries: rows(20) },
+};
+
+/* #12527: the chip a SQL Server card usually carries past the standard six, with a detail that wraps to three lines. */
+const usualSqlChips = {
+  database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "overdue", age_seconds: 1, text: "Sales checkdb, Sales full_backup and Sales log_backup are overdue, and Orders checkdb has never run on this server" }],
 };
 
 /* A stub service: `holdReads` makes the reads wait on `release`, `holdCard` makes the fleet card wait on `releaseCard` (`holdCardAgain` re-arms it), `cardExtra` adds fields to the card. `seen` lists the tools read, in order. */
@@ -74,9 +80,10 @@ const failures = [];
 const check = (ok, text) => { console.log((ok ? "ok   " : "FAIL ") + text); if (!ok) failures.push(text); };
 const browser = await chromium.launch({ channel, headless: true });
 
-/* 1. The card arrives after the first measurement: the stub holds it until the check releases it (#12488). */
+/* 1. The card arrives after the first measurement: the stub holds it until the check releases it (#12488). It is a usual SQL Server card, with the
+   one extra chip a first visit holds room for (#12527). */
 {
-  const stub = await startStub({ holdCard: true });
+  const stub = await startStub({ holdCard: true, cardExtra: usualSqlChips });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await page.goto(stub.url);
   await page.waitForSelector(".tab-note-slot .strip", { timeout: 10000 });
@@ -169,6 +176,50 @@ const browser = await chromium.launch({ channel, headless: true });
   check(Math.abs(before - after) <= 2, `revisit: grid offset before ${before} and after ${after} a card with extra chips`);
   await page.close();
   stub.close();
+}
+
+/* 5. A first visit holds the engine's usual room (#12527). Nothing is stored for the server, and each card carries the one extra chip its engine
+   usually draws. The SQL Server visit is a cold link. The PostgreSQL one is a click on the sidebar, whose fleet roll-up has named the engine. */
+{
+  const firstVisits = [
+    {
+      engine: "SQL Server",
+      cardExtra: usualSqlChips,
+    },
+    {
+      engine: "PostgreSQL",
+      fromFleet: true,
+      cardExtra: {
+        is_postgres: true, engine_description: "PostgreSQL", total_cpu_percent: null, other_process_cpu_percent: null, total_threads: null, has_memory_pressure: null, memory_mb: null,
+        blocking_measured: true, blocking_captures: 2, blocking_detail: "fewer than 3 captures in this window, so this is not banded", pg_connections: 42, pg_max_connections: 100, pg_connection_percent: 42, pg_uptime_seconds: 90000,
+        pg_pending_restart_count: 7, pg_pending_restart_advisory: "7 settings are waiting for a restart: autovacuum_freeze_max_age, autovacuum_max_workers, max_logical_replication_workers, max_worker_processes, shared_preload_libraries and 2 more",
+      },
+    },
+  ];
+  for (const { engine, fromFleet, cardExtra } of firstVisits) {
+    const stub = await startStub({ holdCard: !fromFleet, cardExtra });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const cardIn = () => page.waitForFunction(() => document.querySelector(".server-why .pending") === null && document.querySelector(".server-why .metric-bands") !== null, null, { timeout: 10000 });
+    const measure = () => page.evaluate(() => ({ grid: document.querySelector(".panel-grid").getBoundingClientRect().top, band: document.querySelector(".server-why").getBoundingClientRect().height }));
+    if (fromFleet) {
+      await page.goto(stub.url.replace(/#.*/, "#/fleet"));
+      await page.waitForSelector('.server-item[data-server="SQL1"]', { timeout: 10000 });
+      stub.holdCardAgain();
+      await page.click('.server-item[data-server="SQL1"]');
+    } else {
+      await page.goto(stub.url);
+    }
+    await page.waitForSelector(".server-why .pending", { state: "attached", timeout: 10000 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const before = await measure();
+    stub.releaseCard();
+    await cardIn();
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const after = await measure();
+    check(Math.abs(before.grid - after.grid) <= 2, `first visit, ${engine}: grid offset before ${before.grid} and after ${after.grid} the card (header ${before.band} and ${after.band} px)`);
+    await page.close();
+    stub.close();
+  }
 }
 
 await browser.close();

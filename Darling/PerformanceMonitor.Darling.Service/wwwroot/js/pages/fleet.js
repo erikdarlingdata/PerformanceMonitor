@@ -941,21 +941,28 @@ export const DARK_PAST_WINDOW = "last collected more than 2 days ago";
  *  card's band draws, hidden: the engine's standard tiles in metricBands' order, each with the three text lines a real tile has (non-breaking spaces,
  *  so each line takes its real height) in the same grid, so the column and row count follow the page's width exactly as the real tiles do. `engine` is
  *  "sqlserver" (six standard tiles), "postgres" (those six with Uptime after them), or anything else for a server whose engine the page does not know
- *  yet, which holds the tallest standard band (the PostgreSQL one). `holdReason` adds the reason sentence's line above the tiles: only a server that
+ *  yet, which holds the tallest standard band (the PostgreSQL one). `usualExtra` adds what a server with no remembered height holds past them. `holdReason` adds the reason sentence's line above the tiles: only a server that
  *  needs attention has one, so it is true only when this browser remembers the server's last card drawing one. A tile a card adds only when its server
  *  needs it (a capacity, backup, Agent alert, database state or restart pending chip) and a Collectors detail that wraps are the things the card can
  *  still add, and a band that turns out shorter shrinks. */
-export function metricBandsPending(engine, holdReason) {
+export function metricBandsPending(engine, holdReason, usualExtra) {
   const line = () => el("span", { text: "\u00a0" });
-  const tile = () =>
-    el("div", { class: "metric-chip sev-Unknown" }, [
+  const tile = (lines = 1) => {
+    const detail = [line()];
+    for (let i = 1; i < lines; i++) detail.push(el("br"), line());
+    return el("div", { class: "metric-chip sev-Unknown" }, [
       el("div", { class: "label" }, [line()]),
       el("div", { class: "value", text: "\u00a0" }),
-      el("div", { class: "detail" }, [line()]),
+      el("div", { class: "detail" }, detail),
     ]);
+  };
   /* metricBands' standard tiles: CPU, Threads or Connections, Memory, Blocking, Deadlocks, Collectors, and a PostgreSQL target's Uptime. */
-  const tiles = [tile(), tile(), tile(), tile(), tile(), tile()];
+  const tiles = [tile(), tile(), tile(), tile(usualExtra === true && engine === "postgres" ? 2 : 1), tile(), tile()];
   if (engine !== "sqlserver") tiles.push(tile());
+  /* #12527: a server with no remembered height also holds what its engine's card usually draws past those: one more chip whose detail wraps to the
+     three lines a tile clamps at (Protection on SQL Server, Restart pending on PostgreSQL), and on PostgreSQL one first-row detail on two lines.
+     Tiles rather than a pixel height, so the room wraps as the band does at any width. */
+  if (usualExtra === true) tiles.push(tile(3));
   return el("div", { class: "pending", "aria-hidden": "true" }, [
     holdReason === true ? el("div", { class: "server-reason" }, [line()]) : null,
     el("div", { class: "metric-bands" }, tiles),
