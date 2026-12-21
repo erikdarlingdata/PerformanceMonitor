@@ -17,47 +17,38 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The store's log-hash key on disk (#4004): the secret <see cref="PgLogHashKey"/> keys <c>raw_line_hash</c> and
-/// <c>statement_fingerprint</c> with. The SERVICE generates it and keeps it outside the store, so a reader of the store
-/// has nothing to test a guess against, and loads it once at start for every collector that hashes log text.
+/// <c>statement_fingerprint</c> with. The service generates it, keeps it outside the store so a store reader has nothing to test a
+/// guess against, and loads it once at start for every collector that hashes log text.
 ///
-/// <para><b>Where it lives</b> (<see cref="DirectoryFor"/>), by distribution, next to the secrets that distribution
-/// already keeps:</para>
+/// <para><b>Where it lives</b> (<see cref="DirectoryFor"/>), by distribution:</para>
 /// <list type="bullet">
-/// <item><description>Managed Windows: beside <c>pg-credential.dpapi</c> and the role credentials, as a DPAPI
-/// (LocalMachine) blob restricted to SYSTEM, Administrators and the service account.</description></item>
-/// <item><description>Compose (the service in its container): in the <c>darling-credentials</c> volume beside the role
-/// passwords (#3914), an owner-only file.</description></item>
-/// <item><description>Bring-your-own: in <c>darling-keys</c> beside <c>darling.json</c>, a directory the service creates
-/// owner-only so the directory check below can hold (the config directory itself is the operator's, and is left as
-/// it is).</description></item>
+/// <item><description>Managed Windows: beside <c>pg-credential.dpapi</c>, as a DPAPI (LocalMachine) blob restricted to SYSTEM,
+/// Administrators and the service account.</description></item>
+/// <item><description>Compose: in the <c>darling-credentials</c> volume beside the role passwords (#3914), an owner-only file.</description></item>
+/// <item><description>Bring-your-own: in <c>darling-keys</c> beside <c>darling.json</c>, a directory the service creates owner-only (the
+/// config directory itself is the operator's and is left as it is).</description></item>
 /// </list>
-/// <para>On Windows the file always holds a DPAPI blob (<see cref="WindowsFileName"/>); on Linux it holds the key,
-/// base64, in a 0600 file (<see cref="UnixFileName"/>).</para>
+/// <para>On Windows the file holds a DPAPI blob (<see cref="WindowsFileName"/>), on Linux the key in base64 in a 0600 file
+/// (<see cref="UnixFileName"/>).</para>
 ///
-/// <para><b>Trusted the way #3983 trusts the compose role passwords</b>: the directory is set owner-only again first
-/// (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>), then the file must be a regular file no one
-/// else can reach (<see cref="DarlingManagedRoles.UntrustedComposeCredentialReason"/>): no group or other bits on
-/// Unix; on Windows, owned by a trusted principal and not readable by ordinary users, then held to an allowlist: no
-/// access for anyone beyond SYSTEM, Administrators and the service account (#4028), judged and read through one
-/// handle nobody can rename, replace or write while it is open (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>).</para>
+/// <para><b>Trust follows #3983's compose role passwords</b>: the directory is set owner-only first
+/// (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>), then the file must be a regular file no one else can reach
+/// (<see cref="DarlingManagedRoles.UntrustedComposeCredentialReason"/>): no group or other bits on Unix, and on Windows owned by a trusted
+/// principal, not readable by ordinary users, with no access beyond SYSTEM, Administrators and the service account (#4028), judged and
+/// read through one handle nobody can rename, replace or write (<see cref="DarlingFileSecurity.OpenForServiceOnlyRead"/>).</para>
 ///
-/// <para><b>Where it parts from #3983: an existing key is not replaced, with one exception.</b> A role password costs
-/// only a re-assert to regenerate, so #3983 discards a file it cannot trust. A new key gives every stored log event a
-/// new identity: the reads dedupe on <c>raw_line_hash</c> and the lock-wait facts group on <c>statement_fingerprint</c>.
-/// So a key is generated when there is no file at the path at all, and a file that cannot be trusted, read or parsed
-/// is REFUSED: the load returns no key with the reason, the service logs it, and the collectors that hash refuse to run
-/// (<see cref="PgLogHashKey.UnavailableMessage"/>) until an operator fixes the file or deletes it. Deleting is how an
-/// operator rotates, and it is a deliberate act.</para>
+/// <para><b>An existing key is not replaced, with one exception.</b> A new key gives every stored log event a new identity: reads
+/// dedupe on <c>raw_line_hash</c> and lock-wait facts group on <c>statement_fingerprint</c>. So a key is generated only when no file exists,
+/// and a file that cannot be trusted, read or parsed is refused: the load returns no key with the reason, and the collectors that hash
+/// refuse to run (<see cref="PgLogHashKey.UnavailableMessage"/>) until an operator fixes or deletes the file. Deleting is how an
+/// operator rotates.</para>
 ///
-/// <para>The exception is #3983's own case (#4004 review): a directory other users could write to until the service
-/// set it owner-only. Any file in it could have been planted, and the file check cannot tell (it cannot see a Unix
-/// owner), so the directory check removes the key there along with every role password, at the moment it finds the
-/// directory open, whichever caller that is (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>),
-/// and this load then generates a new one. Refusing the key instead would hold for one start only: the next finds the
-/// directory owner-only, because the check set it so, and would trust the planted file. The removal is logged as an
-/// error, since a directory that keeps being opened (a Kubernetes fsGroup re-applied on every mount) rotates the key
-/// on every start, and the replacement is noted on the collection-log row of the first <c>pg_log_events</c> run after
-/// it (<see cref="RotationNote"/>, #4004 review, round 3).</para>
+/// <para>The exception (#4004): a directory other users could write to until the service set it owner-only. A file in it could have been
+/// planted and the file check cannot see a Unix owner, so the directory check removes the key there with every role password
+/// (<see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/>), and this load generates a new one. Refusing instead would hold
+/// for one start only: the next start finds the directory owner-only and would trust the planted file. The removal is logged as an error,
+/// since a directory that keeps being reopened (a Kubernetes fsGroup re-applied on every mount) rotates the key on every start, and the first
+/// <c>pg_log_events</c> run after it notes the replacement on its collection-log row (<see cref="RotationNote"/>).</para>
 /// </summary>
 public static class DarlingLogHashKeyFile
 {
@@ -75,9 +66,9 @@ public static class DarlingLogHashKeyFile
     public static string FileName => OperatingSystem.IsWindows() ? WindowsFileName : UnixFileName;
 
     /// <summary>
-    /// The directory the key lives in for this service's distribution: the managed store's credential directory, the
-    /// compose container's credentials volume, or <see cref="BringYourOwnDirectoryName"/> beside <paramref name="configPath"/>.
-    /// The first two are the branches the worker's role provisioning takes, by the same tests.
+    /// The directory the key lives in for this distribution: the managed store's credential directory, the compose credentials volume,
+    /// or <see cref="BringYourOwnDirectoryName"/> beside <paramref name="configPath"/>. The first two take the worker's role provisioning
+    /// branches, by the same tests.
     /// </summary>
     public static string DirectoryFor(DarlingConfig config, string configPath)
     {
@@ -103,10 +94,9 @@ public static class DarlingLogHashKeyFile
         !config.Postgres.Managed && Hosting.DarlingHostBinding.IsRunningInContainer;
 
     /// <summary>
-    /// The sentence the failure lines for the key folder add when <see cref="DirectoryFor"/> chose the compose folder only
-    /// because <c>DOTNET_RUNNING_IN_CONTAINER</c> is true (#9734): a tarball run in a container built from the stock .NET image
-    /// gets that variable from the image and then cannot create <c>/var/lib/darling/credentials</c>, and none of the
-    /// failure lines named the cause. Null for every other choice of folder. It changes no choice of folder.
+    /// The sentence the failure lines for the key folder add when <see cref="DirectoryFor"/> chose the compose folder only because
+    /// <c>DOTNET_RUNNING_IN_CONTAINER</c> is true (#9734): a tarball run in a container built from the stock .NET image gets that variable
+    /// from the image and then cannot create <c>/var/lib/darling/credentials</c>. Null for every other choice. It changes no choice of folder.
     /// </summary>
     public static string? ContainerFolderNote(DarlingConfig config)
     {
@@ -118,10 +108,9 @@ public static class DarlingLogHashKeyFile
     }
 
     /// <summary>
-    /// The worker's one call at start: the key for this distribution, with <see cref="DarlingLogHashKeyLoad.Key"/> null
-    /// when it cannot be used, in which case the reason is logged as an error naming the file and what to do, and
-    /// <see cref="DarlingLogHashKeyLoad.Replaced"/> set when the key replaced one the directory check discarded. Never
-    /// throws; never logs key material.
+    /// The worker's one call at start: the key for this distribution, with <see cref="DarlingLogHashKeyLoad.Key"/> null when it cannot be
+    /// used (the reason is logged as an error naming the file and the fix) and <see cref="DarlingLogHashKeyLoad.Replaced"/> set when the
+    /// key replaced one the directory check discarded. Never throws, never logs key material.
     /// </summary>
     public static DarlingLogHashKeyLoad LoadForService(DarlingConfig config, string configPath, ILogger logger)
     {
@@ -161,9 +150,8 @@ public static class DarlingLogHashKeyFile
     }
 
     /// <summary>
-    /// The note the first <c>pg_log_events</c> run after a start that replaced a discarded key carries on its
-    /// collection-log row (#4004 review, round 3), so the point where stored events changed identity can be found beside
-    /// the rows it affects rather than only in the service log. Null when <paramref name="load"/> replaced nothing.
+    /// The note the first <c>pg_log_events</c> run after a start that replaced a discarded key carries on its collection-log row, so the
+    /// point where stored events changed identity sits beside the rows it affects. Null when <paramref name="load"/> replaced nothing.
     /// </summary>
     public static string? RotationNote(DarlingLogHashKeyLoad load)
     {
@@ -174,10 +162,9 @@ public static class DarlingLogHashKeyFile
     }
 
     /// <summary>
-    /// Loads the key from <paramref name="directory"/>, generating it when no file exists at its path, which includes a
-    /// key the directory check has just removed (the class's one exception). Never throws for anything the file system
-    /// or the file can do; the result says what happened. The trust checks, the read and the write are the shared
-    /// loader's (<see cref="DarlingServiceKeyFile"/>); this class keeps the key's own wording.
+    /// Loads the key from <paramref name="directory"/>, generating it when no file exists at its path (including one the directory check
+    /// just removed). Never throws for anything the file system or the file can do: the result says what happened. Trust checks, read and
+    /// write are the shared loader's (<see cref="DarlingServiceKeyFile"/>), and this class keeps the key's own wording.
     /// </summary>
     public static DarlingLogHashKeyLoad Load(string directory, ILogger logger)
     {
@@ -245,10 +232,9 @@ public static class DarlingLogHashKeyFile
                 : "If only this service could have written or read it, restrict it to the service account (on Windows, --harden-files run elevated does that) and restart; otherwise, or to start a new key, delete it and restart, and the service generates a new one."));
 
     /// <summary>
-    /// The refusal when the DIRECTORY is what cannot be trusted (#4004 review, round 3). The key file's own remedies
-    /// (restrict it, or delete it) do not apply: nothing in the directory was read, and the reason says what to fix.
-    /// Round 2 gave this case the file's text, whose "restrict it" read as "set the directory 0700" to the operator
-    /// the round-3 attack walks through.
+    /// The refusal when the directory is what cannot be trusted (#4004). The key file's remedies (restrict it, or delete it) do not apply:
+    /// nothing in the directory was read, and the reason says what to fix. Giving this case the file's text made "restrict it" read as
+    /// "set the directory 0700" to an operator who could be walking through the attack.
     /// </summary>
     private static DarlingLogHashKeyLoad RefuseForDirectory(string path, string reason) => new(
         Key: null,
@@ -259,23 +245,20 @@ public static class DarlingLogHashKeyFile
 }
 
 /// <summary>What <see cref="DarlingLogHashKeyFile.Load"/> found (#4004): the key, or why there is none. Its
-/// <see cref="Key"/> prints as its type name only, so this record's generated <c>ToString</c> carries no key material.</summary>
+/// <see cref="Key"/> prints as its type name only, so the record's generated <c>ToString</c> carries no key material.</summary>
 /// <param name="Key">The key, or null when it cannot be used.</param>
 /// <param name="Path">The key file's path.</param>
 /// <param name="Generated">True when this load wrote a new key because none existed.</param>
 /// <param name="Refusal">Why there is no key, written for the operator; null when there is one.</param>
-/// <param name="Replaced">Why the key this load generated replaced one: the reason the directory check discarded the
-/// old key this start (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>). Null when it replaced nothing,
-/// including a key generated because none had ever existed.</param>
+/// <param name="Replaced">The reason the directory check discarded the old key this start
+/// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>). Null when nothing was replaced, including a first-ever key.</param>
 public sealed record DarlingLogHashKeyLoad(PgLogHashKey? Key, string Path, bool Generated, string? Refusal, string? Replaced = null);
 
 /// <summary>
-/// "The store's log-hash key was replaced at start", held for the process until the first <c>pg_log_events</c> run
-/// takes it (#4004 review, round 3): that run's collection-log row carries it as the run's note, and no later run's
-/// does, so the point where stored events changed identity sits beside the rows it affects. A run that fails before it
-/// returns a result does not take it, so it lands on the first row with a run note to carry it, whichever server that
-/// run was for. The worker arms it from the key's load (<see cref="DarlingLogHashKeyFile.RotationNote"/>) and applies
-/// it to every run it records.
+/// "The store's log-hash key was replaced at start", held for the process until the first <c>pg_log_events</c> run takes it (#4004). That
+/// run's collection-log row carries it as the run's note and no later run's does. A run that fails before returning a result does not take
+/// it, so it lands on the first row with a run note to carry it, whichever server that run was for. The worker arms it from the key's
+/// load (<see cref="DarlingLogHashKeyFile.RotationNote"/>).
 /// </summary>
 internal sealed class LogHashKeyRotationNote
 {
@@ -292,10 +275,9 @@ internal sealed class LogHashKeyRotationNote
     }
 
     /// <summary>
-    /// <paramref name="result"/> with the held note merged into its host note when this is a <c>pg_log_events</c> run
-    /// and no run has taken the note yet; otherwise <paramref name="result"/> unchanged. Taking it clears it
-    /// atomically, so two servers' runs finishing together cannot both carry it. Host note, not the composed
-    /// <see cref="CollectorRunResult.Note"/>, which would lose the definition's measurements.
+    /// <paramref name="result"/> with the held note merged into its host note when this is a <c>pg_log_events</c> run and no run has taken
+    /// the note yet, otherwise unchanged. Taking it clears it atomically, so two servers' runs finishing together cannot both carry it.
+    /// It goes in the host note, not the composed <see cref="CollectorRunResult.Note"/>, which would lose the definition's measurements.
     /// </summary>
     internal CollectorRunResult ApplyTo(string collectorName, CollectorRunResult result)
     {
