@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// collision guard, the in-app CIDR check (loopback-exempt), and the constant-time bearer-token check. The
 /// config parse, token resolution, and Validate() behavior are pinned by <see cref="DarlingConfigTests"/>
 /// (Phase 1); the live round-trip (a token+CIDR client reaches the tools, off-CIDR/bad-token is refused) is
-/// validated on DARLING01.
+/// validated against a live service.
 /// </summary>
 public sealed class DarlingMcpHostTests
 {

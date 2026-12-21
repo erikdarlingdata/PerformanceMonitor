@@ -2741,7 +2741,7 @@ public sealed class DarlingStoreUpgradeTests
 
            Second, and this is the subtle one, it must sit OUTSIDE the `if (stamp is null)` block. The stamp
            records only that the zip CHANGED, never which way, so a stamped host receiving an older package
-           downgrades exactly as DARLING01 did. Putting the guard inside that branch would pass every
+           downgrades exactly as in #1738. Putting the guard inside that branch would pass every
            behavioral test — the fixture is unstamped — while leaving every already-stamped host exposed,
            which after this release is all of them. */
         var source = ReadUpgradeSource();
@@ -2789,7 +2789,7 @@ public sealed class DarlingStoreUpgradeTests
         => Assert.Equal(expected, DarlingStoreUpgrade.IsDowngrade(storeMajor, packageMajor));
 
     [Theory]
-    /* The DARLING01 pairing: the store's need KNOWN, the runtime unable to say what it is because its
+    /* The #1738 pairing: the store's need KNOWN, the runtime unable to say what it is because its
        binaries would not launch. Logged as "skipping the runtime version check. The store starts normally"
        one second before the bootstrap died on STATUS_DLL_NOT_FOUND. */
     [InlineData(18, null, true)]
@@ -2808,7 +2808,7 @@ public sealed class DarlingStoreUpgradeTests
     [Fact]
     public void TryReadDataDirectoryMajor_ReadsPgVersionWithoutExecutingAnything()
     {
-        /* The whole point of reading PG_VERSION rather than asking the binaries: on DARLING01 the extracted
+        /* The whole point of reading PG_VERSION rather than asking the binaries: in #1738 the extracted
            17 binaries could not launch (STATUS_DLL_NOT_FOUND), so every check that interrogated them got
            "unreadable" and degraded to proceeding — while this file answered 18 the entire time. */
         var root = Directory.CreateTempSubdirectory("darling-pgver-");
@@ -6148,7 +6148,7 @@ public sealed class DarlingStoreUpgradeTests
     }
 
     /// <summary>
-    /// The DARLING01 incident (#1738), reproduced with REAL packages: an 18 store, an 18 runtime extracted,
+    /// The #1738 incident, reproduced with REAL packages: an 18 store, an 18 runtime extracted,
     /// and a PostgreSQL 17 zip dropped beside the service. Before the guard the runtime was swapped because
     /// the majors merely DIFFERED, and the store was down about seven minutes until the previous runtime was
     /// restored by hand.
@@ -6176,7 +6176,7 @@ public sealed class DarlingStoreUpgradeTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
 
-            /* The host as DARLING01 was: the NEW major extracted and working. */
+            /* The host as #1738 found it: the NEW major extracted and working. */
             var deployment = Path.Combine(root.FullName, "deploy");
             var runtimeRoot = Path.Combine(deployment, "pg-runtime");
             Directory.CreateDirectory(deployment);

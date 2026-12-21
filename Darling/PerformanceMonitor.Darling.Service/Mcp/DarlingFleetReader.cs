@@ -113,8 +113,7 @@ ORDER BY sort_order, lower(name)";
     /// (<see cref="FleetCpuSql"/>, <see cref="FleetMemorySql"/>, <see cref="FleetMemoryPressureSql"/>,
     /// <see cref="FleetThreadsSql"/>): every registry row EXCEPT those the registry positively says are PostgreSQL (#3895).
     ///
-    /// <para>A probe for a server with no row in the table walks every retained chunk to say so (on DARLING01 the two PostgreSQL targets
-    /// were 16 of the 17 ms the memory probe cost), and a PostgreSQL target never has a row here. A NULL or unrecognised kind is probed, so
+    /// <para>A probe for a server with no row in the table walks every retained chunk to say so (#3895), and a PostgreSQL target never has a row here. A NULL or unrecognised kind is probed, so
     /// a SQL Server's reading is never lost. Normalised as <see cref="MonitoredEngineKind.IsPostgres"/> does (trim, lowercase).</para></summary>
     internal const string SqlServerCollectedTargetSql =
         "(s.engine_kind IS NULL OR lower(btrim(s.engine_kind)) NOT IN ('"
@@ -208,7 +207,7 @@ AND   cpu_busy_percent IS NOT NULL
 ORDER BY server_id, collection_time DESC";
 
     /// <summary>Latest total server memory + buffer pool (MB) per server. $ none. The per-server probe
-    /// <see cref="FleetCpuSql"/> describes (#3895): 48.5 ms plus 42.4 ms of planning on DARLING01 as a
+    /// <see cref="FleetCpuSql"/> describes (#3895): it was a
     /// <c>DISTINCT ON</c> over every retained row, one index descent per collecting server now.</summary>
     public const string FleetMemorySql = $@"
 SELECT
