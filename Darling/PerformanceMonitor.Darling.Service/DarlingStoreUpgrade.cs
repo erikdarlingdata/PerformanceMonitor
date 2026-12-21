@@ -26,25 +26,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service-orchestrated in-place upgrade of an existing managed store (#1706). A deploy swaps the app binaries
-/// but <see cref="DarlingManagedPostgres"/>'s runtime probe keeps an already-extracted <c>pg_ctl.exe</c>, so
-/// without this a store stays on the PostgreSQL and TimescaleDB it was first initialized with (#1705).
-///
-/// <para>The stamp is the trigger: every extraction records the SHA256 of its zip in
-/// <see cref="RuntimeStampFileName"/>, and a different zip hash at start covers both a TimescaleDB-only bump and a
-/// PostgreSQL major jump.</para>
-///
-/// <para>pg_upgrade needs the old and new binaries at once, so the swap rescues <c>pg-runtime\pgsql</c> to
-/// <c>pg-runtime-prev\pgsql</c> BEFORE extracting the new zip (lib and share included, the old postmaster loads
-/// <c>$libdir</c> relative to itself). Reversing that order loses the old binaries.</para>
-///
-/// <para>The TimescaleDB bridge is mandatory: pg_upgrade recreates the extension at the old cluster's version, every
-/// function resolves to a versioned library (<c>$libdir/timescaledb-2.28.1</c>), and the new runtime ships only one.
-/// The extension is first updated on the OLD cluster to the bundled version, as Timescale documents.</para>
-///
-/// <para>Failure isolation: copy mode leaves the old data directory untouched, and hard-link mode changes only
-/// <c>global\pg_control</c> before the commit point, which every failure path undoes (#3927). A failure records the
-/// zip hash in <see cref="RuntimeBlockedFileName"/> so the next start does not retry the same package.</para>
+/// The service-orchestrated in-place upgrade of an existing managed store (#1706, #1705). A changed zip hash in
+/// <see cref="RuntimeStampFileName"/> triggers it. The old runtime is rescued to <c>pg-runtime-prev\pgsql</c> BEFORE
+/// the new zip is extracted, since pg_upgrade needs both. TimescaleDB is first updated on the OLD cluster, because the
+/// new runtime ships only one versioned library. A failure records the zip hash in <see cref="RuntimeBlockedFileName"/>
+/// so the next start does not retry it (#3927).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class DarlingStoreUpgrade
@@ -56,13 +42,8 @@ internal sealed class DarlingStoreUpgrade
     public const string RuntimeStampFileName = "pg-runtime.sha256";
 
     /// <summary>
-    /// The stamp file releases 3.3.0 through 3.8.x read (#3908). It stays pinned to
-    /// <see cref="LegacyRuntimePackageHash"/> on every start and never records this release's package.
-    ///
-    /// <para>An operator who re-installs 3.3 to 3.8 after this release moved TimescaleDB gets that release's swap code,
-    /// which replaces the runtime whenever this file disagrees with its package, and the older runtime cannot load the
-    /// newer extension. All of those releases shipped the byte-identical zip with that hash and return early when the
-    /// file holds it.</para>
+    /// The stamp file releases 3.3.0 through 3.8.x read (#3908). Pinned to <see cref="LegacyRuntimePackageHash"/> so a
+    /// reinstalled older release does not swap in a runtime that cannot load the newer extension.
     /// </summary>
     public const string LegacyRuntimeStampFileName = "pg-runtime.stamp";
 
@@ -81,11 +62,7 @@ internal sealed class DarlingStoreUpgrade
     /// </summary>
     public const string PreUpgradeAutoConfFileName = "postgresql.auto.conf.pre-upgrade";
 
-    /// <summary>
-    /// The pre-upgrade postgresql.conf, kept beside the new data directory before the two conf carries run
-    /// (<see cref="CarryConfAfterSwapAsync"/>). Hard-link mode removes the old directory right after the carries, so this
-    /// copy is the record of any rejected or uncarried operator line. Replaced by the next major upgrade.
-    /// </summary>
+    /// <summary>The pre-upgrade postgresql.conf, the record of any rejected or uncarried operator line (<see cref="CarryConfAfterSwapAsync"/>).</summary>
     public const string PreUpgradeConfFileName = "postgresql.conf.pre-upgrade";
 
     /// <summary>Suffix on the runtime root holding the rescued previous runtime (pg_upgrade's --old-bindir).</summary>
@@ -184,10 +161,8 @@ internal sealed class DarlingStoreUpgrade
     internal Action<string> ClearPreviousRuntime { get; set; } = EmptyDirectory;
 
     /// <summary>
-    /// Just after the store stops, an antivirus scan or the exiting server can hold the runtime folder. Retries
-    /// <paramref name="operation"/> after <see cref="s_runtimeRescueRetryDelays"/> waits, for <see cref="IOException"/> and
-    /// <see cref="UnauthorizedAccessException"/> only. The last failure is rethrown for the caller's "defer the update"
-    /// handling.
+    /// Retries <paramref name="operation"/> after <see cref="s_runtimeRescueRetryDelays"/> waits on <see cref="IOException"/>
+    /// and <see cref="UnauthorizedAccessException"/> (an antivirus scan can hold the runtime folder). The last failure is rethrown.
     /// </summary>
     private async Task RetryTransientIoAsync(Action operation, string what, CancellationToken cancellationToken)
     {
@@ -308,8 +283,7 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Parses major.minor from a <c>--version</c> line ("pg_ctl (PostgreSQL) 18.6" =&gt; 18.6) or a bare "17.10", reading
-    /// the first numeric token <see cref="ParsePostgresMajor"/> reads. A beta/rc or bare major yields null. The result is
+    /// Parses major.minor from a <c>--version</c> line or a bare "17.10". A beta/rc or bare major yields null. The result is
     /// always two parts so "18.6" and "18.6.0" compare equal.
     /// </summary>
     internal static Version? ParsePostgresVersion(string? versionOutput)
@@ -341,9 +315,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Whether an extracted runtime with no stamp IS the shipped package, so it can be adopted without a swap. The full
-    /// PostgreSQL version and the TimescaleDB version must match. When either minor cannot be read, only TimescaleDB is
-    /// compared (#3906).
+    /// Whether an extracted runtime with no stamp IS the shipped package. When either PostgreSQL minor cannot be read,
+    /// only TimescaleDB is compared (#3906).
     /// </summary>
     internal static bool ExtractedRuntimeMatchesPackage(
         Version? installedPostgres, Version? packagePostgres, string? installedTimescale, string? packageTimescale)
@@ -407,12 +380,8 @@ internal sealed class DarlingStoreUpgrade
     internal sealed record TransferDecision(FileTransferMode Mode, string Reason);
 
     /// <summary>
-    /// Chooses the pg_upgrade transfer mode from measured space. Copy needs a second full copy plus slack. Otherwise link
-    /// mode is offered when the volume supports hard links, as a loud downgrade because it trades the rollback away.
-    /// Neither affordable means abort, leaving the store running on the old major.
-    ///
-    /// <para><paramref name="dataDirectoryMeasured"/> false means <paramref name="dataDirectoryBytes"/> is only a floor,
-    /// which cannot prove a copy fits, so copy mode is off the table.</para>
+    /// Chooses the pg_upgrade transfer mode from measured space: copy, else hard links (a loud downgrade, no rollback), else
+    /// abort. <paramref name="dataDirectoryMeasured"/> false makes <paramref name="dataDirectoryBytes"/> a floor, so copy is off.
     /// </summary>
     internal static TransferDecision DecideTransferMode(long dataDirectoryBytes, long freeBytes, bool hardLinksSupported, bool dataDirectoryMeasured)
     {
@@ -470,9 +439,8 @@ internal sealed class DarlingStoreUpgrade
         bool DataChecksums);
 
     /// <summary>
-    /// Builds the <c>initdb</c> arguments that reproduce <paramref name="identity"/>. Every locale, encoding and checksum
-    /// knob is passed explicitly because defaults move: PostgreSQL 18 enables data checksums by default and pg_upgrade
-    /// refuses a checksum mismatch. Likewise the "builtin" locale provider added in 17.
+    /// Builds the <c>initdb</c> arguments that reproduce <paramref name="identity"/>. Every knob is explicit because defaults
+    /// move: PostgreSQL 18 enables data checksums and pg_upgrade refuses a mismatch.
     /// </summary>
     internal static string BuildInitDbArguments(
         string newDataDirectory, string userName, string passwordFilePath, ClusterIdentity identity, int newMajor)
@@ -534,25 +502,17 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Server options pg_upgrade passes to BOTH clusters it starts, for the upgrade window only. <c>-c</c> outranks the
-    /// store's postgresql.conf, the same way <see cref="DarlingManagedPostgres.BuildServerRuntimeOptions"/> forces
-    /// loopback.
-    ///
-    /// <para>timescaledb.max_background_workers=0 avoids a deadlock: the TimescaleDB scheduler locks <c>template0</c>
-    /// against a restore needing the same lock, a cycle the deadlock detector does not break (timescale/timescaledb#1593).</para>
-    ///
-    /// <para>listen_addresses=localhost: pg_upgrade has no Unix sockets on Windows and connects by name, which resolves
-    /// to <c>::1</c> first (<c>connection to server at "localhost" (::1), port 50432 failed</c>). The managed conf pins
-    /// <c>127.0.0.1</c> only, so the stock value is restored to bind both families. See
-    /// <see cref="DarlingManagedPostgres.BuildConnectionString"/>.</para>
+    /// Server options pg_upgrade passes to BOTH clusters. <c>-c</c> outranks the store's postgresql.conf.
+    /// <c>max_background_workers=0</c> avoids a scheduler/restore deadlock on <c>template0</c> (timescale/timescaledb#1593).
+    /// <c>listen_addresses=localhost</c>: pg_upgrade connects by name, which resolves to <c>::1</c> first, while the managed
+    /// conf binds only <c>127.0.0.1</c>.
     /// </summary>
     internal const string QuiesceTimescaleServerOptions =
         "-c timescaledb.max_background_workers=0 -c listen_addresses=localhost";
 
     /// <summary>
-    /// The ports pg_upgrade's throwaway old/new postmasters run on. Its default of <c>50432</c> for both let a leftover
-    /// postmaster answer for the wrong cluster (<c>FATAL: role "darling" does not exist</c> from a postmaster this service
-    /// never started), so these differ from each other and from the store's own port.
+    /// The ports pg_upgrade's throwaway old/new postmasters run on. They differ from each other and from the store's port so
+    /// a leftover postmaster cannot answer for the wrong cluster.
     /// </summary>
     internal const int UpgradeOldClusterPort = 55432;
     internal const int UpgradeNewClusterPort = 55433;
@@ -582,14 +542,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Refuses to start pg_upgrade when either private port already has a listener.
-    ///
-    /// <para>The likeliest squatter is a previous run of this upgrade: after <see cref="s_pgUpgradeTimeout"/> the runner
-    /// gives up and pg_upgrade's postmasters can outlive it (<see cref="TryStopAsync"/> stops only the store's cluster).
-    /// Failing with the port named beats inspecting a stranger's cluster.</para>
-    ///
-    /// <para>Two Darling services on one host upgrading at once share these ports. That gets this clear error, not
-    /// cross-cluster corruption.</para>
+    /// Refuses to start pg_upgrade when either private port has a listener, most likely a postmaster left by a timed-out
+    /// run (<see cref="s_pgUpgradeTimeout"/>, and <see cref="TryStopAsync"/> stops only the store's cluster).
     /// </summary>
     private void AssertUpgradePortsFree()
     {
@@ -621,9 +575,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The pg_upgrade command line. <c>--check</c> is a dry run that validates locale, encoding, checksum and library
-    /// compatibility without touching either cluster. <c>-o</c>/<c>-O</c> carry <paramref name="serverOptions"/> to the
-    /// old and new clusters.
+    /// The pg_upgrade command line. <c>--check</c> is a dry run. <c>-o</c>/<c>-O</c> carry <paramref name="serverOptions"/>
+    /// to the old and new clusters.
     /// </summary>
     internal static string BuildPgUpgradeArguments(
         string oldBinDirectory,
@@ -751,32 +704,21 @@ internal sealed class DarlingStoreUpgrade
     private const int ErrorAccessDenied = 5;
 
     /// <summary>
-    /// The bytes this process may still write on the volume that holds <paramref name="directory"/>.
-    /// <see cref="DriveInfo"/> answers for a drive letter, which is wrong for a data directory on a volume mounted at a
-    /// folder (the headroom check could pick copy mode with no room). Available-to-caller, so a service account quota
-    /// counts. Throws when the volume cannot be read, and the pre-commit handler turns that into a Failed outcome with the
-    /// store still running.
+    /// The bytes this process may still write on the volume holding <paramref name="directory"/> (a quota counts). Not
+    /// <see cref="DriveInfo"/>, which is wrong for a folder-mounted volume. Throws when the volume cannot be read.
     /// </summary>
     internal static long ReadAvailableFreeBytes(string directory)
         => ReadVolumeSpace(directory).AvailableFreeBytes;
 
     /// <summary>
-    /// The free and total bytes of the volume that holds <paramref name="directory"/>, from one
-    /// <c>GetDiskFreeSpaceExW</c> call so both describe ONE volume. Both are the caller's view, so a quota counts.
-    ///
-    /// <para>The directory is asked first: a junction or symbolic link is read on the volume it points at. Only an
-    /// "access denied" falls back to the volume's mount point (<see cref="ResolveVolumeMountPoint"/>), since a volume's
-    /// size does not depend on access to one folder. Any other failure throws <see cref="IOException"/>, and the drive
-    /// letter is never asked. Windows only.</para>
+    /// Free and total bytes of the volume holding <paramref name="directory"/>, from ONE <c>GetDiskFreeSpaceExW</c> call.
+    /// Only "access denied" falls back to the mount point (<see cref="ResolveVolumeMountPoint"/>). Any other failure throws
+    /// <see cref="IOException"/>. Windows only.
     /// </summary>
     internal static (long AvailableFreeBytes, long TotalBytes) ReadVolumeSpace(string directory)
         => ReadVolumeSpaceVia(directory, ReadDirectorySpace, ResolveVolumeMountPoint, ReadMountPointSpace);
 
-    /// <summary>
-    /// <see cref="ReadVolumeSpace"/> with its three steps replaceable for tests. The order is the contract: the directory
-    /// is asked first, and only a <c>null</c> answer (access denied) goes on to the mount point. Any other failure
-    /// reaches the caller as it is.
-    /// </summary>
+    /// <summary><see cref="ReadVolumeSpace"/> with replaceable steps for tests. Only a <c>null</c> directory answer goes on to the mount point.</summary>
     internal static (long AvailableFreeBytes, long TotalBytes) ReadVolumeSpaceVia(
         string directory,
         Func<string, (long AvailableFreeBytes, long TotalBytes)?> readDirectorySpace,
@@ -785,13 +727,8 @@ internal sealed class DarlingStoreUpgrade
         => readDirectorySpace(directory) ?? readMountPointSpace(resolveMountPoint(directory));
 
     /// <summary>
-    /// The root of the volume that holds <paramref name="directory"/>: <c>C:\</c>, a folder mount point with its trailing
-    /// separator, or the UNC share root. <c>GetVolumePathNameW</c> works it out from the path without opening the
-    /// directory, so it answers when the directory itself turns the caller away.
-    ///
-    /// <para>A directory that is not there is refused: the API would answer with the nearest existing folder's volume, and
-    /// an offline mounted volume leaves an empty folder whose drive letter would be judged instead. A directory the caller
-    /// cannot open is still on a volume.</para>
+    /// The root of the volume holding <paramref name="directory"/>. <c>GetVolumePathNameW</c> answers without opening the
+    /// directory. A missing directory is refused, since the API would name the nearest existing folder's volume.
     /// </summary>
     internal static string ResolveVolumeMountPoint(string directory)
     {
@@ -880,22 +817,15 @@ internal sealed class DarlingStoreUpgrade
     private static long ClampToLong(ulong value) => value > long.MaxValue ? long.MaxValue : (long)value;
 
     /// <summary>
-    /// Total bytes of every file under <paramref name="directory"/>; unreadable entries are skipped.
-    ///
-    /// <para>Walks <see cref="DirectoryInfo"/> because its <see cref="FileInfo"/> objects carry the size from the
-    /// enumeration, where <c>new FileInfo(path).Length</c> costs a metadata call per file, on a startup path measuring
-    /// tens of thousands of files (#1770).</para>
+    /// Total bytes of every file under <paramref name="directory"/>; unreadable entries are skipped. Walks
+    /// <see cref="DirectoryInfo"/> because its entries carry the size, where <c>new FileInfo(path).Length</c> costs a call per file (#1770).
     /// </summary>
     internal static long MeasureDirectoryBytes(string directory)
         => MeasureDirectoryBytes(directory, deadline: null, out _);
 
     /// <summary>
-    /// <see cref="MeasureDirectoryBytes(string)"/> with a wall-clock ceiling. Sets <paramref name="complete"/> false when
-    /// <paramref name="deadline"/> or an error (an unreadable subdirectory stops the enumeration) ended the walk, so a
-    /// caller can say "at least".
-    ///
-    /// <para>The report measures foreign data directories on every service start before the store is up. A budget bounds
-    /// that directly and keeps no state that can go stale.</para>
+    /// <see cref="MeasureDirectoryBytes(string)"/> with a wall-clock ceiling. <paramref name="complete"/> is false when
+    /// <paramref name="deadline"/> or an error ended the walk, so a caller can say "at least".
     /// </summary>
     internal static long MeasureDirectoryBytes(string directory, DateTime? deadline, out bool complete)
     {
@@ -905,9 +835,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// What a size walk established: the bytes added up, whether it reached the end, and which error ended it and where. A
-    /// walk stopped by the deadline has <see cref="Complete"/> false and no error, so a report can tell "at least this
-    /// much" from "could not be read" (#11675).
+    /// What a size walk established. A deadline stop has <see cref="Complete"/> false and no error, so a report can tell "at
+    /// least" from "could not be read" (#11675).
     /// </summary>
     /// <param name="Bytes">What was added up before the walk ended. A floor unless <paramref name="Complete"/>.</param>
     /// <param name="Complete">True when the walk reached the end of the directory.</param>
@@ -920,10 +849,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// <see cref="MeasureDirectoryBytes(string, DateTime?, out bool)"/> that also says why an incomplete walk stopped. On
-    /// an error it walks a second time, top level first, to find the failing directory. That walk shares
-    /// <paramref name="deadline"/> with the first, so the budget bounds the whole call, and past it the error reads as
-    /// "under" the measured directory (#11679).
+    /// <see cref="MeasureDirectoryBytes(string, DateTime?, out bool)"/> that also says why an incomplete walk stopped. On an
+    /// error a second walk shares <paramref name="deadline"/> to find the failing directory (#11679).
     /// </summary>
     internal static DirectoryMeasurement MeasureDirectory(string directory, DateTime? deadline)
         => MeasureWalk(directory, deadline, diagnose: true);
@@ -976,9 +903,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The first directory under <paramref name="root"/> (itself included) that cannot be enumerated, found breadth first,
-    /// or null when none is found within <see cref="MaxProbedDirectories"/> or before <paramref name="deadline"/> (#11679).
-    /// A null deadline never stops it. A reparse point is opened but not descended into, so a junction loop cannot hold it.
+    /// The first directory under <paramref name="root"/> that cannot be enumerated, found breadth first, or null past
+    /// <see cref="MaxProbedDirectories"/> or <paramref name="deadline"/> (#11679). A reparse point is opened, not descended, so a junction loop cannot hold it.
     /// </summary>
     private static string? FindUnreadableDirectory(string root, DateTime? deadline)
     {
@@ -1027,10 +953,8 @@ internal sealed class DarlingStoreUpgrade
             : $"{measurement.ErrorType} under {measuredDirectory}";
 
     /// <summary>
-    /// The phrase after "holding" in a summary over several measured directories: the total when every walk finished, "at
-    /// least" when the budget cut one short, and when an error ended any walk, a statement that the size could not be
-    /// read, naming the first error. A total of nothing because every walk failed is "an unknown amount", never "at least
-    /// 0". One helper serves the install-directory and store-copy reports (#11679).
+    /// The phrase after "holding" in a summary over measured directories: the total, "at least" when the budget cut a walk
+    /// short, or "could not be read" naming the first error. All walks failing is never "at least 0" (#11679).
     /// </summary>
     internal static string DescribeTotalSize(IEnumerable<(string Path, DirectoryMeasurement Walk)> measurements)
     {
@@ -1064,9 +988,8 @@ internal sealed class DarlingStoreUpgrade
     internal sealed record RuntimeAdvance(bool Swapped, string? PreviousBinDirectory, string? ZipHash);
 
     /// <summary>
-    /// The store's PostgreSQL major, read from the data directory's <c>PG_VERSION</c>. Readable without executing
-    /// anything: in #1738 the extracted 17 binaries could not launch (<c>STATUS_DLL_NOT_FOUND</c>) while the data
-    /// directory answered "18".
+    /// The store's PostgreSQL major from <c>PG_VERSION</c>, read without executing anything (#1738: the extracted 17
+    /// binaries could not launch while the data directory answered "18").
     /// </summary>
     internal static int? TryReadDataDirectoryMajor(string dataDirectory)
     {
@@ -1083,11 +1006,7 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// The bin directory of the rescued runtime under <see cref="PreviousRuntimeRootFor"/> when it runs and reports the
-    /// store's major. Null when there is no rescued runtime, it does not run, its major differs, or there is no cluster.
-    ///
-    /// <para>A runtime update rescues the current runtime BEFORE the upgrade runs. If the process dies between the two,
-    /// or the upgrade's revert is refused, the next start reads a matching stamp and reports no previous runtime while the
-    /// store's binaries sit in the rescued copy. A runtime an operator restores by hand there is found the same way.</para>
+    /// store's major, else null. An update interrupted after the rescue leaves the store's binaries only there.
     /// </summary>
     internal async Task<string?> FindRescuedRuntimeBinAsync(string runtimeRoot, string dataDirectory, CancellationToken cancellationToken)
     {
@@ -1095,9 +1014,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// <see cref="FindRescuedRuntimeBinAsync"/> with the majors it compared. <c>StoreMajor</c> is null when
-    /// <c>PG_VERSION</c> is absent or unreadable, <c>PreviousMajor</c> when the rescued runtime has no <c>pg_ctl.exe</c> or
-    /// its probe gave no answer. <c>Bin</c> is set only when both were read and are equal.
+    /// <see cref="FindRescuedRuntimeBinAsync"/> with the majors it compared (null when unread). <c>Bin</c> is set only when
+    /// both were read and are equal.
     /// </summary>
     internal async Task<(string? Bin, int? PreviousMajor, int? StoreMajor)> FindRescuedRuntimeAsync(
         string runtimeRoot, string dataDirectory, CancellationToken cancellationToken)
@@ -1119,9 +1037,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// True when the runtime at <paramref name="previousPgsql"/> carries the libraries of every TimescaleDB version the
-    /// store can be at. A store with no record is taken to be on 2.28.1 outside the rescue marker. Under the marker it
-    /// abstains, because the marker proves the rescued runtime was the live one.
+    /// True when the runtime at <paramref name="previousPgsql"/> carries every TimescaleDB library the store can be at. No
+    /// record means 2.28.1, except under the rescue marker, which proves the rescued runtime was the live one.
     /// </summary>
     internal static bool RescuedRuntimeCarriesStoreTimescale(string dataDirectory, string previousPgsql, bool underMarker)
     {
@@ -1132,26 +1049,12 @@ internal sealed class DarlingStoreUpgrade
     /// <summary>
     /// Puts the store's own rescued runtime back at <c>pgsql</c> when an INTERRUPTED runtime update left no
     /// <c>bin\pg_ctl.exe</c> there and the copy under <see cref="PreviousRuntimeRootFor"/> last opened the store. Returns
-    /// true when it moved the runtime back, false with nothing changed otherwise (a failed restore move is logged and the
-    /// first-run branch then runs).
-    ///
-    /// <para>An update that moved the live runtime aside and never finished its extract (process died, or an antivirus
-    /// scan held the folder) leaves an empty or partial <c>pgsql</c>. Without this the next start took the first-run
-    /// branch and extracted the package as if there were no store.</para>
-    ///
-    /// <para>The stamp separates an interrupted update from a finished one: the advance writes it only after a good
-    /// extract, so an interrupted update leaves the OLD stamp. <c>pg-runtime-prev</c> is never emptied after a successful
-    /// update, so a finished host that later loses <c>pgsql</c> must re-extract the shipped package, not restore an older
-    /// runtime that would sit in front of the store with a stamp that never triggers a retry. A host with no stamp cannot
-    /// be proven interrupted and takes the same path. The rescued runtime must also carry every TimescaleDB version the
-    /// store records (2.28.1 when there is no record).</para>
-    ///
-    /// <para>The rescue marker (<see cref="RescueMarkerFileName"/>) proves the update was interrupted. Under it the restore
-    /// also fires when <c>pgsql</c> holds a <c>pg_ctl.exe</c> (a re-extract that died part way) or no stamp exists. The
-    /// same-major, live-postmaster, TimescaleDB, package and stamp-equals-package gates still apply.</para>
-    ///
-    /// <para>Checks run cheapest first: the same-major probe can take up to the tool timeout on a hung binary, and under
-    /// the marker it runs every start. The package is hashed last.</para>
+    /// true when it moved the runtime back (a failed move is logged and the first-run branch then runs).
+    /// An interrupted update leaves the OLD stamp, since the advance writes it only after a good extract. A finished host
+    /// that loses <c>pgsql</c> must re-extract, not restore an older runtime.
+    /// Under the rescue marker (<see cref="RescueMarkerFileName"/>) the restore also fires when <c>pgsql</c> holds a
+    /// <c>pg_ctl.exe</c> or no stamp exists. The same-major, live-postmaster, TimescaleDB, package and stamp gates still apply.
+    /// Checks run cheapest first and the package is hashed last, because the same-major probe can take the tool timeout.
     /// </summary>
     internal async Task<bool> TryRestoreRescuedRuntimeAsync(
         string runtimeRoot, string runtimeZipPath, string dataDirectory, CancellationToken cancellationToken)
@@ -1313,32 +1216,23 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Whether an unidentifiable runtime must STOP the service. True only when the store's major is KNOWN and the runtime
-    /// cannot say its own: in #1738 the check logged "bundled runtime: unreadable, skipping" one second before the
-    /// bootstrap died on STATUS_DLL_NOT_FOUND, so a runtime that cannot run must not be used. An unreadable data directory
-    /// stops nothing, since there is no known requirement to violate. Pure so deleting the guard inline fails a test.
+    /// Whether an unidentifiable runtime must STOP the service: true only when the store's major is KNOWN and the runtime
+    /// cannot say its own (#1738: the bootstrap died on STATUS_DLL_NOT_FOUND right after "unreadable, skipping"). Pure so
+    /// deleting the guard inline fails a test.
     /// </summary>
     internal static bool MustRefuseUnidentifiableRuntime(int? dataMajor, int? runtimeMajor)
         => dataMajor is not null && runtimeMajor is null;
 
     /// <summary>
-    /// The direction decision, pure so it is pinned without a fixture (the <see cref="DecideTransferMode"/> idiom).
-    /// Inverting the comparison inline once left the whole suite green while refusing every upgrade and waving through every
-    /// downgrade (#1738).
-    ///
-    /// <para>True only for a PROVEN downgrade. An unknown major abstains: the no-stamp branch already refuses to swap
-    /// when it cannot tell the runtimes apart, and the post-extraction data-directory check is the backstop.</para>
+    /// The direction decision, pure so it is pinned without a fixture (#1738). True only for a PROVEN downgrade. An unknown
+    /// major abstains, and the post-extraction data-directory check is the backstop.
     /// </summary>
     internal static bool IsDowngrade(int? storeMajor, int? packageMajor)
         => storeMajor is not null && packageMajor is not null && packageMajor < storeMajor;
 
     /// <summary>
-    /// Whether the shipped package would take the store BACKWARDS. A package with a lower PostgreSQL major than the data
-    /// directory is never valid: pg_upgrade only goes up and no older postmaster opens a newer cluster (#1738, a 17 package
-    /// beside a 18 store left the store down about seven minutes).
-    ///
-    /// <para>Refusing keeps the runtime that matches the data. The stamp is NOT written, so the refusal stays loud on every
-    /// start until a right zip ships.</para>
+    /// Whether the shipped package would take the store BACKWARDS. A lower PostgreSQL major is never valid, since pg_upgrade
+    /// only goes up (#1738). Refusing keeps the matching runtime and does not write the stamp, so the refusal stays loud.
     /// </summary>
     private bool IsDowngradeAgainstStore(string dataDirectory, string runtimeZipPath)
     {
@@ -1376,13 +1270,10 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Reconciles the EXTRACTED runtime against the SHIPPED zip. When the zip's hash differs from the stamp, the current
-    /// <c>pgsql</c> tree is rescued whole to <c>&lt;runtimeRoot&gt;-prev</c> (the old postmaster resolves <c>$libdir</c>
-    /// relative to its binaries) and the new zip extracted. Returns the rescued bin directory, pg_upgrade's
-    /// <c>--old-bindir</c>.
-    ///
-    /// <para>Refuses to swap under a LIVE postmaster, which holds its binaries open. Stopping a server this service did not
-    /// start is not its call, so the swap waits for the next service-owned start.</para>
+    /// Reconciles the EXTRACTED runtime against the SHIPPED zip. A differing hash rescues the current <c>pgsql</c> tree whole
+    /// to <c>&lt;runtimeRoot&gt;-prev</c> (the old postmaster resolves <c>$libdir</c> relative to its binaries) and extracts
+    /// the new zip. Returns the rescued bin directory, pg_upgrade's <c>--old-bindir</c>.
+    /// Refuses to swap under a LIVE postmaster, which holds its binaries open and is not this service's to stop.
     /// </summary>
     internal async Task<RuntimeAdvance> TryAdvanceRuntimeAsync(
         string runtimeRoot,
@@ -1759,21 +1650,12 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Restores the rescued runtime over the newly extracted one, the revert half of <see cref="TryAdvanceRuntimeAsync"/>.
-    /// The path the service starts from is unchanged (<c>&lt;runtimeRoot&gt;\pgsql\bin</c>), only the binaries behind it
-    /// go back.
-    ///
-    /// <para>Refuses once the data directory has moved forward (#1737 item 3). Today's callers cannot reach it after the
-    /// swap commits, so this guards a future caller that forgets the flag: old binaries in front of a new data directory
-    /// cannot start (#1738 reached it by another route). <paramref name="expectedDataMajor"/> is the pre-upgrade major,
-    /// compared against <c>PG_VERSION</c> because the binaries may not run.</para>
-    ///
-    /// <para>Refuses while a server still runs on the data directory (#3927). Windows lets a directory holding a RUNNING
-    /// executable be moved, so a revert under a server the upgrade could not stop put an 18.4 backend under an 18.6
-    /// postmaster, and the next start adopted that postmaster (<c>pg_ctl status</c> answers "running" on any port) and
-    /// could not connect. Refusing leaves that server whole and names what to stop.</para>
-    ///
-    /// <para>Returns whether the previous runtime is in place. Every false has logged a CRITICAL naming the manual step, and
-    /// a caller must never report a revert this did not make.</para>
+    /// Refuses once the data directory has moved forward (#1737, #1738): old binaries cannot start on it.
+    /// <paramref name="expectedDataMajor"/> is the pre-upgrade major, compared against <c>PG_VERSION</c> because the
+    /// binaries may not run.
+    /// Refuses while a server still runs on the data directory (#3927): Windows lets a directory holding a RUNNING
+    /// executable be moved, which put an old backend under a newer postmaster.
+    /// Returns whether the previous runtime is in place. Every false has logged a CRITICAL naming the manual step.
     /// </summary>
     internal bool RevertRuntime(string runtimeRoot, string zipHash, string dataDirectory, int expectedDataMajor)
     {
@@ -1890,9 +1772,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The PostgreSQL major inside a runtime zip without extracting it: pulls <c>pgsql/bin/pg_ctl.exe</c> to a temp file and
-    /// reads its file-version resource, so nothing is executed. Null when the entry is missing or carries no usable
-    /// version, and the caller then refuses to act on a guess.
+    /// The PostgreSQL major inside a runtime zip, read from the <c>pg_ctl.exe</c> version resource without executing it.
+    /// Null when missing or unusable, so the caller never acts on a guess.
     /// </summary>
     internal static int? TryReadZipPostgresMajor(string zipPath)
     {
@@ -1908,10 +1789,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The full PostgreSQL version inside a runtime zip (18.6), from the version resource read by
-    /// <see cref="TryReadZipPostgresMajor"/>. It reads the version STRING, not the numeric parts: EDB's <c>pg_ctl.exe</c>
-    /// says "18.4" but encodes 18.0.4 in the fixed-size block, so <c>FileMinorPart</c> is 0 on every release. Null when no
-    /// major.minor parses.
+    /// The full PostgreSQL version inside a runtime zip (18.6). Reads the version STRING because EDB's <c>pg_ctl.exe</c>
+    /// encodes 18.0.4 in the fixed block, so <c>FileMinorPart</c> is 0 on every release.
     /// </summary>
     internal static Version? TryReadZipPostgresVersion(string zipPath)
     {
@@ -1920,9 +1799,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Pulls <c>pgsql/bin/pg_ctl.exe</c> out of a runtime zip to a temp file and reads its version resource, which
-    /// <see cref="System.Diagnostics.FileVersionInfo"/> copies in full before the file is deleted. Null when the entry is
-    /// missing or the archive cannot be read.
+    /// Pulls <c>pgsql/bin/pg_ctl.exe</c> out of a runtime zip to a temp file and reads its version resource. Null when the
+    /// entry is missing or the archive cannot be read.
     /// </summary>
     private static System.Diagnostics.FileVersionInfo? TryReadZipPgCtlVersionInfo(string zipPath)
     {
@@ -1976,9 +1854,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The TimescaleDB version the EXTRACTED runtime installs and updates to: its <c>timescaledb.control</c>
-    /// <c>default_version</c>. Not "the" versioned library, since a runtime also carries older releases' libraries
-    /// (#3908, fetch-pg-runtime.ps1's <c>$tsCarried</c>) and a listing returns them in name order.
+    /// The TimescaleDB version the extracted runtime installs: its <c>timescaledb.control</c> <c>default_version</c>. Not the
+    /// versioned library, since a runtime also carries older releases' libraries (#3908).
     /// </summary>
     internal static string? TryReadInstalledTimescaleVersion(string binDirectory)
     {
@@ -2024,9 +1901,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Every TimescaleDB version the extracted runtime has both versioned libraries for: its default plus the carried
-    /// older builds (#3908). A store's extension at one of these still loads, and pg_upgrade can restore a store at it.
-    /// Empty when the directory cannot be read.
+    /// Every TimescaleDB version the extracted runtime has both versioned libraries for: its default plus the carried older
+    /// builds (#3908). Empty when the directory cannot be read.
     /// </summary>
     internal static IReadOnlyList<string> TryReadTimescaleLibraryVersions(string pgsqlDirectory)
     {
@@ -2072,9 +1948,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The versions with BOTH <c>timescaledb-V.dll</c> and <c>timescaledb-tsl-V.dll</c> among
-    /// <paramref name="fileNames"/> (#3908). A version with only the first cannot run a store: compression and continuous
-    /// aggregates live in the TSL library.
+    /// The versions with BOTH <c>timescaledb-V.dll</c> and <c>timescaledb-tsl-V.dll</c> among <paramref name="fileNames"/>
+    /// (#3908), since compression and continuous aggregates live in the TSL library.
     /// </summary>
     internal static IReadOnlyList<string> CompleteTimescaleLibraryVersions(IEnumerable<string> fileNames)
     {
@@ -2133,19 +2008,12 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// <c>ALTER EXTENSION timescaledb UPDATE</c> as the FIRST and ONLY statement of a fresh session (#3908), the only form
-    /// TimescaleDB accepts. Its loader loads the installed version's library on a session's first statement, so, measured:
-    /// <list type="bullet">
-    /// <item>any statement first fails with 58P01 "could not access file" when that library is absent;</item>
-    /// <item>when it is present, TimescaleDB refuses the later ALTER ("cannot be updated after the old version has already
-    /// been loaded");</item>
-    /// <item>Npgsql's type-loading query counts as a first statement, so the data source disables it (the
-    /// connection-string form is obsolete in Npgsql 9 and later).</item>
-    /// </list>
-    /// With <paramref name="toVersion"/> null the target is the control file's default_version, otherwise that version,
-    /// which must parse because it is interpolated. The caller has already checked the extension is installed and not at
-    /// the target, and verifies afterwards on another session. Every failure throws, including 42704, because the update
-    /// script raises it for a missing catalog object and it cannot mean "absent" here. Only the connection is retried, on a
-    /// transport fault: a statement that may have run for most of an hour is not repeated.
+    /// TimescaleDB accepts: its loader loads the installed version's library on the first statement, so an earlier statement
+    /// fails with 58P01 when that library is absent, or makes the ALTER refuse ("cannot be updated after the old version has
+    /// already been loaded"). Npgsql's type-loading query counts as a first statement, so the data source disables it.
+    /// <paramref name="toVersion"/> null targets the control file's default_version, otherwise it must parse because it is
+    /// interpolated. Every failure throws, including 42704, which the update script raises for a missing catalog object.
+    /// Only the connection is retried, since a statement that may have run for most of an hour is not repeated.
     /// </summary>
     internal static async Task UpdateTimescaleAsFirstStatementAsync(
         string ownerConnectionString, string database, CancellationToken cancellationToken, string? toVersion = null)
@@ -2176,9 +2044,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// A database's installed TimescaleDB version, read on a session with <c>timescaledb.disable_load</c> (measured on
-    /// 2.28.1 and 2.30.1), so it works whether or not this runtime carries that version's library and never pins the old
-    /// library. Null when the extension is absent. Any failure throws, because "unreadable" is not "absent".
+    /// A database's installed TimescaleDB version, read on a session with <c>timescaledb.disable_load</c> so it works without
+    /// that version's library. Null when the extension is absent. Any failure throws, because "unreadable" is not "absent".
     /// </summary>
     internal static async Task<string?> ReadTimescaleVersionUnloadedAsync(
         string ownerConnectionString, string database, CancellationToken cancellationToken)
@@ -2214,8 +2081,7 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The TimescaleDB version the server's runtime installs by default (<c>default_version</c> through
-    /// <c>pg_available_extensions</c>), read on a session that loads no versioned library, like
+    /// The TimescaleDB version the runtime installs by default (<c>pg_available_extensions</c>), read like
     /// <see cref="ReadTimescaleVersionUnloadedAsync"/>. Null when the runtime has no TimescaleDB.
     /// </summary>
     internal static async Task<string?> ReadTimescaleDefaultVersionUnloadedAsync(
@@ -2236,16 +2102,13 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Gives a store the service does not own (compose, or any operator-run PostgreSQL) the same extension update the
-    /// managed runtime gets (<see cref="UpdateTimescaleQuiescedAsync"/>, #12010): an image bump moves the runtime's
-    /// TimescaleDB while the extension stays at its creation version, and works only while the new image still ships the old
-    /// library. Runs before any other session on the store because <see cref="UpdateTimescaleAsFirstStatementAsync"/> needs
-    /// a fresh session. Both versions are read on sessions that load nothing.
-    /// Nothing to do, and nothing said, when there is no extension, it is at or above the runtime's version, or a version
-    /// cannot be compared. Throws only on cancellation. A failed version read (a pooler that refuses the startup options,
-    /// or a store not up yet) is one Debug line since nothing says an update is due. A failed update, or read after it (a
-    /// managed cloud role that does not own the extension), is one Warning naming both versions and the manual command.
-    /// <paramref name="update"/> is replaceable so a test can make it fail.
+    /// Gives a store the service does not own (compose, or any operator-run PostgreSQL) the same extension update the managed
+    /// runtime gets (<see cref="UpdateTimescaleQuiescedAsync"/>, #12010): an image bump moves the runtime's TimescaleDB while
+    /// the extension stays at its creation version. Runs before any other session, since
+    /// <see cref="UpdateTimescaleAsFirstStatementAsync"/> needs a fresh one.
+    /// Silent when there is no extension, it is at or above the runtime's version, or a version cannot be compared. Throws only
+    /// on cancellation. A failed version read is one Debug line, a failed update one Warning naming both versions and the
+    /// manual command. <paramref name="update"/> is replaceable so a test can make it fail.
     /// </summary>
     internal static async Task UpdateExternalStoreTimescaleAsync(
         string storeConnectionString, ILogger logger, CancellationToken cancellationToken,
@@ -2328,12 +2191,10 @@ internal sealed class DarlingStoreUpgrade
     /* ---- the data directory's record of it ---- */
 
     /// <summary>
-    /// The file in the data directory recording the store database's TimescaleDB version as last READ (#3908). It lives
-    /// with the data, not the runtime, so it moves with a restored or copied store, and a cluster pg_upgrade produces
-    /// starts without one because nothing has read that extension yet.
-    ///
-    /// <para>An ABSENT extension is recorded with the runtime version it was read under and means "nothing to move" only
-    /// while that runtime ships. An unqualified "absent" skipped the update after a runtime change.</para>
+    /// The file in the data directory recording the store database's TimescaleDB version as last READ (#3908). It moves with
+    /// a restored or copied store, and a cluster pg_upgrade produces starts without one.
+    /// An ABSENT extension is recorded with the runtime version it was read under and means "nothing to move" only while that
+    /// runtime ships.
     /// </summary>
     internal const string TimescaleRecordFileName = "darling-timescaledb.version";
 
@@ -2409,9 +2270,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Whether this start runs the quiesced update (#3908), pure so the gate is pinned without a cluster. It runs unless
-    /// the record says the store is at the runtime's version or had no extension under this same runtime. No record or a
-    /// pending one runs it, and on a current store it moves nothing.
+    /// Whether this start runs the quiesced update (#3908), pure so the gate is pinned without a cluster. It runs unless the
+    /// record says the store is at the runtime's version or had no extension under this same runtime.
     /// </summary>
     internal static bool NeedsQuiescedTimescaleUpdate(TimescaleRecord? record, string? bundledTimescaleVersion)
     {
@@ -2445,9 +2305,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// What this start did to the store database's TimescaleDB extension (#3908), carried out of the bootstrap like
-    /// <see cref="StoreUpgradeOutcome"/> but alerted separately, since a start can upgrade the major and then fail to move
-    /// the extension and have two things to say.
+    /// What this start did to the store database's TimescaleDB extension (#3908). Carried out of the bootstrap like
+    /// <see cref="StoreUpgradeOutcome"/> but alerted separately, since a start can upgrade the major and then fail to move it.
     /// </summary>
     internal sealed record TimescaleUpdateOutcome(TimescaleUpdateStatus Status, string? From, string? To, string? Message)
     {
@@ -2457,16 +2316,14 @@ internal sealed class DarlingStoreUpgrade
     /* ---- the quiesced update ---- */
 
     /// <summary>
-    /// The file that exists while a quiesced start (<see cref="UpdateTimescaleQuiescedAsync"/> or
-    /// <see cref="CarryAutoConfAsync"/>'s trial) may have a server holding its private port. See
-    /// <see cref="StopQuiescedUpdateOrphanAsync"/>.
+    /// Exists while a quiesced start (<see cref="UpdateTimescaleQuiescedAsync"/> or <see cref="CarryAutoConfAsync"/>'s trial)
+    /// may have a server on its private port. See <see cref="StopQuiescedUpdateOrphanAsync"/>.
     /// </summary>
     internal const string QuiescedUpdateMarkerFileName = "darling-timescaledb-update.port";
 
     /// <summary>
-    /// The quiesced start's server options, after the loopback listen <see cref="StartClusterAsync"/> sets. Background
-    /// workers off so the scheduler cannot load the old library or run a job mid-update. Autovacuum off because its
-    /// one-second naptime otherwise ran sixteen times inside the window (measured).
+    /// The quiesced start's server options. Background workers off so the scheduler cannot load the old library or run a job
+    /// mid-update. Autovacuum off because its one-second naptime otherwise fires many times inside the window.
     /// </summary>
     private const string QuiescedUpdateServerOptions = " -c timescaledb.max_background_workers=0 -c autovacuum=off";
 
@@ -2479,20 +2336,14 @@ internal sealed class DarlingStoreUpgrade
     /// <summary>
     /// Moves the store's TimescaleDB extension to the runtime's version while nothing else can reach the store (#3908). The
     /// cluster starts from <paramref name="binDirectory"/> on a private loopback port with background workers and autovacuum
-    /// off. In every database that allows connections the version is read on a session that loads nothing
-    /// (<see cref="ReadTimescaleVersionUnloadedAsync"/>). A database behind the runtime gets
-    /// <see cref="UpdateTimescaleAsFirstStatementAsync"/> and then an ordinary session that reads the result and proves the
-    /// new library loads. The cluster is then stopped and confirmed.
-    ///
-    /// <para>Not after the normal start (measured): every session that had touched the old library died on its next
-    /// statement ("already loaded with a different version"), parallel queries failed, and the update's pre-update step
-    /// killed running jobs, which the scheduler held in crash backoff for up to an hour.</para>
-    ///
-    /// <para>The STORE database (<see cref="DarlingManagedPostgres.DatabaseName"/>) decides the outcome. Another database's
-    /// failure is logged and ignored. A failure reverts nothing: the runtime carries the library of every version this
-    /// service has shipped, so the store opens on its own version. Never throws except on cancellation, and the cluster is
-    /// stopped whatever happened. The record is written "pending" before the store's ALTER so a start that stops after it
-    /// commits still names both versions for the rollback guard.</para>
+    /// off. Each database's version is read on a session that loads nothing, a database behind gets
+    /// <see cref="UpdateTimescaleAsFirstStatementAsync"/>, an ordinary session verifies, and the cluster is stopped and confirmed.
+    /// Not after the normal start: sessions that touched the old library die on their next statement, and the update's
+    /// pre-update step kills running jobs, which the scheduler holds in crash backoff for up to an hour.
+    /// The STORE database (<see cref="DarlingManagedPostgres.DatabaseName"/>) decides the outcome, another database's failure
+    /// is logged and ignored. A failure reverts nothing, since the runtime carries every shipped library. Never throws except
+    /// on cancellation. The record is written "pending" before the store's ALTER so an interrupted start still names both
+    /// versions for the rollback guard.
     /// </summary>
     internal async Task<TimescaleUpdateOutcome> UpdateTimescaleQuiescedAsync(
         string binDirectory, string dataDirectory, string password, string bundledTimescaleVersion, CancellationToken cancellationToken)
@@ -2606,11 +2457,10 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Stops a server a quiesced start left on its private port when the process died, or the stop failed, before its
-    /// confirmed stop. The marker holds the port and the postmaster must be on it (<c>postmaster.pid</c>'s fourth line): a
-    /// server on another port is someone else's and is adopted as usual. Otherwise the normal start would adopt the orphan
-    /// (<c>pg_ctl status</c> answers "running" on any port), fail to reach it, and defer every runtime update. Returns
-    /// false only when such an orphan is running and will not stop.
+    /// Stops a server a quiesced start left on its private port when the process died or the stop failed. The marker holds the
+    /// port and the postmaster must be on it (<c>postmaster.pid</c>'s fourth line), else the server is someone else's.
+    /// Otherwise the normal start adopts the orphan (<c>pg_ctl status</c> answers "running" on any port) and defers every
+    /// runtime update. Returns false only when such an orphan will not stop.
     /// </summary>
     internal async Task<bool> StopQuiescedUpdateOrphanAsync(string binDirectory, string dataDirectory)
     {
@@ -2665,9 +2515,9 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Stops the cluster on <paramref name="dataDirectory"/> and CONFIRMS it is down: a fast shutdown, then immediate, and
-    /// <c>pg_ctl status</c> must answer 3. Never throws. A runtime directory moves under a live postmaster on Windows
-    /// (measured), and a postmaster left on a private port is adopted by the next start, which cannot reach it.
+    /// Stops the cluster on <paramref name="dataDirectory"/> and CONFIRMS it is down: fast, then immediate, and
+    /// <c>pg_ctl status</c> must answer 3. Never throws. A runtime directory moves under a live postmaster on Windows, and a
+    /// postmaster left on a private port is adopted by the next start, which cannot reach it.
     /// </summary>
     private async Task<bool> StopClusterConfirmedAsync(string binDirectory, string dataDirectory)
     {
@@ -2714,9 +2564,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The store's TimescaleDB after the normal start (#3908): read it on an ordinary session, record it, and settle what
-    /// this start reports. The record is written from what was READ, so a stale record corrects itself. Returns the outcome
-    /// and the version read. Never throws except on cancellation.
+    /// The store's TimescaleDB after the normal start (#3908): read on an ordinary session, recorded, and settled into this
+    /// start's report. The record is written from what was READ, so a stale one corrects itself. Never throws except on cancellation.
     /// </summary>
     internal async Task<(TimescaleUpdateOutcome Outcome, string? Installed)> VerifyTimescaleAfterStartAsync(
         string ownerConnectionString,
@@ -2784,11 +2633,9 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Whether the shipped package cannot open this store's TimescaleDB (#3908's rollback guard). The data directory's
-    /// record names the versions the store can be at, and a package without both libraries for each would take the store
-    /// down with no alert able to say why, as when re-installing this release over a later one that moved the extension
-    /// past anything this package carries. Refusing keeps the runtime that opened the store last. The stamp is not written,
-    /// so the refusal repeats. No record abstains.
+    /// Whether the shipped package cannot open this store's TimescaleDB (#3908's rollback guard). The record names the versions
+    /// the store can be at, and a package missing either library for one would take the store down with no alert able to say
+    /// why. Refusing keeps the runtime that opened the store and does not write the stamp, so the refusal repeats. No record abstains.
     /// </summary>
     private bool PackageCannotLoadStore(string dataDirectory, string runtimeZipPath)
     {
@@ -2813,9 +2660,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The store's recorded TimescaleDB versions that <paramref name="runtimeZipPath"/> has no libraries for (#3908). Empty
-    /// when there is no record. Shared by the swap refusal and the first-extraction guard so they agree on what "can open
-    /// the store" means.
+    /// The store's recorded TimescaleDB versions that <paramref name="runtimeZipPath"/> has no libraries for (#3908). Empty when
+    /// there is no record. Shared by the swap refusal and the first-extraction guard.
     /// </summary>
     internal static IReadOnlyList<string> MissingTimescaleLibraries(string dataDirectory, string runtimeZipPath)
     {
@@ -2839,17 +2685,15 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// What the bridge does to one database's extension before pg_upgrade (#3908). <see cref="Needed"/> false: the new
-    /// runtime carries the installed version's libraries, so pg_upgrade restores it as is and the quiesced update moves it
-    /// afterwards. Otherwise <see cref="Target"/> is the version to move it to, or null when none exists and the upgrade
-    /// cannot proceed.
+    /// What the bridge does to one database's extension before pg_upgrade (#3908). <see cref="Needed"/> false: the new runtime
+    /// carries the installed version's libraries. Otherwise <see cref="Target"/> is the version to move it to, or null when none
+    /// exists and the upgrade cannot proceed.
     /// </summary>
     internal sealed record TimescaleBridgePlan(bool Needed, string? Target);
 
     /// <summary>
-    /// The bridge decision, pure (#3908). The one version the OLD runtime can update to is its own default: a version it
-    /// merely carries has libraries but no update scripts. That default is the target when it is above the installed version
-    /// and the new runtime carries its libraries. Anything else leaves no target.
+    /// The bridge decision, pure (#3908). The one version the OLD runtime can update to is its own default, since a version it
+    /// merely carries has no update scripts. It is the target when above the installed version and the new runtime carries it.
     /// </summary>
     internal static TimescaleBridgePlan PlanTimescaleBridge(
         string installed, IReadOnlyCollection<string> newRuntimeLibraries, string? oldRuntimeDefaultVersion)
@@ -2897,9 +2741,9 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Retries <paramref name="action"/> on a TRANSPORT fault only (a backend that lost the post-start shared-memory race,
-    /// #2185), the classification <c>OpenProbedMaintenanceConnectionAsync</c> uses. Callers wrap only a connection OPEN, so
-    /// a retry never repeats a statement. A PostgreSQL error is an answer and propagates at once.
+    /// Retries <paramref name="action"/> on a TRANSPORT fault only (#2185), the classification
+    /// <c>OpenProbedMaintenanceConnectionAsync</c> uses. Callers wrap only a connection OPEN, so a retry never repeats a
+    /// statement. A PostgreSQL error propagates at once.
     /// </summary>
     private static async Task<T> WithTransportRetryAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
     {
@@ -2952,9 +2796,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Keeps <see cref="LegacyRuntimeStampFileName"/> holding <see cref="LegacyRuntimePackageHash"/> (#3908) so a rollback
-    /// to 3.3 through 3.8 keeps the runtime it finds. Called on every start, the first extraction included. Best effort: a
-    /// failure is logged.
+    /// Keeps <see cref="LegacyRuntimeStampFileName"/> holding <see cref="LegacyRuntimePackageHash"/> (#3908) so a rollback to
+    /// 3.3 through 3.8 keeps its runtime. Called on every start. Best effort.
     /// </summary>
     internal static void PinLegacyRuntimeStamp(string runtimeRoot, ILogger logger)
     {
@@ -3015,13 +2858,10 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Empties <paramref name="path"/> recursively without deleting the folder itself, creating it only if missing.
-    /// #4052: the install root is Read &amp; Execute for the service account, which keeps Modify on
-    /// <c>pg-runtime-prev\</c> but cannot add a child to the root, so delete-then-recreate can fail on the recreate.
+    /// Empties <paramref name="path"/> recursively without deleting the folder itself, creating it only if missing (#4052): the
+    /// service account cannot add a child to the install root, so delete-then-recreate can fail.
     /// </summary>
-    /// <exception cref="UnauthorizedAccessException">
-    /// The folder does not exist and cannot be created. The installer or upgrade script must pre-create it.
-    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">The folder does not exist and cannot be created. The installer must pre-create it.</exception>
     internal static void EmptyDirectory(string path)
     {
         if (Directory.Exists(path))
@@ -3076,15 +2916,10 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Ages out the pre-upgrade data directories kept for rollback: each service start bumps a copy's counter and the copy is
-    /// deleted after <see cref="RollbackRetentionStarts"/> starts, with a log line naming the space reclaimed. Runs on EVERY
-    /// start, since that advances the countdown.
-    ///
-    /// <para>Each retained copy is considered independently (#1770). One copy that cannot be measured or deleted (a file
-    /// an antivirus scan holds, a lost ACL) does not stop the others from aging out.</para>
-    ///
-    /// <para>Nothing ages while no cluster is at the data directory. A retained copy beside an empty data path is the store
-    /// itself, moved aside by a directory swap that could not move it back, and counting starts against it would delete the
-    /// only copy.</para>
+    /// deleted after <see cref="RollbackRetentionStarts"/> starts. Runs on EVERY start, since that advances the countdown.
+    /// Each copy is considered independently (#1770).
+    /// Nothing ages while no cluster is at the data directory: a retained copy beside an empty data path is the store itself,
+    /// moved aside by a swap that could not move it back.
     /// </summary>
     internal void SweepRetainedDataDirectories(string dataDirectory)
     {
@@ -3150,10 +2985,8 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// The sibling directories of <paramref name="dataDirectory"/> that hold a cluster under a name the upgrade gives a
-    /// moved-aside store: the retained pre-upgrade copies (<see cref="RetainedDataDirectorySuffix"/>) first, then the
-    /// half-built new clusters (<see cref="UpgradeStagingDirectorySuffix"/>). When nothing is at the data directory and one
-    /// is a cluster, a start must refuse rather than initialize an empty store. A credential file alone is NOT evidence:
-    /// it is written before initdb, so a retry after a failed first initdb looks the same.
+    /// moved-aside store: retained copies (<see cref="RetainedDataDirectorySuffix"/>), then half-built new clusters
+    /// (<see cref="UpgradeStagingDirectorySuffix"/>). A credential file alone is NOT evidence, since it is written before initdb.
     /// </summary>
     internal static IReadOnlyList<string> FindDisplacedStoreCopies(string dataDirectory)
     {
@@ -3191,9 +3024,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The refusal for a start that finds no cluster at the data directory and a cluster under a name
-    /// <see cref="FindDisplacedStoreCopies"/> looks for. Names every copy, the one to put back (the pre-upgrade copy when
-    /// there is one, otherwise the upgraded cluster), the rename that does it, and how to start over on purpose.
+    /// The refusal for a start that finds no cluster at the data directory and one under a name
+    /// <see cref="FindDisplacedStoreCopies"/> looks for. Names every copy, which to put back, the rename, and how to start over.
     /// </summary>
     internal static string DescribeDisplacedStore(string dataDirectory, IReadOnlyList<string> copies)
     {
@@ -3251,14 +3083,9 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Names the store-shaped directories beside the live data directory that this service did not create, with their disk
-    /// cost, and deletes none of them.
-    ///
-    /// <para>A field instance carried seven hand-made copies from upgrade rehearsals on a volume with about 175 GB free
-    /// against a 286 GB data directory, far under the 2x a copy-mode upgrade needs, and nothing mentioned them. A hand-made
-    /// copy is the operator's decision, so the copies are reported every start by name and size until someone removes them.</para>
-    ///
-    /// <para>Identified by a <c>PG_VERSION</c> file, never a name pattern, so an unrelated folder is not mistaken for a copy
-    /// and a wrong report stays harmless.</para>
+    /// cost, and deletes none of them. A hand-made copy is the operator's decision, so it is reported every start until
+    /// removed, since copies can leave less than the 2x free space a copy-mode upgrade needs.
+    /// Identified by a <c>PG_VERSION</c> file, never a name pattern, so a wrong report stays harmless.
     /// </summary>
     private void ReportUnmanagedStoreCopies(string parent, string liveDataDirectory, string[] managed)
     {
@@ -3390,36 +3217,27 @@ internal sealed class DarlingStoreUpgrade
     /* ============================ postgresql.auto.conf carry (#4253) ============================ */
 
     /// <summary>
-    /// One <c>name = value</c> assignment read from a postgresql.auto.conf. <see cref="RawLine"/> is the exact source line,
-    /// carried unchanged rather than re-serialized from <see cref="DisplayValue"/>, so it reaches the new cluster
-    /// byte-for-byte for UTF-8 content (the file is read as UTF-8, so invalid bytes are already U+FFFD before it is built;
-    /// #4280). Only the good/bad verdict depends on the decode. A carried or rejected setting's value is never logged.
+    /// One <c>name = value</c> assignment from a postgresql.auto.conf. <see cref="RawLine"/> is the exact source line, so it
+    /// reaches the new cluster byte-for-byte (the file is read as UTF-8, #4280). A setting's value is never logged.
     /// </summary>
     internal readonly record struct AutoConfSetting(string Name, string DisplayValue, string RawLine);
 
     /// <summary>
-    /// A valid PostgreSQL GUC name: a bare identifier or an extension-qualified one like
-    /// <c>timescaledb.max_background_workers</c>. <see cref="ParseAutoConf"/> skips any other line because
-    /// <see cref="CarryAutoConfAsync"/> embeds the name in a double-quoted <c>-C "{name}"</c> argument, and only a
-    /// hand-edited file (ALTER SYSTEM never writes one) could put a splitting quote there.
+    /// A valid PostgreSQL GUC name, bare or extension-qualified like <c>timescaledb.max_background_workers</c>.
+    /// <see cref="ParseAutoConf"/> skips any other line because <see cref="CarryAutoConfAsync"/> embeds the name in a
+    /// double-quoted <c>-C "{name}"</c> argument, and a hand-edited file could put a splitting quote there.
     /// </summary>
     private static readonly Regex s_validGucName =
         new("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$", RegexOptions.Compiled);
 
     /// <summary>
-    /// Parses postgresql.auto.conf's restricted grammar: one <c>name = value</c> or <c>name value</c> assignment per
-    /// non-blank, non-comment line (PostgreSQL makes the <c>=</c> optional, #4280). ALTER SYSTEM's two header lines are
-    /// '#' comments and skipped by the same rule.
-    ///
-    /// <para>ALTER SYSTEM always single-quotes the value whatever the GUC's type (confirmed live for #4253) and doubles an
-    /// embedded quote ('') and backslash (\\), as <c>guc-file.l</c> reads back. An unquoted bare token is accepted too.</para>
-    ///
-    /// <para>A name assigned more than once keeps the LAST occurrence, as PostgreSQL does.</para>
-    ///
-    /// <para>A line whose name fails <see cref="s_validGucName"/>, or a <c>name value</c> line with no space or tab to split
-    /// on, is skipped. Only its 1-based line number is returned in <paramref name="skippedLines"/> for
-    /// <see cref="CarryAutoConfAsync"/> to log. With the <c>=</c> optional, the text before the assumed boundary may be part
-    /// of the VALUE, so none of a skipped line's text is safe to log (#4280).</para>
+    /// Parses postgresql.auto.conf's restricted grammar: one <c>name = value</c> or <c>name value</c> assignment per non-blank,
+    /// non-comment line (PostgreSQL makes the <c>=</c> optional, #4280).
+    /// ALTER SYSTEM single-quotes every value and doubles an embedded quote and backslash, as <c>guc-file.l</c> reads back.
+    /// An unquoted token is accepted too. A name assigned more than once keeps the LAST occurrence.
+    /// A line whose name fails <see cref="s_validGucName"/>, or a <c>name value</c> line with no space or tab to split on, is
+    /// skipped. Only its 1-based number is returned in <paramref name="skippedLines"/>, because the text before the assumed
+    /// boundary may be part of the VALUE (#4280).
     /// </summary>
     internal static IReadOnlyList<AutoConfSetting> ParseAutoConf(string content, out IReadOnlyList<int> skippedLines)
     {
@@ -3578,10 +3396,9 @@ internal sealed class DarlingStoreUpgrade
         "# Do not edit this file manually!\n# It will be overwritten by the ALTER SYSTEM command.\n";
 
     /// <summary>
-    /// Records where <see cref="CarryAutoConfAsync"/>'s carry is across a crash between its steps or between starts (#4280
-    /// items 2 and 4). Line 1 is the state, <see cref="AutoConfCarryStateCarrying"/> or
-    /// <see cref="AutoConfCarryStateTrialPassed"/>, then the carried setting NAMES one per line, never a value. Deleted at
-    /// every reset to header-only and after the first good real start.
+    /// Records where <see cref="CarryAutoConfAsync"/>'s carry is across a crash between its steps or starts (#4280). Line 1
+    /// is the state (<see cref="AutoConfCarryStateCarrying"/> or <see cref="AutoConfCarryStateTrialPassed"/>), then the carried
+    /// setting NAMES one per line, never a value. Deleted at every reset and after the first good real start.
     /// </summary>
     internal const string AutoConfCarryStateMarkerFileName = "darling-autoconf-carry.state";
 
@@ -3659,31 +3476,21 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Carries the pre-upgrade postgresql.auto.conf into the new cluster (#4253). pg_upgrade does not copy it and initdb
-    /// starts with none, so every ALTER SYSTEM setting is silently lost on a major upgrade (an operator-raised
-    /// shared_buffers reverted to the default).
-    ///
-    /// <para>Call AFTER pg_upgrade and the directory swap commit and BEFORE any start of the new cluster, including the
-    /// quiesced TimescaleDB update (#3908) that commonly follows an upgrade.</para>
-    ///
-    /// <para>Each candidate is checked against the NEW binaries with <c>postgres -C &lt;name&gt; -D
-    /// &lt;newDataDirectory&gt;</c>, which parses the config as a real start would and exits non-zero on an unrecognized
-    /// name or out-of-range value, the two ways an old-major setting is bad for the new one (confirmed live, #4253). A
-    /// failing setting is left out and logged by name.</para>
-    ///
-    /// <para><c>-C</c> exits before the checks between settings, <c>shared_preload_libraries</c> and SSL setup (a carried
-    /// <c>ssl = on</c> without certificates passes <c>-C ssl</c> and stops the next start, #4280). So after every probe
-    /// passes, a real start and stop of the NEW cluster runs on loopback (<see cref="StartClusterAsync"/> with
-    /// <see cref="QuiescedUpdateServerOptions"/>, then <see cref="StopClusterAsync"/>). If that fails every carried name is
-    /// dropped and logged and the file is left header-only, so no carried setting holds the store down.</para>
-    ///
-    /// <para>The untouched original is kept at <see cref="PreUpgradeAutoConfFileName"/> in the new data directory's parent
-    /// whenever there was a source file, as the operator's own record.</para>
-    ///
-    /// <para>A probe that THROWS (<c>TimeoutException</c> past <see cref="s_confProbeTimeout"/>, or a service-stop
-    /// <c>OperationCanceledException</c>) can leave one unverified line in the file, and the post-commit handler finishes
-    /// the upgrade regardless, so the next start reads it. On any exception the file is reset to the safe header before the
-    /// rethrow.</para>
+    /// Carries the pre-upgrade postgresql.auto.conf into the new cluster (#4253): pg_upgrade does not copy it and initdb starts
+    /// with none, so every ALTER SYSTEM setting would be lost.
+    /// Call AFTER pg_upgrade and the directory swap commit and BEFORE any start of the new cluster, the quiesced TimescaleDB
+    /// update (#3908) included.
+    /// Each candidate is probed against the NEW binaries with <c>postgres -C &lt;name&gt; -D &lt;newDataDirectory&gt;</c>, which exits
+    /// non-zero on an unrecognized name or out-of-range value. A failing setting is left out and logged by name.
+    /// <c>-C</c> exits before the checks between settings, <c>shared_preload_libraries</c> and SSL setup (a carried
+    /// <c>ssl = on</c> without certificates passes it and stops the next start, #4280). So after every probe passes, a real
+    /// start and stop of the NEW cluster runs on loopback (<see cref="StartClusterAsync"/> with
+    /// <see cref="QuiescedUpdateServerOptions"/>). If that fails every carried name is dropped and logged and the file is left
+    /// header-only.
+    /// The untouched original is kept at <see cref="PreUpgradeAutoConfFileName"/> in the new data directory's parent.
+    /// A probe that THROWS (<c>TimeoutException</c> past <see cref="s_confProbeTimeout"/>, or a service-stop cancellation) can
+    /// leave one unverified line, and the post-commit handler finishes the upgrade regardless, so the file is reset to the safe
+    /// header before the rethrow.
     /// </summary>
     internal Task<AutoConfCarryResult> CarryAutoConfAsync(
         string oldDataDirectory,
@@ -3699,9 +3506,8 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// <see cref="CarryAutoConfAsync(string, string, string, CancellationToken, Func{string})"/> with the per-setting
-    /// <c>postgres -C</c> probe substitutable, so a test can make one throw without a real postgres.exe or a 30-second wait.
-    /// The final real start uses a private loopback port from <see cref="FindFreeLoopbackPort"/>, not the store's configured
-    /// port (#4280). <paramref name="sslServerOptions"/> rides the same trial start. Null means no SSL options.
+    /// <c>postgres -C</c> probe substitutable, so a test can make one throw. The final real start uses a private loopback port
+    /// from <see cref="FindFreeLoopbackPort"/> (#4280). <paramref name="sslServerOptions"/> rides the same trial start, null means none.
     /// </summary>
     internal async Task<AutoConfCarryResult> CarryAutoConfAsync(
         string oldDataDirectory,
@@ -4027,10 +3833,9 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Whether a GUC name might hold a credential: <c>primary_conninfo</c> can carry a password, <c>archive_command</c> and
-    /// <c>restore_command</c> a storage token, <c>ssl_passphrase_command</c> a passphrase (#4280). PostgreSQL's reject
-    /// reason often repeats the value, so a matching name gets no reason logged. Matched loosely and case-insensitively,
-    /// erring toward withholding.
+    /// Whether a GUC name might hold a credential: <c>primary_conninfo</c>, <c>archive_command</c>, <c>restore_command</c>,
+    /// <c>ssl_passphrase_command</c> (#4280). PostgreSQL's reject reason often repeats the value, so a matching name gets no
+    /// reason logged. Matched loosely and case-insensitively, erring toward withholding.
     /// </summary>
     private static bool NameMayHoldASecret(string name)
         => s_secretNameFragments.Any(fragment => name.Contains(fragment, StringComparison.OrdinalIgnoreCase));
@@ -4065,19 +3870,14 @@ internal sealed class DarlingStoreUpgrade
     /// <summary>
     /// Carries the OLD cluster's <c>postgresql.conf</c> lines below the <c>darling-managed.conf</c> include into the NEW
     /// cluster's, appended AFTER the legacy blocks <c>context.AppendManagedConf</c> wrote (#4358), so an operator line still
-    /// wins over the legacy block's copy, as <see cref="ManagedConfMigration.Rewrite"/>'s rule 3 does for the same-major
-    /// case. Each ASSIGNMENT line is probed alone against the NEW binaries with <c>postgres -C</c>, as
-    /// <see cref="CarryAutoConfAsync"/> does. A rejected line is logged and skipped. Comments, blanks and
-    /// <c>include</c>/<c>include_if_exists</c>/<c>include_dir</c> are carried unconditionally
-    /// (<see cref="s_confIncludeDirectiveNames"/>). Carried lines are marked with
-    /// <see cref="ManagedConfMigration.MovedOperatorLinesComment"/>.
-    ///
-    /// <para>Never throws, so it cannot brick a completed upgrade. An unexpected exception resets the new
-    /// <c>postgresql.conf</c> to its pre-carry baseline and logs a warning naming <paramref name="originalConfPath"/> as the
-    /// manual fallback: the file <see cref="CarryConfAfterSwapAsync"/>'s save step reported (the
-    /// <see cref="PreUpgradeConfFileName"/> copy, or the old directory's own file when the copy failed), never a guess from
-    /// which files exist, since an earlier upgrade's copy may still sit there. Null when nothing was saved, and the old
-    /// directory's own file is named then.</para>
+    /// wins, as <see cref="ManagedConfMigration.Rewrite"/>'s rule 3 does for the same-major case. Each ASSIGNMENT line is
+    /// probed alone against the NEW binaries with <c>postgres -C</c>, as <see cref="CarryAutoConfAsync"/> does, and a rejected
+    /// line is logged and skipped. Comments, blanks and include directives (<see cref="s_confIncludeDirectiveNames"/>) are
+    /// carried unconditionally, marked with <see cref="ManagedConfMigration.MovedOperatorLinesComment"/>.
+    /// Never throws, so it cannot brick a completed upgrade. An unexpected exception resets the new <c>postgresql.conf</c> to
+    /// its pre-carry baseline and logs a warning naming <paramref name="originalConfPath"/> as the manual fallback, the file
+    /// <see cref="CarryConfAfterSwapAsync"/>'s save step reported. Null when nothing was saved, and the old directory's own
+    /// file is named then.
     /// </summary>
     internal async Task<OperatorConfLineCarryResult> CarryOperatorConfLinesAsync(
         string oldDataDirectory,
@@ -4218,12 +4018,11 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The new cluster of a major upgrade: initdb into <paramref name="newDataDirectory"/> beside the data directory, then
-    /// the data directory's restricted ACL before pg_upgrade copies the store in (#7363). The folder carries whatever its
-    /// parent grants and the service never changes a drive root, so under <c>D:\pg</c> the new cluster would stay open to the
-    /// drive's users until the next start's contents check. The ACL is applied to every store through a handle opened without
-    /// following a link, anchored on the parent, as <c>RefuseUntrustedStoreContents</c> does. A refusal or still-open ACL
-    /// throws into <see cref="RecoverFromPreCommitFailureAsync"/> before anything is copied.
+    /// The new cluster of a major upgrade: initdb into <paramref name="newDataDirectory"/> beside the data directory, then its
+    /// restricted ACL before pg_upgrade copies the store in (#7363). The folder carries its parent's grants and the service
+    /// never changes a drive root, so under <c>D:\pg</c> it would stay open to the drive's users. The ACL goes through a handle
+    /// opened without following a link, anchored on the parent, as <c>RefuseUntrustedStoreContents</c> does. A refusal throws
+    /// into <see cref="RecoverFromPreCommitFailureAsync"/> before anything is copied.
     /// </summary>
     /// <param name="runInitDb">Runs initdb: the real tool runner, or a test's stand-in that makes the folder.</param>
     /// <param name="tightenItem">Applies the ACL to the folder (path, is a directory, anchor): null for the service's own,
@@ -4275,10 +4074,8 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// The in-place major upgrade. ANY failure before the commit point lands in
-    /// <see cref="RecoverFromPreCommitFailureAsync"/>: drop the half-built new cluster, put the old data directory back
-    /// (hard-link mode includes undoing pg_upgrade's rename of <c>global\pg_control</c>), revert the runtime, and return a
-    /// Failed outcome so the store keeps its existing major. Where putting it back cannot be done, the outcome and log name
-    /// the manual step instead of claiming a running store (#3927).
+    /// <see cref="RecoverFromPreCommitFailureAsync"/>, which restores the old data directory and runtime and returns a Failed
+    /// outcome so the store keeps its major. Where that cannot be done the outcome and log name the manual step (#3927).
     /// </summary>
     internal async Task<StoreUpgradeOutcome> UpgradeDataDirectoryAsync(UpgradeContext context, CancellationToken cancellationToken)
     {
@@ -4609,21 +4406,15 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The two post-swap conf carries, with hard-link mode's removal of the retained pre-upgrade directory bound to them in
-    /// a <c>finally</c>. In hard-link mode that directory SHARES files with the upgraded cluster, so it is not a rollback
-    /// copy, and it must go even when a carry throws. Only these two steps are wrapped, never the
-    /// outer try: before the swap commits the directory can be the only copy of the store. <paramref name="setStep"/> names
-    /// the step in flight for the post-commit handler. A separate method so a test can run the carries without a cluster.
-    ///
-    /// <para>The old directory's postgresql.conf is the only place the operator's lines below the include still exist, and
-    /// the auto.conf carry can throw before the operator-lines carry reads it. So in every mode it is first copied beside
-    /// <paramref name="newDataDirectory"/> as <see cref="PreUpgradeConfFileName"/>, hardened like
-    /// <see cref="PreUpgradeAutoConfFileName"/>. Hard-link mode removes the retained directory only once that copy exists (or
-    /// there was nothing to copy). If the copy failed it is kept with a warning and the retention sweep ages it out.</para>
-    ///
-    /// <para><paramref name="carryOperatorConfLines"/> gets the path the save step reports as holding the old lines: the
-    /// saved copy, the retained directory's own file when the copy failed (an earlier upgrade's copy may sit at the saved
-    /// path), or null when there was no postgresql.conf.</para>
+    /// The two post-swap conf carries, with hard-link mode's removal of the retained pre-upgrade directory bound to them in a
+    /// <c>finally</c>. In hard-link mode that directory SHARES files with the upgraded cluster, so it is not a rollback copy and
+    /// must go even when a carry throws. Only these two steps are wrapped, never the outer try, since before the swap commits
+    /// the directory can be the only copy. <paramref name="setStep"/> names the step in flight for the post-commit handler.
+    /// The old postgresql.conf is the only place the operator's lines below the include still exist, and the auto.conf carry
+    /// can throw before the operator-lines carry reads it. So in every mode it is first copied beside
+    /// <paramref name="newDataDirectory"/> as <see cref="PreUpgradeConfFileName"/>. Hard-link mode removes the retained
+    /// directory only once that copy exists. A failed copy keeps the directory with a warning and the retention sweep ages it out.
+    /// <paramref name="carryOperatorConfLines"/> gets the path <see cref="TrySavePreUpgradeConf"/> reports as holding the old lines.
     /// </summary>
     internal static async Task CarryConfAfterSwapAsync(
         FileTransferMode mode,
@@ -4689,9 +4480,9 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Copies the old data directory's postgresql.conf to <see cref="SavedConfPath"/> with the store's own ACL, as
-    /// <see cref="CarryAutoConfAsync"/> does for auto.conf. Returns the path that holds the old lines: the saved copy, the
-    /// retained directory's own file (after a warning) when the copy failed, since an earlier upgrade's copy may sit at the
-    /// saved path, or null when there was no postgresql.conf. Never throws: a failed copy must not stop the upgrade.
+    /// <see cref="CarryAutoConfAsync"/> does for auto.conf. Returns the path that holds the old lines: the saved copy, or the
+    /// retained directory's own file (after a warning) when the copy failed, or null when there was no postgresql.conf. Never
+    /// throws: a failed copy must not stop the upgrade.
     /// </summary>
     private static string? TrySavePreUpgradeConf(string retained, string newDataDirectory, ILogger logger)
     {
@@ -4781,12 +4572,9 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Everything a failure BEFORE the commit point does (#3927): stop the old cluster if this upgrade started it, drop the
-    /// half-built new cluster, put the pre-upgrade data directory back, revert the runtime, and return a Failed outcome that
-    /// says how much of that worked.
-    ///
-    /// <para>The data directory goes back BEFORE the runtime revert so the revert's data-major guard and live-server refusal
-    /// read the directory the store will start from. The claims come last, from what happened, because in hard-link mode
-    /// the directory can have been modified.</para>
+    /// half-built new cluster, put the data directory back, revert the runtime, and return a Failed outcome saying how much
+    /// of that worked. The data directory goes back BEFORE the runtime revert so the revert's guards read the directory the
+    /// store will start from. The claims come last, from what happened, since hard-link mode can have modified the directory.
     /// </summary>
     internal async Task<StoreUpgradeOutcome> RecoverFromPreCommitFailureAsync(
         UpgradeContext context,
@@ -4814,10 +4602,9 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Why a start must stop after a failed upgrade, or null when the failure was put back cleanly. Two Failed shapes leave
-    /// no startable store: a data directory that could not be put back dies later at the first-run initdb, and a runtime
-    /// that could not be reverted starts the new major's binaries on the old cluster. The caller raises the hand step as a
-    /// failure the worker does not retry, since a retry in the same process reaches the same two places.
+    /// Why a start must stop after a failed upgrade, or null when the failure was put back cleanly. A data directory that could
+    /// not be put back dies later at the first-run initdb, and a runtime that could not be reverted starts the new major's
+    /// binaries on the old cluster. The caller raises it as a failure the worker does not retry.
     /// </summary>
     internal static string? DescribeUnrecoveredUpgrade(StoreUpgradeOutcome outcome, string dataDirectory, string runtimeRoot)
     {
@@ -4860,13 +4647,13 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Puts the pre-upgrade data directory back where, and as, the old runtime needs it (#3927). Each undo runs only when
-    /// the evidence says this upgrade did it:
+    /// Puts the pre-upgrade data directory back where, and as, the old runtime needs it (#3927). Each undo runs only when the
+    /// evidence says this upgrade did it:
     /// <list type="bullet">
-    /// <item>The directory swap moves it to its retained name and back if the second move fails, which can fail too.
-    /// Nothing at the configured path and a cluster under the retained name is that case, and the swap's undo is tried once
-    /// more. If that fails the start stops (<see cref="DescribeUnrecoveredUpgrade"/>), later starts refuse the first-run
-    /// initdb (<see cref="FindDisplacedStoreCopies"/>) and the retention sweep leaves the counter alone.</item>
+    /// <item>The directory swap moves it to its retained name and back if the second move fails. Nothing at the configured
+    /// path and a cluster under the retained name is that case, and the swap's undo is tried once more. If that fails the
+    /// start stops (<see cref="DescribeUnrecoveredUpgrade"/>) and later starts refuse the first-run initdb
+    /// (<see cref="FindDisplacedStoreCopies"/>).</item>
     /// <item>In hard-link mode only, <c>global\pg_control</c> is renamed once linking starts (see
     /// <see cref="RestoreLinkedControlFile"/>). A rename this upgrade did not produce is not this service's to undo.</item>
     /// </list>
@@ -4905,13 +4692,10 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Undoes the one change pg_upgrade makes to the OLD cluster in hard-link mode (#3927): once linking starts it renames
-    /// <c>global\pg_control</c> to <c>pg_control.old</c> so the old cluster cannot be started while it shares files with the
-    /// new one. pg_upgrade's documentation gives the way back: if the new cluster never started, remove the suffix. This
-    /// service never starts the new cluster before the commit point, and a real 17.10 + TimescaleDB 2.28.1 store restored
-    /// this way after a full hard-link pg_upgrade kept every row and chunk.
-    ///
-    /// <para>Acts only on exactly that rename (<c>pg_control.old</c> present, <c>pg_control</c> absent) so it never
-    /// overwrites a control file. Static with the logger passed in so tests pin it on a planted directory.</para>
+    /// <c>global\pg_control</c> to <c>pg_control.old</c>. pg_upgrade's documentation gives the way back (remove the suffix if
+    /// the new cluster never started), and this service never starts the new cluster before the commit point.
+    /// Acts only on exactly that rename (<c>pg_control.old</c> present, <c>pg_control</c> absent) so it never overwrites a
+    /// control file. Static with the logger passed in so tests pin it on a planted directory.
     /// </summary>
     internal static PreUpgradeDataDirectory RestoreLinkedControlFile(string dataDirectory, ILogger logger)
     {
@@ -4946,8 +4730,7 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// The last word on a failure before the commit point (#3927), said only from what happened. Only a store with its data
-    /// directory back and runtime reverted is described as back and "no data has been lost" said unconditionally. Every
-    /// other shape is CRITICAL because it needs a person before the next start.
+    /// directory back and runtime reverted is described as back. Every other shape is CRITICAL because it needs a person.
     /// </summary>
     private void ReportRecoveryBeforeCommit(UpgradeContext context, PreUpgradeDataDirectory preUpgradeData, bool runtimeReverted)
     {
@@ -4978,8 +4761,7 @@ internal sealed class DarlingStoreUpgrade
     /// <summary>
     /// The PID of a PostgreSQL server still running on <paramref name="dataDirectory"/>, or null (#3927): the first line of
     /// <c>postmaster.pid</c> when that process is alive AND named <c>postgres</c>. Windows reuses PIDs, so a crashed
-    /// postmaster's pid file can name an unrelated process, and treating it as a live server would refuse a revert nothing
-    /// blocks. An unreadable or malformed file names no process.
+    /// postmaster's pid file can name an unrelated process and refuse a revert nothing blocks.
     /// </summary>
     internal static int? FindLivePostmaster(string dataDirectory)
     {
@@ -5105,9 +4887,9 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Reads the cluster's locale, encoding and checksum identity from the LIVE server. <c>template0</c> is the pristine
-    /// record of what initdb was told, and the <c>to_jsonb</c> lookups tolerate columns that exist only in some majors
-    /// (<c>datlocale</c> in 17+, <c>daticulocale</c> in 15/16).
+    /// Reads the cluster's locale, encoding and checksum identity from the LIVE server's <c>template0</c>, the pristine record
+    /// of what initdb was told. The <c>to_jsonb</c> lookups tolerate columns that exist in only some majors (<c>datlocale</c>
+    /// in 17+, <c>daticulocale</c> in 15/16).
     /// </summary>
     internal static async Task<ClusterIdentity> ReadClusterIdentityAsync(string ownerConnectionString, CancellationToken cancellationToken)
     {
@@ -5144,14 +4926,12 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Makes every database's TimescaleDB extension one the NEW runtime can restore, before pg_upgrade runs (#1706, #3908).
-    /// pg_upgrade recreates the extension at the OLD cluster's version in each database, template1 included. When the new
-    /// runtime carries the installed version nothing moves here and the quiesced update moves it after the commit, where a
-    /// failure costs no rollback copy. Otherwise the database moves to <see cref="PlanTimescaleBridge"/>'s target, the old
-    /// runtime's default, with the ALTER first on a fresh session. Every probe uses <c>timescaledb.disable_load</c>: probing
-    /// and updating on one session loaded the old library and TimescaleDB refused the update (0A000, measured). Returns the
-    /// store database's version before and after (null without the extension). A hard gate: any failure throws, because
-    /// pg_upgrade would only fail later.
+    /// Makes every database's TimescaleDB extension one the NEW runtime can restore, before pg_upgrade runs (#1706, #3908):
+    /// pg_upgrade recreates it at the OLD cluster's version in each database, template1 included. When the new runtime carries
+    /// the installed version nothing moves here. Otherwise the database moves to <see cref="PlanTimescaleBridge"/>'s target
+    /// with the ALTER first on a fresh session. Every probe uses <c>timescaledb.disable_load</c>, since probing and updating on
+    /// one session loads the old library and TimescaleDB refuses the update (0A000). Returns the store database's version
+    /// before and after (null without the extension). A hard gate: any failure throws, because pg_upgrade would only fail later.
     /// </summary>
     internal async Task<(string? Before, string? After)> BridgeTimescaleAsync(
         int port,
@@ -5240,26 +5020,18 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// The credential every libpq tool in the upgrade authenticates with, handed over as <c>PGPASSWORD</c> in the child's
-    /// environment.
-    ///
-    /// <para>A hardened <c>PGPASSFILE</c> failed on a CI runner (<c>password authentication failed for user "darling"</c>):
-    /// pg_upgrade re-execs under a RESTRICTED token on Windows, so ACL, encoding, a reachable path and cleanup all had to be
-    /// right. It was not safer either, since an environment block is readable by the same audience that can read the DPAPI
-    /// credential file, and the environment never touches disk where a killed process could strand a cleartext temp file.
-    /// libpq reads <c>PGPASSWORD</c> ahead of any password file, and pg_upgrade's pg_dump, pg_restore and psql inherit it.</para>
-    ///
-    /// <para>This departs from libpq's advice against <c>PGPASSWORD</c>, which assumes the OS shows environments to other
-    /// unprivileged users. Windows does not: reading another user's environment block needs SeDebugPrivilege. The value is
-    /// set on the CHILD's <c>ProcessStartInfo.Environment</c>, never via <c>Environment.SetEnvironmentVariable</c>, so the
-    /// service's own environment never carries it.</para>
+    /// environment. Not <c>PGPASSFILE</c>: pg_upgrade re-execs under a RESTRICTED token on Windows, and a hardened file failed
+    /// with "password authentication failed" on a CI runner. Reading another user's environment block needs SeDebugPrivilege,
+    /// and the environment never touches disk. pg_dump, pg_restore and psql inherit it.
+    /// Set on the CHILD's <c>ProcessStartInfo.Environment</c>, never via <c>Environment.SetEnvironmentVariable</c>, so the
+    /// service's own environment never carries it.
     /// </summary>
     private static Dictionary<string, string> BuildLibpqCredentialEnvironment(string password)
         => new(StringComparer.OrdinalIgnoreCase) { ["PGPASSWORD"] = password };
 
     /// <summary>
-    /// pg_upgrade's own logs, written under the NEW data directory and removed on success, so anything here explains a
-    /// failure. Console output is not captured because its child postmasters inherit redirected handles and never close
-    /// them, which makes these files the whole diagnostic story.
+    /// pg_upgrade's own logs, under the NEW data directory and removed on success. Console output is not captured because its
+    /// child postmasters inherit redirected handles and never close them, so these files are the whole diagnostic.
     /// </summary>
     private static string ReadPgUpgradeLogTail(string newDataDirectory)
     {
@@ -5314,16 +5086,10 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Everything a major upgrade needs from a LIVE server, run once the normal bootstrap has started it, so the server is
-    /// owned by this process and shutdown still stops it (starting it here would make it an "adopted" store this service
-    /// refuses to stop).
-    ///
-    /// <para>It VERIFIES the upgrade landed (server major and a real read of a collector table, since "pg_upgrade exited 0"
-    /// does not mean the store works) and runs the post-upgrade analyze staging. PostgreSQL 18 carries most optimizer
-    /// statistics across, so this fills the documented gaps (extended and extension-owned statistics).</para>
-    ///
-    /// <para>The same-major TimescaleDB update (#1705, #3908) runs before the store opens, in
-    /// <see cref="UpdateTimescaleQuiescedAsync"/>: on a live store, sessions that loaded the old library fail and the
-    /// scheduler's killed jobs sit in crash backoff for up to an hour.</para>
+    /// owned by this process (starting it here would make it an "adopted" store this service refuses to stop).
+    /// It VERIFIES the upgrade landed (server major and a real read of a collector table, since "pg_upgrade exited 0" does not
+    /// mean the store works) and runs the post-upgrade analyze staging. The same-major TimescaleDB update (#1705, #3908) runs
+    /// earlier, in <see cref="UpdateTimescaleQuiescedAsync"/>.
     /// </summary>
     internal async Task<StoreUpgradeOutcome> CompleteAfterStartAsync(
         StoreUpgradeOutcome outcome,
@@ -5415,9 +5181,8 @@ internal sealed class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// The documented post-pg_upgrade statistics step. PostgreSQL 18 transfers most optimizer statistics, so
-    /// <c>--missing-stats-only</c> touches only relations that came across without any. Best-effort: the store is correct
-    /// with or without it, and a slow analyze must never look like a failed upgrade.
+    /// The documented post-pg_upgrade statistics step. <c>--missing-stats-only</c> touches only relations that came across
+    /// without statistics. Best-effort: a slow analyze must never look like a failed upgrade.
     /// </summary>
     private async Task RunAnalyzeInStagesAsync(
         string newBinDirectory, int port, string userName, string password, int bundledMajor, CancellationToken cancellationToken)
