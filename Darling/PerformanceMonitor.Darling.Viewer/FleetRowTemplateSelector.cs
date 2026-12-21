@@ -15,9 +15,8 @@ using System.Windows.Data;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Chooses the sidebar row template — a group header vs a server row — so one <see cref="ListBox"/> can
-/// render the mixed <see cref="FleetView"/> projection. Set as <c>ServerList.ItemTemplateSelector</c>; the
-/// two templates are supplied from XAML.
+/// Chooses the sidebar row template (group header or server row) so one <see cref="ListBox"/> renders the mixed
+/// <see cref="FleetView"/> projection. Set as <c>ServerList.ItemTemplateSelector</c>.
 /// </summary>
 internal sealed class FleetRowTemplateSelector : DataTemplateSelector
 {
@@ -36,9 +35,8 @@ internal sealed class FleetRowTemplateSelector : DataTemplateSelector
 }
 
 /// <summary>
-/// Turns a <see cref="FleetRow.Depth"/> into a left indent so nested tags and their servers step inward.
-/// The step is deliberately small: with a 4-level nesting cap the deepest server indents ~5 steps, which
-/// must still fit a narrow sidebar without truncating names.
+/// Turns a <see cref="FleetRow.Depth"/> into a left indent. The step is small so the deepest server (4-level nesting cap)
+/// still fits a narrow sidebar without truncating names.
 /// </summary>
 [ValueConversion(typeof(int), typeof(Thickness))]
 internal sealed class FleetDepthToIndentConverter : IValueConverter
