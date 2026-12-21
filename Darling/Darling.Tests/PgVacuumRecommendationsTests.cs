@@ -187,20 +187,69 @@ public sealed class PgVacuumRecommendationsTests
         Assert.Null(item.Sql);
     }
 
+    private const long FreezeMax = 200_000_000;
+
+    private static PgVacuumRecommendations.WraparoundBasis Aged(string relation, long age) =>
+        new("appdb", "public", relation, "r", null, null, age, FreezeMax, false);
+
     [Fact]
-    public void WraparoundOverEightyPercent_AdvisesAFreeze_AndNeverRaisesTheFreezeMaxAge()
+    public void FreezeNow_FiresOnlyForATableOverTheFreezeDuePoint_WithItsOwnAge_AndTheWraparoundReadAgrees()
     {
-        var over = new PgVacuumRecommendations.WraparoundBasis("appdb", "public", "events", "r", null, null, 170_000_000, 200_000_000, false);
-        var under = over with { Relation = "quiet", XidAge = 159_000_000 };
+        /* #12406: the database age (the oldest table) is past the due point. The older table is over it, the other is at 95 percent of it: the old
+           80 percent rule called both "freeze now" while get_pg_wraparound_risk said freeze_not_due for the second age. */
+        var over = Aged("events", 230_000_000);
+        var under = Aged("quiet", 190_000_000);
 
-        var items = Build(wraparound: [over, under]).Items;
-        var item = Assert.Single(items);
+        var item = Assert.Single(Build(wraparound: [over, under]).Items);
         Assert.Equal("freeze_now", item.Kind);
+        Assert.Equal("\"public\".\"events\"", item.Target);
         Assert.Equal("VACUUM (FREEZE, VERBOSE) \"public\".\"events\";", item.Sql);
+        Assert.Equal(230_000_000, item.Numbers["xid_age"]);
+        Assert.Equal(FreezeMax, item.Numbers["autovacuum_freeze_max_age"]);
+        Assert.Equal(30_000_000, item.Numbers["xids_past_freeze_max_age"]);
         Assert.DoesNotContain("SET autovacuum_freeze_max_age", item.Sql, StringComparison.Ordinal);
+        Assert.Contains("30,000,000 past it", item.Summary, StringComparison.Ordinal);
 
-        /* A TOAST table is vacuumed through its owner. */
-        var toast = over with { RelKind = "t", Relation = "pg_toast_1", Schema = "pg_toast", OwnerSchema = "public", OwnerTable = "events" };
+        Assert.NotEqual("freeze_not_due", DarlingMcpPgWraparoundTools.FreezeState(over.XidAge, over.XidAge, FreezeMax).State);
+        Assert.Equal("freeze_not_due", DarlingMcpPgWraparoundTools.FreezeState(under.XidAge, over.XidAge, FreezeMax).State);
+    }
+
+    [Fact]
+    public void FreezeNow_IsNotGiven_WhenEveryTableIsUnderTheFreezeDuePoint_OrTheSettingIsMissing()
+    {
+        Assert.Empty(Build(wraparound: [Aged("a", 199_999_999), Aged("b", 170_000_000), Aged("c", 10_000_000)]).Items);
+        Assert.Equal("freeze_not_due", DarlingMcpPgWraparoundTools.FreezeState(199_999_999, 199_999_999, FreezeMax).State);
+
+        /* At the setting exactly is due, as the wraparound read says. */
+        Assert.Single(Build(wraparound: [Aged("a", FreezeMax)]).Items);
+        Assert.NotEqual("freeze_not_due", DarlingMcpPgWraparoundTools.FreezeState(FreezeMax, FreezeMax, FreezeMax).State);
+
+        /* No autovacuum_freeze_max_age collected: no judgement, so no advice. */
+        var none = Aged("a", 900_000_000) with { FreezeMaxAge = 0 };
+        Assert.Empty(Build(wraparound: [none]).Items);
+    }
+
+    [Fact]
+    public void ATableAndItsToastTable_GetOneFreezeItem_FromTheLargerAge_WhateverTheRowOrder()
+    {
+        var heap = Aged("events", 210_000_000);
+        var toast = heap with { RelKind = "t", Relation = "pg_toast_1", Schema = "pg_toast", OwnerSchema = "public", OwnerTable = "events", XidAge = 240_000_000 };
+        var toastUnder = toast with { XidAge = 150_000_000 };
+
+        /* The stored rows come ordered by the older of the XID and MultiXact ages, so either may be first. */
+        foreach (var rows in new[] { new[] { heap, toast }, new[] { toast, heap } })
+        {
+            var item = Assert.Single(Build(wraparound: rows).Items);
+            Assert.Equal(240_000_000, item.Numbers["xid_age"]);
+            Assert.Equal("VACUUM (FREEZE, VERBOSE) \"public\".\"events\";", item.Sql);
+        }
+
+        foreach (var rows in new[] { new[] { heap, toastUnder }, new[] { toastUnder, heap } })
+        {
+            Assert.Equal(210_000_000, Assert.Single(Build(wraparound: rows).Items).Numbers["xid_age"]);
+        }
+
+        /* A TOAST table alone over the due point is vacuumed through its owner. */
         Assert.Equal("VACUUM (FREEZE, VERBOSE) \"public\".\"events\";", Assert.Single(Build(wraparound: [toast]).Items).Sql);
     }
 
