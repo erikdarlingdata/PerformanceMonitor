@@ -1868,19 +1868,6 @@ LIMIT 1";
         _ => "row",
     };
 
-    /// <summary>
-    /// #12298: the extensions Azure Database for PostgreSQL, Amazon RDS for PostgreSQL and Aurora PostgreSQL do not offer, so a
-    /// collector that reads one has no setup step. Their allowed-extension lists omit them and CREATE EXTENSION answers 'is not
-    /// available' (#12286 Azure, #12271 RDS and Aurora).
-    /// </summary>
-    internal static readonly IReadOnlySet<string> ManagedPostgresUnofferedExtensions = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "system_stats",
-        "pg_stat_kcache",
-        "pg_qualstats",
-        "pg_wait_sampling",
-    };
-
     private delegate Task<CollectorRunResult> DispatchEntry(DarlingCollectorRunner runner, ServerRuntime server, CancellationToken cancellationToken);
 
     /// <summary>Test hook: the collector names the worker can dispatch (pinned against the catalog).</summary>
