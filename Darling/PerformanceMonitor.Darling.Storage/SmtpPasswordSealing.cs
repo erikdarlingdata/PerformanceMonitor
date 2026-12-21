@@ -12,9 +12,9 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The SMTP password rules the Viewer's Settings window and the MCP <c>update_notification_channels</c> tool share (#6392): what text
-/// can be stored, the sentences a refusal carries, and the seal for the host, port, SSL flag and user name the password is bound to.
-/// One copy here; the Viewer's <c>ViewerSmtpSeal</c> and <c>ViewerPasswordSealer</c> point at it.
+/// The SMTP password rules the Viewer's Settings window and the MCP <c>update_notification_channels</c> tool share (#6392): what
+/// text can be stored, the refusal sentences, and the seal for the host, port, SSL flag and user name the password is bound to.
+/// The Viewer's <c>ViewerSmtpSeal</c> and <c>ViewerPasswordSealer</c> point at it.
 /// </summary>
 public static class SmtpPasswordSealing
 {

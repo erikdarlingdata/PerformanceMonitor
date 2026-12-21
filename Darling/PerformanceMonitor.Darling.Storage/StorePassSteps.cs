@@ -17,17 +17,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9411: the record of what the service's background passes did, one row per step. Before it, the hourly store-maintenance tick, the
-/// 15-minute Query Store compose rollup and the hourly store self-metrics tick wrote one log line per step and nothing a store read could
-/// show, so lining a pass up against a checkpoint spike or a slow read took a search of the service host's log. A row holds the pass, the
-/// step, when it started and finished, whether it worked, and the counts the step's own log line already carries.
+/// #9411: the record of what the service's background passes did, one row per step: the pass, the step, when it started and
+/// finished, whether it worked, and the counts the step's own log line carries.
 ///
-/// <para><b>The columns are generic on purpose.</b> <c>built</c> is what the step made (rows, hours, days or snapshots, whatever its log line
-/// counts), <c>removed</c> is what it deleted, and <c>detail</c> is a short text for the one thing a count cannot say (a step that failed
-/// says why, a step that was cut short says how many it left).</para>
+/// <para>The columns are generic on purpose. <c>built</c> is what the step made (rows, hours, days or snapshots),
+/// <c>removed</c> what it deleted, and <c>detail</c> a short text for what a count cannot say (why a step failed, how many a
+/// cut-short step left).</para>
 ///
-/// <para><b>Retention.</b> One bounded DELETE of rows older than <see cref="RetentionDays"/>, run by the recorder at most once an hour, the
-/// shape <c>collect.store_metrics</c> uses. The table is plain, so the catalog purge never reaches it.</para>
+/// <para>Retention is one bounded DELETE of rows older than <see cref="RetentionDays"/>, run by the recorder at most once an
+/// hour, like <c>collect.store_metrics</c>. The table is plain, so the catalog purge never reaches it.</para>
 /// </summary>
 public static class StorePassSteps
 {
@@ -108,10 +106,10 @@ ORDER BY s.started_at DESC, s.step_id DESC
 LIMIT $5";
 
     /// <summary>What a step reports about its work.</summary>
-    /// <param name="Built">What the step made, in whatever unit its log line counts; null when the step counts nothing.</param>
-    /// <param name="Removed">What the step deleted; null when it deletes nothing.</param>
+    /// <param name="Built">What the step made, in the unit its log line counts, null when it counts nothing.</param>
+    /// <param name="Removed">What the step deleted, null when it deletes nothing.</param>
     /// <param name="Failed">How many builds the step could not complete. Above zero the row's outcome is failed.</param>
-    /// <param name="Detail">A short text for what a count cannot say; null for none.</param>
+    /// <param name="Detail">A short text for what a count cannot say, null for none.</param>
     /// <param name="Skipped">True when the step did not run, with the reason in <paramref name="Detail"/>.</param>
     public readonly record struct StepCounts(long? Built = null, long? Removed = null, int Failed = 0, string? Detail = null, bool Skipped = false);
 
@@ -170,9 +168,9 @@ LIMIT $5";
     }
 
     /// <summary>
-    /// The writer the passes call next to each step's log line. It never fails the step and never slows it past its own short budget: a step's
-    /// outcome is recorded after the step has finished, and a write that fails (the table missing on a store that is not yet migrated, the store
-    /// busy, the budget spent) is logged ONCE at Warning, then at Debug, so an hourly repeat does not fill the service log.
+    /// The writer the passes call next to each step's log line. It never fails the step and never slows it past its own short
+    /// budget. A write that fails (table missing on an unmigrated store, store busy, budget spent) is logged ONCE at Warning,
+    /// then at Debug, so an hourly repeat does not fill the service log.
     /// </summary>
     public sealed class Recorder
     {
@@ -207,10 +205,10 @@ LIMIT $5";
         }
 
         /// <summary>
-        /// Runs <paramref name="body"/> as one step of <paramref name="pass"/> and records the row. A body that throws records outcome failed with
-        /// the message and the exception goes on to the caller, whose own catch logs it as before. A body cancelled while the service is still
-        /// running ran out its own time budget, so it records outcome failed ("cut short by its time budget") and rethrows. Cancellation of the
-        /// service itself is not a step failure, so a body cancelled by the shutdown records nothing and rethrows.
+        /// Runs <paramref name="body"/> as one step of <paramref name="pass"/> and records the row. A body that throws records
+        /// outcome failed with the message and the exception goes on to the caller. A body cancelled while the service still
+        /// runs ran out its time budget, so it records failed ("cut short by its time budget") and rethrows. A body cancelled
+        /// by the service's shutdown records nothing and rethrows.
         /// </summary>
         public async Task StepAsync(string pass, string step, Func<Task<StepCounts>> body)
         {
