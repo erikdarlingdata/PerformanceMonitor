@@ -14,26 +14,26 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055, step 2). Performance Insights samples the active sessions of
-/// the instance every second, all the time, so it sees the short statements that the service's 30 second <c>pg_stat_activity</c> sampler
+/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055). Performance Insights samples the instance's
+/// active sessions every second, so it sees the short statements that the 30 second <c>pg_stat_activity</c> sampler
 /// (<see cref="PgWaitSamplingCollector"/>) misses.
 ///
-/// <para><b>There is no SQL for this collector.</b> The source is the Performance Insights API, <c>DescribeDimensionKeys</c> for
-/// <c>db.load.avg</c> grouped by <c>db.sql_tokenized</c> and partitioned by <c>db.wait_event</c>. Grouped load by statement and by wait is a
-/// two-level answer that <c>GetResourceMetrics</c> cannot give (it groups by one dimension), which is why this collector needs the extra grant
-/// <c>pi:DescribeDimensionKeys</c> beside the <c>pi:GetResourceMetrics</c> the CPU collector uses. The worker dispatches the name straight to
-/// <c>DarlingCollectorRunner.IngestPgWaitInsightsAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run. They exist to
-/// satisfy the interface and to let <see cref="PgSchemaGenerator"/> emit the table.</para>
+/// <para>There is no SQL. The source is the Performance Insights API, <c>DescribeDimensionKeys</c> for <c>db.load.avg</c>
+/// grouped by <c>db.sql_tokenized</c> and partitioned by <c>db.wait_event</c>. <c>GetResourceMetrics</c> groups by one
+/// dimension only, so this needs the extra grant <c>pi:DescribeDimensionKeys</c>. The worker dispatches the name straight to
+/// <c>DarlingCollectorRunner.IngestPgWaitInsightsAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never
+/// run. They exist for the interface and so <see cref="PgSchemaGenerator"/> emits the table.</para>
 ///
-/// <para><b>One row per statement and wait event for a window.</b> A window runs from the end of the last stored one to the cycle's time (at
-/// most fifteen minutes back). <c>active_sessions</c> is Performance Insights' <c>db.load.avg</c> for that statement and wait over the window:
-/// the average number of sessions that were active in it. Only the 25 busiest statements of the window are stored.</para>
+/// <para>One row per statement and wait event for a window, from the end of the last stored one to the cycle's time (at
+/// most fifteen minutes back). <c>active_sessions</c> is <c>db.load.avg</c> over the window. Only the busiest statements are
+/// stored.</para>
 ///
-/// <para><b>The statement is Performance Insights' own.</b> <c>sql_id</c> is <c>db.sql_tokenized.id</c> and <c>sql_text</c> is the tokenized
-/// statement (literals removed). Neither is the <c>query_id</c> that <c>pg_stat_statements</c> and the sampler store, and the documentation
-/// does not promise a mapping from one to the other, so a reader never joins them.</para>
+/// <para><c>sql_id</c> is <c>db.sql_tokenized.id</c> and <c>sql_text</c> is the tokenized statement. Neither is the
+/// <c>query_id</c> that <c>pg_stat_statements</c> and the sampler store, and the documentation promises no mapping, so a
+/// reader never joins them.</para>
 ///
-/// <para><b>A plain table</b>, with no <c>query_id</c> column. Applies to Aurora and plain RDS (#12289), the two targets that have Performance Insights.</para>
+/// <para>A plain table with no <c>query_id</c> column. It applies to Aurora and plain RDS (#12289), the two targets with
+/// Performance Insights.</para>
 /// </summary>
 public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<PgWaitInsightsCollector.Row>
 {
@@ -50,8 +50,9 @@ public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<Pg
     /// <param name="WaitEventType">PostgreSQL's wait event type (<c>IO</c>, <c>Lock</c>, <c>CPU</c> and so on).</param>
     /// <param name="WaitEvent">PostgreSQL's wait event name.</param>
     /// <param name="ActiveSessions">Average active sessions for the statement and wait over the window.</param>
-    /// <param name="SqlDbId">Performance Insights' <c>db.sql_tokenized.db_id</c>, stored exactly as returned (#12055): the engine's native statement id, or a synthetic <c>pi-</c> id
-    /// when the engine has none. Null when the answer carries no such dimension. Never parsed or reformatted, so a later read joins it as text.</param>
+    /// <param name="SqlDbId">Performance Insights' <c>db.sql_tokenized.db_id</c> as returned (#12055): the engine's statement
+    /// id, or a synthetic <c>pi-</c> id when the engine has none. Null when the answer carries no such dimension. It is never
+    /// parsed or reformatted, so a read joins it as text.</param>
     public readonly record struct Row(
         System.DateTime WindowStart,
         System.DateTime WindowEnd,
