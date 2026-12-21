@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using PerformanceMonitor.Collectors;
@@ -17,10 +18,13 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12411: <c>get_pg_database_stats</c> says why <c>checksum_failures</c> is null, and leaves a collected value alone.
+/// #12411: <c>get_pg_database_stats</c> carries a <c>checksum_finding</c> on every row: a distinct reason for each cause of a null counter,
+/// an all-clear for a collected zero, and the count and database for a nonzero count.
 /// </summary>
 public sealed class DarlingMcpPgChecksumFindingTests
 {
+    private const string Db = "db1";
+
     private static DarlingPgDatabaseReader.PgDatabaseRow Database(string? name) => new(
         DatabaseName: name, XactCommit: 100, XactRollback: 1, BlksRead: 10, BlksHit: 990,
         TempFiles: 0, TempBytes: 0, Deadlocks: 0, StatsResetCount: 0, CounterRewindCount: 0,
@@ -30,72 +34,121 @@ public sealed class DarlingMcpPgChecksumFindingTests
         new([.. names.Select(Database)], WindowDatabaseCount: names.Length, WindowTotalTempFiles: 0, WindowTotalTempBytes: 0,
             WindowTotalDeadlocks: 0, WindowTotalBlksHit: 990, WindowTotalBlksRead: 10, WindowResetCount: 0);
 
-    private static DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(string? name, long? checksumFailures) =>
-        new(name, null, checksumFailures, 5, null, null, null, null, null, null, null, null, null, null, null);
+    private static DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(string? name, long? checksumFailures, long? tupReturned = 5) =>
+        new(name, null, checksumFailures, tupReturned, null, null, null, null, null, null, null, null, null, null, null);
 
-    private static JsonElement Row(string json, int index) => JsonDocument.Parse(json).RootElement.GetProperty("databases")[index].Clone();
+    private static JsonElement Rows(DarlingPgDatabaseReader.PgDatabasePage page, DarlingPgDatabaseReader.PgDatabaseCounterRow[]? counters, int? major, string? kind) =>
+        JsonDocument.Parse(DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson(
+            "srv", 24, page, limit: 5, counters: counters, postgresMajor: major, engineKind: kind))
+            .RootElement.GetProperty("databases").Clone();
+
+    private static JsonElement Row(DarlingPgDatabaseReader.PgDatabaseCounterRow? counter, int? major, string? kind) =>
+        Rows(Page(Db), counter is null ? null : new[] { counter }, major, kind)[0];
+
+    private static string? Finding(JsonElement row) => row.GetProperty("checksum_finding").GetString();
+
+    /// <summary>The finding of a row whose counter is null: the counter stays null and the reason is present.</summary>
+    private static string NullReason(DarlingPgDatabaseReader.PgDatabaseCounterRow? counter, int? major, string? kind)
+    {
+        var row = Row(counter, major, kind);
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_failures").ValueKind);
+        var finding = Finding(row);
+        Assert.False(string.IsNullOrWhiteSpace(finding));
+        return finding!;
+    }
 
     [Fact]
-    public void ANullCounterOnAurora_CarriesAReason_AndStaysNull()
+    public void ANullCounterOnAurora_CarriesAReason_AndStaysNull_OnEveryRow()
     {
-        var json = DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson("srv", 24, Page("Sales", null), limit: 5,
-            counters: [Counters("Sales", null), Counters(null, null)],
-            postgresMajor: 16, engineKind: MonitoredEngineKind.AuroraPostgres);
+        var rows = Rows(Page(Db, null), [Counters(Db, null), Counters(null, null)], 16, MonitoredEngineKind.AuroraPostgres);
 
-        foreach (var index in new[] { 0, 1 })
+        foreach (var row in rows.EnumerateArray())
         {
-            var row = Row(json, index);
             Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_failures").ValueKind);
-            Assert.Equal(JsonValueKind.String, row.GetProperty("checksum_finding").ValueKind);
-            Assert.False(string.IsNullOrWhiteSpace(row.GetProperty("checksum_finding").GetString()));
+            Assert.False(string.IsNullOrWhiteSpace(Finding(row)));
         }
     }
 
     [Fact]
-    public void ANullCounterWithNoCounterRowAtAll_StillCarriesAReason()
+    public void ANullCounterOnStockPostgres_WithFilledSamples_SaysChecksumsAreOff()
     {
-        var json = DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson("srv", 24, Page("Sales"), limit: 5,
-            postgresMajor: 16, engineKind: MonitoredEngineKind.AuroraPostgres);
+        var off = NullReason(Counters(Db, null, tupReturned: 5), 16, MonitoredEngineKind.Postgres);
+        var thin = NullReason(Counters(Db, null, tupReturned: null), 16, MonitoredEngineKind.Postgres);
 
-        var row = Row(json, 0);
-        Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_failures").ValueKind);
-        Assert.False(string.IsNullOrWhiteSpace(row.GetProperty("checksum_finding").GetString()));
+        Assert.Contains("data_checksums", off, StringComparison.Ordinal);
+        Assert.NotEqual(off, thin);
     }
 
     [Fact]
-    public void ANullCounterOnStockPostgres_NamesTheSetting_AndDiffersFromAuroraAndFromAnOldServer()
+    public void ANullCounterOnStockPostgres_WithoutFilledSamples_IsAThinWindow_WithOrWithoutACounterRow()
     {
-        string Finding(int? major, string? kind) => Row(
-            DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson("srv", 24, Page("Sales"), limit: 5,
-                counters: [Counters("Sales", null)], postgresMajor: major, engineKind: kind), 0)
-            .GetProperty("checksum_finding").GetString()!;
+        var off = NullReason(Counters(Db, null, tupReturned: 5), 16, MonitoredEngineKind.Postgres);
+        var noFilledSample = NullReason(Counters(Db, null, tupReturned: null), 16, MonitoredEngineKind.Postgres);
+        var noCounterRow = NullReason(null, 16, MonitoredEngineKind.Postgres);
 
-        var stock = Finding(16, MonitoredEngineKind.Postgres);
-        var aurora = Finding(16, MonitoredEngineKind.AuroraPostgres);
-        var old = Finding(11, MonitoredEngineKind.Postgres);
-
-        Assert.Contains("data_checksums", stock, StringComparison.Ordinal);
-        Assert.NotEqual(stock, aurora);
-        Assert.NotEqual(stock, old);
-        Assert.NotEqual(aurora, old);
-        Assert.False(string.IsNullOrWhiteSpace(old));
+        Assert.Equal(noFilledSample, noCounterRow);
+        Assert.NotEqual(off, noCounterRow);
     }
 
     [Fact]
-    public void ACollectedCounter_IsUnchanged_OnEveryEngine()
+    public void ANullCounterOnAnUnknownEngine_MakesNoEngineClaim()
+    {
+        var filled = Counters(Db, null, tupReturned: 5);
+        var unknown = NullReason(filled, null, null);
+        var unknownNoRow = NullReason(null, null, null);
+
+        Assert.Equal(unknown, NullReason(filled, 16, null));
+        Assert.Equal(unknown, NullReason(filled, null, MonitoredEngineKind.Postgres));
+        Assert.Equal(unknown, unknownNoRow);
+        Assert.NotEqual(unknown, NullReason(filled, 16, MonitoredEngineKind.Postgres));
+        Assert.NotEqual(unknown, NullReason(filled, 16, MonitoredEngineKind.AuroraPostgres));
+    }
+
+    [Fact]
+    public void EveryCause_GetsItsOwnText()
+    {
+        var filled = Counters(Db, null, tupReturned: 5);
+        var texts = new[]
+        {
+            NullReason(filled, 16, MonitoredEngineKind.AuroraPostgres),
+            NullReason(filled, 11, MonitoredEngineKind.Postgres),
+            NullReason(filled, null, null),
+            NullReason(filled, 16, MonitoredEngineKind.Postgres),
+            NullReason(Counters(Db, null, tupReturned: null), 16, MonitoredEngineKind.Postgres),
+            Finding(Row(Counters(Db, 0), 16, MonitoredEngineKind.Postgres))!,
+            Finding(Row(Counters(Db, 7), 16, MonitoredEngineKind.Postgres))!,
+        };
+
+        Assert.All(texts, text => Assert.False(string.IsNullOrWhiteSpace(text)));
+        Assert.Equal(texts.Length, texts.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public void ACollectedZero_IsAFindingNotNull_AndTheCounterReadsZero()
     {
         foreach (var kind in new[] { MonitoredEngineKind.AuroraPostgres, MonitoredEngineKind.Postgres, null })
         {
-            var json = DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson("srv", 24, Page("Sales", "Inventory"), limit: 5,
-                counters: [Counters("Sales", 0), Counters("Inventory", 3)], postgresMajor: 16, engineKind: kind);
+            var row = Row(Counters(Db, 0), 16, kind);
 
-            var clean = Row(json, 0);
-            Assert.Equal(0, clean.GetProperty("checksum_failures").GetInt64());
-            Assert.Equal(JsonValueKind.Null, clean.GetProperty("checksum_finding").ValueKind);
-
-            var failing = Row(json, 1);
-            Assert.Equal(3, failing.GetProperty("checksum_failures").GetInt64());
-            Assert.StartsWith("CHECKSUM FAILURES", failing.GetProperty("checksum_finding").GetString(), StringComparison.Ordinal);
+            Assert.Equal(0, row.GetProperty("checksum_failures").GetInt64());
+            Assert.False(string.IsNullOrWhiteSpace(Finding(row)));
         }
+    }
+
+    [Fact]
+    public void ANonzeroCount_NamesTheCountAndTheDatabase()
+    {
+        const long count = 4217;
+        var rows = Rows(Page(Db, null), [Counters(Db, count), Counters(null, count + 1)], 16, MonitoredEngineKind.Postgres);
+
+        var named = rows[0];
+        Assert.Equal(count, named.GetProperty("checksum_failures").GetInt64());
+        Assert.Contains(count.ToString(CultureInfo.InvariantCulture), Finding(named)!, StringComparison.Ordinal);
+        Assert.Contains(Db, Finding(named)!, StringComparison.Ordinal);
+
+        var shared = rows[1];
+        Assert.Equal(count + 1, shared.GetProperty("checksum_failures").GetInt64());
+        Assert.Contains((count + 1).ToString(CultureInfo.InvariantCulture), Finding(shared)!, StringComparison.Ordinal);
+        Assert.Contains(DarlingPgDatabaseReader.SharedRelationsLabel, Finding(shared)!, StringComparison.Ordinal);
     }
 }

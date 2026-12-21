@@ -125,15 +125,17 @@ public sealed class DarlingMcpPgDatabaseTools
     }
 
     /// <summary>
-    /// Why <c>checksum_failures</c> is null (#12411), by what the registry says about the target: Aurora exposes no such counter, a server older than
-    /// PostgreSQL 12 has no such column, and any other target is null when data checksums are off or the window held fewer than two samples.
+    /// Why <c>checksum_failures</c> is null (#12411), by what the registry says about the target. Aurora reads NULL by design and a server older than
+    /// PostgreSQL 12 has no column. A target whose engine or major the registry does not give gets no engine claim. On known PostgreSQL 12 or later,
+    /// <paramref name="windowHadSamples"/> (the counters row carried <c>tup_returned</c>, so two filled samples were in the window) tells data checksums
+    /// off from a thin window.
     /// </summary>
-    internal static string ChecksumNullFinding(int? postgresMajor, string? engineKind)
+    internal static string ChecksumNullFinding(int? postgresMajor, string? engineKind, bool windowHadSamples)
     {
         if (MonitoredEngineKind.IsAurora(engineKind))
         {
-            return "checksum_failures is null because Amazon Aurora PostgreSQL does not expose a data checksum failure counter "
-                 + "in pg_stat_database: its storage layer owns page integrity. Null is not zero, and no checksum failure was observed or ruled out here.";
+            return "checksum_failures is null on Amazon Aurora PostgreSQL: pg_stat_database reports NULL because its storage layer owns page integrity "
+                 + "and data_checksums is platform-managed. Null is not zero, and no checksum failure was observed or ruled out here.";
         }
 
         if (postgresMajor is < 12)
@@ -142,12 +144,28 @@ public sealed class DarlingMcpPgDatabaseTools
                  + "Null is not zero.";
         }
 
-        return "checksum_failures is null because either data checksums are off on this cluster (check the data_checksums setting: "
-             + "pg_stat_database reports null then) or the window held fewer than two samples that carried the counter. Null is not zero.";
+        if (postgresMajor is null || !MonitoredEngineKind.IsPostgres(engineKind))
+        {
+            return "checksum_failures was not collected for this target, and the registry does not say which engine and PostgreSQL version it runs, "
+                 + "so the cause is not known. Null is not zero.";
+        }
+
+        return windowHadSamples
+            ? "checksum_failures is null because data checksums are off on this cluster (check the data_checksums setting): pg_stat_database "
+              + "reports NULL then, and the other counters in this window were sampled. Null is not zero."
+            : "checksum_failures is null because the window held fewer than two samples that carried the counter. Null is not zero.";
     }
 
+    /// <summary>
+    /// The finding for a collected count (#12411): zero is the all-clear, and a positive count names the count and the database.
+    /// </summary>
+    internal static string ChecksumCountFinding(long failures, string database) => failures <= 0
+        ? "0 checksum failures in this window: no page this database read failed its checksum. This is the all-clear for the page corruption question."
+        : $"CHECKSUM FAILURES: {failures.ToString(CultureInfo.InvariantCulture)} in database {database} in this window, pages read whose checksum did not match. "
+          + "That is storage or memory corruption evidence, not a tuning signal.";
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_database_stats"), Description("Gets per-database PostgreSQL pg_stat_database counters, differenced over the window ending at as_of (default 24h): temp-file spills, cache_hit_pct (an upper bound, not disk I/O), deadlocks (0 is a real all-clear), commit/rollback, peak_numbackends (a LEVEL, never differenced or summed), tup_*, session, conflict and parallel_workers_* counters (null if unsampled). limit bounds databases[] only; total_* and cache_hit_pct always cover the whole window. A statistics reset makes totals a lower bound. Empty is a real all-clear once 2+ snapshots exist; fewer is unavailable, not quiet. <<GUIDE>> Gets the per-database PostgreSQL counters from pg_stat_database, differenced across the requested window - four separate questions one cheap cluster-wide view answers. (1) TEMP FILE SPILLS: temp_files / temp_bytes are work that did not fit in work_mem and went to disk, which is the most common reason a PostgreSQL query is slow for a reason its plan shape does not show; on stock PostgreSQL this is the only temp-file evidence available anywhere, and on Aurora get_pg_top_queries carries the per-statement attribution. (2) CACHE HIT RATIO: blks_hit versus blks_read, conventionally targeted above 99% - reported as an upper bound rather than a disk measurement, because a miss here may still be served by the OS page cache or by Aurora's storage layer. (3) DEADLOCKS: a server-recorded count, so a zero really is an all-clear for the window rather than 'none was sampled'. (4) COMMIT vs ROLLBACK: the ratio a rollback storm shows up in. (6) ACCESS AND SESSIONS: tup_returned / tup_fetched are rows scanned versus rows sent, tup_inserted / tup_updated / tup_deleted the write mix, conflicts the standby query cancellations, checksum_failures corrupt pages read (any is serious; null is not zero, checksum_finding names the cause, and there are four: Amazon Aurora (no such counter), a server older than PostgreSQL 12 (no such column), a window with fewer than two samples, or, on PostgreSQL 12 or later with tup_returned filled in the same window, data checksums off on the cluster; initdb --data-checksums or pg_checksums --enable on a stopped cluster turns them on). On PostgreSQL 14 and later session_time_ms, active_time_ms and idle_in_transaction_time_ms (idle_in_transaction_pct of session time) show where connected time goes, and sessions, sessions_abandoned, sessions_fatal and sessions_killed show how clients leave. The collector keeps these on one capture in 15 minutes, so a figure is the newest such sample less the oldest in the window, clamped per interval on a reset. A window with fewer than two such samples reads as not enough samples (null), and so does a server older than 14 for the session group, which is not zero. parallel_workers_to_launch and parallel_workers_launched (PostgreSQL 18 and later, kept on the same captures) are the workers queries were planned to start and the workers that started: a launched count well below the planned one means max_parallel_workers or max_worker_processes is exhausted (the PG_PARALLEL_WORKER_STARVATION fact grades it), and a server older than 18 reads null, never zero. (5) CONNECTED BACKENDS: peak_numbackends is the window's peak of pg_stat_database.numbackends for the database - a LEVEL sampled every minute, never differenced, null on rows an older collector wrote; the per-database peaks land at different instants and are deliberately not summed, so for 'how full is max_connections' read the PG_CONNECTION_SATURATION fact (get_analysis_facts source=pg_sessions), which sums at one instant. Every counter figure is a windowed difference clamped per interval, and a statistics RESET is reported explicitly (stats_reset_count, counter_rewind_count) rather than being allowed to surface as a negative rate or a spike. Per-database rows, plus PostgreSQL's own shared-relations row. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer. THE PAGE IS BOUNDED BY limit AND THE TOTALS ARE NOT: databases[] holds the databases_returned biggest spillers, truncated says the window held more, and total_temp_files / total_temp_bytes / total_deadlocks and cache_hit_pct are the WHOLE window's figures across every database that moved (database_count of them), computed in the same statement as the rows - so raising limit changes the rows and never the totals. The page's own sums travel as returned_temp_files / returned_temp_bytes / returned_deadlocks and cache_hit_pct_of_returned; the gap between them and the totals is what the cap left out.")]
+    [McpServerTool(Name = "get_pg_database_stats"), Description("Gets per-database PostgreSQL pg_stat_database counters, differenced over the window ending at as_of (default 24h): temp-file spills, cache_hit_pct (an upper bound, not disk I/O), deadlocks (0 is a real all-clear), commit/rollback, peak_numbackends (a LEVEL, never differenced or summed), tup_*, session, conflict and parallel_workers_* counters (null if unsampled). limit bounds databases[] only; total_* and cache_hit_pct always cover the whole window. A statistics reset makes totals a lower bound. Empty is a real all-clear once 2+ snapshots exist; fewer is unavailable, not quiet. <<GUIDE>> Gets the per-database PostgreSQL counters from pg_stat_database, differenced across the requested window - four separate questions one cheap cluster-wide view answers. (1) TEMP FILE SPILLS: temp_files / temp_bytes are work that did not fit in work_mem and went to disk, which is the most common reason a PostgreSQL query is slow for a reason its plan shape does not show; on stock PostgreSQL this is the only temp-file evidence available anywhere, and on Aurora get_pg_top_queries carries the per-statement attribution. (2) CACHE HIT RATIO: blks_hit versus blks_read, conventionally targeted above 99% - reported as an upper bound rather than a disk measurement, because a miss here may still be served by the OS page cache or by Aurora's storage layer. (3) DEADLOCKS: a server-recorded count, so a zero really is an all-clear for the window rather than 'none was sampled'. (4) COMMIT vs ROLLBACK: the ratio a rollback storm shows up in. (6) ACCESS AND SESSIONS: tup_returned / tup_fetched are rows scanned versus rows sent, tup_inserted / tup_updated / tup_deleted the write mix, conflicts the standby query cancellations, checksum_failures corrupt pages read (any is serious; null is not zero, and checksum_finding is always set: a collected 0 reads as 0 checksum failures in this window, a positive count names the count and the database, and a null names its cause, one of five: Amazon Aurora (the column reads NULL there because storage owns page integrity and data_checksums is platform-managed), a server older than PostgreSQL 12 (no such column), a target whose engine or version the registry does not give (cause unknown), a window with fewer than two samples, or, on known PostgreSQL 12 or later with tup_returned filled in the same window, data checksums off on the cluster; initdb --data-checksums or pg_checksums --enable on a stopped cluster turns them on). On PostgreSQL 14 and later session_time_ms, active_time_ms and idle_in_transaction_time_ms (idle_in_transaction_pct of session time) show where connected time goes, and sessions, sessions_abandoned, sessions_fatal and sessions_killed show how clients leave. The collector keeps these on one capture in 15 minutes, so a figure is the newest such sample less the oldest in the window, clamped per interval on a reset. A window with fewer than two such samples reads as not enough samples (null), and so does a server older than 14 for the session group, which is not zero. parallel_workers_to_launch and parallel_workers_launched (PostgreSQL 18 and later, kept on the same captures) are the workers queries were planned to start and the workers that started: a launched count well below the planned one means max_parallel_workers or max_worker_processes is exhausted (the PG_PARALLEL_WORKER_STARVATION fact grades it), and a server older than 18 reads null, never zero. (5) CONNECTED BACKENDS: peak_numbackends is the window's peak of pg_stat_database.numbackends for the database - a LEVEL sampled every minute, never differenced, null on rows an older collector wrote; the per-database peaks land at different instants and are deliberately not summed, so for 'how full is max_connections' read the PG_CONNECTION_SATURATION fact (get_analysis_facts source=pg_sessions), which sums at one instant. Every counter figure is a windowed difference clamped per interval, and a statistics RESET is reported explicitly (stats_reset_count, counter_rewind_count) rather than being allowed to surface as a negative rate or a spike. Per-database rows, plus PostgreSQL's own shared-relations row. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer. THE PAGE IS BOUNDED BY limit AND THE TOTALS ARE NOT: databases[] holds the databases_returned biggest spillers, truncated says the window held more, and total_temp_files / total_temp_bytes / total_deadlocks and cache_hit_pct are the WHOLE window's figures across every database that moved (database_count of them), computed in the same statement as the rows - so raising limit changes the rows and never the totals. The page's own sums travel as returned_temp_files / returned_temp_bytes / returned_deadlocks and cache_hit_pct_of_returned; the gap between them and the totals is what the cap left out.")]
     public static async Task<string> GetPgDatabaseStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -209,7 +227,6 @@ public sealed class DarlingMcpPgDatabaseTools
         int? postgresMajor = null, string? engineKind = null)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
-        var checksumNullFinding = ChecksumNullFinding(postgresMajor, engineKind);
         /* Keyed by (IsShared, name): the shared-relations row has a NULL name, which a Dictionary cannot hold, and a database
            may legally be named "(shared relations)", so the label alone would collide with it (#12059 review). */
         var counterByName = (counters ?? []).ToDictionary(c => (c.DatabaseName is null, c.DatabaseName ?? string.Empty));
@@ -292,10 +309,10 @@ public sealed class DarlingMcpPgDatabaseTools
                 tup_deleted = k?.TupDeleted,
                 conflicts = k?.Conflicts,
                 checksum_failures = k?.ChecksumFailures,
-                /* #12411: a null counter carries its reason, so it never reads as a gap in the read. */
-                checksum_finding = k?.ChecksumFailures is > 0
-                    ? "CHECKSUM FAILURES: this database read pages whose checksum did not match. That is storage or memory corruption evidence, not a tuning signal."
-                    : k?.ChecksumFailures is null ? checksumNullFinding : null,
+                /* #12411: every row carries a finding, so a null counter never reads as a gap in the read. */
+                checksum_finding = k?.ChecksumFailures is { } checksumFailures
+                    ? ChecksumCountFinding(checksumFailures, r.DatabaseName ?? DarlingPgDatabaseReader.SharedRelationsLabel)
+                    : ChecksumNullFinding(postgresMajor, engineKind, k?.TupReturned is not null),
                 session_time_ms = k?.SessionTimeMs is { } sessionTimeMs ? Math.Round(sessionTimeMs, 3) : (double?)null,
                 active_time_ms = k?.ActiveTimeMs is { } activeTimeMs ? Math.Round(activeTimeMs, 3) : (double?)null,
                 idle_in_transaction_time_ms = k?.IdleInTransactionTimeMs is { } idleInTransactionTimeMs ? Math.Round(idleInTransactionTimeMs, 3) : (double?)null,
