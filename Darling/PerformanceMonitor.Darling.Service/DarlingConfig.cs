@@ -25,9 +25,7 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service's configuration file (darling.json): the Postgres store and the monitored servers.
-/// Resolution order: explicit path, then the DARLING_CONFIG environment variable, then darling.json next to the
-/// service binary. SQL-auth passwords are DPAPI-protected via the service's --encrypt-password verb.
+/// The service's configuration file (darling.json), resolved from an explicit path, then DARLING_CONFIG, then next to the binary.
 /// </summary>
 public sealed class DarlingConfig
 {
@@ -46,18 +44,15 @@ public sealed class DarlingConfig
     public PostgresConfig Postgres { get; set; } = new();
 
     /// <summary>
-    /// #8006: where the service loads its password key from instead of the generated key file. Only a reference
-    /// (<c>file:&lt;path&gt;</c> or <c>env:&lt;NAME&gt;</c>) is accepted, a literal key is refused by <see cref="Validate"/>
-    /// (<see cref="DarlingPasswordKeySource.LiteralRefusal"/>). It is never resolved at load, so the key text never sits in
-    /// the config object. Null keeps the generated key file.
+    /// #8006: a reference to the password key (<c>file:&lt;path&gt;</c> or <c>env:&lt;NAME&gt;</c>), never resolved at load.
+    /// A literal key is refused by <see cref="Validate"/> (<see cref="DarlingPasswordKeySource.LiteralRefusal"/>). Null keeps the generated key file.
     /// </summary>
     [JsonPropertyName("passwordKey")]
     public string? PasswordKey { get; set; }
 
     /// <summary>
-    /// #4535: the plan analyzer's per-rule disable/severity-override config, read from an optional <c>analyzer</c>
-    /// section in darling.json (same shape as PerformanceStudio's <c>.planview.json</c>,
-    /// <see cref="PerformanceMonitor.PlanAnalysis.AnalyzerConfig"/>). Null behaves like <c>AnalyzerConfig.Default</c>.
+    /// #4535: the plan analyzer's per-rule disable and severity overrides, from the optional <c>analyzer</c> section
+    /// (same shape as <see cref="PerformanceMonitor.PlanAnalysis.AnalyzerConfig"/>). Null behaves like <c>AnalyzerConfig.Default</c>.
     /// </summary>
     [JsonPropertyName("analyzer")]
     public PerformanceMonitor.PlanAnalysis.AnalyzerConfig? Analyzer { get; set; }
@@ -66,10 +61,9 @@ public sealed class DarlingConfig
     public List<MonitoredServer> Servers { get; set; } = new();
 
     /// <summary>
-    /// Which AWS roles the web and MCP may set for an Amazon RDS or Aurora target (#5452): IAM role ARNs, or 12-digit
-    /// AWS account ids that allow every role in the account (a bare id is in the <c>aws</c> partition, and
-    /// <c>aws-cn:123456789012</c> / <c>aws-us-gov:123456789012</c> name the others). The service assumes a saved role only if
-    /// it is listed here or a <c>servers[]</c> entry names it in <c>awsRoleArn</c>. Read at start. Empty by default.
+    /// AWS roles the web and MCP may set for an Amazon RDS or Aurora target (#5452): IAM role ARNs, or 12-digit account ids
+    /// (<c>aws-cn:123456789012</c> and <c>aws-us-gov:123456789012</c> name the other partitions). A saved role is assumed only if
+    /// listed here or named by a <c>servers[]</c> <c>awsRoleArn</c>.
     /// </summary>
     [JsonPropertyName("allowedAwsRoles")]
     public List<string> AllowedAwsRoles { get; set; } = new();
@@ -90,10 +84,7 @@ public sealed class DarlingConfig
     private AzureMonitorConfig _azureMonitor = new();
 
     /// <summary>
-    /// Capture execution-plan text. Default true. Since #1767 a query_stats plan is stored once per distinct plan in
-    /// <c>query_plan_dim</c> and the fact row carries only its digest, so re-collecting a cached plan costs a hash.
-    /// (query_store_stats.query_plan_text is still stored inline.) Set false to skip plan capture. Feeds
-    /// <see cref="CollectorContext.CapturePlanXml"/>.
+    /// Capture execution-plan text. Set false to skip plan capture. Feeds <see cref="CollectorContext.CapturePlanXml"/>.
     /// </summary>
     [JsonPropertyName("capturePlans")]
     public bool CapturePlans { get; set; } = true;
@@ -106,105 +97,77 @@ public sealed class DarlingConfig
     public bool QueryStoreBackfillEnabled { get; set; } = true;
 
     /// <summary>
-    /// Per-database text byte budget for the query_store collector, in megabytes (#2164). Store-backed
-    /// (config_service, V59), clamped [4,256] on read. Lower it when the monitored fleet is a network hop away: the budget
-    /// sets how long one collector query holds the monitored server open draining to this client. A cut is resumable (#1960),
-    /// so a smaller budget trades catch-up latency for shorter statements, never data.
+    /// Per-database text byte budget for the query_store collector in megabytes (#2164), store-backed (V59), clamped [4,256].
+    /// It sets how long one collector query holds the monitored server open. A cut is resumable (#1960).
     /// </summary>
     [JsonPropertyName("queryStoreTextBudgetMb")]
     public int QueryStoreTextBudgetMb { get; set; } = 64;
 
     /// <summary>
-    /// #6211: how many plans per database-hour, on each of seven metrics, the Query Store collector fetches the statement
-    /// text and plan XML of. Forced plans, the other plans of a query with a forced plan, plans named by plan correction, and a
-    /// plan seen in at least 6 different Query Store intervals within 24 hours (#11334) are fetched whatever their rank. The rest
-    /// keep their runtime statistics and are fetched by a later run if they rank then. Seeds
-    /// <c>config_service.query_store_fetch_top_n</c> (V209) on a fresh store, then the store wins and a change reaches the next
-    /// cycle. 0 or less fetches every new plan.
+    /// #6211: plans per database-hour, on each of seven metrics, whose statement text and plan XML the Query Store collector fetches.
+    /// Forced plans, siblings of a forced plan, plans named by plan correction and plans seen in 6 or more intervals in 24 hours (#11334)
+    /// are fetched whatever their rank. Seeds <c>config_service.query_store_fetch_top_n</c> (V209), then the store wins. 0 or less fetches every new plan.
     /// </summary>
     [JsonPropertyName("queryStoreFetchTopN")]
     public int QueryStoreFetchTopN { get; set; } = 100;
 
     /// <summary>
-    /// #2316: how many days a stored plan XML outlives its last sighting before the dimension GC may take it. This bounds
-    /// plan churn on a store younger than the fact retention. Facts keep their full retention, and a plan older than this
-    /// renders as a missing plan, which every reader handles. 0 disables, enabled values clamp to [7,365] on read.
+    /// #2316: days a stored plan XML outlives its last sighting before the dimension GC may take it. A plan older than this renders
+    /// as a missing plan. 0 disables, enabled values clamp to [7,365] on read.
     /// </summary>
     [JsonPropertyName("planContentRetentionDays")]
     public int PlanContentRetentionDays { get; set; } = 21;
 
     /// <summary>
-    /// The per-session <c>statement_timeout</c> applied to the viewer and mcp roles, the hard backstop a composed query
-    /// cannot exceed (#2357). Seeds <c>config_service.compose_statement_timeout_seconds</c>, and the store is authoritative
-    /// afterwards. A reload delivers a change (#2918).
-    ///
-    /// <para>It lives on the roles (<c>ALTER ROLE viewer/mcp SET statement_timeout</c>), written by startup provisioning and
-    /// re-asserted by a reload (<see cref="!:DarlingManagedRoles.ReassertComposeStatementTimeoutAsync"/>). Re-assertion only
-    /// happens where the service provisioned the roles (managed mode on Windows, the compose store, #3914). A BYO store has to
-    /// re-run <c>tools/provision-roles.sql</c> by hand.</para>
-    ///
-    /// <para>A role <c>SET</c> only takes on that role's next session, so lowering the ceiling does not stop a query already
-    /// running. A failed re-assertion leaves the roles behind until the next reload or start.</para>
-    ///
-    /// <para>The default 60 was raised from 15 by #4442. A fleet-wide aggregate over a wide window on a large store can exceed it.</para>
+    /// The per-session <c>statement_timeout</c> on the viewer and mcp roles, the backstop a composed query cannot exceed (#2357).
+    /// Seeds <c>config_service.compose_statement_timeout_seconds</c>, then the store is authoritative and a reload delivers a change (#2918).
+    /// A role <c>SET</c> only takes on the role's next session. Re-assertion
+    /// (<see cref="!:DarlingManagedRoles.ReassertComposeStatementTimeoutAsync"/>) happens only where the service provisioned the roles (#3914).
+    /// A BYO store re-runs <c>tools/provision-roles.sql</c>.
     /// </summary>
     public int ComposeStatementTimeoutSeconds { get; set; } = 60;
 
     /// <summary>
-    /// The plan-XML storage codec (#2171). Store-backed (config_service, V62), normalized to 'gzip' or 'none' on read.
-    /// 'gzip': plans live as gzip bytes in query_plan_gz, readable only through the apps/MCP. 'none': plain text in
-    /// query_plan_xml, so anything reading the store over SQL gets plan XML back. Flipping it affects new rows only, and the
-    /// readers' text-first-else-gz resolution covers every mix.
+    /// The plan-XML storage codec (#2171), store-backed (V62), normalized to 'gzip' or 'none' on read.
+    /// 'gzip' stores <c>query_plan_gz</c>, readable only through the apps and MCP. 'none' stores plain <c>query_plan_xml</c>. A flip affects new rows only.
     /// </summary>
     [JsonPropertyName("planXmlCompression")]
     public string PlanXmlCompression { get; set; } = "gzip";
 
     /// <summary>
-    /// How many per-server collection bodies may hold a SQL connection at once (#2170, the #1553 fleet gate).
-    /// Store-backed (config_service, V59), clamped [1,16]. Raise it on a host with headroom watching a large fleet, where
-    /// serialization makes sweeps queue and Fleet Health report staleness. Peak transient memory is roughly this times
-    /// <see cref="QueryStoreTextBudgetMb"/>.
+    /// How many per-server collection bodies may hold a SQL connection at once (#2170, #1553), store-backed (V59), clamped [1,16].
+    /// Peak transient memory is roughly this times <see cref="QueryStoreTextBudgetMb"/>.
     /// </summary>
     [JsonPropertyName("maxConcurrentSweeps")]
     public int MaxConcurrentSweeps { get; set; } = 4;
 
     /// <summary>
-    /// Whether the default_trace_events collector records Object:Created/Altered/Deleted schema-change (DDL) events.
-    /// Set false on a noisy or benchmark box where a create/drop-happy workload floods the System Events &gt; Default Trace
-    /// tab. Only the Object DDL slice is suppressed. Feeds <see cref="CollectorContext.CollectSchemaChangeEvents"/>, the
-    /// Dashboard proc's <c>@include_object_events</c>. A file-only knob, so an edit takes effect on restart.
+    /// Whether default_trace_events records Object:Created/Altered/Deleted DDL events. Only that slice is suppressed.
+    /// Feeds <see cref="CollectorContext.CollectSchemaChangeEvents"/>. File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("collectSchemaChangeEvents")]
     public bool CollectSchemaChangeEvents { get; set; } = true;
 
     /// <summary>
-    /// Whether the raw hypertable chunk-interval reconcile runs at all (#4211). It rides the daily retention purge tick and
-    /// applies <see cref="PerformanceMonitor.Darling.Storage.RawChunkIntervalPlanner"/>'s decisions with
-    /// <c>set_chunk_time_interval</c>. Set false to keep every interval where it is: nothing is applied or recorded to
-    /// <c>collect.raw_chunk_interval_rung_history</c>. A file-only knob (not seeded into the store), so an edit takes
-    /// effect on restart.
+    /// Whether the raw hypertable chunk-interval reconcile runs (#4211). It rides the daily retention purge tick and applies
+    /// <see cref="PerformanceMonitor.Darling.Storage.RawChunkIntervalPlanner"/>'s decisions. File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("rawChunkIntervalReconcileEnabled")]
     public bool RawChunkIntervalReconcileEnabled { get; set; } = true;
 
     /// <summary>
-    /// Whether the daily-summary warmer runs at all (#8370). It builds each SQL Server target's closed-day
-    /// <c>get_daily_summary_range</c> block after startup and after each UTC day boundary, one server at a time under the
-    /// long-read limit. Set false to stop the passes, for example while a store maintenance window overlaps the boundary
-    /// pass. A file-only knob like <see cref="RawChunkIntervalReconcileEnabled"/>, so an edit takes effect on restart.
+    /// Whether the daily-summary warmer builds each SQL Server target's closed-day <c>get_daily_summary_range</c> block (#8370).
+    /// File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("dailySummaryWarmerEnabled")]
     public bool DailySummaryWarmerEnabled { get; set; } = true;
 
     /// <summary>
-    /// Whether the service builds a <c>pg_trgm</c> GIN index on the plan-cache text (<c>collect.query_text_dim.query_text</c>, #7674).
-    /// Default false: the index is large (52% of the table on the largest field store), takes minutes to build and adds
-    /// write cost per row. When true the service creates the <c>pg_trgm</c> extension if the login can, then builds the index
-    /// with <c>CREATE INDEX CONCURRENTLY</c> in the background, never inside a migration rung or ahead of collection. When
-    /// false it drops the index. A failed build is dropped, reported by <c>get_store_metrics</c> and retried with a growing wait.
-    /// #8978: this file value is the fallback. While <c>config.config_service.query_text_trigram_index_enabled</c> is NULL the
-    /// file governs (restart to apply), and a store value from <c>update_service_flags</c> overrides it at the next pass.
-    /// The pass reads <see cref="QueryTextTrigramIndexResolved"/>.
+    /// Whether the service builds a <c>pg_trgm</c> GIN index on <c>collect.query_text_dim.query_text</c> (#7674). The index is large and
+    /// slow to build, so it is off by default. True builds it with <c>CREATE INDEX CONCURRENTLY</c> in the background and false drops it.
+    /// A failed build is dropped, reported by <c>get_store_metrics</c> and retried with a growing wait.
+    /// #8978: this file value governs while <c>config.config_service.query_text_trigram_index_enabled</c> is NULL (restart to apply),
+    /// a store value from <c>update_service_flags</c> overrides it. The pass reads <see cref="QueryTextTrigramIndexResolved"/>.
     /// </summary>
     [JsonPropertyName("queryTextTrigramIndexEnabled")]
     public bool QueryTextTrigramIndexEnabled { get; set; }
@@ -221,15 +184,11 @@ public sealed class DarlingConfig
     public bool QueryTextTrigramIndexResolved => ResolveTrigramIndexOption(QueryTextTrigramIndexStoreValue, QueryTextTrigramIndexEnabled);
 
     /// <summary>
-    /// Whether the service builds a GIN index on the Query Store text keyed by server (<c>collect.query_store_text</c>,
-    /// <c>btree_gin</c> and <c>pg_trgm</c>, #8570), which <c>find_queries_by_text</c> searches. Default false: the index is
-    /// large (86% of the table on a seeded 1,000,000-text store) and its cost grows with the store's text. The liveness touch
-    /// stamps a separate narrow table (<c>collect.query_store_text_seen</c>), so it writes nothing to the index. When true the
-    /// service creates the extensions if the login can, builds the index with <c>CREATE INDEX CONCURRENTLY</c> in the background
-    /// (never inside a migration rung or ahead of collection), then drops the text-only index it replaces. When false it drops
-    /// both. A failed build is dropped, reported by <c>get_store_metrics</c> and retried with a growing wait. Independent of
-    /// <see cref="QueryTextTrigramIndexEnabled"/>. #8978: this file value is the fallback, as for that option. The pass reads
-    /// <see cref="QueryStoreTextTrigramIndexResolved"/>.
+    /// Whether the service builds a GIN index on <c>collect.query_store_text</c> keyed by server (<c>btree_gin</c> and <c>pg_trgm</c>, #8570),
+    /// which <c>find_queries_by_text</c> searches. Off by default because the index is large. The liveness touch stamps the separate
+    /// <c>collect.query_store_text_seen</c> table. True builds it with <c>CREATE INDEX CONCURRENTLY</c> in the background and drops the
+    /// text-only index it replaces, false drops both. Independent of <see cref="QueryTextTrigramIndexEnabled"/>, and #8978 applies as there.
+    /// The pass reads <see cref="QueryStoreTextTrigramIndexResolved"/>.
     /// </summary>
     [JsonPropertyName("queryStoreTextTrigramIndexEnabled")]
     public bool QueryStoreTextTrigramIndexEnabled { get; set; }
@@ -256,28 +215,18 @@ public sealed class DarlingConfig
         storeValue.HasValue ? QueryTextTrigramIndexTracker.SourceStore : QueryTextTrigramIndexTracker.SourceFile;
 
     /// <summary>
-    /// #2862: how many collection cycles pass between plan-XML captures for <c>procedure_stats</c>. 1 is every cycle,
-    /// 4 is one in four. Clamped to [1,60] on read. Only <c>procedure_stats</c> is gated.
-    ///
-    /// <para>procedure_stats was the most expensive collector on the production store, almost all of it rendering and
-    /// shipping plan XML. The render happens inside <c>sys.dm_exec_text_query_plan</c>, a server-side TVF, so it is CPU on the
-    /// monitored server, which is why the lever is cadence and not a dedup key.</para>
-    ///
-    /// <para>The cost is plan-data granularity: a captured plan is up to this many cycles old. 4 keeps the worst-case age
-    /// inside the collector's ten-minute <c>last_execution_time</c> candidate window. Runtime statistics are collected every cycle.</para>
-    ///
-    /// <para>A file-only knob like <see cref="CollectSchemaChangeEvents"/>: an edit takes effect on restart.</para>
+    /// #2862: collection cycles between plan-XML captures for <c>procedure_stats</c>, clamped to [1,60] on read. 1 is every cycle.
+    /// The render happens in <c>sys.dm_exec_text_query_plan</c>, CPU on the monitored server, so the lever is cadence and not a dedup key.
+    /// A captured plan is up to this many cycles old, and 4 stays inside the collector's ten-minute <c>last_execution_time</c> window.
+    /// File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("procedureStatsPlanCycleInterval")]
     public int ProcedureStatsPlanCycleInterval { get; set; } = 4;
 
     /// <summary>
-    /// #9374: how many minutes pass between measurements of the size of every relation the Store Health reads size (tables
-    /// and indexes, chunks included), written to <c>collect.store_relation_sizes_latest</c> so the Store Health tab shows
-    /// the last sizes at once. A pass takes several seconds on a store with thousands of chunks, so a short cadence costs the
-    /// store that work each time. Clamped to [5,1440], and 0 or less reads as the default.
-    ///
-    /// <para>A file-only knob like <see cref="ProcedureStatsPlanCycleInterval"/>: an edit takes effect on restart.</para>
+    /// #9374: minutes between measurements of the size of every relation the Store Health reads, written to
+    /// <c>collect.store_relation_sizes_latest</c>. A pass takes seconds on a store with thousands of chunks.
+    /// Clamped to [5,1440], and 0 or less reads as the default. File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("storeHealthSizesIntervalMinutes")]
     public int StoreHealthSizesIntervalMinutes { get; set; } = DefaultStoreHealthSizesIntervalMinutes;
@@ -290,58 +239,37 @@ public sealed class DarlingConfig
         TimeSpan.FromMinutes(minutes <= 0 ? DefaultStoreHealthSizesIntervalMinutes : Math.Clamp(minutes, 5, 1440));
 
     /// <summary>
-    /// #8146: the <c>max_events_limit</c> every deadlock, blocked-process and long-query session is created with. The engine's
-    /// default is 1000 and a session over it silently evicts its oldest events. A larger limit holds more between collections
-    /// at the cost of ring buffer memory (<c>max_memory</c> stays 4096 KB, which may cap it first). The range is 1000 to 10000,
-    /// clamped at load with a log line. A session keeps the limit it was created with, so a change applies to new sessions.
-    ///
-    /// <para>A long, so any JSON whole number binds and one too large for an int still clamps, as Lite's
-    /// <c>xe_ring_buffer_max_events</c> does.</para>
-    ///
-    /// <para>A file-only knob like <see cref="ProcedureStatsPlanCycleInterval"/>: an edit takes effect on restart.</para>
+    /// #8146: the <c>max_events_limit</c> of every deadlock, blocked-process and long-query session. The engine's default of 1000
+    /// silently evicts the oldest events. <c>max_memory</c> stays 4096 KB and may cap it first. Clamped to 1000 to 10000 at load with a log line.
+    /// A session keeps the limit it was created with. A long so a value too large for an int still clamps, as Lite's
+    /// <c>xe_ring_buffer_max_events</c>. File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("xeRingBufferMaxEvents")]
     public long? XeRingBufferMaxEvents { get; set; }
 
     /// <summary>
-    /// #11788: the period, in days, of the optional full read of schema tracking. When a database's last full read is this
-    /// old, the next pass reads it in full and writes the differences, with the reason <c>periodic</c>. Unset or 0 is off.
-    /// A negative value, or one above 3650, is refused by <see cref="Validate"/>. A file-only knob like
-    /// <see cref="ProcedureStatsPlanCycleInterval"/>: an edit takes effect on restart.
+    /// #11788: days between full reads of schema tracking, written with the reason <c>periodic</c>. Unset or 0 is off.
+    /// A negative value or one above 3650 is refused by <see cref="Validate"/>. File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("schemaFullReadDays")]
     public int SchemaFullReadDays { get; set; }
 
     /// <summary>
-    /// #5158: whether <c>query_stats</c> fetches plan XML only for statement plans this host has not already committed. On,
-    /// the main query carries no plan and a second target query renders just the plans the host has not stored, while rows
-    /// for stored plans carry the existing digest. Off restores the inline capture.
-    ///
-    /// <para>Inline capture rendered and shipped far more plan XML than there are distinct plans on one large store, and the
-    /// slowest <c>query_stats</c> runs were almost entirely draining plan text.</para>
-    ///
-    /// <para>A file-only knob like <see cref="ProcedureStatsPlanCycleInterval"/>: an edit takes effect on restart.
-    /// Only meaningful while <see cref="CapturePlans"/> is on.</para>
+    /// #5158: whether <c>query_stats</c> fetches plan XML only for statement plans this host has not already committed.
+    /// Rows for stored plans carry the existing digest. Off restores the inline capture. Only meaningful while
+    /// <see cref="CapturePlans"/> is on. File-only, so an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("queryStatsDeferredPlanFetch")]
     public bool QueryStatsDeferredPlanFetch { get; set; } = true;
 
     /// <summary>
     /// #5158: whether <c>procedure_stats</c> fetches plan XML only for module plans this host has not already committed.
-    /// <c>on</c> skips the render for a recognized plan, sends its stored digest instead and renders only the rest. <c>off</c>
-    /// keeps the inline capture. <c>shadow</c> writes every row exactly as <c>off</c> does and also recognizes each module plan
-    /// by its identity (plan handle, cached time and a fingerprint of its statements), recording in the collection-log note
-    /// how many it would have skipped (<c>deferred_would_hit</c>) and how many the identity got wrong
-    /// (<c>deferred_false_hit</c> when the plan's shape changed, <c>deferred_same_shape</c> when only the memory grant moved).
-    /// An unrecognized value logs a warning and means <c>off</c>.
-    ///
-    /// <para>A module plan changes in place when one statement recompiles, with the same plan handle and cached time, so an
-    /// identity that missed that would send a stale digest. Shadow measures the identity before <c>on</c> trusts it.
-    /// <see cref="ProcedureStatsPlanCycleInterval"/> still decides which runs may render.</para>
-    ///
-    /// <para>A file-only knob like <see cref="QueryStatsDeferredPlanFetch"/>: an edit takes effect on restart, so the plan
-    /// cache starts empty under whichever mode the service started in. Only meaningful while <see cref="CapturePlans"/> is
-    /// on. Azure SQL Database stays <c>off</c> whatever this says.</para>
+    /// <c>on</c> sends the stored digest for a recognized plan, <c>off</c> keeps the inline capture. <c>shadow</c> writes rows as <c>off</c>
+    /// and records in the collection-log note how many plans <c>on</c> would have skipped (<c>deferred_would_hit</c>) and how many the identity
+    /// got wrong (<c>deferred_false_hit</c> when the shape changed, <c>deferred_same_shape</c> when only the memory grant moved).
+    /// A module plan changes in place when one statement recompiles, with the same plan handle and cached time.
+    /// An unrecognized value logs a warning and means <c>off</c>. File-only, only meaningful while <see cref="CapturePlans"/> is on.
+    /// Azure SQL Database stays <c>off</c>.
     /// </summary>
     [JsonPropertyName("procedureStatsDeferredPlanFetch")]
     public string ProcedureStatsDeferredPlanFetch { get; set; } = "on";
@@ -368,51 +296,40 @@ public sealed class DarlingConfig
     public WebhooksConfig Webhooks { get; set; } = new();
 
     /// <summary>
-    /// The sparse notification routes layered over <see cref="Smtp"/> and <see cref="Webhooks"/> (#3598, V131
-    /// <c>config.config_notification_routes</c>): a family or exact-metric match with a destination per channel, empty
-    /// meaning "inherit". Store-only, so <c>JsonIgnore</c>: a darling.json copy would be overwritten by the first store
-    /// reload (<c>ApplyToConfig</c> swaps it wholesale). Empty until the store reload delivers a list.
+    /// The sparse notification routes layered over <see cref="Smtp"/> and <see cref="Webhooks"/> (#3598, V131). Store-only, so
+    /// <c>JsonIgnore</c>: <c>ApplyToConfig</c> swaps it wholesale on each store reload and would overwrite a file copy.
     /// </summary>
     [JsonIgnore]
     public IReadOnlyList<PerformanceMonitor.Notifications.NotificationRoute> NotificationRoutes { get; set; } =
         Array.Empty<PerformanceMonitor.Notifications.NotificationRoute>();
 
     /// <summary>
-    /// The scheduled-analysis cadence and delivery knobs. Defaults mirror Lite's <c>App.*</c> analysis defaults except
-    /// <see cref="AnalysisConfig.NotificationsEnabled"/>, which defaults true to keep Darling's shipped behavior of
-    /// delivering findings under the master <c>alerts.enabled</c> switch. Seeded into <c>config_alert_settings</c> and read
-    /// back live, so the store is authoritative after the first run.
+    /// The scheduled-analysis cadence and delivery knobs, seeded into <c>config_alert_settings</c> and read back live,
+    /// so the store is authoritative after the first run. See <see cref="AnalysisConfig"/> for the defaults.
     /// </summary>
     [JsonPropertyName("analysis")]
     public AnalysisConfig Analysis { get; set; } = new();
 
     /// <summary>
-    /// The auto force-plan bot (#2138 phase 1). Disabled by default. Enabled with <c>dryRun: true</c> (also the default)
-    /// it journals every would-force or blocked decision to <c>collect.plan_force_actions</c> in the monitoring store.
-    ///
-    /// <para>Phase 1 has no write path: nothing here can force or unforce a plan on a monitored server
-    /// (see <see cref="PlanForceBot"/>). These knobs govern what is judged and journaled, and the write path (#2731) will
-    /// gate on the same ones plus the per-server <c>config_monitored_servers.plan_force_bot_enabled</c> opt-in that nothing
-    /// in this file can set.</para>
+    /// The auto force-plan bot (#2138). Disabled by default, and with <c>dryRun: true</c> (also the default) it only journals decisions to
+    /// <c>collect.plan_force_actions</c>. Nothing here forces a plan on a monitored server (see <see cref="PlanForceBot"/>, write path #2731).
     /// </summary>
     [JsonPropertyName("forcePlanBot")]
     public ForcePlanBotFileConfig ForcePlanBot { get; set; } = new();
 
     /// <summary>
-    /// The embedded MCP server: the analysis, plan-analysis and stored data-read tools over Streamable HTTP. Default off,
-    /// as in both apps. Loopback-only by default and it needs a token there too
-    /// (<see cref="McpConfig.AllowTokenlessLoopback"/> is the opt-out). An opt-in <see cref="McpConfig.Network"/> block
-    /// exposes it on the LAN behind a required bearer token and an in-app CIDR check (managed-mode only).
+    /// The embedded MCP server over Streamable HTTP. Default off. Loopback-only by default and it needs a token there too
+    /// (<see cref="McpConfig.AllowTokenlessLoopback"/> opts out). <see cref="McpConfig.Network"/> exposes it on the LAN behind a bearer token
+    /// and an in-app CIDR check (managed-mode only).
     /// </summary>
     [JsonPropertyName("mcp")]
     public McpConfig Mcp { get; set; } = new();
 
     /// <summary>
-    /// The embedded web dashboard (#1562): a second Kestrel host with its own port, kill switch and exposure block, separate
-    /// from MCP because the two gate different blast radii. Default off, loopback-only. An opt-in
-    /// <see cref="WebConfig.Network"/> block exposes it on the LAN behind a required token (once) then an HMAC session
-    /// cookie and an in-app CIDR check (managed-mode only), optionally over TLS (<see cref="WebTlsConfig"/>, #2562). While
-    /// LAN-exposed every request authenticates, loopback included. Loopback is exempt from the CIDR test only (#1649).
+    /// The embedded web dashboard (#1562), a second Kestrel host with its own port and kill switch. Default off, loopback-only.
+    /// <see cref="WebConfig.Network"/> exposes it on the LAN behind a token then an HMAC session cookie and an in-app CIDR check
+    /// (managed-mode only), optionally over TLS (<see cref="WebTlsConfig"/>, #2562). While LAN-exposed every request authenticates,
+    /// loopback included, and loopback is exempt from the CIDR test only (#1649).
     /// </summary>
     [JsonPropertyName("web")]
     public WebConfig Web { get; set; } = new();
@@ -455,9 +372,8 @@ public sealed class DarlingConfig
     public PeersConfig Peers { get; set; } = new();
 
     /// <summary>
-    /// The outbound heartbeat (#5450): a GET to a dead-man's-switch URL while the service is collecting, so a check outside
-    /// the box alerts when the process stops collecting. File-only like <see cref="Peers"/>, and its URL is a secret no read
-    /// surface returns. Off unless <c>heartbeat.url</c> is set. See <see cref="HeartbeatConfig"/>.
+    /// The outbound heartbeat (#5450): a GET to a dead-man's-switch URL while the service is collecting. File-only like
+    /// <see cref="Peers"/>, and its URL is a secret no read surface returns. Off unless <c>heartbeat.url</c> is set. See <see cref="HeartbeatConfig"/>.
     /// </summary>
     [JsonPropertyName("heartbeat")]
     public HeartbeatConfig Heartbeat
@@ -803,11 +719,9 @@ public sealed class DarlingConfig
 }
 
 /// <summary>
-/// The Postgres store, in two modes. Unmanaged (default): <see cref="ConnectionString"/> points at an existing PostgreSQL
-/// and the service never touches its lifecycle. Managed (the shipped default in darling.sample.json):
-/// <see cref="Managed"/> = true and the service runs its own bundled PostgreSQL + TimescaleDB via
-/// <see cref="DarlingManagedPostgres"/>. The connection string is derived from <see cref="Port"/> and the generated
-/// DPAPI-protected credential, so setting <see cref="ConnectionString"/> too is a validation error.
+/// The Postgres store. Unmanaged (default): <see cref="ConnectionString"/> points at an existing PostgreSQL the service never manages.
+/// Managed (the default in darling.sample.json): <see cref="Managed"/> = true and the service runs its bundled PostgreSQL + TimescaleDB via
+/// <see cref="DarlingManagedPostgres"/>, with the connection string derived from <see cref="Port"/>, so setting <see cref="ConnectionString"/> too is a validation error.
 /// </summary>
 public sealed class PostgresConfig
 {
@@ -816,11 +730,10 @@ public sealed class PostgresConfig
 
     /// <summary>
     /// The web dashboard's store login on a store the service does not manage (#3914), normally the <c>viewer</c> role
-    /// <c>tools/provision-roles.sql</c> creates. Same forms as <see cref="ConnectionString"/>, including <c>env:NAME</c> /
-    /// <c>file:/path</c> references (#1804). Resolved when the web host starts, so an unreadable reference keeps the dashboard
-    /// down with the reason logged instead of stopping collection. Unset: the compose store uses the <c>viewer</c> role the
-    /// service provisions, and any other store the owner <see cref="ConnectionString"/> with a startup warning. Setting this
-    /// in managed mode is a validation error.
+    /// <c>tools/provision-roles.sql</c> creates. Same forms as <see cref="ConnectionString"/>, including <c>env:NAME</c> and <c>file:/path</c> (#1804).
+    /// Resolved when the web host starts, so an unreadable reference keeps the dashboard down instead of stopping collection.
+    /// Unset: the compose store uses the provisioned <c>viewer</c> role and any other store the owner <see cref="ConnectionString"/> with a warning.
+    /// A validation error in managed mode.
     /// </summary>
     [JsonPropertyName("webConnectionString")]
     public string? WebConnectionString { get; set; }
@@ -850,18 +763,15 @@ public sealed class PostgresConfig
     public string? DataDirectory { get; set; }
 
     /// <summary>
-    /// Which least-privilege role the interactive Viewer connects as in managed mode (V8): <c>"admin"</c> (default, reads
-    /// both schemas and writes the config tables the mute and dismiss surfaces need) or <c>"viewer"</c> (read-only, so the
-    /// Viewer's write actions degrade). Ignored by the service (always the owner) and in BYO mode. Unknown values fall back to <c>admin</c>.
+    /// The least-privilege role the Viewer connects as in managed mode (V8): <c>"admin"</c> (default) or <c>"viewer"</c> (read-only, so its
+    /// write actions degrade). Ignored by the service and in BYO mode. Unknown values fall back to <c>admin</c>.
     /// </summary>
     [JsonPropertyName("connectAs")]
     public string ConnectAs { get; set; } = "admin";
 
     /// <summary>
-    /// Opt-in network exposure for the managed store. Omit for loopback-only. Managed-mode only, and ignored in BYO with a
-    /// warning. An invalid or incomplete field degrades the store to loopback plus LogCritical rather than failing
-    /// validation, so the exposure rules live at the point of use, never in the all-fatal <see cref="DarlingConfig.Validate"/>.
-    /// See <see cref="PostgresNetworkConfig"/>.
+    /// Opt-in network exposure for the managed store, loopback-only when omitted. Managed-mode only, ignored in BYO with a warning.
+    /// An invalid field degrades to loopback plus LogCritical instead of failing <see cref="DarlingConfig.Validate"/>. See <see cref="PostgresNetworkConfig"/>.
     /// </summary>
     [JsonPropertyName("network")]
     public PostgresNetworkConfig? Network { get; set; }
@@ -877,9 +787,8 @@ public sealed class AlertsConfig
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// Whether the service delivers the Server-Unreachable / Server-Restored connect-edge alerts (the headless twin of Lite's
-    /// connection-change tray toasts, fired by <see cref="!:DarlingSelfAlertEvaluator"/>). Gated with the master
-    /// <c>alerts.enabled</c> switch, not the per-alert toggles. Stored as <c>config_alert_settings.notify_connection_changes</c> (V20).
+    /// Whether the service delivers the Server-Unreachable and Server-Restored connect-edge alerts (fired by <see cref="!:DarlingSelfAlertEvaluator"/>).
+    /// Gated by the master <c>alerts.enabled</c> switch, not the per-alert toggles. Stored as <c>config_alert_settings.notify_connection_changes</c> (V20).
     /// </summary>
     [JsonPropertyName("notifyConnectionChanges")]
     public bool NotifyConnectionChanges { get; set; } = true;
@@ -1204,20 +1113,15 @@ public sealed class AlertsConfig
     [JsonPropertyName("analysisNotifyCooldownMinutes")]
     public int AnalysisNotifyCooldownMinutes { get; set; } = 360;
 
-    /// <summary>#2136: the Store Job Over Cadence warning threshold. A store background job whose last run reaches this
-    /// percent of its schedule interval fires the Warning tier. The Critical tier is fixed at 100.
-    ///
-    /// <para>#3060: the default is <see cref="TimescaleSupport.RefreshSlotPercentOfHourlyCadence"/>, named so the seed and
-    /// that constant cannot disagree (see it for why the figure is anchored on V57's column default). DarlingSelfAlertTests
-    /// pins this seed equal to the rung text.</para></summary>
+    /// <summary>#2136: the Store Job Over Cadence warning threshold, the percent of its schedule interval a store job's last run
+    /// must reach to fire Warning. Critical is fixed at 100. The default is <see cref="TimescaleSupport.RefreshSlotPercentOfHourlyCadence"/>
+    /// so the seed and that constant cannot disagree (#3060). DarlingSelfAlertTests pins it equal to the rung text.</summary>
     [JsonPropertyName("storeJobCadenceWarnPercent")]
     public int StoreJobCadenceWarnPercent { get; set; } = TimescaleSupport.RefreshSlotPercentOfHourlyCadence;
 
     /// <summary>#3297 (V119): the Retention Held WARNING tier, how many times its configured horizon a retention policy held
-    /// by the rollup-coverage gate must be holding before the hold is reported (#3296).
-    ///
-    /// <para>The seed is <see cref="TimescaleSupport.RetentionHoldWarnRatioDefault"/>, named so it and the V119 column default
-    /// cannot disagree (#3060). <c>DarlingAlertSettings</c> clamps it on read.</para></summary>
+    /// by the rollup-coverage gate must be holding before the hold is reported (#3296). The seed is
+    /// <see cref="TimescaleSupport.RetentionHoldWarnRatioDefault"/> so it and the V119 column default cannot disagree (#3060).</summary>
     [JsonPropertyName("retentionHoldWarnRatio")]
     public double RetentionHoldWarnRatio { get; set; } = TimescaleSupport.RetentionHoldWarnRatioDefault;
 
@@ -1229,19 +1133,15 @@ public sealed class AlertsConfig
     public double RetentionHoldCriticalRatio { get; set; } = TimescaleSupport.RetentionHoldCriticalRatioDefault;
 
     /// <summary>#3444 (V122): how many distinct deadlocks inside the rolling window fire the PostgreSQL Deadlocks alert.
-    /// The seed is <see cref="PostgresAlertEvaluator.DeadlockCountThresholdDefault"/>, named so it and the V122 column default
-    /// cannot disagree (#3060). <c>DarlingAlertSettings</c> clamps it on read.
-    ///
-    /// <para>Separate from <see cref="DeadlockCountThreshold"/> because the engines count with different instruments (captured
-    /// graphs vs deadlocks parsed from the server log). The <c>enabled</c> switch is shared (<see cref="DeadlockEnabled"/>).</para></summary>
+    /// The seed is <see cref="PostgresAlertEvaluator.DeadlockCountThresholdDefault"/> so it and the V122 column default cannot disagree (#3060).
+    /// Separate from <see cref="DeadlockCountThreshold"/> because the engines count differently (captured graphs vs the server log).
+    /// <see cref="DeadlockEnabled"/> is shared.</summary>
     [JsonPropertyName("pgDeadlockCountThreshold")]
     public int PgDeadlockCountThreshold { get; set; } = PostgresAlertEvaluator.DeadlockCountThresholdDefault;
 
     /// <summary>#3444 (V122): how many distinct root blockers inside the rolling window fire the PostgreSQL Blocking alert
-    /// (#7083), seeded from <see cref="PostgresAlertEvaluator.BlockingCountThresholdDefault"/>.
-    ///
-    /// <para>Separate from <see cref="BlockingCountThreshold"/>: that one counts engine-recorded blocked-process reports, this
-    /// one counts roots found in a periodic sample of <c>pg_stat_activity</c>. <see cref="BlockingEnabled"/> is shared.</para></summary>
+    /// (#7083), seeded from <see cref="PostgresAlertEvaluator.BlockingCountThresholdDefault"/>. Separate from <see cref="BlockingCountThreshold"/>
+    /// because this one counts roots in a periodic <c>pg_stat_activity</c> sample. <see cref="BlockingEnabled"/> is shared.</summary>
     [JsonPropertyName("pgBlockingCountThreshold")]
     public int PgBlockingCountThreshold { get; set; } = PostgresAlertEvaluator.BlockingCountThresholdDefault;
 
@@ -1258,11 +1158,9 @@ public sealed class AlertsConfig
     [JsonPropertyName("fleetSweepIntervalMinutes")]
     public int FleetSweepIntervalMinutes { get; set; } = FleetSweepCadence.DefaultIntervalMinutes;
 
-    /// <summary>#3368 (V120): the deadlock health band's WARNING tier, in deadlocks per hour normalised over the window a card
-    /// counted them in. The right rate differs per workload (#3297).
-    ///
-    /// <para>The seed is <see cref="ServerHealthThresholds.DeadlockWarnPerHourDefault"/>, named so it and the V120 column
-    /// default cannot disagree (#3060). <c>DeadlockRateThresholds</c> clamps it on read.</para></summary>
+    /// <summary>#3368 (V120): the deadlock health band's WARNING tier, in deadlocks per hour normalised over the card's window (#3297).
+    /// The seed is <see cref="ServerHealthThresholds.DeadlockWarnPerHourDefault"/> so it and the V120 column default cannot disagree (#3060).
+    /// <c>DeadlockRateThresholds</c> clamps it on read.</summary>
     [JsonPropertyName("deadlockWarnPerHour")]
     public double DeadlockWarnPerHour { get; set; } = ServerHealthThresholds.DeadlockWarnPerHourDefault;
 
@@ -1361,11 +1259,9 @@ public sealed class AlertsConfig
     public List<string> ExcludedVolumes { get; set; } = new();
 
     /// <summary>
-    /// How deadlock/blocking alerts are delivered (#1141): <see cref="AlertNotificationMode.Summary"/> (one batched card per
-    /// cycle, the default, matching Lite) or <see cref="AlertNotificationMode.PerEvent"/> (one notification per distinct
-    /// incident, capped at <see cref="PerEventMax"/> with a trailing "+N more"). A per-server override
-    /// (<see cref="MonitoredServer.AlertDeliveryModeOverride"/>) wins via <c>AlertDeliveryModeResolver</c>. Stored as
-    /// <c>config_alert_settings.delivery_mode</c>.
+    /// How deadlock and blocking alerts are delivered (#1141): <see cref="AlertNotificationMode.Summary"/> (one batched card per cycle, the default)
+    /// or <see cref="AlertNotificationMode.PerEvent"/> (one notification per incident, capped at <see cref="PerEventMax"/> with a trailing "+N more").
+    /// A per-server <see cref="MonitoredServer.AlertDeliveryModeOverride"/> wins via <c>AlertDeliveryModeResolver</c>. Stored as <c>config_alert_settings.delivery_mode</c>.
     /// </summary>
     [JsonPropertyName("deliveryMode")]
     [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -1407,34 +1303,26 @@ public sealed class AlertsConfig
     public bool LongRunningQueryExcludeCdc { get; set; } = true;
 
     /// <summary>
-    /// The Long-Running Query opt-out's <c>program_name</c> arm (#3653 A5): sessions whose program name starts with an entry
-    /// are not evaluated by the alert at all, not read into the decision, not counted, not fingerprinted. Case-insensitive
-    /// prefix, no wildcards. <c>LongRunningQueryExclusions</c> applies the rule in the read and ahead of its row cap, since a
-    /// post-read drop would let permanent background requests fill the cap. Stored as
-    /// <c>config_alert_settings.long_running_query_excluded_program_name_prefixes</c> (<c>text[]</c>, V135), and the store row
-    /// wins over this file.
-    ///
-    /// <para>The seeded default <c>SQLAgent - TSQL JobStep</c> covers SQL Agent job steps, the largest long-running population
-    /// in a 7-day read of one large production store. It is a prefix because the program name embeds the job id. An operator
-    /// clearing the list stores an empty array, which excludes nothing on this arm.</para>
+    /// The Long-Running Query opt-out's <c>program_name</c> arm (#3653): sessions whose program name starts with an entry are not
+    /// evaluated, counted or fingerprinted. Case-insensitive prefix, no wildcards. <c>LongRunningQueryExclusions</c> applies it ahead of the
+    /// read's row cap, since a post-read drop would let permanent background requests fill the cap. Stored as
+    /// <c>config_alert_settings.long_running_query_excluded_program_name_prefixes</c> (V135), and the store row wins over this file.
+    /// The default <c>SQLAgent - TSQL JobStep</c> is a prefix because the program name embeds the job id. An empty list excludes nothing on this arm.
     /// </summary>
     [JsonPropertyName("longRunningQueryExcludedProgramNamePrefixes")]
     public List<string> LongRunningQueryExcludedProgramNamePrefixes { get; set; } = LongRunningQueryExclusions.DefaultProgramNamePrefixes.ToList();
 
-    /// <summary>The knob's <c>login_name</c> arm (#3653 A5): exact, case-insensitive (a prefix would let <c>svc</c> swallow
-    /// <c>svc_owner</c>), for service principals whose program name is a generic driver string. A session is excluded when
-    /// either arm matches and counted once, under the prefix. Stored as
-    /// <c>config_alert_settings.long_running_query_excluded_logins</c> (V135). The seeded default is
-    /// <c>NT AUTHORITY\SYSTEM</c> and <c>NT AUTHORITY\NETWORK SERVICE</c>, whose sessions ran for days (CDC-capture shaped).</summary>
+    /// <summary>The knob's <c>login_name</c> arm (#3653): exact, case-insensitive (a prefix would let <c>svc</c> swallow
+    /// <c>svc_owner</c>), for service principals with a generic driver program name. A session matching either arm is excluded and counted once,
+    /// under the prefix. Stored as <c>config_alert_settings.long_running_query_excluded_logins</c> (V135). The default is
+    /// <c>NT AUTHORITY\SYSTEM</c> and <c>NT AUTHORITY\NETWORK SERVICE</c>, whose sessions run for days (CDC-capture shaped).</summary>
     [JsonPropertyName("longRunningQueryExcludedLogins")]
     public List<string> LongRunningQueryExcludedLogins { get; set; } = LongRunningQueryExclusions.DefaultLogins.ToList();
 }
 
 /// <summary>
-/// The scheduled-analysis cadence and delivery knobs (control-plane Stage 1), stored in the analysis columns of
-/// <c>config_alert_settings</c>. Defaults mirror Lite's <c>App.*</c> analysis defaults (30-minute interval clamped to
-/// 5-360, notify-severity 1.5 clamped to 0-2) except <see cref="NotificationsEnabled"/>, which is true to keep Darling's
-/// shipped notify-on default.
+/// The scheduled-analysis cadence and delivery knobs, stored in the analysis columns of <c>config_alert_settings</c>.
+/// Defaults mirror Lite's <c>App.*</c> analysis defaults except <see cref="NotificationsEnabled"/>, which is true for Darling.
 /// </summary>
 public sealed class AnalysisConfig
 {
@@ -1455,43 +1343,29 @@ public sealed class AnalysisConfig
     public double NotifySeverity { get; set; } = 1.5;
 
     /// <summary>
-    /// Where a notify-worthy but uncorroborated finding goes (#3712): <c>digest</c> (default) or <c>page</c>, see
-    /// <c>FindingRouting</c>. A string so a hand-edited bad value parses to "no opinion" (<c>DarlingAlertSettings</c> falls
-    /// through it) instead of failing the config load.
-    ///
-    /// <para>This is the file half of a two-source knob. The store half is <see cref="StoreUncorroboratedRoute"/> (V137
-    /// <c>config_alert_settings.analysis_uncorroborated_route</c>), and a non-NULL store value wins over the file. Only a NULL
-    /// column defers to this value, and only an unparseable value here defers to <c>digest</c>.</para>
-    ///
-    /// <para>It stays a distinct member because <c>StoreConfigProvider.ApplyToConfig</c> swaps <c>config.Analysis</c> wholesale
-    /// on every reload, so <c>LoadViewAsync</c> carries this value across the swap. Folding the column into it would lose the
-    /// file's value, and clearing the store column back to NULL would leave nothing to govern.</para>
+    /// Where a notify-worthy but uncorroborated finding goes (#3712): <c>digest</c> (default) or <c>page</c>, see <c>FindingRouting</c>.
+    /// A string so a hand-edited bad value parses to "no opinion" (<c>DarlingAlertSettings</c> falls through it) instead of failing the config load.
+    /// This is the file half of a two-source knob. A non-NULL <see cref="StoreUncorroboratedRoute"/> (V137) wins over it.
+    /// It stays a separate member because <c>StoreConfigProvider.ApplyToConfig</c> swaps <c>config.Analysis</c> wholesale on every reload,
+    /// so <c>LoadViewAsync</c> carries this value across. Folding the column into it would lose the file's value.
     /// </summary>
     [JsonPropertyName("uncorroboratedRoute")]
     public string UncorroboratedRoute { get; set; } = PerformanceMonitor.Notifications.FindingRouting.DigestText;
 
     /// <summary>
-    /// The store half of the #3712 route knob: <c>config.config_alert_settings.analysis_uncorroborated_route</c> (V137,
-    /// nullable <c>text</c> under a CHECK admitting only <c>digest</c> / <c>page</c>), swapped in with the section on every
-    /// reload. NULL means "not set in the store, the file-level <see cref="UncorroboratedRoute"/> governs". The seed
-    /// deliberately does not copy the file's value in, or that third state would be unreachable.
-    ///
-    /// <para><c>JsonIgnore</c> on purpose: a value that could also be typed into the file has two authors and no tiebreak
-    /// (#3314). The store read is the only writer. A value that is neither spelling (possible if the CHECK was dropped by hand)
-    /// is treated as NULL and logged once per reload by <c>LoadViewAsync</c>.</para>
+    /// The store half of the #3712 route knob: <c>config.config_alert_settings.analysis_uncorroborated_route</c> (V137, nullable
+    /// <c>text</c> under a CHECK admitting only <c>digest</c> and <c>page</c>), swapped in with the section on every reload. NULL means
+    /// <see cref="UncorroboratedRoute"/> governs, so the seed must not copy the file's value in. <c>JsonIgnore</c> because a value
+    /// typable in the file has two authors and no tiebreak (#3314). A value that is neither spelling is treated as NULL and logged once per reload.
     /// </summary>
     [JsonIgnore]
     public string? StoreUncorroboratedRoute { get; set; }
 }
 
 /// <summary>
-/// The darling.json face of <see cref="PerformanceMonitor.Analysis.ForcePlanBotSettings"/> (#2138). File-level in phase 1
-/// (no <c>config_service</c> columns yet), so a store reload does not change these values. It is a separate JSON-shaped
-/// class so the wire names stay stable if the policy record grows. Every default is the safe state.
-///
-/// <para>The self-review knobs (<c>firstReviewMinutes</c>, <c>finalReviewMinutes</c>, <c>minReviewExecutions</c>,
-/// <c>netBenefitRatio</c>) are inputs to <see cref="PerformanceMonitor.Analysis.ForcePlanSelfReview"/>. They are carried
-/// even though phase 1 places no force, so the rules a live force would be judged by are settled before the write path exists.</para>
+/// The darling.json face of <see cref="PerformanceMonitor.Analysis.ForcePlanBotSettings"/> (#2138). File-level (no <c>config_service</c> columns),
+/// so a store reload does not change it. Every default is the safe state. The self-review knobs (<c>firstReviewMinutes</c>,
+/// <c>finalReviewMinutes</c>, <c>minReviewExecutions</c>, <c>netBenefitRatio</c>) feed <see cref="PerformanceMonitor.Analysis.ForcePlanSelfReview"/>.
 /// </summary>
 public sealed class ForcePlanBotFileConfig
 {
@@ -1606,8 +1480,7 @@ public sealed class SmtpConfig
 
     /// <summary>
     /// The SMTP password as a literal or an <c>env:</c>/<c>file:</c> reference (#1804, <see cref="DarlingSecretSource"/>).
-    /// <see cref="EncryptedPassword"/> stays preferred where both are set (Windows). A reference is the supported non-Windows
-    /// shape and does not count as plaintext-in-config.
+    /// <see cref="EncryptedPassword"/> is preferred where both are set (Windows). A reference does not count as plaintext-in-config.
     /// </summary>
     [JsonPropertyName("password")]
     public string? Password { get; set; }
@@ -1632,10 +1505,9 @@ public sealed class SmtpConfig
 }
 
 /// <summary>
-/// The embedded MCP server's config. Port 5152 keeps the local MCP family from colliding (Dashboard 5150, Lite 5151,
-/// Darling 5152). Loopback-only by default, with a bearer token required there too unless
-/// <see cref="AllowTokenlessLoopback"/> is on. The optional <see cref="Network"/> block opts into LAN exposure behind a
-/// required bearer token and an in-app CIDR check (managed-mode only).
+/// The embedded MCP server's config. Port 5152 keeps the local MCP family apart (Dashboard 5150, Lite 5151, Darling 5152).
+/// Loopback-only by default, with a bearer token required there too unless <see cref="AllowTokenlessLoopback"/> is on.
+/// <see cref="Network"/> opts into LAN exposure behind a bearer token and an in-app CIDR check (managed-mode only).
 /// </summary>
 public sealed class McpConfig
 {
@@ -1652,71 +1524,59 @@ public sealed class McpConfig
     public int Port { get; set; } = 5152;
 
     /// <summary>
-    /// Default off. Offers the MCP tools that change monitoring configuration (alert settings and routes, mute rules, custom
-    /// alert rules, Custom Views, the analysis mute). File-only and restart-only, like <see cref="Network"/>. Writes are
-    /// offered only when a bearer token also resolves (<see cref="McpNetworkConfig.EncryptedToken"/> or
-    /// <see cref="McpNetworkConfig.Token"/>), and every request must then present it, loopback included. See <c>DarlingMcpWritePolicy</c>.
+    /// Default off. Offers the MCP tools that change monitoring configuration. File-only and restart-only, like <see cref="Network"/>.
+    /// Served only when a bearer token also resolves (<see cref="McpNetworkConfig.EncryptedToken"/> or <see cref="McpNetworkConfig.Token"/>),
+    /// and every request must then present it, loopback included. See <c>DarlingMcpWritePolicy</c>.
     /// </summary>
     [JsonPropertyName("allowWrites")]
     public bool AllowWrites { get; set; }
 
     /// <summary>
-    /// Default off. Additionally offers <c>add_servers</c>, <c>edit_server</c>, <c>remove_server</c> and
-    /// <c>set_server_action</c>. The first three change the servers this service connects to as its own account.
-    /// <c>set_server_action</c> turns one server's switch for an agent action on or off. No effect unless
-    /// <see cref="AllowWrites"/> is on.
+    /// Default off. Also offers <c>add_servers</c>, <c>edit_server</c>, <c>remove_server</c> (these change the servers this service
+    /// connects to as its own account) and <c>set_server_action</c>. No effect unless <see cref="AllowWrites"/> is on.
     /// </summary>
     [JsonPropertyName("allowServerAdmin")]
     public bool AllowServerAdmin { get; set; }
 
     /// <summary>
-    /// Default off (#5632 Phase A). Offers the investigation tools (<c>claim_investigation_request</c>,
-    /// <c>post_investigation_message</c>, <c>submit_investigation_report</c>), the Level 2 agent action tools, and the two
-    /// change window tools (#9485, #10130), which take no <c>agent_action</c>. Every action call needs an <c>agent_action</c>
-    /// argument and a live claim, and the actions need <c>agent_actions_enabled</c>. The store actions need a Level 2 route.
-    /// The server actions need a Level 3 request, the server's own action switch (default off) and a remediation login
-    /// reference. Served only when a bearer token resolves and <see cref="AllowWrites"/> is off: one token cannot tell an agent
-    /// from a person, so with both on the investigation tools stay off and the start logs one Critical line. File-only and
-    /// restart-only. The two investigation reads need no setting.
+    /// Default off (#5632). Offers the investigation tools, the Level 2 agent action tools and the two change window tools (#9485, #10130),
+    /// which take no <c>agent_action</c>. Every action call needs an <c>agent_action</c> and a live claim, and the actions need
+    /// <c>agent_actions_enabled</c>. Server actions also need a Level 3 request, the server's own action switch and a remediation login reference.
+    /// Served only when a bearer token resolves and <see cref="AllowWrites"/> is off: one token cannot tell an agent from a person, so with both on
+    /// the start logs one Critical line. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("allowInvestigations")]
     public bool AllowInvestigations { get; set; }
 
     /// <summary>
-    /// Default on (#7414). Under <see cref="AllowInvestigations"/> an agent token may create, change, enable, disable and delete a
-    /// mute or digest rule with no investigation claim, each rule expiring within 7 days with a reason, and journaled. Set false
-    /// to refuse that path and write nothing. It also gates an agent token's calls to the change window tools (#9485, #10130):
-    /// off, they are still served and every call is refused. It does not touch the claim-based Level 2 and 3 tools. No effect
-    /// unless <see cref="AllowInvestigations"/> serves the agent. File-only and restart-only.
+    /// Default on (#7414). Under <see cref="AllowInvestigations"/> an agent token may manage mute and digest rules without a claim,
+    /// each expiring within 7 days with a reason and journaled. False refuses that path. It also gates an agent token's calls to the change window
+    /// tools (#9485, #10130), which stay served and are refused. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("allowAgentMuteRules")]
     public bool AllowAgentMuteRules { get; set; } = true;
 
     /// <summary>
-    /// Default off (#9259). Serves one MCP Events extension event type (beta), <c>investigation_request.opened</c>, so a client
-    /// subscribed to MCP events is woken instead of long-polling <c>wait_for_investigation_requests</c>. Poll delivery only,
-    /// behind the MCP token. No effect unless <see cref="AllowInvestigations"/> (or an agent token) serves the investigation
-    /// tools. File-only and restart-only.
+    /// Default off (#9259). Serves the MCP Events extension event type (beta) <c>investigation_request.opened</c>, so a subscribed client
+    /// is woken instead of long-polling <c>wait_for_investigation_requests</c>. No effect unless <see cref="AllowInvestigations"/> or an agent
+    /// token serves the investigation tools. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("allowEvents")]
     public bool AllowEvents { get; set; }
 
     /// <summary>
-    /// Default off. A loopback-only MCP server needs a bearer token like an exposed one: with no
-    /// <see cref="McpNetworkConfig.EncryptedToken"/> or <see cref="McpNetworkConfig.Token"/>, an enabled server does not start
-    /// and the log names the settings to add. On, a loopback-only server with no token serves local clients without one, with
-    /// the write and investigation tools off, and every start logs one line saying so. A configured token is still resolved and
-    /// gates every request, whatever this says. Lite's <c>mcp_allow_tokenless_loopback</c> differs: on, Lite does not read its
-    /// stored token and serves reads only. File-only and restart-only.
+    /// Default off. A loopback-only MCP server needs a bearer token like an exposed one: without one an enabled server does not start.
+    /// On, it serves local clients without a token, with the write and investigation tools off, and every start logs one line saying so.
+    /// A configured token still gates every request. Lite's <c>mcp_allow_tokenless_loopback</c> differs: it serves reads only.
+    /// File-only and restart-only.
     /// </summary>
     [JsonPropertyName("allowTokenlessLoopback")]
     public bool AllowTokenlessLoopback { get; set; }
 
     /// <summary>
-    /// Default off. <c>add_servers</c> defaults to Windows authentication, where this service presents its own computer account
-    /// to the host the caller names. Off, it refuses a Windows-authentication entry that also sets <c>trust_server_certificate</c>
-    /// or an <c>encrypt_mode</c> other than Mandatory or Strict, because the service could not confirm which server it reached.
-    /// SQL authentication and the Entra modes are not affected. Applies to the MCP tool only, not the <c>--add-server</c> command.
+    /// Default off. <c>add_servers</c> defaults to Windows authentication, where this service presents its own computer account to the
+    /// named host. Off, it refuses a Windows-authentication entry that sets <c>trust_server_certificate</c> or an <c>encrypt_mode</c> other than
+    /// Mandatory or Strict, because the service could not confirm which server it reached. Applies to the MCP tool only, not <c>--add-server</c>.
     /// File-only and restart-only. No effect unless <see cref="AllowServerAdmin"/> is on.
     /// </summary>
     [JsonPropertyName("allowWindowsAuthOverUnverifiedTls")]
@@ -1724,54 +1584,47 @@ public sealed class McpConfig
 
     /// <summary>
     /// Default off. A diagnostic for a slow first byte (#10446): each MCP HTTP request appends one line to
-    /// <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the service's log folder. A line holds the UTC arrival time in
-    /// milliseconds, the offsets to the first response byte and to the end of the request, the HTTP status, the MCP method and
-    /// tool name, the endpoint path and the connection id. It never holds an argument, a request body or a token. A dash in the
-    /// first-byte offset means the client had gone before the response started. A request refused before the MCP step (400,
-    /// 401, 403, 415, 429) gets no line, and a <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> line, at most once a minute,
-    /// counts them. A day's file is held to 4 MB (request lines past that are dropped) and files are kept 14 days. With it off
-    /// the pipeline has no timing step. File-only and restart-only.
+    /// <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the log folder, with timings, status, MCP method, tool name, endpoint path
+    /// and connection id, never an argument, body or token. A dash in the first-byte offset means the client left first.
+    /// Requests refused before the MCP step get no line, and a <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> line counts them at most once a minute.
+    /// A day's file is held to 4 MB and files are kept 14 days. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("requestTimingLog")]
     public bool RequestTimingLog { get; set; }
 
     /// <summary>
-    /// How much collected data the MCP tools hand out (#5632): <c>full</c> (default), <c>maskLiterals</c> (statement text,
-    /// error text and plans keep their shape with every literal replaced, parameter values replaced) or <c>metadataOnly</c>
-    /// (statement text, error text, plans, input buffers and parameter values withheld, logins and host names masked). Object
-    /// and database names, counts, durations, waits, times and program names are kept at every level. Applied to every tool
-    /// answer by <c>McpDataDetailFilter</c>, never inside a reader. An unrecognized value runs as <c>metadataOnly</c> and logs
-    /// one warning at start. File-only and restart-only.
+    /// How much collected data the MCP tools hand out (#5632): <c>full</c> (default), <c>maskLiterals</c> (statement text, error text and
+    /// plans keep their shape with literals and parameter values replaced) or <c>metadataOnly</c> (statement text, error text, plans, input buffers
+    /// and parameter values withheld, logins and host names masked). Names, counts, durations, waits, times and program names are kept at every level.
+    /// Applied to every tool answer by <c>McpDataDetailFilter</c>, never inside a reader. An unrecognized value runs as <c>metadataOnly</c> and logs a warning.
+    /// File-only and restart-only.
     /// </summary>
     [JsonPropertyName("dataDetail")]
     public string DataDetail { get; set; } = McpDataDetailModes.DefaultValue;
 
     /// <summary>
-    /// Opt-in network exposure for the MCP server. Omit <c>listen</c> for loopback-only HTTP, which the block's token gates too.
-    /// Managed-mode only, and ignored in BYO with a warning. Any missing precondition (token, valid allowFrom, managed, a usable
-    /// certificate when <c>tls</c> is set, #5288) keeps MCP loopback-only plus LogCritical. Enforced in the MCP host, never in
-    /// the all-fatal <see cref="DarlingConfig.Validate"/>. See <see cref="McpNetworkConfig"/>.
+    /// Opt-in network exposure for the MCP server, loopback-only without <c>listen</c> (the block's token gates that too).
+    /// Managed-mode only, ignored in BYO with a warning. A missing precondition (token, valid allowFrom, managed, a usable certificate when
+    /// <c>tls</c> is set, #5288) keeps MCP loopback-only plus LogCritical. Enforced in the MCP host, not in <see cref="DarlingConfig.Validate"/>.
+    /// See <see cref="McpNetworkConfig"/>.
     /// </summary>
     [JsonPropertyName("network")]
     public McpNetworkConfig? Network { get; set; }
 
     /// <summary>
-    /// Named bearer tokens, each with a role (#6542), so one service serves an operator and its investigation agents at once.
-    /// Null or empty keeps the legacy single token. With entries, the token on each request picks the tool set: <c>operator</c>
-    /// gets the reads and the write tools (never the claim or submit tools), <c>agent</c> gets the reads, the investigation tools
-    /// and the Level 2 action tools (never a tool in <c>DarlingMcpWritePolicy.NeverAgentTools</c>), and <c>reader</c> (#7023) gets
-    /// the reads only, whatever <see cref="AllowWrites"/>, <see cref="AllowServerAdmin"/> and <see cref="AllowInvestigations"/>
-    /// say. An agent's identity is the entry's name. A legacy token beside them keeps its role from <see cref="AllowWrites"/>
-    /// and <see cref="AllowInvestigations"/>. File-only and restart-only.
+    /// Named bearer tokens, each with a role (#6542). Null or empty keeps the legacy single token. With entries, the request's token picks the tool set:
+    /// <c>operator</c> gets the reads and write tools (never claim or submit), <c>agent</c> gets the reads, investigation and Level 2 action tools
+    /// (never <c>DarlingMcpWritePolicy.NeverAgentTools</c>), and <c>reader</c> (#7023) gets the reads only, whatever <see cref="AllowWrites"/>,
+    /// <see cref="AllowServerAdmin"/> and <see cref="AllowInvestigations"/> say. A legacy token beside them keeps its role from
+    /// <see cref="AllowWrites"/> and <see cref="AllowInvestigations"/>. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("tokens")]
     public List<McpTokenEntry>? Tokens { get; set; }
 
     /// <summary>
-    /// Personal MCP tokens (#8737): a person signed in to the web dashboard through <c>web.network.oidc</c> mints their own
-    /// short-lived MCP token. Default off. Served only with <c>web.enabled</c> true, <c>web.network.oidc</c> configured, no front
-    /// door and <see cref="AllowTokenlessLoopback"/> off, otherwise one start warning names the missing piece. File-only and
-    /// restart-only. See <see cref="McpPersonalTokensConfig"/>.
+    /// Personal MCP tokens (#8737): a person signed in to the web dashboard through <c>web.network.oidc</c> mints a short-lived MCP token.
+    /// Default off. Served only with <c>web.enabled</c> true, <c>web.network.oidc</c> configured, no front door and <see cref="AllowTokenlessLoopback"/>
+    /// off, otherwise one start warning names the missing piece. File-only and restart-only. See <see cref="McpPersonalTokensConfig"/>.
     /// </summary>
     [JsonPropertyName("personalTokens")]
     public McpPersonalTokensConfig? PersonalTokens { get; set; }
@@ -1783,9 +1636,8 @@ public sealed class McpConfig
 }
 
 /// <summary>
-/// The <c>mcp.personalTokens</c> block (#8737). Out-of-range numbers are clamped and an unknown <see cref="AdminRole"/> is
-/// served as <c>reader</c>, each with one start warning. An unparseable <see cref="DataDetail"/> leaves the feature off.
-/// See <c>DarlingPersonalTokenSettings</c>.
+/// The <c>mcp.personalTokens</c> block (#8737). Out-of-range numbers are clamped and an unknown <see cref="AdminRole"/> is served as
+/// <c>reader</c>, each with one start warning. An unparseable <see cref="DataDetail"/> leaves the feature off. See <c>DarlingPersonalTokenSettings</c>.
 /// </summary>
 public sealed class McpPersonalTokensConfig
 {
@@ -1814,10 +1666,9 @@ public sealed class McpPersonalTokensConfig
 }
 
 /// <summary>
-/// One named MCP bearer token (#6542): a <see cref="Name"/> (1 to 64 of <c>A-Za-z0-9._:-</c>), the token itself
-/// (<see cref="EncryptedToken"/> or <see cref="Token"/>, same rules as <c>mcp.network</c>'s), a <see cref="Role"/>
-/// (<c>operator</c>, <c>agent</c> or <c>reader</c>, #7023), and optionally a <see cref="DataDetail"/> that narrows
-/// <c>mcp.dataDetail</c> for this token. Logs and the journal record the name, never the value.
+/// One named MCP bearer token (#6542): a <see cref="Name"/> (1 to 64 of <c>A-Za-z0-9._:-</c>), the token (<see cref="EncryptedToken"/> or
+/// <see cref="Token"/>, as in <c>mcp.network</c>), a <see cref="Role"/> (<c>operator</c>, <c>agent</c> or <c>reader</c>, #7023) and optionally a
+/// <see cref="DataDetail"/> narrowing <c>mcp.dataDetail</c>. Logs and the journal record the name, never the value.
 /// </summary>
 public sealed class McpTokenEntry
 {
@@ -1872,20 +1723,17 @@ public sealed class McpTokenEntry
 }
 
 /// <summary>
-/// Opt-in network exposure for the managed store. Omit the <c>network</c> object for loopback-only (no pg_hba network rule,
-/// no firewall rule, ssl=off). With a non-loopback <see cref="Listen"/> the service reconciles it on every start (managed
-/// mode only): listen_addresses gains the bind IP, a self-signed TLS cert is generated for verify-full, a marked
-/// <c>hostssl darling &lt;role&gt; &lt;allowFrom&gt; scram-sha-256</c> pg_hba block is written and reloaded, and the scoped
-/// firewall rule (from the elevated installer, #1771) is checked. Removing the block closes the box. Fail-closed: an invalid
-/// or incomplete field degrades the store to loopback plus LogCritical. Enforced at the point of use, not in the all-fatal
-/// <see cref="DarlingConfig.Validate"/>.
+/// Opt-in network exposure for the managed store, loopback-only without the <c>network</c> object. With a non-loopback <see cref="Listen"/>
+/// the service reconciles on every start (managed mode only): listen_addresses gains the bind IP, a self-signed cert is generated for verify-full,
+/// a marked <c>hostssl darling &lt;role&gt; &lt;allowFrom&gt; scram-sha-256</c> pg_hba block is written and reloaded, and the scoped firewall rule
+/// (from the elevated installer, #1771) is checked. Removing the block closes the box. An invalid field degrades the store to loopback plus
+/// LogCritical, enforced at the point of use and not in <see cref="DarlingConfig.Validate"/>.
 /// </summary>
 public sealed class PostgresNetworkConfig
 {
     /// <summary>
-    /// Bind IP for the store's network listener and the generated cert's iPAddress SAN. A specific IP is preferred, and
-    /// <c>0.0.0.0</c> means all interfaces (connect by a cert SAN name under verify-full). Absent or an IPv4 loopback means the
-    /// loopback-only store.
+    /// Bind IP for the store's network listener and the generated cert's iPAddress SAN. <c>0.0.0.0</c> means all interfaces (connect by a cert SAN
+    /// name under verify-full). Absent or an IPv4 loopback means the loopback-only store.
     /// </summary>
     [JsonPropertyName("listen")]
     public string? Listen { get; set; }
@@ -1898,10 +1746,9 @@ public sealed class PostgresNetworkConfig
     public string? AllowFrom { get; set; }
 
     /// <summary>
-    /// The login role the network pg_hba rule names: <c>viewer</c> (default, read-only remote) or <c>admin</c> (full remote
-    /// writes, and the caller warns because admin holds the <c>config_command</c>/<c>config_monitored_servers</c>/
-    /// <c>config_notification</c> service-credential pivot). Never the superuser <c>darling</c>. Distinct from the local
-    /// <see cref="PostgresConfig.ConnectAs"/> (default admin). An unknown value degrades the store to loopback.
+    /// The login role the network pg_hba rule names: <c>viewer</c> (default, read-only remote) or <c>admin</c> (full remote writes, and the caller warns because
+    /// admin holds the <c>config_command</c>, <c>config_monitored_servers</c> and <c>config_notification</c> service-credential pivot).
+    /// Never the superuser <c>darling</c>. Distinct from the local <see cref="PostgresConfig.ConnectAs"/>. An unknown value degrades the store to loopback.
     /// </summary>
     [JsonPropertyName("role")]
     public string? Role { get; set; }
@@ -1918,15 +1765,11 @@ public sealed class PostgresNetworkConfig
 }
 
 /// <summary>
-/// Opt-in network exposure for the embedded MCP server. Omit <c>listen</c> for loopback-only HTTP, gated by this block's
-/// token. With a non-loopback <see cref="Listen"/>, managed mode, a token and a valid <see cref="AllowFrom"/>, the MCP host
-/// binds the network interface behind a required bearer token and an in-app CIDR check. Any missing precondition keeps MCP
-/// loopback-only plus LogCritical (fail-closed, enforced in the MCP host).
-///
-/// <para>TLS is opt-in via <see cref="Tls"/> (#5288). Without it the listener is plain HTTP and the bearer token and every
-/// tool result cross the segment in the clear. The MCP host warns at every exposed start, and a TLS-terminating reverse
-/// proxy is the other fix. <see cref="HostName"/> names the one DNS name clients reach the endpoint by. Both are file-only,
-/// restart-only and null by default.</para>
+/// Opt-in network exposure for the embedded MCP server, loopback-only without <c>listen</c> (gated by this block's token).
+/// With a non-loopback <see cref="Listen"/>, managed mode, a token and a valid <see cref="AllowFrom"/> the MCP host binds the network interface
+/// behind a bearer token and an in-app CIDR check. A missing precondition keeps MCP loopback-only plus LogCritical.
+/// TLS is opt-in via <see cref="Tls"/> (#5288). Without it the bearer token and every tool result cross the segment in the clear, and the host
+/// warns at every exposed start. <see cref="HostName"/> names the one DNS name clients use. Both are file-only, restart-only and null by default.
 /// </summary>
 public sealed class McpNetworkConfig
 {
@@ -1938,13 +1781,10 @@ public sealed class McpNetworkConfig
     public string? Listen { get; set; }
 
     /// <summary>
-    /// The CIDR(s) the in-app <c>RemoteIpAddress</c> check and the firewall rule allow (e.g. <c>192.168.1.0/24</c>), with
-    /// loopback always allowed. Required when exposed.
-    ///
-    /// <para>#5288: a JSON string holding one CIDR or several separated by commas, or a JSON array of CIDR strings. The property
-    /// stays a string (the converter joins an array with commas) and <see cref="Hosting.CidrAllowList"/> is the one parser. Every
-    /// entry must be CIDR form (<c>/32</c> for one address) in the same address family as <see cref="Listen"/>. Host bits are
-    /// masked rather than refused. One bad entry degrades the whole listener to loopback-only with a Critical line.</para>
+    /// The CIDR(s) the in-app <c>RemoteIpAddress</c> check and the firewall rule allow (e.g. <c>192.168.1.0/24</c>), loopback always allowed.
+    /// Required when exposed. #5288: one CIDR, several comma-separated, or a JSON array (the converter joins it with commas, and
+    /// <see cref="Hosting.CidrAllowList"/> is the one parser). Each entry is CIDR form (<c>/32</c> for one address) in the same family as
+    /// <see cref="Listen"/>, host bits masked. One bad entry degrades the whole listener to loopback-only with a Critical line.
     /// </summary>
     [JsonPropertyName("allowFrom")]
     [JsonConverter(typeof(Hosting.CidrListJsonConverter))]
@@ -1965,22 +1805,18 @@ public sealed class McpNetworkConfig
     public string? Token { get; set; }
 
     /// <summary>
-    /// Opt-in TLS for the MCP network listener (#5288). Omit for plain HTTP, the right answer on loopback. Supply a certificate
-    /// before exposing MCP on a segment where the token and tool results in the clear matter. The same type as
-    /// <c>web.network.tls</c> (<see cref="WebTlsConfig"/>) but its own block with its own fail-closed decision. To serve one
-    /// certificate on both, point both blocks at the same files. A bad, expired or not-yet-valid certificate keeps MCP
-    /// loopback-only with a Critical line, never plain HTTP on the LAN. File-only and restart-only.
+    /// Opt-in TLS for the MCP network listener (#5288). Omit for plain HTTP, right on loopback. The same type as <c>web.network.tls</c>
+    /// (<see cref="WebTlsConfig"/>) with its own fail-closed decision, so point both blocks at the same files to share a certificate.
+    /// A bad, expired or not-yet-valid certificate keeps MCP loopback-only with a Critical line, never plain HTTP on the LAN. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("tls")]
     public WebTlsConfig? Tls { get; set; }
 
     /// <summary>
-    /// The one DNS name clients reach the MCP endpoint by (#5288), e.g. <c>mcp.corp.example</c>: a bare name with no scheme,
-    /// port, path, wildcard or IP address (rules in <see cref="NormalizeHostName"/>). In network mode the Host-header guard
-    /// admits that exact name, ignoring case, beside the names it always admits. In loopback-only mode, and every mode that
-    /// degrades to it, the guard does not admit it. With <see cref="Tls"/> set it is also the name the certificate should carry
-    /// as a dNSName SAN, and the host warns (never refuses) when it does not. A set value that is not a bare DNS name is ignored
-    /// with one Warning at start. A Unicode name is admitted as the ASCII (punycode) name a client sends in its Host header.
+    /// The one DNS name clients reach the MCP endpoint by (#5288), e.g. <c>mcp.corp.example</c>: a bare name (rules in <see cref="NormalizeHostName"/>).
+    /// In network mode the Host-header guard admits that exact name ignoring case, and in loopback-only mode (or any mode that degrades to it) it does not.
+    /// With <see cref="Tls"/> set the certificate should carry it as a dNSName SAN and the host warns, never refuses, when it does not.
+    /// A value that is not a bare DNS name is ignored with one Warning at start. A Unicode name is admitted as the punycode name a client sends.
     /// It is a bare host rather than a URL like <c>web.publicBaseUrl</c> because MCP has no link builder. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("hostName")]
@@ -1999,28 +1835,15 @@ public sealed class McpNetworkConfig
         || (Tls?.IsConfigured ?? false);
 
     /// <summary>
-    /// The bare DNS name a raw <see cref="HostName"/> stands for, or null when there is none to use (#5288). Pure: no DNS
-    /// lookup, config or logger. The rules, in order:
-    ///
-    /// <list type="number">
-    /// <item>A null, empty or blank value is "not set": null.</item>
-    /// <item>Surrounding whitespace is trimmed.</item>
-    /// <item>One trailing dot is stripped. A name still ending in a dot after that (<c>host..</c>) is refused.</item>
-    /// <item>A name with a non-ASCII character is mapped with <c>IdnMapping.GetAscii</c>, because a client sends the punycode
-    /// form in the Host header and a Unicode name could never match. A name the mapping refuses, or one that ends in a dot after
-    /// mapping, is refused: null. An all-ASCII name is never mapped.</item>
-    /// <item>Only a DNS name survives: <c>Uri.CheckHostName</c> must say <c>Dns</c> on the ASCII form. An IP address (the guard
-    /// admits the listen IP by itself, and a fullwidth <c>10.1.2.3</c> maps to one), a port, a scheme or path, a wildcard and
-    /// anything with inner whitespace are refused: null.</item>
-    /// <item>A name with an <c>xn--</c> label must decode: <c>IdnMapping.GetUnicode</c> must not throw. The MCP host decodes the
-    /// name the same way before the guard compares it, and a malformed label (<c>xn--a</c>) passes <c>Uri.CheckHostName</c> yet
-    /// makes that decode throw. A name that decodes is folded to lower case but never rewritten to Unicode, because the framework
-    /// decodes a Host header's <c>xn--</c> labels only when the prefix is lower case.</item>
-    /// </list>
-    ///
-    /// <para>An ASCII name keeps its case as written, because the guard compares ignoring case, except a name with an
-    /// <c>xn--</c> label. A caller tells "not set" from "set but refused" by testing <see cref="HostName"/> for blank first. A
-    /// refused value is ignored with one Warning at start, never an error and never a reason to degrade a listener.</para>
+    /// The bare DNS name a raw <see cref="HostName"/> stands for, or null when there is none to use (#5288). Pure: no DNS lookup, config or logger.
+    /// Blank is null, whitespace and one trailing dot are stripped (a name still ending in a dot is refused). A non-ASCII name is mapped with
+    /// <c>IdnMapping.GetAscii</c> because a client sends the punycode form, and an all-ASCII name is never mapped. Only a DNS name survives
+    /// <c>Uri.CheckHostName</c>, so an IP address (a fullwidth <c>10.1.2.3</c> maps to one), port, scheme, path, wildcard or inner whitespace is refused.
+    /// An <c>xn--</c> label must decode with <c>IdnMapping.GetUnicode</c>, which the MCP host also runs before the guard compares and which throws
+    /// on a malformed label (<c>xn--a</c>) that passes <c>Uri.CheckHostName</c>. A decodable name is folded to lower case, never rewritten to
+    /// Unicode, because the framework decodes a Host header's <c>xn--</c> labels only when the prefix is lower case.
+    /// An ASCII name otherwise keeps its case, as the guard compares ignoring case. A caller tells "not set" from "refused" by testing
+    /// <see cref="HostName"/> for blank first. A refused value is ignored with one Warning at start, never a reason to degrade a listener.
     /// </summary>
     /// <param name="value">The raw <see cref="HostName"/>.</param>
     /// <returns>The trimmed name without its trailing dot (its ASCII form when it was written in Unicode, folded to
@@ -2100,9 +1923,8 @@ public sealed class McpNetworkConfig
     }
 
     /// <summary>
-    /// The bearer token, preferring <see cref="EncryptedToken"/> (DPAPI-decrypted, Windows-only) over the plaintext
-    /// <see cref="Token"/>. <paramref name="usedPlaintext"/> is true when the plaintext fallback is used, so the caller can
-    /// warn, like <see cref="DarlingSecrets.ResolvePassword"/>. Null when neither is set.
+    /// The bearer token, preferring <see cref="EncryptedToken"/> (DPAPI-decrypted, Windows-only) over the plaintext <see cref="Token"/>.
+    /// <paramref name="usedPlaintext"/> is true on the plaintext fallback so the caller can warn. Null when neither is set.
     /// </summary>
     public string? ResolveToken(out bool usedPlaintext)
     {
@@ -2134,11 +1956,9 @@ public sealed class McpNetworkConfig
 }
 
 /// <summary>
-/// The embedded web dashboard's config (#1562). Port 5153 keeps the local port family from colliding (Dashboard MCP 5150,
-/// Lite MCP 5151, Darling MCP 5152, Darling Web 5153). Loopback-only by default. The optional <see cref="Network"/> block
-/// opts into LAN exposure behind a required token, an HMAC session cookie and an in-app CIDR check (managed-mode only).
-/// It is separate from <see cref="McpConfig"/> because the two gate different blast radii (MCP's token guards live outbound
-/// SQL connections, the dashboard works on the collected store and changes only monitoring settings).
+/// The embedded web dashboard's config (#1562). Port 5153 follows the local port family (MCP 5150, 5151 and 5152). Loopback-only by default.
+/// <see cref="Network"/> opts into LAN exposure behind a token, an HMAC session cookie and an in-app CIDR check (managed-mode only).
+/// Separate from <see cref="McpConfig"/> because the two gate different blast radii (MCP's token guards live outbound SQL connections).
 /// </summary>
 public sealed class WebConfig
 {
@@ -2150,57 +1970,45 @@ public sealed class WebConfig
     public int Port { get; set; } = 5153;
 
     /// <summary>
-    /// The externally reachable base URL of this dashboard (#2710), e.g. <c>http://10.0.0.5:5153</c>, used only to build the
-    /// triage-page link alert webhooks carry (<c>TriageLink.Build</c>). Empty means alerts carry no link. It is configuration
-    /// because what the service binds is not necessarily what recipients can reach (a proxy, a DNS name, TLS on another host
-    /// name). File-authoritative, so a store reload (which overwrites only <see cref="Enabled"/>/<see cref="Port"/> here) never
-    /// resets it. A value that is not absolute http/https is treated as unset rather than shipping a dead href.
+    /// The externally reachable base URL of this dashboard (#2710), e.g. <c>http://10.0.0.5:5153</c>, used only to build the triage-page link
+    /// alert webhooks carry (<c>TriageLink.Build</c>). Empty means no link. File-authoritative: a store reload overwrites only
+    /// <see cref="Enabled"/> and <see cref="Port"/>. A value that is not absolute http/https is treated as unset.
     /// </summary>
     [JsonPropertyName("publicBaseUrl")]
     public string PublicBaseUrl { get; set; } = "";
 
     /// <summary>
-    /// Default off. A loopback-only dashboard needs a token like an exposed one: with no
-    /// <see cref="WebNetworkConfig.EncryptedToken"/> or <see cref="WebNetworkConfig.Token"/>, an enabled dashboard does not
-    /// start and the log names the settings to add. On, a loopback-only dashboard with no token serves local browsers without
-    /// one, for reads only (a change is refused with a message naming the token setting), and every start logs one line saying
-    /// so. A configured token always gates. File-only and restart-only.
+    /// Default off. A loopback-only dashboard needs a token like an exposed one: without one an enabled dashboard does not start.
+    /// On, it serves local browsers without a token for reads only (a change is refused naming the token setting), and every start logs one line.
+    /// A configured token always gates. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("allowTokenlessLoopback")]
     public bool AllowTokenlessLoopback { get; set; }
 
     /// <summary>
-    /// Default off, so an upgrade from 3.11 keeps that release's web scope until the operator turns it on. The files this
-    /// product writes for a new install (the MSI's darling.json and darling.sample.json) set it true (#6600). On the managed
-    /// store the dashboard signs in as the least-privilege <c>web</c> role, which holds no grant for the Admin writes listed in
-    /// docs/darling/configuration-web.md. On, the dashboard opens a second small connection pool that signs in as the managed
-    /// <c>admin</c> role (the Viewer's login), used only for those writes and their access checks and only for a person signed
-    /// in as an admin. Off turns those writes off on the managed store and nothing else: a sign-in that can edit still adds and
-    /// edits monitored servers and writes mute rules, dismissals and custom alert rules through the <c>web</c> role's grants.
-    /// With OIDC and no <c>roleClaim</c> every signed-in user can edit, so each can add a server whatever this says. A store you
-    /// bring yourself is unchanged either way. File-only and restart-only.
+    /// Default off, so an upgrade keeps the old web scope. New installs set it true (#6600). The managed store's <c>web</c> role holds no grant for
+    /// the Admin writes listed in docs/darling/configuration-web.md. On, a second small pool signs in as the managed <c>admin</c> role for those
+    /// writes and their access checks, only for a person signed in as an admin. Off turns those writes off on the managed store and nothing else:
+    /// an editing sign-in still adds servers and writes mute rules, dismissals and custom alert rules through the <c>web</c> role.
+    /// With OIDC and no <c>roleClaim</c> every signed-in user can edit. A BYO store is unchanged. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("allowAdminWrites")]
     public bool AllowAdminWrites { get; set; }
 
     /// <summary>
-    /// Default off. Adding or editing a server in the web dashboard defaults to Windows authentication, where this service
-    /// presents its own computer account to the host the form names. Off, the web add and edit refuse a Windows-authentication
-    /// server that also sets <c>trust_server_certificate</c> or an <c>encrypt_mode</c> other than Mandatory or Strict, because the
-    /// service could not confirm which server it reached. An edit is judged only when it changes the machine the entry names or
-    /// its sign-in and certificate settings (host, port, auth type, <c>trust_server_certificate</c>, <c>encrypt_mode</c> or the
-    /// Query Store replica), on the server as it would be saved. SQL authentication and the Entra modes are not affected. Same
-    /// rule as <see cref="McpConfig.AllowWindowsAuthOverUnverifiedTls"/>, and the <c>--add-server</c> command is not gated.
-    /// File-only and restart-only.
+    /// Default off. Off, the web add and edit refuse a Windows-authentication server (where this service presents its own computer account)
+    /// that sets <c>trust_server_certificate</c> or an <c>encrypt_mode</c> other than Mandatory or Strict, because the service could not confirm
+    /// which server it reached. An edit is judged only when it changes host, port, auth type, <c>trust_server_certificate</c>, <c>encrypt_mode</c>
+    /// or the Query Store replica, as it would be saved. Same rule as <see cref="McpConfig.AllowWindowsAuthOverUnverifiedTls"/>, and <c>--add-server</c>
+    /// is not gated. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("allowWindowsAuthOverUnverifiedTls")]
     public bool AllowWindowsAuthOverUnverifiedTls { get; set; }
 
     /// <summary>
-    /// Opt-in network exposure for the web dashboard. Omit <c>listen</c> for loopback-only HTTP, which the block's token gates
-    /// too. Managed-mode only, and ignored in BYO with a warning. Any missing precondition (token, valid allowFrom, managed)
-    /// keeps the dashboard loopback-only plus LogCritical, enforced in the web host and never in the all-fatal
-    /// <see cref="DarlingConfig.Validate"/>. See <see cref="WebNetworkConfig"/>.
+    /// Opt-in network exposure for the web dashboard, loopback-only without <c>listen</c> (the block's token gates that too).
+    /// Managed-mode only, ignored in BYO with a warning. A missing precondition (token, valid allowFrom, managed) keeps it loopback-only plus
+    /// LogCritical, enforced in the web host and not in <see cref="DarlingConfig.Validate"/>. See <see cref="WebNetworkConfig"/>.
     /// </summary>
     [JsonPropertyName("network")]
     public WebNetworkConfig? Network { get; set; }
@@ -2239,11 +2047,10 @@ public sealed class HealthConfig
     }
 
     /// <summary>
-    /// #8184: what makes the health host refuse to listen, empty when the block is usable or off. Not part of
-    /// <see cref="DarlingConfig.Validate"/>: a bad value turns off only the port, with one Critical line, and collection keeps
-    /// running. The clash test compares against the <c>web.port</c> and <c>mcp.port</c> the same file read gives
-    /// (<paramref name="webPort"/> and <paramref name="mcpPort"/>, null when that block is <c>null</c>), enabled or not, because
-    /// the control plane can turn either on later without a restart. A port the control plane later stores is not seen here.
+    /// #8184: what makes the health host refuse to listen, empty when the block is usable or off. Not part of <see cref="DarlingConfig.Validate"/>:
+    /// a bad value turns off only the port, with one Critical line. The clash test compares against the file's <c>web.port</c> and <c>mcp.port</c>
+    /// (<paramref name="webPort"/> and <paramref name="mcpPort"/>, null when that block is <c>null</c>), enabled or not, because the control plane
+    /// can turn either on later. A port the control plane later stores is not seen here.
     /// </summary>
     internal static IReadOnlyList<string> Problems(HealthConfig health, int? webPort, int? mcpPort)
     {
@@ -2276,9 +2083,8 @@ public sealed class HealthConfig
 }
 
 /// <summary>
-/// #9013: the Prometheus <c>/metrics</c> port's config. Off by default. File-only, and a change needs a restart. Unlike the
-/// health port it serves fleet numbers, so it needs a bearer <see cref="Token"/> (a literal, <c>env:</c> or <c>file:</c>) and
-/// takes an optional <see cref="AllowFrom"/> address filter. No TLS.
+/// #9013: the Prometheus <c>/metrics</c> port's config. Off by default, file-only and restart-only. It serves fleet numbers, so unlike the
+/// health port it needs a bearer <see cref="Token"/> (a literal, <c>env:</c> or <c>file:</c>) and takes an optional <see cref="AllowFrom"/>. No TLS.
 /// </summary>
 public sealed class MetricsConfig
 {
@@ -2309,10 +2115,9 @@ public sealed class MetricsConfig
     public string? AllowFrom { get; set; }
 
     /// <summary>
-    /// #9013: what makes the metrics host refuse to listen, empty when the block is usable or off. Not part of
-    /// <see cref="DarlingConfig.Validate"/>, for the reason on <see cref="HealthConfig.Problems"/>. <paramref name="healthPort"/>
-    /// is null when <c>health.enabled</c> is false (nothing to clash with). Problem texts name the key, never the token value.
-    /// <paramref name="resolveSecret"/> defaults to <see cref="DarlingSecretSource.Resolve"/>.
+    /// #9013: what makes the metrics host refuse to listen, empty when the block is usable or off. Not part of <see cref="DarlingConfig.Validate"/>,
+    /// as on <see cref="HealthConfig.Problems"/>. <paramref name="healthPort"/> is null when <c>health.enabled</c> is false.
+    /// Problem texts name the key, never the token value. <paramref name="resolveSecret"/> defaults to <see cref="DarlingSecretSource.Resolve"/>.
     /// </summary>
     internal static MetricsCheck Check(MetricsConfig m, int? webPort, int? mcpPort, int? healthPort, Func<string, string, string>? resolveSecret = null)
     {
@@ -2387,9 +2192,8 @@ public sealed class MetricsConfig
 }
 
 /// <summary>
-/// #9013: the outcome of <see cref="MetricsConfig.Check"/>. <see cref="Token"/> is the resolved token, set only when there
-/// are no <see cref="Problems"/>. <see cref="AllowList"/> is <c>default</c> when <c>allowFrom</c> is blank. A class, not a
-/// record, so no generated <c>ToString</c> can print the token into a log line.
+/// #9013: the outcome of <see cref="MetricsConfig.Check"/>. <see cref="Token"/> is set only when there are no <see cref="Problems"/>.
+/// <see cref="AllowList"/> is <c>default</c> when <c>allowFrom</c> is blank. A class, not a record, so no generated <c>ToString</c> prints the token.
 /// </summary>
 internal sealed class MetricsCheck
 {
@@ -2411,16 +2215,12 @@ internal sealed class MetricsCheck
 }
 
 /// <summary>
-/// Opt-in network exposure for the embedded web dashboard (#1562), the twin of <see cref="McpNetworkConfig"/>. Omit the
-/// <c>network</c> object for loopback-only HTTP. With a non-loopback <see cref="Listen"/>, managed mode, a token and a valid
-/// <see cref="AllowFrom"/>, the web host binds the network interface behind an in-app CIDR check and a token gate: a browser
-/// presents the token once in the sign-in form and gets an HMAC-signed session cookie. While exposed every request
-/// authenticates, loopback included. Loopback is exempt from the CIDR test only (#1649). Any missing precondition keeps the
-/// dashboard loopback-only plus LogCritical.
-///
-/// <para>TLS is opt-in via <see cref="Tls"/> (#2562). Without it the token and session cookie cross the segment in the
-/// clear, and the web host warns at every exposed start. The MCP endpoint has its own <c>mcp.network.tls</c> block of the
-/// same type (#5288), and the two listeners never share a block.</para>
+/// Opt-in network exposure for the embedded web dashboard (#1562), the twin of <see cref="McpNetworkConfig"/>, loopback-only without <c>network</c>.
+/// With a non-loopback <see cref="Listen"/>, managed mode, a token and a valid <see cref="AllowFrom"/>, the web host binds the network interface behind
+/// an in-app CIDR check and a token gate: the browser presents the token once and gets an HMAC-signed session cookie. While exposed every request
+/// authenticates, loopback included, and loopback is exempt from the CIDR test only (#1649). A missing precondition keeps it loopback-only plus LogCritical.
+/// TLS is opt-in via <see cref="Tls"/> (#2562). Without it the token and cookie cross the segment in the clear, and the host warns at every exposed start.
+/// The MCP endpoint has its own <c>mcp.network.tls</c> block of the same type (#5288), never shared.
 /// </summary>
 public sealed class WebNetworkConfig
 {
@@ -2432,13 +2232,10 @@ public sealed class WebNetworkConfig
     public string? Listen { get; set; }
 
     /// <summary>
-    /// The CIDR(s) the in-app <c>RemoteIpAddress</c> check and the firewall rule allow (e.g. <c>192.168.1.0/24</c>), with
-    /// loopback always allowed. Required when exposed.
-    ///
-    /// <para>#5288: a JSON string holding one CIDR or several separated by commas, or a JSON array of CIDR strings. The property
-    /// stays a string (the converter joins an array with commas) and <see cref="Hosting.CidrAllowList"/> is the one parser. Every
-    /// entry must be CIDR form (<c>/32</c> for one address) in the same address family as <see cref="Listen"/>. Host bits are
-    /// masked rather than refused. One bad entry degrades the whole listener to loopback-only with a Critical line.</para>
+    /// The CIDR(s) the in-app <c>RemoteIpAddress</c> check and the firewall rule allow (e.g. <c>192.168.1.0/24</c>), loopback always allowed.
+    /// Required when exposed. #5288: one CIDR, several comma-separated, or a JSON array (the converter joins it with commas, and
+    /// <see cref="Hosting.CidrAllowList"/> is the one parser). Each entry is CIDR form (<c>/32</c> for one address) in the same family as
+    /// <see cref="Listen"/>, host bits masked. One bad entry degrades the whole listener to loopback-only with a Critical line.
     /// </summary>
     [JsonPropertyName("allowFrom")]
     [JsonConverter(typeof(Hosting.CidrListJsonConverter))]
@@ -2452,9 +2249,8 @@ public sealed class WebNetworkConfig
     public string? EncryptedToken { get; set; }
 
     /// <summary>
-    /// The access token as a literal (dev convenience only, the caller warns) or an <c>env:</c>/<c>file:</c> reference (#1804,
-    /// <see cref="DarlingSecretSource"/>, which is how the compose distribution mounts it). Prefer <see cref="EncryptedToken"/>
-    /// on Windows.
+    /// The access token as a literal (dev convenience, the caller warns) or an <c>env:</c>/<c>file:</c> reference (#1804,
+    /// <see cref="DarlingSecretSource"/>, how the compose distribution mounts it). Prefer <see cref="EncryptedToken"/> on Windows.
     /// </summary>
     [JsonPropertyName("token")]
     public string? Token { get; set; }
@@ -2468,38 +2264,32 @@ public sealed class WebNetworkConfig
 
     /// <summary>
     /// Opt-in per-user OIDC sign-in for the LAN-exposed dashboard (#2550). Omit and the shared token is the only credential.
-    /// When configured, the login page also offers SSO sign-in (authorization code + PKCE), and the shared token keeps working
-    /// as the scripted-caller and break-glass fallback. See <see cref="WebOidcConfig"/>.
+    /// When configured, the shared token stays as the scripted-caller and break-glass fallback. See <see cref="WebOidcConfig"/>.
     /// </summary>
     [JsonPropertyName("oidc")]
     public WebOidcConfig? Oidc { get; set; }
 
     /// <summary>
-    /// The reverse proxies in front of the dashboard whose <c>X-Forwarded-For</c>, <c>X-Forwarded-Proto</c> and
-    /// <c>X-Forwarded-Host</c> headers the host honors, each an IP or a CIDR. Omit and the headers are ignored from every
-    /// source. Needed behind a TLS-terminating proxy: the connection to this host is plain HTTP there, so without it the session
-    /// cookie is not marked Secure and the OIDC redirect URI is built as <c>http://</c>. With it, <see cref="AllowFrom"/> is
-    /// checked against the forwarded client address, so it has to cover the clients. Parsed by
-    /// <c>DarlingHostBinding.TryParseTrustedProxies</c>, and an entry that does not parse keeps the dashboard loopback-only with
-    /// a Critical line.
+    /// The reverse proxies in front of the dashboard whose <c>X-Forwarded-For</c>, <c>X-Forwarded-Proto</c> and <c>X-Forwarded-Host</c> headers the host
+    /// honors, each an IP or a CIDR. Omit and the headers are ignored. Needed behind a TLS-terminating proxy, where the connection to this host is plain HTTP:
+    /// without it the session cookie is not Secure and the OIDC redirect URI is <c>http://</c>. With it, <see cref="AllowFrom"/> is checked against the
+    /// forwarded client address. Parsed by <c>DarlingHostBinding.TryParseTrustedProxies</c>, and an unparseable entry keeps the dashboard loopback-only with a Critical line.
     /// </summary>
     [JsonPropertyName("trustedProxies")]
     public string[]? TrustedProxies { get; set; }
 
     /// <summary>
-    /// True to send <c>Strict-Transport-Security</c> (one year, no subdomains) on every response to an HTTPS request. Off by
-    /// default: a browser that has seen it uses HTTPS for every port of this host name for a year and cannot be told otherwise,
-    /// including for other services on that name that speak plain HTTP. Turn it on once the dashboard is reached over HTTPS only.
+    /// True to send <c>Strict-Transport-Security</c> (one year, no subdomains) on every HTTPS response. Off by default because a browser that has seen
+    /// it uses HTTPS for every port of this host name for a year, including other plain HTTP services on that name. Turn it on once the dashboard is HTTPS only.
     /// </summary>
     [JsonPropertyName("hsts")]
     public bool Hsts { get; set; }
 
     /// <summary>
-    /// Named access tokens, each with a role (#7735), shaped like <c>mcp.tokens</c>, served beside the shared token
-    /// (<see cref="EncryptedToken"/> or <see cref="Token"/>), which stays required and keeps its edit seat. A <c>reader</c> entry
-    /// signs a browser in to the read-only seat an OIDC viewer gets. An <c>operator</c> entry gets the edit seat, with writes
-    /// stamped with the entry's name. An entry that cannot be served (bad name or role, unreadable or short value, a value or name
-    /// another token already has, a value an MCP token has) is left out with one Critical line naming it. File-only and restart-only.
+    /// Named access tokens, each with a role (#7735), shaped like <c>mcp.tokens</c>, served beside the shared token (<see cref="EncryptedToken"/> or
+    /// <see cref="Token"/>), which stays required and keeps its edit seat. A <c>reader</c> entry gets the read-only seat and an <c>operator</c> entry the edit seat,
+    /// with writes stamped with the entry's name. An entry that cannot be served (bad name or role, unreadable or short value, a value or name another
+    /// token already has, a value an MCP token has) is left out with one Critical line. File-only and restart-only.
     /// </summary>
     [JsonPropertyName("tokens")]
     public List<WebTokenEntry>? Tokens { get; set; }
@@ -2523,9 +2313,8 @@ public sealed class WebNetworkConfig
     public bool HasNamedTokens => Tokens is { Count: > 0 } && Tokens.Any(t => t is not null);
 
     /// <summary>
-    /// The access token, preferring <see cref="EncryptedToken"/> (DPAPI-decrypted, Windows-only) over the plaintext
-    /// <see cref="Token"/>. <paramref name="usedPlaintext"/> is true when the plaintext fallback is used, so the caller can warn,
-    /// like <see cref="McpNetworkConfig.ResolveToken"/>. Null when neither is set.
+    /// The access token, preferring <see cref="EncryptedToken"/> (DPAPI-decrypted, Windows-only) over the plaintext <see cref="Token"/>.
+    /// <paramref name="usedPlaintext"/> is true on the plaintext fallback so the caller can warn. Null when neither is set.
     /// </summary>
     public string? ResolveToken(out bool usedPlaintext)
     {
@@ -2556,11 +2345,10 @@ public sealed class WebNetworkConfig
 }
 
 /// <summary>
-/// One named web dashboard access token (#7735), the twin of <see cref="McpTokenEntry"/>: a <see cref="Name"/> (1 to 64 of
-/// <c>A-Za-z0-9._:-</c>, and not a name a built-in writer stamps as itself, <c>Hosting.DarlingWebSeat.BuiltInStamps</c>), the
-/// token itself (<see cref="EncryptedToken"/> or <see cref="Token"/>, same rules as <c>web.network</c>'s), and a
-/// <see cref="Role"/> of <c>reader</c> (read-only seat) or <c>operator</c> (edit seat). There is no <c>agent</c> seat on the
-/// web. Logs and the <c>updated_by</c> stamp record the name, never the value.
+/// One named web dashboard access token (#7735), the twin of <see cref="McpTokenEntry"/>: a <see cref="Name"/> (1 to 64 of <c>A-Za-z0-9._:-</c>, and not
+/// a name a built-in writer stamps as itself, <c>Hosting.DarlingWebSeat.BuiltInStamps</c>), the token (<see cref="EncryptedToken"/> or <see cref="Token"/>)
+/// and a <see cref="Role"/> of <c>reader</c> (read-only seat) or <c>operator</c> (edit seat). There is no <c>agent</c> seat on the web.
+/// Logs and the <c>updated_by</c> stamp record the name, never the value.
 /// </summary>
 public sealed class WebTokenEntry
 {
@@ -2620,23 +2408,18 @@ public sealed class WebTokenEntry
 }
 
 /// <summary>
-/// Opt-in per-user OIDC sign-in for the LAN-exposed web dashboard (#2550): authorization code + PKCE against a standard
-/// OpenID Connect provider, resolved via its discovery document. Off when this block is absent. The shared token exchange
-/// keeps working beside OIDC as the scripted-caller and break-glass path, so an IdP outage cannot lock the operator out. It
-/// lives in darling.json because the client secret needs the same DPAPI treatment as <see cref="WebNetworkConfig.EncryptedToken"/>
-/// and the host has to bind before the store is necessarily reachable. File-defined, restart-only.
-///
-/// <para>Role mapping: with <see cref="RoleClaim"/> unset, every signed-in user gets the shared token's reach (edit). With it
-/// set, a claim value in <see cref="AdminRoles"/> gives edit, else a value in <see cref="ViewerRoles"/> gives read-only, else
-/// the sign-in is refused (per-user revocation). Matching is case-sensitive ordinal, because role values are identifiers
-/// (Entra emits group GUIDs).</para>
+/// Opt-in per-user OIDC sign-in for the LAN-exposed web dashboard (#2550): authorization code + PKCE against an OpenID Connect provider, resolved via
+/// its discovery document. Off when absent. The shared token exchange stays as the scripted-caller and break-glass path so an IdP outage cannot lock
+/// the operator out. It lives in darling.json because the client secret needs the same DPAPI treatment as <see cref="WebNetworkConfig.EncryptedToken"/> and
+/// the host binds before the store is necessarily reachable. File-defined, restart-only.
+/// Role mapping: with <see cref="RoleClaim"/> unset every signed-in user gets edit. With it set, a claim value in <see cref="AdminRoles"/> gives edit,
+/// else one in <see cref="ViewerRoles"/> gives read-only, else the sign-in is refused. Matching is case-sensitive ordinal (Entra emits group GUIDs).
 /// </summary>
 public sealed class WebOidcConfig
 {
     /// <summary>
-    /// The provider's issuer/authority URL (e.g. <c>https://login.microsoftonline.com/{tenant}/v2.0</c>). Discovery is fetched
-    /// from <c>{authority}/.well-known/openid-configuration</c>. Must be <c>https://</c>, and plain <c>http://</c> is accepted only
-    /// for a loopback host (a local test IdP), because over HTTP the code exchange and tokens would cross the wire in the clear.
+    /// The provider's issuer URL (e.g. <c>https://login.microsoftonline.com/{tenant}/v2.0</c>), whose discovery is fetched from
+    /// <c>{authority}/.well-known/openid-configuration</c>. Must be <c>https://</c>, and <c>http://</c> is accepted only for a loopback host (a local test IdP).
     /// </summary>
     [JsonPropertyName("authority")]
     public string? Authority { get; set; }
@@ -2654,20 +2437,18 @@ public sealed class WebOidcConfig
     public string? EncryptedClientSecret { get; set; }
 
     /// <summary>
-    /// The client secret as a literal (dev convenience only, the caller warns) or an <c>env:</c>/<c>file:</c> reference (#1804).
-    /// With no secret at all (and no <see cref="EncryptedClientSecret"/>) the exchange runs as a public client on PKCE alone,
-    /// which some providers permit. A confidential client with a secret is the recommended registration.
+    /// The client secret as a literal (dev convenience, the caller warns) or an <c>env:</c>/<c>file:</c> reference (#1804).
+    /// With no secret (and no <see cref="EncryptedClientSecret"/>) the exchange runs as a public client on PKCE alone, which some providers permit.
     /// </summary>
     [JsonPropertyName("clientSecret")]
     public string? ClientSecret { get; set; }
 
     /// <summary>
-    /// Whether the web token sign-in form (<c>POST /auth/login</c>) is open (#8735): <c>on</c> (default, also for a missing or
-    /// blank value) accepts it from every connection. <c>loopback</c> accepts it only on a loopback connection (a forwarded
-    /// <c>127.0.0.1</c> through a remote trusted proxy is not one, and a sidecar proxy that sends no <c>X-Forwarded-For</c> hides
-    /// the client, so use <c>off</c> behind one). <c>off</c> refuses it everywhere, leaving OIDC the only way in. It covers the
-    /// shared token, the <c>web.network.tokens</c> entries and the Viewer's managed group tokens, and no MCP token. An unknown
-    /// value fails closed as <c>off</c>. File-only and restart-only. It does not count toward <see cref="IsConfigured"/>.
+    /// Whether the web token sign-in form (<c>POST /auth/login</c>) is open (#8735): <c>on</c> (default, also for a blank value) accepts it from every
+    /// connection. <c>loopback</c> accepts it only on a loopback connection (a forwarded <c>127.0.0.1</c> through a remote trusted proxy is not one, and a
+    /// sidecar proxy that sends no <c>X-Forwarded-For</c> hides the client, so use <c>off</c> behind one). <c>off</c> refuses it everywhere, leaving OIDC.
+    /// It covers the shared token, the <c>web.network.tokens</c> entries and the Viewer's managed group tokens, and no MCP token.
+    /// An unknown value fails closed as <c>off</c>. File-only and restart-only. It does not count toward <see cref="IsConfigured"/>.
     /// </summary>
     [JsonPropertyName("tokenSignIn")]
     public string? TokenSignIn { get; set; }
@@ -2678,9 +2459,8 @@ public sealed class WebOidcConfig
     public string? Scopes { get; set; }
 
     /// <summary>
-    /// The claim that becomes the seat's identity (the <c>updated_by</c> stamp). Unset uses <c>preferred_username</c> (Entra's
-    /// UPN), then <c>email</c>, then <c>sub</c>. When set, that exact claim is required and a token without it refuses the
-    /// sign-in rather than silently stamping something else.
+    /// The claim that becomes the seat's identity (the <c>updated_by</c> stamp). Unset uses <c>preferred_username</c>, then <c>email</c>, then <c>sub</c>.
+    /// When set, that exact claim is required and a token without it refuses the sign-in.
     /// </summary>
     [JsonPropertyName("subjectClaim")]
     public string? SubjectClaim { get; set; }
@@ -2715,9 +2495,8 @@ public sealed class WebOidcConfig
         || ViewerRoles is { Length: > 0 };
 
     /// <summary>
-    /// The client secret, preferring <see cref="EncryptedClientSecret"/> (DPAPI-decrypted, Windows-only) over the
-    /// plaintext/reference <see cref="ClientSecret"/>, like <see cref="WebNetworkConfig.ResolveToken"/>. Null when neither is
-    /// set (public-client PKCE-only exchange).
+    /// The client secret, preferring <see cref="EncryptedClientSecret"/> (DPAPI-decrypted, Windows-only) over <see cref="ClientSecret"/>.
+    /// Null when neither is set (public-client PKCE-only exchange).
     /// </summary>
     public string? ResolveClientSecret(out bool usedPlaintext)
     {
@@ -2773,23 +2552,13 @@ public sealed class WebTlsStoreConfig
 }
 
 /// <summary>
-/// Opt-in TLS for a network listener (#2562, #5288). One type backs both <c>web.network.tls</c> and <c>mcp.network.tls</c>:
-/// two separate blocks, each its own fail-closed decision, with no shared block or precedence rule. Omit the <c>tls</c>
-/// object for plain HTTP, which is right for a loopback-only listener. Supply a certificate to close the gap the exposure
-/// block leaves open: the access token (and the session cookie on the web, every tool result on MCP) crosses the segment in
-/// the clear, and the CIDR check bounds who can route to the port, never what an on-path attacker can read.
-///
-/// <para>Exactly one form at a time: a PKCS#12 bundle (<see cref="PfxPath"/>), a PEM pair (<see cref="CertPath"/> +
-/// <see cref="KeyPath"/>, which is what a container mounts), or a Windows certificate-store entry (<see cref="Store"/>,
-/// #7718, for a key that is not exportable). Two forms are refused rather than resolved by precedence, see
-/// <see cref="Hosting.DarlingWebTls.Describe"/>.</para>
-///
-/// <para>The product consumes a certificate and does not manage a PKI (no issuance, no ACME, no self-signed fallback). A
-/// self-minted certificate would buy encryption without authentication and train the operator to click through a browser
-/// warning. An internal CA is the normal answer on a LAN.</para>
-///
-/// <para>Fail-closed: a missing, unreadable, mismatched or expired certificate keeps the listener loopback-only and logs
-/// Critical. It never falls back to serving the LAN over HTTP.</para>
+/// Opt-in TLS for a network listener (#2562, #5288). One type backs <c>web.network.tls</c> and <c>mcp.network.tls</c>, two separate blocks
+/// with their own fail-closed decision. Omit it for plain HTTP, right for a loopback-only listener. A certificate closes the gap the CIDR check
+/// leaves: the token (and session cookie on the web, every tool result on MCP) crossing the segment in the clear.
+/// Exactly one form: a PKCS#12 bundle (<see cref="PfxPath"/>), a PEM pair (<see cref="CertPath"/> + <see cref="KeyPath"/>, what a container mounts)
+/// or a Windows certificate-store entry (<see cref="Store"/>, #7718, for a key that is not exportable). Two forms are refused, see
+/// <see cref="Hosting.DarlingWebTls.Describe"/>. The product consumes a certificate and manages no PKI: a self-minted one would buy encryption
+/// without authentication. A missing, unreadable, mismatched or expired certificate keeps the listener loopback-only with a Critical line, never HTTP on the LAN.
 /// </summary>
 public sealed class WebTlsConfig
 {
@@ -2847,13 +2616,12 @@ public sealed class WebTlsConfig
         || !string.IsNullOrWhiteSpace(KeyPath);
 
     /// <summary>
-    /// The PKCS#12 password, preferring <see cref="EncryptedPfxPassword"/> (DPAPI-decrypted, Windows-only) over
-    /// <see cref="PfxPassword"/>, like <see cref="WebNetworkConfig.ResolveToken"/>. Null when neither is set, which is correct
-    /// for a bundle with no password.
+    /// The PKCS#12 password, preferring <see cref="EncryptedPfxPassword"/> (DPAPI-decrypted, Windows-only) over <see cref="PfxPassword"/>.
+    /// Null when neither is set, which is correct for a bundle with no password.
     /// </summary>
     /// <param name="usedPlaintext">True when the plaintext <see cref="PfxPassword"/> literal was used (an
     /// <c>env:</c>/<c>file:</c> reference is not plaintext), so the caller can warn.</param>
-    /// <param name="section">Which listener's block this is, <c>"web"</c> (the default) or <c>"mcp"</c>; it only
+    /// <param name="section">Which listener's block this is, <c>"web"</c> (the default) or <c>"mcp"</c>. It only
     /// names the setting in the messages (<c>{section}.network.tls.pfxPassword</c>).</param>
     public string? ResolvePfxPassword(out bool usedPlaintext, string section = "web")
     {
@@ -2886,20 +2654,17 @@ public sealed class WebTlsConfig
 }
 
 /// <summary>
-/// Shared network-exposure helpers for the opt-in store and MCP endpoints. These pure functions are the single source of
-/// truth for "is this listen value a network bind?" and "what pg_hba role?", used by the store bootstrap
-/// (<see cref="DarlingManagedPostgres"/>), the worker's startup warnings (<see cref="DarlingWorker"/>) and the MCP host. They
-/// stay out of the all-fatal <see cref="DarlingConfig.Validate"/> (one entry there kills collection): a typo in an optional,
-/// default-off endpoint must degrade to loopback plus LogCritical and keep collecting.
+/// Shared network-exposure helpers for the opt-in store and MCP endpoints: the single source of truth for "is this listen value a network bind?"
+/// and "what pg_hba role?", used by <see cref="DarlingManagedPostgres"/>, <see cref="DarlingWorker"/>'s startup warnings and the MCP host.
+/// They stay out of the all-fatal <see cref="DarlingConfig.Validate"/>: a typo in an optional endpoint must degrade to loopback plus LogCritical and keep collecting.
 /// </summary>
 public static class DarlingNetwork
 {
     /// <summary>
-    /// Is <paramref name="listen"/> a network (non-loopback) bind, i.e. anything other than the IPv4 loopback range
-    /// <c>127.0.0.0/8</c>? Absent or blank is not exposed. Everything else is exposed and gets the full validation: a real IP,
-    /// <c>0.0.0.0</c>/<c>::</c>, the IPv6 loopback <c>::1</c> (the store's loopback handling is IPv4-<c>127</c> only), and any
-    /// value that is not an IP (<c>localhost</c>, <c>*</c>, a hostname), which the store bind (<see cref="IPAddress.Parse"/>)
-    /// rejects by degrading to loopback. Fail-safe: unknown means exposed means validated, never silently bound.
+    /// Is <paramref name="listen"/> a network (non-loopback) bind, i.e. anything other than the IPv4 loopback range <c>127.0.0.0/8</c>?
+    /// Absent or blank is not exposed. Everything else is exposed and validated: a real IP, <c>0.0.0.0</c>/<c>::</c>, the IPv6 loopback <c>::1</c>
+    /// (the store's loopback handling is IPv4 only) and any non-IP value (<c>localhost</c>, <c>*</c>, a hostname), which <see cref="IPAddress.Parse"/>
+    /// rejects by degrading to loopback. Unknown means exposed means validated, never silently bound.
     /// </summary>
     public static bool IsExposedListenAddress(string? listen)
     {
@@ -2920,12 +2685,9 @@ public static class DarlingNetwork
     }
 
     /// <summary>
-    /// Normalizes <c>postgres.network.role</c> to the pg_hba login role: absent or blank gives <c>viewer</c> (read-only remote),
-    /// <c>viewer</c>/<c>admin</c> pass through (case-insensitively), anything else gives null (the store degrades to loopback).
-    /// Never returns <c>darling</c> (the superuser is service-only).
-    ///
-    /// <para>For callers asking whether the store is reachable as admin (<c>DarlingWorker</c>'s startup warning): where both
-    /// roles are admitted it answers <c>admin</c>, because write-capable access is reachable from the network.</para>
+    /// Normalizes <c>postgres.network.role</c> to the pg_hba login role: absent or blank gives <c>viewer</c>, <c>viewer</c>/<c>admin</c> pass through
+    /// (case-insensitively), anything else gives null (the store degrades to loopback). Never <c>darling</c> (service-only).
+    /// Where both roles are admitted it answers <c>admin</c>, because write-capable access is reachable (<c>DarlingWorker</c>'s startup warning).
     /// </summary>
     public static string? NormalizeNetworkRole(string? role)
     {
@@ -2944,19 +2706,10 @@ public static class DarlingNetwork
     }
 
     /// <summary>
-    /// Every pg_hba login role <c>postgres.network.role</c> admits, in a stable order (#2665). One rule is written per role, so a
-    /// team can reach the same store with an <c>admin</c> Viewer and read-only <c>viewer</c> ones.
-    ///
-    /// <para>Accepts <c>"admin"</c>, <c>"viewer"</c> and <c>"sources"</c> (#5654: every external alert source login, through the
-    /// <c>darling_alert_sources</c> group), alone or several separated by a comma, a plus or whitespace (<c>"admin,viewer"</c>).
-    /// <c>sources</c> is a token, not a role name: the pg_hba line writes it as <c>+darling_alert_sources</c>
-    /// (<c>DarlingManagedPostgres.PgHbaRoleField</c>). A JSON array is not worth a breaking change to a field that has shipped.</para>
-    ///
-    /// <para>Absent or blank still means <c>viewer</c> alone, so an existing configuration cannot quietly gain admin-capable
-    /// network access.</para>
-    ///
-    /// <para>Returns null when any element is unrecognised, so the store degrades to loopback with the reason named. A typo in
-    /// one of two roles must not open the store with the other.</para>
+    /// Every pg_hba login role <c>postgres.network.role</c> admits, in a stable order (#2665), one rule per role.
+    /// Accepts <c>"admin"</c>, <c>"viewer"</c> and <c>"sources"</c> (#5654, written as <c>+darling_alert_sources</c> by <c>DarlingManagedPostgres.PgHbaRoleField</c>),
+    /// alone or separated by a comma, a plus or whitespace. Absent or blank means <c>viewer</c> alone so an existing configuration cannot gain admin access.
+    /// Null when any element is unrecognised, so the store degrades to loopback and a typo in one role does not open the store with the other.
     /// </summary>
     public static IReadOnlyList<string>? NormalizeNetworkRoles(string? role)
     {
@@ -3022,9 +2775,9 @@ public sealed class WebhooksConfig
     public string SlackProxy { get; set; } = "";
 
     /// <summary>
-    /// #7656: the Slack bot token (<c>xoxb-</c>, V252 <c>config_notification.slack_bot_token</c>) the bot posts investigation
-    /// threads with. Sealed as the store holds it, in its own slot and to no proxy, and opened by
-    /// <see cref="DarlingWebhookSecrets.Open"/>. A value that is not sealed is read as stored and sealed at the next start.
+    /// #7656: the Slack bot token (<c>xoxb-</c>, V252 <c>config_notification.slack_bot_token</c>) the bot posts investigation threads with.
+    /// Sealed as the store holds it, in its own slot and to no proxy, and opened by <see cref="DarlingWebhookSecrets.Open"/>.
+    /// A value that is not sealed is read as stored and sealed at the next start.
     /// </summary>
     [JsonPropertyName("slackBotToken")]
     public string SlackBotToken { get; set; } = "";
@@ -3060,9 +2813,8 @@ public sealed class WebhooksConfig
     public string GenericProxy { get; set; } = "";
 
     /// <summary>
-    /// The generic URL's signing keys (#5998, V193): sealed as the store holds them, opened by
-    /// <see cref="DarlingWebhookSecrets.Open"/>. Store only: Darling generates the key, so darling.json never carries one and
-    /// this is never written to JSON.
+    /// The generic URL's signing keys (#5998, V193), sealed as the store holds them and opened by <see cref="DarlingWebhookSecrets.Open"/>.
+    /// Store only and never written to JSON: Darling generates the key.
     /// </summary>
     [JsonIgnore]
     public WebhookSigningKeys? GenericSigning { get; set; }
@@ -3082,9 +2834,8 @@ public sealed class WebhooksConfig
     public string PagerDutyProxy { get; set; } = "";
 
     /// <summary>
-    /// Opt-in (V166, <c>config_notification.pagerduty_auto_resolve</c>): the closing edge of an edge-type alert pair is
-    /// delivered to PagerDuty as a <c>resolve</c> event that closes the incident its firing edge's trigger opened, instead of
-    /// the shipped info-severity trigger that leaves it open. Authoritative in the store, so a reload applies it live.
+    /// Opt-in (V166, <c>config_notification.pagerduty_auto_resolve</c>): the closing edge of an edge-type alert pair is sent to PagerDuty as a
+    /// <c>resolve</c> event instead of an info-severity trigger. Store-authoritative, so a reload applies it live.
     /// </summary>
     [JsonPropertyName("pagerDutyAutoResolve")]
     public bool PagerDutyAutoResolve { get; set; } = false;
@@ -3112,9 +2863,8 @@ public sealed class MonitoredServer
     public string Name { get; set; } = "";
 
     /// <summary>
-    /// Which database engine this target runs: <c>"sqlserver"</c> (default) or <c>"postgres"</c> (also postgresql, pg,
-    /// aurora-postgresql). It is configuration, not probed, because it must be known before connecting: it decides the driver
-    /// and the detection query. An omitted or unrecognized value means SQL Server.
+    /// The database engine this target runs: <c>"sqlserver"</c> (default) or <c>"postgres"</c> (also postgresql, pg, aurora-postgresql).
+    /// Configured and not probed, because it picks the driver and detection query before connecting. An omitted or unrecognized value means SQL Server.
     /// </summary>
     [JsonPropertyName("engine")]
     public string Engine { get; set; } = "sqlserver";
@@ -3124,9 +2874,8 @@ public sealed class MonitoredServer
 
     /// <summary>
     /// TCP port for PostgreSQL targets on a non-default port. <c>0</c> means the driver default, 5432.
-    /// <para>Unused for SQL Server, which carries a non-default port in the host as <c>host,1433</c>. A SQL Server entry with a
-    /// non-zero <c>port</c> still starts, but <c>--validate-config</c> and the service log warn that it is ignored (#6583), and
-    /// <c>add_servers</c> and <c>edit_server</c> refuse it.</para>
+    /// <para>Unused for SQL Server, which carries the port in the host as <c>host,1433</c>. A non-zero SQL Server <c>port</c> still starts, but
+    /// <c>--validate-config</c> and the service log warn that it is ignored (#6583), and <c>add_servers</c> and <c>edit_server</c> refuse it.</para>
     /// </summary>
     [JsonPropertyName("port")]
     public int Port { get; set; }
@@ -3164,11 +2913,10 @@ public sealed class MonitoredServer
     public bool MultiSubnetFailover { get; set; }
 
     /// <summary>
-    /// #6254: where Query Store is read from instead of this server, a host (<c>host,port</c> allowed) or an availability group
-    /// listener name. Empty reads it from the server itself. SQL Server only. The replica connection is
-    /// <see cref="MonitoredServerConnection.BuildQueryStoreReplicaConnectionString"/>. It is the last field of
-    /// <see cref="ConnectionIdentity"/> and is bound into a sealed password (<see cref="SecretBinding"/>) only when set, so a
-    /// change needs the password again and no stored password is sent to a replica host nobody entered it for.
+    /// #6254: where Query Store is read from instead of this server, a host (<c>host,port</c> allowed) or an availability group listener name.
+    /// Empty reads it from the server itself. SQL Server only. See <see cref="MonitoredServerConnection.BuildQueryStoreReplicaConnectionString"/>.
+    /// It is the last field of <see cref="ConnectionIdentity"/> and is bound into a sealed password (<see cref="SecretBinding"/>) only when set,
+    /// so a change needs the password again and no stored password is sent to a replica host nobody entered it for.
     /// </summary>
     [JsonPropertyName("queryStoreReplica")]
     public string? QueryStoreReplica { get; set; }
@@ -3177,36 +2925,31 @@ public sealed class MonitoredServer
     public List<string> ExcludedDatabases { get; set; } = new();
 
     /// <summary>
-    /// #7639: on Azure SQL Database, the databases that get Extended Events sessions (deadlock, blocked process, client timeout,
-    /// long query completions), each a database-scoped session that Azure caps per pool. Empty means every database. When set,
-    /// only these get a session, and <see cref="ExcludedDatabases"/> still applies and wins. A server-scoped session on a box
-    /// SQL Server ignores this. A session already made in a database left off the list stays. The ownerless legacy long-query
-    /// session is dropped in every database. Stored in <c>config.config_monitored_servers.xe_session_databases</c> (V247).
+    /// #7639: on Azure SQL Database, the databases that get Extended Events sessions, each a database-scoped session that Azure caps per pool.
+    /// Empty means every database. <see cref="ExcludedDatabases"/> still applies and wins. A session already made in a database left off the list stays.
+    /// The ownerless legacy long-query session is dropped in every database. Stored in <c>config.config_monitored_servers.xe_session_databases</c> (V247).
     /// </summary>
     [JsonPropertyName("xeSessionDatabases")]
     public List<string> XeSessionDatabases { get; set; } = new();
 
     /// <summary>
-    /// The server's monthly cost/budget in USD, the twin of Lite's <c>ServerConnection.MonthlyCostUsd</c>. User input, not
-    /// collected data: every FinOps cost figure is proportional math on this number. 0 hides the cost columns and cards in the
-    /// viewer's FinOps tab, like Lite.
+    /// The server's monthly cost in USD, the twin of Lite's <c>ServerConnection.MonthlyCostUsd</c>. User input: every FinOps cost figure is
+    /// proportional math on it. 0 hides the cost columns and cards in the viewer's FinOps tab.
     /// </summary>
     [JsonPropertyName("monthlyCostUsd")]
     public decimal MonthlyCostUsd { get; set; }
 
     /// <summary>
-    /// Per-server override of the deadlock/blocking alert delivery mode (#1236). Null inherits <see cref="AlertsConfig.DeliveryMode"/>.
-    /// Populated from <c>config_monitored_servers.alert_delivery_mode_override</c> at read time and resolved per fired alert by
-    /// <c>AlertDeliveryModeResolver</c>.
+    /// Per-server override of the deadlock and blocking alert delivery mode (#1236). Null inherits <see cref="AlertsConfig.DeliveryMode"/>.
+    /// Read from <c>config_monitored_servers.alert_delivery_mode_override</c> and resolved per alert by <c>AlertDeliveryModeResolver</c>.
     /// </summary>
     [JsonPropertyName("alertDeliveryModeOverride")]
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public AlertNotificationMode? AlertDeliveryModeOverride { get; set; }
 
     /// <summary>
-    /// #6771: this server's own plan-capture setting, read from <c>config_monitored_servers.capture_plans</c>. Null uses
-    /// <see cref="DarlingConfig.CapturePlans"/>, true keeps plan XML for this server whatever that says, false collects
-    /// statistics without plan XML. Store-only: darling.json has no per-server counterpart.
+    /// #6771: this server's plan-capture setting, from <c>config_monitored_servers.capture_plans</c>. Null uses <see cref="DarlingConfig.CapturePlans"/>,
+    /// true keeps plan XML for this server whatever that says, false collects statistics without it. Store-only.
     /// </summary>
     [JsonIgnore]
     public bool? CapturePlans { get; set; }
@@ -3240,9 +2983,8 @@ public sealed class MonitoredServer
     public bool RequiresResolvedSecret => UsesSqlAuth || UsesServicePrincipal;
 
     /// <summary>
-    /// <see cref="Engine"/> parsed. Anything unrecognized resolves to <see cref="CollectorTargetEngine.SqlServer"/> rather than
-    /// throwing, so a typo in one entry cannot stop the service monitoring everything else. The mismatch surfaces at once, since
-    /// the SQL Server detection query fails against a Postgres target.
+    /// <see cref="Engine"/> parsed. Anything unrecognized resolves to <see cref="CollectorTargetEngine.SqlServer"/> instead of throwing, so a typo
+    /// in one entry cannot stop the service monitoring the rest. The SQL Server detection query then fails against a Postgres target.
     /// </summary>
     [JsonIgnore]
     public CollectorTargetEngine TargetEngine => MonitoredEngineKind.ParseConfiguredEngine(Engine);
@@ -3256,90 +2998,65 @@ public sealed class MonitoredServer
     public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Host : Name;
 
     /// <summary>
-    /// The canonical storage identity (<c>host[:database][:pg][:port][:RO]</c>), hashed to server_id via the shared
-    /// ServerIdHelper, so this entry derives the same id Lite would.
-    ///
-    /// <para>#2218: engine and port are passed so a PostgreSQL instance cannot collide with a SQL Server on the same host, or
-    /// with another PostgreSQL instance on that host. Both are inert for a SQL Server entry (<c>Engine</c> folds to no token and
-    /// <c>Port</c> stays 0, since SQL Server carries its port in <c>Host</c>), so its name is unchanged.</para>
+    /// The canonical storage identity (<c>host[:database][:pg][:port][:RO]</c>), hashed to server_id via the shared ServerIdHelper, so this
+    /// entry derives the same id Lite would. #2218: engine and port keep a PostgreSQL instance from colliding with a SQL Server or another
+    /// PostgreSQL instance on the same host. Both are inert for a SQL Server entry, so its name is unchanged.
     /// </summary>
     [JsonIgnore]
     public string StorageName => PerformanceMonitor.Common.ServerIdHelper.BuildStorageName(
         Host, Database, ReadOnlyIntent, Engine, Port);
 
     /// <summary>
-    /// <c>config_monitored_servers.server_id</c> as read from the store, or null for an entry with no store row yet (a
-    /// <c>darling.json</c> bootstrap entry before the first seed).
-    ///
-    /// <para>Not settable from the file (<see cref="JsonIgnore"/>): the registry is authoritative for identity once seeded, and
-    /// a pinned <c>server_id</c> in the file would be a second authority that could disagree silently.</para>
+    /// <c>config_monitored_servers.server_id</c> as read from the store, or null for an entry with no store row yet.
+    /// Not settable from the file (<see cref="JsonIgnore"/>): a pinned id would be a second authority that could disagree silently.
     /// </summary>
     [JsonIgnore]
     public int? StoredServerId { get; set; }
 
     /// <summary>
-    /// <c>config_monitored_servers.plan_force_bot_enabled</c> as read from the store, write-gate 2 of the #2138 two-gate
-    /// contract. A live force on this server requires the global <c>forcePlanBot</c> gates and this flag.
-    ///
-    /// <para>Not settable from the file (<see cref="JsonIgnore"/>), the <see cref="StoredServerId"/> reasoning applied to a write
-    /// authorization: a file knob would be a silent no-op on every seeded box (#2254), the worst case for a gate on writes to a
-    /// production server. The seed always writes false, and opting a server in is a store write.</para>
+    /// <c>config_monitored_servers.plan_force_bot_enabled</c> as read from the store, write-gate 2 of the #2138 two-gate contract.
+    /// A live force on this server requires the global <c>forcePlanBot</c> gates and this flag.
+    /// Not settable from the file (<see cref="JsonIgnore"/>): a file knob would be a silent no-op on every seeded box (#2254).
+    /// The seed always writes false, and opting a server in is a store write.
     /// </summary>
     [JsonIgnore]
     public bool PlanForceBotEnabled { get; set; }
 
     /// <summary>
-    /// The remediation credential's login name (<c>config_monitored_servers.remediation_username</c>), the second, per-server,
-    /// opt-in identity a #2138 phase-1 action runs as.
-    ///
-    /// <para>The monitoring credential is never used for a write. The write travels on its own identity or not at all, with no
-    /// fallback: null means this server has no phase-1 surface (see
-    /// <see cref="PerformanceMonitor.Analysis.OperatorRemediationGate.SurfaceFor"/>).</para>
-    ///
-    /// <para>Presence is the auth mode, with no <c>remediationAuth</c> sibling. An integrated remediation identity would be the
-    /// service account, which is the monitoring identity, so a remediation credential is always SQL auth.</para>
-    ///
-    /// <para>Settable from the file, unlike <see cref="PlanForceBotEnabled"/>: that flag is an arm state and a file knob would
-    /// be a silent no-op on a seeded box (#2254), while this is a credential, and the container deploy has no viewer to type one
-    /// into. It is not only a seed value (#6262): when both keys are present,
-    /// <c>StoreConfigProvider.SyncRemediationLoginsAsync</c> sets or replaces the registered server's login on every start, only
-    /// on the server that pairs with this entry and connects the same way. Absent keys never clear it, and one key alone changes
-    /// nothing (it is logged), so removing the keys disarms nothing. To stop agent actions on a server, turn off its action
-    /// switches or agent changes service-wide (neither covers operator remediation from the Viewer). To remove the login so
-    /// neither agents nor operators can use it, take both keys out of the file and run, as the store owner,
+    /// The remediation credential's login name (<c>config_monitored_servers.remediation_username</c>), the per-server, opt-in identity a #2138 action runs as.
+    /// The monitoring credential is never used for a write, with no fallback: null means no phase-1 surface
+    /// (see <see cref="PerformanceMonitor.Analysis.OperatorRemediationGate.SurfaceFor"/>). Presence is the auth mode, always SQL auth,
+    /// because an integrated identity would be the monitoring identity.
+    /// <para>Settable from the file, unlike <see cref="PlanForceBotEnabled"/>, because this is a credential and the container deploy has no viewer to type one into (#2254).
+    /// When both keys are present, <c>StoreConfigProvider.SyncRemediationLoginsAsync</c> sets or replaces the registered server's login on every start (#6262),
+    /// only on the server that pairs with this entry and connects the same way. Absent keys never clear it, and one key alone changes nothing (it is logged).
+    /// To stop agent actions on a server, turn off its action switches or agent changes service-wide (neither covers operator remediation from the Viewer).
+    /// To remove the login for agents and operators, take both keys out of the file and run as the store owner
     /// <c>UPDATE config_monitored_servers SET remediation_username = NULL, remediation_encrypted_password = NULL,
-    /// modified_at = now() AT TIME ZONE 'UTC' WHERE name = 'alpha-sql-01'</c>. Services sharing a store should declare the same
-    /// logins, because each copies its own file on start.</para>
+    /// modified_at = now() AT TIME ZONE 'UTC' WHERE name = 'alpha-sql-01'</c>. Services sharing a store should declare the same logins,
+    /// because each copies its own file on start.</para>
     /// </summary>
     [JsonPropertyName("remediationUsername")]
     public string? RemediationUsername { get; set; }
 
     /// <summary>
-    /// The remediation credential's secret: an <c>env:</c>/<c>file:</c> reference (resolved by <c>DarlingSecretSource</c>) or a
-    /// DPAPI-LocalMachine blob, base64, from <c>--encrypt-password</c> like <see cref="EncryptedPassword"/>. Only a reference
-    /// works for every action (#6262): a Level 3 server action (#5632) refuses any other form as <c>credential_not_reference</c>.
-    /// A blob opens for operator remediation (#2138), but the agent server actions (plan force, plan eviction, session kill)
-    /// accept only a reference, and <c>--validate-config</c> and the service warn about a blob. A plain password is not copied
-    /// into the store. There is no plaintext sibling (unlike <see cref="Password"/>), because a wrong monitoring password fails
-    /// a read and a wrong remediation password fails a write to a production server.
+    /// The remediation credential's secret: an <c>env:</c>/<c>file:</c> reference (<c>DarlingSecretSource</c>) or a DPAPI-LocalMachine blob, base64, from
+    /// <c>--encrypt-password</c> like <see cref="EncryptedPassword"/>. Only a reference works for every action (#6262): the agent server actions (#5632,
+    /// plan force, plan eviction, session kill) refuse a blob as <c>credential_not_reference</c>, and <c>--validate-config</c> and the service warn about one.
+    /// A plain password is not copied into the store. There is no plaintext sibling (unlike <see cref="Password"/>) because a wrong remediation
+    /// password fails a write to a production server.
     /// </summary>
     [JsonPropertyName("remediationEncryptedPassword")]
     public string? RemediationEncryptedPassword { get; set; }
 
     /// <summary>
-    /// The login the PostgreSQL hypothetical-index check runs under (<c>config_monitored_servers.hypothetical_index_username</c>,
-    /// #6170), a third identity beside the monitoring and remediation logins, set up the way the remediation login is.
-    ///
-    /// <para>The check plans statements from <c>pg_stat_statements</c>, and planning can evaluate a function a database role
-    /// created when its arguments are constants, under the roles of the login that plans. So it never runs under the monitoring
-    /// login, which usually holds <c>pg_monitor</c> or <c>pg_read_all_stats</c>. This login needs only CONNECT, USAGE on the
-    /// schemas and SELECT on the tables of the statements to test. Null means the check is refused on this server with a message
-    /// saying what to set up. No fallback.</para>
-    ///
-    /// <para>Always SQL auth. Read at seed time, and (#6262) when both keys are in the file they are applied to the registered
-    /// server on every start (<c>StoreConfigProvider.SyncHypotheticalIndexLoginsAsync</c>), only on the server that pairs with
-    /// this entry and connects the same way. The file never clears the slot, because an owner's UPDATE on the store row is a
-    /// documented way to set it too. Only an <c>env:</c> or <c>file:</c> reference is written.</para>
+    /// The login the PostgreSQL hypothetical-index check runs under (<c>config_monitored_servers.hypothetical_index_username</c>, #6170),
+    /// a third identity beside the monitoring and remediation logins. Planning statements from <c>pg_stat_statements</c> can evaluate a function
+    /// a database role created, under the planning login's roles, so the check never runs under the monitoring login (usually <c>pg_monitor</c>).
+    /// It needs only CONNECT, USAGE on the schemas and SELECT on the tested tables. Null refuses the check on this server, with no fallback.
+    /// <para>Always SQL auth. When both keys are in the file they are applied to the registered server on every start (#6262,
+    /// <c>StoreConfigProvider.SyncHypotheticalIndexLoginsAsync</c>), only on the server that pairs with this entry and connects the same way.
+    /// The file never clears the slot, since an owner's UPDATE on the store row is a documented way to set it too. Only an <c>env:</c> or <c>file:</c> reference is written.</para>
     /// </summary>
     [JsonPropertyName("hypotheticalIndexUsername")]
     public string? HypotheticalIndexUsername { get; set; }
@@ -3352,11 +3069,9 @@ public sealed class MonitoredServer
     public string? HypotheticalIndexEncryptedPassword { get; set; }
 
     /// <summary>
-    /// The AWS IAM role Darling assumes to reach this Amazon RDS or Aurora target (#5452), as a role ARN such as
-    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset means the process's own AWS credentials. PostgreSQL targets only.
-    ///
-    /// <para>darling.json seeds only a new row: the seed is <c>ON CONFLICT DO NOTHING</c> (<c>StoreConfigProvider</c>), so
-    /// changing this in the file does not move a stored server. Edit it from the web, the MCP tool or the desktop viewer.</para>
+    /// The AWS IAM role Darling assumes to reach this Amazon RDS or Aurora target (#5452), a role ARN such as
+    /// <c>arn:aws:iam::123456789012:role/darling-monitor</c>. Unset uses the process's own AWS credentials. PostgreSQL targets only.
+    /// darling.json seeds only a new row (<c>ON CONFLICT DO NOTHING</c> in <c>StoreConfigProvider</c>), so edit a stored server from the web, MCP or viewer.
     /// </summary>
     [JsonPropertyName("awsRoleArn")]
     public string? AwsRoleArn { get; set; }
@@ -3369,9 +3084,9 @@ public sealed class MonitoredServer
     public string? AwsExternalId { get; set; }
 
     /// <summary>
-    /// The Azure resource id of a PostgreSQL flexible server (#12299), which Azure Monitor metrics are read for:
-    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>. The name
-    /// must be the first label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c>. Seeds a new row only.
+    /// The Azure resource id of a PostgreSQL flexible server (#12299), whose Azure Monitor metrics are read:
+    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>. The name must be the first
+    /// label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c>. Seeds a new row only.
     /// </summary>
     [JsonPropertyName("azureResourceId")]
     public string? AzureResourceId { get; set; }
@@ -3400,16 +3115,12 @@ public sealed class MonitoredServer
         !string.IsNullOrWhiteSpace(RemediationEncryptedPassword);
 
     /// <summary>
-    /// Whether darling.json itself declares <see cref="EncryptedPassword"/> as it stands: the same <c>env:</c>/<c>file:</c>
-    /// reference or old-format (DPAPI) value, in this slot, for this server id (#5240, #5366). It lets such a reference resolve
-    /// when it names one of the service's own configuration files or secrets
-    /// (<see cref="DarlingSecrets.ResolvePassword(MonitoredServer, out bool, IPasswordKeyRing?)"/>) and lets an old-format value
-    /// open without a pin. Every other owned reference is refused where it resolves. A sealed value is never marked.
-    ///
-    /// <para>Set in two places, never from a stored value. <see cref="DarlingConfig.Parse"/> sets it on an entry read from the
-    /// file. <c>StoreConfigProvider.BuildServerFromRow</c> sets it on a server built from a store row only when a file entry with
-    /// the same server id declares the same text in this slot, so a row naming another server's reference is not marked.
-    /// <see cref="JsonIgnore"/>: the file cannot set it and it is not stored.</para>
+    /// Whether darling.json itself declares <see cref="EncryptedPassword"/> as it stands: the same <c>env:</c>/<c>file:</c> reference or old-format (DPAPI)
+    /// value, in this slot, for this server id (#5240, #5366). That lets a reference to one of the service's own configuration files or secrets resolve
+    /// (<see cref="DarlingSecrets.ResolvePassword(MonitoredServer, out bool, IPasswordKeyRing?)"/>) and an old-format value open without a pin.
+    /// Every other owned reference is refused where it resolves. A sealed value is never marked.
+    /// <para>Set by <see cref="DarlingConfig.Parse"/> on a file entry, and by <c>StoreConfigProvider.BuildServerFromRow</c> only when a file entry with the same
+    /// server id declares the same text in this slot, so a row naming another server's reference is not marked. Never from a stored value, and not stored.</para>
     /// </summary>
     [JsonIgnore]
     internal bool EncryptedPasswordDeclaredByFile { get; set; }
@@ -3429,9 +3140,8 @@ public sealed class MonitoredServer
     internal bool HypotheticalIndexEncryptedPasswordDeclaredByFile { get; set; }
 
     /// <summary>
-    /// The connection as the store row holds it, read once by <see cref="ServerConnectionIdentity.FromStoredColumns"/> from the
-    /// raw columns (null text and a null port are not defaulted). Null for an entry read from darling.json, whose own properties
-    /// are the connection (#5366).
+    /// The connection as the store row holds it, read once by <see cref="ServerConnectionIdentity.FromStoredColumns"/> from the raw columns
+    /// (null text and a null port are not defaulted). Null for a darling.json entry, whose own properties are the connection (#5366).
     /// </summary>
     [JsonIgnore]
     internal ServerConnectionIdentity? StoredIdentity { get; set; }
@@ -3469,10 +3179,8 @@ public sealed class MonitoredServer
 
     /// <summary>
     /// This server's <c>server_id</c>: the stored value when there is one, otherwise derived from <see cref="StorageName"/>.
-    ///
-    /// <para>This is the single place a monitored server's identity is decided (#2218, #2158), so a stored surrogate is useful
-    /// only if nothing re-derives it behind the store's back. The store is preferred over the derivation, which keeps a stored id
-    /// that no longer matches its host working.</para>
+    /// The single place a monitored server's identity is decided (#2218, #2158). The store wins over the derivation, so a stored id
+    /// that differs from the host-derived one keeps working.
     /// </summary>
     [JsonIgnore]
     public int ServerId =>
@@ -3480,17 +3188,11 @@ public sealed class MonitoredServer
 }
 
 /// <summary>
-/// Declared peer stores (#2339), the <c>peers</c> block. A fleet split across several boxes gives every box a store that
-/// knows only its own slice, so an agent asking the wrong endpoint gets a not-found indistinguishable from "nobody monitors
-/// it". Declaring the siblings makes the split legible in the MCP instructions, <c>list_servers</c> and the
-/// server-resolution miss message.
-///
-/// <para>Disclosure only: a peer is a name and a sentence, this service never contacts one, and cross-store reads are a much
-/// larger surface. <see cref="Validate"/> refuses text that looks like a connection string or credential, because everything
-/// here is sent verbatim to every connected MCP client.</para>
-///
-/// <para>File-only (not seeded into the store): it describes the deployment topology of this box, which a peer's Viewer must
-/// not edit. An edit takes effect on restart.</para>
+/// Declared peer stores (#2339), the <c>peers</c> block. A fleet split across boxes gives each store only its own slice, so an agent asking
+/// the wrong endpoint gets a not-found that looks like "nobody monitors it". Declaring the siblings makes the split legible in the MCP
+/// instructions, <c>list_servers</c> and the server-resolution miss message.
+/// Disclosure only: this service never contacts a peer. <see cref="Validate"/> refuses text that looks like a connection string or credential,
+/// because everything here goes verbatim to every MCP client. File-only (a peer's Viewer must not edit the topology), so an edit takes effect on restart.
 /// </summary>
 public sealed class PeersConfig
 {
@@ -3502,20 +3204,12 @@ public sealed class PeersConfig
     public string ThisStoreCovers { get; set; } = "";
 
     /// <summary>
-    /// A short label naming this store itself (#3500), such as "the use1 store", where <see cref="ThisStoreCovers"/> stays the
-    /// sentence. When set, every fleet-level store self-alert fires under this label instead of the constant "Monitor Store", so
-    /// two stores' identical self-alerts are distinguishable and downstream dedup does not collide them.
-    ///
-    /// <para>Opt-in, and setting it is accepting a re-key. The label is part of the self-alerts' delivery fingerprint, so
-    /// changing it orphans every open downstream work item keyed on the old one. A hostname fallback is not taken for that
-    /// reason: it would re-key every existing install silently on upgrade.</para>
-    ///
-    /// <para>Mute rules match the alert row's spelling: a rule scoped to "Monitor Store" stops matching the moment this is set,
-    /// so re-scope it to the label. A label equal to a monitored server's display name is not policed (the registry is
-    /// store-authoritative, so validation cannot see it) but would make the two indistinguishable on every shared surface. Do not
-    /// reuse one.</para>
-    ///
-    /// <para>File-only like its siblings. Trimmed, blank means unset, and an edit takes effect on restart.</para>
+    /// A short label naming this store (#3500), such as "the use1 store", where <see cref="ThisStoreCovers"/> stays the sentence. When set,
+    /// every fleet-level store self-alert fires under it instead of the constant "Monitor Store", so two stores' self-alerts do not collide in downstream dedup.
+    /// Opt-in because the label is part of the self-alerts' delivery fingerprint: changing it orphans open downstream work items keyed on the old one,
+    /// and a hostname fallback would re-key every install on upgrade. A mute rule scoped to "Monitor Store" stops matching once this is set.
+    /// A label equal to a monitored server's display name is not policed (validation cannot see the registry) but makes the two indistinguishable.
+    /// File-only, trimmed, blank means unset, and an edit takes effect on restart.
     /// </summary>
     [JsonPropertyName("storeName")]
     public string StoreName { get; set; } = "";
@@ -3534,10 +3228,8 @@ public sealed class PeersConfig
     };
 
     /// <summary>
-    /// Validates a peers block and returns human-readable problems (empty is valid). Fatal, like the rest of
-    /// <see cref="DarlingConfig.Validate"/>, for two shapes: a peer that cannot be named, and any peer text that looks like it
-    /// carries a secret (failing open would broadcast it). A peer with a name but no <c>covers</c> sentence is allowed and
-    /// renders as just the name.
+    /// Validates a peers block and returns problems (empty is valid). Fatal, like <see cref="DarlingConfig.Validate"/>, for a peer that cannot be named
+    /// and for peer text that looks like a secret (failing open would broadcast it). A peer with a name but no <c>covers</c> sentence renders as the name.
     /// </summary>
     public static IReadOnlyList<string> Validate(PeersConfig? peers)
     {
@@ -3658,20 +3350,18 @@ public sealed class PeerStoreConfig
     public string Covers { get; set; } = "";
 
     /// <summary>
-    /// Optional server-name substrings this peer declares it monitors (<c>"use1"</c>, <c>"-replica"</c>), matched
-    /// case-insensitively. The only machine-checked field: it lets a resolution miss name the peer that owns the server. Blank
-    /// entries are dropped, since an empty substring matches every name. No globbing or regex, because a substring answers the
-    /// question asked (which region or role does this name belong to?). A peer that declares none is still disclosed everywhere.
+    /// Optional server-name substrings this peer declares it monitors (<c>"use1"</c>, <c>"-replica"</c>), matched case-insensitively.
+    /// The only machine-checked field: it lets a resolution miss name the owning peer. Blank entries are dropped, since an empty substring matches every name.
+    /// No globbing or regex. A peer that declares none is still disclosed everywhere.
     /// </summary>
     [JsonPropertyName("matches")]
     public List<string> Matches { get; set; } = new();
 }
 
 /// <summary>
-/// Read admission (#5506). A read whose route took 2 seconds or more at its window size is a long read. At most
-/// <see cref="MaxHeavyReads"/> run at once, up to 16 more wait up to 45 seconds, and past that a read is refused as busy.
-/// Short reads never wait. The limit is per service process: the MCP and web hosts share it, and the WPF viewer, which reads
-/// the store directly, is not counted. File-only, read when each host starts.
+/// Read admission (#5506). A read whose route took 2 seconds or more at its window size is a long read. At most <see cref="MaxHeavyReads"/>
+/// run at once, a bounded queue waits, and past that a read is refused as busy. Short reads never wait. The limit is per service process:
+/// the MCP and web hosts share it, and the WPF viewer, which reads the store directly, is not counted. File-only, read when each host starts.
 /// </summary>
 public sealed class ReadsConfig
 {
@@ -3681,13 +3371,10 @@ public sealed class ReadsConfig
 }
 
 /// <summary>
-/// The <c>frontDoor</c> block of darling.json (#6840): this process holds no monitoring database and forwards the MCP and
-/// web surfaces to the stores in <see cref="Stores"/>.
-///
-/// <para>File-only and separate from <see cref="PeersConfig"/>, whose text goes verbatim to every MCP client and whose
-/// validator refuses secrets, while this block holds every peer's access token. No read surface returns it. Each token is an
-/// <c>*EncryptedToken</c> (DPAPI), a plain <c>*Token</c>, or an <c>env:</c>/<c>file:</c> reference, resolved like
-/// <see cref="McpTokenEntry.ResolveToken"/>. An edit takes effect on restart.</para>
+/// The <c>frontDoor</c> block of darling.json (#6840): this process holds no monitoring database and forwards the MCP and web surfaces to the
+/// stores in <see cref="Stores"/>. File-only and separate from <see cref="PeersConfig"/>, whose text goes verbatim to every MCP client, because
+/// this block holds every peer's access token and no read surface returns it. Each token is an <c>*EncryptedToken</c> (DPAPI), a plain <c>*Token</c>
+/// or an <c>env:</c>/<c>file:</c> reference, resolved like <see cref="McpTokenEntry.ResolveToken"/>. An edit takes effect on restart.
 /// </summary>
 public sealed class FrontDoorConfig
 {
