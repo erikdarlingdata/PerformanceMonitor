@@ -14,9 +14,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// Standalone window that hosts a <see cref="PerformanceMonitor.Ui.PlanViewerControl"/> so any
-/// drill-down / history window can open a collected or actual plan in-app. Shown owned + non-modal so it
-/// stays interactive above a modal drill-down and closes with its host.
+/// Standalone window that hosts a <see cref="PerformanceMonitor.Ui.PlanViewerControl"/> to open a collected or actual plan
+/// in-app. Shown owned and non-modal, so it stays interactive above a modal drill-down and closes with its host.
 /// </summary>
 public partial class PlanViewerWindow : Window
 {
@@ -33,10 +32,8 @@ public partial class PlanViewerWindow : Window
     }
 
     /// <summary>
-    /// Esc closes the window. This is the bubbling KeyDown rather than PreviewKeyDown on purpose: a
-    /// child that wants Esc for itself (a filter popup clearing its value, say) marks the event handled
-    /// and never reaches here, whereas a preview handler would take Esc away from it. There is no close
-    /// button to hang <c>IsCancel</c> on — the plan control fills the window edge to edge.
+    /// Esc closes the window. Bubbling KeyDown, not PreviewKeyDown, so a child that wants Esc (a filter popup) can mark it
+    /// handled first. There is no close button to hang <c>IsCancel</c> on.
     /// </summary>
     private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
@@ -49,9 +46,8 @@ public partial class PlanViewerWindow : Window
 
     /// <summary>Loads a plan into this window's viewer. Throws <see cref="System.Xml.XmlException"/> for invalid XML.</summary>
     /// <param name="serverMetadata">
-    /// #4530: the server's edition/MAXDOP for plan-analysis rule 38, set by the caller from a store read
-    /// (this window has no live connection to the monitored server). Null keeps rule 38 on its Info branch,
-    /// same as before #4530.
+    /// The server's edition/MAXDOP for plan-analysis rule 38 (#4530), read from the store by the caller. Null keeps rule 38 on
+    /// its Info branch.
     /// </param>
     public async Task LoadPlanAsync(
         string planXml, string label, string? queryText, PerformanceMonitor.PlanAnalysis.ServerMetadata? serverMetadata = null)
