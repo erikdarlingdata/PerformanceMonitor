@@ -20,20 +20,15 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The latest Query Store snapshot per interval for every outcome (Regular, Aborted, Exception), kept beside
-/// <see cref="QueryStoreIntervalLatest"/> (#3953). It is a separate table because widening the Regular-only table to carry every
-/// outcome made PLAN_REGRESSION's near-full-table scan read 2.6x wider rows and kept the slicer's <c>COALESCE</c> predicate off
-/// every measured index. It has no secondary index on its window columns (one took HOT to 0%). This class is the write side only:
-/// the table, its own coverage claim and its pending replay table, mirroring <see cref="QueryStoreIntervalLatest"/>.
-///
-/// <para>Raw never depends on it. The apply runs in the raw COPY transaction behind its own savepoint
-/// (<see cref="SavepointName"/>), beside the Latest table's (<c>DarlingCollectorRunner.CopyBatchOnceAsync</c>). A fault rolls back
-/// only to this savepoint, and the next apply for the server replays this table's own pending rows.</para>
-///
-/// <para>The coverage claim: for a server, every raw snapshot (any outcome) with <c>collection_time</c> at or after
-/// <c>filled_since</c> is represented here by its interval's latest snapshot, except the batches in this table's own pending table.
-/// The claim starts at the first batch this build writes and is never backdated. The hourly gap check reads raw for rows no apply
-/// of this table accounted for and restarts the claim above them.</para>
+/// The latest Query Store snapshot per interval for every outcome (Regular, Aborted, Exception), beside
+/// <see cref="QueryStoreIntervalLatest"/> (#3953): the write side, its own coverage claim and pending replay table.
+/// It is a separate table because widening the Regular-only one made PLAN_REGRESSION's scan read wider rows and kept the
+/// slicer's <c>COALESCE</c> predicate off every measured index. No secondary index on its window columns (one took HOT to 0%).
+/// <para>Raw never depends on it. The apply runs in the raw COPY transaction behind <see cref="SavepointName"/>, so a fault rolls
+/// back only to it and the next apply replays this table's pending rows.</para>
+/// <para>Coverage claim: every raw snapshot with <c>collection_time</c> at or after <c>filled_since</c> is represented by its
+/// interval's latest snapshot, except batches in the pending table. The claim is never backdated. The hourly gap check restarts it
+/// above raw rows no apply accounted for.</para>
 /// </summary>
 public sealed class QueryStoreIntervalWide
 {
@@ -181,10 +176,8 @@ AND   applied_through < $2;";
 
     /// <summary>
     /// (b) The upsert, one set-based statement per batch: this batch's rows (every outcome) read back from raw by
-    /// <c>collection_time = $2</c>, one survivor per identity by the raw read's own tie-break, kept only where newer under
-    /// <c>(collection_time DESC, execution_count DESC)</c>. Unlike the Latest table's upsert there is no
-    /// <c>execution_type_desc = 'Regular'</c> filter. <c>first_execution_time IS NOT NULL</c> stays: the column is <c>NOT NULL</c>
-    /// here too, and a row with a NULL value fails closed the same way.
+    /// <c>collection_time = $2</c>, kept only where newer under <c>(collection_time DESC, execution_count DESC)</c>. Unlike the Latest
+    /// upsert there is no <c>execution_type_desc = 'Regular'</c> filter. A NULL <c>first_execution_time</c> (a <c>NOT NULL</c> column) fails closed.
     /// </summary>
     public const string UpsertSql = @"
 WITH
@@ -410,13 +403,11 @@ FROM batch_rows AS b;";
        the same way. */
 
     /// <summary>
-    /// This table's store-shape inputs for one server: its coverage row's <c>filled_since</c> and <c>applied_through</c> (both NULL
-    /// with no coverage row), whether it has pending batches, whether TimescaleDB's catalog views exist, and the store's UTC clock
-    /// (#7746). Same shape as <see cref="QueryStoreIntervalLatest.ReadSourceInputsSql"/> plus <c>applied_through</c>, which clause 4
-    /// needs, and the clock, which clause 3 raises the whole-table floor by (<see cref="PlainTableFloorAllServersSql"/>). The purge cuts
-    /// at the service's UTC clock minus <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>. <see cref="ResolveReadAsync"/> also
-    /// runs in the viewer and the MCP tools, so it takes the store's clock, which keeps time with the service's where a server's
-    /// <c>applied_through</c> stops with its batches.
+    /// This table's store-shape inputs for one server (#7746): <c>filled_since</c> and <c>applied_through</c> (NULL with no coverage
+    /// row), pending batches, TimescaleDB catalog views, and the store's UTC clock. As
+    /// <see cref="QueryStoreIntervalLatest.ReadSourceInputsSql"/> plus <c>applied_through</c> (clause 4) and the clock (clause 3,
+    /// <see cref="PlainTableFloorAllServersSql"/>). The viewer and MCP also run <see cref="ResolveReadAsync"/>, so it takes the store's
+    /// clock, which tracks the service's unless a server's <c>applied_through</c> stops with its batches.
     /// </summary>
     public const string ReadSourceInputsSql = @"
 SELECT
@@ -436,10 +427,8 @@ LEFT JOIN collect.query_store_interval_wide_coverage AS c
   ON c.server_id = $1;";
 
     /// <summary>
-    /// Raw's floor from TimescaleDB's catalog (metadata, never a scan), as <see cref="QueryStoreIntervalLatest.RawChunkFloorSql"/>:
-    /// raw's oldest chunk, NULL when raw is not a hypertable. This table's floor is never read from the catalog (#5541): the table is
-    /// engine-plain and its row-capped purge DELETE (#5569) leaves emptied chunks listed, so a catalog floor would sit far below the
-    /// real one and move the rule toward the table.
+    /// Raw's floor from TimescaleDB's catalog (metadata, no scan): raw's oldest chunk, NULL when raw is not a hypertable. This table's
+    /// floor is never read from the catalog (#5541): its row-capped purge DELETE (#5569) leaves emptied chunks listed.
     /// </summary>
     public const string RawChunkFloorSql = @"
 SELECT
@@ -448,12 +437,9 @@ FROM timescaledb_information.chunks AS ch
 WHERE ch.hypertable_schema = 'collect'
 AND   ch.hypertable_name = 'query_store_stats';";
 
-    /// <summary>The table's floor <c>H</c> for one server: its oldest interval. Always this read (#5541): the purge
-    /// deletes oldest first on <c>first_execution_time</c>, so every deleted row is below the remaining minimum.
-    /// Right after a large row delete the read makes a heap fetch for every dead index entry vacuum has not removed (#5581): the
-    /// dead entries sit in the legacy table and the DEFAULT partition, the only places rows are deleted one by one. The retention
-    /// pass runs this constant once per server after such a delete (<c>QueryStoreIntervalFloorWarmUp</c>) so a user's first read
-    /// does not pay it, and the warm-up follows any change here because it executes this constant.</summary>
+    /// <summary>The table's floor <c>H</c> for one server: its oldest interval (#5541), valid because the purge deletes oldest first.
+    /// After a large delete this read heap-fetches every dead index entry vacuum has not removed (#5581), so the retention pass
+    /// runs it once per server (<c>QueryStoreIntervalFloorWarmUp</c>, which executes this constant).</summary>
     public const string PlainTableFloorSql = @"
 SELECT
     MIN(t.first_execution_time)
@@ -461,20 +447,13 @@ FROM collect.query_store_interval_wide AS t
 WHERE t.server_id = $1;";
 
     /// <summary>
-    /// The table's floor over every server (#7746): the oldest interval any server has left. The purge cuts every server at one
-    /// cutoff (<c>first_execution_time &lt; now - 10 days</c>), so this minimum stands in for that cutoff where a server's own floor
-    /// (<see cref="PlainTableFloorSql"/>) is the age of its history. It can sit below the cutoff, because raw takes
-    /// <c>first_execution_time</c> from the monitored server's clock and <see cref="UpsertSql"/> copies it with no lower bound.
-    /// <see cref="UseTable"/> therefore raises it to the store's UTC clock minus
-    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/> before taking the lower of it and the server's floor. Only a young
-    /// server asks for it (<see cref="IsYoungFloor"/>): its own floor is within <see cref="YoungFloorSpan"/> of its
-    /// <c>filled_since</c>, so this floor proves what its own cannot. A mature server's floor is the purge's last cutoff, so it never
-    /// pays for this read nor passes on another server's row. It is read once per check through <see cref="StoreWideInputsCache"/>
-    /// (<see cref="StoreWideInputsCache.ReadTableFloorAllServersAsync"/>) under a savepoint in the tag rollup's transaction. With no
-    /// server predicate it reads <c>idx_query_store_interval_wide_first_exec</c> (V154, legacy: <c>_legacy</c>) from its lowest key on
-    /// each partition. After a retention drain the lowest entries of a row-deleted partition are dead until vacuum, and this statement
-    /// walks them with a heap fetch each. The one-server warm-up (#5581) marks nothing here, so it runs this statement too, and
-    /// follows any change to this constant because it executes it.
+    /// The table's floor over every server (#7746): the oldest interval any server has left, standing in for the purge's cutoff where
+    /// a server's own floor (<see cref="PlainTableFloorSql"/>) is the age of its history. It can sit below the cutoff because raw takes
+    /// <c>first_execution_time</c> from the monitored server's clock and <see cref="UpsertSql"/> copies it unbounded, so
+    /// <see cref="UseTable"/> raises it to the store's UTC clock minus <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>.
+    /// Only a young server asks for it (<see cref="IsYoungFloor"/>), once per check through
+    /// <see cref="StoreWideInputsCache"/> under a savepoint in the tag rollup's transaction. After a retention drain it walks dead index
+    /// entries with a heap fetch each (#5581), and the one-server warm-up executes this constant too.
     /// </summary>
     public const string PlainTableFloorAllServersSql = @"
 SELECT
@@ -482,11 +461,9 @@ SELECT
 FROM collect.query_store_interval_wide AS t;";
 
     /// <summary>
-    /// <see cref="PlainTableFloorSql"/> for many servers in one statement (#6807), only for servers that reach the gate's floor step:
-    /// <c>$1</c> is the <c>int[]</c> of server ids, <c>$2</c> the clamp (<see cref="ClampedStart"/>) and <c>$3</c> the literal window
-    /// end (NULL when none). The materialized <c>reach</c> keeps a server only when <see cref="ResolveReadAsync"/> would get past
-    /// clauses 1, 2 and 5 for it, so a server that refuses earlier is never scanned. Each kept id gets its own LATERAL <c>MIN</c>, and a
-    /// server with no rows answers NULL as in the one-server statement.
+    /// <see cref="PlainTableFloorSql"/> for many servers in one statement (#6807): <c>$1</c> is the <c>int[]</c> of server ids,
+    /// <c>$2</c> the clamp (<see cref="ClampedStart"/>), <c>$3</c> the window end (NULL when none). <c>reach</c> keeps only servers that
+    /// pass <see cref="ResolveReadAsync"/>'s clauses 1, 2 and 5. A server with no rows answers NULL.
     /// </summary>
     public const string PlainTableFloorsSql = @"
 WITH
@@ -520,31 +497,21 @@ CROSS JOIN LATERAL
 ) AS f;";
 
     /// <summary>
-    /// The deadline of <see cref="PlainTableFloorsSql"/>, in seconds (#6807 review). Right after a retention drain one server's floor
-    /// read alone took tens of seconds on large stores (<c>QueryStoreIntervalFloorWarmUp</c>). When the fleet statement passes this
-    /// deadline or faults, each server reads its own floor under the caller's full deadline. Index entries the fleet statement found dead
-    /// are marked, so the one-server reads skip them.
+    /// The deadline of <see cref="PlainTableFloorsSql"/>, in seconds (#6807). Past it, or on a fault, each server reads its own floor
+    /// under the caller's full deadline, skipping index entries the fleet statement marked dead.
     /// </summary>
     public const int TableFloorsPrefetchSeconds = 5;
 
     /// <summary>
-    /// Clause 6's probe (#4310): whether the window holds any pre-tier-2 row (no <c>runtime_stats_interval_id</c>, no reconstructable
+    /// Clause 6's probe (#4310): whether the window holds a pre-tier-2 row (no <c>runtime_stats_interval_id</c>, no reconstructable
     /// identity) for this server. The upsert's identity (<see cref="IdentityColumns"/>) omits <c>collection_time</c>, so such a row
-    /// re-fetched across cycles keeps only its latest snapshot here, and a caller that places these rows at every
-    /// <c>collection_time</c> (the duration trend's arm 2) needs them all. It stays an exact read because the collector can still store
-    /// a NULL start on a catalog join miss.
-    /// <b>Cost (#4952):</b> with only the (<c>server_id</c>, <c>collection_time</c>) index the EXISTS must fetch every heap tuple in the
-    /// window to say no. The partial index <see cref="PgTableTuning.LegacyRowIndexName"/> (built on the start path) holds only rows
-    /// with no interval start, so uncompressed chunks answer from a near-empty tree. Compressed chunks are read by the columnar scan
-    /// and the index does not reach them.
+    /// keeps only its latest snapshot here, and a caller placing it at every <c>collection_time</c> (the duration trend's arm 2) needs
+    /// them all. Bounded to the range the table read would use (<see cref="ClampedStart"/> through <paramref name="windowEnd"/>).
+    /// <para>Cost (#4952): the partial index <see cref="PgTableTuning.LegacyRowIndexName"/> holds only rows with no interval start, so
+    /// uncompressed chunks answer from a near-empty tree. Compressed chunks use the columnar scan, which the index does not reach.</para>
     /// <para>Opt-in (#6267): only a caller passing <c>LegacyRows.Refuse</c> to <see cref="ResolveReadAsync"/> or
-    /// <see cref="ReadsTableAsync"/> pays this probe, today the Viewer's duration trend
-    /// (<c>ViewerDataService.GetQueryStoreDurationTrendAsync</c>). Every other reader wants one snapshot per interval identity, the
-    /// newest, which is what the table holds for a legacy row too (PostgreSQL matches NULL to NULL in both the raw dedupe's
-    /// <c>PARTITION BY</c> and the table's identity). The probe is expensive on compressed chunks, so the analysis pass, which would
-    /// run it for every server every pass, skips it.</para>
-    /// It is bounded to the range the table read would use (<see cref="ClampedStart"/> through <paramref name="windowEnd"/>), so a
-    /// legacy row outside the served range cannot force a needless refusal.
+    /// <see cref="ReadsTableAsync"/> pays it, today the Viewer's duration trend. Other readers want the newest snapshot per identity,
+    /// which the table holds for a legacy row too (PostgreSQL matches NULL to NULL in the dedupe's <c>PARTITION BY</c>).</para>
     /// </summary>
     public const string HasLegacyRowSql = @"
 SELECT EXISTS
@@ -559,34 +526,28 @@ SELECT EXISTS
 );";
 
     /// <summary>
-    /// The Queries grid's minimum window (#3953 clause 5): below it the table's fixed round trips (two more queries plus a
-    /// transaction) cost more than the read saves, so the gate reads raw. One constant per read, and the MCP read may not share this
-    /// value. Stays 12 hours: measured end to end through the grid read on a 15-day seed, the table was at least as fast as raw there
-    /// (median 1488 ms against 1726 ms).
+    /// The Queries grid's minimum window (#3953 clause 5): below it the table's fixed round trips cost more than the read saves.
+    /// One constant per read, so the MCP read does not share it.
     /// </summary>
     public static readonly TimeSpan GridWideMinWindow = TimeSpan.FromHours(12);
 
     /// <summary>
-    /// The window the by-Query-Store-top reads must span before the interval table is read (#3953), a read's own constant and not
-    /// <see cref="GridWideMinWindow"/>. It is 24 hours because at 12 the table was slower than raw end to end through the MCP top read
-    /// (median 737 ms against 581 ms).
+    /// The window the by-Query-Store-top reads must span before the interval table is read (#3953): 24 hours, because at 12 the
+    /// table lost to raw end to end. A read's own constant, not <see cref="GridWideMinWindow"/>.
     /// <para>One value (#5971): the MCP top read (<c>DarlingDataReader.QueryStoreTopMinWindow</c>) and the by-tag rollup's Query Store
-    /// section (<c>DarlingQueryTagRollupReader.QueryStoreMinWindow</c>) both read this field. It is not the 48-hour duration-trend
-    /// threshold, which was measured separately.</para>
+    /// section (<c>DarlingQueryTagRollupReader.QueryStoreMinWindow</c>) both read it. The 48-hour duration-trend threshold is separate.</para>
     /// </summary>
     public static readonly TimeSpan TopMinWindow = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// The window the Viewer's Query Store slicer must span before it reads the interval table (#8549): seven days, where raw and the
-    /// table tied. At 7, 15 and 30 days on 1.8 million interval rows the table read took 40 to 45 percent of raw's time, so the line
-    /// is conservative. A read's own constant, like <see cref="GridWideMinWindow"/> and <see cref="TopMinWindow"/>.
+    /// The window the Viewer's Query Store slicer must span before it reads the interval table (#8549). A read's own constant,
+    /// like <see cref="GridWideMinWindow"/> and <see cref="TopMinWindow"/>.
     /// </summary>
     public static readonly TimeSpan SlicerWideMinWindow = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// How long one Query Store runtime-stats interval can span: at most a day, so an interval that started up to a day before the
-    /// window can still have executions inside it. One term of <see cref="PurgeEdgeMargin"/> (#5541). Restated here because the viewer
-    /// does not reference the service assembly (#1661, #2530).
+    /// How long one Query Store runtime-stats interval can span: at most a day. One term of <see cref="PurgeEdgeMargin"/> (#5541),
+    /// restated because the viewer does not reference the service assembly (#1661, #2530).
     /// </summary>
     public static readonly TimeSpan IntervalSpanMargin = TimeSpan.FromDays(1);
 
@@ -602,34 +563,28 @@ SELECT EXISTS
         IntervalSpanMargin + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
 
     /// <summary>
-    /// <see cref="PurgeEdgeMargin"/> as a Postgres interval literal, rounded up to whole minutes so it is never shorter, for the
+    /// <see cref="PurgeEdgeMargin"/> as a Postgres interval literal, rounded up to whole minutes, for the
     /// <c>first_execution_time &gt;= &lt;window start&gt; - PurgeEdgeMarginSql</c> floor the per-server reads carry (#4605). No btree
-    /// of the table serves a read filtered only by <c>collection_time</c> (or <c>interval_start_time_utc</c>), so it walked all of the
-    /// server's rows. The floor filters the unique key's entries before the heap and, where the service built the
-    /// <c>(server_id, first_execution_time)</c> btree (#4952), is the lower end of its range (the upper end is
-    /// <see cref="FirstExecUpperSlackSql"/>, #5523). The Custom Views route does not carry the floor (see
-    /// <c>ComposeCompiler.BuildFactRelation</c>).
-    /// <para>Why no row is lost (#11207): the collector keeps only intervals with <c>end_time &gt; @cutoff_time</c>. Its cutoff is
-    /// <c>max(W, C - MaxCatchup)</c> (<c>WatermarkPolicy.ClampCatchup</c>), or <c>W - L</c> on a replica look-back
-    /// (<c>QueryStoreReplicaRouting.ComputeCutoff</c>), where <c>W</c> is the stored watermark, <c>C</c> the row's
-    /// <c>collection_time</c> and <c>L</c> at most <see cref="QueryStoreReplicaRouting.MaxLookBack"/>. So the cutoff is never more than
-    /// <c>MaxCatchup + L</c> before <c>C</c>. Backfill slices span at most <c>QueryStoreBackfillState.MaxSliceSpan</c>, look back by
-    /// nothing and stamp the slice ceiling as <c>collection_time</c>. An interval spans at most <see cref="IntervalSpanMargin"/>, so every
-    /// row has <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, the bound
-    /// <see cref="QueryStoreCollectionCeiling"/> places on <c>collection_time</c> too. The cadence is not a term, since the cutoff is
-    /// measured from the row's own <c>collection_time</c>. The <see cref="MaxBelowFloorCadence"/> slack stays because the covering-index
-    /// close rule (<see cref="QueryStoreIntervalWideCoverIndex"/>) relies on it for an upsert landing after its row's
-    /// <c>collection_time</c>. The upsert copies <c>collection_time</c> from the raw snapshot, never <c>now()</c>, so clock skew adds
-    /// nothing.</para>
+    /// serves a read filtered only by <c>collection_time</c>, so without it the read walks all the server's rows. Where the service
+    /// built the <c>(server_id, first_execution_time)</c> btree (#4952) it is the range's lower end (upper end:
+    /// <see cref="FirstExecUpperSlackSql"/>, #5523). The Custom Views route omits it (<c>ComposeCompiler.BuildFactRelation</c>).
+    /// <para>Why no row is lost (#11207): the collector keeps intervals with <c>end_time &gt; @cutoff_time</c>, and the cutoff is
+    /// <c>max(W, C - MaxCatchup)</c> (<c>WatermarkPolicy.ClampCatchup</c>) or <c>W - L</c> on a replica look-back
+    /// (<c>QueryStoreReplicaRouting.ComputeCutoff</c>), with <c>W</c> the watermark, <c>C</c> the row's <c>collection_time</c> and
+    /// <c>L</c> at most <see cref="QueryStoreReplicaRouting.MaxLookBack"/>. So every row has <c>first_execution_time &gt; C -
+    /// (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, the bound <see cref="QueryStoreCollectionCeiling"/> uses too. Backfill slices
+    /// (<c>QueryStoreBackfillState.MaxSliceSpan</c>) look back by nothing. The cadence is not a term, but the
+    /// <see cref="MaxBelowFloorCadence"/> slack stays for the covering-index close rule (<see cref="QueryStoreIntervalWideCoverIndex"/>),
+    /// since an upsert can land after its row's <c>collection_time</c>.</para>
     /// </summary>
     public static readonly string PurgeEdgeMarginSql =
         $"interval '{(long)Math.Ceiling(PurgeEdgeMargin.TotalMinutes)} minutes'";
 
     /// <summary>
-    /// <see cref="PurgeEdgeMargin"/> with the interval term (<see cref="IntervalSpanMargin"/>) replaced by the longest interval the
-    /// server has had (#5882): <c>longestSpan + <see cref="WatermarkPolicy.MaxCatchup"/> + <see cref="QueryStoreReplicaRouting.MaxLookBack"/> +
-    /// <see cref="MaxBelowFloorCadence"/></c>, by the argument in <see cref="PurgeEdgeMarginSql"/>'s summary (#11207). At a 60-minute
-    /// interval a 24-hour read skips yesterday's whole partition. Never longer than <see cref="PurgeEdgeMargin"/>.
+    /// <see cref="PurgeEdgeMargin"/> with <see cref="IntervalSpanMargin"/> replaced by the server's longest interval (#5882), by the
+    /// argument in <see cref="PurgeEdgeMarginSql"/> (#11207): <c>longestSpan + <see cref="WatermarkPolicy.MaxCatchup"/> +
+    /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/> + <see cref="MaxBelowFloorCadence"/></c>, never longer than
+    /// <see cref="PurgeEdgeMargin"/>.
     /// </summary>
     public static TimeSpan EdgeMarginFor(TimeSpan longestSpan)
     {
@@ -650,14 +605,11 @@ SELECT EXISTS
 
     /// <summary>
     /// The longest positive <c>interval_length_minutes</c> the server's databases reported (<c>v_query_store_health</c>) over
-    /// [readStart - 2 days, end + 1 day], plus how many positive-length captures that range holds, how many NULL or non-positive
-    /// lengths it holds for a database that has wide rows (the collector writes 0 for a NULL length, and a database with no wide rows
-    /// is ignored so it does not pin the server at 26 hours), and the oldest positive-length capture. The lookback is a day of
-    /// interval plus a day of capture cadence, and the day past the end covers a change the last capture did not see. The fifth
-    /// column is true when a database with wide rows has no capture in the range, so its length is unknown. The databases come from a
-    /// skip scan of <c>ux_query_store_interval_wide</c>, not a <c>DISTINCT</c> over the range, which reads every heap row of the 26 hours
-    /// the narrower floor avoids (#5815). The trade is a fallback to <see cref="PurgeEdgeMargin"/>, never an under-read, for a database
-    /// whose wide rows all fall outside the range and has no capture in it.
+    /// [readStart - 2 days, end + 1 day], plus how many positive-length captures the range holds, how many NULL or non-positive
+    /// lengths it holds for a database with wide rows (the collector writes 0 for NULL), and the oldest positive-length capture. The
+    /// fifth column is true when a database with wide rows has no capture in the range. The databases come from a skip scan of
+    /// <c>ux_query_store_interval_wide</c>, since a <c>DISTINCT</c> over the range reads every heap row (#5815). The trade is a fallback
+    /// to <see cref="PurgeEdgeMargin"/>, never an under-read.
     /// </summary>
     private const string LongestIntervalSpanSql = """
         WITH RECURSIVE wide_databases AS
@@ -718,11 +670,8 @@ SELECT EXISTS
     /// <summary>
     /// The edge margin (<see cref="EdgeMarginFor"/>) for a read of <paramref name="readStart"/> through <paramref name="end"/> on one
     /// server (#5882), or <see cref="PurgeEdgeMargin"/> whenever the longest interval cannot be trusted: no positive-length capture
-    /// in the range, a NULL or non-positive length for a database with wide rows, a database with wide rows and no capture in the
-    /// range, or no capture as old as a day before the read starts (an older interval may have run under a setting the captures never
-    /// saw). Otherwise exact, since every stored row has <c>first_execution_time &gt; collection_time - (span + MaxCatchup)</c>
-    /// (<see cref="PurgeEdgeMarginSql"/>). A fault propagates: inside the read's transaction a failed statement aborts it, so the
-    /// caller's fault path (a raw read) is the only honest answer.
+    /// in the range, a NULL or non-positive length for a database with wide rows, a database with wide rows and no capture, or no
+    /// capture as old as a day before the read starts. A fault propagates, since a failed statement aborts the read's transaction.
     /// </summary>
     public static async Task<TimeSpan> ResolveEdgeMarginAsync(
         NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
@@ -730,9 +679,8 @@ SELECT EXISTS
         (await ResolveEdgeMarginAndLongestSpanAsync(connection, serverId, readStart, end, commandTimeoutSeconds, cancellationToken)).EdgeMargin;
 
     /// <summary>
-    /// <see cref="ResolveEdgeMarginAsync"/>'s answer and <see cref="ResolveLongestIntervalSpanAsync"/>'s from one trust statement
-    /// (#9287), for a read that needs both. Where the length cannot be trusted the edge margin is <see cref="PurgeEdgeMargin"/> and
-    /// the span is <see cref="IntervalSpanMargin"/>.
+    /// <see cref="ResolveEdgeMarginAsync"/> and <see cref="ResolveLongestIntervalSpanAsync"/> from one trust statement (#9287). Where
+    /// the length cannot be trusted: <see cref="PurgeEdgeMargin"/> and <see cref="IntervalSpanMargin"/>.
     /// </summary>
     public static async Task<(TimeSpan EdgeMargin, TimeSpan LongestSpan)> ResolveEdgeMarginAndLongestSpanAsync(
         NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
@@ -743,15 +691,12 @@ SELECT EXISTS
     }
 
     /// <summary>
-    /// <see cref="ResolveEdgeMarginAndLongestSpanAsync"/>'s answer plus <c>OnUtcDayGrid</c> (#11220) from the same statement: true when
-    /// every database's captures over the trust range report one length that divides a day. That is the length test only. Interval
-    /// starts have been observed on that length counted from UTC midnight, but a server whose time zone is off the whole hour might cut
-    /// on local time, so an interval would straddle a UTC midnight. The plan-regression read therefore passes the flag to
-    /// <see cref="QueryStoreRegressionBaseline.ShowsUtcDayGridAsync"/>, which checks the grid from the <c>interval_start_time_utc</c>
-    /// of the rows read, and only then to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>. With the grid shown and one
-    /// length throughout, a row whose <c>last_execution_time</c> is at or after a midnight has its <c>first_execution_time</c> there
-    /// too. False where the span cannot be trusted, a length changed inside the range, or a length is a day or more
-    /// (<see cref="IntervalSpanMargin"/>).
+    /// <see cref="ResolveEdgeMarginAndLongestSpanAsync"/> plus <c>OnUtcDayGrid</c> (#11220): true when every database's captures over
+    /// the trust range report one length that divides a day. That is the length test only: a server off the whole-hour time zone might
+    /// cut intervals on local time, so the plan-regression read passes the flag to
+    /// <see cref="QueryStoreRegressionBaseline.ShowsUtcDayGridAsync"/>, which checks <c>interval_start_time_utc</c> of the rows read,
+    /// and only then to <see cref="QueryStoreRegressionBaseline.WithMeasuredHighStart"/>. False where the span cannot be trusted, a
+    /// length changed inside the range, or a length is a day or more (<see cref="IntervalSpanMargin"/>).
     /// </summary>
     public static async Task<(TimeSpan EdgeMargin, TimeSpan LongestSpan, bool OnUtcDayGrid)> ResolveEdgeMarginSpanAndGridAsync(
         NpgsqlConnection connection, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
@@ -767,11 +712,8 @@ SELECT EXISTS
     /// <summary>
     /// The server's longest Query Store interval length for a read of <paramref name="readStart"/> through <paramref name="end"/>
     /// (#9225), or <see cref="IntervalSpanMargin"/> whenever <see cref="ResolveEdgeMarginAsync"/> would fall back to
-    /// <see cref="PurgeEdgeMargin"/>: the same trust test, one statement. It is the distance below a row's
-    /// <c>last_execution_time</c> that its <c>first_execution_time</c> can sit, which the plan-regression read's live floor needs.
-    /// Where the length cannot be trusted the floor keeps a whole day, so a row is read, never dropped. The trust test lists databases
-    /// from the wide table, so the caller does not ask for a day older than <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>.
-    /// <paramref name="transaction"/> is the read's own transaction, when it has one.
+    /// <see cref="PurgeEdgeMargin"/>. The plan-regression read's live floor needs it. The caller does not ask for a day older than
+    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>. <paramref name="transaction"/> is the read's own transaction, when it has one.
     /// </summary>
     public static async Task<TimeSpan> ResolveLongestIntervalSpanAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end,
@@ -809,31 +751,26 @@ SELECT EXISTS
 
     /// <summary>
     /// How far past a read's window end a row's <c>first_execution_time</c> may sit, for the upper bound the per-server reads placed
-    /// by <c>collection_time</c> carry (#5523). <c>collection_time</c> comes from the service's clock and <c>first_execution_time</c>
-    /// from the monitored server's, so a row collected before the window end can hold a later <c>first_execution_time</c> when the
-    /// monitored clock runs ahead, or when a later database of a collection cycle is read minutes after the cycle's stamp. Twelve hours
-    /// covers a local-time clock in almost any zone and a long cycle. The trade: a row from a server whose clock runs more than this
-    /// ahead can drop from a closed window. The slack only sets where the index range ends, turning a range that ran to now into a
-    /// bounded one. <see cref="QueryStoreTopDaily.SkewSlack"/> is one hour because the daily summary is approximate, and these reads
-    /// are exact, so theirs is no shorter.
+    /// by <c>collection_time</c> carry (#5523). <c>collection_time</c> is the service's clock and <c>first_execution_time</c> the
+    /// monitored server's, so a monitored clock running ahead, or a later database in a long cycle, can push it past the window end.
+    /// Twelve hours covers a local-time clock in almost any zone. The trade: a row from a server more than this far ahead can drop
+    /// from a closed window. <see cref="QueryStoreTopDaily.SkewSlack"/> is one hour because the daily summary is approximate.
     /// </summary>
     public static readonly TimeSpan FirstExecUpperSlack = TimeSpan.FromHours(12);
 
     /// <summary>
     /// <see cref="FirstExecUpperSlack"/> as a Postgres interval literal (rounded UP to whole minutes), for the
     /// <c>first_execution_time &lt;= &lt;window end&gt; + FirstExecUpperSlackSql</c> bound (#5523). With the floor
-    /// (<see cref="PurgeEdgeMarginSql"/>) it makes the range <c>ix_query_store_interval_wide_server_first_exec</c> scans (#4952)
-    /// finite at both ends: the floor alone ran to now, so a read of a window that ended days ago walked every newer row.
+    /// (<see cref="PurgeEdgeMarginSql"/>) it bounds the range <c>ix_query_store_interval_wide_server_first_exec</c> scans (#4952) at both ends.
     /// </summary>
     public static readonly string FirstExecUpperSlackSql =
         $"interval '{(long)Math.Ceiling(FirstExecUpperSlack.TotalMinutes)} minutes'";
 
     /// <summary>
     /// The clock slack of an as_of read's raw probe (#11340, #11347): how far before an interval's <c>first_execution_time</c> a
-    /// snapshot can be stamped. Both stamps are stored as UTC, so this covers only a monitored host's clock running ahead plus the
-    /// collection cycle's lag. An hour keeps each probe in the newest raw chunk, where <see cref="FirstExecUpperSlack"/>'s twelve hours
-    /// made a cold first call read two older chunks per probed row. The trade: on a host whose clock runs more than an hour ahead, an
-    /// interval open at as_of drops out of the answer.
+    /// snapshot can be stamped. Both stamps are UTC, so this covers a monitored host's clock running ahead plus the cycle's lag. An
+    /// hour keeps each probe in the newest raw chunk, where <see cref="FirstExecUpperSlack"/> reads two older ones. The trade: on a host
+    /// more than an hour ahead, an interval open at as_of drops out of the answer.
     /// </summary>
     public static readonly TimeSpan AsOfProbeClockSlack = TimeSpan.FromHours(1);
 
@@ -842,9 +779,8 @@ SELECT EXISTS
 
     /// <summary>
     /// The slack either side of a window placed by <c>interval_start_time_utc</c> (#5523, the duration trend's arm 1). Both columns
-    /// are the monitored server's own clock, so no cross-clock skew applies and an hour is enough. The floor
-    /// <c>first_execution_time &gt;= &lt;window start&gt; - </c> this slack holds because Microsoft documents
-    /// <c>sys.query_store_runtime_stats.first_execution_time</c> as an end time inside the interval, never before its start.
+    /// are the monitored server's clock, so an hour is enough. The <c>first_execution_time</c> floor holds because Microsoft documents
+    /// <c>sys.query_store_runtime_stats.first_execution_time</c> as an end time inside the interval.
     /// </summary>
     public static readonly TimeSpan IntervalStartSlack = TimeSpan.FromHours(1);
 
@@ -872,21 +808,18 @@ SELECT EXISTS
     public const string IntervalStartExpressionSql = "COALESCE(interval_start_time_utc, collection_time)";
 
     /// <summary>
-    /// The interval-start-placed window of a per-server read of this table as two <c>UNION ALL</c> arms, each with the
-    /// <c>first_execution_time</c> floor that holds for its rows (#9276). <paramref name="selectList"/> is projected from both arms
-    /// and <paramref name="trailingPredicates"/> (each line starting with <c>AND</c>) is repeated in both. $1 server_id, $2/$3 the
-    /// window (naive UTC, half-open).
+    /// The interval-start-placed window of a per-server read as two <c>UNION ALL</c> arms, each with the <c>first_execution_time</c>
+    /// floor that holds for its rows (#9276). <paramref name="selectList"/> is projected from both arms and
+    /// <paramref name="trailingPredicates"/> (each line starting with <c>AND</c>) is repeated in both. $1 server_id, $2/$3 the window
+    /// (naive UTC, half-open).
     /// <list type="bullet">
-    /// <item>Rows with <c>interval_start_time_utc</c> are placed by it, and <c>first_execution_time</c> is an end time inside the
-    /// interval (<see cref="IntervalStartSlack"/>), so the floor is the window's start less that hour, not
-    /// <see cref="PurgeEdgeMargin"/>.</item>
+    /// <item>Rows with <c>interval_start_time_utc</c> are placed by it, so the floor is the window start less
+    /// <see cref="IntervalStartSlack"/>.</item>
     /// <item>Rows without it are placed by <c>collection_time</c> and keep <see cref="PurgeEdgeMarginSql"/>, which
-    /// <see cref="WithEdgeMargin"/> still narrows. The partial index <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>
-    /// holds exactly these rows.</item>
+    /// <see cref="WithEdgeMargin"/> narrows. <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> holds exactly these rows.</item>
     /// </list>
-    /// Every row is in exactly one arm, so the rows are the same as the one-arm window. Use it only when that index is built
-    /// (<see cref="QueryStoreBackgroundIndexes.IsBuiltAsync"/>), else each arm walks the server's rows. <paramref name="openEnd"/>
-    /// (#9283) lets $3 be NULL, an open end that reads to now, and the end bounds of both arms are then dropped.
+    /// Every row is in exactly one arm. Use it only when that index is built (<see cref="QueryStoreBackgroundIndexes.IsBuiltAsync"/>),
+    /// else each arm walks the server's rows. <paramref name="openEnd"/> (#9283) lets $3 be NULL (reads to now) and drops both end bounds.
     /// </summary>
     public static string IntervalStartSplitSql(string selectList, string trailingPredicates, string indent = "            ", bool openEnd = false)
     {
@@ -946,11 +879,10 @@ FROM config.config_collector_schedules
 WHERE lower(collector_name) = 'query_store'
 AND   (server_id = $1 OR server_id IS NULL)";
 
-    /// <summary>The largest gap between successive successful (<c>status = 'SUCCESS'</c>) <c>query_store</c> collections whose time is in
-    /// [$2, $3], as seconds. The two boundary instants join the log rows as virtual rows, so the lead-in and tail gaps count and a
-    /// range with no log row reads as the whole span, which is not allowed. Only SUCCESS rows count: the sole Darling writer of
-    /// <c>collect.collection_log</c> never backdates a row, so a settled window's answer cannot change, and SKIPPED is written only by
-    /// Lite, which has no interval table. Bounded range on <c>idx_collection_log_watermark</c>. $1 server_id.</summary>
+    /// <summary>The largest gap between successive <c>status = 'SUCCESS'</c> <c>query_store</c> collections whose time is in
+    /// [$2, $3], as seconds. The boundary instants join the log rows as virtual rows, so lead-in and tail gaps count and a range with
+    /// no log row reads as the whole span. Only SUCCESS counts: Darling never backdates <c>collect.collection_log</c> rows, and only
+    /// Lite writes SKIPPED. $1 server_id.</summary>
     public static readonly string MaxCollectionGapSql = @"
 SELECT MAX(EXTRACT(EPOCH FROM (t.collection_time - t.prev)))::float8
 FROM (
@@ -971,12 +903,10 @@ FROM (
 ) AS t";
 
     /// <summary>
-    /// #7746: how far a newly enrolled server's own floor can sit from its <c>filled_since</c> while that floor is still its first
-    /// interval and not a purge edge: <see cref="IntervalSpanMargin"/> plus <see cref="PurgeEdgeMargin"/>. The coverage row is created
-    /// just before the server's first batch (<see cref="EnsureCoverageSql"/>), so the first row sits within
-    /// <see cref="PurgeEdgeMargin"/> below the claim (<see cref="PurgeEdgeMarginSql"/>'s argument) or within a clock's skew above it,
-    /// and the extra interval length is slack for the batch in flight. A mature server's own floor is the purge's last cutoff, days
-    /// above its claim.
+    /// #7746: how far a newly enrolled server's own floor can sit from its <c>filled_since</c> while it is still the first interval and
+    /// not a purge edge: <see cref="IntervalSpanMargin"/> plus <see cref="PurgeEdgeMargin"/>. The coverage row is created just before the
+    /// first batch (<see cref="EnsureCoverageSql"/>), so the first row sits within <see cref="PurgeEdgeMargin"/> below the claim or a
+    /// clock's skew above it, and the interval length is slack for the batch in flight.
     /// </summary>
     public static readonly TimeSpan YoungFloorSpan = IntervalSpanMargin + PurgeEdgeMargin;
 
@@ -989,37 +919,30 @@ FROM (
 
     /// <summary>
     /// The rule: read <c>query_store_interval_wide</c> for a grid or MCP top read if and only if all five of these hold, otherwise run
-    /// the raw statement unchanged. Two further clauses are the caller's because each needs its own round trip: the viewer's store must
-    /// report schema version 145 or later, and clause 6, the window must hold no legacy row (<c>interval_start_time_utc IS NULL</c>,
-    /// <see cref="HasLegacyRowSql"/>), checked once clauses 1-5 say "table". Clause 6 runs only for a caller passing
-    /// <c>LegacyRows.Refuse</c> to <see cref="ResolveReadAsync"/> or <see cref="ReadsTableAsync"/>, the duration trend.
+    /// the raw statement. Two more clauses are the caller's: the store's schema version is 145 or later, and clause 6, the window holds
+    /// no legacy row (<see cref="HasLegacyRowSql"/>), run only for <c>LegacyRows.Refuse</c> callers.
     /// <list type="number">
     /// <item>Coverage exists (<paramref name="filledSince"/> is not null) and there is no pending batch.</item>
     /// <item><c>filledSince &lt;= max(R, S)</c> (<paramref name="rawFloor"/>, <paramref name="windowStart"/>): the table holds every
-    /// snapshot raw's own read would, and may hold more.</item>
+    /// snapshot raw's own read would.</item>
     /// <item><c>R &gt;= H + <see cref="PurgeEdgeMargin"/></c> or <c>S - <see cref="PurgeEdgeMargin"/> &gt;= H</c>
-    /// (<paramref name="tableFloor"/>): raw holds no snapshot of an interval the table has dropped, or every interval the raw read can
-    /// count for the window starts inside the table. This read counts a snapshot by <c>collection_time</c> alone, so a snapshot at or
-    /// after <c>S</c> can belong to an interval that began down to <c>S - PurgeEdgeMargin</c>, which is why the second arm uses the
-    /// whole margin (#5541). The margin exists because raw drops a snapshot by <c>collection_time</c> and the table drops an interval
-    /// by <c>first_execution_time</c>. A NULL <paramref name="tableFloor"/> means the table holds nothing for the server, and clause 2
-    /// refuses that. For a young server (<see cref="IsYoungFloor"/>) <c>H</c> is the lower of its own floor and
-    /// <paramref name="tableFloorAllServers"/> (#7746, <see cref="PlainTableFloorAllServersSql"/>), because the purge runs over the whole
-    /// table with one cutoff. That floor is first raised to <paramref name="utcNow"/> minus
-    /// <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>, since a monitored clock running behind writes rows below the cutoff
-    /// that wait for the next purge and are not a purge edge. The clock is the purge's, never <paramref name="appliedThrough"/>, which
-    /// stops where the server's batches stopped while the purge keeps cutting. A mature server's own floor stands alone, as does a young
-    /// server's when <paramref name="tableFloorAllServers"/> or <paramref name="utcNow"/> is NULL.</item>
-    /// <item>A literal <paramref name="literalWindowEnd"/> (a custom range, MCP <c>as_of</c>) must be at or after
-    /// <paramref name="appliedThrough"/>. NULL means an open end (a preset), which skips this clause: the WPF preset's end is the
-    /// viewer's clock, not the store's, so comparing it would send a slow-clocked viewer to raw on every read. A reader that handles the
-    /// split (<paramref name="splitAtEnd"/>, <see cref="WideReadPlan.SplitAtEnd"/>, #11340) skips it too, because the table row of an
-    /// interval collected at or before the end is already its exact as-of value.</item>
+    /// (<paramref name="tableFloor"/>): raw holds no snapshot of an interval the table dropped, or every interval the raw read counts
+    /// starts inside the table. Raw counts a snapshot by <c>collection_time</c> alone, so one at or after <c>S</c> can belong to an
+    /// interval that began down to <c>S - PurgeEdgeMargin</c> (#5541). A NULL <paramref name="tableFloor"/> means an empty table,
+    /// which clause 2 refuses. For a young server (<see cref="IsYoungFloor"/>) <c>H</c> is the lower of its own floor and
+    /// <paramref name="tableFloorAllServers"/> (#7746), because the purge cuts the whole table at one cutoff. That floor is first
+    /// raised to <paramref name="utcNow"/> minus <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>, since a monitored clock
+    /// running behind writes rows below the cutoff that wait for the next purge. The clock is the purge's, never
+    /// <paramref name="appliedThrough"/>, which stops with the server's batches. A mature server's own floor stands alone, as does a
+    /// young server's when <paramref name="tableFloorAllServers"/> or <paramref name="utcNow"/> is NULL.</item>
+    /// <item>A literal <paramref name="literalWindowEnd"/> (a custom range, MCP <c>as_of</c>) is at or after
+    /// <paramref name="appliedThrough"/>. NULL (a preset) skips this clause, since the WPF preset's end is the viewer's clock and a
+    /// slow-clocked viewer would go to raw on every read. A reader that splits (<paramref name="splitAtEnd"/>,
+    /// <see cref="WideReadPlan.SplitAtEnd"/>, #11340) skips it too.</item>
     /// <item>The window (<paramref name="windowEnd"/> minus <paramref name="windowStart"/>) is at least
     /// <paramref name="minWindow"/> (<see cref="GridWideMinWindow"/> for the grid).</item>
     /// </list>
-    /// A NULL <paramref name="rawFloor"/> is raw with no chunk floor (a plain store, whose raw keeps 30 days): minus infinity, which can
-    /// only pick raw. Every input errs toward raw, never toward an under-read.
+    /// A NULL <paramref name="rawFloor"/> (a plain store) is minus infinity, which can only pick raw. Every input errs toward raw.
     /// </summary>
     public static bool UseTable(
         DateTime? filledSince,
@@ -1097,25 +1020,22 @@ FROM (
 
     /// <summary>
     /// What one <c>_wide</c> read may bind as its lower bound, and what it must disclose. At or above raw's chunk floor the bound is
-    /// <see cref="ClampedStart"/>, since raw chunks drop whole. Below the floor the table is the only record, and it reads down to
-    /// <see cref="ExactBelowFloorStart"/> and no further, because below that it cannot prove it holds what raw held before the purge.
+    /// <see cref="ClampedStart"/>. Below it the table reads down to <see cref="ExactBelowFloorStart"/> and no further, since beyond
+    /// that it cannot prove it holds what raw held before the purge.
     /// </summary>
     /// <param name="UseTable">The gate's answer (<see cref="UseTable"/> plus clause 6).</param>
     /// <param name="ClampedStart"><c>max(windowStart, rawFloor)</c>.</param>
-    /// <param name="ReadStart">The bound the table read binds as its lower bound: the below-floor start when one exists, else
-    /// <see cref="ClampedStart"/>.</param>
+    /// <param name="ReadStart">The table read's lower bound: the below-floor start when one exists, else <see cref="ClampedStart"/>.</param>
     /// <param name="BelowFloorStart">Non-null only when the read reaches below raw's floor.</param>
     /// <param name="StartBound">Which bound set <see cref="ReadStart"/>, so a surface can name it when the read is truncated.</param>
-    /// <param name="DecisionFailed">True only when the source decision faulted and the plan is the raw fallback, so a caller can tell it
-    /// from a legitimate "the gate says raw".</param>
-    /// <param name="SplitAtEnd">#11340: true only when the caller asked for the split (<c>splitAtLiteralEnd</c> of
-    /// <see cref="ResolveReadAsync"/>), the literal end is before the applied point and the table serves. The read then takes the table
-    /// for every interval whose stored snapshot (<c>collection_time</c>) was collected at or before the end, and raw (the newest snapshot
-    /// at or before the end) for the rest.</param>
+    /// <param name="DecisionFailed">True only when the source decision faulted and the plan is the raw fallback.</param>
+    /// <param name="SplitAtEnd">#11340: true when the caller asked for the split (<c>splitAtLiteralEnd</c> of
+    /// <see cref="ResolveReadAsync"/>), the literal end is before the applied point and the table serves. The table then serves every
+    /// interval whose stored snapshot was collected at or before the end, and raw (newest snapshot at or before it) the rest.</param>
     /// <param name="Source">#9287: set by the Viewer's Query Store reads to the UTC days taken from the closed-day rollups and from the
     /// interval table, with the reason when no rollup day was taken. Null elsewhere.</param>
     /// <param name="DecisionFault">#11559: the faulted decision's exception as <c>{Type}: {Message}</c>, plus <c> (SqlState {code})</c> for an
-    /// <see cref="PostgresException"/>. Null when the decision did not fault. The Viewer passes no logger, so this is where the fault survives.</param>
+    /// <see cref="PostgresException"/>. Null when the decision did not fault. The Viewer passes no logger, so the fault survives here.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
@@ -1135,8 +1055,8 @@ FROM (
 
     /// <summary>
     /// Whether the gate may route a window holding a legacy row (<c>interval_start_time_utc IS NULL</c>) to the table. Required by
-    /// <see cref="ResolveReadAsync"/> and <see cref="ReadsTableAsync"/> so a new reader cannot reach the cheap path by omission. See
-    /// <see cref="HasLegacyRowSql"/> for which readers need which.
+    /// <see cref="ResolveReadAsync"/> and <see cref="ReadsTableAsync"/> so a new reader cannot reach the cheap path by omission
+    /// (see <see cref="HasLegacyRowSql"/>).
     /// </summary>
     public enum LegacyRows
     {
@@ -1165,13 +1085,11 @@ FROM (
         RawFloorLogNotYetCovering,
     }
 
-    /// <summary>#4689: the note a table-served Query Store read carries when the interval table started later than the window. The MCP
-    /// top-queries table route and Compose's panel take their text from here. <paramref name="settingServer"/> names the server whose
-    /// history set the common start of a many-server read, else the reason says "these servers".
-    ///
-    /// <para>#4966: <paramref name="effectiveStart"/> is the start as its caller prints it in its <c>effective_start</c> field
-    /// (<c>McpHelpers.FormatEffectiveStart</c>, UTC with the Z) and the note names it as given. The page finds the instant in the
-    /// sentence by that exact text to show it in the browser's zone, so a differently spelled instant would draw in bare UTC.</para></summary>
+    /// <summary>#4689: the note a table-served Query Store read carries when the interval table started later than the window.
+    /// <paramref name="settingServer"/> names the server whose history set the common start of a many-server read.
+    /// <para>#4966: <paramref name="effectiveStart"/> is the start as the caller prints it in <c>effective_start</c>
+    /// (<c>McpHelpers.FormatEffectiveStart</c>, UTC with the Z). The page finds the instant in the sentence by that exact text to show
+    /// it in the browser's zone.</para></summary>
     public static string HistoryNote(string effectiveStart, WideStartBound bound, bool manyServers, string? settingServer = null)
     {
         var scope = manyServers ? "the servers in scope" : "this server";
@@ -1246,14 +1164,12 @@ FROM (
 
     /// <summary>
     /// The largest query_store collection gap over [floor day, floor day + <see cref="GapCacheWindowDays"/>], cached per (store, server,
-    /// floor day, cadence). The range sits 8-10 days back in compressed <c>collection_log</c> chunks, so an uncached read decompresses
-    /// them. Caching is exact because the range is past and <c>collection_log</c> rows are never backdated. Only a settled verdict is
-    /// cached: the window's end (floor day + 3 d) must be at least <see cref="WatermarkPolicy.MaxCatchup"/> +
-    /// <see cref="GapSettleMargin"/> in the past (<see cref="GapWindowSettled"/>), since a collection can still land in a window that is
-    /// not. The window derives from the key's floor day, never the raw floor, so a verdict for day D never serves day D+1. One entry
-    /// is kept per (store, server, table), and a new floor day or cadence removes the older ones. A read with no value is not cached.
-    /// <para>#6750: <paramref name="table"/> is the table whose floor this is. The regressions read checks the cadence at the wide and
-    /// the latest floors, so a key without the table would make them evict each other's entry on every call.</para>
+    /// floor day, cadence), since the range sits in compressed <c>collection_log</c> chunks. Only a settled verdict is cached: the
+    /// window's end must be at least <see cref="WatermarkPolicy.MaxCatchup"/> + <see cref="GapSettleMargin"/> in the past
+    /// (<see cref="GapWindowSettled"/>). The window derives from the key's floor day, never the raw floor. One entry is kept per
+    /// (store, server, table), and a new floor day or cadence removes the older ones.
+    /// <para>#6750: <paramref name="table"/> is the table whose floor this is, so the regressions read's wide and latest checks do not
+    /// evict each other's entry.</para>
     /// </summary>
     internal static async Task<TimeSpan?> MaxCollectionGapCachedAsync(
         NpgsqlConnection connection, int serverId, DateTime tableFloor, int frequencyMinutes, int commandTimeoutSeconds, CancellationToken cancellationToken,
@@ -1305,12 +1221,11 @@ FROM (
     }
 
     /// <summary>The cadence and gap verdict for reading below raw's floor from a table whose floor is <paramref name="tableFloor"/>.
-    /// <paramref name="table"/> (#6750) keys the gap cache, so the wide and latest verdicts are cached apart.
+    /// <paramref name="table"/> (#6750) keys the gap cache.
     /// <para>#11426: <paramref name="inTransaction"/> says the connection is inside an explicit transaction. The override probe, whose
-    /// failure this method swallows, then runs under a SAVEPOINT and rolls back to it on a fault, as the table floors do
-    /// (<see cref="StoreWideInputsCache.EnsureTableFloorsAsync"/>). Otherwise a server-side error aborts the caller's transaction and its
-    /// next statement fails with 25P02. The gap read is not swallowed: its fault propagates to <see cref="ResolveReadAsync"/>, which
-    /// answers <c>DecisionFailed</c>.</para></summary>
+    /// failure this method swallows, then runs under a SAVEPOINT (as <see cref="StoreWideInputsCache.EnsureTableFloorsAsync"/>), else a
+    /// server-side error aborts the caller's transaction with 25P02. The gap read's fault propagates to
+    /// <see cref="ResolveReadAsync"/>, which answers <c>DecisionFailed</c>.</para></summary>
     internal static async Task<BelowFloorVerdict> CadenceAllowsAsync(
         NpgsqlConnection connection, int serverId, DateTime tableFloor, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
         string table = TableName, bool inTransaction = false)
@@ -1394,14 +1309,13 @@ FROM (
     /// cannot go below the floor (no floor, the floor at or below the window start, an empty table, or no exact span left). Three
     /// bounds:
     /// <list type="bullet">
-    /// <item><paramref name="filledSince"/>: the coverage claim starts there and is never backdated, and a gap check restarts it above a
-    /// hole (<see cref="ResetCoverageSql"/>).</item>
-    /// <item><paramref name="tableFloor"/> + <see cref="PurgeEdgeMargin"/>: the purge deletes row by row on
-    /// <c>first_execution_time</c>, so a row whose interval began before the table floor is gone even when its <c>collection_time</c> is
-    /// inside the window.</item>
+    /// <item><paramref name="filledSince"/>: the coverage claim starts there and a gap check restarts it above a hole
+    /// (<see cref="ResetCoverageSql"/>).</item>
+    /// <item><paramref name="tableFloor"/> + <see cref="PurgeEdgeMargin"/>: the purge deletes by <c>first_execution_time</c>, so a row
+    /// whose interval began before the table floor is gone even when its <c>collection_time</c> is inside the window.</item>
     /// <item><paramref name="windowStart"/>: never read before the window asked for.</item>
     /// </list>
-    /// <para>#6750: pure and table-agnostic. The regressions read also runs it for <c>query_store_interval_latest</c>
+    /// <para>#6750: table-agnostic. The regressions read also runs it for <c>query_store_interval_latest</c>
     /// (<see cref="QueryStoreRegressionBaseline.ResolveSpansAsync"/>).</para>
     /// </summary>
     public static (DateTime Start, WideStartBound Bound)? ExactBelowFloorStart(
@@ -1432,10 +1346,9 @@ FROM (
     }
 
     /// <summary>
-    /// <see cref="ResolveReadAsync"/> reduced to the gate's answer and the clamp (<see cref="ClampedStart"/>): the table read's lower
-    /// bound at and above raw's chunk floor. A caller reading the table below the floor binds <see cref="WideReadPlan.ReadStart"/> from
-    /// <see cref="ResolveReadAsync"/> instead. <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6
-    /// on.
+    /// <see cref="ResolveReadAsync"/> reduced to the gate's answer and the clamp (<see cref="ClampedStart"/>). A caller reading below
+    /// raw's floor binds <see cref="WideReadPlan.ReadStart"/> from <see cref="ResolveReadAsync"/> instead.
+    /// <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6 on.
     /// </summary>
     public static async Task<(bool UseTable, DateTime ClampedStart)> ReadsTableAsync(
         NpgsqlConnection connection,
@@ -1458,19 +1371,18 @@ FROM (
 
     /// <summary>
     /// The inputs <see cref="ResolveReadAsync"/> reads that do not depend on the server: the raw floor of
-    /// <see cref="RawChunkFloorSql"/>, which reads TimescaleDB's catalog for the whole store. The other inputs filter on the server and
-    /// stay per server. A caller resolving many servers for one window passes one <see cref="StoreWideInputsCache"/> to each call.
+    /// <see cref="RawChunkFloorSql"/>, which reads TimescaleDB's catalog for the whole store. A caller resolving many servers for one
+    /// window passes one <see cref="StoreWideInputsCache"/> to each call.
     /// </summary>
     public sealed record StoreWideInputs(DateTime? RawFloor);
 
     /// <summary>
-    /// A per-check holder for <see cref="StoreWideInputs"/>. <see cref="ResolveReadAsync"/> fills it when a server first reaches the
-    /// floors step and reuses it for later servers, so the raw floor is read at most once per check and not at all when every server
-    /// refuses earlier.
+    /// A per-check holder for <see cref="StoreWideInputs"/>, filled when a server first reaches the floors step so the raw floor is
+    /// read at most once per check.
     /// <para>#6807: a caller that names its servers with <see cref="ReadTableFloorsTogether"/> also gets their table floors in one
-    /// statement (<see cref="PlainTableFloorsSql"/>) at that first arrival, only for the named servers that reach the floor step. A
-    /// server the statement did not answer, or every server when it failed or passed <see cref="TableFloorsPrefetchSeconds"/>, reads its
-    /// own floor (<see cref="PlainTableFloorSql"/>). Every server in one check must be resolved for the same window.</para>
+    /// statement (<see cref="PlainTableFloorsSql"/>) at that first arrival. A server the statement did not answer, or every server when
+    /// it failed or passed <see cref="TableFloorsPrefetchSeconds"/>, reads its own floor (<see cref="PlainTableFloorSql"/>). Every
+    /// server in one check must be resolved for the same window.</para>
     /// </summary>
     public sealed class StoreWideInputsCache
     {
@@ -1503,8 +1415,8 @@ FROM (
 
         /// <summary>
         /// Asks for the table floors of <paramref name="serverIds"/> to be read in one statement when the first of them reaches the floor
-        /// step. Reads nothing now. <paramref name="inTransaction"/> says the connection is inside an explicit transaction: the statement
-        /// then runs under a SAVEPOINT, so its failure rolls back only itself.
+        /// step. Reads nothing now. <paramref name="inTransaction"/>: the statement then runs under a SAVEPOINT, so its failure rolls back
+        /// only itself.
         /// </summary>
         public void ReadTableFloorsTogether(IEnumerable<int> serverIds, bool inTransaction)
         {
@@ -1577,9 +1489,8 @@ FROM (
 
         /// <summary>#7746: runs <see cref="PlainTableFloorAllServersSql"/> once per check, at the first young server
         /// (<see cref="IsYoungFloor"/>) whose own floor refused clause 3, and answers later ones from <see cref="TableFloorAllServers"/>.
-        /// It is marked tried before the statement runs, so a fault leaves a NULL answer for every later server instead of each paying
-        /// the statement and its deadline again. Inside an explicit transaction it runs under the prefetch's savepoint, so a fault undoes
-        /// only itself. The fault propagates as this server's decision, and the server reads raw. Cancellation propagates.</summary>
+        /// It is marked tried first, so a fault leaves a NULL answer for later servers instead of each paying the deadline again. In a
+        /// transaction it runs under the prefetch's savepoint. The fault propagates as this server's decision, which reads raw.</summary>
         internal async Task<DateTime?> ReadTableFloorAllServersAsync(NpgsqlConnection connection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
         {
             if (TableFloorAllServersRead)
@@ -1655,21 +1566,17 @@ FROM (
 
     /// <summary>
     /// <see cref="UseTable"/> plus the store round trips it needs, the clamp (<see cref="ClampedStart"/>), and the lower bound the table
-    /// read may bind (<see cref="WideReadPlan.ReadStart"/>), which reaches below raw's chunk floor down to
-    /// <see cref="ExactBelowFloorStart"/>. All come from the same <c>rawFloor</c> on the same connection, so the decision and the bound
-    /// cannot see different snapshots.
+    /// read may bind (<see cref="WideReadPlan.ReadStart"/>, down to <see cref="ExactBelowFloorStart"/>), all from the same
+    /// <c>rawFloor</c> on the same connection.
     /// <para><paramref name="legacyRows"/> has no default, so a new reader must choose. <see cref="LegacyRows.Refuse"/> runs clause 6
-    /// (<see cref="HasLegacyRowSql"/>) and refuses the table when the window holds a legacy row: choose it when the read would be wrong
-    /// with one, as for a reader that places a row at every <c>collection_time</c> it was stored at (the Viewer's duration trend). A
-    /// reader that keeps the newest snapshot per interval passes <see cref="LegacyRows.Allow"/> and never pays the probe, which on
-    /// compressed chunks decompresses every batch of the server.</para>
+    /// (<see cref="HasLegacyRowSql"/>): choose it when the read places a row at every <c>collection_time</c> it was stored at (the
+    /// Viewer's duration trend). <see cref="LegacyRows.Allow"/> never pays the probe, which decompresses every batch of the server on
+    /// compressed chunks.</para>
     /// <para>#11340: <paramref name="splitAtLiteralEnd"/> is the reader's promise that it handles <see cref="WideReadPlan.SplitAtEnd"/>.
-    /// Without it a literal end before <c>applied_through</c> reads raw, since a reader unaware of the split would let a snapshot
-    /// collected after the end into an as-of answer.</para>
-    /// <para>#11426: <paramref name="inTransaction"/> says <paramref name="connection"/> is inside an explicit transaction. The one probe
-    /// whose fault this method swallows (the cadence override read) then runs under its own savepoint, so its server-side error cannot
-    /// abort the caller's transaction while the gate still answers "table". Every other probe's fault propagates to
-    /// <c>DecisionFailed</c>. A caller whose <paramref name="storeWide"/> named the transaction
+    /// Without it a literal end before <c>applied_through</c> reads raw, so a snapshot collected after the end cannot enter an as-of answer.</para>
+    /// <para>#11426: <paramref name="inTransaction"/> says <paramref name="connection"/> is inside an explicit transaction. The cadence
+    /// override read, the one probe whose fault is swallowed, then runs under its own savepoint so it cannot abort the caller's
+    /// transaction. Other faults propagate to <c>DecisionFailed</c>. A <paramref name="storeWide"/> that named the transaction
     /// (<see cref="StoreWideInputsCache.ReadTableFloorsTogether"/>) need not repeat it.</para>
     /// </summary>
     public static async Task<WideReadPlan> ResolveReadAsync(
@@ -1878,9 +1785,8 @@ FROM (
     private DateTime Clock() => DateTime.SpecifyKind(_utcNow(), DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The two pre-transaction steps for a server, run on this table: autocommit statements on the batch's own connection before its
-    /// COPY. Returns false if either faulted, and the caller still COPYs the batch and passes <c>skipApply: true</c> to
-    /// <see cref="ApplyBatchAsync"/>.
+    /// The two pre-transaction steps for a server: autocommit statements on the batch's connection before its COPY. Returns false on
+    /// a fault, and the caller still COPYs and passes <c>skipApply: true</c> to <see cref="ApplyBatchAsync"/>.
     /// </summary>
     public async Task<bool> PrepareServerAsync(
         NpgsqlConnection connection,
@@ -1976,9 +1882,9 @@ FROM (
     }
 
     /// <summary>
-    /// Applies one raw batch inside its COPY's transaction, behind this table's own <see cref="SavepointName"/>. An apply fault rolls
-    /// back to that savepoint only, leaving the Latest table's rows and claim in the same transaction, and records the batch as
-    /// pending, so raw still commits. Throws only if recording the pending row fails, or on cancellation.
+    /// Applies one raw batch inside its COPY's transaction, behind <see cref="SavepointName"/>. A fault rolls back to it only (the
+    /// Latest table's rows stay) and records the batch as pending, so raw still commits. Throws only if recording the pending row
+    /// fails, or on cancellation.
     /// </summary>
     public async Task<ApplyResult> ApplyBatchAsync(
         NpgsqlConnection connection,
