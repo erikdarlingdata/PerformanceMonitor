@@ -76,9 +76,9 @@ public partial class App : Application
     public static string DataDirectory { get; private set; } = string.Empty;
 
     /// <summary>
-    /// Whether this is the first start of this build with a data folder an earlier Lite used (its monitor.duckdb or
-    /// settings.json existed). Decides whether the first run of the per-user record of confirmed server settings binds
-    /// anything (ServerHostBindings.IsFirstStartInUsedFolder).
+    /// Whether this is the first start of this build with a data folder an earlier Lite used (its monitor.duckdb or settings.json
+    /// existed). Decides whether the first run of the per-user record of confirmed server settings binds anything
+    /// (ServerHostBindings.IsFirstStartInUsedFolder).
     /// </summary>
     public static bool HadLiteDataAtStart { get; private set; }
 
@@ -88,19 +88,15 @@ public partial class App : Application
     public static string DatabasePath { get; private set; } = string.Empty;
 
     /// <summary>
-    /// Gets the per-user config directory path. Holds settings.json, schedules, and
-    /// other per-user preferences. Lives under the data root, which is deliberately a
-    /// SIBLING of the install directory rather than inside it — Velopack's in-place
-    /// update left data alone, but re-running Setup.exe deletes the install directory
-    /// outright (#1832). See <see cref="Services.DataRootMigration"/>.
+    /// Gets the per-user config directory path (settings.json, schedules, per-user preferences). It lives under the data root,
+    /// a SIBLING of the install directory, because re-running Setup.exe deletes the install directory (#1832).
+    /// See <see cref="Services.DataRootMigration"/>.
     /// </summary>
     public static string ConfigDirectory { get; private set; } = string.Empty;
 
     /// <summary>
-    /// Gets the machine-wide config directory under %ProgramData% used for files that
-    /// should be shared across Windows users on the same machine — currently just
-    /// servers.json (the list of monitored servers). Credentials remain per-user in
-    /// Windows Credential Manager.
+    /// Gets the machine-wide config directory under %ProgramData% for files shared across Windows users on the machine
+    /// (servers.json). Credentials stay per-user in Windows Credential Manager.
     /// </summary>
     public static string SharedConfigDirectory { get; private set; } = string.Empty;
 

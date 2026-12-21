@@ -15,29 +15,18 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// Step 0 of every pass (#3538 A2): stamps <see cref="AnalysisContext.Coverage"/> — how much of the
-    /// window the collector actually observed, measured from the wait-stats collection series — and,
-    /// when the window was only partly observed, emits the <see cref="WindowCoverage.FactKey"/> context
-    /// fact beside the facts it qualifies. Every rate and fraction fact below divides by this stamp.
-    /// Darling's <c>PgFactCollector.CollectObservedCoverageAsync</c> is the twin; the SQL is byte-identical
-    /// (shared dialect: <c>EXTRACT(EPOCH FROM …)</c>, <c>LAG</c>, <c>GREATEST</c>, <c>COALESCE</c>) and
-    /// <see cref="WindowCoverage"/> carries the measurement's argument, so it is not repeated here.
+    /// Step 0 of every pass (#3538 A2): stamps <see cref="AnalysisContext.Coverage"/> from the wait-stats collection series and,
+    /// when the window was only partly observed, emits the <see cref="WindowCoverage.FactKey"/> context fact.
+    /// Every rate and fraction fact below divides by this stamp. Darling's <c>PgFactCollector.CollectObservedCoverageAsync</c>
+    /// is the twin and the SQL is byte-identical. <see cref="WindowCoverage"/> carries the measurement's argument.
     ///
-    /// <para>The parameters: <c>$1..$3</c> server and window as every windowed query binds them;
-    /// <c>$4</c> the window start minus the gap policy, so the first in-window row can find its
-    /// predecessor (the <c>GREATEST</c> then clips its interval to the window); <c>$5</c> the policy
-    /// itself, <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, bound rather than inlined so
-    /// this read and the calculator that produced the deltas cannot disagree about where "observed"
-    /// ends. <c>DISTINCT collection_time</c> because a collection writes one row per wait type and the
-    /// interval belongs to the collection. The lead-in and tail gaps are finished in C# from the edge
-    /// columns, because they are about the window's edges, which the row set cannot see.</para>
+    /// <para><c>$4</c> is the window start minus the gap policy so the first in-window row finds its predecessor.
+    /// <c>$5</c> is <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, bound so this read and the delta calculator
+    /// agree where "observed" ends. The lead-in and tail gaps are finished in C# because the row set cannot see the window's edges.</para>
     ///
-    /// <para>It lives in the collector rather than in <c>AnalysisService</c> so that every path that
-    /// collects facts — the scheduled pass, <c>get_analysis_facts</c>, both windows of
-    /// <c>compare_analysis</c>, and a test handing the collector a bare context — gets the stamp before
-    /// the first division. Like the wait read it precedes, it carries no catch: this is the canary
-    /// series, and a store that cannot answer it should fail the pass loudly rather than degrade into
-    /// "unobserved", which would report a dead collector for a store that merely faulted.</para>
+    /// <para>It lives here, not in <c>AnalysisService</c>, so every path that collects facts gets the stamp before the first
+    /// division. It carries no catch: a store that cannot answer should fail the pass loudly, not degrade into "unobserved",
+    /// which would report a dead collector.</para>
     /// </summary>
     private async Task CollectObservedCoverageAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -117,11 +106,8 @@ WHERE collection_time >= $2";
     }
 
     /// <summary>
-    /// Finishes the coverage stamp from the query's row: the lead-in gap (window start to a first row
-    /// that had no predecessor) and the tail gap (last row to window end — a collector that died
-    /// mid-window leaves nothing after itself to LAG from) are edge properties of the window and are
-    /// computed here; the in-series discarded stretch comes from the query. Largest gap is the longest
-    /// of the three. Darling's <c>PgFactCollector.BuildCoverage</c> verbatim.
+    /// Finishes the coverage stamp from the query's row. The lead-in gap and the tail gap (a collector that died
+    /// mid-window leaves nothing to LAG from) are window-edge properties computed here. Darling's <c>PgFactCollector.BuildCoverage</c> verbatim.
     /// </summary>
     private static WindowCoverage BuildCoverage(
         AnalysisContext context, double nominalMs, long sampleCount, double observedSeconds,
@@ -146,23 +132,14 @@ WHERE collection_time >= $2";
     }
 
     /// <summary>
-    /// Collects wait stats facts — one Fact per significant wait type.
-    /// Value is wait_time_ms / the OBSERVED collection time in the window
-    /// (<see cref="AnalysisContext.ObservedDurationMs"/>), i.e. the fraction of the time the collector
-    /// was actually up that this wait type was being waited on — not the fraction of the nominal window
-    /// (#3538 A2). The metadata keeps <c>period_duration_ms</c> (the nominal window) and adds
-    /// <c>coverage_fraction</c>, so the divisor is recoverable as their product.
+    /// Collects one wait stats Fact per significant wait type. Value is wait_time_ms over the OBSERVED collection time
+    /// (<see cref="AnalysisContext.ObservedDurationMs"/>), not the nominal window (#3538 A2). The metadata keeps
+    /// <c>period_duration_ms</c> and <c>coverage_fraction</c>, so the divisor is their product.
     ///
-    /// <para>Read the Value with its known scale-dependence in mind: <c>delta_wait_time_ms</c> sums the
-    /// wait time of every CONCURRENT task, so a fraction above 1.0 is legal (many tasks waiting at once)
-    /// and the same 25% means different things on 4 schedulers and on 64 — a handful of parallel
-    /// queries on the big box, most of the machine on the small one. The thresholds that score it do not
-    /// yet normalise for that; documented here rather than corrected, because the correction belongs
-    /// with the threshold re-derivation (#3538 A5), not with the denominator fix.</para>
+    /// <para><c>delta_wait_time_ms</c> sums every CONCURRENT task, so a fraction above 1.0 is legal and the same 25% means
+    /// different things on 4 and 64 schedulers. The thresholds do not normalise for that (#3538 A5).</para>
     ///
-    /// <para>An unobserved window (coverage 0) emits NO wait facts: there is no time to divide by, and
-    /// a fabricated fraction of 0 would read as a quiet server. The service turns that into the
-    /// "unavailable" envelope; this method's job is only to not lie.</para>
+    /// <para>An unobserved window (coverage 0) emits no wait facts: a fabricated 0 would read as a quiet server.</para>
     /// </summary>
     private async Task CollectWaitStatsFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -231,16 +208,10 @@ ORDER BY SUM(delta_wait_time_ms) DESC";
     }
 
     /// <summary>
-    /// Collects blocking facts from blocked_process_reports.
-    /// Produces a single BLOCKING_EVENTS fact with event count, rate, and details.
-    /// Value is the busiest 4-hour sub-window's events per hour (#3871), the PG collector's shape
-    /// exactly — see <c>PgFactCollector.CollectBlockingFactsAsync</c> for the grain argument (the same
-    /// storm must not grade CRITICAL on a 4-hour pass and Information on a 24-hour one). Each bucket
-    /// divides by its OWN covered hours (#7895, <see cref="FactCollectorHelpers.PeakBucketRate"/>): its
-    /// span clipped to the window end, never more than the window's observed hours (#3538 A2's
-    /// observed-time rule), never under one hour, and the peak is the highest rate rather than the
-    /// biggest count.
-    /// DuckDB's 3-arg <c>time_bucket</c> takes the same window-start origin PG's <c>date_bin</c> does.
+    /// Collects the BLOCKING_EVENTS fact from blocked_process_reports. Value is the busiest 4-hour sub-window's events per
+    /// hour (#3871), the PG collector's shape (see <c>PgFactCollector.CollectBlockingFactsAsync</c>). Each bucket divides by
+    /// its OWN covered hours (#7895, <see cref="FactCollectorHelpers.PeakBucketRate"/>), never under one hour.
+    /// DuckDB's 3-arg <c>time_bucket</c> takes the same window-start origin as PG's <c>date_bin</c>.
     /// <c>events_per_hour</c> stays published as whole-window context.
     /// </summary>
     private async Task CollectBlockingFactsAsync(AnalysisContext context, List<Fact> facts)
@@ -338,16 +309,10 @@ FROM reports").Replace("{SCOPE}", scopeFilter);
     }
 
     /// <summary>
-    /// Collects deadlock facts from v_deadlocks, counting each stored deadlock once.
-    /// Produces a single DEADLOCKS fact with count and rate.
-    /// Value is the busiest ONE-HOUR bucket's deadlocks (#7893), the server-hour grain the scorer's (5, 20) pair
-    /// was measured on, so the same storm grades the same on a 4-hour pass and a 24-hour read; the whole-window
-    /// average dilutes a one-hour burst by however much quiet surrounds it. Buckets take the window-start origin
-    /// (DuckDB's 3-arg <c>time_bucket</c>, as the blocking peak does), and a one-hour bucket's rate per hour is its
-    /// count: one hour is also the floor the blocking peak's covered hours never drop under, so no coverage
-    /// scaling applies at this grain. <c>deadlocks_per_hour</c> stays published as the whole-window context, per
-    /// OBSERVED hour (#3538 A2). <c>period_hours</c> nominal, <c>observed_hours</c> its divisor; an unobserved
-    /// window emits no fact.
+    /// Collects the DEADLOCKS fact from v_deadlocks, counting each stored deadlock once.
+    /// Value is the busiest one-hour bucket's deadlocks (#7893), the grain the scorer's (5, 20) pair was measured on.
+    /// A one-hour bucket's rate per hour is its count, so no coverage scaling applies. <c>deadlocks_per_hour</c> stays
+    /// published as whole-window context, per OBSERVED hour (#3538 A2). An unobserved window emits no fact.
     /// </summary>
     private async Task CollectDeadlockFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -416,9 +381,8 @@ WHERE server_id = $1 AND deadlock_time >= $2 AND deadlock_time <= $3";
     }
 
     /// <summary>
-    /// Reconstructs blocking chains from blocked_process_reports (per-pair rows) and emits
-    /// one aggregate BLOCKING_CHAIN fact describing the worst chain — apex head blocker,
-    /// depth, and transitive victim count — structure the BLOCKING_EVENTS rate is blind to.
+    /// Reconstructs blocking chains from blocked_process_reports and emits one BLOCKING_CHAIN fact for the worst chain
+    /// (apex head blocker, depth, transitive victim count), which the BLOCKING_EVENTS rate cannot show.
     /// </summary>
     private async Task CollectBlockingChainFactsAsync(AnalysisContext context, List<Fact> facts)
     {
