@@ -18,13 +18,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Postgres-backed <see cref="IMuteRuleStore"/> over the V3 <c>config_mute_rules</c> table —
-/// Lite's <c>DuckDbMuteRuleStore</c> ported statement-for-statement. The shared
-/// <see cref="MuteRuleService"/> keeps the in-memory cache + matching; per its contract EVERY method
-/// here throws on failure — the mutating ones because the service catches, logs and skips the cache
-/// mutation (persist-then-cache ordering), and <see cref="LoadAllAsync"/> because an empty list is the
-/// answer "this store holds no rules" and must not also be the answer "I could not read them".
-/// Timestamps are stored naive-UTC and tagged UTC on read.
+/// Postgres-backed <see cref="IMuteRuleStore"/> over the V3 <c>config_mute_rules</c> table, Lite's
+/// <c>DuckDbMuteRuleStore</c> ported statement for statement. Every method throws on failure: the mutating ones so
+/// <see cref="MuteRuleService"/> skips the cache mutation, and <see cref="LoadAllAsync"/> because an empty list means
+/// "no rules" and must not also mean "could not read them". Timestamps are stored naive UTC and tagged UTC on read.
 /// </summary>
 public sealed class PgMuteRuleStore : IMuteRuleStore
 {
@@ -38,9 +35,8 @@ public sealed class PgMuteRuleStore : IMuteRuleStore
     }
 
     /// <summary>
-    /// A store that runs every statement on the given connection and transaction and commits nothing (#5915): a Level 2
-    /// agent change writes inside the gate's transaction, so the re-check, the change and the <c>action_done</c> journal
-    /// row are one commit.
+    /// A store that runs every statement on the given connection and transaction and commits nothing (#5915), so a Level 2
+    /// agent change, the re-check and the <c>action_done</c> journal row are one commit.
     /// </summary>
     internal PgMuteRuleStore(NpgsqlConnection connection, NpgsqlTransaction transaction)
     {
@@ -52,10 +48,9 @@ public sealed class PgMuteRuleStore : IMuteRuleStore
         PgStoreScope.OpenAsync(_postgres, _connection, _transaction, transactional: false, applicationName: StoreSessionNames.MuteRules, cancellationToken: cancellationToken);
 
     /// <summary>
-    /// Every persisted rule, newest first. A store fault propagates: the one caller that caches these rows
-    /// leaves its cache alone when this throws, and the MCP reads report the fault rather than answering
-    /// "no mute rules are configured for this store". This store carries no logger of its own for the same
-    /// reason Lite's does not — the caller that swallows the fault is the one that knows what it cost.
+    /// Every persisted rule, newest first. A store fault propagates so the caller that caches these rows keeps its cache,
+    /// and the MCP reads report the fault rather than "no mute rules are configured". No logger here: the caller that
+    /// swallows the fault knows what it cost.
     /// </summary>
     public async Task<IReadOnlyList<MuteRule>> LoadAllAsync(CancellationToken cancellationToken = default)
     {
@@ -77,9 +72,9 @@ ORDER BY created_at_utc DESC", scope.Connection, scope.Transaction) { CommandTim
     }
 
     /// <summary>
-    /// A repeating rule's zone must be one this store's PostgreSQL resolves (#7040): the fleet statement reads any other as outside
-    /// the window, so a rule saved with one would mute nothing and give no sign why. The service host's own check
-    /// (<see cref="MuteRule.TryNormalizeRecurrence"/>) cannot see the store's tzdata, which can be older than the host's.
+    /// A repeating rule's zone must be one this store's PostgreSQL resolves (#7040): the fleet statement reads any other as
+    /// outside the window, so the rule would mute nothing silently. The host's check
+    /// (<see cref="MuteRule.TryNormalizeRecurrence"/>) cannot see the store's tzdata, which can be older.
     /// </summary>
     public async Task<string?> RecurrenceRefusalAsync(MuteRule rule, CancellationToken cancellationToken = default)
     {
@@ -170,9 +165,9 @@ WHERE id = $1", scope.Connection, scope.Transaction) { CommandTimeout = DarlingA
     }
 
     /// <summary>
-    /// The Level 2 recheck (#5915): locks the stored rule <c>FOR UPDATE</c> on this store's transaction and returns the server
-    /// and metric it is scoped to now, or <c>null</c> when the id is gone. Only the gate-bound store (connection and
-    /// transaction given) holds the lock to the write; on a pooled store it would release at once.
+    /// The Level 2 recheck (#5915): locks the stored rule <c>FOR UPDATE</c> on this store's transaction and returns its
+    /// server and metric scope, or <c>null</c> when the id is gone. Only the gate-bound store (connection and transaction
+    /// given) holds the lock to the write. A pooled store would release it at once.
     /// </summary>
     internal async Task<(int? ServerId, string? MetricName)?> LockServerAndMetricAsync(string ruleId, CancellationToken cancellationToken = default)
     {

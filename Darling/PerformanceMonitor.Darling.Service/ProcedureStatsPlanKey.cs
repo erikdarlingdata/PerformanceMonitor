@@ -66,11 +66,11 @@ internal static class ProcedureStatsPlanFetchModes
 
     /// <summary>
     /// The mode a run was stamped with, read back from its <see cref="CollectorContext"/>. The stamp is the single
-    /// resolution of the knob and the capture setting for the run; the reader close and the reuse pass read it here
-    /// instead of asking again, because the store reloads the capture setting live between the stamp and the apply.
+    /// resolution of the knob and the capture setting, and the store reloads the capture setting live between stamp and
+    /// apply, so the reader close and reuse pass read it here.
     /// <list type="bullet">
-    /// <item>On: the main query left the plan out (<c>DeferPlanXmlFetch</c>), or it carries identity columns with no
-    /// plan capture at all (a gated cycle).</item>
+    /// <item>On: the main query left the plan out (<c>DeferPlanXmlFetch</c>), or it carries identity columns with no plan
+    /// capture at all (a gated cycle).</item>
     /// <item>Shadow: identity columns beside an inline plan.</item>
     /// </list>
     /// </summary>
@@ -89,14 +89,13 @@ internal static class ProcedureStatsPlanFetchModes
 
 /// <summary>
 /// The identity of one <c>procedure_stats</c> module plan (#5158), the key of its <see cref="PlanDigestCache{TKey}"/>:
-/// the server, the database the module lives in, the <c>plan_handle</c> bytes, the plan's <c>cached_time</c>, and a
-/// fingerprint of its statements read from <c>sys.dm_exec_query_stats</c>: how many there are, the latest
-/// <c>creation_time</c>, and the sum of <c>plan_generation_num</c>.
+/// the server, the database, the <c>plan_handle</c> bytes, the plan's <c>cached_time</c>, and a fingerprint of its
+/// statements from <c>sys.dm_exec_query_stats</c> (how many, the latest <c>creation_time</c>, the sum of
+/// <c>plan_generation_num</c>).
 ///
-/// <para><b>Why the fingerprint.</b> A module plan changes in place when one statement recompiles: the handle and
-/// <c>cached_time</c> stay the same while the plan text does not. A statement's recompile moves its
-/// <c>creation_time</c> and <c>plan_generation_num</c>, and a statement compiled for the first time moves the count.
-/// A key without them would send the old plan's digest for a plan that has changed.</para>
+/// <para>A module plan changes in place when one statement recompiles: the handle and <c>cached_time</c> stay while the
+/// plan text changes. A recompile moves <c>creation_time</c> and <c>plan_generation_num</c>, and a first compile moves
+/// the count. Without the fingerprint the key would send the old plan's digest for a changed plan.</para>
 ///
 /// <para>The handle compares by value, as in <see cref="QueryStatsPlanKey"/>.</para>
 /// </summary>
@@ -132,9 +131,9 @@ internal readonly record struct ProcedureStatsPlanKey(
     }
 
     /// <summary>
-    /// The key for a row, or null when the row cannot be keyed: no usable <c>plan_handle</c>, no fingerprint, or a
-    /// statement count of zero. A count of zero means no statement is visible for the handle (it aged out, or
-    /// nothing has run), so the fingerprint says nothing about the plan and the row is never cached or matched.
+    /// The key for a row, or null when it cannot be keyed: no usable <c>plan_handle</c>, no fingerprint, or a statement
+    /// count of zero. Zero means no statement is visible for the handle, so the fingerprint says nothing about the plan and
+    /// the row is never cached or matched.
     /// </summary>
     public static ProcedureStatsPlanKey? TryCreate(int serverId, ProcedureStatsCollector.Row row)
     {

@@ -12,16 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one rule that refuses Windows authentication over a connection whose server identity is not verified, held
-/// apart from the MCP caller policy so the web dashboard's add and edit routes can run it without the policy's other
-/// checks (the agent-route holds). It reads one setting's value and carries that setting's NAME, so a refusal names
-/// the key that applies: <c>mcp.allowWindowsAuthOverUnverifiedTls</c> over MCP, <c>web.allowWindowsAuthOverUnverifiedTls</c>
-/// on the web.
-///
-/// <para>"Windows authentication" here is the connector's own definition: the arm of
-/// <c>MonitoredServerConnection.BuildConnectionString</c> that sets integrated security, which is every mode that is
-/// not SQL, service principal or managed identity. "Not verified" is <c>TrustServerCertificate</c>, or an
-/// <c>EncryptMode</c> of Optional, the only mode the connector does not map to Mandatory or Strict.</para>
+/// Refuses Windows authentication over a connection whose server identity is not verified. Shared by the MCP caller
+/// policy and the web dashboard's add and edit routes. A refusal names the setting that applies:
+/// <c>mcp.allowWindowsAuthOverUnverifiedTls</c> over MCP, <c>web.allowWindowsAuthOverUnverifiedTls</c> on the web.
+/// <para>"Windows authentication" is the arm of <c>MonitoredServerConnection.BuildConnectionString</c> that sets
+/// integrated security: every mode that is not SQL, service principal or managed identity. "Not verified" is
+/// <c>TrustServerCertificate</c>, or an <c>EncryptMode</c> of Optional.</para>
 /// </summary>
 internal sealed class DarlingUnverifiedWindowsAuthScreen
 {
@@ -75,8 +71,7 @@ internal sealed class DarlingUnverifiedWindowsAuthScreen
 
     /// <summary>
     /// Moves every entry <paramref name="screen"/> refuses out of <paramref name="entries"/> and into
-    /// <paramref name="results"/> as an <c>invalid</c> row, and returns the entries that may go on. Runs before the
-    /// store is opened or a probe is made. A null screen refuses nothing.
+    /// <paramref name="results"/> as an <c>invalid</c> row, and returns the rest. A null screen refuses nothing.
     /// </summary>
     internal static List<DarlingMcpServerAdminTools.ParsedServerEntry> Screen(
         DarlingUnverifiedWindowsAuthScreen? screen,

@@ -11,14 +11,12 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The parsed <c>fetch_plan</c> command payload an <c>args_json</c> carries (the viewer builds it, the service
-/// parses it). Exactly one of the two handle modes is populated: <see cref="PlanHandle"/> for the query-grid
-/// fetch (the currently-cached plan by plan_handle, via <c>PgPlanFetcher.FetchPlanXmlAsync</c>) or
-/// <see cref="SqlHandle"/> + the statement offsets for the deadlock-graph / blocked-process fetch (those XE
-/// payloads carry only a sql_handle per executionStack frame — no plan_handle — so they need the by-sql_handle
-/// path, <c>PgPlanFetcher.FetchPlanBySqlHandleAsync</c>). Property names are camelCase to match the viewer's
-/// serialization (parsed case-insensitively). This is a pure args model + validation
-/// (<see cref="TryParse"/>) — the actual cache read is <c>PgPlanFetcher</c>'s, not duplicated here.
+/// The parsed <c>fetch_plan</c> command payload an <c>args_json</c> carries (the viewer builds it, the service parses
+/// it). Exactly one handle mode is populated: <see cref="PlanHandle"/> for the query-grid fetch
+/// (<c>PgPlanFetcher.FetchPlanXmlAsync</c>), or <see cref="SqlHandle"/> plus the statement offsets for the deadlock-graph
+/// and blocked-process fetch (those payloads carry only a sql_handle, so they need
+/// <c>PgPlanFetcher.FetchPlanBySqlHandleAsync</c>). Property names are camelCase to match the viewer and parsed
+/// case-insensitively. Args model and validation (<see cref="TryParse"/>) only.
 /// </summary>
 public sealed record PlanFetchRequest(
     string? PlanHandle,
