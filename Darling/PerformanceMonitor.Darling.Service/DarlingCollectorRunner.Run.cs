@@ -821,7 +821,7 @@ public sealed partial class DarlingCollectorRunner
                        a database whose read faults would print the previous database's split as its own, as the enumerated
                        readItem's clear of its own stamps prevents.
 
-                       #2896 moved it above the watermark read and BuildQuery, because the catch arms read the split too and a
+                       It sits above the watermark read and BuildQuery (#2896) because the catch arms read the split too and a
                        fault in the watermark read reaches them without passing a later position. This also makes
                        PerDatabasePhasesMeasured a sufficient gate on the fault path: the flag is set only from the connect's
                        finally, downstream of both this clear and the stopwatch, so a true flag means these stamps are this
@@ -1382,7 +1382,7 @@ public sealed partial class DarlingCollectorRunner
             LogEnumerationProbeFailures(definition, server, cycleProbeFailures.Failures);
 
             /* One database failing is routine (offline, mid-restore, a permissions oddity) and stays a debug-logged skip. Every
-               database failing is systemic: the run used to record SUCCESS with zero rows, which also made the XE collectors'
+               database failing is systemic and is never SUCCESS with zero rows, which would also leave the XE collectors'
                SESSION_MISSING classification (RunXeTolerantAsync, the Capture Down self-alert) unreachable on Azure. Rethrow the
                first failure so RunOneAsync classifies it. Mirrors Lite's definition runner. */
             /* #10202: or every USER database lacks the grant while master's empty answer counted as a success. */
