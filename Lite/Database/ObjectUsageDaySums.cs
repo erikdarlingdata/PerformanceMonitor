@@ -131,6 +131,34 @@ AND   collection_time >= $2 - INTERVAL '1 day'";
 
     private const string IntervalKey = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
 
+    /// <summary>Counts at most one interval that has a snapshot on the day and one on another day (#12516). The day's keys are joined to the window's
+    /// other-day rows, so the query stops at the first match and never groups the window. $4 and $5 bound the window by collection time.</summary>
+    private static readonly string StraddleSql = @"
+WITH win AS
+(
+    SELECT " + IntervalKey + @", COALESCE(interval_start_time_utc, collection_time) AS day_key
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   collection_time < $5
+),
+day_keys AS
+(
+    SELECT DISTINCT " + IntervalKey + @"
+    FROM win
+    WHERE day_key >= $2
+    AND   day_key < $3
+)
+SELECT count(*) FROM
+(
+    SELECT 1
+    FROM win AS w
+    JOIN day_keys AS d ON " + string.Join(" AND ", IntervalKey.Split(", ").Select(key => $"w.{key} IS NOT DISTINCT FROM d.{key}")) + @"
+    WHERE w.day_key < $2
+    OR    w.day_key >= $3
+    LIMIT 1
+)";
+
     /// <summary>
     /// The fingerprint of every day of a server's rows from $2 on (the window floor $2 less a day), in the form the catalog stores it, and
     /// how many rows of the day have no interval start.
@@ -522,18 +550,7 @@ AND   c.day < CAST($3 AS DATE)";
                 Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
             }
 
-            var straddle = Scalar(connection, @"
-SELECT count(*) FROM
-(
-    SELECT 1
-    FROM v_query_store_stats
-    WHERE server_id = $1
-    AND   collection_time >= $2 - INTERVAL '2 days'
-    AND   collection_time < $3 + INTERVAL '2 days'
-    GROUP BY " + IntervalKey + @"
-    HAVING count(DISTINCT CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE)) > 1
-    AND    bool_or(COALESCE(interval_start_time_utc, collection_time) >= $2 AND COALESCE(interval_start_time_utc, collection_time) < $3)
-)", serverId, dayStart, dayEnd);
+            var straddle = Scalar(connection, StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2));
 
             /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
             var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
