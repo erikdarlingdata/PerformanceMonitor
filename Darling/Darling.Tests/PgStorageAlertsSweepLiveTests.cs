@@ -265,7 +265,7 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
             Assert.Equal(1, await h.RowsAsync(Metric));
 
             /* The host rows fall out of the freshness window and the collector runs into the missing extension: no host row is read, and the standing alert is neither cleared nor re-paged. */
-            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct, "UPDATE pg_host_stats SET collection_time = collection_time - interval '3 hours' WHERE server_id = $1", ServerId);
+            await DarlingMcpTestData.AgeRowsAsync(h.Connection, h.Ct, "pg_host_stats", 180, $"server_id = {ServerId}");
             await h.CollectorRanAsync("pg_host_stats", "EXTENSION_MISSING", now.AddMinutes(-3));
             await h.Sweep();
             await h.Sweep();

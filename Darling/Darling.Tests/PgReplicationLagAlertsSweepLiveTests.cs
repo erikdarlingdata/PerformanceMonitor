@@ -96,9 +96,10 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         /// <summary>Time passing with no collector running: every stored sample and run moves back by this many minutes, and every standing alert's cooldown has run out.</summary>
         public async Task LetPassAsync(int minutes)
         {
+            /* #12356: aged by DELETE and INSERT, never UPDATE, so a row carried across UTC midnight lands in its own daily chunk. */
             foreach (var table in new[] { "pg_database_stats", "pg_replication_stats", "collection_log" })
             {
-                await DarlingMcpTestData.ExecAsync(Connection, Ct, $"UPDATE {table} SET collection_time = collection_time - make_interval(mins => $1::int)", minutes);
+                await DarlingMcpTestData.AgeRowsAsync(Connection, Ct, table, minutes);
             }
 
             var stamps = (ConcurrentDictionary<string, DateTime>)typeof(DarlingWorker)
