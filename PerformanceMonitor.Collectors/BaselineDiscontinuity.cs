@@ -16,21 +16,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// One baseline discontinuity rendered from the store (#3653 A5, the rendered-marker clause): the instant a
-/// carrier collector observed that a monitored server's identity epoch had moved and forgot the affected
-/// delta baselines, so the series on either side of <see cref="At"/> were measured against different
-/// instances or different counters and a step across it is not a change in the workload.
+/// One baseline discontinuity rendered from the store (#3653 A5): the instant a carrier collector saw a monitored server's
+/// identity epoch move and forgot the affected delta baselines, so a step across <see cref="At"/> is not a change in the workload.
 /// </summary>
-/// <param name="At">The carrier run's <c>collection_log.collection_time</c> — naive UTC in the store's frame, never converted here; each surface converts for display.</param>
+/// <param name="At">The carrier run's <c>collection_log.collection_time</c>, naive UTC in the store's frame. Each surface converts for display.</param>
 /// <param name="Reason">One word from <see cref="BaselineDiscontinuities.Reasons"/> saying what moved.</param>
-/// <param name="Detail">The account: which facts moved and to what where the store still holds them, which collector runs marked it.</param>
+/// <param name="Detail">Which facts moved and to what where the store still holds them, and which collector runs marked it.</param>
 public sealed record BaselineDiscontinuity(DateTime At, string Reason, string Detail);
 
 /// <summary>
-/// The wire shape of one entry in a trend payload's <c>discontinuities[]</c> — the same three keys on both SKUs,
-/// spelled once here so <c>get_query_duration_trend</c> on Lite and on Darling cannot name them differently.
-/// <c>at</c> is the store's naive-UTC instant printed as UTC with the trailing Z (#11487), exactly as the points'
-/// <c>time</c> beside it prints, so the two read as one frame.
+/// The wire shape of one entry in a trend payload's <c>discontinuities[]</c>, the same three keys on both SKUs. <c>at</c> is
+/// the store's naive-UTC instant printed as UTC with the trailing Z (#11487), as the points' <c>time</c> beside it prints.
 /// </summary>
 public sealed record BaselineDiscontinuityPayload(
     [property: JsonPropertyName("at")] string At,
@@ -38,60 +34,38 @@ public sealed record BaselineDiscontinuityPayload(
     [property: JsonPropertyName("detail")] string Detail);
 
 /// <summary>
-/// The read side of identity-epoch detection (#3653 A5): how a trend surface finds the discontinuities inside
-/// its window and what it says about each. <see cref="ServerEpoch"/> is the write side — a carrier collector
-/// compares the pair of facts a target reports about itself against the pair persisted under its own name,
-/// and on a change forgets the affected baselines, measures <c>identity_epoch_changes=1</c> (or the statements
-/// / postmaster sibling) onto its run's <c>collection_log</c> note through the #3161 seam, and persists the new
-/// pair with the pair it replaced beside it. Until this file the store carried all of that and no surface
-/// rendered any of it: a chart whose baselines were forgotten at 03:12 showed a flat minute and a step, and
-/// nothing on the chart, the MCP payload or the web page said the step was the instrument re-baselining rather
-/// than the workload changing.
+/// The read side of identity-epoch detection (#3653 A5): how a trend surface finds the discontinuities inside its window.
+/// <see cref="ServerEpoch"/> is the write side: a carrier collector compares the pair of facts a target reports about itself
+/// against the pair persisted under its own name, forgets the affected baselines on a change, measures
+/// <c>identity_epoch_changes=1</c> (or the statements / postmaster sibling) onto its run's <c>collection_log</c> note through
+/// the #3161 seam, and persists the new pair with the replaced one beside it.
 ///
-/// <para><b>The marker home is the <c>collection_log</c> row, and only the count survives per event.</b> Each
-/// carrier run that observed an epoch wrote <c>label=1</c> onto its row; that row's <c>collection_time</c> is
-/// WHEN, its <c>collector_name</c> is WHO, and the label is WHICH epoch (instance identity, statements, or
-/// postmaster). WHAT moved — the old and new pair — is not on the row. <c>collector_state</c> holds one pair
-/// per carrier (<see cref="ServerEpoch.IdentityStateKey"/> beside <see cref="ServerEpoch.IdentityPreviousStateKey"/>),
-/// and it describes the LATEST change only: the next epoch overwrites it. So the reason word for an identity
-/// event is derived from the pair when the pair is that event's — the carrier's most recent identity marker in
-/// the window, with the pair's <c>updated_at</c> within <see cref="PairMatchTolerance"/> of the row — and is the
-/// honest generic <see cref="IdentityReason"/> otherwise, with the detail saying why the specific word is not
-/// recoverable. Making every event's reason specific needs the pair persisted PER EVENT, which is a schema rung
-/// and is not written here; the read renders what the store holds.</para>
+/// <para><b>Only the count survives per event.</b> The <c>collection_log</c> row says WHEN (<c>collection_time</c>), WHO
+/// (<c>collector_name</c>) and WHICH epoch (the label). WHAT moved is not on the row. <c>collector_state</c> holds one pair per
+/// carrier (<see cref="ServerEpoch.IdentityStateKey"/> beside <see cref="ServerEpoch.IdentityPreviousStateKey"/>) for the LATEST
+/// change only. So an identity event's reason is derived from the pair when the pair's <c>updated_at</c> is within
+/// <see cref="PairMatchTolerance"/> of the row, and is the generic <see cref="IdentityReason"/> otherwise. A specific word for
+/// every event needs the pair persisted per event, which is a schema rung.</para>
 ///
-/// <para><b>The reason vocabulary.</b> An instance-identity epoch splits by which half of the
-/// <see cref="ServerEpoch.Stamp"/> moved under the write side's own "unknown is not different" rule: the start
-/// time alone → <see cref="RestartReason"/> (the same instance, restarted); the name alone →
-/// <see cref="RenameReason"/>; both → <see cref="FailoverReason"/> (the connection now reaches a DIFFERENT
-/// instance — an AG listener or a Multi-AZ endpoint that moved, or a registration re-pointed at another host —
-/// which is the case #3694 built the pair to catch, since a different instance has both a different name and a
-/// different start time). The statements epoch is <see cref="StatsResetReason"/> and the postmaster epoch is
-/// <see cref="PostmasterRestartReason"/>; each names its one fact, so no split is needed.</para>
+/// <para><b>Reason vocabulary.</b> An instance-identity epoch splits by which half of the <see cref="ServerEpoch.Stamp"/> moved
+/// under the write side's "unknown is not different" rule: start time alone is <see cref="RestartReason"/>, name alone is
+/// <see cref="RenameReason"/>, both is <see cref="FailoverReason"/> (a different instance, as with a moved AG listener or
+/// Multi-AZ endpoint, which #3694 built the pair to catch). The statements epoch is <see cref="StatsResetReason"/> and the
+/// postmaster epoch is <see cref="PostmasterRestartReason"/>.</para>
 ///
-/// <para><b>Two carriers, one event, one marker.</b> Both SQL Server carriers (<c>wait_stats</c> first in the
-/// order, <c>cpu_utilization</c> tenth) compare against their OWN persisted pair, so on the pass that first sees
-/// an epoch both write a marker row, seconds to minutes apart, and #3705's memo makes only the first forget.
-/// Rendering both would show one restart twice, so <see cref="Compose"/> folds same-epoch observations into
-/// one discontinuity by the rule that a carrier observes one event once: walking a family's markers in time
-/// order, an observation joins the open cluster when its collector has not yet contributed to that cluster, and
-/// opens a new one when it has. No time tolerance decides this — the gap between the two carriers is however
-/// long the eight collectors between them took, which on a heavy instance is minutes — and the rule stays
-/// right when a carrier that was disabled comes back and observes an old change late (it joins the cluster
-/// the other carrier opened, because that IS the same event). The rendered instant is the FIRST observation,
-/// which is where the forget happened; the detail names every collector run that marked it. What the rule
-/// cannot fold is a carrier that observed, failed at its store write (no pair persisted), and observed the same
-/// change again on its next run: two rows from one collector, two markers, each a true observation.</para>
+/// <para><b>Two carriers, one event, one marker.</b> Both SQL Server carriers (<c>wait_stats</c> and <c>cpu_utilization</c>)
+/// compare against their OWN persisted pair, so the pass that first sees an epoch writes two marker rows minutes apart, and
+/// #3705's memo makes only the first forget. <see cref="Compose"/> folds them by the rule that a carrier observes one event
+/// once: walking a family's markers in time order, an observation joins the open cluster when its collector has not yet
+/// contributed to it, and opens a new one when it has. No time tolerance decides this, because the gap is however long the
+/// collectors between them took. The rendered instant is the FIRST observation, where the forget happened. A carrier that
+/// failed at its store write and observed the same change again yields two markers, each a true observation.</para>
 ///
-/// <para><b>One SQL text, both stores.</b> <see cref="MarkerRowsSql"/> and <see cref="IdentityPairSql"/> are
-/// written once and executed unchanged by Npgsql against Darling's PostgreSQL store (the
-/// <c>collect,config,public</c> search path resolves the bare table names, as every other collection_log read
-/// relies on) and by DuckDB.NET against Lite's — both take positional <c>$n</c> parameters, both spell
-/// <c>LIKE</c>, <c>IN</c> and <c>timestamp</c> comparison the same way, and the two tables have the same
-/// columns on both stores (V1 / V44 and Lite's Schema.cs twins). The <c>LIKE</c> arms are a PREFILTER over the
-/// rows that carry a note at all, not the truth: <c>_</c> is a single-character wildcard, so the pattern admits
-/// a label it does not name, and <see cref="CollectorMeasurementNote.TryReadCount"/> — the grammar's own
-/// token-exact inverse — decides in C#. The pair read is skipped when no identity marker was found.</para>
+/// <para><b>One SQL text, both stores.</b> <see cref="MarkerRowsSql"/> and <see cref="IdentityPairSql"/> run unchanged under
+/// Npgsql on Darling (the <c>collect,config,public</c> search path resolves the bare table names) and DuckDB.NET on Lite. The
+/// <c>LIKE</c> arms are a PREFILTER, because <c>_</c> is a single-character wildcard and the pattern admits a label it does not
+/// name, so <see cref="CollectorMeasurementNote.TryReadCount"/>, the token-exact inverse, decides in C#. The pair read is
+/// skipped when no identity marker was found.</para>
 /// </summary>
 public static class BaselineDiscontinuities
 {
@@ -123,44 +97,29 @@ public static class BaselineDiscontinuities
     };
 
     /// <summary>
-    /// The one sentence every trend tool's description gains on both SKUs, naming the key and what a reader
-    /// should do with it. Spelled once so the sixteen descriptions (eight trend tools per SKU) cannot drift,
-    /// and pinned by the census.
-    ///
-    /// <para>Cut to the rule by #3898, because every one of those sixteen pays for each character. Each
-    /// entry's <c>detail</c> already says what moved and which family's baselines were forgotten, so the
-    /// sentence names the key, the closed <see cref="Reasons"/> vocabulary (all six words,
-    /// <see cref="IdentityReason"/> included) and what a step across a marker means.</para>
+    /// The one sentence every trend tool's description gains on both SKUs, naming the key and what a reader should do with it.
+    /// Kept short (#3898) because each of the sixteen descriptions pays for every character.
     /// </summary>
     public const string DescriptionSentence =
         " discontinuities[] lists each baseline discontinuity in the window as { at, reason, detail } (reason: restart, failover, rename, identity, stats_reset, postmaster_restart): the delta baselines were reset at that instant, so a step across it is the instrument re-baselining, not the workload changing. Empty when none.";
 
     /// <summary>
-    /// How far a carrier's persisted pair may sit from the marker row it belongs to and still be read as that
-    /// event's pair. The pair is saved by the runner and the row by the host, seconds apart on Darling (state
-    /// first, then the row at write time) and on Lite the other way round by the run's duration (the row carries
-    /// the run's START time, the state is saved after the run). Ten minutes is far past either and far short of
-    /// the next pass at which a further epoch could overwrite the pair; a pair further away than this describes
-    /// some other event and the marker takes the generic reason.
+    /// How far a carrier's persisted pair may sit from the marker row it belongs to and still be read as that event's pair.
+    /// The two are written seconds apart on Darling, and on Lite by the run's duration (the row carries the run's START time).
+    /// Ten minutes is past either and short of a further epoch overwriting the pair. A pair further away takes the generic reason.
     /// </summary>
     public static readonly TimeSpan PairMatchTolerance = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// The marker rows for one server inside a window — every <c>collection_log</c> row whose note carries one
-    /// of the three epoch labels. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> the window (naive UTC, both sides
-    /// inclusive, like every trend read beside it). Oldest first, then by collector, so <see cref="Compose"/>'s
-    /// walk is deterministic. <b>Only four collectors can write a label</b>
+    /// The marker rows for one server inside a window: every <c>collection_log</c> row whose note carries one of the three epoch
+    /// labels. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> the window (naive UTC, both sides inclusive). Oldest first, then by
+    /// collector, so <see cref="Compose"/>'s walk is deterministic. <b>Only four collectors can write a label</b>
     /// (<see cref="ServerEpoch.ObserveInstance"/> from <c>cpu_utilization</c> and <c>wait_stats</c>,
     /// <see cref="ServerEpoch.ObserveStatements"/> from <c>pg_statement_stats</c>,
-    /// <see cref="ServerEpoch.ObservePostmaster"/> from <c>pg_wait_stats</c>), so the read names them. On Darling the
-    /// collector filter lets <c>idx_collection_log_watermark</c> and the compressed chunks' <c>server_id, collector_name</c>
-    /// segments narrow the read, instead of every row of the server in the window being read and its note tested
-    /// (#8570). Lite (DuckDB) runs the same text but has no such index, only <c>(server_id, collection_time)</c>: there
-    /// the filter just narrows the rows whose note is compared. A fifth carrier must be added here. The collector
-    /// names are read from each collector's <c>Instance.Name</c> at run time (which is why this is <c>static readonly</c>,
-    /// not <c>const</c>), so a rename stays consistent. The labels are constants joined by concatenation, so a renamed
-    /// label reds the read at compile time rather than leaving it matching a token nothing writes — the
-    /// <c>EnumeratedCollectorDriver.AbandonedByNotePredicateSql</c> idiom.
+    /// <see cref="ServerEpoch.ObservePostmaster"/> from <c>pg_wait_stats</c>), so the read names them and lets
+    /// <c>idx_collection_log_watermark</c> narrow it on Darling (#8570). A fifth carrier must be added here. The names are read
+    /// from each collector's <c>Instance.Name</c> at run time (hence <c>static readonly</c>), and the labels are joined by
+    /// concatenation, so a rename fails at compile time.
     /// </summary>
     public static readonly string MarkerRowsSql =
         "SELECT collection_time, collector_name, error_message\n"
@@ -177,9 +136,8 @@ public static class BaselineDiscontinuities
         + "ORDER BY collection_time, collector_name";
 
     /// <summary>
-    /// The instance-identity pairs every carrier on one server has persisted — current beside replaced, with the
-    /// instant each was written. <c>$1</c> server_id. No collector filter: a carrier is whichever collector
-    /// declared the keys, and naming them here would be a second roster to keep in step with
+    /// The instance-identity pairs every carrier on one server has persisted, current beside replaced, with the instant each was
+    /// written. <c>$1</c> server_id. No collector filter: naming the carriers would be a second roster to keep in step with
     /// <c>CollectorStateContractTests</c>.
     /// </summary>
     public const string IdentityPairSql =
@@ -195,17 +153,12 @@ public static class BaselineDiscontinuities
     public readonly record struct StateRow(string CollectorName, string StateKey, string StateValue, DateTime UpdatedAt);
 
     /// <summary>
-    /// The rendered sentence, one spelling for the two desktop viewers and the web page, in words for a person (#7416):
-    /// <c>SQL Server restarted at 2026-09-20 03:12. Rates start over there.</c> The reason word picks what happened
-    /// (<c>restart</c>, <c>failover</c>, <c>rename</c>, <c>identity</c>, <c>stats_reset</c>, <c>postmaster_restart</c>), and a word
-    /// outside the closed vocabulary reads "Collection started again". The tool's own wording, with the reason word and the
-    /// payload's detail, stays in the MCP payload and behind the web page's "Full text" disclosure. <paramref name="displayAt"/> is the instant
-    /// ALREADY converted to the surface's display clock — this method does not know which clock a surface shows
-    /// and must not guess. <paramref name="offsetSuffix"/> is the caller's UTC offset for that instant when its
-    /// wall time happens twice in the display zone (the repeated autumn hour; <c>DisplayZone.AmbiguousOffsetSuffix</c>
-    /// answers it, #4766): it follows the time after one space, <c>SQL Server restarted at 2026-11-01 01:30 -04:00.</c>,
-    /// so the two markers a repeated hour holds read differently. <c>null</c> (the default) adds nothing; this method
-    /// takes the text and does not decide when to add it.
+    /// The rendered sentence for the two desktop viewers and the web page (#7416):
+    /// <c>SQL Server restarted at 2026-09-20 03:12. Rates start over there.</c> The reason word picks what happened, and a word
+    /// outside the closed vocabulary reads "Collection started again". <paramref name="displayAt"/> is the instant ALREADY
+    /// converted to the surface's display clock. <paramref name="offsetSuffix"/> is the caller's UTC offset when the wall time
+    /// happens twice in the display zone (<c>DisplayZone.AmbiguousOffsetSuffix</c>, #4766), so the two markers of a repeated hour
+    /// read differently. <c>null</c> adds nothing.
     /// </summary>
     public static string Sentence(DateTime displayAt, string reason, string? offsetSuffix = null)
         => WhatHappened(reason) + " at " + displayAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
@@ -239,11 +192,10 @@ public static class BaselineDiscontinuities
     }
 
     /// <summary>
-    /// Which half of the identity moved between the pair the epoch replaced and the pair it persisted — the
-    /// class remarks' split, under <see cref="ServerEpoch.IsNewEpoch"/>'s own rule that a component unknown on
-    /// either side is no evidence. <see cref="IdentityReason"/> only for a pair that agrees on every known
-    /// component, which a persisted pair cannot (it was written because <see cref="ServerEpoch.IsNewEpoch"/> was
-    /// true) unless the store's two rows are from different events.
+    /// Which half of the identity moved between the replaced pair and the persisted one, under
+    /// <see cref="ServerEpoch.IsNewEpoch"/>'s rule that a component unknown on either side is no evidence.
+    /// <see cref="IdentityReason"/> only for a pair that agrees on every known component, which means the store's two rows are
+    /// from different events.
     /// </summary>
     public static string DeriveIdentityReason(ServerEpoch.Stamp replaced, ServerEpoch.Stamp current)
     {
@@ -266,9 +218,8 @@ public static class BaselineDiscontinuities
     }
 
     /// <summary>
-    /// The discontinuities a window holds, from the marker rows and the persisted pairs the two SQL texts
-    /// returned — the whole read-side rule in one place so the three store readers (Darling's MCP and viewer
-    /// over Npgsql, Lite over DuckDB) execute SQL and nothing else. Oldest first. Empty for no rows.
+    /// The discontinuities a window holds, from the marker rows and the persisted pairs the two SQL texts returned. The whole
+    /// read-side rule lives here so the three store readers only execute SQL. Oldest first. Empty for no rows.
     /// </summary>
     public static IReadOnlyList<BaselineDiscontinuity> Compose(IReadOnlyList<MarkerRow> rows, IReadOnlyList<StateRow> state)
     {

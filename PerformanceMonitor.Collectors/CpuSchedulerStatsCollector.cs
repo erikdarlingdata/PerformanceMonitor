@@ -15,27 +15,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// CPU scheduler + workload-group + NUMA + OS-memory pressure snapshot (the Dashboard-parity port
-/// of install/17_collect_cpu_scheduler_stats.sql). A POINT-IN-TIME snapshot, not a cumulative-counter
-/// delta collector: it reads the current worker/runnable/blocked/queued task counts, worker-thread
-/// exhaustion, NUMA online/offline, and OS memory pressure directly — no delta groups (mirrors
-/// <see cref="MemoryStatsCollector"/> / <see cref="SessionStatsCollector"/>). The query aggregates
-/// sys.dm_os_schedulers (VISIBLE ONLINE) with single-row CROSS JOINs to sys.dm_os_sys_info,
-/// sys.dm_os_sys_memory, a sys.dm_os_nodes NUMA rollup, and a
-/// sys.dm_resource_governor_workload_groups rollup, plus an OUTER APPLY over sys.dm_exec_requests —
-/// collapsing to exactly one row. The pressure warnings (worker-thread exhaustion, runnable/blocked/
-/// queued, physical-memory, offline-CPU) are the Dashboard proc's own CASE expressions, kept in SQL
-/// so the stored columns are value-identical to the Dashboard table; they are CONVERT(bit, ...) so
-/// the reader gets a clean boolean. The Dashboard proc's collection_log / critical_issues logging
-/// and RAISERROR debug output are the collector framework's job and are intentionally dropped.
+/// CPU scheduler, workload-group, NUMA and OS-memory pressure snapshot (the Dashboard-parity port of
+/// install/17_collect_cpu_scheduler_stats.sql). A point-in-time snapshot with no delta groups, like
+/// <see cref="MemoryStatsCollector"/> and <see cref="SessionStatsCollector"/>. The query collapses sys.dm_os_schedulers
+/// (VISIBLE ONLINE) with single-row joins to the OS, memory, NUMA and workload-group DMVs and an OUTER APPLY over
+/// sys.dm_exec_requests into one row. The pressure warnings are the Dashboard proc's own CASE expressions kept in SQL, so the
+/// stored columns match the Dashboard table, and they are CONVERT(bit, ...) for a clean boolean. The proc's logging and RAISERROR
+/// output belong to the collector framework.
 ///
-/// <para>Does NOT apply to Azure SQL Database (edition 5): sys.dm_os_sys_memory is not exposed there
-/// (MS Learn "Applies to" omits Azure SQL DB — only SQL Server + Managed Instance), so the query
-/// would fail outright; and sys.dm_exec_requests is limited to the current connection on Azure SQL DB
-/// (VIEW SERVER STATE cannot be granted), which would make the runnable/total request counts
-/// meaningless even if the memory DMV existed. Both are documented, verified gaps — not a scope-down.
-/// Gated exactly like <see cref="MemoryPressureEventsCollector"/>. Azure SQL Managed Instance
-/// (edition 8) exposes all of these DMVs, so it collects there (AppliesTo = !IsAzureSqlDb).</para>
+/// <para>Does not apply to Azure SQL Database (edition 5): sys.dm_os_sys_memory is not exposed there, and sys.dm_exec_requests is
+/// limited to the current connection (VIEW SERVER STATE cannot be granted), so the request counts would be meaningless. Gated like
+/// <see cref="MemoryPressureEventsCollector"/>. Managed Instance (edition 8) exposes all of these DMVs (AppliesTo =
+/// !IsAzureSqlDb).</para>
 /// </summary>
 public sealed class CpuSchedulerStatsCollector : CollectorDefinitionBase<CpuSchedulerStatsCollector.Row>
 {
@@ -258,9 +249,8 @@ OPTION(RECOMPILE);";
     public override string? WatermarkColumn => null;
 
     /// <summary>
-    /// Skips Azure SQL DB: sys.dm_os_sys_memory is not exposed there and sys.dm_exec_requests is
-    /// limited to the current connection (both MS Learn-verified). Collects on SQL Server and Azure
-    /// SQL Managed Instance, which expose the full DMV set. Mirrors MemoryPressureEventsCollector.
+    /// Skips Azure SQL DB, where sys.dm_os_sys_memory is not exposed and sys.dm_exec_requests is limited to the current connection.
+    /// Collects on SQL Server and Managed Instance. Same gate as MemoryPressureEventsCollector.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzureSqlDb;
 

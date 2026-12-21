@@ -42,10 +42,9 @@ public sealed record TempDbSetupFile(
 public sealed record TempDbSchedulerCount(int Count, DateTime CollectedAt);
 
 /// <summary>
-/// The TEMPDB_FILE_SETUP fact (#8883): tempdb file layouts that cause allocation contention or uneven file use. It is built
-/// from the newest tempdb collection and the visible online scheduler count, by the same code on both products, so Lite and
-/// Darling cannot disagree about which checks a server fails. It is advisory: the scorer gives it the 0.3 config base and no
-/// alert reads it.
+/// The TEMPDB_FILE_SETUP fact (#8883): tempdb file layouts that cause allocation contention or uneven file use. Built from the
+/// newest tempdb collection and the visible online scheduler count by one piece of code for both products. Advisory: the scorer
+/// gives it the config base and no alert reads it.
 /// </summary>
 public static class TempDbFileSetup
 {
