@@ -616,11 +616,11 @@ public class PgSessionStatesCollectorDefinitionTests
         Assert.DoesNotContain("the data this read is served from", message, StringComparison.Ordinal);
     }
 
-    private static object[] CommentRow(object queryText, object maybeCut) => new object[]
+    private static object[] CommentRow(object queryText, object maybeCut, object? queryTail = null) => new object[]
     {
         1L, 7, "appdb", "app_user", "checkout-worker", "10.0.0.7", "client backend", "active", DBNull.Value, DBNull.Value,
         "SELECT", 5L, 10L, 10L, 10L, 10L, -1L, -1L, -1L, false, false, false, 3, 1, 0, 1,
-        queryText, maybeCut,
+        queryText, maybeCut, queryTail ?? DBNull.Value,
     };
 
     /// <summary>
@@ -671,6 +671,23 @@ public class PgSessionStatesCollectorDefinitionTests
         var stored = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(rows[1].CommentTags!)!;
         Assert.Equal(16, stored.Count);
         Assert.All(stored, kv => Assert.True(kv.Key.Length <= 128 && kv.Value.Length == 128));
+    }
+
+    /// <summary>
+    /// #12363: a statement over 2048 characters arrives as its first 1024 characters and its last 1024 in separate columns. The leading comment is read
+    /// from the head and the trailing one from the tail, and a comment cut by either end is never joined across the gap into a tag.
+    /// </summary>
+    [Fact]
+    public async Task ABoundedStatement_ReadsTheLeadingCommentFromTheHeadAndTheTrailingFromTheTail()
+    {
+        var reader = new FakeCollectorDataReader(
+            CommentRow("/* app:web */ SELECT 1 /* x='cut", false, "off' */ FROM t /* action='show' */"),
+            CommentRow("SELECT 1 /* ", false, "...*/ /* app:late */"));
+
+        var rows = await PgSessionStatesCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
+
+        Assert.Equal("""{"app":"web","action":"show"}""", rows[0].CommentTags);
+        Assert.Equal("""{"app":"late"}""", rows[1].CommentTags);
     }
 
     /// <summary>#12363: the new columns are the last two payload values, a jsonb document and the flag, written in column order.</summary>

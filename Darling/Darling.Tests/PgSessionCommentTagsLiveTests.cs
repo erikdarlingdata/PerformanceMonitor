@@ -187,4 +187,45 @@ public sealed class PgSessionCommentTagsLiveTests
             Assert.Equal("comment_postgres_only", refusedDry.RootElement.GetProperty("refusal").GetString());
         });
     }
+
+    /// <summary>
+    /// The collector bounds the statement text on the monitored server (#12363): a 10 kB statement with a leading and a trailing sqlcommenter
+    /// comment still gives both tags, the head column is at most 1024 characters and the tail column at most 1024, a short statement comes back
+    /// whole, a statement with no comment opener comes back NULL, and a redacted row hands over nothing. The expressions are the collector's own
+    /// constants, evaluated on a real server over a stand-in for pg_stat_activity.
+    /// </summary>
+    [Fact]
+    public async Task TheCollectorBoundsTheStatementText_AndAHugeStatementStillGivesBothTags()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the comment tag pins.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var source = NpgsqlDataSource.Create(ConnectionString!);
+
+        async Task<(string? Head, string? Tail)> ReturnedAsync(string query, string backendType = "client backend")
+        {
+            await using var command = source.CreateCommand(
+                $"SELECT {PgSessionStatesCollector.QueryTextSql}, {PgSessionStatesCollector.QueryTailSql} "
+                + "FROM (SELECT @backend AS backend_type, @query AS query) AS a");
+            command.Parameters.AddWithValue("backend", backendType);
+            command.Parameters.AddWithValue("query", query);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+        }
+
+        var huge = "/* app:billing */ SELECT " + string.Join(", ", Enumerable.Range(0, 1200).Select(i => "col" + i))
+            + " FROM invoices /*controller='orders',route='%2Fcart'*/;";
+        Assert.True(huge.Length > 10_000);
+        var (head, tail) = await ReturnedAsync(huge);
+        Assert.NotNull(head);
+        Assert.NotNull(tail);
+        Assert.True(head!.Length <= 1024 && tail!.Length <= 1024);
+        Assert.Equal("""{"app":"billing","controller":"orders","route":"/cart"}""", PgQueryComment.TagsJson(head, tail));
+
+        var shortText = "/* app:web */ SELECT 1";
+        Assert.Equal((shortText, (string?)null), await ReturnedAsync(shortText));
+        Assert.Equal((null, null), await ReturnedAsync("SELECT " + new string('x', 10_000)));
+        Assert.Equal((null, null), await ReturnedAsync(huge, "autovacuum worker"));
+        Assert.Equal((null, null), await ReturnedAsync("<insufficient privilege>"));
+    }
 }

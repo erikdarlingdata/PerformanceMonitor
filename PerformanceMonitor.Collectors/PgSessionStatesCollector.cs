@@ -174,6 +174,14 @@ public sealed class PgSessionStatesCollector : PostgresCollectorDefinitionBase<P
         string? CommentTags = null,
         bool? CommentMaybeCut = null);
 
+    /* #12363: the bounded statement text, as two select expressions over the pg_stat_activity alias <c>a</c>. Kept as constants so a live test
+       runs the very text the collector sends. The comment above their use in BuildQueryText says why the text is bounded. */
+    internal const string QueryTextSql = @"CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>' AND strpos(a.query, '/*') > 0
+             THEN CASE WHEN length(a.query) > 2048 THEN left(a.query, 1024) ELSE a.query END END";
+
+    internal const string QueryTailSql = @"CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>' AND strpos(a.query, '/*') > 0
+             THEN CASE WHEN length(a.query) > 2048 THEN right(a.query, 1024) END END";
+
     /* The synthetic backend identity is the same construction pg_blocking uses, for the same reason: a pid is
        reused, so on a busy instance a history keyed on pid alone silently merges two different backends
        inside one retention window. backend_start disambiguates. Sharing the construction is the point — the
@@ -286,10 +294,15 @@ WITH activity AS
         " + /* #12363: the statement text, read only so the collector can parse the tags an application writes into its comment, and
            never stored: ReadAsync keeps the parsed pairs and drops the text (the V86 rule that this table holds no query text stands).
            Only a client backend's own readable statement is returned, so a redacted row and a background process hand over nothing.
+           The text is bounded here, on the monitored server, because a target with a raised track_activity_query_size (4 to 32 kB is common
+           for ORMs) and hundreds of sessions would otherwise send megabytes on every sample. A statement with no comment opener returns NULL.
+           One with an opener returns the whole text up to 2048 characters, and above that its first 1024 characters in query_text and its
+           last 1024 in query_tail, two columns so the parser reads the leading comment from the head and the trailing one from the tail and
+           never joins a comment across the cut. A comment longer than 1024 characters is not a tag comment, so losing it costs nothing.
            pg_stat_activity.query is cut at track_activity_query_size minus one byte, and a multibyte character clipped at the cut leaves
            up to three bytes fewer, so a text that long may have lost a trailing comment. The flag says so, and the read counts it. */ $@"
-        CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>'
-             THEN a.query END                                   AS query_text,
+        {QueryTextSql}                                          AS query_text,
+        {QueryTailSql}                                          AS query_tail,
         CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>'
              THEN octet_length(a.query) >= (SELECT setting::int FROM pg_settings WHERE name = 'track_activity_query_size') - 4 END
                                                                 AS comment_maybe_cut
@@ -416,7 +429,8 @@ SELECT
     f.idle_in_transaction_sessions,
     f.reportable_sessions,
     f.query_text,
-    f.comment_maybe_cut
+    f.comment_maybe_cut,
+    f.query_tail
 FROM filtered AS f
 " + /* Worst first, so the row cap keeps the findings and discards the routine. Horizon holders lead because they
    are the only rows carrying a proven causal claim; then the longest-held transactions. */ $@"
@@ -524,7 +538,7 @@ LIMIT {MaxRowsPerCapture}";
                 IdleInTransactionSessions: reader.IsDBNull(24) ? 0 : reader.GetInt32(24),
                 ReportableSessions: reader.IsDBNull(25) ? 0 : reader.GetInt32(25),
                 /* The text is read, parsed and dropped here: only the parsed pairs reach the Row. A reader of the older 26-column shape has none. */
-                CommentTags: reader.FieldCount > 26 && !reader.IsDBNull(26) ? PgQueryComment.TagsJson(reader.GetString(26)) : null,
+                CommentTags: reader.FieldCount > 26 && !reader.IsDBNull(26) ? PgQueryComment.TagsJson(reader.GetString(26), reader.FieldCount > 28 && !reader.IsDBNull(28) ? reader.GetString(28) : null) : null,
                 CommentMaybeCut: reader.FieldCount > 27 && !reader.IsDBNull(27) ? reader.GetBoolean(27) : null));
         }
 

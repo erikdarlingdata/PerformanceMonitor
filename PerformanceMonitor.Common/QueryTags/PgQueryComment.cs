@@ -110,28 +110,35 @@ public static class PgQueryComment
     /// and the first value of a repeated key wins. At most <see cref="StoredMaxPairs"/> keys, each key and value cut to
     /// <see cref="StoredMaxLength"/> characters. Only the parsed pairs leave this method: the statement text is never kept.
     /// </summary>
-    public static string? TagsJson(string? text)
+    public static string? TagsJson(string? text) => TagsJson(text, null);
+
+    /// <summary>
+    /// The same, for a statement the collector bounded to its first and last characters (#12363): <paramref name="head"/> holds the start,
+    /// where the leading comment is read, and <paramref name="tail"/> the end, where the trailing one is read. The two are separate strings so a
+    /// comment is never read across the cut. A null <paramref name="tail"/> means <paramref name="head"/> is the whole statement.
+    /// </summary>
+    public static string? TagsJson(string? head, string? tail)
     {
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(head))
         {
             return null;
         }
 
         var pairs = new List<KeyValuePair<string, string>>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var open = text.IndexOf("/*", StringComparison.Ordinal);
-        var firstClose = open < 0 ? -1 : text.IndexOf("*/", open + 2, StringComparison.Ordinal);
+        var open = head.IndexOf("/*", StringComparison.Ordinal);
+        var firstClose = open < 0 ? -1 : head.IndexOf("*/", open + 2, StringComparison.Ordinal);
         if (firstClose >= 0)
         {
-            ParseBody(text.Substring(open + 2, firstClose - open - 2), pairs, seen, StoredMaxPairs);
+            ParseBody(head.Substring(open + 2, firstClose - open - 2), pairs, seen, StoredMaxPairs);
         }
 
-        var trimmed = text.TrimEnd(' ', '\t', '\r', '\n', ';');
+        var trimmed = (tail ?? head).TrimEnd(' ', '\t', '\r', '\n', ';');
         if (trimmed.EndsWith("*/", StringComparison.Ordinal))
         {
             var lastClose = trimmed.Length - 2;
             var lastOpen = lastClose > 0 ? trimmed.LastIndexOf("/*", lastClose - 1, StringComparison.Ordinal) : -1;
-            if (lastOpen >= 0 && lastOpen != open)
+            if (lastOpen >= 0 && (tail != null || lastOpen != open))
             {
                 ParseBody(trimmed.Substring(lastOpen + 2, lastClose - lastOpen - 2), pairs, seen, StoredMaxPairs);
             }
