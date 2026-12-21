@@ -32,7 +32,7 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.16" />
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
     <!-- #8784: parses Query Store statement text for the view usage read (PerformanceMonitor.Analysis). MIT. -->
     <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
     <!-- #5943: the test projects (see BannedSymbols.txt beside each test csproj). #10270: the product projects that open PostgreSQL (Darling/BannedSymbols.txt). -->
