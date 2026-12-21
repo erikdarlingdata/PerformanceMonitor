@@ -35,7 +35,7 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
 
     /// <summary>Seeds statement rows every 20 minutes from <paramref name="statementsFrom"/> to three hours ago and one I/O row per database at <paramref name="ioFrom"/>, then refreshes the hourly rollups.</summary>
     private static async Task<(JsonDocument Finops, JsonDocument CpuByDatabase, DateTime StatementsFrom, DateTime IoFrom)> ReadAsync(
-        double statementsFromHoursBack, double ioFromHoursBack, CancellationToken ct, RollupFill fill = RollupFill.Legacy, string view = "database_resources", int hours = Hours)
+        double statementsFromHoursBack, double ioFromHoursBack, CancellationToken ct, RollupFill fill = RollupFill.Legacy, string view = "database_resources", int hours = Hours, double? ioRollupFromHoursBack = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live database_resources window tests.");
@@ -84,8 +84,11 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
         if (fill == RollupFill.Legacy)
         {
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-            await RefreshAsync(connection, [TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView],
+            await RefreshAsync(connection, [TimescaleSupport.QueryStatsDbHourlyView, TimescaleSupport.QueryStatsHourlyView],
                 statementsFrom.AddHours(-2), top.AddHours(-2), ct);
+            /* #12399: a young io hourly rollup holds only the hours from its own floor, so raw still holds the hours before it. */
+            await RefreshAsync(connection, [TimescaleSupport.QueryStatsIoHourlyView],
+                ioRollupFromHoursBack is double young ? now.AddHours(-young) : statementsFrom.AddHours(-2), top.AddHours(-2), ct);
         }
         else
         {
@@ -132,12 +135,12 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
     /// <summary>
     /// #12399: at 168 hours the hourly rollup answers whole hours, so the reply names the first hour it served and the last hour the rollup built,
     /// the same ones get_cpu_by_database names for the same window, and effective_start is the first served hour and not the request instant.
+    /// high_impact is not here: its hourly reader reads raw rows at both edges, so it names no hourly edge (see the next test).
     /// </summary>
-    [Theory]
-    [InlineData("database_resources")]
-    [InlineData("high_impact")]
-    public async Task AtAHundredSixtyEightHours_TheReplyNamesTheFirstServedHour_AndTheLastMaterializedHour(string view)
+    [Fact]
+    public async Task AtAHundredSixtyEightHours_TheReplyNamesTheFirstServedHour_AndTheLastMaterializedHour()
     {
+        const string view = "database_resources";
         var ct = TestContext.Current.CancellationToken;
         var (finops, cpu, _, _) = await ReadAsync(statementsFromHoursBack: Hours - 1, ioFromHoursBack: Hours - 1, ct, view: view);
         using (finops)
@@ -156,6 +159,44 @@ public sealed class FinOpsDatabaseResourcesWindowLiveTests
             Assert.NotEqual(JsonValueKind.Null, root.GetProperty("start_dropped_from").ValueKind);
             Assert.False(root.GetProperty("end_hour_counted_whole").GetBoolean());
             Assert.Contains(built, root.GetProperty("window_edges_note").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// #12399 review: high_impact's hourly reader sums the rollup for the whole hours and raw rows for the partial first hour, the hours before a
+    /// rollup younger than the window, and the hours after its ceiling. The figures hold every seeded row, so the reply must not say the start
+    /// was dropped: no <c>served_start</c> or <c>start_dropped_from</c>, and <c>effective_start</c> is not later than the first raw row.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(100.0)]
+    public async Task HighImpact_CountsTheRawRowsAtItsStart_AndDoesNotSayThemDropped(double? ioRollupFromHoursBack)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        /* The first raw row is one minute before the window's first whole hour, so it sits in the partial first hour. */
+        var probe = DateTime.UtcNow.AddHours(-Hours).AddMinutes(3);
+        var firstWholeHour = probe.Minute == 0 && probe.Second == 0 ? probe : new DateTime(probe.Year, probe.Month, probe.Day, probe.Hour, 0, 0, DateTimeKind.Utc).AddHours(1);
+        var statementsFromHoursBack = (DateTime.UtcNow - firstWholeHour.AddMinutes(-1)).TotalHours;
+        var (finops, _, statementsFrom, _) = await ReadAsync(statementsFromHoursBack, ioFromHoursBack: Hours - 1, ct, view: "high_impact", ioRollupFromHoursBack: ioRollupFromHoursBack);
+        using (finops)
+        {
+            var root = finops.RootElement;
+            Assert.Equal("high_impact", root.GetProperty("view").GetString());
+            Assert.Contains("hourly", root.GetProperty("limit_note").GetString(), StringComparison.OrdinalIgnoreCase);
+            /* Every seeded row of each hash is in the total: the rows of the partial first hour and of the hours before a young floor are raw. */
+            var nowUtc = DateTime.UtcNow;
+            var top = new DateTime(nowUtc.Year, nowUtc.Month, nowUtc.Day, nowUtc.Hour, 0, 0, DateTimeKind.Unspecified);
+            var seeded = (long)((top.AddHours(-3) - statementsFrom).TotalMinutes / 20);
+            var rowsPerHash = root.GetProperty("rows").EnumerateArray().ToDictionary(r => r.GetProperty("query_hash").GetString()!, r => r.GetProperty("total_executions").GetInt64());
+            Assert.Equal(2, rowsPerHash.Count);
+            Assert.All(rowsPerHash.Values, executions => Assert.Equal(0, executions % 3));
+            Assert.All(rowsPerHash.Values, executions => Assert.InRange(executions / 3, seeded - 3, seeded + 3));
+            Assert.False(root.TryGetProperty("served_start", out _));
+            Assert.False(root.TryGetProperty("start_dropped_from", out _));
+            Assert.False(root.TryGetProperty("materialized_to", out _));
+            Assert.False(root.TryGetProperty("end_hour_counted_whole", out _));
+            Assert.False(root.TryGetProperty("window_edges_note", out _));
+            Assert.True(Start(root) <= statementsFrom.AddMinutes(1), $"effective_start {Start(root):O} is past the first raw row {statementsFrom:O}");
         }
     }
 
