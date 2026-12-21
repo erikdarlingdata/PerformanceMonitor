@@ -168,12 +168,29 @@ WHERE NOT EXISTS (
     SELECT 1 FROM {KeylessTable} AS d
     WHERE d.alert_time = p.alert_time AND d.server_id = p.server_id AND d.metric_name = p.metric_name)";
         }
+        else if (ObjectUsageDaySums.AllTables.Contains(table))
+        {
+            /* No primary key: a day (or text hash) already present is the live, newer one. A day build writes its catalog row last, and only while
+               the day's fingerprint and the archive generation are unchanged, so a catalog row vouches for every slice of its day (#12496). */
+            var present = table == ObjectUsageDaySums.TextDimTable ? "d.text_hash = p.text_hash" : "d.server_id = p.server_id AND d.day = p.day";
+            cmd.CommandText = $"INSERT INTO {table} BY NAME SELECT p.* FROM read_parquet('{escaped}') AS p WHERE NOT EXISTS (SELECT 1 FROM {table} AS d WHERE {present})";
+        }
         else
         {
             cmd.CommandText = $"INSERT OR IGNORE INTO {table} BY NAME SELECT * FROM read_parquet('{escaped}')";
         }
         await cmd.ExecuteNonQueryAsync();
     }
+
+    /// <summary>The tables in restore order: the day-sums catalog after the tables it vouches for (#12496), whatever order the caller holds them in.</summary>
+    internal static IEnumerable<string> CatalogLast(IEnumerable<string> tables)
+    {
+        var all = tables.ToList();
+        return all.Where(t => t != ObjectUsageDaySums.CatalogTable).Concat(all.Where(t => t == ObjectUsageDaySums.CatalogTable));
+    }
+
+    /// <summary>True for a day-sums table the catalog vouches for: the catalog is restored only while every one of them is back.</summary>
+    internal static bool IsCatalogSource(string table) => table != ObjectUsageDaySums.CatalogTable && ObjectUsageDaySums.AllTables.Contains(table);
 }
 
 /// <summary>A user-initiated write was refused because a restore of that table's saved rows is pending.</summary>

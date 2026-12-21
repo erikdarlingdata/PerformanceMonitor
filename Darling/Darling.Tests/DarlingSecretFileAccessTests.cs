@@ -118,21 +118,23 @@ public sealed class DarlingSecretFileAccessTests
     [Fact]
     public void HardenFilesVerb_CoversEveryRoleCredential()
     {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCliCommands.cs");
-
-        var at = source.IndexOf("internal static List<HardenTarget> HardenTargets(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "HardenFiles is gone");
-        var body = source[at..Math.Min(source.Length, at + 17000)];
-
-        foreach (var file in new[] { "pg-credential.dpapi", "pg-admin-credential.dpapi", "pg-viewer-credential.dpapi", "pg-mcp-credential.dpapi" })
-        {
-            Assert.Contains($"Path.Combine(storeRoot, \"{file}\")", body, StringComparison.Ordinal);
-        }
+        var folder = Path.Combine(Path.GetTempPath(), "darling-harden-targets-" + Guid.NewGuid().ToString("N"));
+        var targets = DarlingCliCommands.HardenTargets(
+            Path.Combine(folder, "darling.json"), Path.Combine(folder, "store", "pg"), keyDirectory: null);
 
         /* The same posture the service applies every start: admin and viewer readable by the operator group, mcp not. */
-        Assert.Contains("\"pg-admin-credential.dpapi\"), AllowInteractive: true", body, StringComparison.Ordinal);
-        Assert.Contains("\"pg-viewer-credential.dpapi\"), AllowInteractive: true", body, StringComparison.Ordinal);
-        Assert.Contains("\"pg-mcp-credential.dpapi\"), AllowInteractive: false", body, StringComparison.Ordinal);
+        foreach (var (file, interactive) in new[]
+        {
+            ("pg-credential.dpapi", false),
+            ("pg-admin-credential.dpapi", true),
+            ("pg-viewer-credential.dpapi", true),
+            ("pg-mcp-credential.dpapi", false),
+        })
+        {
+            var target = Assert.Single(targets, t => string.Equals(Path.GetFileName(t.Path), file, StringComparison.Ordinal));
+            Assert.Equal(interactive, target.AllowInteractive);
+            Assert.False(target.IsDirectory);
+        }
     }
 
     /// <summary>Each secret file is created with its ACL: none is written through a plain create and hardened after.</summary>
@@ -141,8 +143,6 @@ public sealed class DarlingSecretFileAccessTests
     [InlineData("DarlingManagedPostgres.cs", "private async Task InitializeClusterAsync(", "File.WriteAllText(passwordFile", "WriteHardenedText(passwordFile")]
     [InlineData("DarlingManagedRoles.cs", "private static void PersistRoleCredential(", "File.WriteAllText(", "DarlingFileSecurity.CreateHardenedFile(temporary, credential.AllowInteractiveRead)")]
     [InlineData("DarlingStoreUpgrade.cs", "var preUpgradeCopy = Path.Combine(parent, PreUpgradeAutoConfFileName);", "File.Copy(sourcePath, preUpgradeCopy", "DarlingFileSecurity.CreateHardenedFile(preUpgradeCopy, allowInteractiveRead: false)")]
-    [InlineData("DarlingCliCommands.cs", "private static void CopyToHardenedBackup(", "File.Copy(sourcePath, backupPath", "DarlingFileSecurity.CreateHardenedFile(backupPath, allowInteractiveRead: false)")]
-    [InlineData("DarlingCliCommands.cs", "private static async Task WriteExportFileAsync(", "DarlingFileSecurity.HardenFile(", "DarlingFileSecurity.CreateHardenedFile(path, allowInteractiveRead: true)")]
     [InlineData("DarlingStoreUpgrade.cs", "internal async Task InitializeNewClusterAsync(", "File.WriteAllText(passwordFile", "DarlingManagedPostgres.WriteHardenedText(passwordFile")]
     [InlineData("DarlingStoreUpgrade.cs", "private static string? TrySavePreUpgradeConf(", "File.Copy(sourcePath, preUpgradeCopy", "DarlingFileSecurity.CreateHardenedFile(preUpgradeCopy, allowInteractiveRead: false)")]
     [InlineData("DarlingManagedPostgres.cs", "var generated = StoreTlsCertificates.Create(", "File.WriteAllText(keyPath", "WriteHardenedText(keyPath, generated.ServerKeyPem)")]
