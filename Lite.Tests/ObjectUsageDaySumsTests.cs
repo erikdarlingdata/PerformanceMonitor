@@ -576,6 +576,80 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// A snapshot of a day arrives after the day's statements slice: the catalog slice finds rows that no longer match the first slice's
+    /// fingerprint, so the pass writes no catalog row and does not count the day, the reads take the day from its rows, and the next pass builds it.
+    /// </summary>
+    [Fact]
+    public async Task ADayWhoseRowsMovedAfterItsStatementsSlice_GetsNoCatalogRow_AndTheNextPassBuildsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await InitStoreAsync();
+        var store = _store!;
+        using (store.AcquireReadLock())
+        using (var c = store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+
+        /* Newest first: the first statements slice is the newest day's, and the late snapshot adds an execution count to one of its intervals. */
+        var movedDay = _today.AddDays(-1);
+        var moved = false;
+        var built = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 3, nowUtc: _today.AddHours(12), cancellationToken: ct,
+            afterStep: step =>
+            {
+                if (step == "day statements" && !moved)
+                {
+                    using (store.AcquireReadLock())
+                    using (var c = store.CreateConnection())
+                    {
+                        c.Open();
+                        Snapshot(c, movedDay.AddHours(3).AddMinutes(55), movedDay.AddHours(3), "Sales", 1, 103, 40, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+                    }
+
+                    moved = true;
+                }
+            });
+
+        Assert.True(moved, "the late snapshot was never written, so the pass proves nothing");
+        Assert.Equal(0L, CatalogRowsOf(movedDay));
+        Assert.Equal(2, built);
+
+        var service = new LocalDataService(store);
+        var start = _today.AddDays(-6).AddHours(12);
+        var expectedAfterFirstPass = new[] { DateOnly.FromDateTime(_today.AddDays(-3)), DateOnly.FromDateTime(_today.AddDays(-2)) };
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(expectedAfterFirstPass, plan.SummedDays.OrderBy(d => d).ToArray());
+        }
+
+        var rebuilt = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 1, nowUtc: _today.AddHours(12), cancellationToken: ct);
+        Assert.Equal(1, rebuilt);
+        Assert.Equal(1L, CatalogRowsOf(movedDay));
+
+        var expectedAfterSecondPass = new[] { DateOnly.FromDateTime(_today.AddDays(-3)), DateOnly.FromDateTime(_today.AddDays(-2)), DateOnly.FromDateTime(movedDay) };
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(expectedAfterSecondPass, plan.SummedDays.OrderBy(d => d).ToArray());
+        }
+    }
+
+    private long CatalogRowsOf(DateTime day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            return RowCount(c, "SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", day);
+        }
+    }
+
     private static long RowCount(DuckDBConnection connection, string sql, DateTime day)
     {
         using var command = connection.CreateCommand();
