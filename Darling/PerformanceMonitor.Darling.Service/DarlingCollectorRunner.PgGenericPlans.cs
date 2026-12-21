@@ -20,7 +20,7 @@ public sealed partial class DarlingCollectorRunner
 {
     /// <summary>
     /// #12361: <c>pg_plan_capture</c> as the dispatch runs it: the log phase, then the estimated-plan phase (<see cref="PgGenericPlanPhase"/>).
-    /// The estimated plans are for the target whose log gives no plan (auto_explain not loaded, an unreadable log), so the phase runs whatever the
+    /// The phase runs only where the server's <c>estimated_plans_enabled</c> is on. The estimated plans are for the target whose log gives no plan (auto_explain not loaded, an unreadable log), so the phase runs whatever the
     /// log phase returned or threw, and a log phase fault is rethrown unchanged afterwards: the run's status word stays the log phase's, the
     /// estimated plans never turn a precondition into success, and a failed estimated phase never turns a success into an error.
     ///
@@ -44,9 +44,12 @@ public sealed partial class DarlingCollectorRunner
         string? note = null;
         try
         {
+            /* The phase plans statement texts a database user chose, which can run that user's functions as the hypothetical-index login, so it runs
+               only on a server whose operator turned it on (edit_server estimated_plans_enabled, off by default). Off: no read, no note. */
             var outcome = await PgGenericPlanPhase.RunAsync(
                 _postgres,
                 server.ServerId,
+                server.Config.EstimatedPlansEnabled,
                 server.Target.PostgresMajorVersion,
                 database => HypotheticalIndexLogin.Resolve(server.Config, server.ConnectionString, database),
                 PgGenericPlanPhase.StoreWriter(_postgres, _logger, server.ServerId, server.StorageName),

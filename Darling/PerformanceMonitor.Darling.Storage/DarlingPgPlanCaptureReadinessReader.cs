@@ -136,6 +136,20 @@ public static class DarlingPgPlanCaptureReadinessReader
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime time ? DateTime.SpecifyKind(time, DateTimeKind.Utc) : null;
     }
 
+    /// <summary>#12361: the server's per-server switch for estimated plans (<c>config_monitored_servers.estimated_plans_enabled</c>). False for a server with no row.</summary>
+    public const string EstimatedPlansEnabledSql = "SELECT estimated_plans_enabled FROM config_monitored_servers WHERE server_id = $1";
+
+    public static async Task<bool> GetEstimatedPlansEnabledAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(EstimatedPlansEnabledSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     public static async Task<List<PgPlanCaptureReadinessRow>> GetPgPlanCaptureReadinessAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)

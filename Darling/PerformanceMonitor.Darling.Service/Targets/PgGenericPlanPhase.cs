@@ -136,13 +136,14 @@ internal static class PgGenericPlanPhase
     }
 
     /// <summary>
-    /// One pass. Null when the pass is not due or not offered (below PostgreSQL 16, or a generic plan stored inside <see cref="Interval"/>), so
+    /// One pass. Null when the pass is not due or not offered (the server's switch is off, below PostgreSQL 16, or a generic plan stored inside <see cref="Interval"/>), so
     /// the run's note says nothing; otherwise the counts. <paramref name="resolveLogin"/> maps a database name to the login's connection string or
     /// a refusal. <paramref name="write"/> stores the rows with <c>plan_source = 'generic'</c>.
     /// </summary>
     internal static async Task<Outcome?> RunAsync(
         NpgsqlDataSource store,
         int serverId,
+        bool enabled,
         int postgresMajorVersion,
         Func<string?, (string? ConnectionString, string? Refusal)> resolveLogin,
         Func<IReadOnlyList<PgPlanCaptureCollector.Row>, CancellationToken, Task<int>> write,
@@ -151,7 +152,8 @@ internal static class PgGenericPlanPhase
         TimeSpan budget,
         CancellationToken cancellationToken)
     {
-        if (postgresMajorVersion < MinimumPostgresMajor)
+        /* Off until the server's operator turns it on (estimated_plans_enabled): planning runs functions the database's users wrote. */
+        if (!enabled || postgresMajorVersion < MinimumPostgresMajor)
         {
             return null;
         }

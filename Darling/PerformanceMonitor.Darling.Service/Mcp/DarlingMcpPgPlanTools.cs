@@ -587,8 +587,9 @@ public sealed class DarlingMcpPgPlanTools
             };
             var (postgresMajor, _) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
             var lastGeneric = await DarlingPgPlanCaptureReadinessReader.GetLastGenericPlanTimeAsync(postgres, resolved.ServerId, cancellationToken);
+            var estimatedEnabled = await DarlingPgPlanCaptureReadinessReader.GetEstimatedPlansEnabledAsync(postgres, resolved.ServerId, cancellationToken);
             return BuildReadinessJson(
-                resolved.DisplayName, hours_back, rows, limit, stamp.captured_at, stamp.age_seconds, EstimatedPlansStatus(postgresMajor, lastGeneric));
+                resolved.DisplayName, hours_back, rows, limit, stamp.captured_at, stamp.age_seconds, EstimatedPlansStatus(postgresMajor, lastGeneric, estimatedEnabled));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -725,18 +726,19 @@ public sealed class DarlingMcpPgPlanTools
 
     /// <summary>
     /// #12361: the <c>estimated_plans</c> object of the readiness read. Estimated plans need EXPLAIN (GENERIC_PLAN), which PostgreSQL 16 added, so
-    /// below 16 they are not offered and the reason says why. <c>last_planned_at</c> is the newest stored estimated plan, null when none was stored.
+    /// below 16 they are not offered and the reason says why. On 16 or later they are offered only where the server's <c>estimated_plans_enabled</c> is on
+    /// (off by default, and the reason names the edit_server switch). <c>last_planned_at</c> is the newest stored estimated plan, null when none was stored.
     /// A server whose version is not stored is not claimed to offer them.
     /// </summary>
-    internal static object EstimatedPlansStatus(int? postgresMajorVersion, DateTime? lastPlannedAtUtc)
+    internal static object EstimatedPlansStatus(int? postgresMajorVersion, DateTime? lastPlannedAtUtc, bool enabled)
     {
         var major = postgresMajorVersion ?? 0;
-        var offered = major >= 16;
+        var offered = major >= 16 && enabled;
         return new
         {
             offered,
-            reason = offered
-                ? null
+            reason = major >= 16
+                ? (enabled ? null : "off: turn it on per server with edit_server estimated_plans_enabled=true")
                 : major > 0
                     ? "estimated plans need PostgreSQL 16 (EXPLAIN GENERIC_PLAN)"
                     : "the server's PostgreSQL version is not known yet",

@@ -2909,7 +2909,7 @@ SELECT name, host, database, auth, username, encrypted_password, encrypt_mode, t
        read_only_intent, multi_subnet_failover, excluded_databases, monthly_cost_usd, alert_delivery_mode_override,
        engine, port, server_id, plan_force_bot_enabled, remediation_username, remediation_encrypted_password,
        aws_role_arn, aws_external_id, hypothetical_index_username, hypothetical_index_encrypted_password,
-       query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id
+       query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id, estimated_plans_enabled
 FROM config_monitored_servers WHERE is_enabled = TRUE OR $1
 ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         /* Only a caller that hands in a set (--set-login-password, #9689) gets the disabled rows, and its set names them. The
@@ -3104,6 +3104,8 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             XeSessionDatabases = ReadTextArray(reader, 25),
             /* V390 (#12299): the Azure resource id. Nullable with no default: NULL is every server nobody set one on, and no Azure Monitor read runs. */
             AzureResourceId = reader.IsDBNull(27) ? null : reader.GetString(27),
+            /* V393 (#12361): the estimated-plan opt-in. NOT NULL DEFAULT false, and a NULL (a store mid-migration) reads as off, because it gates a read run as the hypothetical-index login. */
+            EstimatedPlansEnabled = !reader.IsDBNull(28) && reader.GetBoolean(28),
         };
 
         /* #5366: the identity a sealed password is bound to is the row's own text, read through the one raw-row mapping

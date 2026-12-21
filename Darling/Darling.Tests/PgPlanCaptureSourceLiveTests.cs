@@ -79,12 +79,21 @@ public sealed class PgPlanCaptureSourceLiveTests
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
 
+        /* A server row registered before the rung: the switch the rung adds reads off for it (#12361). */
+        await ExecAsync(connection,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, auth, engine) VALUES (77, 'old', 'old.example.test', 'integrated', 'postgres')", ct);
         await ExecAsync(connection, "ALTER TABLE collect.pg_plan_capture DROP COLUMN plan_source", ct);
+        await ExecAsync(connection, "ALTER TABLE config.config_monitored_servers DROP COLUMN estimated_plans_enabled", ct);
         await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version = 393", ct);
         await ExecAsync(connection, string.Format(CultureInfo.InvariantCulture, InsertWithoutSource, 5), ct);
 
         Assert.Equal(1, await PgMigrations.MigrateAsync(connection, ct));
         Assert.Equal(PgPlanCaptureSource.AutoExplain, await SourceOfAsync(connection, 5, ct));
+        await using (var flag = new NpgsqlCommand("SELECT estimated_plans_enabled FROM config.config_monitored_servers WHERE server_id = 77", connection))
+        {
+            Assert.Equal(false, await flag.ExecuteScalarAsync(ct));
+        }
+
         Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
     }
 }

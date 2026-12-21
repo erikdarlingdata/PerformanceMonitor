@@ -14,6 +14,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// duration and no actual rows. One column, NOT NULL with a constant default and a CHECK: PostgreSQL 11 and later add such a column without rewriting the table,
 /// and every row stored before the rung (and every row the <c>pg_plan_capture</c> writer stores, which does not name the column) reads <c>auto_explain</c>, which is
 /// what it is. No backfill. An older build never names the column, so a rollback keeps working, but it would show a <c>generic</c> row as if auto_explain captured it.
+///
+/// <para>The rung also adds <c>config.config_monitored_servers.estimated_plans_enabled</c> (boolean NOT NULL DEFAULT false), the per-server opt-in of the estimated-plan phase.
+/// Planning a statement text a database user chose can run that user's STABLE or IMMUTABLE functions as the hypothetical-index login, so the phase runs only where an
+/// operator turned it on. An older build ignores the column, so a rollback needs nothing.</para>
 /// </summary>
 public static class PgPlanCaptureSource
 {
@@ -31,5 +35,8 @@ public static class PgPlanCaptureSource
 /* V393 (#12361): where the plan came from, auto_explain or an estimated generic plan. */
 ALTER TABLE collect.pg_plan_capture
     ADD COLUMN IF NOT EXISTS plan_source text NOT NULL DEFAULT 'auto_explain' CHECK (plan_source IN ('auto_explain', 'generic'));
+/* The per-server switch for the estimated-plan phase, off until an operator turns it on: planning a statement the database's users wrote can run their functions. */
+ALTER TABLE config.config_monitored_servers
+    ADD COLUMN IF NOT EXISTS estimated_plans_enabled boolean NOT NULL DEFAULT false;
 """;
 }

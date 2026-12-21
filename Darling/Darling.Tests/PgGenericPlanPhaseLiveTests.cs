@@ -90,9 +90,9 @@ public sealed class PgGenericPlanPhaseLiveTests
     }
 
     private static Task<PgGenericPlanPhase.Outcome?> RunPhaseAsync(
-        NpgsqlDataSource store, string connectionString, int major, DateTime now, CancellationToken ct) =>
+        NpgsqlDataSource store, string connectionString, int major, DateTime now, CancellationToken ct, bool enabled = true) =>
         PgGenericPlanPhase.RunAsync(
-            store, ServerId, major,
+            store, ServerId, enabled, major,
             _ => (connectionString, null),
             PgGenericPlanPhase.StoreWriter(store, null, ServerId, "s"),
             null, now, PgGenericPlanPhase.Budget, ct);
@@ -195,7 +195,7 @@ public sealed class PgGenericPlanPhaseLiveTests
 
         var signIns = 0;
         var outcome = await PgGenericPlanPhase.RunAsync(
-            store, ServerId, 17,
+            store, ServerId, true, 17,
             _ =>
             {
                 signIns++;
@@ -230,9 +230,55 @@ public sealed class PgGenericPlanPhaseLiveTests
     }
 
     [Fact]
+    public async Task ServerWithTheLoginSetUpButTheSwitchOff_PlansNothing_AndTheSwitchOnPlans()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = LiveClock.NowNotAfterReal();
+        await SeedAsync(store, scratch.DatabaseName, now, ct);
+
+        /* The login resolves (the connection string is real), so only the switch stops the pass: it is never asked for a login. */
+        var signIns = 0;
+        var off = await PgGenericPlanPhase.RunAsync(
+            store, ServerId, false, 17,
+            _ =>
+            {
+                signIns++;
+                return (scratch.ConnectionString, null);
+            },
+            PgGenericPlanPhase.StoreWriter(store, null, ServerId, "s"),
+            null, now, PgGenericPlanPhase.Budget, ct);
+        Assert.Null(off);
+        Assert.Equal(0, signIns);
+        Assert.Empty(await StoredAsync(store, ct));
+
+        var on = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
+        Assert.NotNull(on);
+        Assert.True(on!.Value.Planned > 0);
+        Assert.NotEmpty(await StoredAsync(store, ct));
+    }
+
+    [Fact]
+    public void Readiness_OffServer_IsNotOffered_AndTheReasonNamesTheSwitch()
+    {
+        using var off = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(17, null, false)));
+        Assert.False(off.RootElement.GetProperty("offered").GetBoolean());
+        Assert.Equal("off: turn it on per server with edit_server estimated_plans_enabled=true", off.RootElement.GetProperty("reason").GetString());
+
+        using var below = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null, false)));
+        Assert.Equal("estimated plans need PostgreSQL 16 (EXPLAIN GENERIC_PLAN)", below.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
     public void Readiness_NamesTheVersionReason_BelowSixteen_AndTheLastPlannedTimeFrom16()
     {
-        var below = JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null));
+        var below = JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null, true));
         using (var doc = JsonDocument.Parse(below))
         {
             Assert.False(doc.RootElement.GetProperty("offered").GetBoolean());
@@ -241,7 +287,7 @@ public sealed class PgGenericPlanPhaseLiveTests
         }
 
         var at = new DateTime(2026, 12, 1, 8, 30, 0, DateTimeKind.Utc);
-        using var offered = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(17, at)));
+        using var offered = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(17, at, true)));
         Assert.True(offered.RootElement.GetProperty("offered").GetBoolean());
         Assert.Equal(JsonValueKind.Null, offered.RootElement.GetProperty("reason").ValueKind);
         Assert.StartsWith("2026-12-01T08:30:00", offered.RootElement.GetProperty("last_planned_at").GetString(), StringComparison.Ordinal);
@@ -251,7 +297,7 @@ public sealed class PgGenericPlanPhaseLiveTests
             new("library_loaded", true, "auto_explain", null, at),
         };
         using var full = JsonDocument.Parse(DarlingMcpPgPlanTools.BuildReadinessJson(
-            "s", 24, facets, 25, null, null, DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null)));
+            "s", 24, facets, 25, null, null, DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null, true)));
         Assert.Equal("library_loaded", full.RootElement.GetProperty("facets")[0].GetProperty("facet").GetString());
         Assert.False(full.RootElement.GetProperty("estimated_plans").GetProperty("offered").GetBoolean());
     }
