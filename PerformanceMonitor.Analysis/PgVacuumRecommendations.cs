@@ -44,9 +44,6 @@ public static class PgVacuumRecommendations
     /// <summary>Inserts since the last vacuum over this multiple of the dead rows makes a table insert-heavy.</summary>
     public const double InsertHeavyMultiple = 10;
 
-    /// <summary>The age share of <c>autovacuum_freeze_max_age</c> above which a manual freeze is advised.</summary>
-    public const double WraparoundShare = 0.8;
-
     public const int WorkersRaiseBy = 2;
     public const long CostLimitTarget = 2000;
     public const long CostLimitRaiseBelow = 1000;
@@ -74,6 +71,7 @@ public static class PgVacuumRecommendations
         long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled = false);
 
     /// <param name="Relation">The relation the age belongs to. A TOAST table (relkind t) is advised through its owner.</param>
+    /// <param name="XidAge">The relation's own <c>age(relfrozenxid)</c> from <c>pg_wraparound_tables</c>, not the database's age.</param>
     /// <param name="FreezeMaxAge">The database's <c>autovacuum_freeze_max_age</c> from the stored wraparound sample.</param>
     public sealed record WraparoundBasis(
         string? Database, string? Schema, string? Relation, string? RelKind, string? OwnerSchema, string? OwnerTable,
@@ -116,13 +114,25 @@ public static class PgVacuumRecommendations
                 items.Add(item);
         }
 
-        var frozen = new HashSet<string>(StringComparer.Ordinal);
+        /* #12406: a table and its TOAST table are one VACUUM target, and its age is the larger of the two. The stored rows are ordered by the older of the
+           XID and MultiXact ages, so the larger XID age is not necessarily first: pick it here. */
+        var frozen = new Dictionary<string, Recommendation>(StringComparer.Ordinal);
+        var frozenAge = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var w in wraparound)
         {
             var item = ForWraparound(w, qualify);
-            if (item is not null && frozen.Add(item.Database + "|" + item.Target))
-                items.Add(item);
+            if (item is null)
+                continue;
+
+            var key = item.Database + "|" + item.Target;
+            if (!frozenAge.TryGetValue(key, out var seen) || w.XidAge > seen)
+            {
+                frozen[key] = item;
+                frozenAge[key] = w.XidAge;
+            }
         }
+
+        items.AddRange(frozen.Values);
 
         if (server is not null)
             items.AddRange(ForServer(server, managedEngine));
@@ -210,9 +220,13 @@ public static class PgVacuumRecommendations
         return new Recommendation("per_table_trigger", "table", t.Database, qualified, summary, sql, TablesBasis, numbers);
     }
 
+    /// <summary>
+    /// #12406: a freeze item for a table whose own age has reached <c>autovacuum_freeze_max_age</c>, judged by <see cref="PgFreezeState.IsDue"/>, the rule
+    /// <c>get_pg_wraparound_risk</c> uses for <c>freeze_not_due</c>. A table under that age gets none, so the two reads cannot call one age different things.
+    /// </summary>
     internal static Recommendation? ForWraparound(WraparoundBasis w, Func<string?, string?, string> qualify)
     {
-        if (w.IsTemp || w.FreezeMaxAge <= 0 || w.XidAge <= WraparoundShare * w.FreezeMaxAge)
+        if (w.IsTemp || !PgFreezeState.IsDue(w.XidAge, w.FreezeMaxAge))
             return null;
 
         var toast = string.Equals(w.RelKind, "t", StringComparison.Ordinal) && !string.IsNullOrEmpty(w.OwnerTable);
@@ -223,16 +237,18 @@ public static class PgVacuumRecommendations
 
         var qualified = qualify(schema, name);
         var share = (double)w.XidAge / w.FreezeMaxAge;
+        var past = w.XidAge - w.FreezeMaxAge;
         var numbers = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["xid_age"] = w.XidAge,
             ["autovacuum_freeze_max_age"] = w.FreezeMaxAge,
             ["share_of_freeze_max_age"] = Math.Round(share, 3),
+            ["xids_past_freeze_max_age"] = past,
         };
         var summary = string.Create(CultureInfo.InvariantCulture,
-            $"{qualified} has an unfrozen transaction id age of {w.XidAge:N0}, {share:P0} of autovacuum_freeze_max_age ({w.FreezeMaxAge:N0}). Freeze it now instead of waiting for the forced run. Cost: a full read of the table{(toast ? " and its TOAST table" : string.Empty)} and the I/O and WAL that come with it. autovacuum_freeze_max_age is not changed.");
+            $"{qualified} has an unfrozen transaction id age of {w.XidAge:N0}, {share:P0} of autovacuum_freeze_max_age ({w.FreezeMaxAge:N0}), {past:N0} past it. That is the point where PostgreSQL forces an anti-wraparound vacuum, so a freeze is due and the same age reads freeze due in get_pg_wraparound_risk. If autovacuum has not frozen it yet, check what holds back cleanup (get_pg_xmin_horizon), then freeze it by hand. Cost: a full read of the table{(toast ? " and its TOAST table" : string.Empty)} and the I/O and WAL that come with it. autovacuum_freeze_max_age is not changed.");
         return new Recommendation("freeze_now", "table", w.Database, qualified, summary,
-            $"VACUUM (FREEZE, VERBOSE) {qualified};", "wraparound ages (pg_wraparound_tables) against the database's autovacuum_freeze_max_age", numbers);
+            $"VACUUM (FREEZE, VERBOSE) {qualified};", "wraparound ages (pg_wraparound_tables, each relation's own age) against the database's autovacuum_freeze_max_age", numbers);
     }
 
     internal static IEnumerable<Recommendation> ForServer(ServerBasis s, bool managed)
