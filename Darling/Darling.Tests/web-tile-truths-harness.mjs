@@ -69,6 +69,7 @@ const COUNTERS = [
 let counters = COUNTERS;
 let fleetReply = {};
 let fleetGate = null;
+let fleetStatus = 200;
 let healthReply = {};
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
@@ -84,7 +85,8 @@ globalThis.fetch = async (url) => {
     : u.pathname === "/api/session"
     ? { can_edit: false }
     : {};
-  return { status: 200, ok: true, text: async () => JSON.stringify(body) };
+  const status = u.pathname === "/api/fleet" ? fleetStatus : 200;
+  return { status, ok: status < 400, text: async () => JSON.stringify(body) };
 };
 process.on("unhandledRejection", () => {});
 
@@ -417,6 +419,15 @@ try {
             await settled(() => tabsSlot.children.length === 1 && hasClass(tabsSlot.children[0], "error"));
             fleetGate = null;
           },
+          /* The read answers with an error status or with a roll-up that holds no cards, and the page goes on to draw its tabs, so the wait ends when the hold is released. */
+          answerFailed: async (reply, status) => {
+            fleetReply = reply;
+            fleetStatus = status;
+            release();
+            await settled(() => main.children[1].style.minHeight === "");
+            fleetGate = null;
+            fleetStatus = 200;
+          },
         };
       };
 
@@ -448,6 +459,16 @@ try {
       tileOpen.afterClose = realLocal.rememberedHeaderHeight("srv-open");
       await open.answerNoCard();
       noCard.drawnKept = realLocal.rememberedHeaderHeight("srv-open");
+
+      /* A fleet read that failed, or a roll-up with no cards yet, says nothing about the server: the hold goes and the stored height stays. */
+      const failedReads = {};
+      for (const [name, reply, status] of [["srv-failed", { error: "The fleet read failed." }, 500], ["srv-empty-rollup", { cards: [], worst_servers: [] }, 200]]) {
+        realLocal.rememberHeaderHeight(name, 141);
+        const page = startPage(name);
+        const whileOut = page.slot.style.minHeight;
+        await page.answerFailed(reply, status);
+        failedReads[name] = { whileOut, afterAnswer: page.slot.style.minHeight, remembered: realLocal.rememberedHeaderHeight(name) };
+      }
 
       const viewerLocalUrl = pathToFileURL(path.join(scratch, "viewer-local.js")).href;
       const loadViewerLocal = async (label, files) => {
@@ -498,7 +519,7 @@ try {
         fallbacks[name] = loaded.mod.rememberedHeaderHeight("srv-a");
       }
 
-      return { hold, noCard, tileOpen, roundTrip, order: parsed.heights.map((pair) => pair[1]), fallbacks };
+      return { hold, noCard, failedReads, tileOpen, roundTrip, order: parsed.heights.map((pair) => pair[1]), fallbacks };
     } catch (e) {
       return { error: String((e && e.stack) || e) };
     }

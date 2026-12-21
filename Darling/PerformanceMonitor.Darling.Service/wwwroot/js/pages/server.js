@@ -429,12 +429,14 @@ export function renderServer(main, server, tabId, opts) {
          into nodes this render no longer owns, so the only correct thing to do with a stale answer is drop it. */
       if (generation !== renderGeneration) return;
 
-      /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay. */
+      /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay.
+         #12486: only a route that names no server forgets the stored height. A failed read says nothing about this server, so the height stays for the next visit. */
       if (!card) {
         const held = whySlot.firstChild;
         if (held && held.classList && held.classList.contains("pending")) {
           mount(whySlot, []);
-          dropHeaderHeight(whySlot, server);
+          if (found && (found.kind === "none" || found.kind === "ambiguous")) dropHeaderHeight(whySlot, server);
+          else holdHeaderHeight(whySlot, null);
         }
       }
 
@@ -932,7 +934,7 @@ export function holdHeaderHeight(slot, px) {
   }
 }
 
-/** #12486: ends the hold for a card that did not come and forgets the height, so the next visit holds none. */
+/** #12486: ends the hold for a route that names no server and forgets the height, so the next visit holds none. */
 function dropHeaderHeight(slot, server) {
   holdHeaderHeight(slot, null);
   forgetHeaderHeight(server);

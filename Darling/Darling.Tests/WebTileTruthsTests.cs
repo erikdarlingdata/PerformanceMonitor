@@ -115,6 +115,22 @@ public sealed class WebTileTruthsTests
     }
 
     [Fact]
+    public void TheServerPageHeader_KeepsTheStoredHeightWhenTheFleetReadFails_OrHoldsNoCards()
+    {
+        // #12486: a fleet read that failed, or a roll-up with no cards yet, says nothing about the server. The wait for the header tiles ends and the slot's minimum goes,
+        // and the stored height stays, so the next visit holds the band's place again.
+        var failedReads = HeaderHeight().GetProperty("failedReads");
+        foreach (var name in new[] { "srv-failed", "srv-empty-rollup" })
+        {
+            var x = failedReads.GetProperty(name);
+            Assert.Equal("141px", x.GetProperty("whileOut").GetString());
+            Assert.Equal("", x.GetProperty("afterAnswer").GetString());
+            Assert.Equal(JsonValueKind.Number, x.GetProperty("remembered").ValueKind);
+            Assert.Equal(141, x.GetProperty("remembered").GetInt32());
+        }
+    }
+
+    [Fact]
     public void TheServerPageHeader_DoesNotRememberTheBandsHeight_WhileATileIsOpen()
     {
         // #12486: an open tile's list is not in the band the next load draws, so the height measured while one is open is not stored. The page then holds a band that
