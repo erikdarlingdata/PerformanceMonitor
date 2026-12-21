@@ -47,10 +47,8 @@ public sealed record ServerInventoryDto(
     string? TimeZoneId = null);
 
 /// <summary>
-/// The FinOps Server Inventory reads, shared by the viewer and the coming read tool. Lite queries each target LIVE; the
-/// headless store reads the COLLECTED <c>server_properties</c> table joined to the <c>servers</c> registry, with the
-/// collected metrics (<see cref="ServerMetricsSql"/>) overlaid per server by the caller. The reads return naive-UTC
-/// instants and plain records; the viewer converts times for display.
+/// The FinOps Server Inventory reads: the COLLECTED <c>server_properties</c> table joined to the <c>servers</c> registry, with the
+/// collected metrics (<see cref="ServerMetricsSql"/>) overlaid per server by the caller. Times are naive UTC.
 /// </summary>
 public static class DarlingFinOpsInventoryReader
 {
@@ -60,22 +58,12 @@ public static class DarlingFinOpsInventoryReader
     internal static string CleanHostOsVersion(string? raw) => PerformanceMonitor.Common.HostOsText.Clean(raw);
 
     /// <summary>
-    /// Collected 24h-CPU / storage / idle-DB / provisioning metrics for EVERY server, in one round trip (#4227).
-    /// $1 cpu cutoff (24h), $2 idle cutoff (7d), $3 the idle-coverage start (first of the last 7 UTC days), $4 the days that must be
-    /// covered. Used to be one call per server (<c>GetServerMetricsAsync</c>,
-    /// 43 round trips on a 43-server fleet); the five CTEs group naturally by <c>server_id</c>, so they read the
-    /// fleet at once instead — 24h CPU and grants via <c>GROUP BY server_id</c>, latest memory and size snapshots
-    /// via a per-server <c>LATERAL … LIMIT 1</c> descent (the <c>ServerFreshnessSql</c> shape, #3895).
-    ///
-    /// <para><b>The idle-database check</b> used to be a raw 7-day <c>v_query_stats</c> scan per server — the
-    /// #4227 cost. <c>active_dbs</c> below is the RAW shape (this constant, unrouted): every database with any
-    /// execution in <c>[$2, now)</c>. <see cref="ServerMetricsSqlFor"/> routes it instead through the stitched
-    /// rollup (<c>query_stats_db_hourly</c> / <c>_interval_hourly</c>, #3653) for every WHOLE hour, plus raw for
-    /// only the two edges the rollup cannot answer: the partial leading hour the bucket grain can't slice, and
-    /// the trailing range the aggregate — <c>materialized_only = true</c> (#4186 froze the legacy; NEVER read it
-    /// alone) — has not materialized yet. The raw cost then stays in proportion to those two edges rather than
-    /// the whole window, and the check is exact rather than "whatever raw retention still holds" (#4227's other
-    /// finding: a 4-day raw retention silently narrowed a 7-day claim).</para>
+    /// Collected 24h-CPU, storage, idle-database and provisioning metrics for every server in one round trip (#4227).
+    /// $1 cpu cutoff (24h), $2 idle cutoff (7d), $3 the idle-coverage start (first of the last 7 UTC days), $4 the days that must be covered.
+    /// Latest memory and size snapshots use a per-server <c>LATERAL … LIMIT 1</c> descent (the <c>ServerFreshnessSql</c> shape, #3895).
+    /// <para><c>active_dbs</c> here is the raw shape: every database with an execution in <c>[$2, now)</c>. <see cref="ServerMetricsSqlFor"/> routes it
+    /// through the stitched rollup (#3653) for whole hours, plus raw for the partial leading hour and for the trailing range the aggregate has not
+    /// materialized yet (<c>materialized_only = true</c>, #4186, never read it alone).</para>
     /// </summary>
     public const string ServerMetricsSql = FleetHeader + "WITH " + CpuCtes + MemoryLatestCte + GrantsCte + SizeCtes + IdleActiveDbsRawCte + "\n"
         + IdleCoverageComment + IdleCoverageRawCte + "\n" + IdleDbsCte + FleetSelect;
@@ -322,10 +310,10 @@ WHERE s.server_id <> 0";
     private static string EndCtes(string cteText) => cteText.TrimEnd().TrimEnd(',');
 
     /// <summary>
-    /// #9149: the four independent reads <see cref="ServerMetricsSql"/> is made of. Every one takes the same five parameters (<c>$1</c> the CPU
-    /// cutoff, <c>$2</c> the idle cutoff, <c>$3</c> the coverage start, <c>$4</c> the days to cover, <c>$5</c> the coverage end) and returns rows keyed by
-    /// server id in column 0. <see cref="Cpu"/> is the 24 hour CPU figures, <see cref="Base"/> the server list with its memory, grant and property
-    /// columns, <see cref="SizeIdle"/> the storage totals and the idle count of every server, and <see cref="IdleCoverage"/> the servers whose idle count counts.
+    /// #9149: the four independent reads <see cref="ServerMetricsSql"/> is made of. Each takes the same five parameters (<c>$1</c> the CPU
+    /// cutoff, <c>$2</c> the idle cutoff, <c>$3</c> the coverage start, <c>$4</c> the days to cover, <c>$5</c> the coverage end) and keys rows by
+    /// server id in column 0. <see cref="Cpu"/> is the 24 hour CPU figures, <see cref="Base"/> the server list, <see cref="SizeIdle"/> the storage totals and idle count,
+    /// and <see cref="IdleCoverage"/> the servers whose idle count counts.
     /// </summary>
     internal sealed record FleetQueries(string Cpu, string Base, string SizeIdle, string IdleCoverage)
     {
@@ -355,12 +343,9 @@ WHERE s.server_id <> 0";
 ),";
 
     /// <summary>
-    /// The routed <c>idle_coverage</c>: the distinct complete UTC days ([$3, $5)) that hold a rollup bucket from <paramref name="relationSql"/>
-    /// (a bucket exists only for an hour that held a query-stats sample), UNION the raw days at or after <paramref name="watermarkUtc"/>
-    /// that the aggregate has not materialized yet. The oldest-sample check is a rollup bucket that starts before the hour of
-    /// <paramref name="idleCutoffUtc"/> (so a sample at or before the cutoff certainly exists), or a raw sample at or before the cutoff;
-    /// only the single hour that holds the cutoff itself is judged conservatively. $3 is D-7 at 00:00, after the ceiling hour of the
-    /// 7-day activity cutoff, so no leading raw edge is needed for the days.
+    /// The routed <c>idle_coverage</c>: the distinct complete UTC days ([$3, $5)) holding a rollup bucket from <paramref name="relationSql"/>,
+    /// UNION the raw days at or after <paramref name="watermarkUtc"/> the aggregate has not materialized yet. The oldest-sample check is a bucket
+    /// starting before the hour of <paramref name="idleCutoffUtc"/>, or a raw sample at or before the cutoff. Only the hour holding the cutoff is judged conservatively.
     /// </summary>
     private static string IdleCoverageForCagg(string relationSql, DateTime watermarkUtc, DateTime idleCutoffUtc)
     {
@@ -406,16 +391,10 @@ WHERE s.server_id <> 0";
 ),";
 
     /// <summary>
-    /// The routed <c>active_dbs</c>: every WHOLE hour from <paramref name="relationSql"/> (#3653's stitched
-    /// legacy/successor, already split at the successor's own floor) from <paramref name="ceilingHourUtc"/>,
-    /// UNION the raw leading edge <c>[$2, ceilingHour)</c> the bucket grain can't slice, UNION the raw trailing
-    /// edge <c>[watermark, now)</c> the aggregate has not materialized yet (<see cref="RollupMaterializationWatermark"/>).
-    /// A database counts active if ANY of the three shows an execution (#4227's boolean rule). The first two are
-    /// cheap and are read first (<c>window_active_dbs</c>). The trailing edge is the expensive one, up to the whole
-    /// current raw chunk, and it is read only for a server that still has a known database with no execution so far
-    /// (<c>edge_servers</c>), one server at a time through the <c>(server_id, collection_time)</c> index (#8570). A
-    /// server whose known databases are all active is not read, and a database the edge shows active but the window
-    /// already showed active adds nothing, so the pairs <c>idle_dbs</c> joins to are the same as before.
+    /// The routed <c>active_dbs</c>: every whole hour from <paramref name="relationSql"/> (#3653) from <paramref name="ceilingHourUtc"/>,
+    /// UNION the raw leading edge <c>[$2, ceilingHour)</c>, UNION the raw trailing edge <c>[watermark, now)</c> (<see cref="RollupMaterializationWatermark"/>).
+    /// A database is active if any arm shows an execution (#4227). The trailing edge is the expensive one, so it is read only for a server
+    /// with a known database still idle after the first two arms (<c>edge_servers</c>), one server at a time through the <c>(server_id, collection_time)</c> index (#8570).
     /// </summary>
     private static string IdleActiveDbsForCagg(string relationSql, DateTime ceilingHourUtc, DateTime watermarkUtc)
     {
@@ -469,12 +448,10 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// <see cref="ServerMetricsSql"/> with the idle check routed through the hourly stitched rollup
-    /// (<paramref name="coverage"/>) for everything at or after <paramref name="watermarkUtc"/>'s bucket ceiling
-    /// back to <c>ceilingHour(idleCutoffUtc)</c>, raw for the two edges outside that. Callers only take this path
-    /// once <see cref="RollupMaterializationWatermark.GetAsync"/> has answered a real watermark for the
-    /// database-grain hourly family — with no watermark (nothing materialized, or the family doesn't exist on
-    /// this store) <see cref="ServerMetricsSql"/> unrouted is the correct read, not this one.
+    /// <see cref="ServerMetricsSql"/> with the idle check routed through the hourly stitched rollup (<paramref name="coverage"/>) from
+    /// <c>ceilingHour(idleCutoffUtc)</c> to <paramref name="watermarkUtc"/>'s bucket ceiling, raw for the two edges outside that.
+    /// Call it only once <see cref="RollupMaterializationWatermark.GetAsync"/> has answered a real watermark for the database-grain hourly family,
+    /// otherwise the unrouted <see cref="ServerMetricsSql"/> is the correct read.
     /// </summary>
     public static string ServerMetricsSqlFor(RollupCoverage coverage, DateTime idleCutoffUtc, DateTime watermarkUtc)
     {
@@ -599,12 +576,9 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// Every server's overlay metrics, ONE round trip (#4227). Routes the idle check through the rollup when
-    /// the database-grain hourly family exists here AND has a real materialization watermark (the successor's
-    /// when it exists, else the legacy's — whichever is the LIVE one); falls back to <see cref="ServerMetricsSql"/>
-    /// unrouted — the exact same predicate the fleet used to run per server — when neither holds, which is
-    /// always correct, just the slower path. <paramref name="rollups"/> and <paramref name="coverage"/> are the caller's
-    /// (cached) availability probe.
+    /// Every server's overlay metrics in one round trip (#4227). Routes the idle check through the rollup when the database-grain hourly family
+    /// exists and has a real materialization watermark (the successor's, else the legacy's), otherwise falls back to the slower, always correct
+    /// <see cref="ServerMetricsSql"/>. <paramref name="rollups"/> and <paramref name="coverage"/> are the caller's cached availability probe.
     /// </summary>
     public static async Task<Dictionary<int, ServerMetricsDto>> GetServerMetricsAsync(
         NpgsqlDataSource dataSource, RollupAvailability rollups, RollupCoverage coverage, int commandTimeoutSeconds,
@@ -659,12 +633,10 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// The Server Inventory health score for one fleet-read row: the SAME score the Utilization view shows for that server, from the same
-    /// inputs over the same window (<see cref="FinOpsUtilizationFigures.HealthScore(bool, decimal, int, int, decimal)"/>): the 24-hour p95
-    /// CPU, the newest memory row's buffer pool over its physical memory, and the free share of the newest database-size snapshot. This used
-    /// to be built from the 24-hour AVERAGE CPU and a fixed memory and storage term, so every server of similar CPU read the same number beside
-    /// a Utilization score that differed. Null (a dash) when the window holds no CPU sample or the server has no memory row (no Utilization
-    /// card either). Ordinals: 1 avg CPU, 5 p95 CPU, 14 physical memory, 15 buffer pool, 16 memory-row server id, 17 allocated MB, 18 free MB.
+    /// The Server Inventory health score for one fleet-read row: the same score the Utilization view shows, from the same inputs and window
+    /// (<see cref="FinOpsUtilizationFigures.HealthScore(bool, decimal, int, int, decimal)"/>): 24-hour p95 CPU, the newest memory row's buffer pool over
+    /// physical memory, and the free share of the newest database-size snapshot. Null when the window holds no CPU sample or the server has no memory row.
+    /// Ordinals: 1 avg CPU, 5 p95 CPU, 14 physical memory, 15 buffer pool, 16 memory-row server id, 17 allocated MB, 18 free MB.
     /// </summary>
     public static int? FleetHealthScoreFor(System.Data.Common.DbDataReader reader)
     {
@@ -681,17 +653,12 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// The provisioning verdict for one fleet-read row, or null when the server has no CPU sample in the
-    /// 24-hour window (its average CPU is NULL).
-    ///
-    /// <para>Null, not a verdict from zeros: with nothing to average, <c>Evaluate</c> reads 0% CPU and calls
-    /// the server OVER_PROVISIONED — a server that has sent no CPU sample is told to shrink. The Server
-    /// Inventory grid already shows a null status as blank. A server WITH CPU samples gets the same verdict as
-    /// before, except that a logical server's master gets the N/A verdict. Ordinals match the fleet SELECT: 1 avg CPU,
-    /// 4 max CPU, 5 p95 CPU, 6 max workers, 7 current workers, 8 grant waiters, 9 grant timeouts, 10 forced grants,
-    /// 11 grant utilization, 12 engine edition, 13 edition, 15 buffer pool, 19 CPU sample count, 20 total server memory, 21 the AG replica role (a secondary gets NOT_JUDGED_SECONDARY, #7705). With fewer than
-    /// <see cref="ProvisioningVerdict.MinSamples"/> samples the verdict is NOT_ENOUGH_DATA, and a high stolen-memory share is
-    /// UNDER_PROVISIONED, so this grid shows the same verdict as the drill-down (#6139).</para>
+    /// The provisioning verdict for one fleet-read row, or null when the server has no CPU sample in the 24-hour window (its average CPU is NULL).
+    /// <para>Null, not a verdict from zeros: with nothing to average, <c>Evaluate</c> reads 0% CPU and calls the server OVER_PROVISIONED.
+    /// A logical server's master gets the N/A verdict, a secondary gets NOT_JUDGED_SECONDARY (#7705), and fewer than
+    /// <see cref="ProvisioningVerdict.MinSamples"/> samples gives NOT_ENOUGH_DATA, so this grid matches the drill-down (#6139).
+    /// Ordinals match the fleet SELECT: 1 avg CPU, 4 max CPU, 5 p95 CPU, 6 max workers, 7 current workers, 8 grant waiters, 9 grant timeouts, 10 forced grants,
+    /// 11 grant utilization, 12 engine edition, 13 edition, 15 buffer pool, 19 CPU sample count, 20 total server memory, 21 the AG replica role.</para>
     /// </summary>
     public static string? FleetProvisioningStatusFor(System.Data.Common.DbDataReader reader)
     {
@@ -717,15 +684,9 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// #1591: the Hardware Note for one inventory row, or null when hardware is present.
-    ///
-    /// <para>PURE so the rule is testable without a store — the codebase's pattern for read-path decisions. Keyed
-    /// on cpu_count AND physical_memory_mb both being absent, because they come from the same guarded
-    /// <c>sys.dm_os_sys_info</c> read in the collector: either that read succeeded and both are populated, or it
-    /// was denied and both are NULL. Requiring both guards against annotating a server over a single odd NULL.</para>
-    ///
-    /// <para>Without this the grid renders the <c>IsDBNull ? 0</c> coalesce as a literal 0, which reads as "this
-    /// server has no CPUs and no memory" rather than "we were not allowed to look".</para>
+    /// #1591: the Hardware Note for one inventory row, or null when hardware is present. Both cpu_count and physical_memory_mb must be absent,
+    /// because they come from the same guarded <c>sys.dm_os_sys_info</c> read: both NULL means it was denied, one NULL is only an odd value.
+    /// Without it the grid shows the <c>IsDBNull ? 0</c> coalesce as a literal 0.
     /// </summary>
     public static string? HardwareNoteFor(bool cpuCountIsNull, bool physicalMemoryIsNull) =>
         cpuCountIsNull && physicalMemoryIsNull
@@ -733,14 +694,10 @@ active_dbs AS (
             : null;
 
     /// <summary>
-    /// Latest collected properties per server joined to the registry — the Server Inventory base rows (metrics
-    /// overlaid per row by the loader). DISTINCT ON keeps each server's newest server_properties row.
-    ///
-    /// <para>Only CONFIGURED servers by default (Web 11): a row stays when <c>is_enabled</c> is true (monitoring
-    /// is running) or a <c>config.config_monitored_servers</c> row exists (a configured but stopped server). A
-    /// removed server is <c>is_enabled = FALSE</c> with no config row (<c>DisableOrphanedServersSql</c>), so it drops
-    /// out of the list and of every count built from it. <c>$1</c> (include_removed) keeps those rows, for a caller
-    /// that asks for the history behind a removed server.</para>
+    /// Latest collected properties per server joined to the registry, the Server Inventory base rows. DISTINCT ON keeps each server's newest server_properties row.
+    /// <para>Only configured servers by default (Web 11): a row stays when <c>is_enabled</c> is true or a <c>config.config_monitored_servers</c> row exists.
+    /// A removed server is <c>is_enabled = FALSE</c> with no config row (<c>DisableOrphanedServersSql</c>) and drops out of every count.
+    /// <c>$1</c> (include_removed) keeps those rows.</para>
     /// </summary>
     public const string ServerInventorySql = $@"
 SELECT

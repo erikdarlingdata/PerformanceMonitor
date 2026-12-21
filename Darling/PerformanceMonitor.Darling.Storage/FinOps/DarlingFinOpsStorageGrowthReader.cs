@@ -39,26 +39,16 @@ public sealed record IndexUsageDto(
     DateTime? LastUserAccess, string Classification, DateTime CollectionTime);
 
 /// <summary>
-/// The FinOps Storage Growth reads and the database-size snapshot probes they share with the viewer's database-size
-/// reads. The viewer and the Darling service read through the same copy. Every method takes the clock reading the
-/// caller computed, so the clock is read where the caller reads it.
+/// The FinOps Storage Growth reads and the database-size snapshot probes they share with the viewer's database-size reads.
+/// Every method takes the clock reading from the caller.
 /// </summary>
 public static class DarlingFinOpsStorageGrowthReader
 {
-    /// <summary>The newest <c>database_size_stats</c> snapshot at or before <paramref name="asOf"/> for one
-    /// server (#4245). A windowed probe first, with <c>collection_time</c> bound between <paramref name="asOf"/>
-    /// minus two days and <paramref name="asOf"/>, letting the planner exclude every chunk outside that
-    /// span before it builds a subplan for it. It falls back to an unbounded "at or before" probe only when
-    /// the window is empty, which a windowed probe cannot itself tell from "never collected": a server whose
-    /// collection stopped more than two days before <paramref name="asOf"/>. The two-day width is generous
-    /// headroom over the roughly hourly cadence of <c>database_size_stats</c>, enough to absorb a missed cycle
-    /// or two, while still excluding nearly all of a retention that runs to 70+ daily chunks in the field.
-    ///
-    /// <para>Correctness: the windowed probe's MAX, when it finds any row, IS the true unbounded MAX, because no row
-    /// outside a "collection_time &gt;= cutoff" window can be newer than a row inside it. So the fallback only
-    /// ever fires when the window is genuinely empty, never as an approximation. Returns null when there is no
-    /// row at or before <paramref name="asOf"/> at all.</para>
-    /// </summary>
+    /// <summary>The newest <c>database_size_stats</c> snapshot at or before <paramref name="asOf"/> for one server (#4245).
+    /// A windowed probe first, with <c>collection_time</c> between <paramref name="asOf"/> minus two days and <paramref name="asOf"/>, so the planner
+    /// excludes every chunk outside that span. It falls back to an unbounded "at or before" probe only when the window is empty (collection stopped
+    /// more than two days before <paramref name="asOf"/>). The windowed MAX, when it finds a row, is the true unbounded MAX, so the fallback is never
+    /// an approximation. Returns null when no row exists at or before <paramref name="asOf"/>.</summary>
     public static async Task<DateTime?> GetDatabaseSizeSnapshotAtOrBeforeAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime asOf, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -105,10 +95,8 @@ public static class DarlingFinOpsStorageGrowthReader
 
     /// <summary>
     /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before now), only when it is within <see cref="BaselineTolerance"/>
-    /// of the mark and strictly older than <paramref name="latestSnapshot"/>; otherwise null. The older shape took the newest snapshot
-    /// at or before the mark, however far before: a store with 25 days of history then called its 25-day-old sample "30d ago" and
-    /// measured Growth % and the daily rate against it, and a store with a gap labeled whatever sample the gap left as the 7-day
-    /// baseline. With no snapshot near the mark the baseline is null, and the grid shows n/a with "No sample from N days ago".
+    /// of the mark and strictly older than <paramref name="latestSnapshot"/>, otherwise null, so Growth % is never measured against a sample far from the mark.
+    /// With no snapshot near the mark the grid shows n/a with "No sample from N days ago".
     /// </summary>
     public static async Task<DateTime?> GetDatabaseSizeSnapshotNearestAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime mark, DateTime latestSnapshot, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -156,18 +144,11 @@ WHERE server_id = $1
 AND   collection_time <= $2";
 
 
-    /// <summary>The newest <c>database_size_stats</c> snapshot for one server, full stop, with no upper bound
-    /// (#4245 follow-up). A windowed probe first (<c>collection_time &gt;= now minus two days</c>), letting
-    /// the planner exclude every chunk outside that span before it builds a subplan for it. It falls back to
-    /// a fully unbounded probe only when the window is empty (a server whose collection stopped more than two
-    /// days ago). <b>Unlike <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>, neither probe here bounds
-    /// above by <c>DateTime.UtcNow</c>.</b> The reader's clock and the collector host's clock are not
-    /// the same clock; a snapshot the collector stamped a few minutes ahead of the reader's "now" is still the
-    /// latest snapshot that exists, and an upper bound at "now" would silently skip it. The windowed
-    /// replacement must not introduce that failure mode. Correctness: the windowed probe's MAX, when it finds any
-    /// row, IS the true unbounded MAX, because no row older than the window can be newer than a row inside it, so
-    /// the fallback only ever fires when the window is genuinely empty. Null when the server has no
-    /// database-size history at all.</summary>
+    /// <summary>The newest <c>database_size_stats</c> snapshot for one server with no upper bound (#4245).
+    /// A windowed probe first (<c>collection_time &gt;= now minus two days</c>) so the planner excludes chunks outside it, falling back to an unbounded probe
+    /// only when the window is empty. Unlike <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>, no probe here bounds above by <c>DateTime.UtcNow</c>:
+    /// the reader's clock and the collector host's differ, and a snapshot stamped a few minutes ahead of "now" is still the latest.
+    /// The windowed MAX, when it finds a row, is the true MAX. Null when the server has no database-size history.</summary>
     public static async Task<DateTime?> GetLatestDatabaseSizeSnapshotAsync(
         NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -216,45 +197,23 @@ FROM v_database_size_stats
 WHERE server_id = $1";
 
 
-    /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: all three
-    /// snapshot times are resolved before this runs — the <c>latest</c> CTE's from the unbounded
-    /// <see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <c>past_7d</c>/<c>past_30d</c>'s from the upper-bounded
-    /// <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/> (their cutoff IS a past "at or before" point, so
-    /// they keep the upper bound the latest read must not have) — so this statement only ever binds three
-    /// literal <c>collection_time</c> values (never a bound-free chunk scan). A cutoff with no
-    /// qualifying snapshot (a database younger than 7 or 30 days) binds SQL NULL, which the CTE's equality
-    /// turns into zero rows — the LEFT JOIN below already treats that as "no prior snapshot", unchanged from
-    /// before this fix. $1 server_id, $2 latest collection_time, $3 collection_time at or before 7d ago,
-    /// $4 collection_time at or before 30d ago (either of the last two may be null).
-    ///
-    /// <para>A file whose row in the latest snapshot has no size is left out of all three sums, by one predicate
-    /// (the <c>NOT EXISTS</c> against <c>log_service_files</c>) repeated in each. That file is the log of an Azure
-    /// SQL Database Hyperscale database (<see cref="HyperscaleLogSize"/>). Its older rows can still hold the ~1 TB
-    /// that sys.database_files reported before the collector stored NULL for it, and summing them on the past side
-    /// alone read as a -99% drop. The rule is applied at read time, so it covers history collected before the
-    /// change without rewriting it. On the latest side it drops only the rows SUM already skips. A file that is
-    /// gone from the latest snapshot has no row there, so it still counts on the past side, as shrinkage.
-    /// <c>log_service_files</c> binds the same literal <c>$2</c> as the latest CTE, so the #4245 plan shape
-    /// holds. Lite's <c>LocalDataService.StorageGrowthSql</c> is the twin.</para>
-    ///
-    /// <para>A row stored before the allocated/used fix for another database on an Azure SQL Database server holds that
-    /// database's USED space as its total, where every later row holds the ALLOCATED size
-    /// (<see cref="AzureSiblingDatabaseSize"/>).</para>
-    ///
-    /// <para>#5498: a row named "(whole database)" for another database on an Azure SQL Database server is history from
-    /// before the collector read each user database on its own connection: it holds data space only, and the newest
-    /// snapshot of that database now holds its data and log files. The 7-day and 30-day sums leave EVERY such row out
-    /// (<c>ExcludeAllSiblingRows</c>), so the log does not read as growth. The latest sum leaves out only the old shape
-    /// that holds no used space (<c>ExcludePreFixRows</c>), so a snapshot taken before the upgrade still lists the
-    /// database. A database with no comparable older row shows a blank past size and growth n/a (null), as a database
-    /// added inside the window does, until a newer sample is old enough to compare against.</para>
-    ///
-    /// <para>The <c>latest</c> CTE also flags each database whose size leaves its log out: <c>has_sibling_row</c> is true
-    /// when the database has the one row another database on an Azure SQL Database server gets
-    /// (<see cref="AzureSiblingDatabaseSize.RowPredicate"/>, so its size is data space only), and
-    /// <c>has_log_service_file</c> is true when it has a row in <c>log_service_files</c> (the Hyperscale log, which the
-    /// sums skip). The second reads the same <c>$2</c> snapshot as the CTE it joins, so the #4245 plan shape holds. The
-    /// row's <c>Note</c> says which. Lite's <c>LocalDataService.StorageGrowthSql</c> is the twin.</para></summary>
+    /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: all three snapshot times are resolved before this runs
+    /// (<c>latest</c> from <see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <c>past_7d</c> and <c>past_30d</c> from the upper-bounded
+    /// <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>), so the statement binds three literal <c>collection_time</c> values and never scans bound-free chunks.
+    /// A cutoff with no qualifying snapshot binds SQL NULL, which the CTE's equality turns into zero rows, read by the LEFT JOIN as "no prior snapshot".
+    /// $1 server_id, $2 latest collection_time, $3 at or before 7d ago, $4 at or before 30d ago (either may be null).
+    /// <para>A file whose row in the latest snapshot has no size is left out of all three sums by one predicate (<c>NOT EXISTS</c> against <c>log_service_files</c>)
+    /// repeated in each. That file is the log of an Azure SQL Database Hyperscale database (<see cref="HyperscaleLogSize"/>), and its older rows can hold the ~1 TB
+    /// that sys.database_files once reported, which on the past side alone read as a -99% drop. Applying it at read time covers history without a rewrite.
+    /// A file gone from the latest snapshot still counts on the past side, as shrinkage. <c>log_service_files</c> binds the same literal <c>$2</c> as the latest CTE,
+    /// keeping the #4245 plan shape. Lite's <c>LocalDataService.StorageGrowthSql</c> is the twin.</para>
+    /// <para>A row stored before the allocated/used fix for another database on an Azure SQL Database server holds that database's USED space as its total,
+    /// where later rows hold the ALLOCATED size (<see cref="AzureSiblingDatabaseSize"/>).</para>
+    /// <para>#5498: a "(whole database)" row for another database on an Azure SQL Database server holds data space only, where the newest snapshot holds data and log.
+    /// The 7-day and 30-day sums leave EVERY such row out (<c>ExcludeAllSiblingRows</c>), so the log does not read as growth. The latest sum leaves out only the old shape
+    /// with no used space (<c>ExcludePreFixRows</c>). A database with no comparable older row shows a blank past size and growth n/a (null).</para>
+    /// <para>The <c>latest</c> CTE flags each database whose size leaves its log out: <c>has_sibling_row</c> (the one row another database on an Azure SQL Database server gets,
+    /// <see cref="AzureSiblingDatabaseSize.RowPredicate"/>) and <c>has_log_service_file</c> (a row in <c>log_service_files</c>, which reads the same <c>$2</c> snapshot). The row's <c>Note</c> says which.</para></summary>
     public const string StorageGrowthSql = @"
 WITH log_service_files AS (
     SELECT
@@ -389,13 +348,9 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.database
     }
 
     /// <summary>
-    /// The latest/earliest collection_time in the window, for a server+database — computed ONCE (#4227) and
-    /// passed as exact instants to both <see cref="ObjectGrowthSummarySql"/> and <see cref="ObjectGrowthSeriesSql"/>,
-    /// which used to each recompute this same MAX/MIN(collection_time) as their own <c>bounds</c> CTE (89ms and
-    /// 21.3k buffers apiece on a seeded store, with no index leading (server_id, collection_time)). $1 server_id,
-    /// $2 database, $3 window start. NULL/NULL when nothing in v_index_object_stats matches (collection hasn't
-    /// started, or stopped before the window) — the caller short-circuits to empty rather than passing NULL
-    /// instants down.
+    /// The latest and earliest collection_time in the window for a server and database, computed once (#4227) and passed as exact instants to both
+    /// <see cref="ObjectGrowthSummarySql"/> and <see cref="ObjectGrowthSeriesSql"/>. $1 server_id, $2 database, $3 window start.
+    /// NULL/NULL when nothing in v_index_object_stats matches, and the caller short-circuits to empty.
     /// </summary>
     public const string ObjectGrowthBoundsSql = @"
 SELECT MAX(collection_time) AS latest_time, MIN(collection_time) AS earliest_time
@@ -474,9 +429,8 @@ GROUP BY ios.schema_name, ios.table_name, d.day
 ORDER BY ios.schema_name, ios.table_name, the_day";
 
     /// <summary>
-    /// Object-growth heatmap data for a single database (#1138 §3A) with the samples bucketed by UTC day, the day a caller with no
-    /// display, such as the MCP tools, names: the UTC days of the window, from <paramref name="windowStart"/> to the instant
-    /// <paramref name="daysBack"/> days after it.
+    /// Object-growth heatmap data for one database (#1138 §3A), with samples bucketed by UTC day, the day a caller with no display (such as the MCP tools) names:
+    /// the UTC days of the window, from <paramref name="windowStart"/> to <paramref name="daysBack"/> days after it.
     /// </summary>
     public static Task<(List<ObjectSizeGrowthDto> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
         NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, int topN,
@@ -486,12 +440,10 @@ ORDER BY ios.schema_name, ios.table_name, the_day";
             DarlingFinOpsUtilizationReader.UtcDays(windowStart, windowStart.AddDays(daysBack)), topN, commandTimeoutSeconds, cancellationToken);
 
     /// <summary>
-    /// Object-growth heatmap data for a single database (#1138 §3A): the ranked top-N summary rows and the
-    /// long-form daily reserved-MB samples (pivoted to a matrix by FinOpsHeatmapBuilder). Two pooled
-    /// commands (mirrors Lite's two-command split for DuckDB's one-result-set-per-command limit).
-    /// <paramref name="windowStart"/> is the naive-UTC window start the caller computed from <paramref name="daysBack"/>.
-    /// <paramref name="days"/> are the days the samples are bucketed by (<see cref="DayBucket"/>): UTC days for a caller with no
-    /// display, and the selected time display's days for the Viewer, so each sample's Day is a day of the caller's calendar.
+    /// Object-growth heatmap data for one database (#1138 §3A): the ranked top-N summary rows and the long-form daily reserved-MB samples (pivoted
+    /// by FinOpsHeatmapBuilder). Two pooled commands, as Lite splits them for DuckDB's one-result-set-per-command limit.
+    /// <paramref name="windowStart"/> is the naive-UTC window start from <paramref name="daysBack"/>.
+    /// <paramref name="days"/> are the days the samples are bucketed by (<see cref="DayBucket"/>): UTC days for a caller with no display, the selected time display's days for the Viewer.
     /// </summary>
     public static async Task<(List<ObjectSizeGrowthDto> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
         NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, IReadOnlyList<DayBucket> days, int topN,

@@ -9,13 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V352 (#10165): <c>config.config_alert_settings.long_running_job_max_minutes</c>, the Long-Running Job alert's absolute limit. A running job
-/// whose current run has lasted at least this many minutes fires the alert when it has at least one successful run in the last 30 days, whatever
-/// its multiple of its own average. 0 turns the limit off, and 0 is the default, so a store at this rung alerts exactly as it did before until
-/// someone sets the limit.
+/// V352 (#10165): <c>config.config_alert_settings.long_running_job_max_minutes</c>, the Long-Running Job alert's absolute limit. A running job with a
+/// successful run in the last 30 days fires once its current run reaches this many minutes. 0 (the default) turns the limit off.
 ///
-/// <para><b>Rolling back.</b> One column with a DEFAULT on the alert settings table. An older build's reads and writes name their own columns, so
-/// they never see it and it keeps its value, and a rollback needs no step and no README line.</para>
+/// <para><b>Rolling back.</b> One column with a DEFAULT. An older build names its own columns, never sees it, and needs no step and no README line.</para>
 /// </summary>
 public static class LongRunningJobMaxMinutesSetting
 {

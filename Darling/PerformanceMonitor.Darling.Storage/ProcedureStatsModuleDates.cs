@@ -20,13 +20,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store half of the deploy collector (#6009, D16 of #5632 Phase C, option C). Two small pieces and nothing else:
-/// <see cref="ReadWatchedAsync"/> says which modules a pending deploy follow-up waits on, for one server, and
-/// <see cref="StampAsync"/> writes the <c>modify_date</c> the collector read for those modules onto the rows of the batch just copied,
-/// in the COPY's own transaction. Every other row keeps a NULL <c>module_modify_date</c>. The column is the V193 one, so no rung.
+/// The store half of the deploy collector (#6009, D16 of #5632 Phase C, option C). <see cref="ReadWatchedAsync"/> says which
+/// modules a pending deploy follow-up waits on, for one server, and <see cref="StampAsync"/> writes the <c>modify_date</c> the
+/// collector read for them onto the rows of the batch just copied, in the COPY's transaction. Every other row keeps a NULL
+/// <c>module_modify_date</c> (the V193 column, no rung).
 ///
-/// <para>The date goes in by a follow-up UPDATE rather than a payload column on purpose: <c>PayloadColumns</c> is shared with Lite's
-/// DuckDB schema, which has no such column, and the rows that carry a date are the few a request watches.</para>
+/// <para>A follow-up UPDATE, not a payload column, because <c>PayloadColumns</c> is shared with Lite's DuckDB schema, which has
+/// no such column.</para>
 /// </summary>
 public static class ProcedureStatsModuleDates
 {
@@ -63,8 +63,7 @@ WHERE p.server_id = $1
 
     /// <summary>
     /// The modules a pending deploy follow-up on <paramref name="serverId"/> waits on. Empty when nothing is watched, and then the
-    /// collector sends no module query. A store fault gives an empty list and a debug line: the watch list is a convenience, and
-    /// the follow-up still ends at its time.
+    /// collector sends no module query. A store fault gives an empty list and a debug line, and the follow-up still ends at its time.
     /// </summary>
     public static async Task<IReadOnlyList<ProcedureStatsCollector.WatchedModule>> ReadWatchedAsync(
         NpgsqlDataSource dataSource, int serverId, ILogger? logger, CancellationToken cancellationToken)
@@ -98,8 +97,7 @@ WHERE p.server_id = $1
 
     /// <summary>
     /// Stamps the batch's rows that carry a <c>modify_date</c>, on the COPY's transaction behind <see cref="SavepointName"/>. Runs
-    /// nothing when no row carries one, which is every batch but those of a server with a watched module. A fault rolls back to the
-    /// savepoint and is logged: the rows are stored without the date and the next collection tries again.
+    /// nothing when no row carries one. A fault rolls back to the savepoint and is logged: the rows are stored without the date.
     /// </summary>
     public static async Task<int> StampAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime collectionTime,

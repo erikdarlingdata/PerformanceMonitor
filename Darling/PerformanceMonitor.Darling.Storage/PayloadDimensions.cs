@@ -19,41 +19,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hash-keyed dimension tables that hold query_stats' / procedure_stats' large text payloads
-/// ONCE instead of inline on every collected row (#1767).
+/// The hash-keyed dimension tables that hold query_stats and procedure_stats text and plan payloads once instead of inline on every row (#1767).
 ///
-/// <para>Measured on a production field instance: query_stats (176 GB) and procedure_stats (58 GB)
-/// were 94% of a 250 GB store, and 99.9% of a COMPRESSED query_stats chunk was the text/plan TOAST —
-/// columnar compression crushes the monitoring numerics (665x) but TOAST compression is byte-level
-/// and has no cross-row awareness, so re-collecting the same cached plan every cycle stores it again
-/// every cycle. A dedup PoC over a real 1-hour window (514,896 rows) measured 3,166 MB of inline
-/// payload collapsing to ~23 MB — and the ratio IMPROVES as the window widens, because distinct
-/// plans grow far slower than rows.</para>
+/// <para>The key is a content digest, not a SQL Server hash: <c>query_plan_hash</c> is shape-only (the same shape with different sniffed
+/// parameters has different XML, so the first XML would be pinned), <c>query_hash</c> collapses literal variants, and <c>plan_handle</c>
+/// does not determine the statement plan without its offsets.</para>
 ///
-/// <para><b>The key is a CONTENT digest, not one of SQL Server's hash columns.</b> That is a
-/// deliberate departure from the issue's sketch, for three reasons the alternatives cannot satisfy:
-/// <list type="number">
-/// <item><c>query_plan_hash</c> is a plan-SHAPE hash. The same shape recompiled with different
-/// sniffed parameter values carries the same hash and DIFFERENT XML, so a shape-keyed dim with
-/// ON CONFLICT DO NOTHING would pin the first XML forever and serve stale
-/// <c>ParameterCompiledValue</c>s — the single most diagnostic part of a plan for this product.</item>
-/// <item><c>query_hash</c> is a query-SHAPE hash: literal variants collapse, pinning one arbitrary
-/// literal set forever, where every reader today shows the LATEST text.</item>
-/// <item><c>plan_handle</c> does not determine the XML at all. query_stats captures the STATEMENT
-/// plan via <c>dm_exec_text_query_plan(plan_handle, statement_start_offset, statement_end_offset)</c>
-/// and the offsets are not stored; this codebase already recorded that exact failure — "keying on
-/// plan_handle alone cross-contaminated multi-statement plans (one plan_handle, many statements at
-/// different offsets)" (QueryStatsCollector's delta key).</item>
-/// </list>
-/// A content digest is correct by construction and rests on no SQL Server cache-internals
-/// assumption. It costs two <c>bytea</c> columns per query_stats row (~1% of the payload it
-/// removes) and preserves the dedup ratio, because the repetition being collapsed comes from
-/// re-collecting the SAME cached plan each cycle — byte-identical XML, hence one digest.</para>
-///
-/// <para><b>Migration is ZERO-REWRITE</b> (the ~234 GB payload rewrite rejected in #1759): the dims
-/// and the new writer ship, the inline columns REMAIN, and new rows simply leave them NULL. Every
-/// reader coalesces the inline column with the dim join for the transition, and raw retention ages
-/// the inline copies out on its own. Dropping the columns is a later, separate decision.</para>
+/// <para>The inline columns remain and new rows leave them NULL (#1759). Readers coalesce the inline column with the dim join.</para>
 /// </summary>
 public static class PayloadDimensions
 {
@@ -78,44 +50,22 @@ public static class PayloadDimensions
     public const string DigestColumn = "digest";
 
     /// <summary>
-    /// How stale a dimension row's <see cref="LastSeenColumn"/> may be before a re-sighting refreshes it
-    /// (both the <c>WHERE NOT EXISTS</c> pre-filter and the <c>ON CONFLICT ... WHERE</c> guard in
-    /// <see cref="UpsertSql"/>, for every dimension table). Widened from 1 hour to 6 (#4503): measured on
-    /// one production store, <c>query_plan_dim</c> took 894,656 non-HOT touches in 71 hours under the
-    /// 1-hour guard — <c>last_seen</c> is indexed, so the update cannot go HOT — at ~42 KB of WAL per row
-    /// (4.87 M full-page images against a large, scattered heap). The guard already caps a continuously-seen
-    /// plan to 24 touches a day; widening it to 6 hours caps the same plan to 4. It must stay no wider than
-    /// <see cref="DarlingRetention.ComputeDimensionCutoff"/>'s trailing margin, which reserves room for
-    /// exactly this staleness — see that method's summary.
+    /// How stale a dimension row's <see cref="LastSeenColumn"/> may be before a re-sighting refreshes it (the <c>WHERE NOT EXISTS</c>
+    /// pre-filter and the <c>ON CONFLICT ... WHERE</c> guard in <see cref="UpsertSql"/>). <c>last_seen</c> is indexed, so each touch is
+    /// non-HOT and costly in WAL (#4503). Must stay no wider than the trailing margin of <see cref="DarlingRetention.ComputeDimensionCutoff"/>.
     /// </summary>
     public const int LastSeenRefreshGuardHours = 6;
 
     /// <summary>
-    /// The GC watermark column both dimension tables share — the newest collection that referenced
-    /// this content.
-    ///
-    /// <para>It exists because the obvious sweep (delete dim rows no live fact references) is an
-    /// anti-join against two hypertables per dim row and is not affordable at this size. The write
-    /// path stamps last_seen on every cycle that references a digest, so it is never older than the
-    /// newest fact row pointing at it: once it falls past the fact tables' own retention horizon,
-    /// every fact that could reference this content has already been purged. That turns the sweep
-    /// into an indexed range scan on this column. DarlingRetention runs it, through the same
-    /// time-sliced DELETE every other purge uses.</para>
-    ///
-    /// <para>Bounded rather than kept forever because the worst case compounds: ~23 MB/hour of
-    /// distinct plans on the measured field instance is ~552 MB/day, ~16.6 GB/month, ~200 GB/year
-    /// if nothing ever expires — a store that would eventually re-create the problem this change
-    /// exists to solve.</para>
+    /// The GC watermark column both dimension tables share: the newest collection that referenced this content. The write path stamps it
+    /// every cycle, so once it passes the fact tables' retention horizon no fact references the content. That makes the sweep an indexed
+    /// range scan instead of an anti-join against two hypertables.
     /// </summary>
     public const string LastSeenColumn = "last_seen";
 
     /// <summary>
-    /// Every diverted payload column, across both fact tables. <c>procedure_stats</c> deliberately
-    /// has no text entry: it has no <c>query_text</c> column at all (verified against
-    /// ProcedureStatsCollector.PayloadColumns) — its entire payload share is plan XML. Both fact
-    /// tables share ONE plan dimension: identical plan XML collected from two different DMVs, or
-    /// from two different servers running the same vendor application, is the same content and
-    /// stores once fleet-wide.
+    /// Every diverted payload column. <c>procedure_stats</c> has no <c>query_text</c> column, so it has no text entry. Both fact tables
+    /// share one plan dimension, so identical plan XML stores once fleet-wide.
     /// </summary>
     public static readonly IReadOnlyList<PayloadDimension> All = new[]
     {
@@ -128,13 +78,9 @@ public static class PayloadDimensions
     public static readonly IReadOnlyList<string> DimTables = new[] { QueryTextDimTable, QueryPlanDimTable };
 
     /// <summary>
-    /// Per dim-feeding fact table, the SQL predicate "this row carries any payload digest" — the OR of
-    /// that table's digest columns from <see cref="All"/>, in declaration order. The #1795 measured GC
-    /// bound probes <c>min(collection_time)</c> under EXACTLY this predicate, and the V39 partial
-    /// indexes are declared with EXACTLY this predicate, so the probe stays an index-edge read instead
-    /// of an oldest-chunk walk. Derived from the map rather than restated so a new dimension column
-    /// lands in the probe the day it lands in <see cref="All"/> — and a pin test holds the V39 DDL to
-    /// these strings so the index predicate can never drift from the probe's.
+    /// Per fact table, the SQL predicate "this row carries any payload digest": the OR of its digest columns from <see cref="All"/>.
+    /// The #1795 GC bound probe and the V39 partial indexes use exactly this predicate so the probe stays an index-edge read.
+    /// A pin test holds the V39 DDL to these strings.
     /// </summary>
     public static IReadOnlyDictionary<string, string> DigestPredicateByTable { get; } =
         All.GroupBy(d => d.TargetTable, StringComparer.Ordinal)
@@ -157,14 +103,9 @@ public static class PayloadDimensions
         };
 
     /// <summary>
-    /// Maps a collector's PAYLOAD COLUMN INDEX to the dimension that column diverts into — the
-    /// contract the binary-COPY write path runs on, where column ORDER is everything. Derived from
-    /// the shared collector definition by NAME so a column reorder cannot silently misroute a
-    /// payload, and it THROWS when a declared dimension's column is absent: renaming
-    /// <c>query_text</c> in the shared definition must break the build loudly, because the silent
-    /// failure mode is that diversion quietly stops and every row goes back to storing its payload
-    /// inline — the exact 94%-of-the-store defect this file exists to remove, reintroduced with no
-    /// error anywhere.
+    /// Maps a collector's payload column index to the dimension it diverts into, for the binary-COPY write path where column order matters.
+    /// Derived by name from the shared collector definition, and throws when a declared column is absent, because a silent miss
+    /// would send every payload back inline.
     /// </summary>
     public static IReadOnlyDictionary<int, PayloadDimension> DiversionPlanFor(ICollectorSchemaInfo schema)
     {
@@ -214,10 +155,8 @@ public static class PayloadDimensions
     public const int DigestLengthBytes = 32;
 
     /// <summary>
-    /// The content digest: SHA-256 over the UTF-8 bytes of the payload EXACTLY as it would have been
-    /// stored inline — i.e. after <c>PgCollectorRowWriter.StripEmbeddedNuls</c>, so the digest keys
-    /// the bytes the dim actually holds. Callers must strip before hashing; the write path funnels
-    /// both through one place so they cannot drift.
+    /// The content digest: SHA-256 over the UTF-8 bytes of the payload as stored inline, after <c>PgCollectorRowWriter.StripEmbeddedNuls</c>.
+    /// Callers must strip before hashing.
     /// </summary>
     public static byte[] Digest(string payload)
     {
@@ -230,12 +169,8 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The dimension table whose CONTENT is stored gzip-compressed (#2069): plan XML measured 14.0×
-    /// under gzip against lz4-TOAST's 8.9× on live content — 101 GB of the production store was this
-    /// one table. Query text stays uncompressed (21 MB total; 1.5× ratio; not worth reader churn).
-    /// The digest is ALWAYS computed over the UNCOMPRESSED text (see <see cref="Digest"/>), so
-    /// content identity is stable across the format change and a digest written by an old build
-    /// matches the same plan written by a new one.
+    /// The dimension table whose content is stored gzip-compressed (#2069): plan XML compresses 14.0x under gzip against 8.9x for
+    /// lz4-TOAST. Query text stays uncompressed. The digest is always over the uncompressed text, so identity is stable across the format.
     /// </summary>
     public const string CompressedContentDimTable = QueryPlanDimTable;
 
@@ -280,11 +215,8 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The one resolution rule every plan reader applies: inline/dimension TEXT when the row still
-    /// carries it (pre-V54 content), else the gzip bytes decompressed (post-V54 content), else null.
-    /// Text-first is deliberate — a row can never carry both (the writer stores exactly one form),
-    /// so the order only decides which column a mixed RESULT prefers, and text is free while gzip
-    /// costs a decompression.
+    /// The one resolution rule every plan reader applies: inline text when the row carries it (pre-V54), else the gzip bytes
+    /// decompressed, else null. A row never carries both.
     /// </summary>
     public static string? ResolveContent(string? inlineText, byte[]? compressed)
         => inlineText ?? DecompressContent(compressed);
@@ -307,23 +239,15 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The routed read of a plan's content (#11516), written once so every reader takes the same form: the join to the plan's
-    /// stamp (<c>collect.query_plan_dim_seen</c>) on <paramref name="digestExpr"/>, then a <c>LEFT JOIN LATERAL</c> that reads the
-    /// content from where the stamp says it is. A stamp with a <c>content_day</c> probes the one partition of
-    /// <c>collect.plan_content</c> that holds that day (the parent's partition pruning at run time, on the digest and the day), and
-    /// a stamp with a NULL <c>content_day</c> probes <c>collect.query_plan_dim</c> by its primary key. Each branch is gated by a
-    /// one-time filter on the stamp row, so a stamp reads exactly one table and the other branch is never reached.
+    /// The routed read of a plan's content (#11516), written once so every reader takes the same form: a join to the plan's stamp
+    /// (<c>collect.query_plan_dim_seen</c>) on <paramref name="digestExpr"/>, then a <c>LEFT JOIN LATERAL</c> that reads the content from
+    /// where the stamp says. A stamp with a <c>content_day</c> probes that one partition of <c>collect.plan_content</c>, and a stamp with a
+    /// NULL <c>content_day</c> (or no stamp) probes <c>collect.query_plan_dim</c> by primary key. A missing partition or row reads NULL
+    /// content, never an error. <c>LIMIT 1 OFFSET 0</c> keeps the probe a nested loop that stops at the first row.
     ///
-    /// <para>The result is the joined subquery <paramref name="contentAlias"/> with the two content columns
-    /// (<c>query_plan_xml</c>, <c>query_plan_gz</c>), resolved by <see cref="ResolveContent"/>. A digest with no stamp reads
-    /// like a stamp with a NULL <c>content_day</c>: its <c>query_plan_dim</c> row when it has one. A stamp whose day has no partition
-    /// and a stamp whose row is gone read NULL content, never an error. <c>LIMIT 1 OFFSET 0</c> keeps
-    /// the probe a nested loop that stops at the first row, and a superseded copy of a digest in an older partition is never read
-    /// because the stamp names the day.</para>
-    ///
-    /// <para><paramref name="stampAlias"/> is the alias the stamp join takes (and the caller may read its <c>content_day</c> and
-    /// <c>last_seen</c>); it must not be <c>pc</c>, <c>d</c> or <c>x</c>, which the subqueries use. The text starts with a newline and
-    /// ends without one, so a caller appends it to its <c>FROM</c> clause as it is.</para>
+    /// <para>The result is the subquery <paramref name="contentAlias"/> with <c>query_plan_xml</c> and <c>query_plan_gz</c>, resolved by
+    /// <see cref="ResolveContent"/>. <paramref name="stampAlias"/> must not be <c>pc</c>, <c>d</c> or <c>x</c>. The text starts with a newline
+    /// and ends without one, so a caller appends it to its <c>FROM</c> clause.</para>
     /// </summary>
     public static string RoutedPlanContentLateral(string stampAlias, string digestExpr, string contentAlias = "c")
     {
@@ -349,13 +273,11 @@ public static class PayloadDimensions
 
     /// <summary>
     /// The routed read of a plan's content as three plain left joins (#11516), for a view whose readers mostly select no plan column:
-    /// the stamp on <paramref name="digestExpr"/>, <c>collect.plan_content</c> on (digest, the stamp's <c>content_day</c>) and
-    /// <c>collect.query_plan_dim</c> on digest when the stamp's <c>content_day</c> is NULL (a digest with no stamp counts as NULL). Each
-    /// joined side is unique on its join columns (the stamp's and the legacy table's primary keys, <c>plan_content</c>'s unique index on
-    /// (digest, day)), so the planner removes all three joins from a read that selects none of their columns, and a read that selects a
-    /// plan column probes each by its key. A routed stamp reads <paramref name="routedAlias"/>, any other stamp or none reads
-    /// <paramref name="legacyAlias"/>, and the one that is not read is all NULL, so <c>COALESCE(routed.col, legacy.col)</c> is the content
-    /// <see cref="RoutedPlanContentLateral"/> returns. The text starts with a newline and ends without one.
+    /// the stamp on <paramref name="digestExpr"/>, <c>collect.plan_content</c> on (digest, <c>content_day</c>) and <c>collect.query_plan_dim</c>
+    /// on digest when <c>content_day</c> is NULL. Each side is unique on its join columns, so the planner removes all three joins from a
+    /// read that selects none of their columns. <c>COALESCE(routed.col, legacy.col)</c> is the content <see cref="RoutedPlanContentLateral"/>
+    /// returns, because the alias not read is all NULL (<paramref name="routedAlias"/> for a routed stamp, <paramref name="legacyAlias"/>
+    /// otherwise). The text starts with a newline and ends without one.
     /// </summary>
     public static string RoutedPlanContentJoins(string stampAlias, string digestExpr, string routedAlias, string legacyAlias)
     {
@@ -373,10 +295,10 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The existence probe (#11516), joined as <see cref="RoutedPlanContentLateral"/> is and projecting <c>1 AS present</c> with <c>LIMIT 1</c>:
-    /// <c>{contentAlias}.present IS NOT NULL</c> says the plan has content. A stamp with a <c>content_day</c> reads as present without a probe of
-    /// the partition. A NULL-routed stamp, and a digest with no stamp, still probe <c>collect.query_plan_dim</c> by its key.
-    /// A dangling stamp (its row gone after a restore or an operator's DROP) reads as present until the dangling-stamp sweep runs.
+    /// The existence probe (#11516), joined as <see cref="RoutedPlanContentLateral"/> is, projecting <c>1 AS present</c> with <c>LIMIT 1</c>:
+    /// <c>{contentAlias}.present IS NOT NULL</c> says the plan has content. A stamp with a <c>content_day</c> reads as present without a
+    /// partition probe, so a dangling stamp reads as present until the dangling-stamp sweep runs. A NULL-routed stamp or no stamp probes
+    /// <c>collect.query_plan_dim</c> by key.
     /// </summary>
     public static string RoutedPlanContentExists(string stampAlias, string digestExpr, string contentAlias = "c")
     {
@@ -399,11 +321,8 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The CREATE TABLE for one dimension table. PLAIN PostgreSQL tables, deliberately NOT
-    /// hypertables: they have no time axis to partition on, and a hypertable's unique constraint
-    /// must include the partitioning column, which a content-keyed dim cannot satisfy. Being plain
-    /// engine objects is also why they belong in a versioned migration, unlike the TimescaleDB
-    /// objects that are runtime setup.
+    /// The CREATE TABLE for one dimension table. Plain tables, not hypertables: a hypertable's unique constraint must include the
+    /// partitioning column, which a content-keyed dim cannot satisfy. Plain engine objects belong in a versioned migration.
     /// </summary>
     public static string CreateDimTable(string dimTable)
     {
@@ -425,48 +344,33 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The rendered SQL interval for <see cref="LastSeenRefreshGuardHours"/> — the ONE place
-    /// <see cref="UpsertSql"/>'s four guard sites (pre-filter and conflict arm, times the compressed and
-    /// text branches) get the width from, so the guard cannot drift between sites or between the two dim
-    /// tables. Plural unconditionally — PostgreSQL accepts <c>interval '1 hours'</c>.
+    /// The rendered SQL interval for <see cref="LastSeenRefreshGuardHours"/>, the one place <see cref="UpsertSql"/>'s four guard sites get
+    /// the width from. Plural unconditionally: PostgreSQL accepts <c>interval '1 hours'</c>.
     /// </summary>
     internal static readonly string LastSeenRefreshGuardInterval =
         "INTERVAL '" + LastSeenRefreshGuardHours.ToString(CultureInfo.InvariantCulture) + " hours'";
 
     /// <summary>
-    /// The batch insert of new content: ONE statement, two array parameters plus the collection timestamp, so it
-    /// carries no multi-statement/positional-parameter hazard (an Npgsql batch mixing the two fails
-    /// SILENTLY). <c>ON CONFLICT DO NOTHING</c> is what makes the write path idempotent and is the
-    /// whole dedup mechanism: the second and every later sighting of the same content writes nothing here.
+    /// The batch insert of new content: one statement, two array parameters plus the collection timestamp (an Npgsql batch mixing
+    /// multi-statement and positional parameters fails silently). A second sighting of the same content writes nothing.
     ///
-    /// <para><b>#9304: this statement never updates a dimension row.</b> The liveness stamp of a digest is on its narrow
-    /// <see cref="PayloadDimensionSeen"/> row, and <see cref="TouchSql"/> refreshes it, so an unchanged text or plan is
-    /// not rewritten (and a text's trigrams are not added to the GIN index again). The <c>WHERE NOT EXISTS</c> pre-filter
-    /// reads the stamp table: a digest whose stamp is inside the <see cref="LastSeenRefreshGuardHours"/> window never
-    /// reaches the insert, so the conflict arm runs at most once per guard window for a digest.</para>
+    /// <para>#9304: it never updates a dimension row. The liveness stamp is on the narrow <see cref="PayloadDimensionSeen"/> row, refreshed by
+    /// <see cref="TouchSql"/>. The <c>WHERE NOT EXISTS</c> pre-filter reads the stamp table, so a digest stamped inside
+    /// <see cref="LastSeenRefreshGuardHours"/> never reaches the insert.</para>
     ///
-    /// <para><b>The conflict arm LOCKS the conflicting row, on purpose.</b> It is <c>DO UPDATE ... WHERE</c>, whose
-    /// <c>WHERE</c> is true only when the dimension row's own <c>last_seen</c> is more than
-    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> behind, and every GC candidate is. Taking the row lock is what
-    /// keeps a digest this batch is about to reference from being retired under it: a GC batch that reaches the row later
-    /// waits for this transaction, re-reads the row's new <c>last_seen</c> and skips it. With <c>DO NOTHING</c>, which takes
-    /// no lock, this order loses the content: the wide row is live (nothing happens), the GC locks it, <see cref="TouchSql"/>
-    /// skips it (<c>SKIP LOCKED</c>) and stamps the stamp row, the writer commits its fact rows, and the GC
-    /// deletes the stamp with the row, leaving the fact rows with no content. The wide row is locked before the stamp row, the same order
-    /// as the GC (wide row in its <c>gone</c>, stamp in its <c>unstamped</c>), so this adds no deadlock. The #4249 cost of the old
-    /// arm, a lock on every conflicting row, stays small: the pre-filter keeps a fresh digest from reaching the arm. A new
-    /// dimension row's stamp row is written by the insert trigger (<see cref="PayloadDimensionSeen.TriggerSql"/>), at the
-    /// same collection timestamp.</para>
+    /// <para>The conflict arm (<c>DO UPDATE ... WHERE</c>, true only when the dimension row's own <c>last_seen</c> is more than
+    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> behind, as every GC candidate is) locks the row on purpose. A GC batch that
+    /// reaches the row later waits, re-reads the new <c>last_seen</c> and skips it. With <c>DO NOTHING</c>, which takes no lock, the GC
+    /// could lock the row, <see cref="TouchSql"/> would skip it (<c>SKIP LOCKED</c>), and the GC would delete the stamp with the row while
+    /// this batch's fact rows reference it. The wide row is locked before the stamp row, the GC's order, so no deadlock is added (#4249).
+    /// A new row's stamp is written by the insert trigger (<see cref="PayloadDimensionSeen.TriggerSql"/>).</para>
     ///
-    /// <para>Callers MUST pass digest-deduplicated arrays, and in digest ORDER: dedup makes a batch conflict-free with
-    /// itself, the order makes it conflict-free with its siblings (two sessions that insert two shared digests in
-    /// opposite order wait on each other, 40P01, #1801). <c>PayloadDimensionBatch.ToArrays</c> imposes both, and the
-    /// <c>ORDER BY u.digest</c> keeps the order the filtered plan inserts in, whatever join the planner picks for the
-    /// pre-filter (#4249).</para>
+    /// <para>Callers must pass digest-deduplicated arrays in digest order: dedup makes a batch conflict-free with itself, and the order
+    /// with its siblings (opposite orders deadlock, 40P01, #1801). <c>PayloadDimensionBatch.ToArrays</c> imposes both, and
+    /// <c>ORDER BY u.digest</c> keeps the order whatever join the planner picks (#4249).</para>
     ///
-    /// <para>#2069: the compressed-content dim inserts gzip BYTES into <see cref="CompressedContentColumn"/> (text column
-    /// left NULL on new rows); every other dim keeps the text shape. #2171: <paramref name="compressContent"/> false routes
-    /// the plan dim through the TEXT branch instead (<c>plan_xml_compression = 'none'</c>).</para>
+    /// <para>#2069: the compressed-content dim inserts gzip bytes into <see cref="CompressedContentColumn"/> and leaves the text column
+    /// NULL. #2171: <paramref name="compressContent"/> false uses the text branch (<c>plan_xml_compression = 'none'</c>).</para>
     /// </summary>
     public static string UpsertSql(string dimTable, bool compressContent = true)
     {
@@ -503,24 +407,20 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The plan dimension's batch insert (#11516): ONE statement of two steps. <c>stamped</c> writes the stamp
-    /// (<c>collect.query_plan_dim_seen</c>) of every digest that has no stamp fresher than <see cref="LastSeenRefreshGuardHours"/>,
-    /// with <c>ON CONFLICT DO NOTHING RETURNING digest</c>, so only the digests whose stamp this statement wrote come back. The
-    /// content insert into <c>collect.plan_content</c> takes exactly those digests, so a digest that already has a stamp (routed or
-    /// not, fresh or stale) writes no content, and the stamp and its content commit or roll back together.
+    /// The plan dimension's batch insert (#11516): one statement of two steps. <c>stamped</c> writes the stamp
+    /// (<c>collect.query_plan_dim_seen</c>) of every digest with no stamp fresher than <see cref="LastSeenRefreshGuardHours"/>, with
+    /// <c>ON CONFLICT DO NOTHING RETURNING digest</c>. The content insert into <c>collect.plan_content</c> takes exactly those digests, so
+    /// the stamp and its content commit or roll back together and a digest that already has a stamp writes no content.
     ///
-    /// <para><c>day</c> and <c>content_day</c> are the UTC date of <c>$3</c>, the collection timestamp the writer passes (a
-    /// <c>timestamp without time zone</c> that holds UTC, the stamp's own <c>last_seen</c>), never the store's clock or session time zone.
-    /// A day with no partition lands in the DEFAULT partition, and the stamp still names that day. The text branch
-    /// (<paramref name="compressContent"/> false, <c>plan_xml_compression = 'none'</c>) writes <c>query_plan_xml</c> and leaves the gzip column NULL.</para>
+    /// <para><c>day</c> and <c>content_day</c> are the UTC date of <c>$3</c>, the collection timestamp (UTC in a <c>timestamp without time
+    /// zone</c>), never the store's clock or session time zone. A day with no partition lands in the DEFAULT partition and the stamp still
+    /// names that day. The text branch (<paramref name="compressContent"/> false) writes <c>query_plan_xml</c> and leaves the gzip column NULL.</para>
     ///
-    /// <para><c>collect.plan_content</c> holds one row per (digest, day). A digest whose stamp the routed GC deleted can arrive again on the
-    /// day its content was copied forward to, so the content insert is <c>ON CONFLICT (digest, day) DO NOTHING</c>: the row that is there is
-    /// the same plan, and the new stamp names its day.</para>
+    /// <para><c>plan_content</c> holds one row per (digest, day). A digest whose stamp the routed GC deleted can arrive again on the day
+    /// its content was copied forward to, so the content insert is <c>ON CONFLICT (digest, day) DO NOTHING</c>.</para>
     ///
-    /// <para>The stamp insert's unique check waits for a transaction that is deleting the same stamp (the GC) and, once it commits,
-    /// inserts and wins, so a re-sighting of a digest the GC is retiring writes its content again. Callers pass the digest-deduplicated,
-    /// digest-ordered arrays <c>PayloadDimensionBatch.ToArrays</c> returns, as for the other dimension.</para>
+    /// <para>The stamp insert's unique check waits for a transaction deleting the same stamp (the GC) and then inserts and wins, so a
+    /// re-sighting of a digest the GC is retiring writes its content again. Callers pass the arrays <c>PayloadDimensionBatch.ToArrays</c> returns.</para>
     /// </summary>
     internal static string RoutedPlanUpsertSql(bool compressContent)
     {
@@ -548,26 +448,20 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The plan dimension's keep-alive (#11516), as <see cref="TouchSql"/> for the text dimension minus the wide row: <c>stamped</c>
-    /// refreshes the stamp of every digest whose stamp is more than <see cref="LastSeenRefreshGuardHours"/> stale, routed or not, and never
-    /// writes <c>content_day</c>; <c>adopted</c> stamps a digest that has no stamp and a legacy row in <c>collect.query_plan_dim</c>,
-    /// with a NULL <c>content_day</c> (the row skips a legacy row a GC batch holds, <c>FOR KEY SHARE SKIP LOCKED</c>). The legacy row's own
-    /// <c>last_seen</c> is not refreshed: liveness lives on the stamp.
+    /// The plan dimension's keep-alive (#11516), as <see cref="TouchSql"/> for the text dimension minus the wide row. <c>stamped</c>
+    /// refreshes the stamp of every digest more than <see cref="LastSeenRefreshGuardHours"/> stale, routed or not, and never writes
+    /// <c>content_day</c>. <c>adopted</c> stamps a digest with no stamp and a legacy row in <c>collect.query_plan_dim</c>, with a NULL
+    /// <c>content_day</c>, skipping a row a GC batch holds (<c>FOR KEY SHARE SKIP LOCKED</c>). The legacy row's <c>last_seen</c> is not refreshed.
     ///
-    /// <para>The result is the digests of the array that are absent: no stamp that names a day, and no legacy row. A stamp with a
-    /// <c>content_day</c> reads as present without a probe of the partition (a dangling stamp reads as present until the sweep that
-    /// deletes it runs), so absent means no stamp, or a NULL-routed stamp whose legacy row is gone.</para>
+    /// <para>The result is the array's digests that are absent: no stamp that names a day, and no legacy row. A stamp with a
+    /// <c>content_day</c> reads as present without a partition probe (a dangling one until the sweep deletes it).</para>
     ///
-    /// <para><b>A stale stamp the refresh skipped is absent too, routed or legacy (#11570).</b> Both GCs row-lock the stale stamps they are
-    /// about to delete: the legacy GC's <see cref="CursoredDeleteSql"/> for NULL-routed stamps and the routed GC's
-    /// <see cref="RoutedStampDeleteSql"/> for stamps that name a day. <c>stamped</c> skips a locked stamp. Without this the touch would read
-    /// the digest as present (a stamp that names a day, or a legacy row its snapshot still sees) and the GC would then delete the stamp, leaving
-    /// the fact with no plan once that day's partition drops. Any stale stamp that <c>stamped</c> did not update is therefore returned as
-    /// absent, and the collector fetches the plan again: its stamp insert waits for the GC's delete, and once that commits it inserts the
-    /// stamp and the content. Other statements row-lock a stale stamp without deleting it: a concurrent touch refreshing it, the Query Store
-    /// map's <c>dim_touch</c> (<c>QueryStorePlanMap.TouchAndProbeSql</c>), and a legacy GC batch that locks a stamp and then keeps it (its legacy row
-    /// is fresher) or rolls back. Each of those costs one extra plan fetch at most: the re-fetch writes no content for a digest that has a
-    /// stamp, and the next touch refreshes it.</para>
+    /// <para>A stale stamp the refresh skipped is absent too (#11570). Both GCs row-lock the stale stamps they are about to delete
+    /// (<see cref="CursoredDeleteSql"/> for NULL-routed, <see cref="RoutedStampDeleteSql"/> for routed) and <c>stamped</c> skips a locked
+    /// one. Otherwise the touch would read the digest as present and the GC would delete the stamp, leaving the fact with no plan once
+    /// the day's partition drops. The collector fetches the plan again, and its stamp insert waits for the GC's delete. Other row locks
+    /// without a delete (a concurrent touch, <c>QueryStorePlanMap.TouchAndProbeSql</c>'s <c>dim_touch</c>, a legacy GC batch that keeps the
+    /// stamp) cost at most one extra fetch, which writes no content for a stamped digest.</para>
     /// </summary>
     internal static string RoutedPlanTouchSql()
     {
@@ -604,11 +498,10 @@ public static class PayloadDimensions
 
     /// <summary>
     /// The routed stamp GC's batch (#11516): deletes up to <paramref name="cap"/> stamps that name a <c>content_day</c> and are behind the
-    /// cutoff (<c>$1</c>), oldest first by the stamp's <c>last_seen</c> index, and returns the deleted stamps' <c>last_seen</c> values so the
-    /// caller takes their maximum as the next batch's cursor (<paramref name="hasCursor"/> adds <c>AND last_seen &gt;= $2</c>). A stamp
-    /// with a NULL <c>content_day</c> is the legacy GC's (<see cref="CursoredDeleteSql"/>) and is never read here. Content rows are not
-    /// deleted: they leave with their day's partition. The delete is by heap position and re-checks <c>last_seen</c> and
-    /// <c>content_day</c>, so a stamp a writer refreshed meanwhile (a new position) is left alone.
+    /// cutoff (<c>$1</c>), oldest first, and returns their <c>last_seen</c> values so the caller takes the maximum as the next cursor
+    /// (<paramref name="hasCursor"/> adds <c>AND last_seen &gt;= $2</c>). A NULL <c>content_day</c> stamp is the legacy GC's
+    /// (<see cref="CursoredDeleteSql"/>). Content rows leave with their day's partition. The delete is by heap position and re-checks
+    /// <c>last_seen</c> and <c>content_day</c>, so a stamp refreshed meanwhile (a new position) is left alone.
     /// </summary>
     internal static string RoutedStampDeleteSql(int cap, bool hasCursor)
     {
@@ -629,37 +522,31 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The keep-alive for digests a batch referenced: ONE statement, one array of digests plus the collection timestamp. It
-    /// refreshes the stamp row (<see cref="PayloadDimensionSeen"/>) of every digest whose stamp is more than
-    /// <see cref="LastSeenRefreshGuardHours"/> stale, writes one for a dimension row that has none, and returns the digests
-    /// of the array that have NO dimension row at all (the fact row written from them resolves to nothing, and the caller
-    /// must stop presenting them). The writer runs it for the digests it inserted or found as well as the ones a batch
-    /// referenced without content, so every digest a batch references is stamped.
+    /// The keep-alive for digests a batch referenced: one statement, an array of digests plus the collection timestamp. It refreshes the
+    /// stamp row (<see cref="PayloadDimensionSeen"/>) of every digest more than <see cref="LastSeenRefreshGuardHours"/> stale, writes one
+    /// for a dimension row that has none, and returns the array's digests with no dimension row at all (the caller must stop presenting
+    /// them). The writer runs it for inserted and found digests too, so every referenced digest is stamped.
     ///
-    /// <para>The GC liveness invariant holds as it did on the dimension row: a digest a batch references is stamped, never
-    /// left older than <see cref="LastSeenRefreshGuardHours"/> behind the newest fact row pointing at it, so the sweep (which
-    /// trails by more than that guard) cannot delete content a live row still references. The same guard keeps the same
-    /// cost cap: a continuously referenced digest takes at most <c>24 / LastSeenRefreshGuardHours</c> stamp updates a day.</para>
+    /// <para>The GC sweep trails by more than the guard, so it cannot delete content a live row references. A continuously referenced digest
+    /// takes at most <c>24 / LastSeenRefreshGuardHours</c> stamp updates a day.</para>
     ///
-    /// <para><b>The dimension row's own <c>last_seen</c></b> is refreshed here too, when it is more than
-    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> stale, for the sake of an older build that prunes on it (see
-    /// <see cref="PayloadDimensionSeen"/>). No other path updates a dimension row.</para>
+    /// <para>The dimension row's own <c>last_seen</c> is refreshed too when more than <see cref="PayloadDimensionSeen.WideRowRefreshHours"/>
+    /// stale, for an older build that prunes on it. No other path updates a dimension row.</para>
     ///
-    /// <para>The rows to refresh are chosen and locked in a subquery (<c>FOR UPDATE SKIP LOCKED</c>), so the refresh never
-    /// waits on a row lock, for the reason the old shape gave: there is no single lock order across this statement, the
-    /// insert (<see cref="UpsertSql"/>), the Query Store plan map's <c>dim_touch</c> and the GC's stamp delete, and a waiting
-    /// refresh would turn that into a deadlock that rolls back a whole batch. Skipping a locked row is safe because whoever
-    /// holds a stale-but-live stamp is refreshing it, or a transaction that rolls back leaves it stale for the next cycle,
-    /// far inside the GC's margin. The
-    /// adopt step tests the row with <c>FOR KEY SHARE SKIP LOCKED</c> and leaves one a GC batch holds: a stamp written for a row that
-    /// batch then deletes would outlive it (#10025), and on a store that holds the stamp table's foreign key again the stamp insert
-    /// would wait on that row through the key and deadlock (#9304). The GC adopts the stamp of a row it kept on its next pass. The stamp test sits behind <c>OFFSET 0</c>, so the planner cannot push the locking test below it and lock the wide row of every wanted digest: only a digest with no stamp row is locked (#9304). The GC cannot be the holder of a row a live digest owns: it only reaches stamps older
-    /// than the dimension cutoff of <c>DarlingRetention.ComputeDimensionCutoff</c>, at least the guard plus one day behind. A skipped row
-    /// correctly counts as present. A stamp row that does not exist yet is inserted with <c>DO NOTHING</c>, which takes no
-    /// lock either.</para>
+    /// <para>Rows to refresh are chosen and locked in a subquery (<c>FOR UPDATE SKIP LOCKED</c>), so the refresh never waits on a row lock:
+    /// there is no single lock order across this statement, <see cref="UpsertSql"/>, the Query Store plan map's <c>dim_touch</c> and the
+    /// GC's stamp delete, and a wait would deadlock and roll back a batch. A skipped row correctly counts as present, because its holder is
+    /// refreshing it or rolls back and leaves it stale for the next cycle, far inside the GC's margin. The GC cannot hold a live digest's
+    /// row: it only reaches stamps at least the guard plus one day behind (<c>DarlingRetention.ComputeDimensionCutoff</c>).</para>
     ///
-    /// <para>The absent-digest read is a plain read of the table as the statement began, and a digest another, uncommitted
-    /// batch is still inserting is reported absent. That costs one extra render on the next cycle and nothing else.</para>
+    /// <para>The adopt step tests the row with <c>FOR KEY SHARE SKIP LOCKED</c> and leaves one a GC batch holds: a stamp for a row that
+    /// batch deletes would outlive it (#10025), and on a store with the stamp foreign key back the insert would wait through the key and
+    /// deadlock (#9304). The GC adopts it next pass. The stamp test sits behind <c>OFFSET 0</c> so the planner cannot push the locking
+    /// test below it and lock every wanted digest's wide row (#9304). A stamp row that does not exist yet is inserted with
+    /// <c>DO NOTHING</c>, which takes no lock.</para>
+    ///
+    /// <para>The absent-digest read is a plain read as the statement began, so a digest another uncommitted batch is inserting reports
+    /// absent, which costs one extra render next cycle.</para>
     /// </summary>
     public static string TouchSql(string dimTable)
     {
@@ -712,75 +599,49 @@ public static class PayloadDimensions
     }
 
     /// <summary>
-    /// The dimension GC's batch (#9304): deletes up to <paramref name="cap"/> stamps (<see cref="PayloadDimensionSeen"/>)
-    /// behind the cutoff (<c>$1</c>), oldest first, each with its dimension row, and returns the stamp values it deleted, so
-    /// the caller takes their maximum as the next batch's cursor (<paramref name="hasCursor"/> adds
-    /// <c>AND last_seen &gt;= $2</c>, the keyset cursor of <c>DarlingRetention.CursoredRowCappedDeleteSql</c>). The one
-    /// statement deletes the dimension rows and their stamps, so a batch that times out rolls back both.
+    /// The dimension GC's batch (#9304): deletes up to <paramref name="cap"/> stamps (<see cref="PayloadDimensionSeen"/>) behind the cutoff
+    /// (<c>$1</c>), oldest first, each with its dimension row, and returns the deleted stamp values so the caller takes the maximum as the
+    /// next cursor (<paramref name="hasCursor"/> adds <c>AND last_seen &gt;= $2</c>, the keyset cursor of
+    /// <c>DarlingRetention.CursoredRowCappedDeleteSql</c>). One statement, so a timed-out batch rolls back both deletes.
     ///
-    /// <para><b>Which rows.</b> The batch is the first <paramref name="cap"/> stamps behind the cutoff, in stamp order, whose
-    /// dimension row's own <c>last_seen</c> is behind the cutoff too, or that have no dimension row at all. A stamp that is
-    /// stale while its dimension row is fresh (a store back from an older build, which stamped the dimension row only) takes no
-    /// place under the cap: <c>more</c> reads on past the first <paramref name="cap"/> stamps for as many as such stamps left
-    /// out.</para>
+    /// <para>Which rows: the first <paramref name="cap"/> stamps behind the cutoff whose dimension row's own <c>last_seen</c> is behind it
+    /// too, or that have no dimension row. A stale stamp over a fresh dimension row (a store back from an older build) takes no place under
+    /// the cap, and <c>more</c> reads past the first <paramref name="cap"/> stamps for as many as were left out.</para>
     ///
-    /// <para><b>How it finds the dimension rows (#10025).</b> The stamp index gives the due digests in a few milliseconds. A
-    /// primary key probe of the dimension per digest is one random leaf read of an index that does not stay in memory on a
-    /// large store, and those reads were most of each batch's time. Rows that age out together were mostly written together,
-    /// so they sit on a short run of heap pages. The batch probes every <see cref="GcPageSampleEvery"/>th due digest and the
-    /// last one by key, takes the 5th to 95th percentile of their heap pages as a window, and reads the window's pages in order
-    /// with a TID range scan, keeping the rows whose digest is due. The <c>OFFSET 0</c> keeps the window a page read, so the
-    /// planner cannot turn it back into a key probe per due digest. A due digest outside the window gets the primary key probe. A window wider
-    /// than a quarter of <paramref name="cap"/> pages is not read, and every digest gets the probe. The window decides only how
-    /// a row is found, never whether it is deleted, so the rows a batch deletes are the rows the probe alone finds.</para>
+    /// <para>Finding the dimension rows (#10025): a primary key probe per digest is a random leaf read of an index that does not stay in
+    /// memory on a large store. Rows that age out together sit on a short run of heap pages. The batch probes every
+    /// <see cref="GcPageSampleEvery"/>th due digest and the last by key, takes the 5th to 95th percentile of their heap pages as a window,
+    /// and reads that window with a TID range scan, keeping the rows whose digest is due. <c>OFFSET 0</c> keeps the window a page read so
+    /// the planner cannot turn it back into a key probe per digest. A due digest outside the window gets the key probe, and a window wider
+    /// than a quarter of <paramref name="cap"/> pages is not read. The window decides only how a row is found, never whether it is deleted.</para>
     ///
-    /// <para>The dimension row's own <c>last_seen</c> is tested twice, as <c>QueryStoreTextSeen.PruneSql</c> tests the text
-    /// row's: when the row is found, so a fresh row takes no place under the cap, and on the <c>DELETE</c> itself, which is
-    /// what a concurrent refresh is re-checked against. Every stamp behind the cutoff is also behind
-    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/>, so a refresh that references the digest rewrites the dimension
-    /// row first (<see cref="TouchSql"/>), and the delete, which waited for that row, reads the new version and skips it.</para>
+    /// <para>The dimension row's <c>last_seen</c> is tested when the row is found and again on the <c>DELETE</c>, which a concurrent refresh
+    /// is re-checked against. Every stamp behind the cutoff is behind <see cref="PayloadDimensionSeen.WideRowRefreshHours"/>, so a refresh
+    /// rewrites the dimension row first (<see cref="TouchSql"/>) and the delete, which waited, reads the new version and skips it.</para>
     ///
-    /// <para><b>How the stamps go (#10025).</b> No foreign key ties a stamp to its dimension row
-    /// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>): a key runs one lookup of the stamp table's primary key per deleted
-    /// dimension row, a random leaf read each on a large store. <c>stale</c> and <c>more</c> carry each stamp's heap position
-    /// instead, and <c>unstamped</c> deletes, by position, the stamps of exactly the digests <c>gone</c> returns, re-checking
-    /// each stamp's <c>last_seen</c> against the cutoff. Concurrency stays on the dimension row: a refresh that keeps a
-    /// digest rewrites its dimension row, the <c>DELETE</c> of <c>gone</c> skips that row, and a stamp whose row was not
-    /// deleted is never touched. A stamp refreshed meanwhile has a new position and a <c>last_seen</c> past the cutoff, so the
-    /// delete by position skips it. When that stamp's dimension row was deleted all the same (the refresh skipped a row this
-    /// batch held), <c>moved</c> deletes it by key, so no fresh stamp outlives its row and holds back the next insert of that
-    /// content (<see cref="UpsertSql"/>'s pre-filter reads the stamp). <c>moved</c> runs no key lookup when <c>unstamped</c>
-    /// deleted as many stamps as <c>gone</c> deleted rows, which is every batch that met no such refresh. The dimension row is
-    /// locked before its stamp, the order of <see cref="UpsertSql"/>.</para>
+    /// <para>The stamps (#10025): no foreign key ties a stamp to its row (<see cref="PayloadDimensionSeenForeignKeyDrop"/>). <c>stale</c> and
+    /// <c>more</c> carry each stamp's heap position, and <c>unstamped</c> deletes by position the stamps of the digests <c>gone</c> returns,
+    /// re-checking <c>last_seen</c>. A stamp refreshed meanwhile has a new position and is skipped. If its row was deleted all the same (the
+    /// refresh skipped a row this batch held), <c>moved</c> deletes it by key so no fresh stamp outlives its row and blocks the next insert
+    /// of that content (<see cref="UpsertSql"/>'s pre-filter reads the stamp). <c>moved</c> runs no key lookup when <c>unstamped</c> deleted
+    /// as many stamps as <c>gone</c> deleted rows. The dimension row is locked before its stamp, as in <see cref="UpsertSql"/>.</para>
     ///
-    /// <para><b>The plan dimension's stamps are locked where they are read (#11516).</b> A keep-alive of a legacy plan refreshes the
-    /// stamp only (<see cref="RoutedPlanTouchSql"/>), never the legacy row's <c>last_seen</c>, so the <c>DELETE</c> of <c>gone</c> cannot
-    /// tell that the plan was seen again. For that dimension <c>stale</c> and <c>more</c> read the stamps <c>FOR UPDATE SKIP LOCKED</c>.
-    /// A stamp under an uncommitted refresh is skipped: it is not judged, so neither it nor its legacy row is deleted, and the batch
-    /// reads on to the next stamp, so a skipped stamp does not shorten it. A refresh that committed after the statement's snapshot
-    /// is read by the lock as the stamp's newest version, which fails the <c>last_seen</c> test and drops the stamp from the batch. A
-    /// stamp the batch holds cannot move before <c>unstamped</c> deletes it, so <c>moved</c> finds nothing to delete by key on
-    /// this dimension. The refresh never waits on the lock (<c>SKIP LOCKED</c> in <see cref="RoutedPlanTouchSql"/>), so no
-    /// wait is added. A skipped stamp that sits behind the batch's cursor is read again by the next pass.</para>
+    /// <para>The plan dimension's stamps are locked where read (#11516): a legacy plan's keep-alive refreshes only the stamp
+    /// (<see cref="RoutedPlanTouchSql"/>), so the <c>DELETE</c> of <c>gone</c> cannot see the plan was seen again. For that dimension
+    /// <c>stale</c> and <c>more</c> read the stamps <c>FOR UPDATE SKIP LOCKED</c>. A stamp under an uncommitted refresh is not judged and
+    /// the batch reads on, and a refresh that committed after the snapshot fails the <c>last_seen</c> test. The refresh never waits on the
+    /// lock. A skipped stamp behind the cursor is read by the next pass.</para>
     ///
-    /// <para><b>No join between the deletes' outputs.</b> The planner estimates a few rows for every <c>DELETE</c> of a
-    /// position list, whatever the list holds, so a join of two of them plans as a nested loop that reads one output once per
-    /// row of the other: a batch of 25,000 rows compares the two 625 million times. So no step joins two deletes' outputs.
-    /// <c>moved</c> compares counts and groups the two outputs' digests (a digest <c>gone</c> returned and <c>unstamped</c> did
-    /// not is the only one that appears once, because <c>unstamped</c> deletes only stamps of digests <c>gone</c> returned and
-    /// a digest appears at most once in each), and the result reads <c>lone</c> on its own. The one join that takes a
-    /// delete's output, <c>gone</c>'s to <c>due</c>, has on its other side <c>due</c>, estimated from the stamp index.</para>
+    /// <para>No join between the deletes' outputs: the planner estimates a few rows for every position-list <c>DELETE</c>, so such a join
+    /// plans as a nested loop (625 million comparisons for 25,000 rows). <c>moved</c> compares counts and groups the two outputs' digests
+    /// (one that <c>gone</c> returned and <c>unstamped</c> did not appears once), and <c>lone</c> reads on its own. The one join on a delete's
+    /// output, <c>gone</c> to <c>due</c>, has <c>due</c> on its other side, estimated from the stamp index.</para>
     ///
-    /// <para><b>Stamps with no dimension row.</b> A delete of a dimension row that is not this statement's leaves the stamp
-    /// (an operator's, an older build's after a rollback). <c>orphan</c> is the stamps of <c>stale</c> with no dimension row at
-    /// all, and <c>more</c> takes one it reads past as it takes a due row. <c>lone</c> deletes them by position, re-checking
-    /// each one's <c>last_seen</c> against the cutoff. They have no dimension row, so none is a digest <c>gone</c> returns, and
-    /// the stamps <c>lone</c> deletes are never the ones <c>unstamped</c> deletes. Such a stamp takes a place under the cap and
-    /// is returned like the stamp of a deleted row. So a run of them at the bottom of the
-    /// stamp index costs a batch no more than its cap, the cursor moves past them, and the drain goes on to the due rows behind
-    /// them. A batch that read past them without counting them would look every one of them up again on each pass, and a long
-    /// run would outlast the statement timeout. The caller's row count of a pass includes them. Only a stamp of
-    /// <c>stale</c> that found no due row is looked up a second time.</para>
+    /// <para>Stamps with no dimension row (deleted by an operator, or an older build after a rollback): <c>orphan</c> is the <c>stale</c>
+    /// stamps with no row, <c>more</c> takes one it reads past as it takes a due row, and <c>lone</c> deletes them by position, re-checking
+    /// <c>last_seen</c>. They take a place under the cap and are returned, so a run of them at the bottom of the stamp index costs a batch no
+    /// more than its cap and the cursor moves past. Without counting them each pass would look them all up again and a long run would
+    /// outlast the statement timeout. The caller's row count includes them.</para>
     /// </summary>
     public static string CursoredDeleteSql(string dimTable, int cap, bool hasCursor)
     {

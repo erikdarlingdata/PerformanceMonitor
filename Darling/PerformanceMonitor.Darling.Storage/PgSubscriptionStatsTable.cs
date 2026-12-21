@@ -9,11 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V372 (#12101): <c>collect.pg_subscription_stats</c>, one row per logical replication subscription per five-minute run, with the apply worker's state, the lag in
-/// seconds and the cumulative apply and sync error counts. A new empty table and its (server, time) index, nothing scanned and no existing table altered. An older
-/// build never reads or writes it, so a rollback reads nothing differently. The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload
-/// columns, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts. The text follows the collector's current columns, so it includes
-/// <c>sync_seq_error_count</c> (V389, <see cref="PgSubscriptionSeqErrorCount"/>) and a store that ran the older text gets the column from V389's idempotent ADD COLUMN.
+/// V372 (#12101): <c>collect.pg_subscription_stats</c>, one row per logical replication subscription per five-minute run. A new empty table, so a rollback reads
+/// nothing differently. The CREATE text is what <c>PgSchemaGenerator</c> emits, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts,
+/// so it includes <c>sync_seq_error_count</c> (V389, <see cref="PgSubscriptionSeqErrorCount"/>), and a store that ran the older text gets the column from V389's idempotent ADD COLUMN.
 /// </summary>
 public static class PgSubscriptionStatsTable
 {

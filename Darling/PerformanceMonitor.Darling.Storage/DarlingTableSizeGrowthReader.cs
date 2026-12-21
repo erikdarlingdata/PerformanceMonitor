@@ -16,30 +16,19 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One per-table size + growth row (indexes rolled up per table), carrying the raw baselines the growth
-/// figures are derived from rather than the derived figures alone (#3541 A12, contract rule 5).
-/// <para>The SQL this replaced computed <c>growth_7d</c> / <c>growth_30d</c> / <c>growth_pct_30d</c> through a
-/// <c>COALESCE(p30, p7, oldest, current)</c> chain, which is three lies in one expression: with ten days
-/// of history "30-day growth" was growth since the SEVEN-day snapshot; with two days it was growth since
-/// the oldest snapshot, still labelled 30d; and a table absent from every baseline (created this week)
-/// fell through to <c>current - current = 0</c>, "not growing", for the one table that is nothing BUT
-/// growth. A nominal window the store cannot reach is not a smaller window — it is no measurement, and
-/// the payload has to say so. So the row carries each baseline as the store holds it (null where the
-/// snapshot exists but the table was not in it, or where no snapshot old enough exists) plus the
-/// store's span, and the derivations live in the properties below where each can refuse.</para>
+/// One per-table size and growth row (indexes rolled up per table). It carries the raw baselines the growth figures derive from
+/// (#3541 A12). A nominal window the store cannot reach is no measurement, not a smaller window, so each baseline is null
+/// where no snapshot old enough exists or the table was not in it, and the derivations in the properties below can refuse.
 /// </summary>
 /// <param name="ReservedMb7dAgo">The table's reserved MB at the snapshot nearest the 7-day cutoff within a day either side
 /// (<see cref="GrowthBaselineReach.Tolerance"/>); null when no such snapshot exists or the table was not in it.</param>
 /// <param name="ReservedMb30dAgo">Same for the 30-day cutoff.</param>
-/// <param name="ReservedMbOldest">The table's reserved MB at the store's EARLIEST snapshot; null when the table was not
-/// in it (created since).</param>
-/// <param name="Snapshot7dTime">The snapshot the 7-day baseline was read from; null when no snapshot lies within a day of the
-/// cutoff, because the store is younger than that or has a gap there.</param>
+/// <param name="ReservedMbOldest">The table's reserved MB at the store's earliest snapshot; null when the table was not in it.</param>
+/// <param name="Snapshot7dTime">The snapshot the 7-day baseline was read from; null when none lies within a day of the cutoff.</param>
 /// <param name="Snapshot30dTime">Same for 30 days.</param>
 /// <param name="EarliestSnapshotTime">The store's oldest index_object_stats capture for this server.</param>
-/// <param name="LatestSnapshotTime">The store's newest — the snapshot every current_* figure is read from.</param>
-/// <param name="DaysOfData">Whole calendar days between the earliest and latest snapshots — how much history the
-/// growth figures can honestly span. 0 means one day of snapshots: no growth is knowable.</param>
+/// <param name="LatestSnapshotTime">The store's newest, the snapshot every current_* figure is read from.</param>
+/// <param name="DaysOfData">Whole calendar days between the earliest and latest snapshots. 0 means one day: no growth is knowable.</param>
 public sealed record TableSizeGrowthRow(
     string DatabaseName, string SchemaName, string TableName, double? CurrentReservedMb, double? CurrentUsedMb,
     long TotalRows, int IndexCount,
@@ -85,32 +74,19 @@ public static class DarlingTableSizeGrowthReader
     public const int TopTables = 100;
 
     /// <summary>
-    /// Per-table size + growth over the daily snapshots — Lite's <c>GetObjectSizeGrowthAsync</c> ported to
-    /// Postgres: roll indexes up per (database, schema, table) at the latest snapshot, and read the same
-    /// table's reserved size at the snapshot nearest the 7-day ($2) and 30-day ($3) cutoffs within $6 seconds either side
-    /// (<see cref="GrowthBaselineReach.Tolerance"/>, the storage-growth read's rule; the later snapshot on a tie, and NULL when
-    /// none lies within the tolerance) and at the store's earliest snapshot. Ranks by current reserved size descending, cap $4.
-    /// $1 server_id.
-    /// <para>#5244: $5 is the database filter (a text[], NULL = every database; the shape of <see cref="DatabaseFilter.Clause"/>).
-    /// It sits on the four snapshot CTEs and NOT on <c>boundaries</c>, so the snapshot anchors, the store's span and
-    /// the 7-day and 30-day baselines stay the server's: a filtered and an unfiltered call read the same captures,
-    /// and the cap $4 applies after the filter, so the page is the largest N tables of the chosen databases.</para>
-    /// <para><b>Baselines are projected RAW, not folded (#3541 A12).</b> The previous shape derived the growth
-    /// columns in SQL through <c>COALESCE(p30, p7, oldest, current)</c>, so a baseline the store did not hold
-    /// was silently replaced by a nearer one and labelled with the farther window's name — and a table in no
-    /// baseline at all read as growth 0. Each baseline now comes back as its own nullable column, beside the
-    /// snapshot time it was read from and the store's span, and <see cref="TableSizeGrowthRow"/> derives
-    /// each growth figure from exactly the baseline it names or declines to. The two cutoff snapshots are
-    /// resolved once, in <c>span</c> (the newest within the tolerance at or before each cutoff and the oldest within it
-    /// after, by <c>FILTER</c>) and <c>boundaries</c> (the nearer of the two), so the baseline CTEs and the projected
-    /// snapshot times cannot disagree about which capture was used.</para>
-    /// <para><b>#8570: each of the six snapshot times is one index probe, not an aggregate.</b> <c>span</c> used to take them as
-    /// <c>MIN</c>/<c>MAX</c> (with <c>FILTER</c>) over every <c>index_object_stats</c> row of the server, so it read every index row of
-    /// every retained snapshot to find six timestamps: 7 seconds on a first call against a server with a year of snapshots.
-    /// Each time is now the first row of an ordered read of <c>idx_index_object_stats_server_time (server_id, collection_time DESC)</c>,
-    /// newest first for the latest and the "before" side of a cutoff, oldest first for the earliest and the "after" side, bounded by the
-    /// cutoff and the tolerance. The values are the same: <c>collection_time</c> is the table's time dimension, so it is never NULL and
-    /// the descending order cannot put a NULL first.</para>
+    /// Per-table size and growth over the daily snapshots (Lite's <c>GetObjectSizeGrowthAsync</c> ported to Postgres). Indexes
+    /// roll up per (database, schema, table) at the latest snapshot. Baselines come from the snapshot nearest the 7-day ($2) and
+    /// 30-day ($3) cutoffs within $6 seconds either side (<see cref="GrowthBaselineReach.Tolerance"/>, the later on a tie, NULL when
+    /// none) and from the earliest snapshot. Ranked by current reserved size descending, cap $4. $1 server_id.
+    /// <para>#5244: $5 is the database filter (a text[], NULL = every database; see <see cref="DatabaseFilter.Clause"/>). It sits on
+    /// the four snapshot CTEs, not on <c>boundaries</c>, so the anchors, span and baselines stay the server's. The cap applies after
+    /// the filter.</para>
+    /// <para>Baselines are projected raw, never folded through <c>COALESCE(p30, p7, oldest, current)</c>, which would label a nearer
+    /// baseline with the farther window's name (#3541 A12). <see cref="TableSizeGrowthRow"/> derives each growth figure. The cutoff
+    /// snapshots are resolved once, in <c>span</c> and <c>boundaries</c>, so the baseline CTEs and the projected times agree.</para>
+    /// <para>#8570: each of the six snapshot times is one index probe on <c>idx_index_object_stats_server_time (server_id,
+    /// collection_time DESC)</c>, not a MIN/MAX over every index row (7 seconds against a year of snapshots). <c>collection_time</c>
+    /// is the time dimension and never NULL, so descending order cannot put a NULL first.</para>
     /// </summary>
     public const string Sql = """
         WITH span AS (
@@ -240,9 +216,8 @@ public static class DarlingTableSizeGrowthReader
         """;
 
     /// <summary>
-    /// The read shared by <c>get_table_index_sizes</c> (the web endpoint's MCP tool) and the Viewer's Table &amp; Index Sizes
-    /// grid (#6388), moved here from the Service project's <c>DarlingObjectStatsReader</c> unchanged except that the command
-    /// deadline is passed in. Rows of the chosen databases only, capped after the filter; the snapshot anchors stay the server's.
+    /// The read shared by <c>get_table_index_sizes</c> and the Viewer's Table &amp; Index Sizes grid (#6388). Rows of the chosen
+    /// databases only, capped after the filter; the snapshot anchors stay the server's.
     /// </summary>
     public static async Task<List<TableSizeGrowthRow>> GetAsync(
         NpgsqlDataSource postgres, int serverId, DateTime cutoff7dUtc, DateTime cutoff30dUtc, int top, DatabaseFilter databases,

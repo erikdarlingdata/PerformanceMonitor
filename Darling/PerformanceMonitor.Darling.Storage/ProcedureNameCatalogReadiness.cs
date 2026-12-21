@@ -14,10 +14,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11583: whether the store behind a data source can serve the procedure name catalog read: the name index is present and both
-/// catalog tables exist. The compose runner asks this once per panel run that could use the catalog and passes the answer to the
-/// compiler (<c>ComposeRunContext.ProcedureNameCatalogReady</c>), so the compiler never opens a connection. A false answer
-/// compiles the statement dev compiles.
+/// #11583: whether the store can serve the procedure name catalog read: the name index is present and both catalog tables
+/// exist. The compose runner asks once per panel run and passes the answer to the compiler
+/// (<c>ComposeRunContext.ProcedureNameCatalogReady</c>), so the compiler never opens a connection.
 /// </summary>
 public static class ProcedureNameCatalogReadiness
 {
@@ -27,9 +26,8 @@ public static class ProcedureNameCatalogReadiness
         + "AND to_regclass('" + PgSchemaGenerator.CollectSchema + ".procedure_name_catalog_coverage') IS NOT NULL";
 
     /// <summary>
-    /// True when <see cref="ProcedureStatsNameIndex"/> is present and both catalog tables exist. A probe that fails answers false, which
-    /// is the read that needs neither. Asked afresh each call: two tables are one catalog lookup, and a rollback that drops them must
-    /// not leave a remembered true behind.
+    /// True when <see cref="ProcedureStatsNameIndex"/> is present and both catalog tables exist. A failed probe answers false.
+    /// Asked afresh each call, because a rollback that drops the tables must not leave a remembered true.
     /// </summary>
     public static async ValueTask<bool> IsReadyAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {

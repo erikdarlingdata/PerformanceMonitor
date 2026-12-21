@@ -19,21 +19,16 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store write and reads of a person's feedback on an investigation report (#5913, #5632 Phase B slice F), on
-/// <c>config.investigation_feedback</c> (V191). Kept apart from <see cref="InvestigationRequestStore"/> and its shared
-/// contract because Lite has no feedback table.
-///
-/// <para><b>One record per author per request.</b> <see cref="RecordAsync"/> is an upsert on V191's unique index
-/// <c>(request_id, lower(author))</c>: a second record by the same author, in any letter case, replaces the first in one
-/// statement, so two clicks racing leave one row. Rules (<see cref="InvestigationFeedbackRules"/>) run first, so a verdict
-/// outside right, partly or wrong, or text over 4000 characters, is refused in plain words and never reaches the CHECKs.
-/// A request with no report is refused too: there is nothing to give feedback on.</para>
-///
-/// <para><b>Who may write.</b> Admin only (V191's grants); the viewer and mcp roles hold SELECT. A write from a viewer-role
-/// login throws <see cref="PostgresException"/> with SQLSTATE 42501, which the web and the Viewer each translate to their own
-/// wording. The reads need only SELECT.</para>
-///
-/// <para><b>Deleting a request deletes its feedback</b> (V191's <c>ON DELETE CASCADE</c>); nothing here deletes.</para>
+/// The store write and reads of a person's feedback on an investigation report (#5913, #5632), on
+/// <c>config.investigation_feedback</c> (V191). Apart from <see cref="InvestigationRequestStore"/> because Lite has no
+/// feedback table.
+/// <para><see cref="RecordAsync"/> upserts on V191's unique index <c>(request_id, lower(author))</c>, so a second record by
+/// the same author in any letter case replaces the first and two racing clicks leave one row. Rules
+/// (<see cref="InvestigationFeedbackRules"/>) run first, so an invalid verdict, text over 4000 characters, or a request
+/// with no report is refused in plain words and never reaches the CHECKs.</para>
+/// <para>Writes are admin only (V191's grants). A viewer-role login throws <see cref="PostgresException"/> with SQLSTATE
+/// 42501, which the web and the Viewer each translate. Reads need only SELECT. Deleting a request cascades to its
+/// feedback.</para>
 /// </summary>
 public sealed class InvestigationFeedbackStore
 {
@@ -127,8 +122,8 @@ ORDER BY rep.family";
 
     /// <summary>
     /// Records <paramref name="feedback"/>: a first record by this author on the request, or a replacement of that author's
-    /// earlier one. Blank text is stored as null. A rule failure is returned as <see cref="InvestigationFeedbackOutcome.Refused"/>
-    /// with plain words and writes nothing. A login that may not write throws <see cref="PostgresException"/> (SQLSTATE 42501).
+    /// earlier one. Blank text is stored as null. A rule failure returns <see cref="InvestigationFeedbackOutcome.Refused"/> and
+    /// writes nothing. A login that may not write throws <see cref="PostgresException"/> (SQLSTATE 42501).
     /// </summary>
     public async Task<InvestigationFeedbackResult> RecordAsync(InvestigationFeedbackSubmission feedback, CancellationToken cancellationToken = default)
     {
@@ -207,8 +202,7 @@ ORDER BY rep.family";
 
     /// <summary>
     /// The reported requests opened since <paramref name="sinceUtc"/> (optionally on one server), newest report first, each
-    /// with its feedback, at most <paramref name="limit"/>. The read goes one row past the limit to say whether the window held
-    /// more. Writes nothing.
+    /// with its feedback, at most <paramref name="limit"/>. It reads one row past the limit to say whether the window held more.
     /// </summary>
     public async Task<(IReadOnlyList<InvestigationFeedbackListRow> Rows, bool Truncated)> ListReportedAsync(
         DateTime sinceUtc, int? serverId, int limit, CancellationToken cancellationToken = default)

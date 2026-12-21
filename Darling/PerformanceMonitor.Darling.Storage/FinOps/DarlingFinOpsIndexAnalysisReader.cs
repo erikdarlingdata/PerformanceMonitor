@@ -27,9 +27,8 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
  */
 
 /// <summary>
-/// An index analysis and, per database id, the naive-UTC instant its snapshot was collected. <paramref name="LeftOverDatabaseIds"/> names
-/// the ids whose snapshot is left over (see <see cref="DarlingFinOpsIndexAnalysisReader.LeftOverAfter"/>): their rollups are in
-/// <c>Result.DatabaseRollups</c>, but <c>Result.OverallRollup</c> and <c>Result.Recommendations</c> do not count them (#7701).
+/// An index analysis with each database id's naive-UTC snapshot time. <paramref name="LeftOverDatabaseIds"/> are the ids whose
+/// snapshot is left over (<see cref="DarlingFinOpsIndexAnalysisReader.LeftOverAfter"/>): in <c>Result.DatabaseRollups</c> only, not in the overall rollup or recommendations (#7701).
 /// </summary>
 public sealed record IndexAnalysisWithSnapshotTimes(
     IndexCleanupAnalysisResult Result, IReadOnlyDictionary<int, DateTime> SnapshotTimes, IReadOnlyList<string>? OmittedDatabases = null,
@@ -38,10 +37,8 @@ public sealed record IndexAnalysisWithSnapshotTimes(
 public static class DarlingFinOpsIndexAnalysisReader
 {
     /// <summary>
-    /// #7701: the one rule for a left-over database. Its newest index snapshot is older than the server's newest index-stats cycle by more
-    /// than this. The collector runs daily, and a day of room keeps a live database that a partial cycle left one day behind in the totals.
-    /// The rule assumes that daily cadence: on a server whose index_object_stats schedule is overridden to run less often than every two days, a
-    /// database a partial cycle skipped would read as left over until the next full cycle.
+    /// #7701: a database is left over when its newest index snapshot trails the server's newest index-stats cycle by more than this.
+    /// Assumes the daily collector cadence: a schedule slower than every two days reads a skipped database as left over until the next full cycle.
     /// </summary>
     public static readonly TimeSpan LeftOverAfter = TimeSpan.FromDays(2);
 
@@ -76,18 +73,12 @@ public static class DarlingFinOpsIndexAnalysisReader
     }
 
     /// <summary>
-    /// Each database's newest collected snapshot of its indexes for one server: for every database the read
-    /// anchors on that database's own max(collection_time) and returns the index rows stamped at exactly that
-    /// instant, so the analyzer sees each index once. An index that is missing from its database's newest
-    /// snapshot was dropped: the collector reads every user index of each database it sweeps, so a row that
-    /// only an older cycle carries describes an index that no longer exists and is not shown. A database that
-    /// left collection scope still shows its last snapshot (marked left over past <see cref="LeftOverAfter"/>, #7701), and a server that stopped collecting still shows
-    /// its last cycle. The rows are filtered on the anchors' distinct instants, an InitPlan array, so TimescaleDB
-    /// excludes at run time every chunk that holds none of them: a database that left scope weeks ago costs its own
-    /// last chunk, not every chunk since. DISTINCT ON still dedupes on the index identity, and two rows for
-    /// one index can share a collection_time (a re-run in the same instant), so the final ORDER BY key is
-    /// collection_id DESC: the newest-written row wins the tie deterministically. $1 server_id. Column order
-    /// is the read contract for <see cref="ReadIndexObjectStatsRow"/>; collection_time is the last column (ordinal 40).
+    /// Each database's newest index snapshot for one server: rows stamped at that database's own max(collection_time).
+    /// An index absent from the newest snapshot was dropped and is not shown. A database that left collection scope keeps its last
+    /// snapshot (left over past <see cref="LeftOverAfter"/>, #7701).
+    /// The rows filter on the anchors' distinct instants (an InitPlan array) so TimescaleDB excludes at run time every chunk holding none of them.
+    /// Two rows for one index can share a collection_time, so the final ORDER BY ends in collection_id DESC to pick the newest write.
+    /// $1 server_id. Column order is the read contract for <see cref="ReadIndexObjectStatsRow"/>, collection_time last (ordinal 40).
     /// </summary>
     public const string IndexObjectStatsLatestSql = @"
 WITH anchor AS MATERIALIZED
@@ -151,10 +142,8 @@ AND   s.collection_time = ANY (ARRAY(SELECT DISTINCT t FROM anchor))
 ORDER BY s.database_id, s.object_id, s.index_id, s.collection_time DESC, s.collection_id DESC";
 
     /// <summary>
-    /// The server's latest edition / version / start-time facts for the analyzer options — the same three
-    /// SERVERPROPERTY-derived values sp_IndexCleanup reads at runtime, sourced from the collected
-    /// server_properties (Darling has no v_server_properties view; the base table is bare-name resolved via the
-    /// connection Search Path, exactly like the Utilization/Inventory reads). $1 server_id.
+    /// The server's latest edition, version and start-time facts for the analyzer options, read from the collected
+    /// server_properties (the bare table, resolved through the connection Search Path). $1 server_id.
     /// </summary>
     public const string ServerCompressionInfoSql = @"
 SELECT
@@ -167,10 +156,8 @@ ORDER BY collection_time DESC, collection_id DESC
 LIMIT 1";
 
     /// <summary>
-    /// The analysis-relevant projection of one <c>v_index_object_stats</c> row — the read-layer
-    /// shape (NOT the collector Row: the Common contract is deliberately collector-free), mapped into
-    /// <see cref="IndexCleanupIndexInput"/> by <see cref="MapToIndexInput"/>. Booleans are nullable because the
-    /// Postgres columns are; the mapper collapses a NULL flag to <c>false</c> (an absent guard is not a guard).
+    /// The analysis-relevant projection of one <c>v_index_object_stats</c> row, mapped into <see cref="IndexCleanupIndexInput"/> by
+    /// <see cref="MapToIndexInput"/>. Booleans are nullable as the columns are, and the mapper reads NULL as <c>false</c>.
     /// </summary>
     public sealed record IndexObjectStatsDto
     {
@@ -266,17 +253,11 @@ LIMIT 1";
     };
 
     /// <summary>
-    /// Derives the analyzer options from the collected server facts, reproducing sp_IndexCleanup's runtime
-    /// gates: <c>@can_compress</c> = EngineEdition IN (3,5,8) [Enterprise / Azure SQL DB / Managed Instance] OR
-    /// (EngineEdition IN (2,4) [Standard / Express family] AND ProductVersion major &gt;= 13 [SQL 2016+]);
-    /// <c>@online</c> = EngineEdition IN (3,5,8). The read/write/row minimums and dedupe-only match the
-    /// proc's parameter DEFAULTS (all 0 / off) — no speculative settings knobs. The size minimum is 0.01 GB (#7706): a smaller index
-    /// is not offered for compression. Uptime days is computed from the
-    /// server-LOCAL <c>sqlserver_start_time</c> vs the viewer's local now (both wall-clock, mirroring the proc's
-    /// <c>DATEDIFF(DAY, sqlserver_start_time, SYSDATETIME())</c>); it drives the analyzer's &lt;14-day
-    /// unused caveat and &lt;=7-day auto-dedupe. When no server_properties row is collected yet, edition is
-    /// unknown: fall back to the safe defaults (compression assumed available — 2016+ is the product minimum —
-    /// and ONLINE off).
+    /// Derives the analyzer options from the collected server facts, matching sp_IndexCleanup's runtime gates:
+    /// <c>@can_compress</c> = EngineEdition IN (3,5,8) OR (EngineEdition IN (2,4) AND ProductVersion major &gt;= 13), <c>@online</c> = EngineEdition IN (3,5,8).
+    /// The read, write and row minimums and dedupe-only match the proc's defaults (0 / off). The size minimum is 0.01 GB (#7706).
+    /// Uptime days compares the server-local <c>sqlserver_start_time</c> to the viewer's local now, as the proc's <c>DATEDIFF(DAY, sqlserver_start_time, SYSDATETIME())</c> does.
+    /// With no server_properties row, compression is assumed available and ONLINE is off.
     /// </summary>
     public static IndexCleanupOptions DeriveIndexCleanupOptions(
         int? engineEdition,
@@ -436,10 +417,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Reads the server's latest collected edition/version/start-time facts and derives the analyzer options.
-    /// The uptime comparison is an exception to the naive-UTC rule: <c>sqlserver_start_time</c> is the target's
-    /// LOCAL wall-clock start time, so it is compared against the service host's local clock
-    /// (<paramref name="referenceLocalTime"/>, or <see cref="DateTime.Now"/> when null).
+    /// Reads the server's latest edition, version and start-time facts and derives the analyzer options.
+    /// <c>sqlserver_start_time</c> is the target's local wall-clock time, so it compares against the host's local clock
+    /// (<paramref name="referenceLocalTime"/>, or <see cref="DateTime.Now"/> when null), not naive UTC.
     /// </summary>
     public static async Task<IndexCleanupOptions> GetIndexCleanupOptionsAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, DateTime? referenceLocalTime = null, CancellationToken cancellationToken = default)
     {
@@ -476,12 +456,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// <see cref="GetIndexAnalysisAsync"/> plus when each database's snapshot was collected. The time rides beside the
-    /// analysis result (the Common types are shared with Lite, which has no stored snapshot to date): a map from
-    /// database id to the naive-UTC instant of that database's newest snapshot. It is keyed by id, as the analyzer
-    /// groups by id (<see cref="IndexCleanupRollup.DatabaseId"/>): a database that left collection scope keeps its last
-    /// snapshot, so a dropped-and-recreated (or restored-as-new) database can leave two ids sharing one name, and each
-    /// must carry its own time. Each id's newest cycle carries exactly one, so the map has no collisions.
+    /// <see cref="GetIndexAnalysisAsync"/> plus the naive-UTC time of each database's newest snapshot. The map is keyed by database id
+    /// (<see cref="IndexCleanupRollup.DatabaseId"/>) because a dropped-and-recreated database can leave two ids sharing one name.
     /// </summary>
     public static async Task<IndexAnalysisWithSnapshotTimes> GetIndexAnalysisWithSnapshotTimesAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, ILogger? logger = null, CancellationToken cancellationToken = default)
     {

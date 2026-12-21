@@ -11,34 +11,21 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V357 (#11213): <c>collect.query_stats_pick_hourly</c>, a continuous aggregate over <c>collect.query_stats</c> that keeps each (server, hash, hour)'s best
-/// text pick and best plan pick as one sortable string each. The high-impact read's sample lookup reads it for the span's whole hours below the rollup's
-/// ceiling, so the lookup no longer reads every raw row of every kept hash (about 3,400 random buffers for each hash on a cold store). It is a separate
-/// aggregate, not a column of <see cref="GrantHourlyRollup"/>: a continuous aggregate's query takes no new column, and changing V354's would drop and recreate
-/// an aggregate that stores already hold.
+/// V357 (#11213): <c>collect.query_stats_pick_hourly</c>, a continuous aggregate over <c>collect.query_stats</c> that keeps each (server, hash, hour)'s
+/// best text pick and best plan pick as one sortable string each, so the high-impact read's sample lookup does not read every raw row of every kept hash.
+/// A separate aggregate, not a column of <see cref="GrantHourlyRollup"/>: a continuous aggregate's query takes no new column.
 ///
-/// <para><b>Key and columns.</b> (server_id, query_hash, bucket), <c>bucket = time_bucket('1 hour', collection_time)</c>. <c>text_pick</c> is the maximum, over
-/// the hour's rows that carry text, of a fixed-width string: the execution count (offset to an unsigned 20 digit number, a missing count lowest), the collection
-/// time and the plan creation time as epoch microseconds (a missing creation time lowest), a flag that is 1 when the row holds the text inline, then the text
-/// digest as lowercase hex with each digit mirrored (<c>0</c> to <c>f</c>), so the maximum is the smallest digest and a missing digest, which is shorter,
-/// loses. Its order is the sample lookup's own: busiest row, then newest, then newest plan creation, then inline text, then the smallest digest.
-/// <c>plan_pick</c> is the same over the rows that carry a plan: execution count, collection time, the inline flag, then the plan digest as hex (not mirrored,
-/// so a tie takes the largest digest).</para>
+/// <para><b>Key.</b> (server_id, query_hash, bucket), <c>bucket = time_bucket('1 hour', collection_time)</c>. <c>text_pick</c> is the maximum of a
+/// fixed-width string: execution count (offset to an unsigned 20 digit number), collection time and plan creation time as epoch microseconds, an
+/// inline-text flag, then the text digest as hex with each digit mirrored, so the maximum is the smallest digest. That is the sample lookup's order.
+/// <c>plan_pick</c> is the same over rows with a plan, with the digest not mirrored.</para>
 ///
-/// <para><b>The digest is fixed width.</b> <c>query_text_digest</c> and <c>query_plan_digest</c> are <c>bytea</c> holding a SHA-256
-/// (<see cref="PayloadDimensions.Digest"/>, 32 bytes), and <c>encode(.., 'hex')</c> writes two lowercase hex digits per byte, so the key is 64 characters wide
-/// with no padding needed. The reader decodes the hex back to <c>bytea</c> to find the row.</para>
+/// <para><b>Digest width.</b> Both digests are <c>bytea</c> SHA-256 (<see cref="PayloadDimensions.Digest"/>), 64 hex characters, so no padding is needed.
+/// Only rows with a non-empty <c>query_hash</c> are kept.</para>
 ///
-/// <para><b>Row filter.</b> A non-empty <c>query_hash</c> only: the sample lookup reads rows the honest-source filter and the execution-count filter leave in.</para>
-///
-/// <para><b>Lifecycle.</b> Materialized only and created <c>WITH NO DATA</c>, nothing refilled by the rung. It is off the hourly phase grid
-/// (<see cref="TimescaleSupport.OffGridAggregates"/>) with the grant rollup's refresh policy (start offset one day, end offset and schedule one hour), so its
-/// first run fills the last day. The reader gates on this aggregate's ceiling, so an empty aggregate is safe. Retention
-/// <see cref="RetentionInterval"/> through the registry's retention list, a leaf whose coverage is itself. It is not compressed: it holds three days.</para>
-///
-/// <para><b>A store without TimescaleDB</b> gets nothing: the rung and the ensure sweep return early, and the sample lookup runs its raw statement.</para>
-///
-/// <para><b>Rolling back.</b> An older build never reads this aggregate, so rolling back past it needs no step and no README line.</para>
+/// <para><b>Lifecycle.</b> Materialized only, <c>WITH NO DATA</c>, off the hourly phase grid (<see cref="TimescaleSupport.OffGridAggregates"/>) with the grant
+/// rollup's refresh policy, so its first run fills the last day. The reader gates on its ceiling. Retention is <see cref="RetentionInterval"/>, not compressed.
+/// A store without TimescaleDB gets nothing and the sample lookup runs its raw statement. An older build never reads the aggregate.</para>
 /// </summary>
 public static class PickHourlyRollup
 {
@@ -58,11 +45,9 @@ public static class PickHourlyRollup
     public const string RefreshStartOffset = "1 day";
 
     /// <summary>
-    /// The text pick's key over a group of rows, as an aggregate. The key is a byte-ordered string, so <c>MAX</c> compares it <c>COLLATE "C"</c> (#11213): in the
-    /// database's default collation an ICU collation with numeric ordering (<c>-u-kn</c>) reads each run of digits as a number, and the key's leading digit run
-    /// changes length with the digest's first hex character, so such a store would pick the wrong row.
-    /// The sample lookup builds the same expression from raw rows for the hours the rollup does
-    /// not hold, so a rollup bucket and a raw edge compare under one order.
+    /// The text pick's key over a group of rows, as an aggregate. <c>MAX</c> compares it <c>COLLATE "C"</c> (#11213): an ICU collation with numeric
+    /// ordering (<c>-u-kn</c>) reads digit runs as numbers, and the key's leading digit run changes length with the digest's first hex character.
+    /// The sample lookup builds the same expression from raw rows for hours the rollup lacks.
     /// </summary>
     public const string TextPickKeySql = @"MAX((CASE WHEN ((query_text IS NOT NULL AND query_text <> '') OR query_text_digest IS NOT NULL) THEN lpad((COALESCE(delta_execution_count, -9223372036854775807)::numeric + 9223372036854775808)::text, 20, '0') || lpad(CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint)::text, 17, '0') || lpad((COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -1) + 1)::text, 17, '0') || CASE WHEN query_text IS NOT NULL THEN '1' ELSE '0' END || translate(COALESCE(encode(query_text_digest, 'hex'), ''), '0123456789abcdef', 'fedcba9876543210') END) COLLATE ""C"")";
 
@@ -90,9 +75,8 @@ WITH NO DATA";
             phaseMinutes: null);
 
     /// <summary>
-    /// The rung's text: the aggregate where TimescaleDB is installed and <c>query_stats</c> is a hypertable (catalog-only, <c>WITH NO DATA</c>), nothing
-    /// elsewhere. The ensure sweep that follows gives it the refresh policy and the retention. Idempotent, and no refill marker, because the policy fills
-    /// the one day the reader needs.
+    /// The rung's text: the aggregate where TimescaleDB is installed and <c>query_stats</c> is a hypertable, nothing elsewhere. Idempotent, with no refill
+    /// marker because the refresh policy from the ensure sweep fills the one day the reader needs.
     /// </summary>
     public static readonly string MigrationSql = $@"
 DO $$

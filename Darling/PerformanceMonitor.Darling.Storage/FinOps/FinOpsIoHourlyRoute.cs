@@ -14,24 +14,22 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
-/// The whole-hours route over the io hourly rollup (<see cref="TimescaleSupport.QueryStatsIoHourlyView"/>) that the FinOps reads share
-/// (#10095 High Impact, #11563 Top Consumers): which whole hours of a window the rollup answers, and whether the rollup can be trusted for a
-/// server over them. Raw rows answer the part of the window before the route's start and everything from its end on.
+/// The whole-hours route over the io hourly rollup (<see cref="TimescaleSupport.QueryStatsIoHourlyView"/>) that the FinOps reads share (#10095 High Impact, #11563 Top Consumers):
+/// which whole hours of a window the rollup answers, and whether it can be trusted for a server over them. Raw rows answer the window before the route's start and from its end on.
 /// </summary>
 public static class FinOpsIoHourlyRoute
 {
     /// <summary>
     /// The hourly route: <see cref="RelationSql"/> is the FROM item of the hourly rollup that keeps logical reads and writes
-    /// (<see cref="RollupCoverage.StitchedRelationSql"/> over <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>), read for the whole hours
-    /// in <c>[HourlyStartUtc, HourlyEndUtc)</c>. The end is the rollup's measured ceiling, so a bucket the rollup has not finished is never read.
+    /// (<see cref="RollupCoverage.StitchedRelationSql"/> over <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>), read for the whole hours in <c>[HourlyStartUtc, HourlyEndUtc)</c>.
+    /// The end is the rollup's measured ceiling, so an unfinished bucket is never read.
     /// </summary>
     public sealed record Route(string RelationSql, DateTime HourlyStartUtc, DateTime HourlyEndUtc);
 
     /// <summary>
     /// The hourly route for a window that starts at <paramref name="cutoffUtc"/>, or null when the raw statement must answer: the store has no
-    /// <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>, the rollup has no measured floor or ceiling, or it holds no whole hour of the
-    /// window. The rollup is read from the later of the window's first whole hour and its own oldest bucket, so a rollup younger than the
-    /// window still answers the hours it holds and raw answers the rest.
+    /// <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>, the rollup has no measured floor or ceiling, or it holds no whole hour of the window.
+    /// The rollup is read from the later of the window's first whole hour and its own oldest bucket, so a younger rollup answers the hours it holds and raw answers the rest.
     /// </summary>
     public static Route? Resolve(RollupAvailability rollups, RollupCoverage coverage, DateTime cutoffUtc)
     {
@@ -56,9 +54,8 @@ public static class FinOpsIoHourlyRoute
     }
 
     /// <summary>
-    /// <see cref="Resolve"/> over the store's cached rollup probe, then the hole check: null (the raw statement answers) when the rollup
-    /// lacks an hour of <c>[HourlyStartUtc, HourlyEndUtc)</c> that the raw rows of <paramref name="serverId"/> still hold
-    /// (<see cref="HasNoHoleAsync"/>).
+    /// <see cref="Resolve"/> over the store's cached rollup probe, then the hole check: null (raw answers) when the rollup lacks an hour of
+    /// <c>[HourlyStartUtc, HourlyEndUtc)</c> that the raw rows of <paramref name="serverId"/> still hold (<see cref="HasNoHoleAsync"/>).
     /// </summary>
     public static async Task<Route?> ResolveAsync(NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, CancellationToken cancellationToken)
     {
@@ -75,17 +72,12 @@ public static class FinOpsIoHourlyRoute
     }
 
     /// <summary>
-    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows of server <paramref name="serverId"/> hold has a
-    /// bucket of that server in the rollup: the repair pass's hole scan bound to the one server the read ranks, one range probe per hour
-    /// (<see cref="TimescaleSupport.RollupServerHoleFreeAsync"/>). A measured ceiling says the
-    /// rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage inside raw retention leaves hours the
-    /// rollup lacks and the raw rows still answer exactly. Only the hours at or after the oldest raw row are probed: older hours have no raw
-    /// rows to fall back to, so the rollup answers them as it holds them.
-    ///
-    /// <para>#11213: the store-wide scan (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>) read every server's index pages of each hour
-    /// of a 168 hour window to rank one server, so a cold first call on a busy store took several times the 5 second bar. This read ranks
-    /// one server, so the scan is bound to it, the way #10563 bound top procedures. Another server's missing bucket no longer sends this
-    /// server to raw, and a bucket the rollup lost for this server alone still does.</para>
+    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows of server <paramref name="serverId"/> hold has a bucket of that server in the rollup
+    /// (<see cref="TimescaleSupport.RollupServerHoleFreeAsync"/>, one range probe per hour). A measured ceiling says the rollup was refreshed up to an hour, not that every hour below it
+    /// was built, so a refresh outage inside raw retention leaves hours that raw still answers exactly. Only hours at or after the oldest raw row are probed: older hours have no raw fallback.
+    /// <para>#11213: the store-wide scan (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>) read every server's index pages of each hour of a 168 hour window to rank one server,
+    /// so a cold first call on a busy store took several times the 5 second bar. The scan is bound to the one server (as #10563 did for top procedures), so another server's
+    /// missing bucket does not send this one to raw and a bucket lost for this server still does.</para>
     /// </summary>
     public static Task<bool> HasNoHoleAsync(NpgsqlDataSource dataSource, int serverId, Route route, CancellationToken cancellationToken)
     {

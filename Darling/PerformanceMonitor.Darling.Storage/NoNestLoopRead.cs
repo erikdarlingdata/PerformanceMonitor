@@ -14,13 +14,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// A short read-only transaction with nested loops off, for the readers whose statement reads a window of a plain table that grows by appends
-/// and joins it in memory (#8570 the forced plan list, #8909 the Query Store hints list). A plain table's statistics lag: autoanalyze waits for
-/// 10 percent of the table to change, so on a busy store the newest hours of the table are often past the end of the <c>collection_time</c>
-/// histogram. The planner then estimates every window scan at one row and picks nested loops that re-run an index scan of the window once per
-/// row on the other side (33.5 s for 274 forces, 60 s and a timeout for 310 hints, against 45 ms and 0.5 s with nested loops off). These
-/// statements read the window rows a few times and join them in memory, so a hash or merge join is right at every size, and setting this makes
-/// the plan independent of the window estimate. The statement text is not changed, so its answer cannot change.
+/// A short read-only transaction with nested loops off, for readers that read a window of a plain table that grows by appends and join it in memory
+/// (#8570 the forced plan list, #8909 the Query Store hints list). Autoanalyze waits for 10 percent of the table to change, so the newest hours often lie
+/// past the end of the <c>collection_time</c> histogram. The planner then estimates every window scan at one row and picks nested loops that rerun an index scan
+/// per row (33.5 s for 274 forces against 45 ms with nested loops off). A hash or merge join is right at every size. The statement text is unchanged.
 /// </summary>
 internal static class NoNestLoopRead
 {

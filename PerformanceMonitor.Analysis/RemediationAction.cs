@@ -130,7 +130,7 @@ public sealed record DbConfigTarget(
 /// <see cref="Database"/> and <see cref="LogicalFileName"/> are the execution inputs
 /// (each re-validated against sys.databases / sys.master_files at apply time, then
 /// bracketed); <see cref="RecommendedGrowthMb"/> is the already-computed fixed-MB step
-/// (1024 for data/ROWS files, 64 for LOG files) used verbatim as the FILEGROWTH literal.
+/// (by file size and type, see FactRemediation.RecommendedGrowthMbFor) used verbatim as the FILEGROWTH literal.
 /// <see cref="CurrentSizeMb"/> / <see cref="CurrentGrowthPercent"/> are display only.
 /// </summary>
 public sealed record FileGrowthTarget(
@@ -138,7 +138,7 @@ public sealed record FileGrowthTarget(
     string LogicalFileName,                     // sys.database_files.name (validated + bracketed at apply)
     double CurrentSizeMb,                       // total_size_mb — display only
     int CurrentGrowthPercent,                   // growth_pct — display only
-    int RecommendedGrowthMb);                   // already-computed fixed-MB FILEGROWTH (1024 data / 64 log)
+    int RecommendedGrowthMb);                   // already-computed fixed-MB FILEGROWTH (by file size and type)
 
 /// <summary>
 /// One missing-index suggestion (WS4): the SQL Server-generated <c>CREATE INDEX</c> statement

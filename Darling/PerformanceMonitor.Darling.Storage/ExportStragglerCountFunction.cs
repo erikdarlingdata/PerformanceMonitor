@@ -15,29 +15,27 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// <c>collect.export_straggler_count</c>: the count the export's straggler guard needs before it reads a window, the number of other sessions
-/// that still hold an open writing transaction which started before the window's cutoff.
+/// <c>collect.export_straggler_count</c>: the count the export's straggler guard needs before it reads a window, the number of other
+/// sessions that still hold an open writing transaction which started before the window's cutoff.
 ///
-/// <para><b>Why a function.</b> The export reads as a login that is not a member of <c>pg_read_all_stats</c> and not the store owner. For
-/// another role's session PostgreSQL shows that login NULL in <c>state</c>, <c>backend_xid</c> and <c>xact_start</c>, so a count it runs
-/// itself is always 0 and the guard never waits. The collectors write as the store owner. This function runs as the store owner
-/// (SECURITY DEFINER, owned by the role that creates it at service start), so <c>pg_stat_activity</c> shows it the collectors' sessions in
-/// full. If the owner is also a member of <c>pg_read_all_stats</c> or a superuser it sees every session, but nothing here depends on that.
-/// It returns one number: no pid, no query text and no user name leaves it.</para>
+/// <para>Why a function: the export reads as a login that is not a member of <c>pg_read_all_stats</c> and not the store owner. For
+/// another role's session PostgreSQL shows that login NULL in <c>state</c>, <c>backend_xid</c> and <c>xact_start</c>, so its own
+/// count is always 0 and the guard never waits. The collectors write as the store owner. This function is SECURITY DEFINER, owned
+/// by the role that creates it at service start, so <c>pg_stat_activity</c> shows it the collectors' sessions in full. It returns
+/// one number: no pid, query text or user name leaves it.</para>
 ///
-/// <para><b>Created at service start, not in a versioned migration.</b> Like <see cref="StoreJobRunsFunction"/>, the hourly pass runs the
-/// same <c>CREATE OR REPLACE</c>, so a dropped function comes back within the hour. <c>CREATE OR REPLACE</c> keeps the grants a function
-/// already has.</para>
+/// <para>Created at service start, not in a versioned migration. Like <see cref="StoreJobRunsFunction"/>, the hourly pass reruns the
+/// <c>CREATE OR REPLACE</c>, so a dropped function returns within the hour. It keeps existing grants.</para>
 ///
-/// <para><b>Grant.</b> EXECUTE is revoked from PUBLIC and Darling grants it to no role: no Darling reader calls it, and Darling does not
-/// know the export's login. The export's deployment grants EXECUTE to its login. The export probes for the function and its EXECUTE
-/// privilege, and counts from <c>pg_stat_activity</c> itself when either is missing.</para>
+/// <para>EXECUTE is revoked from PUBLIC and Darling grants it to no role: no Darling reader calls it and Darling does not know the
+/// export's login. The export's deployment grants it. The export probes for the function and its EXECUTE privilege, and counts from
+/// <c>pg_stat_activity</c> itself when either is missing.</para>
 ///
-/// <para><b>Hygiene.</b> The search path is pinned to <c>pg_catalog, pg_temp</c>, every object is schema-qualified, and the function is
-/// STABLE. The predicate is the export's own <c>StragglerGuard.Sql</c>: the same database, not the caller's own backend, a client backend,
-/// not idle, a transaction ID assigned, started before <c>p_collection_to</c>, and an application name other than
-/// <c>p_exclude_application_name</c>. <c>pg_backend_pid()</c> inside the function is the caller's backend. The exporter cannot reference
-/// this assembly, so the predicate is kept twice: change this body and <c>StragglerGuard.Sql</c> together.</para>
+/// <para>The search path is pinned to <c>pg_catalog, pg_temp</c>, every object is schema-qualified, and the function is STABLE. The
+/// predicate is the export's <c>StragglerGuard.Sql</c>: same database, not the caller's backend (<c>pg_backend_pid()</c>), a client
+/// backend, not idle, a transaction ID assigned, started before <c>p_collection_to</c>, application name other than
+/// <c>p_exclude_application_name</c>. The exporter cannot reference this assembly, so change this body and
+/// <c>StragglerGuard.Sql</c> together.</para>
 /// </summary>
 public static class ExportStragglerCountFunction
 {
