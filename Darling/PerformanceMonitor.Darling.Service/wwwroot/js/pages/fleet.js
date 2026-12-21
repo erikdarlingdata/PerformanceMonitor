@@ -291,6 +291,27 @@ function silenceButton(c) {
   return btn;
 }
 
+/* #12487: a store section's body height from the last visit, kept per store in the page's own browser storage. A section still
+   loading holds that height, so a section that answers first is not moved when the sections above it arrive. */
+const SECTION_HEIGHTS_KEY = "darling.fleet.sectionHeights";
+export const MAX_SECTION_HEIGHT_PX = 20000;
+
+/** The kept height in pixels of `store`'s section, or 0 when none is kept or the kept value is not a positive number. */
+export function rememberedSectionHeight(store) {
+  const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
+  const h = kept && typeof kept === "object" ? kept[store] : null;
+  return typeof h === "number" && Number.isFinite(h) && h > 0 ? Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX) : 0;
+}
+
+/** Keeps the height `body` has now as `store`'s section height. A body with no measurable height keeps nothing. */
+function rememberSectionHeight(store, body) {
+  const h = body.offsetHeight;
+  if (typeof h !== "number" || !(h > 0)) return;
+  const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
+  const heights = kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
+  writeStored(SECTION_HEIGHTS_KEY, JSON.stringify({ ...heights, [store]: Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX) }));
+}
+
 /**
  * Front door (#6840): one section per store, each with the store's name and health and the roll-up and cards of that
  * store's own /api/fleet. The sections fill independently: a store whose read fails shows its error inside its own section
@@ -308,6 +329,8 @@ async function renderStoreFleets(main, isPoll) {
   }
   const parts = currentFirst(listed, (s) => s.name, current).map((st) => {
     const body = el("div", { class: "fleet-store-body" }, [loadingStrip("Loading " + st.name + "…")]);
+    const kept = rememberedSectionHeight(st.name);
+    if (kept) body.style.minHeight = kept + "px";
     const isCurrent = st.name === current;
     const head = el("h3", { class: "section-title fleet-store-head" + (isCurrent ? " current" : ""), "aria-current": isCurrent ? "true" : null }, [
       el("span", { class: "dot " + healthBandClass(st.health) }),
@@ -341,7 +364,11 @@ async function renderStoreFleets(main, isPoll) {
           showStoreFailure(x.body, inPlace, res.message || "This store's fleet could not be read.");
           return;
         }
-        keepScroll(() => mount(x.body, storeFleetBody(res.data, x.st.name, x.st.name === current)));
+        keepScroll(() => {
+          x.body.style.minHeight = "";
+          mount(x.body, storeFleetBody(res.data, x.st.name, x.st.name === current));
+        });
+        rememberSectionHeight(x.st.name, x.body);
       } catch (e) {
         showStoreFailure(x.body, inPlace, "This store's fleet could not be drawn: " + (e && e.message ? e.message : String(e)));
       }
@@ -351,6 +378,7 @@ async function renderStoreFleets(main, isPoll) {
 
 /** A store section whose read failed: its error replaces the loading line, or sits above the section's old content on a poll. */
 function showStoreFailure(body, inPlace, message) {
+  body.style.minHeight = "";
   if (inPlace) noteRefreshError(body, message);
   else mount(body, [errorStrip(message)]);
 }

@@ -72,6 +72,37 @@ const fleetBody = (names) => ({
   cards: names.map((n, i) => card(i + 1, n)), generated_at: "2026-10-28T12:00:00Z", worst_servers: [], additional_problem_count: 0,
 });
 
+/* #12487: a store's /api/fleet read answers when the test opens its gate, so the test sets the order the stores answer in. */
+const gates = new Map();
+const gateOf = (store) => {
+  if (!gates.has(store)) {
+    const gate = {};
+    gate.opened = new Promise((r) => { gate.open = r; });
+    gates.set(store, gate);
+  }
+  return gates.get(store);
+};
+const gatedFleet = (names, servers = 1) => (url, init) => {
+  if (url === "/api/front-door") {
+    return reply(200, { front_door: true, stores: names.map((name) => ({ name, health: "ok", server_count: servers, last_ok_utc: null })) });
+  }
+  if (url === "/api/fleet") {
+    const store = storeOf(init);
+    return gateOf(store).opened.then(() => reply(200, fleetBody(Array.from({ length: servers }, (_, i) => store + "-" + i))));
+  }
+  return reply(200, {});
+};
+const sectionsOf = (main) => all(main, (n) => n.tag === "section").map((s) => {
+  const body = s.children[1];
+  return { store: s.dataset.store, minHeight: body.style.minHeight ?? "", loading: all(body, (n) => n.className === "strip loading").length, text: body.textContent };
+});
+/* Waits for a condition by letting the queued work run, never for a length of time. */
+const until = async (done) => {
+  for (let i = 0; i < 1000 && !done(); i++) await new Promise((r) => setImmediate(r));
+  if (!done()) throw new Error("the page did not reach the state the scenario waits for");
+};
+const HEIGHTS_KEY = "darling.fleet.sectionHeights";
+
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "front-door-web-"));
 const out = {};
 try {
@@ -428,6 +459,80 @@ try {
         return { store: s.dataset.store, builds: all(head, (n) => String(n.className).includes("fleet-store-build")).map((n) => n.textContent) };
       });
       return { sections };
+    },
+    /* #12487: what a still-loading section is sized from. A store with a kept height holds it, a store with none or a garbage one keeps
+       the plain loading strip, a huge kept height is capped, and every section is plain once its own read answers. */
+    fleetSectionHeights: async () => {
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const names = ["use1", "use2", "use3", "use4", "use5"];
+      handler = gatedFleet(names);
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      const visit = async (kept) => {
+        gates.clear();
+        mem.set(HEIGHTS_KEY, kept);
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main);
+        names.forEach((n) => gateOf(n).open());
+        await done;
+        return { loading, answered: sectionsOf(main) };
+      };
+      const perStore = await visit(JSON.stringify({ use1: 640, use3: "tall", use4: 1e9, use5: -20 }));
+      const notJson = await visit("{not json");
+      return { cap: page.MAX_SECTION_HEIGHT_PX, perStore, notJson };
+    },
+    /* #12487: the stores answer one at a time. Whichever answers first, the sections end in the drawn order with the same content, and
+       a section still loading holds its kept height while the others answer. */
+    fleetAnswerOrder: async () => {
+      util.setFrontDoor(true);
+      util.setStore("use2");
+      const names = ["use1", "use2", "use3"];
+      handler = gatedFleet(names);
+      await picker.refreshStores();
+      const page = await load("pages/fleet.js");
+      const visit = async (order) => {
+        gates.clear();
+        mem.set(HEIGHTS_KEY, JSON.stringify({ use1: 500, use2: 800, use3: 300 }));
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const steps = [];
+        for (const store of order) {
+          gateOf(store).open();
+          await until(() => sectionsOf(main).find((s) => s.store === store).loading === 0);
+          steps.push(sectionsOf(main).map((s) => ({ store: s.store, minHeight: s.minHeight, loading: s.loading })));
+        }
+        await done;
+        return { steps, final: sectionsOf(main) };
+      };
+      return { drawn: await visit(["use2", "use1", "use3"]), reversed: await visit(["use3", "use1", "use2"]) };
+    },
+    /* #12487: a section that answers keeps its height for the next visit, capped, and the next visit sizes its loading strip from it. */
+    fleetSectionHeightsKept: async () => {
+      Object.defineProperty(FakeNode.prototype, "offsetHeight", {
+        get() { return this.className === "fleet-store-body" ? 1000 + 100 * all(this, (n) => String(n.className).startsWith("server-card")).length : undefined; },
+      });
+      util.setFrontDoor(true);
+      util.setStore("use1");
+      const names = ["use1", "use2"];
+      const page = await load("pages/fleet.js");
+      mem.delete(HEIGHTS_KEY);
+      const visit = async (servers) => {
+        gates.clear();
+        handler = (url, init) => gatedFleet(names, servers[storeOf(init)] ?? 1)(url, init);
+        await picker.refreshStores();
+        const main = new FakeNode("main");
+        const done = page.renderFleet(main);
+        const loading = sectionsOf(main);
+        names.forEach((n) => gateOf(n).open());
+        await done;
+        return loading;
+      };
+      const first = await visit({ use1: 2, use2: 400 });
+      const stored = mem.has(HEIGHTS_KEY) ? JSON.parse(mem.get(HEIGHTS_KEY)) : null;
+      const second = await visit({ use1: 2, use2: 400 });
+      return { cap: page.MAX_SECTION_HEIGHT_PX, first, stored, second };
     },
     sidebarCurrentSecond: async () => {
       util.setFrontDoor(true);
