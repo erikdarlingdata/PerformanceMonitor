@@ -18,11 +18,10 @@ namespace PerformanceMonitor.Collectors;
 public static class PgBinaryTailText
 {
     /// <summary>
-    /// Decodes a whole <c>bytea</c> tail (the log_events route, which returns the body whole rather than
-    /// filtering it server-side), using <paramref name="encoding"/> — the connected database's own
-    /// <c>server_encoding</c>, mapped by <see cref="PgServerEncoding"/> (#4062). Every <see cref="Encoding"/>
-    /// this route is called with, including <see cref="Encoding.UTF8"/>, already substitutes U+FFFD for an
-    /// invalid byte rather than throwing, so no custom decoder is needed here.
+    /// Decodes a whole <c>bytea</c> tail (the log_events route, which returns the body whole) using
+    /// <paramref name="encoding"/>, the connected database's own <c>server_encoding</c> mapped by
+    /// <see cref="PgServerEncoding"/> (#4062). Every <see cref="Encoding"/> this route is called with already substitutes U+FFFD
+    /// for an invalid byte rather than throwing, so no custom decoder is needed.
     /// </summary>
     public static string DecodeWhole(byte[] bytes, Encoding encoding)
     {
@@ -33,17 +32,14 @@ public static class PgBinaryTailText
 
     /// <summary>
     /// Reverses <c>encode(bytea, 'escape')</c> on text a server-side regex already matched over
-    /// (<see cref="PgServerLogTail.TailCteBinarySql"/>'s deadlock/plan-capture route), then decodes the
-    /// recovered bytes the same lenient way as <see cref="DecodeWhole"/>.
+    /// (<see cref="PgServerLogTail.TailCteBinarySql"/>'s deadlock/plan-capture route), then decodes the recovered bytes the same
+    /// lenient way as <see cref="DecodeWhole"/>.
     ///
-    /// <para><b>Verified on the rig (PostgreSQL 18.6), not assumed:</b> <c>escape</c> leaves every byte
-    /// from 0x01 to 0x7F literal except the backslash, control bytes like tab (0x09) and newline (0x0A)
-    /// included — they are not octal-escaped — doubles a literal backslash (0x5C to two 0x5C bytes), and
-    /// octal-escapes (<c>\NNN</c>, exactly three digits) NUL and every byte at or above 0x80. That is why the
-    /// existing deadlock/plan-capture patterns, which match literal <c>\n</c>/<c>\t</c> bytes, run UNCHANGED
-    /// over this escaped text: those bytes never become a backslash sequence. Only backslash and
-    /// <c>\NNN</c> need reversing here, which is what this method does — every other character escape()
-    /// emits is a single ASCII code point, so casting it straight to <see cref="byte"/> is exact.</para>
+    /// <para>Verified on PostgreSQL 18.6: <c>escape</c> leaves every byte from 0x01 to 0x7F literal except the backslash (tab and
+    /// newline included), doubles a literal backslash, and octal-escapes (<c>\NNN</c>, three digits) NUL and every byte at or
+    /// above 0x80. So the deadlock/plan-capture patterns that match literal <c>\n</c>/<c>\t</c> bytes run UNCHANGED over this
+    /// text. Only backslash and <c>\NNN</c> need reversing, and every other character is a single ASCII code point, so casting
+    /// it to <see cref="byte"/> is exact.</para>
     /// </summary>
     public static string UnescapeAndDecode(string escaped, Encoding encoding)
     {
@@ -88,17 +84,13 @@ public static class PgBinaryTailText
     }
 
     /// <summary>
-    /// Some DBCS decoders (EUC-JP/936/EUC-KR, code pages 51932/936/51949) pair an unmapped lead byte with
-    /// whatever byte follows it, even an ASCII byte like 0x0A or 0x22, so a planted lead byte right before a
-    /// real newline or quote eats the delimiter and can merge the next real line — or, for a quote, invert
-    /// csvlog quote parity for everything before it (#4062 review, Medium; #4053 review M3) — into the
-    /// attacker's. Splitting on the raw bytes 0x0A and 0x22 before decoding, then decoding each segment and
-    /// re-emitting each delimiter byte literally, restores the property .NET's own UTF-8 decoder has: an
-    /// ASCII control or punctuation byte is never consumed as a trail byte. This is safe for every encoding
-    /// this route is called with: neither byte is ever a valid trail byte in EUC-JP, EUC-KR or GBK (their
-    /// trail bytes are all 0xA1 or higher, and GBK's 0x40 floor is still above both), and single-byte
-    /// encodings treat each as one character regardless. Valid text decodes to exactly the same string
-    /// either way.
+    /// Some DBCS decoders (EUC-JP/936/EUC-KR, code pages 51932/936/51949) pair an unmapped lead byte with whatever byte follows,
+    /// even an ASCII 0x0A or 0x22, so a planted lead byte before a real newline or quote eats the delimiter, can merge the next
+    /// line, and for a quote inverts csvlog quote parity for everything before it (#4062, #4053). Splitting on the raw bytes
+    /// 0x0A and 0x22 before decoding, then re-emitting each delimiter literally, means an ASCII control or punctuation byte is
+    /// never consumed as a trail byte. Safe for every encoding this route is called with: neither byte is a valid trail byte in
+    /// EUC-JP, EUC-KR or GBK (trail bytes start at 0x40 or above 0xA1), and single-byte encodings treat each as one character.
+    /// Valid text decodes to the same string either way.
     /// </summary>
     private static string SplitAndDecode(byte[] bytes, int length, Encoding encoding)
     {
@@ -129,11 +121,9 @@ public static class PgBinaryTailText
     }
 
     /// <summary>
-    /// A NUL byte decodes to U+0000, which PostgreSQL refuses in a text or jsonb column: the store's INSERT
-    /// would throw 22021 every cycle the byte sat in the window — the same blindness this route exists to
-    /// end, moved to the store and blamed on it. The text route never passed one through (pg_read_file
-    /// throws 22021 on it first), so NUL is the one character this route must not hand on; it becomes
-    /// U+FFFD like any other byte that is not valid text.
+    /// A NUL byte decodes to U+0000, which PostgreSQL refuses in a text or jsonb column: the store's INSERT would throw 22021
+    /// every cycle the byte sat in the window. The text route never passed one through (pg_read_file throws 22021 first), so this
+    /// route turns NUL into U+FFFD like any other byte that is not valid text.
     /// </summary>
     private static string WithoutNul(string text) => text.Contains('\0') ? text.Replace('\0', '\uFFFD') : text;
 

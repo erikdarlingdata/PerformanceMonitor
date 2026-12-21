@@ -15,21 +15,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Plan-cache composition snapshot from sys.dm_exec_cached_plans, aggregated by cacheobjtype/objtype
-/// into single-use vs multi-use plan/size bloat (the Dashboard-parity port of
-/// install/35_collect_plan_cache_stats.sql). A POINT-IN-TIME snapshot, not a cumulative-counter
-/// delta collector: it reports the current cache composition directly, one row per
-/// (cacheobjtype, objtype) group — no delta groups (mirrors <see cref="MemoryStatsCollector"/> /
-/// <see cref="SessionStatsCollector"/>). oldest_plan_create_time is a single uncorrelated
-/// MIN(creation_time) over sys.dm_exec_query_stats, so every group row carries the same value
-/// (identical to the Dashboard proc). The proc's collection_log logging and RAISERROR single-use
-/// debug output are the collector framework's job and are intentionally dropped.
-///
-/// <para>Available on SQL Server, Azure SQL Database, and Azure SQL Managed Instance (both DMVs
-/// verified against MS Learn — "Applies to" lists all three). On Azure SQL Database the cache is
-/// inherently scoped to the connected database (cross-tenant rows filtered), which is a platform
-/// property, not a collection gap — so <see cref="AppliesTo"/> is unconditionally true. We do not
-/// read the Azure-NULLed memory_object_address / pool_id columns.</para>
+/// Plan-cache composition snapshot from sys.dm_exec_cached_plans, aggregated by cacheobjtype/objtype into single-use vs
+/// multi-use plan and size bloat (Dashboard-parity port of install/35_collect_plan_cache_stats.sql). A point-in-time
+/// snapshot with no delta groups, one row per (cacheobjtype, objtype). oldest_plan_create_time is one uncorrelated
+/// MIN(creation_time) over sys.dm_exec_query_stats, so every row carries the same value. The proc's collection_log
+/// logging and RAISERROR debug output are the framework's job.
+/// <para>Available on SQL Server, Azure SQL Database and Managed Instance, so <see cref="AppliesTo"/> is unconditionally
+/// true. On Azure SQL Database the cache is scoped to the connected database, a platform property. The Azure-NULLed
+/// memory_object_address / pool_id columns are not read.</para>
 /// </summary>
 public sealed class PlanCacheStatsCollector : CollectorDefinitionBase<PlanCacheStatsCollector.Row>
 {

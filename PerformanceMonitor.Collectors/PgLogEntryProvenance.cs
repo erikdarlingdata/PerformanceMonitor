@@ -11,40 +11,18 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #4058: whether a log entry that LOOKS like a deadlock report or an <c>auto_explain</c> plan capture was
-/// actually written by one of those subsystems, rather than by a client's own PL/pgSQL <c>RAISE</c> built to
-/// imitate one. A database client controls its own error message, detail and SQLSTATE completely — a RAISE
-/// can copy <c>ERROR:  deadlock detected</c> and a DETAIL shaped like a wait-for graph, or a LOG line shaped
-/// like <c>auto_explain</c>'s <c>duration: N ms  plan:</c> text, verbatim. Nothing about the PRIMARY line or
-/// the companion fields a family parser reads distinguishes the forgery from the real thing; what does is
-/// WHO wrote it, and PostgreSQL records that in two places this checks.
+/// #4058: whether a log entry that LOOKS like a deadlock report or an <c>auto_explain</c> plan capture was written by
+/// one of those subsystems, rather than by a client's PL/pgSQL <c>RAISE</c> built to imitate one. A client controls its
+/// message, detail and SQLSTATE completely, so what distinguishes the forgery is WHO wrote it. Two signals:
+/// <see cref="RaisedByPlpgsql"/> reads <c>Context</c>, whose INNERMOST frame is " line N at RAISE" for a RAISE, while a
+/// genuine report has an SPI or lock-wait frame. <see cref="ReportedByOther"/> reads <c>Location</c> (filled only under
+/// <c>log_error_verbosity = verbose</c>), which names the writing C function: <c>DeadLockReport</c>,
+/// <c>explain_ExecutorEnd</c> or <c>exec_stmt_raise</c>.
 ///
-/// <para><b>Two independent signals, because either alone can miss.</b> <see cref="RaisedByPlpgsql"/> reads
-/// <c>Context</c>, which PL/pgSQL always appends when a RAISE fires inside a function: its INNERMOST frame is
-/// the function's frame, ending " line N at RAISE". A genuine deadlock or capture reached through a PL/pgSQL
-/// function has a different innermost frame (an SPI "SQL statement" or "SQL expression" frame, or a lock-wait
-/// frame), never a RAISE frame: that is the client's control surface stopping one frame short of
-/// PostgreSQL's own report. <see cref="ReportedByOther"/> reads
-/// <c>Location</c> — csvlog's <c>location</c> column, jsonlog's <c>func_name</c> or a stderr entry's
-/// <c>LOCATION:</c> line, filled only under <c>log_error_verbosity = verbose</c> — which names the C function
-/// that actually wrote the entry:
-/// <c>DeadLockReport</c> for a real deadlock, <c>explain_ExecutorEnd</c> for a real capture, and
-/// <c>exec_stmt_raise</c> for any RAISE, genuine or forged. Verified live against a PostgreSQL 18 target.
-/// </para>
-///
-/// <para><b>This check is PARTIAL, and deliberately says so rather than promising more.</b> A RAISE issued
-/// from PL/Perl, PL/Tcl or a C-language function carries none of PL/pgSQL's own <c>Context</c> line, so
-/// <see cref="RaisedByPlpgsql"/> is blind to it — <see cref="ReportedByOther"/>'s <c>Location</c> check is
-/// what still catches that shape, but only under verbose logging. A client cannot set
-/// <c>log_error_verbosity</c> for the server, but a target running at <c>default</c> gets no
-/// <see cref="ReportedByOther"/> coverage: <c>Location</c> is empty on every other verbosity, and on the
-/// stderr deadlock route, whose candidate text ends before the <c>LOCATION:</c> line. At <c>terse</c>, PostgreSQL also drops <c>Context</c>, so
-/// BOTH signals are gone and a forged record passes. The frame wording is translated under
-/// <c>lc_messages</c>, so on a server with a non-English <c>lc_messages</c> the frame no longer starts
-/// "PL/pgSQL function " and the context check fails open too (a client can't change that setting, and the
-/// deadlock and plan markers already assume English).
-/// Neither signal is a promise that every RAISE-shaped record is caught; together they are the check that
-/// exists rather than none at all.</para>
+/// <para>The check is PARTIAL. A RAISE from PL/Perl, PL/Tcl or a C function has no PL/pgSQL <c>Context</c> line, and
+/// <c>Location</c> is empty at any verbosity but verbose and on the stderr deadlock route (its text ends before
+/// <c>LOCATION:</c>). At <c>terse</c> PostgreSQL drops <c>Context</c> too, so a forged record passes. Under a non-English
+/// <c>lc_messages</c> the frame does not start "PL/pgSQL function " and the context check fails open.</para>
 /// </summary>
 internal static class PgLogEntryProvenance
 {
@@ -55,30 +33,17 @@ internal static class PgLogEntryProvenance
     private const string RaiseKind = "RAISE";
 
     /// <summary>
-    /// True when the INNERMOST frame of <paramref name="e"/>'s <c>Context</c> is a PL/pgSQL function or DO
-    /// block whose statement kind is exactly <c>RAISE</c> — the frame PL/pgSQL always appends when a
-    /// <c>RAISE</c> statement fires, naming the function (or <c>inline_code_block</c> for a DO block) and
-    /// the line the RAISE itself sits on. False when <c>Context</c> is null or empty (no PL/pgSQL frame at
-    /// all — the stderr transport's own genuine deadlock and plan-capture reports carry none), and false for
-    /// a genuine deadlock raised BY a statement inside a PL/pgSQL function, whose innermost frame is an SPI
-    /// frame instead (<c>SQL statement ".."</c> or <c>SQL expression ".."</c>) or a lock-wait frame with no
-    /// PL/pgSQL frame at the top at all: that is PostgreSQL's own report, reached through the function
-    /// rather than authored by it.
+    /// True when the INNERMOST frame of <paramref name="e"/>'s <c>Context</c> is a PL/pgSQL function or DO block (named
+    /// <c>inline_code_block</c>) whose statement kind is exactly <c>RAISE</c>. False when <c>Context</c> is empty, and for a
+    /// genuine deadlock raised BY a statement inside a function, whose innermost frame is an SPI frame
+    /// (<c>SQL statement ".."</c>, <c>SQL expression ".."</c>) or a lock-wait frame.
     ///
-    /// <para>This parses the function signature itself — walking it character by character with a quote
-    /// toggle rather than trusting the first '\n' as a line boundary — because a quoted function name can
-    /// contain a literal newline, or text shaped like " line 1 at SQL statement", entirely inside the
-    /// quotes PostgreSQL puts around it: splitting on the first physical line before parsing would read a
-    /// fragment of the quoted name as the whole frame and miss the real " line N at RAISE" that follows the
-    /// signature. A quoted type name can likewise contain '(' or ')'; the parenthesis walk here tracks quote
-    /// state so only an UNQUOTED paren changes depth.</para>
+    /// <para>The signature is walked character by character with a quote toggle rather than split on the first '\n',
+    /// because a quoted function name can contain a newline, or text shaped like " line 1 at SQL statement", and a
+    /// quoted type name can contain '(' or ')'. Only an UNQUOTED paren changes depth.</para>
     ///
-    /// <para>Anything that does not parse — no leading "PL/pgSQL function ", an unterminated signature, no
-    /// " line N at " following it — returns false, the same fail-open this replaces: a RAISE issued from
-    /// PL/Perl, PL/Tcl or a C-language function carries none of PL/pgSQL's own frame at all, so this is
-    /// blind to it (<see cref="ReportedByOther"/>'s <c>Location</c> check is what still catches that shape,
-    /// but only under verbose logging), and <c>errhidecontext</c> can blank <c>Context</c> entirely for a
-    /// message issued below ERROR.</para>
+    /// <para>Anything that does not parse returns false (fail open). <see cref="ReportedByOther"/> covers a RAISE from
+    /// PL/Perl, PL/Tcl or C only under verbose logging, and <c>errhidecontext</c> can blank <c>Context</c> below ERROR.</para>
     /// </summary>
     internal static bool RaisedByPlpgsql(PgLogEntry e)
     {
@@ -159,10 +124,9 @@ internal static class PgLogEntryProvenance
     }
 
     /// <summary>
-    /// The index of the first <paramref name="target"/> in <paramref name="s"/> at or after
-    /// <paramref name="start"/> that sits OUTSIDE a double-quoted run, or -1 if none does. A double quote
-    /// toggles the in-quotes state; a doubled <c>""</c> (PostgreSQL's escape for a literal quote inside a
-    /// quoted identifier) toggles it twice, netting no change, which is the correct outcome.
+    /// The index of the first <paramref name="target"/> in <paramref name="s"/> at or after <paramref name="start"/> that sits
+    /// OUTSIDE a double-quoted run, or -1. A doubled <c>""</c> (the escape for a quote inside a quoted identifier) toggles
+    /// twice, netting no change.
     /// </summary>
     private static int IndexOfUnquotedChar(string s, int start, char target)
     {
@@ -188,10 +152,8 @@ internal static class PgLogEntryProvenance
     }
 
     /// <summary>
-    /// The index of the <c>)</c> matching the <c>(</c> at <paramref name="openParen"/>, tracking both
-    /// double-quote state (so a quoted type name's own parens never change depth) and paren depth (so a
-    /// type modifier like <c>numeric(10,2)</c> nested inside the argument list is walked over correctly),
-    /// or -1 if the signature never closes.
+    /// The index of the <c>)</c> matching the <c>(</c> at <paramref name="openParen"/>, tracking double-quote state and
+    /// paren depth (so <c>numeric(10,2)</c> nested in the argument list is walked over), or -1 if the signature never closes.
     /// </summary>
     private static int MatchingCloseParen(string s, int openParen)
     {
@@ -232,12 +194,9 @@ internal static class PgLogEntryProvenance
     }
 
     /// <summary>
-    /// True when <paramref name="e"/>'s <c>Location</c> is filled (verbose logging only) and does NOT start
-    /// with <paramref name="expectedFunction"/> — the C function that actually wrote the entry is not the
-    /// one the caller is trusting the entry to have come from. False when <c>Location</c> is empty: under
-    /// any verbosity other than verbose, and on a stderr deadlock candidate (cut before its <c>LOCATION:</c>
-    /// line), <c>Location</c> carries nothing at all, and an empty result here is not a clearance — it means this signal has nothing to say and the
-    /// caller falls back to <see cref="RaisedByPlpgsql"/>.
+    /// True when <paramref name="e"/>'s <c>Location</c> is filled (verbose logging only) and does NOT start with
+    /// <paramref name="expectedFunction"/>. False when <c>Location</c> is empty (any other verbosity, or a stderr deadlock
+    /// candidate cut before <c>LOCATION:</c>): that is not a clearance, the caller falls back to <see cref="RaisedByPlpgsql"/>.
     /// </summary>
     internal static bool ReportedByOther(PgLogEntry e, string expectedFunction)
     {
