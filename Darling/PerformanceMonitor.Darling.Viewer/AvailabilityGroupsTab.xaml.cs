@@ -103,6 +103,9 @@ public partial class AvailabilityGroupsTab : UserControl
         {
             var groups = await ViewerServerTab.Timed(timer, "availability groups read", _dataService.GetAvailabilityGroupsAsync());
 
+            /* #12342: the distributed AG links render on their own, before the cards' unchanged-digest return below. */
+            await LoadDagLinksAsync(timer);
+
             /* Same rows as the last render — skip reconciling and re-binding 40+ cards entirely, rather than
                walking them to discover that nothing would change on screen (#4238). */
             var digest = AgTopology.ComputeDigest(groups);
@@ -126,6 +129,39 @@ public partial class AvailabilityGroupsTab : UserControl
         {
             _loading = false;
         }
+    }
+
+    /// <summary>The distributed AG links (#12342). A failed read leaves the grid as it was and reports in plain words, and never blanks the cards.</summary>
+    private async Task LoadDagLinksAsync(ViewerLoadTimer timer)
+    {
+        try
+        {
+            RenderDagLinks(await ViewerServerTab.Timed(timer, "distributed availability groups read", _dataService!.GetDagLinksAsync()));
+        }
+        catch (Exception ex)
+        {
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Distributed availability groups", timer, ex));
+        }
+    }
+
+    /// <summary>The links last bound, and the fingerprint they were bound under (<see cref="DagLinkTopology.ComputeDigest"/>).</summary>
+    private int? _lastDagDigest;
+
+    /// <summary>Binds the distributed AG grid and shows or hides its section. <c>internal</c> so a test drives it with constructed links.
+    /// A fleet with no link collapses the section: a distributed AG is rare, and a permanently empty grid is noise.</summary>
+    internal void RenderDagLinks(List<DagLinkView> links)
+    {
+        DagSection.Visibility = links.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        DagSummaryText.Text = DagLinkTopology.BuildSummary(links);
+
+        var digest = DagLinkTopology.ComputeDigest(links);
+        if (_lastDagDigest == digest)
+        {
+            return;
+        }
+
+        _lastDagDigest = digest;
+        DagGrid.ItemsSource = links;
     }
 
     /// <summary>Applies a freshly read topology to the tab. <c>internal</c> so tests can drive it directly with

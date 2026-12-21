@@ -156,7 +156,7 @@ jobs:
             -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD="${admin_password}" \
             "${store_image}" \
             postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
-              -c timescaledb.max_background_workers=74 -c max_worker_processes=85 -c work_mem=16MB
+              -c timescaledb.max_background_workers=76 -c max_worker_processes=87 -c work_mem=16MB
 
           # The image starts a temporary server on the socket only, runs its init scripts, and starts the real one. A
           # pg_isready over TCP answers only from the real one, so wait for the init line first and then for TCP.

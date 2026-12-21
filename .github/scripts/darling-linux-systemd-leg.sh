@@ -225,7 +225,7 @@ POSTGRES_PASSWORD="${admin_password}" docker run -d --name "${store}" -p "127.0.
   -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD \
   "${store_image}" \
   postgres -c shared_preload_libraries=timescaledb,pg_stat_statements -c pg_stat_statements.track_utility=off \
-    -c timescaledb.max_background_workers=74 -c max_worker_processes=85 -c work_mem=16MB \
+    -c timescaledb.max_background_workers=76 -c max_worker_processes=87 -c work_mem=16MB \
     -c timescaledb.telemetry_level=off -c timezone=UTC -c random_page_cost=1.1 >/dev/null
 store_started=1
 

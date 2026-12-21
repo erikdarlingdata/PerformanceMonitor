@@ -779,7 +779,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             }
         }
         var total = Encoding.UTF8.GetByteCount(json);
-        return $"total {total:N0} B; {count} partial rows {rows:N0} B (key names+punctuation {keyNames:N0}, of which on null/false/0 values {defaultKeys:N0}; null/false/0 values {defaults:N0}; other values {other:N0}); outside the rows {total - rows:N0} B; sample row {sample}";
+        var topLevel = string.Join(", ", doc.RootElement.EnumerateObject().Select(p => $"{p.Name} {Encoding.UTF8.GetByteCount(p.Value.GetRawText()):N0}"));
+        return $"top-level bytes: {topLevel}; total {total:N0} B; {count} partial rows {rows:N0} B (key names+punctuation {keyNames:N0}, of which on null/false/0 values {defaultKeys:N0}; null/false/0 values {defaults:N0}; other values {other:N0}); outside the rows {total - rows:N0} B; sample row {sample}";
     }
 
     /* ═══════════════════════════ reflection: enumerate, exclude, bind, invoke ═══════════════════════════ */
