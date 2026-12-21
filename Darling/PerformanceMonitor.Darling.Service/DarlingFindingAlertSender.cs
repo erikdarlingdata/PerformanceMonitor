@@ -17,27 +17,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's <see cref="IFindingAlertSender"/> — the seam the shared
-/// <see cref="AnalysisNotificationService"/> dispatches composed analysis-finding alerts
-/// through. Lite's <c>EmailAlertService.SendFindingAlertAsync</c> cadence transplanted onto
-/// the same <see cref="EmailSendCore"/>/webhook flow <see cref="DarlingAlertDeliverer"/>
-/// already uses (same branding, same settings, same PG history store): the core attempts
-/// email + fans out to Teams/Slack, then ONE combined <c>config_alert_log</c> row is written
-/// per finding alert regardless of channel outcome (no channel configured → the row states
-/// <see cref="AlertDelivery.ChannelNoneConfigured"/>), with the finding's numeric
-/// severity/threshold and detail text persisted like Lite's row. Never throws.
-/// <see cref="AlertDelivery.FromFanout"/> is called with <c>trayChannelPresent: false</c> for the same
-/// reason <see cref="DarlingAlertDeliverer"/> does: this service is headless and has no tray (#3169).
-///
-/// <para>
-/// A separate class from <see cref="DarlingAlertDeliverer"/> (where Lite folds both surfaces
-/// into one EmailAlertService) because the two seams belong to different engines — the alert
-/// engine's <c>IAlertDeliverer</c> and the analysis pipeline's <c>IFindingAlertSender</c>.
-/// Each holds its own <see cref="EmailSendCore"/>; the per-fingerprint email cooldown state
-/// is keyed by metric name and the two namespaces are disjoint ("Analysis: …" vs the engine
-/// metrics), and both cores seed cooldowns from the SAME shared history store across
-/// restarts (#1145), so the split changes no delivery behavior.
-/// </para>
+/// Darling's <see cref="IFindingAlertSender"/> for <see cref="AnalysisNotificationService"/>. Sends through
+/// <see cref="EmailSendCore"/> and the webhook fan-out like <see cref="DarlingAlertDeliverer"/>, then writes one
+/// <c>config_alert_log</c> row per finding alert. Never throws. No tray here, so <see cref="AlertDelivery.FromFanout"/>
+/// gets <c>trayChannelPresent: false</c> (#3169). Cooldown namespaces are disjoint from the deliverer's and both seed from history (#1145).
 /// </summary>
 public sealed class DarlingFindingAlertSender : IFindingAlertSender
 {
@@ -62,17 +45,15 @@ public sealed class DarlingFindingAlertSender : IFindingAlertSender
     }
 
     /// <summary>
-    /// <see cref="IFindingAlertSender"/>: latest DELIVERED-page time for (serverId, metricName) —
-    /// seeds the shared AnalysisNotificationService #2054 hold across restarts. #3916: a hold is
-    /// earned by a delivery, so the seed reads only rows that reached someone. Delegates to the PG store.
+    /// <see cref="IFindingAlertSender"/>: latest delivered-page time for (serverId, metricName), which seeds the #2054 hold across
+    /// restarts. #3916: a hold is earned by a delivery, so the seed reads only rows that reached someone.
     /// </summary>
     public Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName)
         => _historyStore.GetLastDeliveredPageUtcAsync(serverId, metricName);
 
     /// <summary>
-    /// <see cref="IFindingAlertSender"/> (#3916): ONE message naming every held page over the cap, then one
-    /// row per named page under its own metric name carrying the summary's delivery, so the restart seed
-    /// finds every named story. Never throws; null only when this method caught.
+    /// <see cref="IFindingAlertSender"/> (#3916): one message naming every held page over the cap, then one row per named page under its
+    /// own metric name carrying the summary's delivery, so the restart seed finds every named story. Null only when this method caught.
     /// </summary>
     public async Task<AlertDelivery?> SendFindingSummaryAsync(IReadOnlyList<FindingAlert> named)
     {
@@ -119,12 +100,8 @@ public sealed class DarlingFindingAlertSender : IFindingAlertSender
     }
 
     /// <summary>
-    /// <see cref="IFindingAlertSender"/>: dispatches a composed analysis-finding alert.
-    /// Lite's cadence — one combined alert-history row written unconditionally, carrying the
-    /// numeric severity/threshold and the detail text — so no separate fallback row is needed.
-    /// <para>The channels get <see cref="FindingAlert.DeliveredProse"/> and the row gets
-    /// <c>DetailText</c>: two destinations, two values. See <see cref="FindingAlert"/>.</para>
-    /// <para>#3916: returns the delivery the row recorded; null only when this method caught.</para>
+    /// Dispatches a composed finding alert. Channels get <see cref="FindingAlert.DeliveredProse"/>, the row gets <c>DetailText</c>.
+    /// Returns the delivery the row recorded, null only when this method caught (#3916).
     /// </summary>
     public async Task<AlertDelivery?> SendFindingAlertAsync(FindingAlert alert)
     {
@@ -145,21 +122,15 @@ public sealed class DarlingFindingAlertSender : IFindingAlertSender
 
             if (alert.Route == FindingRoute.Digest)
             {
-                /* #3712: the corroboration gate routed this finding to the daily digest. NO channel is
-                   consulted — not the send core, not the webhook fan-out — so neither cooldown is spent and
-                   the row states the route as its disposition. The context already carries the routing
-                   record (AlertContext.Routing) with the reason; the row below persists it with the full
-                   detail text and the drill-down, so the web surface, the MCP history read and the digest
-                   reader see everything a page would have carried. */
+                // #3712: the corroboration gate routed this finding to the daily digest. No channel is consulted, so neither cooldown is spent and
+                // the row states the route as its disposition. The context already carries the routing record (AlertContext.Routing).
                 delivery = AlertDelivery.RoutedToDigest();
             }
             else
             {
-                /* Findings are never muted here — the pipeline's mute filter dropped muted
-                   stories before they became findings (Lite passes muted: false identically).
-                   DeliveredProse, not DetailText: an analysis finding's prose restates the structured
-                   context the channels already render, so delivering both prints the Diagnosis facts
-                   twice. The persisted value below is unaffected. */
+                // Findings are never muted here: the pipeline's mute filter dropped muted stories before they became findings.
+                // DeliveredProse, not DetailText: a finding's prose restates the structured context the channels already render, so delivering
+                // both prints the Diagnosis facts twice. The persisted value below is unaffected.
                 /* #5821: a single page opens or joins its investigation request BEFORE the channels post, so the generic
                    webhook's {{investigation_json}} can carry it, at the instant its row below is stamped with, and its link rows
                    carry the values that row will store, so a claim made while the page is in flight reads them. */

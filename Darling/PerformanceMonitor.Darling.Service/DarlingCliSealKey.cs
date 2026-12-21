@@ -20,11 +20,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The key <c>--add-server</c> seals a password with (#5366). The verb runs beside the service on the same host, so it
-/// reads the key file the service keeps (read only, never generating or changing it) and uses it when it opens and its
-/// public half is the key the store publishes. When the file cannot be read it seals to the key the store publishes,
-/// provided the published key id is the one its bytes give and the service's newest state row says the key is healthy;
-/// it then prints the key id so the operator can check it against the service log.
+/// The key <c>--add-server</c> seals a password with (#5366). The verb reads the service's key file read only. With no
+/// readable file it seals to the key the store publishes, provided the published key id matches its bytes and the
+/// service's newest state row says the key is healthy, and prints the key id for the operator to check.
 /// </summary>
 internal static class DarlingCliSealKey
 {
@@ -49,10 +47,8 @@ internal static class DarlingCliSealKey
     }
 
     /// <summary>
-    /// Reads the key file (when the directory can be resolved), or with <c>passwordKey</c> set the key that setting names
-    /// and never the file (#8006), and the store's published key and state on the owner connection, then
-    /// <see cref="Decide"/>. A <c>passwordKey</c> key that cannot be read is the same as no file. Never throws for anything
-    /// the file system or the store can do: the answer is a refusing ring with the reason.
+    /// Reads the key file, or with <c>passwordKey</c> set the key that setting names and never the file (#8006), plus the
+    /// store's published key and state, then <see cref="Decide"/>. Never throws: the answer is a refusing ring with the reason.
     /// </summary>
     internal static async Task<Decision> ResolveAsync(
         DarlingConfig config, string? configPath, NpgsqlDataSource postgres, ILogger? logger, CancellationToken ct)
@@ -94,9 +90,8 @@ internal static class DarlingCliSealKey
     }
 
     /// <summary>
-    /// PURE: the rule over what was read. A key file that opens is used when its public half equals the published key (a
-    /// different one is refused); with no usable file the published key is used when its id is the one its bytes give and
-    /// the service's newest state row is <c>ok</c>.
+    /// PURE. A key file that opens is used when its public half equals the published key. With no usable file the
+    /// published key is used when its id matches its bytes and the service's newest state row is <c>ok</c>.
     /// </summary>
     internal static Decision Decide(PublishedPasswordKey? published, PasswordKeyServiceState? state, byte[]? filePkcs8)
     {
@@ -161,9 +156,8 @@ internal static class DarlingCliSealKey
 
     /// <summary>
     /// The ring a diagnostics bundle opens sealed webhook values with when the service is not the one making it: the key
-    /// file read only (never generated or changed), or null when there is no directory, no file, or the file cannot be
-    /// read. With <c>passwordKey</c> set it is the key that setting names, never the file, or null when that key cannot be
-    /// read (#8006). The in-process ring is used instead when it holds a key.
+    /// file read only, or null when it cannot be read. With <c>passwordKey</c> set it is that key, never the file (#8006).
+    /// The in-process ring wins when it holds a key.
     /// </summary>
     internal static IPasswordKeyRing? TryOpenFileRing(DarlingConfig config, string? configPath, ILogger? logger)
     {
@@ -199,11 +193,10 @@ internal static class DarlingCliSealKey
         + "or check the 'passwordKey' setting if the key is kept outside the credentials directory.";
 
     /// <summary>
-    /// The ring a command line verb opens the saved passwords of monitored servers with (#12008). Nothing sets
-    /// <see cref="DarlingPasswordKey.Current"/> in a command line process (only the service's start does), so the verb reads the key file
-    /// itself, read only, as <see cref="TryOpenFileRing"/> does. Null when none of <paramref name="servers"/> holds a sealed password, so
-    /// the key file is not touched for a configuration that has no use for it. When the key cannot be read it is a ring that refuses with
-    /// <see cref="CommandLineKeyUnreadableReason"/>, so the failure names this command and not the service's start.
+    /// The ring a command line verb opens saved server passwords with (#12008). Nothing sets
+    /// <see cref="DarlingPasswordKey.Current"/> in a command line process, so the verb reads the key file itself, as
+    /// <see cref="TryOpenFileRing"/> does. Null when none of <paramref name="servers"/> holds a sealed password. An unreadable
+    /// key gives a ring that refuses with <see cref="CommandLineKeyUnreadableReason"/>.
     /// </summary>
     internal static IPasswordKeyRing? OpenRingForSavedPasswords(
         IEnumerable<MonitoredServer> servers, DarlingConfig config, string? configPath, ILogger? logger) =>

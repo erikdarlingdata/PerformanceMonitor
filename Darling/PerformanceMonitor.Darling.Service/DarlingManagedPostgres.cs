@@ -30,55 +30,24 @@ using WindowsVacuumTick = PerformanceMonitor.Common.WindowsVacuumTick;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The bundled-Postgres bootstrap — the shipped zero-admin default (headless plan Phase 8 /
-/// v4.3 "bundled-managed"): when darling.json says <c>postgres.managed = true</c>, the worker
-/// calls <see cref="EnsureRunningAsync"/> BEFORE touching the store, and this class unpacks the
-/// runtime shipped beside the service (<c>pg-runtime\pgsql\</c>, self-healing from
-/// <c>pg-runtime.zip</c>), initializes a cluster on first run (initdb), starts the server when
-/// it is not already running (pg_ctl, loopback by default; an opt-in <c>postgres.network</c> block
-/// exposes it on the LAN behind TLS + pg_hba — see the posture note below), creates the
-/// <c>darling</c> database, and returns the derived connection string. On service shutdown the worker calls
-/// <see cref="StopIfStartedByThisProcessAsync"/> — the flag matters: a server this process did
-/// NOT start (an operator's own pg_ctl, a previous service crash's surviving postmaster) is
-/// adopted for connections but never stopped, because stopping someone else's server is not
-/// this service's call to make.
+/// The bundled-Postgres bootstrap, the zero-admin default (<c>postgres.managed = true</c>). <see cref="EnsureRunningAsync"/> unpacks the
+/// runtime (self-healing from <c>pg-runtime.zip</c>), runs initdb on first run, starts the server (pg_ctl), creates the <c>darling</c>
+/// database and returns the connection string. <see cref="StopIfStartedByThisProcessAsync"/> never stops a server this process did not start.
 ///
-/// <para><b>Security posture — why not trust auth, even on localhost:</b> initdb runs with
-/// <c>-A scram-sha-256</c> and a generated 32-character random password, never <c>-A trust</c>.
-/// Trust would hand superuser DDL/DML to ANY local code that can open a loopback socket —
-/// including network-capable-but-not-filesystem-capable attack primitives (SSRF from a co-hosted
-/// web app, sandboxed code with socket access) and every other local user — silently and
-/// unauditably. A shipped default must also survive an enterprise security scan, where a
-/// trust-auth listener is an automatic finding. With scram the credential is required on the
-/// wire, failed attempts are auditable, and access is confined to what can read the
-/// DPAPI-LocalMachine-protected credential file (<c>pg-credential.dpapi</c> beside the data
-/// directory — the same machine-bound posture as darling.json's <c>encryptedPassword</c>, so
-/// the interactive Viewer on the same machine can derive the connection string too).</para>
+/// <para>Auth is scram-sha-256 with a generated password, never trust: trust gives superuser to any local code that can open a loopback
+/// socket. The credential lives in a DPAPI-LocalMachine file (<c>pg-credential.dpapi</c>) so the Viewer on the same machine can derive the
+/// connection string.</para>
 ///
-/// <para><b>Network exposure — off by default, secure by default (darling-network-endpoints):</b>
-/// with no <c>postgres.network</c> block the store binds <c>listen_addresses = '127.0.0.1'</c>
-/// (forced every start via the <c>-o</c> runtime override, so it holds even against a hand-edited
-/// <c>ALTER SYSTEM</c>), has no pg_hba network rule, no firewall rule, and <c>ssl=off</c> — byte-for-byte
-/// today's loopback-only behavior. An opt-in <c>network</c> block (managed mode only) adds the bind IP to
-/// listen_addresses, generates a self-signed cert for TLS <c>verify-full</c>, writes a marked
-/// <c>hostssl darling &lt;role&gt; &lt;allowFrom&gt; scram-sha-256</c> pg_hba block (loopback rules stay
-/// plain <c>host</c>), reloads, and best-effort adds a scoped firewall rule. Every layer is reconciled
-/// each start, symmetric (removing the block closes the box), and fail-closed: any invalid/incomplete
-/// exposure config degrades the store to loopback (the full disable-reconcile) + LogCritical — never
-/// <c>ssl=off</c> while exposed, never a stale pg_hba rule left open.</para>
+/// <para>Network exposure is off by default (darling-network-endpoints): the store binds <c>127.0.0.1</c>, forced every start through the
+/// <c>-o</c> override so an <c>ALTER SYSTEM</c> cannot change it. A <c>postgres.network</c> block (managed mode only) adds the bind IP, a
+/// self-signed cert, a marked <c>hostssl</c> pg_hba block and a best-effort firewall rule, reconciled each start. Invalid config degrades to
+/// loopback with LogCritical, never ssl=off while exposed.</para>
 ///
-/// <para>Every step throws with an actionable message; the worker turns a bootstrap failure
-/// into LogCritical + clean service exit (the existing no-store behavior). All idempotent:
-/// a second <see cref="EnsureRunningAsync"/> against an initialized, running cluster does no
-/// initdb, no restart, no credential rewrite. The conf append is marker-guarded and re-checked
-/// every start, so a crash between initdb and the append self-heals on the next run instead of
-/// silently degrading TimescaleDB to plain-PG mode.</para>
+/// <para>The conf append is marker-guarded and re-checked every start, so a crash between initdb and the append heals instead of silently
+/// degrading TimescaleDB to plain Postgres.</para>
 ///
-/// <para>Managed mode is Windows-only (DPAPI credentials, ACL hardening, the Windows service
-/// lifecycle), annotated on the lifecycle members rather than the type: the pure statics some
-/// cross-platform paths reuse — the role-name consts, <see cref="CertificateSanCoversIp"/> (the web
-/// dashboard's SAN check shares it) — are platform-neutral, and a member cannot widen a type-level
-/// platform annotation.</para>
+/// <para>Managed mode is Windows-only (DPAPI, ACLs, service lifecycle). The platform annotation sits on the lifecycle members because a
+/// member cannot widen a type-level annotation. The pure statics are platform-neutral.</para>
 /// </summary>
 public sealed class DarlingManagedPostgres
 {
@@ -90,30 +59,21 @@ public sealed class DarlingManagedPostgres
     public const string CredentialFileName = "pg-credential.dpapi";
 
     /// <summary>
-    /// DPAPI-LocalMachine blobs holding the generated passwords for the least-privilege login roles
-    /// the V8 security hardening provisions (<see cref="DarlingManagedRoles"/>): <c>admin</c> reads
-    /// both schemas + writes <c>config</c> (the Viewer's default identity), <c>viewer</c> reads only.
-    /// Same location/posture as <see cref="CredentialFileName"/> — beside the data directory, machine
-    /// bound. Generated idempotently and self-healing (a deleted file regenerates and the superuser
-    /// re-asserts the role's password, unlike the owner's unrecoverable password).
+    /// DPAPI-LocalMachine blobs for the least-privilege logins (<see cref="DarlingManagedRoles"/>): <c>admin</c> reads both schemas and
+    /// writes <c>config</c> (the Viewer's default identity), <c>viewer</c> reads only. A deleted file regenerates and the superuser re-asserts the password.
     /// </summary>
     public const string AdminCredentialFileName = "pg-admin-credential.dpapi";
     public const string ViewerCredentialFileName = "pg-viewer-credential.dpapi";
 
     /// <summary>
-    /// DPAPI-LocalMachine blob holding the generated password for the <c>web</c> login, the web dashboard host's own store identity:
-    /// the writes its pages make, which the read-only <c>viewer</c> login (the one the export verbs hand to a remote seat) does not hold.
-    /// Consumed only by the in-service web host, so, like the mcp credential, it is hardened non-interactive.
+    /// DPAPI-LocalMachine blob for the <c>web</c> login, the web dashboard host's store identity for the writes its pages make, which the
+    /// read-only <c>viewer</c> login does not hold. Only the in-service web host reads it, so like the mcp credential it is hardened non-interactive.
     /// </summary>
     public const string WebCredentialFileName = "pg-web-credential.dpapi";
 
     /// <summary>
-    /// DPAPI-LocalMachine blob holding the generated password for the dedicated least-privilege
-    /// <c>mcp</c> login role (darling-network-endpoints, D3-role) — the store pool identity the
-    /// (optionally network-exposed) MCP host connects as. Same location/posture as the admin/viewer
-    /// credentials, but hardened NON-interactive (<see cref="DarlingFileSecurity.HardenFile"/> with
-    /// <c>allowInteractiveRead: false</c>): it is consumed only by the in-service MCP host, never an
-    /// interactive Viewer, so it mirrors the superuser credential's ACL, not the admin/viewer one.
+    /// DPAPI-LocalMachine blob for the <c>mcp</c> login (darling-network-endpoints). Hardened non-interactive
+    /// (<see cref="DarlingFileSecurity.HardenFile"/> with <c>allowInteractiveRead: false</c>) because only the in-service MCP host reads it.
     /// </summary>
     public const string McpCredentialFileName = "pg-mcp-credential.dpapi";
 
@@ -125,13 +85,8 @@ public sealed class DarlingManagedPostgres
     public const string McpRoleName = "mcp";
 
     /// <summary>
-    /// The <c>ApplicationName</c> the web dashboard's and MCP server's own STORE connections present
-    /// (#4442 scope 2) — <see cref="MonitoredServerConnection.RemediationApplicationName"/>'s pattern applied
-    /// to the two network surfaces' pools instead of a monitored-target connection. Visible in the store's
-    /// own <c>pg_stat_activity</c> at once, so "which surface opened this backend" is a column, not a guess
-    /// from the role name alone (a bring-your-own store's <c>viewer</c>/<c>mcp</c> role names are the
-    /// operator's own choice, not necessarily these). The service's own collection connections to a monitored
-    /// server are untouched — this only names the STORE side of the web and MCP pools.
+    /// The <c>ApplicationName</c> of the web dashboard's and MCP server's store connections (#4442), so <c>pg_stat_activity</c> shows which
+    /// surface opened a backend. A bring-your-own store's role names are the operator's choice, so the role name cannot tell.
     /// </summary>
     public const string WebApplicationName = "PerformanceMonitorDarling-Web";
     public const string McpApplicationName = "PerformanceMonitorDarling-Mcp";
@@ -149,12 +104,8 @@ public sealed class DarlingManagedPostgres
     internal const int DefaultMaxPoolSize = 24;
 
     /// <summary>
-    /// The <c>ApplicationName</c> the SERVICE's own collection-loop store connection presents (#4479, the
-    /// rest of #4442's pattern): the worker's data source, set through
-    /// <see cref="Storage.DarlingStoreConnection.WithApplicationName"/> when the resolved connection string
-    /// does not already carry one. Distinguishes the collection loop's own backends from the web/MCP pools'
-    /// in the store's own <c>pg_stat_activity</c> — all four surfaces open store connections independently,
-    /// and only the role name told them apart before this.
+    /// The <c>ApplicationName</c> of the service's own collection-loop store connection (#4479), applied through
+    /// <see cref="Storage.DarlingStoreConnection.WithApplicationName"/> when the connection string carries none.
     /// </summary>
     public const string ServiceApplicationName = PerformanceMonitor.Darling.Storage.StoreSessionNames.ServicePrefix;
 
@@ -168,11 +119,8 @@ public sealed class DarlingManagedPostgres
     public const string UpgradeApplicationName = "PerformanceMonitorDarling-Upgrade";
 
     /// <summary>
-    /// The search path (schemas in resolution order) the managed connection strings carry, so pooled
-    /// connections resolve the bare table names to collect/config even if the database default was
-    /// not (or could not be) set. Same schemas, same order as the SQL-side
-    /// <c>PgSchemaGenerator.SearchPath</c> the V8 split writes as the database default — the
-    /// connection-string form omits spaces; a test pins the order against the SQL form.
+    /// The search path the managed connection strings carry, so pooled connections resolve bare table names to collect/config. Pinned
+    /// to <c>PgSchemaGenerator.SearchPath</c> by a test.
     /// </summary>
     public const string SearchPath = DarlingStoreConnection.StoreSearchPath;
 
@@ -183,534 +131,215 @@ public sealed class DarlingManagedPostgres
     public const string ConfMarker = "# Managed by PerformanceMonitor Darling -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v2 worker-sizing conf block. A separate versioned block rather than an edit
-    /// of the v1 block, so clusters initialized before the sizing existed self-heal on their next
-    /// start — <see cref="EnsureConfAppended"/> checks each marker independently, and a
-    /// marker-present-but-different-block conf is never rewritten in place.
+    /// Marker for the v2 worker-sizing conf block. A separate versioned block so clusters initialized before it self-heal on the next start:
+    /// <see cref="EnsureConfAppended"/> checks each marker independently and never rewrites a block in place.
     /// </summary>
     public const string ConfMarkerV2 = "# Managed by PerformanceMonitor Darling (v2 worker sizing) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v3 memory-sizing conf block (derived from host RAM). A THIRD independently
-    /// versioned block, separate for the same reason v2 is separate from v1: an already-provisioned
-    /// cluster (v1 + v2 present, v3 absent) heals by GAINING this block on its next service-owned
-    /// start rather than by an in-place rewrite, which <see cref="EnsureConfAppended"/> never does.
-    /// Each marker is checked independently.
+    /// Marker for the v3 memory-sizing conf block (derived from host RAM). Separate from v2 for the same reason: an existing cluster gains it
+    /// on its next service-owned start, never by an in-place rewrite.
     /// </summary>
     public const string ConfMarkerV3 = "# Managed by PerformanceMonitor Darling (v3 memory sizing) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v4 write-throughput block (connection headroom + WAL ceiling). A FOURTH
-    /// independently versioned block, same heal discipline as v2/v3. Born from a 24-server field
-    /// incident: the PG defaults of <c>max_connections = 100</c> and <c>max_wal_size = 1GB</c> are
-    /// sized for a toy, and a fleet's first-bootstrap write burst (every collector's initial
-    /// snapshot landing at once) forced back-to-back spread checkpoints while backend spawn
-    /// failures (Windows error 487 under churn) surfaced as transient store write errors.
+    /// Marker for the v4 write-throughput block. The default <c>max_connections</c> and <c>max_wal_size</c> forced back-to-back checkpoints
+    /// and backend spawn failures (Windows error 487) during a fleet's first-bootstrap write burst.
     /// </summary>
     public const string ConfMarkerV4 = "# Managed by PerformanceMonitor Darling (v4 write throughput) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v5 co-located-sizing override (#1559). A FIFTH independently versioned block, same
-    /// heal discipline: clusters whose v3 block wrote the old min(25%, 8 GB) shared_buffers gain this
-    /// override on their next service-owned start — postgresql.conf takes the LAST occurrence of a
-    /// setting, so appending wins without rewriting the v3 block. Carries the capped derivation
-    /// (min(25% RAM, 1 GB)); on a box already at or under the cap it re-states the same figure, harmlessly.
+    /// Marker for the v5 co-located-sizing override (#1559). postgresql.conf takes the last occurrence of a setting, so appending
+    /// supersedes v3's old shared_buffers rule without rewriting v3.
     /// </summary>
     public const string ConfMarkerV5 = "# Managed by PerformanceMonitor Darling (v5 co-located sizing) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v6 log-rotation block (#1652). Before this block the server's ONLY log was the single
-    /// <c>pg.log</c> pg_ctl appends to — no rotation of any kind, growing unbounded across restarts on the
-    /// same volume as the data directory. Same heal discipline as v2-v5: existing clusters gain the block on
-    /// their next service-owned start (<c>logging_collector</c> is restart-only, so it applies right then —
-    /// the append happens before pg_ctl start).
+    /// Marker for the v6 log-rotation block (#1652): pg_ctl's single <c>pg.log</c> grew unbounded on the data volume.
+    /// <c>logging_collector</c> is restart-only, so it applies on the start right after the append, which runs before pg_ctl start.
     /// </summary>
     public const string ConfMarkerV6 = "# Managed by PerformanceMonitor Darling (v6 log rotation) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v7 compression-memory override (#1777). A SEVENTH independently versioned block,
-    /// same heal discipline as v5: it re-states ONLY <c>maintenance_work_mem</c>, so a store already
-    /// carrying a v3 block written under the old <c>min(5% RAM, 1 GB)</c> rule adopts the raised floor on
-    /// its next service-owned start — postgresql.conf takes the LAST occurrence of a setting, so appending
-    /// wins without rewriting v3. This is the half that reaches EXISTING stores: a formula change alone
-    /// would only ever have applied to a fresh initdb, and the boxes that need it are the ones already
-    /// collecting.
+    /// Marker for the v7 compression-memory override (#1777): restates only <c>maintenance_work_mem</c> so stores whose v3 block used the old
+    /// rule adopt the raised floor (last occurrence wins).
     /// </summary>
     public const string ConfMarkerV7 = "# Managed by PerformanceMonitor Darling (v7 compression memory) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v8 hardware-sizing block (#2845). The EIGHTH block, and the first keyed on
-    /// something other than a version: v1-v7 each ask "is this marker absent?", a question answered once
-    /// and then never again, so every one of them re-derives only on a FORMULA change. Nothing re-derived
-    /// on a HARDWARE change, and a resized host kept its old sizing indefinitely — observed on all three
-    /// monitoring boxes after a 16 GB -> 31.5 GB resize, which left <c>effective_cache_size</c> at
-    /// 11.86 GB (75% of the RAM the box no longer had).
-    ///
-    /// <para>This block keys on <see cref="ConfHardwareFingerprintPrefix"/> — a line recording the
-    /// DERIVATION INPUTS the settings below it were written under — so the question becomes "were these
-    /// derived under the hardware we are running on NOW?". The two triggers are orthogonal and compose: a
-    /// version marker heals "we changed our mind about the formula", this heals "the machine changed
-    /// underneath it". Precedence is therefore never ambiguous even though both write the same file:
-    /// v8 re-states the SAME formulas (it calls <see cref="DeriveMemorySettings"/> and
-    /// <see cref="DeriveWorkerSettings(int, long)"/>, the same helpers the version blocks use), so it can only ever
-    /// differ from them by being FRESHER, never by disagreeing. The one deliberate exception is the worker
-    /// pair: v2 writes the floor and v8 raises it with RAM, so v8 is the larger and wins (it comes later).</para>
+    /// Marker for the v8 hardware-sizing block (#2845), keyed on <see cref="ConfHardwareFingerprintPrefix"/>, a line recording the inputs
+    /// the settings were derived under, so a resized host re-derives. It calls the same helpers as the version blocks
+    /// (<see cref="DeriveMemorySettings"/>, <see cref="DeriveWorkerSettings(int, long)"/>). The worker pair is the one difference: v2 writes the
+    /// floor, v8 raises it with RAM and wins by coming later.
     /// </summary>
     public const string ConfMarkerV8 = "# Managed by PerformanceMonitor Darling (v8 hardware sizing) -- do not remove this block";
 
     /// <summary>
-    /// DEFENCE IN DEPTH for the naive-UTC/timestamptz split, not the fix for it. Every timestamp column in
-    /// the store is <c>timestamp without time zone</c> holding naive UTC, but initdb takes
-    /// <c>timezone</c> from the host OS — so a managed store on a Windows box in New York runs its sessions
-    /// at <c>America/New_York</c>, and anything that compares a naive column against <c>now()</c> has the
-    /// naive side converted at that zone. Pinning the session zone to UTC makes that conversion the identity
-    /// it was always assumed to be, and makes <c>timestamptz::text</c> (TimescaleDB's catalog views, psql
-    /// output) render on the same clock as the collected data instead of four hours off it.
-    ///
-    /// <para>It does NOT replace binding those bounds as parameters: it reaches MANAGED stores only, and a
-    /// bring-your-own store keeps whatever zone its owner built it with. <c>StoreSqlClockDisciplineTests</c>
-    /// is what actually holds the predicates; this is the belt behind it.</para>
-    ///
-    /// <para><c>timezone</c> is a SIGHUP-context setting and this append runs before pg_ctl start, so it
-    /// takes effect on the very start that writes it — the log-rotation story, not the shared_buffers one.
-    /// Existing clusters gain it by the marker being absent, which is what carries this to the stores
-    /// already in the field rather than only to a fresh initdb.</para>
+    /// Pins the session zone to UTC. Store timestamp columns are naive UTC but initdb takes <c>timezone</c> from the host OS, so comparing a
+    /// naive column against <c>now()</c> converts hours off on a non-UTC host. This does not replace binding bounds as parameters
+    /// (<c>StoreSqlClockDisciplineTests</c>) and reaches managed stores only. <c>timezone</c> is SIGHUP-context and the append runs before
+    /// pg_ctl start.
     /// </summary>
     public const string ConfMarkerV9 = "# Managed by PerformanceMonitor Darling (v9 session time zone) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v10 message-locale block (#3053): pin <c>lc_messages</c> so the server writes its own
-    /// messages — <b>and its severity labels</b> — untranslated. A TENTH independently versioned block, for
-    /// the same reason v9 is separate from v3: an existing cluster gains it by the marker being absent on its
-    /// next service-owned start, which is what carries the pin to the stores already in the field.
+    /// Marker for the v10 message-locale block (#3053): pins <c>lc_messages</c> so severity labels stay untranslated
+    /// (<c>FEHLER:</c> for <c>ERROR:</c>), which <see cref="StoreLogClassifier"/> anchors on. <see cref="InitializeClusterAsync"/> already passes
+    /// <c>--locale=C</c>, but adopted or restored data directories need the pin.
     ///
-    /// <para><b>The severity label is the part that bites.</b> PostgreSQL translates the label as well as the
-    /// body — a store running a German catalogue writes <c>FEHLER:</c> where an English one writes
-    /// <c>ERROR:</c>. <see cref="StoreLogClassifier"/> anchors on that field and its residue class is gated on
-    /// <see cref="StoreLogClassifier.IsAtLeastWarning"/>, so a token it does not recognise cannot reach
-    /// <c>unclassified</c>-retained and lands in <c>routine</c>, counted with its text dropped. The design's
-    /// property is that a rule the table forgot costs a heading and never a row; under a translated label it
-    /// costs the row.</para>
+    /// <para><c>postgresql.auto.conf</c> is read after <c>postgresql.conf</c>, so <c>ALTER SYSTEM SET lc_messages</c> wins. Not forced
+    /// through <c>-o</c>: this is diagnostic fidelity, not a security boundary. Managed stores only.</para>
     ///
-    /// <para><b>What this block adds over the initdb line, stated precisely, because it is less than it
-    /// looks.</b> <see cref="InitializeClusterAsync"/> already passes <c>--locale=C</c>, and initdb templates
-    /// the resolved <c>lc_*</c> values into the conf it generates — so a cluster this build initialized was
-    /// never running a translated catalogue, and the plain default-initdb exposure does not apply to it. This
-    /// block buys three things that argument does not. It makes the parser's dependency EXPLICIT and testable,
-    /// so changing <c>--locale</c> for the collation reason it exists for cannot silently re-localise messages
-    /// as a side effect. It reaches data directories this build's initdb did not create — built before that
-    /// argument landed, restored, adopted, or hand-initialized — which is the population the marker-absent
-    /// heal exists for. And it wins over the generated line by last-occurrence, so an edited value is
-    /// corrected rather than inherited.</para>
-    ///
-    /// <para><b>What it does not reach.</b> <c>postgresql.auto.conf</c> is read after <c>postgresql.conf</c>,
-    /// so an <c>ALTER SYSTEM SET lc_messages</c> still wins; this is diagnostic fidelity, not a security
-    /// boundary, so it is not forced through the <c>-o</c> runtime override the way <c>listen_addresses</c>
-    /// is. And it reaches MANAGED stores only, while the classifier does not: <c>StoreLogSweep</c> runs on
-    /// every store shape, so a bring-your-own store's log is classified under whatever locale its owner gave
-    /// it.</para>
-    ///
-    /// <para><c>C</c> rather than <c>en_US.UTF-8</c>: <c>C</c> is guaranteed present with no locale
-    /// installed on the host, and it is the locale under which PostgreSQL emits its untranslated message
-    /// catalogue. Nothing in this product renders PostgreSQL message text to an end user in their own
-    /// language — it goes to parsers and to English-throughout operator diagnostics — so the pin costs
-    /// nothing it does not buy back. It is <c>lc_messages</c> ALONE: <c>lc_monetary</c>, <c>lc_numeric</c>
-    /// and <c>lc_time</c> govern how the server renders values the product reads as typed parameters, not as
-    /// text, and would be a behaviour change with no defect behind it.</para>
-    ///
-    /// <para><c>lc_messages</c> is a SIGHUP-context setting and this append runs before pg_ctl start, so it
-    /// takes effect on the very start that writes it — the v9 story. The one exception is the adopted-listener
-    /// path in <see cref="EnsureRunningAsync"/>: when a postmaster is already running this service neither
-    /// stops nor signals it, so the pin waits for the next service-owned start. Nothing here reloads, and the
-    /// class's only <c>pg_ctl reload</c> is gated on pg_hba.conf changing, so it cannot be relied on to
-    /// carry this.</para>
+    /// <para>SIGHUP-context and appended before pg_ctl start. The adopted-listener path in <see cref="EnsureRunningAsync"/> waits for the
+    /// next service-owned start, since nothing there reloads.</para>
     /// </summary>
     public const string ConfMarkerV10 = "# Managed by PerformanceMonitor Darling (v10 message locale) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v11 job-execution-logging block (#3175): pin
-    /// <c>timescaledb.enable_job_execution_logging</c> on, so <c>timescaledb_information.job_history</c>
-    /// records one row per background-job run. An ELEVENTH independently versioned block, and it exists for
-    /// a reason none of the others do — the setting was originally written into the <b>v1</b> block (#1681),
-    /// the one block whose marker is already present on every pre-existing cluster. <see cref="EnsureConfAppended"/>
-    /// skips a block whose marker it finds, so on any cluster that existed before #1681 the append that would
-    /// have carried the GUC never ran, and the setting never arrived. Every setting after v1 got its own
-    /// marker for exactly this reason; this one did not.
+    /// Marker for the v11 job-execution-logging block (#3175): pins <c>timescaledb.enable_job_execution_logging</c> on so
+    /// <c>timescaledb_information.job_history</c> records each run. It has its own marker because the setting first shipped in the v1 block
+    /// (#1681), and <see cref="EnsureConfAppended"/> skips a block whose marker it finds, so pre-#1681 clusters never got it.
     ///
-    /// <para><b>Why that is worse than a plain missing setting.</b> A maximum over an empty
-    /// <c>job_history</c> returns ZERO ROWS, and zero rows reads as <i>"no run exceeded the line"</i> rather
-    /// than as <i>"this instrument is off"</i> — an absence that reads as health, which is the failure shape
-    /// the rest of this codebase guards against explicitly. Measured on two field stores running the same
-    /// binary: the cluster initdb'd 2026-07-17 carried all ten markers, <b>no GUC line</b>, an effective
-    /// <c>off</c> with <c>source = default</c>, and ONE history row for 110 jobs; the cluster initdb'd
-    /// 2026-08-17 carried the line and 39,020 rows. Nothing in the first store's answer distinguished it
-    /// from a clean one, which silently scoped every <c>job_history</c>-derived conclusion to the newer
-    /// store.</para>
+    /// <para>A maximum over an empty <c>job_history</c> reads as "no run exceeded the line" instead of "this instrument is off". The v1 block
+    /// stays frozen (<c>ConfV1Block_ContentIsFrozen_ANewSettingNeedsItsOwnMarker</c>) because re-appending it would replace the list-valued
+    /// <c>shared_preload_libraries</c>, re-assert loopback over a configured <c>listen_addresses</c> and override a hand-edited <c>port</c>.</para>
     ///
-    /// <para><b>MOVED out of v1 rather than duplicated into v11.</b> Leaving a copy in
-    /// <see cref="BuildConfAppend"/> would cost nothing at runtime (identical value, last occurrence wins)
-    /// and would leave the repository asserting this setting in the block that provably cannot deliver it —
-    /// which is the reading #1681 made, and the one the next person would copy. The GUC is stated once, in
-    /// the block that heals. Two pins hold it: <c>TheJobExecutionLoggingGuc_IsInV11AndNotInTheUnhealableV1Block</c>
-    /// asserts both halves of the move, and <c>ConfV1Block_ContentIsFrozen_ANewSettingNeedsItsOwnMarker</c>
-    /// fails on any setting added to the v1 builder — the pin whose absence let this through.</para>
+    /// <para>The GUC is <c>sighup</c>-context. On the adopted-listener path in <see cref="EnsureRunningAsync"/> the heal waits for the next
+    /// service-owned start. No reload is issued on purpose (v9 and v10 share this): signalling a server this service did not start is like
+    /// stopping one.</para>
     ///
-    /// <para><b>DELIBERATELY NOT A WIDENING OF THE V1 MARKER, and the harm is measured rather than
-    /// asserted.</b> Making the v1 check ask "is the GUC line present?" instead of "is the v1 marker
-    /// present?" would re-append the WHOLE v1 block to every pre-existing cluster, and that block is
-    /// shared. <c>shared_preload_libraries</c> is list-valued and the last occurrence REPLACES the list
-    /// rather than extending it: measured on TimescaleDB 2.30.0/PG17, a conf carrying an operator's
-    /// <c>'timescaledb,pg_stat_statements'</c> came back up serving <c>'timescaledb'</c> alone once the v1
-    /// block was appended behind it. <c>listen_addresses</c> would likewise re-assert loopback over a
-    /// conf-configured exposure, and <c>port</c> would override a hand-edited one. A separate marker
-    /// re-applies none of it.</para>
-    ///
-    /// <para><b>Reload semantics, measured rather than assumed.</b> The GUC's context is <c>sighup</c>
-    /// (measured on 2.30.0: <c>pg_settings.context = 'sighup'</c>, and a conf append plus one
-    /// <c>pg_reload_conf()</c> moved it from <c>off</c>/<c>source = default</c> to <c>on</c>/<c>source =
-    /// configuration file</c>). This append runs BEFORE pg_ctl start, so on a service-owned start no reload
-    /// is needed and the setting is live on the very start that writes it. The exception is the
-    /// adopted-listener path in <see cref="EnsureRunningAsync"/>: a postmaster already running is neither
-    /// stopped nor signalled, so there the heal waits for the next service-owned start. <b>No reload is
-    /// issued and that is a decision, not an omission</b> — v9 and v10 carry the same exposure and the same
-    /// choice, signalling a server this service did not start is the same class of act as stopping one, and
-    /// a reload would apply this block while leaving the restart-only settings that the SAME heal may have
-    /// just appended (v2/v3/v4/v5/v7) inert. A half-applied conf is worse than a consistently deferred one:
-    /// it removes the operator's ability to reason about the server's state from "did the service own this
-    /// start".</para>
-    ///
-    /// <para><b>Healing starts logging; it does not recover history.</b> A store that has been running
-    /// without the GUC wrote no per-run rows and there is nothing to backfill — TimescaleDB does not retain
-    /// what it was told not to record. So the honest outcome is "logging starts now", which the append's log
-    /// line states rather than implies, and a <c>job_history</c> window that predates the heal stays empty
-    /// on purpose. <c>timescaledb_information.job_stats</c> remains the surface that reports on an
-    /// untouched store; it is maintained unconditionally, which is why every shipped read uses it.</para>
-    ///
-    /// <para><b>What this cannot beat.</b> <c>postgresql.auto.conf</c> is read after
-    /// <c>postgresql.conf</c>, so an <c>ALTER SYSTEM SET timescaledb.enable_job_execution_logging = off</c>
-    /// still wins — measured: with the appended block last in <c>postgresql.conf</c> the effective value was
-    /// <c>off</c> with <c>sourcefile</c> naming <c>postgresql.auto.conf</c>. That is precisely why the
-    /// read-side check reports the EFFECTIVE value and its source rather than the presence of this marker: a
-    /// marker says the product did its part, and only the effective value says the instrument is on.</para>
+    /// <para><c>postgresql.auto.conf</c> still wins, so the read-side check reports the effective value and source, not the marker.
+    /// <c>timescaledb_information.job_stats</c> is maintained unconditionally and is what shipped reads use.</para>
     /// </summary>
     public const string ConfMarkerV11 = "# Managed by PerformanceMonitor Darling (v11 job execution logging) -- do not remove this block";
 
     /// <summary>
-    /// Marker for the v12 WAL-sizing block (#3802): derive <c>max_wal_size</c> (and <c>min_wal_size</c> beside
-    /// it) from the headroom on the volume that holds the data directory, and re-derive it on every
-    /// service-owned start. A TWELFTH independently versioned block, and after v8 the second one keyed on
-    /// something other than its own marker's absence — see <see cref="ConfWalSizingStampPrefix"/>.
+    /// Marker for the v12 WAL-sizing block (#3802): derives <c>max_wal_size</c> and <c>min_wal_size</c> from the free space on the data
+    /// volume, re-derived on service-owned starts when <see cref="ConfWalSizingStampPrefix"/> no longer matches. It supersedes v4's fixed
+    /// <c>max_wal_size</c> (<see cref="BuildWriteThroughputConfAppend"/>) by last occurrence. A continuous-aggregate refresh once wrote 8.3 M
+    /// rows in one transaction, forced a second WAL-triggered checkpoint and starved reads for four minutes (#3745).
     ///
-    /// <para><b>What was in force before this, stated precisely, because the issue's own title gets it
-    /// wrong.</b> #3802 says every managed store "runs PostgreSQL's default 1 GB". It does not: the v4 block
-    /// (<see cref="BuildWriteThroughputConfAppend"/>) has written <c>max_wal_size = 4GB</c> as a fixed
-    /// constant since the 24-server bootstrap incident, so a healed managed store sat at 4 GB, not 1 GB. The
-    /// defect is real all the same — 4 GB is a constant chosen for a bootstrap burst and sized to no property
-    /// of the box it runs on — and the mechanism the issue measured is exactly the one a constant cannot
-    /// answer. This block SUPERSEDES v4's line by last-occurrence-wins, the way v5 supersedes v3's
-    /// <c>shared_buffers</c>; v4 is not edited and keeps its <c>max_connections</c>.</para>
+    /// <para><c>max_wal_size = clamp(free / 8, 1 GB, 16 GB)</c> floored to the ladder 1, 2, 4, 8, 16 GB, and
+    /// <c>min_wal_size = max(80 MB, max_wal_size / 4)</c>. The / 8 leaves room for overshoot of the soft limit. The 16 GB ceiling is the
+    /// maintainer's figure from #3802, not a measured optimum. Below 32 GB free the result lands under v4's 4 GB on purpose.</para>
     ///
-    /// <para><b>The measured mechanism (a production store, 2026-09-20 15:20–15:40Z, the #3745 exhibit).</b>
-    /// One continuous-aggregate refresh wrote 8.3 M rows in a single transaction, ran through
-    /// <c>max_wal_size</c> mid-checkpoint, forced a second WAL-triggered checkpoint (199 s), and for four
-    /// minutes every heavy read on the store starved behind it — the fleet overview cancelled twice, four
-    /// alert reads cancelled, a parallel worker failed to spawn (<c>could not reserve shared memory
-    /// region</c>). The maintainer set <c>max_wal_size = 16GB</c> out of band on all three production stores
-    /// (reload-only, verified) and ruled that the product should author it — <i>"as long as the box can
-    /// afford it. so dynamic i guess."</i> — which is the whole brief: a derivation, not a constant.</para>
+    /// <para>The ladder, not the raw quotient, because free disk moves by gigabytes between starts and an exact comparison would append on
+    /// nearly every start. The stamp line records the rung and the PostgreSQL major, and <see cref="ConfHasCurrentWalSizingStamp"/> compares
+    /// the last stamp in the file.</para>
     ///
-    /// <para><b>The formula.</b> <c>max_wal_size = clamp(free / 8, 1 GB, 16 GB)</c>, floored to the
-    /// power-of-two ladder 1, 2, 4, 8, 16 GB, where <c>free</c> is the space available on the data volume at
-    /// ensure time; <c>min_wal_size = max(80 MB, max_wal_size / 4)</c>. Both written in whole megabytes in
-    /// PostgreSQL's unit grammar. The pieces:
-    /// <list type="bullet">
-    /// <item><b>/ 8</b> — the WAL directory must never be the thing that fills the data volume.
-    ///   <c>max_wal_size</c> is a SOFT limit (PostgreSQL's documentation: <i>"WAL size can exceed max_wal_size
-    ///   under special circumstances, such as heavy load"</i>), and the load that makes it matter here — a
-    ///   compression-heavy TimescaleDB store whose materializations write millions of rows per transaction —
-    ///   is precisely the heavy load that overshoots it. Checkpoints on that store are the write amplifier,
-    ///   and the WAL ceiling is what spaces them. An eighth of what is free leaves seven eighths for the
-    ///   overshoot, for the store's own growth between retention sweeps, and for the disk-pressure self-alert
-    ///   to fire before anything is actually full.</item>
-    /// <item><b>16 GB ceiling</b> — the maintainer's chosen ceiling from #3802, not a measured optimum: it is
-    ///   the figure applied out of band to the store that exhibited the mechanism, and the point past which
-    ///   checkpoint spacing was judged to stop buying anything for this write shape. A larger
-    ///   <c>max_wal_size</c> also lengthens crash recovery on the bundled store — more WAL to replay — which
-    ///   is the price of fewer forced checkpoints, so the ceiling is also where that price stops being worth
-    ///   paying.</item>
-    /// <item><b>1 GB floor</b> — PostgreSQL's own default. A volume with under 16 GB free cannot afford more
-    ///   WAL than the server would have used anyway, and the log line says so rather than landing there
-    ///   silently. On a volume with under 32 GB free the floor and the 2 GB rung land BELOW v4's fixed 4 GB;
-    ///   that is deliberate. v4 sized for a burst on a box it never measured, and the block that does measure
-    ///   the box heals it down.</item>
-    /// <item><b>min_wal_size at a quarter</b> — the size below which PostgreSQL recycles old segments rather
-    ///   than removing them, so recycling keeps pace with a raised ceiling instead of paying segment creation
-    ///   on every burst. Floored at PostgreSQL's 80 MB default; on the ladder that floor is never the binding
-    ///   term (the smallest rung yields 256 MB), and it is coded anyway so the formula is true of itself and
-    ///   not merely of the ladder.</item>
-    /// </list></para>
+    /// <para><c>checkpoint_completion_target</c> is pinned at 0.9 only where the default is not already 0.9 (changed in PostgreSQL 14). An
+    /// unreadable <c>PG_VERSION</c> counts as pre-14.</para>
     ///
-    /// <para><b>Why a power-of-two ladder and not the raw quotient.</b> This block heals on a change in the
-    /// box, like v8, and v8's lesson applies with more force: a check that runs on every start and compares
-    /// an exact figure turns every wobble in that figure into a fresh block appended to the file, forever.
-    /// Free disk is not a wobble — it moves by gigabytes between any two starts on a store that compresses
-    /// and drops chunks — so the raw quotient would re-author on essentially every start, and whole-GB steps
-    /// would still flip on an 8 GB swing. The ladder makes a re-author need the free space to HALVE or
-    /// DOUBLE, which is the scale at which the checkpoint spacing it governs actually changes; within a rung
-    /// nothing is written, and the start's log line says so. The stamp line under the marker records the
-    /// derived rung and the PostgreSQL major, and <see cref="ConfHasCurrentWalSizingStamp"/> compares the
-    /// LAST stamp in the file — the v8 rule, for the v8 reason: postgresql.conf takes the last occurrence, so
-    /// the question has to be asked of the block that is actually in force.</para>
+    /// <para><c>postgresql.auto.conf</c> still wins. <see cref="LogWalSizingAutoConfOverrides"/> warns per overridden WAL key and nothing edits
+    /// that file. Managed stores only.</para>
     ///
-    /// <para><b><c>checkpoint_completion_target</c> is pinned at 0.9 only where the default is not already
-    /// 0.9.</b> The PostgreSQL 14 release notes (E.25.3.1.9): <i>"Change checkpoint_completion_target default
-    /// to 0.9 (Stephen Frost). The previous default was 0.5."</i> On 14 and later the line is omitted —
-    /// re-stating a default buys nothing and would read as a decision this block did not make; on 13 and
-    /// earlier it is emitted, because a checkpoint that finishes in half its interval is the write spike this
-    /// block exists to spread. The bundled runtime is PostgreSQL 18, so in the shipped product the line can
-    /// only ever appear on a data directory this build's initdb did not create. An unreadable
-    /// <c>PG_VERSION</c> is treated as pre-14: the pin is a no-op where the default is already 0.9 and the
-    /// fix where it is not, so emitting it is the answer that cannot be wrong.</para>
-    ///
-    /// <para><b>What it does not reach.</b> <c>postgresql.auto.conf</c> is read after <c>postgresql.conf</c>,
-    /// so an <c>ALTER SYSTEM SET max_wal_size</c> still wins — the precedence the v10 <c>lc_messages</c> and
-    /// v11 job-logging notes document (v11 measured it), and the one the maintainer's own out-of-band 16 GB
-    /// may be sitting under. This block does not fight it: <see cref="LogWalSizingAutoConfOverrides"/> reads
-    /// the auto.conf, logs one WARNING per WAL key it assigns — naming the key, its value and the precedence —
-    /// and the block is authored regardless, so the file records what the product derived even while an
-    /// operator's override is what runs. Nothing here edits or deletes <c>postgresql.auto.conf</c>;
-    /// <c>ALTER SYSTEM RESET</c> is the operator's move. And it reaches MANAGED stores only — a
-    /// bring-your-own store's WAL is its owner's to size, consistent with the BYO posture everywhere else in
-    /// this class.</para>
-    ///
-    /// <para><b>What it does when the disk cannot be read.</b> Nothing — the v8 rule. An unreadable data
-    /// volume is not evidence the headroom is unchanged, it is the absence of evidence either way,
-    /// and re-deriving the WAL ceiling from a figure this service could not read is worse than leaving the
-    /// last good block (or v4's 4 GB, on a store that has never healed) in force. The skip is logged as a
-    /// warning naming what stays in force.</para>
-    ///
-    /// <para><b>Reload semantics.</b> All three settings are SIGHUP-context (the documentation's <i>"can only
-    /// be set in the postgresql.conf file or on the server command line"</i>), and this append runs before
-    /// <c>pg_ctl start</c>, so on a service-owned start the block is live on the very start that writes it —
-    /// the v9 through v11 story. The adopted-listener path in <see cref="EnsureRunningAsync"/> is the same
-    /// exception it is for them: a postmaster this service did not start is neither stopped nor signalled, so
-    /// there the heal waits for the next service-owned start.</para>
+    /// <para>When the data volume cannot be read nothing changes (the v8 rule) and a warning names what stays in force. The settings are
+    /// SIGHUP-context. The adopted-listener path in <see cref="EnsureRunningAsync"/> waits for the next service-owned start.</para>
     /// </summary>
     public const string ConfMarkerV12 = "# Managed by PerformanceMonitor Darling (v12 wal sizing) -- do not remove this block";
 
     /// <summary>
-    /// The v13 marker (#3899): preload <c>pg_stat_statements</c>, so the store keeps per-statement timings and
-    /// "the web viewer / MCP tools are slow" can be answered with a ranked list by role instead of a guess.
-    /// Before this the store loaded only <c>timescaledb</c> and had <c>log_min_duration_statement = -1</c>, so
-    /// nothing in the product could say which query was slow; attributing one took the owner's credential and
-    /// a hand-set per-role GUC. The module ships in the bundled runtime (1.12 on PostgreSQL 18.4) and was
-    /// simply never loaded. <see cref="StoreStatementStats"/> creates the extension and the reader function
-    /// on each start once the preload is live.
+    /// The v13 marker (#3899): preloads <c>pg_stat_statements</c> so the store keeps per-statement timings.
+    /// <see cref="StoreStatementStats"/> creates the extension and reader function on each start once the preload is live.
     ///
-    /// <para><b>A MERGE, never a literal.</b> <c>shared_preload_libraries</c> is list-valued and the last
-    /// occurrence REPLACES the list (measured, and documented on <see cref="ConfMarkerV11"/>), so a block
-    /// that wrote <c>'timescaledb,pg_stat_statements'</c> verbatim would drop anything an operator had added.
-    /// The block re-states the EFFECTIVE list read from the file at append time plus
-    /// <see cref="StatementStatisticsLibrary"/>; see <see cref="MergePreloadLibraries"/>.</para>
+    /// <para>A merge, never a literal: <c>shared_preload_libraries</c> is list-valued and the last occurrence replaces the list (see
+    /// <see cref="ConfMarkerV11"/>), so the block restates the effective list plus <see cref="StatementStatisticsLibrary"/>
+    /// (<see cref="MergePreloadLibraries"/>).</para>
     ///
-    /// <para><b><c>track_utility = off</c> is a security setting, not tuning.</b> pg_stat_statements records a
-    /// utility statement's text without normalizing its literals, so any <c>ALTER ROLE ... PASSWORD '...'</c>
-    /// run against the store (an operator's, or a bring-your-own provisioning script's) would be kept verbatim.
-    /// The service's own provisioning sends SCRAM-SHA-256 verifiers, never a password, and only when one
-    /// changes (#3910), so it no longer depends on this; the setting keeps every other utility statement out
-    /// of the view too, and the reader function shows the text of normalized DML only, as a second
-    /// guard.</para>
+    /// <para><c>track_utility = off</c> is a security setting: pg_stat_statements keeps utility statement text with literals, so an
+    /// <c>ALTER ROLE ... PASSWORD '...'</c> would be kept verbatim. The service sends SCRAM-SHA-256 verifiers only (#3910), and the reader
+    /// function shows normalized DML text as a second guard.</para>
     ///
-    /// <para><b>Restart semantics.</b> <c>shared_preload_libraries</c> is postmaster-context. This append runs
-    /// before <c>pg_ctl start</c>, so a service-owned start loads the library on the very start that writes the
-    /// block; the adopted-listener path in <see cref="EnsureRunningAsync"/> waits for the next service-owned
-    /// start, as v2-v5 and v7 do. An <c>ALTER SYSTEM</c> override of the list in <c>postgresql.auto.conf</c>
-    /// wins over this block and is logged with the exact statement that fixes it, never edited; so is an
-    /// assignment added after the block, and a library named only on an earlier line the block replaces
-    /// (<see cref="LogStatementStatisticsPreloadCoverage"/>).</para>
+    /// <para><c>shared_preload_libraries</c> is postmaster-context, so the adopted-listener path in <see cref="EnsureRunningAsync"/> waits for
+    /// the next service-owned start. An <c>ALTER SYSTEM</c> override, a later assignment, or a library named only on a replaced earlier line
+    /// wins. These are logged, never edited (<see cref="LogStatementStatisticsPreloadCoverage"/>).</para>
     /// </summary>
     public const string ConfMarkerV13 = "# Managed by PerformanceMonitor Darling (v13 statement statistics) -- do not remove this block";
 
     /// <summary>
-    /// The v14 marker (#3909): a <c>maintenance_work_mem</c> line PostgreSQL 17 will accept, appended to a data
-    /// directory still on 17 whose effective value is over 17's Windows limit of 2097151 kB. The v3/v7/v8
-    /// blocks derived 2048 MB on large hosts, which 18 accepts and 17 refuses at startup (FATAL), so a 17 store
-    /// that got those blocks, typically after a reverted upgrade, could no longer start.
+    /// The v14 marker (#3909): a <c>maintenance_work_mem</c> line PostgreSQL 17 accepts, for a data directory still on 17 whose effective
+    /// value exceeds 17's Windows limit of 2097151 kB. The v3/v7/v8 blocks derived 2048 MB, which 18 accepts and 17 refuses at startup (FATAL).
     ///
-    /// <para>Keyed on the VALUE, not on the marker: it is appended whenever the assignment in force is over the
-    /// limit, so it heals once and then finds its own line in force. Written from two places.
-    /// <see cref="HealLegacyMaintenanceWorkMem"/> runs before anything can start the cluster, the store
-    /// upgrade's old-cluster start included, which <see cref="EnsureConfAppended"/> runs too late for.
-    /// <see cref="EnsureConfAppended"/> covers every other start, the restart after a reverted upgrade
-    /// included. Carries no fingerprint or stamp line, so the v8 and v12 checks never see it.</para>
+    /// <para>Keyed on the value, not the marker. <see cref="HealLegacyMaintenanceWorkMem"/> runs before anything can start the cluster, which
+    /// <see cref="EnsureConfAppended"/> runs too late for, and <see cref="EnsureConfAppended"/> covers every other start. It carries no
+    /// fingerprint or stamp line, so the v8 and v12 checks never see it.</para>
     /// </summary>
     public const string ConfMarkerV14 = "# Managed by PerformanceMonitor Darling (v14 PostgreSQL 17 maintenance_work_mem limit) -- do not remove this block";
 
     /// <summary>
-    /// The v15 marker (#4246): <c>wal_compression = lz4</c> only. Across two production stores, <c>pg_waldump
-    /// --stats=record</c> over live WAL showed 66-90% of bytes were full-page images (FPI) — mostly
-    /// <c>FPI_FOR_HINT</c>, the image data checksums force on a page's first hint-bit change, plus random-key
-    /// btree leaf inserts. <c>wal_compression</c> shrinks every one of those images, <c>FPI_FOR_HINT</c>
-    /// included, no matter how often checkpoints run.
+    /// The v15 marker (#4246): <c>wal_compression = lz4</c> only. <c>pg_waldump --stats=record</c> on two production stores showed 66-90% of
+    /// WAL bytes were full-page images, mostly <c>FPI_FOR_HINT</c> (data checksums force an image on a page's first hint-bit change).
     ///
-    /// <para><b><c>lz4</c>, not <c>zstd</c> or <c>pglz</c>.</b> <c>default_toast_compression = lz4</c> (v1)
-    /// already proves lz4 ships in the bundled runtime; it costs less CPU than zstd for a few GB/hour of
-    /// image data, the same trade the TOAST setting already made.</para>
+    /// <para><c>lz4</c> over <c>zstd</c> or <c>pglz</c>: <c>default_toast_compression = lz4</c> (v1) shows lz4 ships in the bundled runtime,
+    /// and it costs less CPU than zstd for this volume.</para>
     ///
-    /// <para><b>The checkpoint interval ships separately, in v16.</b> A longer <c>checkpoint_timeout</c> would
-    /// cut WAL further by re-imaging each hot page less often — #4246 found roughly two-thirds of one
-    /// 5-minute cycle's images repeated the previous cycle's — but it risks the store's own checkpointer
-    /// self-alert: <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037) is the 10-second read
-    /// deadline a sync is set against, a line that exists because sync phases of 14.0s and 25.2s killed reads
-    /// on a production store, and the alert fires when a read or a write suffers inside a sync (#9549). #3892
-    /// found that a longer interval puts more files into each checkpoint, which makes each sync phase longer,
-    /// so a 15-minute interval risks trading WAL volume for killed reads. One production store measured the interval
-    /// first, through <c>ALTER SYSTEM</c> and a reload rather than this block; it now ships as
-    /// <see cref="ConfMarkerV16"/>, its own marker, gated on that measurement staying under the sync bar.</para>
+    /// <para>The checkpoint interval ships separately as <see cref="ConfMarkerV16"/>: a longer <c>checkpoint_timeout</c> lengthens each
+    /// checkpoint's sync phase, which risks <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037, #3892, #9549). This block does
+    /// not touch <c>max_wal_size</c> (<see cref="ConfMarkerV12"/>).</para>
     ///
-    /// <para><b>Does not touch <c>max_wal_size</c>.</b> <see cref="ConfMarkerV12"/> (#3802) already bounds it
-    /// by free disk, and this block leaves that bound alone.</para>
-    ///
-    /// <para><b>Field note.</b> The heaviest measured sample followed a restart: most of its images were
-    /// <c>FPI_FOR_HINT</c> from the first cycle's reads setting hint bits on pages nothing had touched since
-    /// the previous shutdown. <c>wal_compression</c> compresses those images too, so the heaviest hour a
-    /// store sees after a restart is also where it pays off most.</para>
-    ///
-    /// <para><c>wal_compression</c> is <c>superuser</c>-context, not <c>sighup</c> (confirmed live) — but like
-    /// a <c>sighup</c> setting it still takes effect from <c>postgresql.conf</c> on a reload, and this append
-    /// runs before <c>pg_ctl start</c>, so a service-owned start applies it on the very start that writes the
-    /// block, the v9-v11 story. Managed stores only; a bring-your-own store keeps whatever
-    /// <c>wal_compression</c> its owner set. A later change to this value needs a NEW marker (the v11/v14
-    /// precedent): this block heals by its marker's absence, so an edited value in an already-marked file
-    /// would never be seen.</para>
+    /// <para>The append runs before pg_ctl start, so a service-owned start applies it at once. Managed stores only. A changed value needs a
+    /// new marker, since this block heals by its marker's absence.</para>
     /// </summary>
     public const string ConfMarkerV15 = "# Managed by PerformanceMonitor Darling (v15 WAL compression) -- do not remove this block";
 
     /// <summary>
-    /// The v16 marker (#4246): <c>checkpoint_timeout = 15min</c> only, up from PostgreSQL's 5-minute default.
-    /// The interval was held back from v15 (see <see cref="ConfMarkerV15"/>) pending a 24-hour trial on one
-    /// production store, applied there through <c>ALTER SYSTEM</c> and a reload rather than this block. That
-    /// trial's reading at +3 hours: WAL volume fell from 14.0 to 4.6 GB/h, the
-    /// full-page-image share from 8.6% to 4.2%, and the average checkpoint sync
-    /// phase from 1.66 s to 0.24 s.
+    /// The v16 marker (#4246): <c>checkpoint_timeout = 15min</c> only, up from the 5-minute default. A 24-hour trial on one production store
+    /// cut WAL from 14.0 to 4.6 GB/h and the average checkpoint sync phase from 1.66 s to 0.24 s.
     ///
-    /// <para><b>The risk this carries.</b> A longer interval puts more dirty pages, and so more files, into
-    /// each checkpoint's sync phase, which is what makes the phase take longer.
-    /// <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037) is the 10-second read deadline a
-    /// sync is set against — the line #3892 traced to sync phases of 14.0s and 25.2s that killed reads on a
-    /// production store; the self-alert fires when a read or a write suffers inside a sync (#9549), not on the
-    /// length alone. This block ships only because the trial's measurement stayed
-    /// under that bar; a store that regresses past it needs a shorter interval, not a self-alert override.</para>
+    /// <para>Risk: a longer interval puts more files into each sync phase. <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/> (#4037)
+    /// is the 10-second read deadline, set after sync phases of 14.0 s and 25.2 s killed reads (#3892). A store that regresses past it needs a
+    /// shorter interval, not a self-alert override. <c>max_wal_size</c> stays with <see cref="ConfMarkerV12"/> (#3802).</para>
     ///
-    /// <para><b>Does not touch <c>max_wal_size</c>.</b> <see cref="ConfMarkerV12"/> (#3802) already bounds it
-    /// by free disk, and this block leaves that bound alone.</para>
-    ///
-    /// <para><c>checkpoint_timeout</c> is <c>sighup</c>-context in PostgreSQL, so a running store could take it
-    /// from a reload alone — but like the other <c>sighup</c> settings this service manages, this append runs
-    /// before <c>pg_ctl start</c>, so a service-owned start applies it on the very start that writes the
-    /// block, the v9-v11 story. Managed stores only; a bring-your-own store keeps whatever
-    /// <c>checkpoint_timeout</c> its owner set. A later change to this value needs a NEW marker (the
-    /// v11/v14/v15 precedent): this block heals by its marker's absence, so an edited value in an
-    /// already-marked file would never be seen.</para>
+    /// <para>Sighup-context, appended before pg_ctl start. Managed stores only. A changed value needs a new marker, since this block heals by
+    /// its marker's absence.</para>
     /// </summary>
     public const string ConfMarkerV16 = "# Managed by PerformanceMonitor Darling (v16 checkpoint interval) -- do not remove this block";
 
     /// <summary>
-    /// The v17 marker: <c>log_line_prefix = '%m [%p] %a '</c>, adding the session's <c>application_name</c>
-    /// after the existing <c>%m [%p] </c> pair. Since #4486, every store session sets its own
-    /// <c>application_name</c> (<c>PerformanceMonitorDarling-Service</c>, <c>-Viewer</c>, and the rest), so a
-    /// prefix that renders it lets the store's own log say WHICH of this service's connections wrote each
-    /// line — the checkpoint and stall work this store's log already carries needs that to tell one session's
-    /// lines from another's.
+    /// The v17 marker: <c>log_line_prefix = '%m [%p] %a '</c>, adding <c>application_name</c> (#4486) so the store's log says which
+    /// connection wrote each line. <c>postgresql.auto.conf</c> wins on boxes that already carry this prefix through <c>ALTER SYSTEM</c>.
     ///
+    /// <para>Risk: <c>application_name</c> is client-set free text, empty or containing spaces, brackets, colons or text that looks like a
+    /// log field (<c>LOG:</c>). Every reader of the store log (<see cref="StoreLogClassifier"/>, the start-up log tail, <c>get_store_log</c>,
+    /// <c>PgLogEntryAssembler</c>, <c>PgPlanCaptureCollector</c>) has to accept a name between the pid and the severity, including the empty one
+    /// that renders as two spaces (<c>'%m [%p]  LOG:'</c>).</para>
     ///
-    /// <para><b>PostgreSQL's own default is <c>'%m [%p] '</c></b> — no <c>%a</c>. Darling has never set
-    /// <c>log_line_prefix</c> itself before this block, so a store this reaches gains the setting for the
-    /// first time. Two boxes already carry <c>'%m [%p] %a '</c> through <c>ALTER SYSTEM</c>
-    /// (<c>postgresql.auto.conf</c> wins over <c>postgresql.conf</c>), so this block changes nothing there.</para>
-    ///
-    /// <para><b>The risk this carries.</b> <c>application_name</c> is client-set, free text: empty, containing
-    /// spaces, brackets, colons, or text that LOOKS like a log field (<c>LOG:</c>) or another session's name.
-    /// Every reader of the store's OWN log — <see cref="StoreLogClassifier"/>, the store-log tail this class's
-    /// own start-up log reads, the <c>get_store_log</c> MCP read, and the self-hosted-target collectors that
-    /// read a store's own stderr log (<c>PgLogEntryAssembler</c>, <c>PgPlanCaptureCollector</c>) — has to keep
-    /// working with an application name sitting between the pid and the severity, including the empty one this
-    /// prefix itself renders as two spaces (<c>'%m [%p]  LOG:'</c>). Each of those readers carries its own pin
-    /// or a written argument for why the new field cannot reach it.</para>
-    ///
-    /// <para><c>log_line_prefix</c> is <c>sighup</c>-context, so a running store could take it from a reload
-    /// alone — but like the other <c>sighup</c> settings this service manages, this append runs before
-    /// <c>pg_ctl start</c>, so a service-owned start applies it on the very start that writes the block, the
-    /// v9-v11 story. Managed stores only; a bring-your-own store keeps whatever <c>log_line_prefix</c> its
-    /// owner set. A later change to this value needs a NEW marker (the v11/v14/v15/v16 precedent): this block
-    /// heals by its marker's absence, so an edited value in an already-marked file would never be seen.</para>
+    /// <para>Sighup-context, appended before pg_ctl start. Managed stores only. A changed value needs a new marker, since this block heals by
+    /// its marker's absence.</para>
     /// </summary>
     public const string ConfMarkerV17 = "# Managed by PerformanceMonitor Darling (v17 log line prefix) -- do not remove this block";
 
     /// <summary>
-    /// The v18 marker (part of #5097): load <c>auto_explain</c>, so a store statement that runs past ten
-    /// seconds leaves its plan in the store's own log. The store's log-sweep keeps that plan in redacted form;
-    /// before this, a slow store statement was a duration and a masked text with no plan to read.
+    /// The v18 marker (part of #5097): loads <c>auto_explain</c> so a store statement over ten seconds leaves its plan in the store's own log,
+    /// which the log-sweep keeps in redacted form.
     ///
-    /// <para><b>A MERGE, never a literal</b>, the v13 rule: <c>shared_preload_libraries</c> is list-valued and
-    /// the last occurrence replaces the list, so the block restates the EFFECTIVE list plus
-    /// <see cref="StatementStatisticsLibrary"/> and <see cref="AutoExplainLibrary"/>, <c>auto_explain</c>
-    /// last. <see cref="MergePreloadLibraryNames(string?, string[])"/> never shrinks the list, keeps order and
-    /// spelling, and drops case-insensitive duplicates, so a store whose list already names the library gains
-    /// nothing twice.</para>
+    /// <para>A merge, never a literal (the v13 rule): the block restates the effective <c>shared_preload_libraries</c> plus
+    /// <see cref="StatementStatisticsLibrary"/> and <see cref="AutoExplainLibrary"/>, <c>auto_explain</c> last
+    /// (<see cref="MergePreloadLibraryNames(string?, string[])"/>).</para>
     ///
-    /// <para><b>The settings, and why each:</b>
+    /// <para>Non-obvious settings:
     /// <list type="bullet">
-    /// <item><description><c>auto_explain.log_min_duration = 10s</c>: only a statement that ran at least ten
-    /// seconds is logged. Short enough to catch the reads the viewer and the MCP tools can run into, long
-    /// enough that the log gains a handful of plans a day, not a stream.</description></item>
-    /// <item><description><c>auto_explain.log_analyze = off</c>: with it on, instrumentation runs on EVERY
-    /// statement, not only the slow ones (a 31% throughput loss was measured at threshold 0). Off costs one
-    /// EXPLAIN, only for a statement already over the threshold. <c>log_timing</c> and <c>log_buffers</c> do
-    /// nothing without it, so they are not set.</description></item>
-    /// <item><description><c>auto_explain.log_format = json</c>: the one form the store-log reader parses and
-    /// redacts. A text-format plan has no redaction path.</description></item>
-    /// <item><description><c>auto_explain.log_nested_statements = off</c>: statements inside functions and
-    /// procedures are not logged separately, which keeps volume and the amount of text down.</description></item>
-    /// <item><description><c>auto_explain.log_verbose = on</c>: EXPLAIN VERBOSE prints the query identifier
-    /// while <c>compute_query_id</c> is active, which pg_stat_statements turns on under its default <c>auto</c>.
-    /// That joins a plan to its pg_stat_statements row without changing <c>log_line_prefix</c>.</description></item>
-    /// <item><description><c>auto_explain.log_settings = on</c>: lists the non-default planner settings in
-    /// force when the plan was made, so the plan can be read against them.</description></item>
-    /// <item><description><c>auto_explain.log_parameter_max_length = 0</c>: LOAD-BEARING. The default, -1,
-    /// writes every bind value into the plan. The store roles' own <c>log_parameter_max_length = 0</c> covers
-    /// statement logging only, not this module.</description></item>
+    /// <item><description><c>log_analyze = off</c>: on, instrumentation runs on every statement (31% throughput loss measured at threshold 0).
+    /// <c>log_timing</c> and <c>log_buffers</c> need it, so they are not set.</description></item>
+    /// <item><description><c>log_format = json</c>: the one form the store-log reader parses and redacts.</description></item>
+    /// <item><description><c>log_verbose = on</c>: prints the query identifier while <c>compute_query_id</c> is active, joining a plan to its
+    /// pg_stat_statements row without changing <c>log_line_prefix</c>.</description></item>
+    /// <item><description><c>log_parameter_max_length = 0</c>: load-bearing. The default, -1, writes every bind value into the plan, and the
+    /// store roles' own <c>log_parameter_max_length = 0</c> covers statement logging only.</description></item>
     /// </list></para>
     ///
-    /// <para><b>Restart semantics.</b> <c>shared_preload_libraries</c> is postmaster-context. This block is
-    /// written by the pre-start conf paths (the Legacy append in <see cref="EnsureConfAppended"/> and the
-    /// managed-conf render), so it takes effect on the next start the SERVICE ITSELF performs, which in
-    /// production is the nightly install's service start. Nothing here restarts, stops or reloads a running
-    /// store: the adopted-listener case waits for the next service-owned start, as v13 does. A bring-your-own
-    /// store keeps its owner's settings. Any later change to a value above needs a NEW marker (the
-    /// v11/v14/v15/v16/v17 precedent): the block heals by its marker's absence, so an edited value in an
-    /// already-marked file would never be seen.</para>
+    /// <para><c>shared_preload_libraries</c> is postmaster-context. Nothing here restarts or reloads a running store, so the adopted-listener
+    /// case waits for the next service-owned start, as for v13. A bring-your-own store keeps its owner's settings.</para>
     ///
-    /// <para><b>A missing library.</b> A missing <c>auto_explain</c> library (<c>lib\auto_explain.dll</c> in
-    /// the bundled runtime) stops the store at its next start. The pre-start <c>postgres -C</c> validation
-    /// returns before PostgreSQL loads its preload libraries, so it cannot catch this. The guard is the
-    /// runtime packaging check in <c>Darling/tools/fetch-pg-runtime.ps1</c>, which fails a runtime that lacks
-    /// the file. <c>pg_stat_statements</c> already has the same dependency.</para>
-    ///
-    /// <para><b>Major-version upgrade.</b> The new cluster's conf carries this block too, so
-    /// <c>auto_explain</c> is loaded while <c>pg_upgrade</c> runs. A restore statement over the threshold logs
-    /// a plan, which is harmless.</para>
+    /// <para>A missing <c>lib\auto_explain.dll</c> stops the store at its next start, and the pre-start <c>postgres -C</c> validation returns
+    /// before preload libraries load, so it cannot catch it. The guard is the packaging check in <c>Darling/tools/fetch-pg-runtime.ps1</c>.
+    /// <c>pg_stat_statements</c> has the same dependency.</para>
     /// </summary>
     public const string ConfMarkerV18 = "# Managed by PerformanceMonitor Darling (v18 slow-statement plans) -- do not remove this block";
 
     /// <summary>
-    /// Every marker this class ever appends to postgresql.conf, in append order (#4214). A generic scan that
-    /// asks "is this line inside SOME managed block" (the host-profile check's per-setting source attribution)
-    /// walks this list rather than naming a marker per setting — which setting a given block carries is exactly
-    /// what <see cref="BuildMemorySizingConfAppend"/>/<see cref="BuildHardwareSizingConfAppend"/>/etc. decide,
-    /// and a second list keyed the other way (setting -> marker) would be one more place those two could drift.
-    /// v1 (<see cref="ConfMarker"/>) is included even though it never carries one of the seven checked
-    /// settings — harmless, since a scan for a setting v1 never sets simply never lands inside its span.
+    /// Every marker this class appends to postgresql.conf, in append order (#4214). Generic scans walk this list so a second
+    /// setting-to-marker list cannot drift. v1 is included though it sets none of the checked settings, so a scan never lands in its span.
     /// </summary>
     internal static readonly string[] AllManagedConfMarkers =
     [
@@ -720,37 +349,22 @@ public sealed class DarlingManagedPostgres
     ];
 
     /// <summary>
-    /// Prefix of the v8 fingerprint line — the record of what the sizing beneath it was derived FROM,
-    /// which is the whole mechanism: a marker can only say "a block exists", a fingerprint says "a block
-    /// exists FOR THIS MACHINE". Compared by <see cref="ConfHasCurrentHardwareFingerprint"/> against the
-    /// LAST occurrence rather than any occurrence, which is what makes a resize BACK to a previous size
-    /// re-derive: a plain Contains would find the stale earlier fingerprint and skip, leaving the larger
-    /// host's block still winning by last-occurrence-wins.
+    /// Prefix of the v8 fingerprint line, the record of what the sizing beneath it was derived from. <see cref="ConfHasCurrentHardwareFingerprint"/>
+    /// compares the last occurrence, not any, so a resize back to an earlier size re-derives instead of finding the stale earlier fingerprint.
     /// </summary>
     public const string ConfHardwareFingerprintPrefix = "# darling-hardware-fingerprint: ";
 
     /// <summary>
-    /// Prefix of the v12 stamp line (#3802) — the record of what the WAL sizing beneath it was derived TO: the
-    /// <c>max_wal_size</c> rung, the <c>min_wal_size</c> that follows from it, and the PostgreSQL major that
-    /// decided whether <c>checkpoint_completion_target</c> was pinned. The same mechanism as
-    /// <see cref="ConfHardwareFingerprintPrefix"/>, compared the same way against the LAST occurrence
-    /// (<see cref="ConfHasCurrentWalSizingStamp"/>), under a DIFFERENT prefix on purpose: the v8 check keys on
-    /// the last line carrying its own prefix in the text read at the top of <see cref="EnsureConfAppended"/>,
-    /// and a v12 line that shared that prefix would be the line v8 read on the next start. Neither prefix is a
-    /// substring of the other, and a pin holds it so.
-    ///
-    /// <para>Records OUTPUTS where v8 records inputs, for the reason the v12 marker's doc gives: the raw
-    /// free-disk figure moves on every start and the rung does not. Recording the input would make every
-    /// start a change; recording the rung makes only a real change one.</para>
+    /// Prefix of the v12 stamp line (#3802): the <c>max_wal_size</c> rung, the <c>min_wal_size</c> that follows, and the PostgreSQL major.
+    /// Compared against the last occurrence (<see cref="ConfHasCurrentWalSizingStamp"/>). The prefix differs from
+    /// <see cref="ConfHardwareFingerprintPrefix"/> on purpose and neither is a substring of the other (a pin holds it), or the v8 check would
+    /// read the v12 line. It records outputs where v8 records inputs, because the raw free-disk figure moves on every start and the rung does not.
     /// </summary>
     public const string ConfWalSizingStampPrefix = "# darling-wal-sizing: ";
 
     /// <summary>
-    /// Markers delimiting the Darling-managed network access block in pg_hba.conf
-    /// (darling-network-endpoints, D5). <see cref="ReconcilePgHba"/> replaces exactly the lines
-    /// between them and preserves every non-marked line, so the opt-in <c>hostssl</c> rule is
-    /// symmetric — appended when exposed, removed when disabled — without disturbing the operator's
-    /// own entries or initdb's loopback defaults.
+    /// Markers delimiting the managed network access block in pg_hba.conf (darling-network-endpoints, D5). <see cref="ReconcilePgHba"/>
+    /// replaces only the lines between them, leaving the operator's entries and initdb's loopback defaults alone.
     /// </summary>
     public const string PgHbaBeginMarker = "# BEGIN PerformanceMonitor Darling network access -- managed block, do not edit";
     public const string PgHbaEndMarker = "# END PerformanceMonitor Darling network access";
@@ -904,9 +518,8 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// #12009: records the postmaster this process just started (or is waiting on) and this process as its starter, so a later
-    /// start can tell that postmaster from an unrelated one and take over its stop if this process dies. A failure is a warning:
-    /// the server runs either way, and the next start then treats it as it always has.
+    /// #12009: records the postmaster this process just started (or is waiting on) and this process as its starter, so a later start can tell that
+    /// postmaster from an unrelated one and take over its stop if this process dies. A failure is a warning: the server runs either way.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private void RecordOwnedPostmaster()
@@ -933,9 +546,8 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// What this start's store-runtime reconcile did (#1706) — carried out of the bootstrap so the worker
-    /// can raise a real self-alert once the alert engine is up. The store is down while an upgrade runs, so
-    /// its START can only be a log line; both terminal states happen with a live store and are alertable.
+    /// What this start's store-runtime reconcile did (#1706), carried out of the bootstrap so the worker can raise a self-alert once the alert engine
+    /// is up. The store is down while an upgrade runs, so its start can only be a log line. Both terminal states happen with a live store.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal DarlingStoreUpgrade.StoreUpgradeOutcome LastUpgradeOutcome { get; private set; }
@@ -951,11 +563,9 @@ public sealed class DarlingManagedPostgres
 
     public string DataDirectory => _dataDirectory;
 
-    /// <summary>What <see cref="WriteManagedConfFile"/> did with <c>darling-managed.conf</c> on this start
-    /// (#4215) — carried out of the bootstrap the same way
-    /// <see cref="LastUpgradeOutcome"/> is, so <c>DarlingWorker</c> can fold a hand edit's changed keys into
-    /// the stored verdict rows without re-reading the file itself. Null when the service-owned conf-write path
-    /// never ran this start (the adopted-listener branch of <see cref="EnsureRunningAsync"/>).</summary>
+    /// <summary>What <see cref="WriteManagedConfFile"/> did with <c>darling-managed.conf</c> on this start (#4215), so <c>DarlingWorker</c> can fold a
+    /// hand edit's changed keys into the stored verdict rows without re-reading the file. Null when the service-owned conf-write path never ran (the
+    /// adopted-listener branch of <see cref="EnsureRunningAsync"/>).</summary>
     [SupportedOSPlatform("windows")]
     internal ManagedConfWriteResult? LastManagedConfWriteResult { get; private set; }
 
@@ -965,12 +575,9 @@ public sealed class DarlingManagedPostgres
     /// edge. Null in production, which reads the real volume.</summary>
     internal Func<string, (long AvailableFreeBytes, long TotalBytes)>? TestOnlyVolumeSpaceReader { get; set; }
 
-    /// <summary>Whether THIS start ran PostgreSQL on <see cref="ManagedConfFile.LastGoodFileName"/> rather than
-    /// the file <see cref="WriteManagedConfFile"/> just rendered (#4215) — set only in the recovery
-    /// branch of <see cref="EnsureManagedConfReadyAsync"/>, the one place that copies the last-good file back
-    /// over the rejected one. Reset to false at the top of every <see cref="EnsureManagedConfReadyAsync"/> call
-    /// so a later, clean start clears it without a process restart — carried out to the store-settings self-alert
-    /// the same way <see cref="LastManagedConfWriteResult"/> already is.</summary>
+    /// <summary>Whether this start ran PostgreSQL on <see cref="ManagedConfFile.LastGoodFileName"/> instead of the file
+    /// <see cref="WriteManagedConfFile"/> rendered (#4215): set only in the recovery branch of <see cref="EnsureManagedConfReadyAsync"/>, which copies
+    /// the last-good file back over the rejected one. Reset at the top of every call so a later clean start clears it without a process restart.</summary>
     [SupportedOSPlatform("windows")]
     internal bool LastStartUsedLastGoodManagedConf { get; private set; }
 
@@ -982,10 +589,9 @@ public sealed class DarlingManagedPostgres
     internal ManagedConfMigrationOutcome? LastManagedConfVerification { get; private set; }
 
     /// <summary>
-    /// #5654: the network reconcile's inputs from a start whose pg_hba pass left the alert sources line out because
-    /// <c>darling_alert_sources</c> had extra members. The role provisioning that runs after the bootstrap revokes
-    /// the extras it can, so <see cref="ReconcileNetworkAfterRoleProvisioningAsync"/> runs the same pass once more
-    /// from these inputs. Null when the line was written, was not wanted, or nothing was left out for that reason.
+    /// #5654: the network reconcile's inputs from a start whose pg_hba pass left the alert sources line out because <c>darling_alert_sources</c>
+    /// had extra members. <see cref="ReconcileNetworkAfterRoleProvisioningAsync"/> reruns the pass from these once role provisioning has
+    /// revoked the extras. Null when nothing was left out for that reason.
     /// </summary>
     private (string BinDirectory, NetworkPlan Plan, string OwnerConnectionString)? _alertSourceLineRerun;
 
@@ -1028,19 +634,15 @@ public sealed class DarlingManagedPostgres
         => Path.Combine(ParentOf(dataDirectory), McpCredentialFileName);
 
     /// <summary>
-    /// 32 characters from [A-Za-z0-9] via the crypto RNG (~190 bits) — deliberately alphanumeric
-    /// only, so the password survives initdb's --pwfile line, the connection string, and any
-    /// future conf/pgpass surface without escaping bugs; the length carries the strength.
+    /// 32 characters from [A-Za-z0-9] via the crypto RNG (~190 bits). Alphanumeric only, so the password survives initdb's --pwfile line, the
+    /// connection string and any conf/pgpass surface without escaping.
     /// </summary>
     public static string GeneratePassword()
         => RandomNumberGenerator.GetString(PasswordAlphabet, PasswordLength);
 
     /// <summary>
-    /// The block appended once (marker-guarded) to the fresh cluster's postgresql.conf:
-    /// TimescaleDB preloaded (the extension refuses to CREATE without it), the configured port,
-    /// and loopback-only listening. The port line is a default for anyone starting the cluster
-    /// by hand; the service itself passes -o "-p &lt;port&gt;" so a darling.json port change
-    /// wins on the next start without editing the conf.
+    /// The block appended once (marker-guarded) to a fresh cluster's postgresql.conf: TimescaleDB preloaded (the extension refuses to CREATE
+    /// without it), the port and loopback-only listening. The service passes -o "-p &lt;port&gt;", so a darling.json port change wins without editing the conf.
     /// </summary>
     public static string BuildConfAppend(int port)
     {
@@ -1050,39 +652,20 @@ public sealed class DarlingManagedPostgres
         builder.Append("shared_preload_libraries = 'timescaledb'\n");
         builder.Append("port = ").Append(port).Append('\n');
         builder.Append("listen_addresses = '127.0.0.1'\n");
-        /* timescaledb.enable_job_execution_logging lives in the v11 block, NOT here (#3175). It was here
-           (#1681) and that is why it never reached a single pre-existing cluster: this block's marker is
-           already present on any cluster that predates the setting, so the append carrying it is skipped
-           and the GUC arrives only on a fresh initdb. Every other setting added after v1 has its own
-           marker for exactly that reason. See ConfMarkerV11 for the measurement and for why the fix is a
-           new marker rather than a looser match on this one. */
-        /* LZ4 TOAST (PG14+; the bundled runtime is PG18): large text/XML values — query text, plan
-           XML, deadlock/blocked-process XML — auto-compress on write faster than the pglz default
-           and about as small, shrinking the ~1-day hot window before TimescaleDB's columnar
-           compression takes over. This is PostgreSQL's automatic equivalent of the SQL-Server
-           Dashboard's manual COMPRESS()/DECOMPRESS() on those columns — applied to every large
-           value, not hand-picked ones. Managed mode only; a BYO store uses its own server default. */
+        // timescaledb.enable_job_execution_logging lives in the v11 block, not here (#3175): this block's marker is already present on pre-existing
+        // clusters, so an append carrying it is skipped. See ConfMarkerV11.
+        // LZ4 TOAST (PG14+) compresses large text/XML values (query text, plans, deadlock XML) on write faster than pglz at about the same size,
+        // shrinking the hot window before TimescaleDB's columnar compression takes over. Managed mode only: a BYO store keeps its server default.
         builder.Append("default_toast_compression = lz4\n");
         return builder.ToString();
     }
 
     /// <summary>
-    /// The v2 worker-sizing block. PostgreSQL's default <c>max_worker_processes = 8</c> cannot
-    /// launch TimescaleDB's 26 per-hypertable compression policy jobs — the postmaster logs
-    /// "failed to launch job ... failed to start a background worker" storms and most policy runs
-    /// fail (caught live: 21 failures vs 7 successes in timescaledb_information.job_stats on a
-    /// fresh managed instance). Sizing follows the TimescaleDB guidance
-    /// (max_worker_processes = 3 + timescaledb.max_background_workers + max_parallel_workers).
-    /// This block keeps the FLOOR, hypertables + 2 (<see cref="DeriveWorkerFloor"/>; 74/85 at 72 hypertables):
-    /// it has no RAM input. The v8 hardware block, later in the file, raises it by host RAM up to every policy job
-    /// the schema carries (#5633 item 14: 142 jobs are all overdue at a restart; see
-    /// <see cref="DeriveWorkerSettings(int, long)"/>). DERIVED from the live hypertable count
-    /// (<see cref="TimescaleSupport.HypertableCount"/> = the collector catalog PLUS collection_log, the V23
-    /// non-catalog hypertable) so it never goes stale as collectors are added and is not under-sized by the
-    /// collection_log compression policy. An idle slot is about 25-40 KB of shared memory and no process; a
-    /// slot a restart FILLS is a backend. Both settings need a PostgreSQL restart, so an existing
-    /// cluster picks this up on its next service-owned start — an adopted (not-started-by-us)
-    /// server heals the conf now and applies it whenever its operator next restarts it.
+    /// The v2 worker-sizing block. PostgreSQL's default <c>max_worker_processes = 8</c> cannot launch TimescaleDB's per-hypertable compression
+    /// policy jobs: the postmaster logs "failed to start a background worker" storms and most policy runs fail. Sizing follows TimescaleDB
+    /// guidance (3 + timescaledb.max_background_workers + max_parallel_workers). This block keeps the floor, hypertables + 2
+    /// (<see cref="DeriveWorkerFloor"/>). The v8 block raises it by host RAM (#5633 item 14, <see cref="DeriveWorkerSettings(int, long)"/>).
+    /// Both settings are restart-only: an existing cluster picks this up on its next service-owned start.
     /// </summary>
     public static string BuildWorkerSizingConfAppend()
     {
@@ -1099,37 +682,22 @@ public sealed class DarlingManagedPostgres
     internal readonly record struct WorkerSettings(int MaxBackgroundWorkers, int MaxWorkerProcesses);
 
     /// <summary>
-    /// The FLOOR of the worker sizing: <c>hypertables + 2</c> background workers and <c>3 + workers + 8</c>
-    /// worker processes, the shape every release up to 3.10.0 wrote and the one the v2 block still writes
-    /// (it has no RAM input; the v8 block is later in the file and wins, #5633 item 14). 74 / 85 at 72
-    /// hypertables. 3 = launcher, logical-replication launcher and slack; 8 = the PostgreSQL default
-    /// <c>max_parallel_workers</c>, which this class does not set — see the v8 block for why raising it is
-    /// deliberately NOT bundled here.
+    /// The floor of the worker sizing: <c>hypertables + 2</c> background workers and <c>3 + workers + 8</c> worker processes, which the v2
+    /// block writes (the later v8 block wins, #5633 item 14). 3 = launcher, logical-replication launcher and slack, 8 = the PostgreSQL
+    /// default <c>max_parallel_workers</c>, which this class does not set.
     /// </summary>
     internal static WorkerSettings DeriveWorkerFloor(int hypertableCount)
         => WithWorkerProcesses(hypertableCount + 2);
 
     /// <summary>
-    /// Derives the v8 worker sizing from the host's RAM (#5633 item 14, extracted from
-    /// <see cref="BuildWorkerSizingConfAppend"/> in #2845 so every caller shares ONE formula):
-    /// <c>workers = clamp(WorkerSlotsPerGb x RAM GB, floor, ceiling)</c>, <c>max_worker_processes = 3 + workers + 8</c>.
-    /// The floor is <see cref="DeriveWorkerFloor"/> (74 at 72 hypertables). The ceiling is
-    /// <see cref="DeriveWorkerCeiling"/>: every policy job the schema can create plus headroom (177 at 72
-    /// hypertables and 29 aggregates).
+    /// Derives the v8 worker sizing from host RAM (#5633 item 14), one formula for every caller (<see cref="BuildWorkerSizingConfAppend"/>, #2845):
+    /// <c>workers = clamp(WorkerSlotsPerGb x RAM GB, floor, ceiling)</c>, <c>max_worker_processes = 3 + workers + 8</c>. The floor is
+    /// <see cref="DeriveWorkerFloor"/>, the ceiling <see cref="DeriveWorkerCeiling"/>.
     ///
-    /// <para>Why RAM bounds it. After any downtime EVERY policy job is overdue at the next start (a migrated
-    /// store holds 142), and each one asks for its own background worker at once: with the old 74 slots the
-    /// restart logged 61-68 "out of background workers" launch failures that each retried later, with 160
-    /// none. Every extra slot a restart actually fills is a postgres backend (measured on an empty migrated
-    /// store: about 4-6 MB private each; one that loaded a big chunk or sorts at maintenance_work_mem costs far
-    /// more). 16 slots per GB keeps a full burst of backends near 100-250 MB per GB of RAM even at the
-    /// review's 15 MB per backend, under a quarter of the host; the floor keeps a small host at the old
-    /// sizing, whose retried launches are slow, not lost.</para>
-    ///
-    /// <para>The v2 doc comment claims this "never goes stale as collectors are added". That was true of
-    /// the FORMULA and false of its application: v2 is marker-keyed, so an existing store computed these
-    /// once and kept the answer no matter how many collectors arrived afterwards. The v8 block is what
-    /// makes the claim true, by re-deriving whenever the hypertable count changes.</para>
+    /// <para>RAM bounds it because after downtime every overdue policy job asks for its own background worker at once (a migrated store holds
+    /// 142), and every slot a restart fills is a backend. Too few slots logged 61-68 "out of background workers" failures, which retried later.
+    /// The floor keeps a small host at the old sizing, whose retried launches are slow, not lost. v8 re-derives whenever the hypertable count
+    /// changes, unlike the marker-keyed v2.</para>
     /// </summary>
     /// <param name="quantizedRamBytes">The whole-GB RAM figure the v8 fingerprint records (<see cref="QuantizeRam"/>).</param>
     internal static WorkerSettings DeriveWorkerSettings(int hypertableCount, long quantizedRamBytes)
@@ -1146,12 +714,9 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The most background workers worth granting: the policy jobs the SCHEMA can create (one compression
-    /// policy per hypertable, up to <see cref="PolicyJobsPerContinuousAggregate"/> per continuous aggregate,
-    /// <see cref="NonObjectPolicyJobs"/> store-wide) plus <see cref="WorkerSlotHeadroom"/>. Counts hypertables
-    /// AND aggregates and every policy kind; keying it on hypertables alone missed 70 of the 142 measured jobs
-    /// (#5633 item 14). Each new aggregate adds up to 3 jobs, and the live test fails the day the real count
-    /// outgrows this.
+    /// The most background workers worth granting: the policy jobs the schema can create (compression per hypertable,
+    /// <see cref="PolicyJobsPerContinuousAggregate"/> per continuous aggregate, <see cref="NonObjectPolicyJobs"/> store-wide) plus
+    /// <see cref="WorkerSlotHeadroom"/>. Keying on hypertables alone missed 70 of 142 measured jobs (#5633 item 14).
     /// </summary>
     internal static int DeriveWorkerCeiling(int hypertableCount, int continuousAggregateCount)
         => hypertableCount + PolicyJobsPerContinuousAggregate * continuousAggregateCount + NonObjectPolicyJobs + WorkerSlotHeadroom;
@@ -1160,10 +725,8 @@ public sealed class DarlingManagedPostgres
         => new(maxBackgroundWorkers, 3 + maxBackgroundWorkers + 8);
 
     /// <summary>
-    /// Background-worker slots granted per GB of host RAM (#5633 item 14). Measured on a rig with every job of a
-    /// migrated store overdue at a restart: a job backend costs about 4-6 MB private on an empty store, so 16
-    /// per GB is about 64-100 MB per GB at the measured cost and 240 MB per GB at the review's 15 MB, under a
-    /// quarter of RAM either way. 4 GB -> 74 (floor), 8 GB -> 128, 16 GB and up -> 177 (ceiling).
+    /// Background-worker slots granted per GB of host RAM (#5633 item 14). A job backend costs about 4-6 MB private on an empty store, so
+    /// 16 per GB stays under a quarter of RAM even at 15 MB per backend.
     /// </summary>
     internal const int WorkerSlotsPerGb = 16;
 
@@ -1177,24 +740,15 @@ public sealed class DarlingManagedPostgres
     internal const int NonObjectPolicyJobs = 2;
 
     /// <summary>
-    /// Worker slots beyond the policy jobs themselves: the one scheduler per database, and slack for a manual
-    /// job or a retention purge started while the policies run. An unused slot costs about 25-40 KB of shared
-    /// memory (its PGPROC, worker slot, lock-table and status entries) and no process, so headroom is cheap;
-    /// a slot that is FILLED is a backend (#5633 item 14).
+    /// Worker slots beyond the policy jobs: the one scheduler per database, and slack for a manual job or retention purge started while policies
+    /// run. An unused slot costs about 25-40 KB of shared memory and no process, but a filled one is a backend (#5633 item 14).
     /// </summary>
     internal const int WorkerSlotHeadroom = 16;
 
     /// <summary>
-    /// The v4 write-throughput block. Two fixed settings, deliberately not derived:
-    /// <c>max_connections = 200</c> doubles the PG default — headroom for the service pool, the
-    /// co-located viewer's admin/viewer seats, MCP, and psql without approaching the ceiling
-    /// (idle PG connections cost a few MB each; the real concurrency is bounded by the service's
-    /// own pool). <c>max_wal_size = 4GB</c> quadruples the default 1GB, which a fleet's
-    /// first-bootstrap burst (every collector's initial snapshot at once) blows through in
-    /// seconds, forcing continuous spread checkpoints that stall every write behind them
-    /// (observed live: back-to-back 4-minute checkpoints on a 24-server bootstrap). WAL space is
-    /// a CEILING, not an allocation — a quiet store never uses it. Both are restart-only, healed
-    /// on the next service-owned start like v2/v3.
+    /// The v4 write-throughput block. <c>max_connections = 200</c> leaves headroom for the service pool, viewer seats, MCP and psql.
+    /// <c>max_wal_size = 4GB</c> raises the 1GB default, which a fleet's first-bootstrap burst blows through in seconds, forcing back-to-back
+    /// checkpoints that stall every write. WAL space is a ceiling, not an allocation. Both are restart-only.
     /// </summary>
     public static string BuildWriteThroughputConfAppend()
     {
@@ -1207,20 +761,14 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The fixed <c>max_connections</c> the v4 block writes (#4214): a single named constant instead of the
-    /// literal <c>200</c> living in two places (this append, and the host-profile check's "value derived for
-    /// this host" for the same setting), which is not RAM/hypertable-derived like the settings in
-    /// <see cref="DeriveMemorySettings"/> — it is a fixed headroom figure, so there is no <c>Derive*</c>
-    /// function to share; this constant is the shared source instead.
+    /// The fixed <c>max_connections</c> the v4 block writes (#4214). It is a fixed headroom figure, not derived like
+    /// <see cref="DeriveMemorySettings"/>, so this constant is the shared source for the append and the host-profile check's "value derived for this host".
     /// </summary>
     internal const int TargetMaxConnections = 200;
 
     /// <summary>
-    /// The v5 co-located-sizing override block (#1559): re-states <c>shared_buffers</c> at the CAPPED
-    /// derivation (min(25% RAM, 1 GB) — see <see cref="DeriveMemorySettings"/> for the dedicated-server
-    /// and Windows-487 rationale) so an EXISTING cluster provisioned under the old min(25%, 8 GB) rule
-    /// heals down on its next service-owned start. postgresql.conf semantics: the LAST occurrence of a
-    /// setting wins, so this override never edits the v3 block in place.
+    /// The v5 co-located-sizing override (#1559): restates <c>shared_buffers</c> at the capped derivation (<see cref="DeriveMemorySettings"/>)
+    /// so a cluster provisioned under the old min(25%, 8 GB) rule heals down. The last occurrence wins, so v3 is never edited.
     /// </summary>
     public static string BuildColocatedSizingConfAppend(long totalPhysicalMemoryBytes)
     {
@@ -1233,18 +781,12 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v6 log-rotation block (#1652): hand server logging to PostgreSQL's own logging collector as a
-    /// SELF-CAPPING weekday ring — <c>log_filename = 'postgresql-%a.log'</c> names files by weekday
-    /// (postgresql-Mon.log … postgresql-Sun.log), <c>log_rotation_age = 1d</c> rolls daily, and
-    /// <c>log_truncate_on_rotation = on</c> truncates each file when its weekday comes around again. Hard
-    /// cap of seven files, one week of history, ZERO sweep code — the ring is the retention policy.
-    /// <c>log_rotation_size = 0</c> disables size-based rotation on purpose: a size roll appends (the
-    /// truncate applies only to age-based rotation), and the age ring already bounds the set.
+    /// The v6 log-rotation block (#1652): a self-capping weekday ring (<c>log_filename = 'postgresql-%a.log'</c>, daily roll, truncate on
+    /// rotation), so the ring is the retention policy. <c>log_rotation_size = 0</c> on purpose: a size roll appends, and truncation applies only
+    /// to age-based rotation.
     ///
-    /// <para><c>pg.log</c> (the pg_ctl <c>-l</c> file) stays exactly where it is and keeps its job: pg_ctl's
-    /// own chatter plus anything the server says BEFORE the collector starts — which is precisely the
-    /// startup-failure window the diagnostics tail exists for. With the collector owning steady-state
-    /// logging, pg.log gains only a few lines per restart instead of the entire server log.</para>
+    /// <para><c>pg.log</c> (the pg_ctl <c>-l</c> file) keeps what the server says before the collector starts, the startup-failure window the
+    /// diagnostics tail reads.</para>
     /// </summary>
     public static string BuildLogRotationConfAppend()
     {
@@ -1274,51 +816,20 @@ public sealed class DarlingManagedPostgres
         int WorkMemMb);
 
     /// <summary>
-    /// Derives the four memory settings from total physical RAM — PURE and testable via an injected byte
-    /// count, exactly the way <see cref="BuildWorkerSizingConfAppend"/> derives from the hypertable count.
-    /// This is SCALE-READINESS, not a fix for observed pressure: the stock PostgreSQL defaults
-    /// (shared_buffers 128 MB, work_mem 4 MB, maintenance_work_mem 64 MB, effective_cache_size 4 GB) are
-    /// fine for a handful of monitored servers on an 8 GB box, but would bottleneck the "up to 500 servers"
-    /// store. Formulas:
+    /// Derives the four memory settings from total physical RAM, pure through an injected byte count. Scale-readiness for an "up to 500
+    /// servers" store, not a fix for observed pressure.
     /// <list type="bullet">
-    /// <item><b>shared_buffers</b> = min(25% RAM, 1 GB) — the docs' 25% starting point is explicitly
-    ///   conditioned on a DEDICATED database server, which the managed store is NOT: it is co-located
-    ///   with the service, the viewer, and often Lite, so the OS cache is shared and a large PG buffer
-    ///   pool double-caches against it. The 1 GB CAP is also the Windows 487 mitigation (#1559): every
-    ///   backend process must re-reserve the shared memory region at the postmaster's base address, and
-    ///   the pgsql-bugs history (BUG #14050 / #18954) documents larger shared_buffers exacerbating
-    ///   could-not-reserve-shared-memory (error code 487) spawn failures under ASLR/DLL address
-    ///   pressure — observed live on a 16 GB field box running the prior 4 GB segment. A smaller
-    ///   segment also shrinks every backend's reattach surface and the checkpointer's sweep.
-    ///   RESTART-ONLY, like max_worker_processes; it applies on the next server start.</item>
-    /// <item><b>effective_cache_size</b> = 75% RAM — a PLANNER HINT (no allocation) telling the planner how
-    ///   much data is likely cached (PG + OS cache), biasing it toward index scans.</item>
-    /// <item><b>maintenance_work_mem</b> = min(max(5% RAM, 1.5 GB), 25% RAM, 2 GB) — headroom for VACUUM /
-    ///   CREATE INDEX, and the setting TimescaleDB's compression sort runs on, which is what drove the
-    ///   shape (#1777). MEASURED on a production field instance (16 GB RAM class), three points during a
-    ///   one-time catch-up of large backlog chunks: at the old formula's landing point (~800 MB) compression
-    ///   moved ~9.1 MB/s of uncompressed input; at 1536 MB it moved 15.5 MB/s (a pure-linear null hypothesis
-    ///   predicted 2833s, actual was 1657s — a real effect, not noise); at 4096 MB it moved 16.1 MB/s, so
-    ///   going 2.7x further past 1536 bought nothing measurable. Hence the terms: the <b>1.5 GB floor</b> is
-    ///   the measured capture point and is the fix itself (the old 5%-of-RAM term landed UNDER the old 1 GB
-    ///   cap on a 16 GB host, so raising the cap alone would have changed nothing); the <b>25%-of-RAM</b>
-    ///   term keeps the floor from overcommitting a small host; the <b>2 GB cap</b> concedes nothing
-    ///   measurable and bounds the big-RAM case. Honest limits, both recorded in #1777: the three points are
-    ///   different tables at different sizes rather than a controlled experiment, so the exact threshold
-    ///   between ~800 MB and 1536 MB is unknown; and the floor raises SMALL hosts more than the 16 GB host
-    ///   it was measured on (a 4 GB host goes 204 -> 1024 MB, an 8 GB host 409 -> 1536 MB). That is
-    ///   deliberate and bounded: this is a per-operation CEILING, not a reservation — PostgreSQL grows the
-    ///   sort/TidStore allocation to fit the work, and a small host's chunks are small, so the ceiling is
-    ///   simply never reached there. PG 17+ (the bundle pins 18.4) also made vacuum's dead-TID store grow
-    ///   incrementally rather than allocating the full limit up front, which is what made the old comment's
-    ///   "several autovacuum workers can each take up to this" the binding worry it no longer is.</item>
-    /// <item><b>work_mem</b> = clamp(RAM/512, 16 MB, 64 MB) — the ONE with real downside (per-sort,
-    ///   per-connection: worst-case ≈ max_connections × sorts × work_mem), so it is deliberately modest.
-    ///   At the PG default max_connections = 100 with ~3 concurrent sort/hash nodes, the pathological
-    ///   all-connections-busy case is 100 × 3 × (RAM/512) ≈ 58% of RAM until the 64 MB cap tightens it —
-    ///   and each sort/hash SPILLS to a temp file rather than OOMing when it exceeds work_mem (PG13+ spills
-    ///   hash aggregates too), while the real Darling store runs a handful of pooled connections, not 100
-    ///   concurrent analytical queries.</item>
+    /// <item><b>shared_buffers</b> = min(25% RAM, 1 GB). The managed store is co-located with the service, viewer and often Lite, so a large
+    ///   pool double-caches against the OS. The cap also mitigates Windows error 487 (#1559): every backend must re-reserve the shared memory
+    ///   region at the postmaster's base address, and larger shared_buffers worsens that spawn failure (pgsql-bugs BUG #14050 / #18954).
+    ///   Restart-only.</item>
+    /// <item><b>effective_cache_size</b> = 75% RAM, a planner hint with no allocation.</item>
+    /// <item><b>maintenance_work_mem</b> = min(max(5% RAM, 1.5 GB), 25% RAM, 2 GB) (#1777). TimescaleDB's compression sort runs on it:
+    ///   measured throughput rose from 9.1 MB/s at ~800 MB to 15.5 MB/s at 1536 MB and 16.1 MB/s at 4096 MB, so going further bought nothing.
+    ///   The 25% term keeps the floor from overcommitting a small host. It is a per-operation ceiling, not a reservation, since sorts and
+    ///   vacuum's dead-TID store (PG 17+) grow to fit the work.</item>
+    /// <item><b>work_mem</b> = clamp(RAM/512, 16 MB, 64 MB). It has the real downside (per sort, per connection), so it is modest. Each sort
+    ///   or hash spills to a temp file instead of OOMing.</item>
     /// </list>
     /// </summary>
     internal static MemorySettings DeriveMemorySettings(long totalPhysicalMemoryBytes)
@@ -1330,22 +841,11 @@ public sealed class DarlingManagedPostgres
 
         var sharedBuffers = Math.Min(ram / 4, oneGb);              /* 25% RAM, capped at 1 GB (co-located store + Windows 487 mitigation, #1559) — restart-only */
         var effectiveCache = ram / 4 * 3;                          /* 75% RAM — planner hint, not an allocation */
-        /* #1777: 5% RAM with a MEASURED 1.5 GB floor (compression throughput rose ~70% reaching it and
-           plateaued there), guarded by 25% of RAM so the floor cannot overcommit a small host, and capped
-           just under 2 GB, where the field data showed nothing further to gain.
-
-           The cap is 2047 MB, not 2048 (#3909). PostgreSQL 17 on Windows accepts at most 2097151 kB here,
-           one kB under 2 GB, and a conf line above that is FATAL at startup, not a warning. PostgreSQL 18
-           accepts 2048 MB, but a store can still be on 17 (it predates the 18 bundle, or its upgrade
-           reverted), so the one cap has to hold for both. 1 MB is noise against a benefit that plateaued
-           by 1.5 GB. A 17 conf that already carries 2048 MB is healed by the v14 block (ConfMarkerV14).
-
-           THE CONSTRAINT THE SMALL-HOST LANDINGS REST ON: both of today's consumers allocate
-           INCREMENTALLY — a tuplesort grows to fit its input and SPILLS past the ceiling rather than
-           reserving it, and PG 17+ builds vacuum's dead-TID store (TidStore) the same way. So this number
-           bounds what an operation MAY use, not what it WILL use, which is what makes a 4 GB host's
-           1024 MB landing safe despite being 5x its old 204 MB. If a future consumer ever PRE-ALLOCATES
-           maintenance_work_mem, that reasoning breaks and the small-host landings need revisiting here. */
+        // #1777: 5% RAM with a measured 1.5 GB floor (compression throughput rose ~70% reaching it and plateaued), guarded by 25% of RAM so the
+        // floor cannot overcommit a small host.
+        // The cap is 2047 MB, not 2048 (#3909): PostgreSQL 17 on Windows accepts at most 2097151 kB and a larger conf line is FATAL at startup.
+        // A store can still be on 17. ConfMarkerV14 heals a 17 conf already carrying 2048 MB.
+        // A consumer that pre-allocates maintenance_work_mem would break the small-host landings (sorts and TidStore grow to fit the work).
         var maintenanceWorkMem = Math.Min(
             Math.Min(Math.Max(ram / 20, 1536 * oneMb), ram / 4),
             MaintenanceWorkMemCapMb * oneMb);
@@ -1359,13 +859,9 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v3 memory-sizing block, built the SAME marker-guarded way as
-    /// <see cref="BuildWorkerSizingConfAppend"/> and appended by <see cref="EnsureConfAppended"/> on every
-    /// start (so an already-provisioned cluster gains it on restart, not just a fresh initdb). Takes the
-    /// RAM byte count so it is unit-testable; <see cref="GetTotalPhysicalMemoryBytes"/> supplies the live
-    /// value at runtime. Values are emitted in whole MB. shared_buffers needs a PostgreSQL restart — the
-    /// service applies the whole block on its next server-owned start, exactly as it does the restart-only
-    /// worker sizing.
+    /// The v3 memory-sizing block, appended by <see cref="EnsureConfAppended"/> on every start so an already-provisioned cluster gains it on
+    /// restart. Takes the RAM byte count so it is unit-testable (<see cref="GetTotalPhysicalMemoryBytes"/> supplies the live value).
+    /// shared_buffers needs a restart, so the block applies on the next service-owned start.
     /// </summary>
     public static string BuildMemorySizingConfAppend(long totalPhysicalMemoryBytes)
     {
@@ -1381,15 +877,10 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v7 compression-memory override (#1777) — the propagation half of the raised
-    /// <c>maintenance_work_mem</c> floor. Built exactly like the v5 shared_buffers override: it re-states
-    /// ONE setting so a store whose v3 block was written under the old <c>min(5% RAM, 1 GB)</c> rule heals
-    /// UP by conf last-occurrence-wins, without ever rewriting the v3 block (which
-    /// <see cref="EnsureConfAppended"/> never does). Without this block the new formula would reach fresh
-    /// initdbs only, and the stores that measurably need it are the ones already running.
+    /// The v7 compression-memory override (#1777): restates <c>maintenance_work_mem</c> so a store whose v3 block used the old
+    /// <c>min(5% RAM, 1 GB)</c> rule heals up by last-occurrence-wins, without rewriting v3.
     ///
-    /// <para><c>maintenance_work_mem</c> is plain SIGHUP-reloadable rather than restart-only, but the append
-    /// happens before <c>pg_ctl start</c>, so an existing store picks it up on that very start.</para>
+    /// <para><c>maintenance_work_mem</c> is SIGHUP-reloadable and the append runs before <c>pg_ctl start</c>.</para>
     /// </summary>
     public static string BuildCompressionMemoryConfAppend(long totalPhysicalMemoryBytes)
     {
@@ -1405,9 +896,8 @@ public sealed class DarlingManagedPostgres
     internal const int MaintenanceWorkMemCapMb = 2047;
 
     /// <summary>
-    /// The largest <c>maintenance_work_mem</c> PostgreSQL 17 accepts on Windows, in kB (#3909): 2097151,
-    /// one kB under 2 GB. Measured on 17.10, where <c>2048MB</c> is FATAL ("2097152 kB is outside the valid
-    /// range ... (64 kB .. 2097151 kB)"). PostgreSQL 18 accepts 2048 MB.
+    /// The largest <c>maintenance_work_mem</c> PostgreSQL 17 accepts on Windows, in kB (#3909), one kB under 2 GB. Measured on 17.10, where
+    /// <c>2048MB</c> is FATAL ("2097152 kB is outside the valid range"). PostgreSQL 18 accepts 2048 MB.
     /// </summary>
     internal const long LegacyMaintenanceWorkMemMaxKb = 2097151;
 
@@ -1415,10 +905,8 @@ public sealed class DarlingManagedPostgres
     internal const string MaintenanceWorkMemSetting = "maintenance_work_mem";
 
     /// <summary>
-    /// A <c>maintenance_work_mem</c> value as <see cref="ReadConfAssignments"/> returns it (quotes and comment
-    /// already stripped), in kB: <c>2048MB</c>, <c>2GB</c>, <c>65536</c> (no unit means kB, the parameter's
-    /// base unit), with or without a space before the unit. Null for anything else, which the caller leaves
-    /// alone rather than guessing at. Pure.
+    /// A <c>maintenance_work_mem</c> value as <see cref="ReadConfAssignments"/> returns it (quotes and comment stripped), in kB: <c>2048MB</c>,
+    /// <c>2GB</c>, <c>65536</c> (no unit means kB), with or without a space before the unit. Null for anything else, which the caller leaves alone. Pure.
     /// </summary>
     internal static long? ParseMaintenanceWorkMemKb(string? value)
     {
@@ -1451,9 +939,8 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Whether the value in force would stop PostgreSQL 17 or earlier from starting (#3909): the major is known
-    /// and at most 17, and the value is over <see cref="LegacyMaintenanceWorkMemMaxKb"/>. An unknown major or an
-    /// unparsable value is left alone. Pure.
+    /// Whether the value in force would stop PostgreSQL 17 or earlier from starting (#3909): the major is known and at most 17, and the value is
+    /// over <see cref="LegacyMaintenanceWorkMemMaxKb"/>. An unknown major or unparsable value is left alone. Pure.
     /// </summary>
     internal static bool NeedsLegacyMaintenanceWorkMemCap(int? dataMajor, string? effectiveValue)
     {
@@ -1467,11 +954,9 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The <c>maintenance_work_mem</c> assignment a v14 block has to follow in this data directory, or null
-    /// when none is needed (#3909). It is the assignment in force, read the way PostgreSQL reads it:
-    /// postgresql.conf with its includes, then postgresql.auto.conf. An over-limit value set by
-    /// <c>ALTER SYSTEM</c> is in postgresql.auto.conf, which the server reads after postgresql.conf, so no
-    /// appended block can override it. That case is logged at Critical with the fix, and returns null.
+    /// The <c>maintenance_work_mem</c> assignment a v14 block has to follow in this data directory, or null when none is needed (#3909), read as
+    /// PostgreSQL reads it: postgresql.conf with includes, then postgresql.auto.conf. An over-limit <c>ALTER SYSTEM</c> value cannot be overridden by
+    /// an appended block, so that case is logged at Critical with the fix and returns null.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private ConfAssignment? FindLegacyMaintenanceWorkMemOverLimit(string dataDirectory)
@@ -1508,9 +993,8 @@ public sealed class DarlingManagedPostgres
             overLimit.Value, overLimit.File, overLimit.Line, LegacyMaintenanceWorkMemMaxKb, MaintenanceWorkMemCapMb);
 
     /// <summary>
-    /// The v14 block (#3909): one <c>maintenance_work_mem</c> line at the cap, appended after whatever
-    /// assignment is over PostgreSQL 17's limit so it becomes the last occurrence. See
-    /// <see cref="ConfMarkerV14"/> for when it is written.
+    /// The v14 block (#3909): one <c>maintenance_work_mem</c> line at the cap, appended after the over-limit assignment so it becomes the last
+    /// occurrence. See <see cref="ConfMarkerV14"/> for when it is written.
     /// </summary>
     internal static string BuildLegacyMaintenanceWorkMemCapConfAppend()
     {
@@ -1522,18 +1006,13 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Makes a PostgreSQL 17 (or earlier) data directory's conf one its server will open (#3909), before
-    /// anything starts that server: the store upgrade's old-cluster start, a reverted upgrade's restart, or a
-    /// plain start of a store still on 17. A 17 conf reaches an over-limit value because the v3/v7/v8 blocks
-    /// derived 2048 MB on hosts with 40 GB of RAM or more until this change, and they are written to whatever
-    /// data directory the service is running. Once that happened after a reverted upgrade, every start failed,
-    /// and a later release could not upgrade the store either, because its first step starts the old cluster.
+    /// Makes a PostgreSQL 17 (or earlier) data directory's conf one its server will open (#3909), before anything starts that server. The
+    /// v3/v7/v8 blocks derived 2048 MB on hosts with 40 GB of RAM or more, and after a reverted upgrade every start failed and a later release
+    /// could not upgrade the store, because its first step starts the old cluster.
     ///
-    /// <para>The fix has to be in the file. A <c>-c maintenance_work_mem=...</c> on the command line does not
-    /// help: measured on 17.10, the server still validates the file's value and refuses to start. Appending a
-    /// later assignment does help, because PostgreSQL uses only the last occurrence. Never throws: the files
-    /// are only read and appended to, and an I/O failure leaves the store failing the way it already would
-    /// have, with a warning explaining why.</para>
+    /// <para>The fix has to be in the file: a <c>-c maintenance_work_mem=...</c> on the command line does not help (measured on 17.10, the
+    /// server still validates the file's value). A later assignment does. Never throws: an I/O failure leaves the store failing as it already
+    /// would, with a warning.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal void HealLegacyMaintenanceWorkMem(string dataDirectory)
@@ -1555,39 +1034,23 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v8 fingerprint line for a given set of derivation inputs (#2845) — RAM and the hypertable
-    /// count, the two quantities every setting this block emits is a function of. Formatted invariantly so
-    /// the comparison is a plain ordinal string match on a machine with any locale.
+    /// The v8 fingerprint line (#2845): RAM and the hypertable count, which every setting in the block is a function of. Invariant formatting
+    /// makes the comparison an ordinal match under any locale.
     ///
-    /// <para>RAM is normalised through the same non-positive fallback <see cref="DeriveMemorySettings"/>
-    /// applies, so a zero reading fingerprints as the 4 GB value it would actually have derived under. Note
-    /// that normalisation is NOT what makes the fingerprint stable across a failed read, and must not be
-    /// relied on for it: <see cref="GetTotalPhysicalMemoryBytes"/> falls back to a LIVE GC figure before it
-    /// reaches that sentinel, so a failed read arrives here as a varying positive number this guard cannot
-    /// see. Stability comes from <see cref="ShouldAppendHardwareSizing"/> refusing to act at all without an
-    /// authoritative reading.</para>
+    /// <para>Stability across a failed RAM read does not come from the <see cref="DeriveMemorySettings"/> fallback:
+    /// <see cref="GetTotalPhysicalMemoryBytes"/> falls back to a live GC figure first, a varying positive number that guard cannot see.
+    /// <see cref="ShouldAppendHardwareSizing"/> refusing to act without an authoritative reading provides it.</para>
     /// </summary>
     internal static string BuildHardwareFingerprint(long totalPhysicalMemoryBytes, int hypertableCount)
         => FormattableString.Invariant(
             $"{ConfHardwareFingerprintPrefix}ram_mb={QuantizeRam(totalPhysicalMemoryBytes) / (1024L * 1024L)} hypertables={hypertableCount}");
 
     /// <summary>
-    /// Rounds a raw RAM reading to the nearest GB for the v8 path (#2845 review), and is applied to BOTH
-    /// the fingerprint and the derivation so a block is exactly reproducible from the fingerprint above it.
+    /// Rounds a raw RAM reading to the nearest GB for the v8 path (#2845), for both the fingerprint and the derivation so a block is
+    /// reproducible from its fingerprint.
     ///
-    /// <para><b>Why quantize.</b> The fingerprint is an exact comparison and v8 runs on EVERY start, so any
-    /// jitter in the reported total reads as a hardware change: a fresh block appended per restart, seven
-    /// lines of postgresql.conf growth each time, forever. <c>ullTotalPhys</c> is not guaranteed
-    /// bit-identical across reboots — a balloon/Dynamic-Memory guest can report a different current total
-    /// with no operator resize — and these ARE cloud VMs. The fleet's own readings already show the total is
-    /// not a round number (31.5 GB on a nominally 32 GB host, firmware reservation), which is the same class
-    /// of wobble one size larger. Rounding also recovers the NOMINAL size the sizing formulas conceptually
-    /// want, rather than the slightly-short figure the OS reports.</para>
-    ///
-    /// <para>A GB is the right granularity because it is far above any plausible reporting jitter and far
-    /// below any real resize — the smallest step this class can be resized by is 4 -> 8 GB. It applies to the
-    /// v8 path ONLY: v3/v5/v7 keep deriving from the raw reading exactly as before, so this cannot shift a
-    /// value on a store that never reaches v8.</para>
+    /// <para>The fingerprint is an exact comparison and v8 runs on every start, so jitter in the reported total (ballooning guests, firmware
+    /// reservation making a 32 GB host report 31.5 GB) would append a block per restart. v3/v5/v7 derive from the raw reading.</para>
     /// </summary>
     internal static long QuantizeRam(long totalPhysicalMemoryBytes)
     {
@@ -1597,11 +1060,9 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// #5716: the lowest and highest raw readings (bytes, inclusive) that <see cref="QuantizeRam"/> maps to the SAME
-    /// quantized size as <paramref name="totalPhysicalMemoryBytes"/> — "no hardware change" as the v8 fingerprint
-    /// defines it. It is half a GB either side of the quantized value, because that is the rounding
-    /// <see cref="QuantizeRam"/> does; the rule lives here and nowhere else. The lowest end is 1 byte at the very
-    /// bottom, where the quantized size is 0.
+    /// #5716: the lowest and highest raw readings (bytes, inclusive) that <see cref="QuantizeRam"/> maps to the same size as
+    /// <paramref name="totalPhysicalMemoryBytes"/>, which is "no hardware change" for the v8 fingerprint. The lowest end is 1 byte at the bottom,
+    /// where the quantized size is 0.
     /// </summary>
     internal static (long LowestBytes, long HighestBytes) QuantizedRamBucket(long totalPhysicalMemoryBytes)
     {
@@ -1611,24 +1072,16 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// True when the MOST RECENT fingerprint in the conf matches the current hardware — the test that
-    /// decides whether <see cref="BuildHardwareSizingConfAppend"/> needs to run (#2845).
-    ///
-    /// <para>Deliberately NOT <c>conf.Contains(fingerprint)</c>. postgresql.conf takes the LAST occurrence
-    /// of a setting, so what is in force is whatever the newest block said. A host resized 16 -> 32 -> 16 GB
-    /// would, under a Contains test, find its original 16 GB fingerprint still present and skip — leaving
-    /// the 32 GB block as the last occurrence and therefore still in force on a box that no longer has
-    /// 32 GB. Comparing only the last fingerprint makes the check ask the question that matches the file's
-    /// own semantics, and is what lets this converge instead of latching.</para>
+    /// True when the most recent fingerprint in the conf matches the current hardware (#2845). Not <c>conf.Contains(fingerprint)</c>:
+    /// postgresql.conf takes the last occurrence, so a host resized 16 to 32 to 16 GB would find its original fingerprint and leave the 32 GB
+    /// block in force.
     /// </summary>
     internal static bool ConfHasCurrentHardwareFingerprint(string conf, string expectedFingerprint)
         => LastLineWithPrefixEquals(conf, ConfHardwareFingerprintPrefix, expectedFingerprint);
 
     /// <summary>
-    /// Whether the LAST line in <paramref name="conf"/> that starts with <paramref name="prefix"/> is exactly
-    /// <paramref name="expectedLine"/> — the one comparison both every-start heals share (v8's fingerprint,
-    /// v12's stamp; #3802 extracted it so the two cannot drift in what "current" means). Last, not any: see
-    /// <see cref="ConfHasCurrentHardwareFingerprint"/> for why a Contains test latches on a stale block.
+    /// Whether the last line in <paramref name="conf"/> starting with <paramref name="prefix"/> is exactly <paramref name="expectedLine"/>, the
+    /// comparison v8's fingerprint and v12's stamp share (#3802). Last, not any: see <see cref="ConfHasCurrentHardwareFingerprint"/>.
     /// </summary>
     private static bool LastLineWithPrefixEquals(string conf, string prefix, string expectedLine)
     {
@@ -1644,34 +1097,18 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Whether the v8 block should be appended on this start (#2845; the second and third conditions are
-    /// #4207's heal for a store resized BEFORE that fix shipped) — the whole decision as one pure function
-    /// so the property can be pinned without a data directory.
+    /// Whether the v8 block should be appended on this start (#2845, #4207), pure so it can be pinned without a data directory.
     ///
-    /// <para>The RAM reading must be authoritative for ANY of the three conditions below to act — checked
-    /// first, and short-circuiting the rest. A non-authoritative reading is not evidence that the hardware
-    /// is unchanged, it is the absence of evidence either way — and re-deriving production sizing from a
-    /// number we could not read is worse than leaving the last good block in force. It also stops a
-    /// flapping Win32 call from minting a novel fingerprint on every blip and appending a block each time,
-    /// which a value-only guard cannot do because the fallback it would guard against is a live, varying
-    /// quantity rather than a fixed sentinel.</para>
+    /// <para>The RAM reading must be authoritative, checked first: re-deriving sizing from a number we could not read is worse than leaving the
+    /// last good block in force, and a flapping Win32 call would otherwise mint a new fingerprint on every blip.</para>
     ///
-    /// <para><b>Given an authoritative reading, any of three conditions triggers a heal:</b></para>
+    /// <para>Given an authoritative reading, any of these triggers a heal:</para>
     /// <list type="bullet">
-    /// <item>the newest fingerprint in the conf does not match today's inputs (#2845's original condition —
-    /// a genuine hardware or hypertable-count change).</item>
-    /// <item>the conf holds MORE THAN ONE v8 block (<see cref="FindHardwareSizingBlockSpans"/>). #4225 made
-    /// a fingerprint change collapse to a single rewritten block, but a store that had already accumulated
-    /// duplicates before that fix shipped has no fingerprint change left to trigger on — its newest
-    /// fingerprint already matches, so the first condition alone would leave the duplicates in place
-    /// forever.</item>
-    /// <item>the newest block's content does not match what THIS BUILD would write for those same inputs
-    /// (<see cref="NewestHardwareSizingBlockIsCurrent"/>), even though its fingerprint line matches. A block
-    /// written by an older build — before <c>work_mem</c> rejoined this list in #4207 — fingerprints as
-    /// "current" for its RAM and hypertable count, because the fingerprint encodes only those two inputs,
-    /// never the formula version that turned them into settings. Without this condition, that store would
-    /// never re-derive: nothing about its hardware ever changes again, so the first condition never fires
-    /// either.</item>
+    /// <item>the newest fingerprint does not match today's inputs.</item>
+    /// <item>the conf holds more than one v8 block (<see cref="FindHardwareSizingBlockSpans"/>), since #4225 stopped new duplicates but a store
+    /// that already has them has a matching newest fingerprint.</item>
+    /// <item>the newest block differs from what this build would write (<see cref="NewestHardwareSizingBlockIsCurrent"/>), since the fingerprint
+    /// holds only RAM and hypertable count, never the formula version (#4207).</item>
     /// </list>
     /// </summary>
     internal static bool ShouldAppendHardwareSizing(
@@ -1682,20 +1119,11 @@ public sealed class DarlingManagedPostgres
                 || !NewestHardwareSizingBlockIsCurrent(conf, expectedBlockAppend));
 
     /// <summary>
-    /// True when the LAST v8 block in <paramref name="conf"/> is, line for line, the text
-    /// <see cref="BuildHardwareSizingConfAppend"/> would write for the current inputs (#4207) — the
-    /// stale-CONTENT half of <see cref="ShouldAppendHardwareSizing"/>'s decision, checked even when the
-    /// fingerprint line itself already matches (see that method's remarks for why fingerprint-only misses a
-    /// block written by an older formula).
+    /// True when the last v8 block in <paramref name="conf"/> is, line for line, the text <see cref="BuildHardwareSizingConfAppend"/> would
+    /// write for the current inputs (#4207), checked even when the fingerprint matches. False when there is no v8 block.
     ///
-    /// <para>False when there is no v8 block at all: that reads as "not current" and defers to
-    /// <see cref="ReplaceOrAppendHardwareSizingBlock"/>'s plain-append fallback, the same v2-v7 shape as
-    /// before.</para>
-    ///
-    /// <para>Line endings are normalised before comparing. <paramref name="conf"/> can be CRLF — this file
-    /// is written and hand-edited on Windows — while every <c>Build*ConfAppend</c> in this class emits LF
-    /// only, so a byte comparison would read every CRLF conf as permanently stale and rewrite it on every
-    /// single start.</para>
+    /// <para>Line endings are normalised first: <paramref name="conf"/> can be CRLF while every <c>Build*ConfAppend</c> emits LF, so a byte
+    /// comparison would rewrite every CRLF conf on every start.</para>
     /// </summary>
     internal static bool NewestHardwareSizingBlockIsCurrent(string conf, string expectedBlockAppend)
     {
@@ -1720,66 +1148,24 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v8 hardware-sizing block (#2845): re-states the settings that are a pure function of the
-    /// HOST, at the host we are on now, and records the inputs it used so the next start can tell whether
-    /// they still hold.
+    /// The v8 hardware-sizing block (#2845): restates the settings that are a pure function of the host and records the inputs so the next
+    /// start can tell whether they still hold. It emits <c>effective_cache_size</c>, <c>maintenance_work_mem</c>, <c>work_mem</c> and the two
+    /// worker settings.
     ///
-    /// <para><b>What it emits, and why only these.</b> <c>effective_cache_size</c> is the setting the issue
-    /// was raised for — a planner hint with no allocation, found at 11.86 GB (75% of 16 GB) on hosts that
-    /// now have 31.5 GB, which biases the planner toward sequential scans on a store serving ~670k small
-    /// index lookups a day. <c>maintenance_work_mem</c> is a per-operation CEILING that PostgreSQL grows
-    /// into rather than reserves, so re-deriving it cannot overcommit. <c>work_mem</c> re-joined this list in
-    /// #4207: see the bullet below for why v3's original exclusion in #2845 does not hold up. The two worker
-    /// settings are restart-only counts of background slots that only ever grow as collectors are added, and
-    /// re-stating them is what finally makes the v2 block's "never goes stale" claim true.</para>
+    /// <para>work_mem was excluded in #2845 and #4207 showed that was wrong: the #2845 test used 512 MB, 8x the 64 MB ceiling, so it said
+    /// nothing about the ~62 MB the formula derives. Three field stores stuck at the v3 block's 31 MB after a resize had spilled 33 TB and 7 TB
+    /// to disk (<c>pg_stat_database.temp_bytes</c>). Those hosts report 33,788,809,216 bytes, which <see cref="QuantizeRam"/> rounds to 31 GB.</para>
     ///
-    /// <para><b>work_mem WAS excluded (#2845); #4207 measured why that was wrong.</b> The original argument
-    /// was that the formula would take it 31 MB -> ~63 MB at 31.5 GB and the only measurements above 31 MB on
-    /// the heaviest read were WORSE: PlanRegressionSql at default 26,565 ms, at 31 MB 25,617 ms, and at
-    /// <b>512 MB</b> 59,323 ms. That comparison never tested the value this formula actually derives — 512 MB
-    /// is 8x <see cref="DeriveMemorySettings"/>'s own 64 MB ceiling, a value nothing in this codebase would
-    /// ever write, so the regression it found says nothing about the ~63 MB case. What #2845 left unmeasured,
-    /// #4207 measured directly: three field stores stuck at the v3 block's 31 MB (16 GB-derived) after a
-    /// resize spilled <b>33 TB and 7 TB</b> of <c>pg_stat_database.temp_bytes</c> to disk since creation, on
-    /// hosts reporting 33,788,809,216 bytes — nominally "31.5 GiB", actually 31.47 GiB, which
-    /// <see cref="QuantizeRam"/> rounds DOWN to 31 GB (the 31.5 GB midpoint rounds up; this reading is half a
-    /// GB short of it) and <see cref="DeriveMemorySettings"/> turns into <b>62 MB</b>, not the round "63 MB"
-    /// the issue's own back-of-envelope RAM/512 gave for a bare 31.5 GiB. Either figure is what nothing
-    /// re-applied — the exact staleness this whole block exists to heal, just for the one setting it skipped.
-    /// The claim that
-    /// <c>work_mem</c> is "not a property of the machine" is also narrower than it reads: the formula's own
-    /// ceiling (RAM/512, clamped 16-64 MB) is deliberately modest specifically BECAUSE it is a per-connection,
-    /// per-sort cost against a machine with a fixed amount of RAM (see <see cref="DeriveMemorySettings"/>),
-    /// and a spill that costs disk I/O and wall-clock time is worse than the same query having had the RAM
-    /// its own host was sized to offer.</para>
-    ///
-    /// <para><b>What it deliberately does NOT emit, and why the omissions are the load-bearing part.</b></para>
+    /// <para>It deliberately does not emit:</para>
     /// <list type="bullet">
-    /// <item><b>shared_buffers</b> — EXCLUDED STRUCTURALLY, not by relying on the formula's cap. The 1 GB
-    ///   cap is the Windows error-487 mitigation (#1559, pgsql-bugs BUG #14050 / #18954): larger segments
-    ///   exacerbate <c>could not reserve shared memory region</c> when every backend re-reserves at the
-    ///   postmaster's base address, and that condition is LIVE on this fleet (measured 2026-09-03: use2
-    ///   112-205/day, use1 36-70, pgmon 4-34, with zero <c>could not fork</c> — the retry path is holding,
-    ///   which is precisely the margin a bigger segment would spend). min(25% RAM, 1 GB) is already 1 GB on
-    ///   any host above 4 GB, so a hardware change cannot move it and emitting it would buy nothing. The
-    ///   reason to leave it out is the FUTURE one: if the cap is ever raised deliberately, that is a formula
-    ///   change and belongs to a version-keyed block where it gets reviewed, not something a resize should
-    ///   silently propagate to production. work_mem has no such structural reason: nothing caps its formula
-    ///   to a value a hardware change cannot move, which is exactly why letting it go stale had a cost.</item>
-    /// <item><b>max_parallel_workers</b> — not emitted because this class has never set it; it sits at the
-    ///   PostgreSQL default of 8 regardless of core count. Deriving it from cores is a plausible want on a
-    ///   16-core host, but it is a behaviour change rather than a staleness fix, and it multiplies the
-    ///   memory story above: each parallel worker gets its OWN work_mem for its share of a node, so raising
-    ///   parallelism raises peak sort memory on exactly the query that already degrades with more of it.
-    ///   It wants its own evidence and its own PR. Note this is also why the fingerprint records RAM and
-    ///   hypertables and not cores: with nothing core-derived to re-state, a core-only change has no work
-    ///   to do, and fingerprinting it would append a block of identical values on every resize.</item>
+    /// <item><b>shared_buffers</b>: the 1 GB cap is the Windows error-487 mitigation (#1559, pgsql-bugs BUG #14050 / #18954), and a resize
+    ///   cannot move it on any host above 4 GB. Raising it is a formula change for a version-keyed block that gets reviewed, not something a
+    ///   resize should propagate.</item>
+    /// <item><b>max_parallel_workers</b>: this class never set it. Deriving it from cores is a behaviour change, and each parallel worker gets
+    ///   its own work_mem, so it raises peak sort memory. That is also why the fingerprint holds RAM and hypertables, not cores.</item>
     /// </list>
     ///
-    /// <para><b>Reload semantics.</b> <c>effective_cache_size</c>, <c>maintenance_work_mem</c> and
-    /// <c>work_mem</c> are all SIGHUP-reloadable; the two worker settings are restart-only. The append runs
-    /// before <c>pg_ctl start</c> on a service-owned start, so in practice the whole block takes effect on
-    /// that very start — the same story as v3 and v7.</para>
+    /// <para>The worker settings are restart-only, but the append runs before <c>pg_ctl start</c>, so the whole block applies on that start.</para>
     /// </summary>
     internal static string BuildHardwareSizingConfAppend(long totalPhysicalMemoryBytes, int hypertableCount)
     {
@@ -1799,30 +1185,15 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The [start, end) span of the v8 block whose marker begins at <paramref name="markerStart"/>: from the
-    /// marker line through the last content line before the next blank line, or end of file (#4207).
+    /// The [start, end) span of the v8 block whose marker begins at <paramref name="markerStart"/>: from the marker line through the last content
+    /// line before the next blank line, or end of file (#4207).
     ///
-    /// <para><b>Why this is the rule, when the marker carries no end sentinel of its own</b> (unlike the
-    /// begin/end pair <see cref="ReconcilePgHba"/> replaces between). <see cref="BuildHardwareSizingConfAppend"/>,
-    /// like every <c>Build*ConfAppend</c> in this file, writes its block as ONE leading blank line — the
-    /// separator from whatever came before, itself OUTSIDE the block — followed by the marker and then
-    /// content lines with NO blank line between them. So the first blank line found after the marker is
-    /// always the start of what follows: either the next block's own leading separator, or trailing
-    /// whitespace at end of file. That holds for a v8 block written by ANY version of the builder, past or
-    /// future, not only today's line count — a setting added to or removed from the block moves where the
-    /// next blank line falls without this rule having to change.</para>
+    /// <para>The marker has no end sentinel. Every <c>Build*ConfAppend</c> writes one leading blank line, then the marker and content lines with
+    /// no blank line between, so the first blank line after the marker starts what follows.</para>
     ///
-    /// <para><b>Known edge case.</b> An operator line spliced in directly after a v8 block's last setting
-    /// line, with NO blank line of its own before it, reads as more content of that block rather than as
-    /// something outside it — every block this codebase writes is blank-line-separated from what follows
-    /// (each <c>Build*ConfAppend</c> begins with its own leading blank line), so this only bites a hand edit
-    /// that does not follow that convention. <c>ALTER SYSTEM</c> (postgresql.auto.conf) is unaffected either
-    /// way, since this function never reads that file.</para>
+    /// <para>Known edge: an operator line spliced directly after the block's last setting reads as part of the block.</para>
     /// </summary>
-    /// <remarks>Internal, not private (#4214): the body never mentions v8 specifically — it walks from a
-    /// marker line to the next blank line or EOF, which is the same shape every <c>Build*ConfAppend</c> in
-    /// this class writes. The host-profile check's generic managed-block scan reuses this exact walk for
-    /// EVERY marker rather than re-implementing it, so the two cannot drift on what "a block's span" means.</remarks>
+    /// <remarks>Internal (#4214): the host-profile check's managed-block scan reuses this walk for every marker.</remarks>
     internal static int FindHardwareSizingBlockEnd(string conf, int markerStart)
     {
         var cursor = conf.IndexOf('\n', markerStart);
@@ -1853,11 +1224,8 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Every v8 block's [start, end) span in <paramref name="conf"/>, in file order — file order being
-    /// append order, so the first span is also the chronologically first block (#4207). On each of the three
-    /// field stores this returns three spans, one per fingerprint change since the store's creation, because
-    /// the prior code appended a fresh block on every change instead of replacing the one it superseded.
-    /// <see cref="ReplaceOrAppendHardwareSizingBlock"/> is what collapses them.
+    /// Every v8 block's [start, end) span in <paramref name="conf"/>, in file order, which is append order (#4207). Stores that appended on every
+    /// fingerprint change hold several. <see cref="ReplaceOrAppendHardwareSizingBlock"/> collapses them.
     /// </summary>
     internal static List<(int Start, int End)> FindHardwareSizingBlockSpans(string conf)
     {
@@ -1889,29 +1257,15 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Collapses however many v8 blocks <paramref name="conf"/> carries into exactly one, at the position of
-    /// the FIRST (#4207). Every block after the first is a leftover from the append-not-replace bug — a
-    /// stale copy the code once left behind on every fingerprint change — and is removed outright; the first
-    /// is rewritten in place with <paramref name="newBlockAppend"/>'s content (the same string
-    /// <see cref="BuildHardwareSizingConfAppend"/> returns for a plain append, leading blank line included).
-    /// No v8 block at all falls back to a plain append — the v2-v7 shape — so a cluster's first v8 write is
-    /// unchanged.
+    /// Collapses the v8 blocks in <paramref name="conf"/> into exactly one, at the position of the first (#4207), rewritten with
+    /// <paramref name="newBlockAppend"/> (what <see cref="BuildHardwareSizingConfAppend"/> returns, leading blank line included). With no v8
+    /// block it plain-appends.
     ///
-    /// <para>Nothing outside a v8 span is touched, INCLUDING the blank line that separates one block from the
-    /// next: that separator is not part of either block under <see cref="FindHardwareSizingBlockEnd"/>'s
-    /// rule, so removing a duplicate can leave a doubled blank line where three blocks once stood. That is
-    /// cosmetic — PostgreSQL ignores blank lines — and the alternative (also consuming the separator) would
-    /// touch a byte that is provably not part of any v8 block, which the pin on this function
-    /// (<c>ReplaceOrAppendHardwareSizingBlock_LinesOutsideBlocks_AreByteIdenticalAfterRewrite</c>) forbids.</para>
+    /// <para>Nothing outside a v8 span is touched, so removing a duplicate can leave a doubled blank line, which is cosmetic. The pin
+    /// <c>ReplaceOrAppendHardwareSizingBlock_LinesOutsideBlocks_AreByteIdenticalAfterRewrite</c> forbids touching those bytes.</para>
     ///
-    /// <para><b>Why rewriting the FIRST block's position, not the last, keeps manual overrides winning
-    /// exactly as before.</b> postgresql.conf takes the LAST occurrence of a setting, so what decides a
-    /// manual edit's fate is only ITS position relative to wherever the v8 lines end up — and collapsing can
-    /// only move that position EARLIER in the file (to the first block) or leave it unchanged (already one
-    /// block), never later. An edit that already sat after every v8 block still sits after the single
-    /// survivor; an edit that already lost to a later v8 block was losing before this function ever ran, for
-    /// the same reason. <c>ALTER SYSTEM</c> values in <c>postgresql.auto.conf</c> are unaffected either way —
-    /// that file is read after postgresql.conf in its entirety and outranks anything this function does.</para>
+    /// <para>Keeping the first block's position preserves manual overrides: postgresql.conf takes the last occurrence, and collapsing only
+    /// moves v8 lines earlier or leaves them. <c>ALTER SYSTEM</c> values outrank all of it.</para>
     /// </summary>
     internal static string ReplaceOrAppendHardwareSizingBlock(string conf, string newBlockAppend)
     {
@@ -1947,9 +1301,8 @@ public sealed class DarlingManagedPostgres
     /* ===================== v9 session time zone ===================== */
 
     /// <summary>
-    /// The v9 block: pin the cluster's session <c>timezone</c> to UTC. See <see cref="ConfMarkerV9"/> for
-    /// why, and for what this deliberately does not cover. Appended last and carrying no fingerprint line,
-    /// so the v8 staleness check's invariant about what it reads is untouched.
+    /// The v9 block: pin the cluster's session <c>timezone</c> to UTC (see <see cref="ConfMarkerV9"/>). Appended last, with no fingerprint line, so
+    /// the v8 staleness check's invariant is untouched.
     /// </summary>
     public static string BuildTimeZoneConfAppend()
     {
@@ -1963,11 +1316,8 @@ public sealed class DarlingManagedPostgres
     /* ===================== v10 message locale ===================== */
 
     /// <summary>
-    /// The v10 block: pin the cluster's <c>lc_messages</c> to <c>C</c> so the server writes its messages, and
-    /// the severity label that <see cref="StoreLogClassifier"/> anchors on, untranslated. See
-    /// <see cref="ConfMarkerV10"/> for why, why <c>C</c> and not a named English locale, and what this
-    /// deliberately does not pin. Carries no fingerprint line, so the v8 staleness check's invariant about
-    /// what it reads is untouched.
+    /// The v10 block: pin <c>lc_messages</c> to <c>C</c> so the server and the severity label <see cref="StoreLogClassifier"/> anchors on are
+    /// untranslated (see <see cref="ConfMarkerV10"/>). No fingerprint line, so the v8 staleness check is untouched.
     /// </summary>
     public static string BuildMessageLocaleConfAppend()
     {
@@ -1981,12 +1331,8 @@ public sealed class DarlingManagedPostgres
     /* ===================== v11 job execution logging ===================== */
 
     /// <summary>
-    /// The v11 block: turn <c>timescaledb.enable_job_execution_logging</c> on so
-    /// <c>timescaledb_information.job_history</c> records one row per background-job run. This is the
-    /// setting #1681 put in the v1 block, where its marker guard meant it could only ever reach a fresh
-    /// initdb — see <see cref="ConfMarkerV11"/> for the two-store measurement, why the fix is a new marker
-    /// rather than a looser match on v1, what a heal does and does not recover, and the reload semantics.
-    /// Carries no fingerprint line, so the v8 staleness check's invariant about what it reads is untouched.
+    /// The v11 block: turns <c>timescaledb.enable_job_execution_logging</c> on (see <see cref="ConfMarkerV11"/> for why it has its own
+    /// marker). No fingerprint line, so the v8 staleness check is untouched.
     /// </summary>
     public static string BuildJobExecutionLoggingConfAppend()
     {
@@ -2019,10 +1365,8 @@ public sealed class DarlingManagedPostgres
     internal const int MaxConfIncludeDepth = 10;
 
     /// <summary>
-    /// The v13 block (#3899): <c>shared_preload_libraries</c> re-stated as the effective list plus
-    /// <see cref="StatementStatisticsLibrary"/>, and <c>pg_stat_statements.track_utility = off</c>. See
-    /// <see cref="ConfMarkerV13"/> for why the list is merged rather than written, and why utility tracking
-    /// must be off. Carries no fingerprint or stamp line, so neither every-start check reads it.
+    /// The v13 block (#3899): <c>shared_preload_libraries</c> restated as the effective list plus <see cref="StatementStatisticsLibrary"/>, and
+    /// <c>pg_stat_statements.track_utility = off</c> (see <see cref="ConfMarkerV13"/>). No fingerprint or stamp line, so neither every-start check reads it.
     /// </summary>
     public static string BuildStatementStatisticsConfAppend(string? effectivePreloadList)
     {
@@ -2037,9 +1381,8 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The effective preload list plus <see cref="StatementStatisticsLibrary"/>, order and spelling preserved,
-    /// duplicates dropped, in the conf-file form (<see cref="FormatPreloadList"/>). An absent or empty list
-    /// merges from <see cref="TimescaleLibrary"/> rather than from nothing: on a fresh cluster the only active
+    /// The effective preload list plus <see cref="StatementStatisticsLibrary"/>, order and spelling kept, duplicates dropped, in conf-file form
+    /// (<see cref="FormatPreloadList"/>). An absent or empty list merges from <see cref="TimescaleLibrary"/>: on a fresh cluster the only active
     /// assignment is v1's, and a merge that lost it would stop the store loading TimescaleDB.
     /// </summary>
     internal static string MergePreloadLibraries(string? effectivePreloadList) =>
@@ -2056,10 +1399,8 @@ public sealed class DarlingManagedPostgres
         MergePreloadLibraryNames(effectivePreloadList, StatementStatisticsLibrary);
 
     /// <summary>
-    /// The one merge: the effective list plus each of <paramref name="requiredLibraries"/> not already in it
-    /// (compared without regard to case), appended in the order given. The list never shrinks, and order and
-    /// spelling are kept. v13 asks for <see cref="StatementStatisticsLibrary"/>; v18 asks for it and
-    /// <see cref="AutoExplainLibrary"/>.
+    /// The one merge: the effective list plus each of <paramref name="requiredLibraries"/> not already in it (case-insensitive), appended in the
+    /// order given. The list never shrinks, and order and spelling are kept.
     /// </summary>
     internal static List<string> MergePreloadLibraryNames(string? effectivePreloadList, params string[] requiredLibraries)
     {
@@ -2081,13 +1422,10 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// A <c>shared_preload_libraries</c> value as its library names, read the way PostgreSQL's own
-    /// <c>SplitDirectoriesString</c> reads it: comma-separated, an unquoted name trimmed, a double-quoted name
-    /// taken whole (commas included, <c>""</c> an escaped quote), no case folding. Blanks and case-insensitive
-    /// duplicates are dropped. The quoted form matters because it is how <c>ALTER SYSTEM</c> stores a name it
-    /// had to quote, including the one-literal mistake (<c>'"timescaledb,pg_stat_statements"'</c> is ONE
-    /// library name, which PostgreSQL cannot load); splitting it on its commas, as the first version did, hid
-    /// exactly that mistake.
+    /// A <c>shared_preload_libraries</c> value as library names, read as PostgreSQL's <c>SplitDirectoriesString</c> does: comma-separated,
+    /// unquoted names trimmed, a double-quoted name taken whole (<c>""</c> an escaped quote), no case folding. Blanks and case-insensitive
+    /// duplicates are dropped. The one-literal mistake (<c>'"timescaledb,pg_stat_statements"'</c> is one library name PostgreSQL cannot load)
+    /// must stay visible, so this does not split on commas inside quotes.
     /// </summary>
     internal static List<string> ParsePreloadList(string? preloadList)
     {
@@ -2162,20 +1500,16 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// A value as the inside of a postgresql.conf single-quoted string: a backslash and a quote each escaped,
-    /// the two characters the conf file's own string syntax treats specially (<c>DeescapeQuotedString</c>
-    /// reads <c>\\</c> as one backslash). A library path such as <c>C:\libs\x</c> would otherwise come back as
-    /// <c>C:libsx</c> (#3915's review).
+    /// A value as the inside of a postgresql.conf single-quoted string: backslash and quote each escaped, the two characters the conf syntax treats
+    /// specially (<c>DeescapeQuotedString</c> reads <c>\\</c> as one backslash). Otherwise <c>C:\libs\x</c> would come back as <c>C:libsx</c> (#3915).
     /// </summary>
     internal static string EscapeConfValue(string value) =>
         value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether PostgreSQL itself accepts <paramref name="preloadList"/> as a list, by <c>SplitDirectoriesString</c>'s
-    /// rules: empty is a valid list of nothing; otherwise every element is a non-empty unquoted name or a
-    /// closed double-quoted one, separated by commas, with nothing else between. PostgreSQL loads NOTHING from
-    /// a list it rejects (it logs "invalid list syntax" at LOG and carries on), TimescaleDB included, which is
-    /// why the coverage check reports it (#3915's review: a trailing comma read as fine here).
+    /// Whether PostgreSQL accepts <paramref name="preloadList"/> as a list, by <c>SplitDirectoriesString</c>'s rules: empty is valid, otherwise
+    /// every element is a non-empty unquoted name or a closed double-quoted one. PostgreSQL loads nothing from a rejected list, TimescaleDB
+    /// included (#3915: a trailing comma read as fine).
     /// </summary>
     internal static bool IsValidPreloadList(string? preloadList)
     {
@@ -2266,20 +1600,17 @@ public sealed class DarlingManagedPostgres
                 : library));
 
     /// <summary>
-    /// Library names as the right-hand side of <c>ALTER SYSTEM SET shared_preload_libraries = ...</c>: ONE
-    /// single-quoted literal per library, comma-separated. The setting is <c>GUC_LIST_QUOTE</c>, so a single
-    /// literal holding the whole list is stored as one library name and the store will not start again
-    /// (reproduced on 18.4 by #3904's review, which caught the first version's warning advising exactly that).
+    /// Library names as the right-hand side of <c>ALTER SYSTEM SET shared_preload_libraries = ...</c>: one single-quoted literal per library.
+    /// The setting is <c>GUC_LIST_QUOTE</c>, so one literal holding the whole list is stored as one library name and the store will not
+    /// start (reproduced on 18.4, #3904).
     /// </summary>
     internal static string FormatAlterSystemPreloadList(IEnumerable<string> libraries) =>
         string.Join(", ", libraries.Select(library => "'" + library.Replace("'", "''", StringComparison.Ordinal) + "'"));
 
     /// <summary>
-    /// Every assignment line in postgresql.conf-format text, in order, as PostgreSQL reads it: its 1-based line,
-    /// its name and its value. Commented and blank lines are skipped, the <c>=</c> is optional (PostgreSQL
-    /// accepts <c>name value</c>), a quoted value is de-escaped the server's way (<see cref="ParseConfValue"/>)
-    /// and an unquoted one ends at whitespace or a trailing comment. Include directives come back as ordinary
-    /// assignments; <see cref="ReadConfAssignments"/> is what follows them.
+    /// Every assignment line in postgresql.conf-format text, in order, as PostgreSQL reads it: 1-based line, name, value. Commented and blank
+    /// lines are skipped, the <c>=</c> is optional, and a quoted value is de-escaped the server's way (<see cref="ParseConfValue"/>). Include
+    /// directives come back as ordinary assignments (<see cref="ReadConfAssignments"/> follows them).
     /// </summary>
     internal static IEnumerable<(int Line, string Name, string Value)> ParseConfText(string? confText)
     {
@@ -2304,18 +1635,13 @@ public sealed class DarlingManagedPostgres
     internal readonly record struct ConfAssignment(string File, int Line, string Value);
 
     /// <summary>
-    /// Every active assignment of <paramref name="name"/> reachable from <paramref name="confPath"/>, in the order
-    /// PostgreSQL processes them, so the LAST is the one in force (before <c>postgresql.auto.conf</c>, which is
-    /// read after all of it). Follows <c>include</c>, <c>include_if_exists</c> and <c>include_dir</c> the way
-    /// the server does: a relative path resolves against the including file's directory, a directory
-    /// contributes its <c>*.conf</c> files not starting with a dot in name order, and nesting stops at
-    /// <see cref="MaxConfIncludeDepth"/>. A file that cannot be read contributes nothing (a missing
-    /// <c>include</c> stops the server itself, which is not this reader's to report).
+    /// Every active assignment of <paramref name="name"/> reachable from <paramref name="confPath"/>, in the order PostgreSQL processes them, so
+    /// the last is in force (before <c>postgresql.auto.conf</c>, read after all of it). Follows <c>include</c>, <c>include_if_exists</c> and
+    /// <c>include_dir</c> as the server does (a directory contributes its <c>*.conf</c> files in name order) and stops at
+    /// <see cref="MaxConfIncludeDepth"/>. An unreadable file contributes nothing.
     ///
-    /// <para>Why includes are followed (#3904's review): the v13 block is appended at the END of
-    /// postgresql.conf, after every include above it, so a preload list an operator set in an included file is
-    /// one the block replaces. Merging from postgresql.conf's own text alone would drop that operator's
-    /// libraries without a word.</para>
+    /// <para>Includes are followed because the v13 block is appended after every include, so a list set in an included file is replaced by
+    /// the block, and merging from postgresql.conf's own text would drop those libraries silently (#3904).</para>
     /// </summary>
     internal static List<ConfAssignment> ReadConfAssignments(string confPath, string name)
     {
@@ -2451,11 +1777,9 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// One value as the conf file's lexer and <c>DeescapeQuotedString</c> read it: an unquoted value ends at
-    /// whitespace or a comment; a quoted one ends at its closing quote, with <c>''</c> a quote and a backslash
-    /// escaping the next character (<c>\b \f \n \r \t</c>, up to three octal digits, and anything else, a
-    /// backslash and a quote included, as itself). The first version read <c>\\'</c> as an escaped quote and ran
-    /// a value ending in a backslash, such as an include directory, on to the end of the line (#3915's review).
+    /// One value as the conf lexer and <c>DeescapeQuotedString</c> read it: an unquoted value ends at whitespace or a comment, a quoted one at
+    /// its closing quote, with <c>''</c> a quote and a backslash escaping the next character. A value ending in a backslash, such as an include
+    /// directory, must not read <c>\\'</c> as an escaped quote and run on to the end of the line (#3915).
     /// </summary>
     private static string ParseConfValue(string text)
     {
@@ -2530,28 +1854,19 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v13 every-start check (#3899): which <c>shared_preload_libraries</c> assignment is IN FORCE, across
-    /// postgresql.conf with its includes and then <c>postgresql.auto.conf</c> (read last, so an
-    /// <c>ALTER SYSTEM</c> override wins), and whether it still loads what it should. Changes nothing, the v12
-    /// precedent: neither file is edited here. Four outcomes are logged, each with its exact fix:
+    /// The v13 every-start check (#3899): which <c>shared_preload_libraries</c> assignment is in force, across postgresql.conf with its includes and
+    /// then <c>postgresql.auto.conf</c> (an <c>ALTER SYSTEM</c> override wins), and whether it still loads what it should. Edits neither file.
+    /// Each outcome is logged with its exact fix:
     /// <list type="bullet">
-    /// <item><description>The list in force is not a list PostgreSQL accepts (<see cref="IsValidPreloadList"/>,
-    /// a trailing comma say): the server loads nothing from it, TimescaleDB included. An Error.</description></item>
-    /// <item><description>The list in force names a library holding a comma: the one-literal <c>ALTER SYSTEM</c>
-    /// mistake, stored as ONE name PostgreSQL cannot load, so the store will not start. An Error, and a remedy
-    /// that works on a store that is down.</description></item>
-    /// <item><description>The list in force lacks <see cref="StatementStatisticsLibrary"/>: an <c>ALTER SYSTEM</c>
-    /// override, or an assignment an operator put after the v13 block, and the store records no statement
-    /// statistics until it names the library.</description></item>
-    /// <item><description>A library named by an EARLIER assignment is missing from the one in force. The v13
-    /// block restated the list once, when it was appended, so an operator who later adds a library to an earlier
-    /// line (v1's, or their own above the block) has an edit PostgreSQL ignores, because the later assignment
-    /// replaces the whole list. #3904's review found nothing said so.</description></item>
+    /// <item><description>The list is not one PostgreSQL accepts (<see cref="IsValidPreloadList"/>): the server loads nothing from it,
+    /// TimescaleDB included. An Error.</description></item>
+    /// <item><description>A library name holds a comma (the one-literal <c>ALTER SYSTEM</c> mistake), so the store will not start. An Error,
+    /// with a remedy that works on a store that is down.</description></item>
+    /// <item><description>The list lacks <see cref="StatementStatisticsLibrary"/>, so no statement statistics are recorded.</description></item>
+    /// <item><description>A library named by an earlier assignment is missing from the one in force, because the later assignment replaces
+    /// the whole list (#3904).</description></item>
     /// </list>
-    /// Since v18 (part of #5097) the "lacks the library" outcome is asked of <see cref="AutoExplainLibrary"/> as
-    /// well, with its own message; the <see cref="StatementStatisticsLibrary"/> message is unchanged and comes
-    /// first.
-    /// Never throws; a file that cannot be read contributes nothing.
+    /// Since v18 (#5097) the "lacks the library" outcome is also asked of <see cref="AutoExplainLibrary"/>. Never throws.
     /// </summary>
     internal void LogStatementStatisticsPreloadCoverage(string dataDirectory)
     {
@@ -2664,10 +1979,8 @@ public sealed class DarlingManagedPostgres
     /* ===================== v15 WAL compression (#4246) ===================== */
 
     /// <summary>
-    /// The v15 block: <c>wal_compression = lz4</c> only. See <see cref="ConfMarkerV15"/> for the measurement,
-    /// why lz4, why the checkpoint interval is held rather than shipped here, and why this deliberately does
-    /// not touch <c>max_wal_size</c>. Carries no fingerprint or stamp line, so the v8 and v12 staleness checks
-    /// are untouched by this block.
+    /// The v15 block: <c>wal_compression = lz4</c> only (see <see cref="ConfMarkerV15"/>). No fingerprint or stamp line, so the v8 and v12 checks
+    /// are untouched.
     /// </summary>
     public static string BuildWalVolumeConfAppend()
     {
@@ -2681,9 +1994,8 @@ public sealed class DarlingManagedPostgres
     /* ===================== v16 checkpoint interval (#4246) ===================== */
 
     /// <summary>
-    /// The v16 block: <c>checkpoint_timeout = 15min</c> only. See <see cref="ConfMarkerV16"/> for the trial,
-    /// the sync-bar risk, and why this deliberately does not touch <c>max_wal_size</c>. Carries no fingerprint
-    /// or stamp line, so the v8 and v12 staleness checks are untouched by this block.
+    /// The v16 block: <c>checkpoint_timeout = 15min</c> only (see <see cref="ConfMarkerV16"/>). No fingerprint or stamp line, so the v8 and v12
+    /// checks are untouched.
     /// </summary>
     public static string BuildCheckpointIntervalConfAppend()
     {
@@ -2697,11 +2009,9 @@ public sealed class DarlingManagedPostgres
     /* ===================== v18 slow-statement plans (auto_explain, part of #5097) ===================== */
 
     /// <summary>
-    /// The v18 block: <c>shared_preload_libraries</c> re-stated as the effective list plus
-    /// <see cref="StatementStatisticsLibrary"/> and <see cref="AutoExplainLibrary"/> (last), then the seven
-    /// <c>auto_explain.*</c> settings. See <see cref="ConfMarkerV18"/> for why the list is merged and why each
-    /// setting has its value. Carries no fingerprint or stamp line, so neither every-start check reads it, and
-    /// nothing in it, or in the code that writes it, restarts or reloads a running store.
+    /// The v18 block: <c>shared_preload_libraries</c> restated as the effective list plus <see cref="StatementStatisticsLibrary"/> and
+    /// <see cref="AutoExplainLibrary"/> (last), then the <c>auto_explain.*</c> settings (see <see cref="ConfMarkerV18"/>). No fingerprint or
+    /// stamp line.
     /// </summary>
     public static string BuildSlowPlanConfAppend(string? effectivePreloadList)
     {
@@ -2725,9 +2035,8 @@ public sealed class DarlingManagedPostgres
     /* ===================== v17 log line prefix ===================== */
 
     /// <summary>
-    /// The v17 block: <c>log_line_prefix = '%m [%p] %a '</c> only. See <see cref="ConfMarkerV17"/> for why
-    /// <c>%a</c>, PostgreSQL's own default, and the reader risk it carries. Carries no fingerprint or stamp
-    /// line, so the v8 and v12 staleness checks are untouched by this block.
+    /// The v17 block: <c>log_line_prefix = '%m [%p] %a '</c> only (see <see cref="ConfMarkerV17"/>). No fingerprint or stamp line, so the v8 and v12
+    /// checks are untouched.
     /// </summary>
     public static string BuildLogLinePrefixConfAppend()
     {
@@ -2747,36 +2056,20 @@ public sealed class DarlingManagedPostgres
     internal const string RandomPageCostValue = "1.1";
 
     /// <summary>
-    /// The planner page-cost block: <c>random_page_cost = 1.1</c> only. Rendered into
-    /// <c>darling-managed.conf</c> by <see cref="ManagedConfFile.RenderBody"/> and NOT appended to
-    /// <c>postgresql.conf</c> as a numbered legacy block: it has no marker. A store whose conf still carries the
-    /// legacy blocks gets the line in <c>darling-managed.conf</c> when that conf migrates
-    /// (<see cref="ManagedConfFile.ManagedOnlyKeys"/>), written at the same start as the rest of the file, so the
-    /// next start finds the file unchanged. That migration runs after the start and reloads the server only once it
-    /// has verified (<c>EnsureRunningAsync</c>, #7446), so on such a store the value is in force on that start when the
-    /// migration verifies, and from the following start when it does not; every store already on the managed file has
-    /// the line written before <c>pg_ctl start</c>, so it is in force on the start that writes it. A store that migrated before this
-    /// key became managed may hold the operator's own <c>random_page_cost</c> above the include, where the include would override it:
+    /// The planner page-cost block: <c>random_page_cost = 1.1</c> only. Rendered into <c>darling-managed.conf</c> by
+    /// <see cref="ManagedConfFile.RenderBody"/>, not appended to <c>postgresql.conf</c>, so it has no marker. A store whose conf still carries
+    /// legacy blocks gets it when that conf migrates (<see cref="ManagedConfFile.ManagedOnlyKeys"/>), reloaded once verified
+    /// (<c>EnsureRunningAsync</c>, #7446). An operator's own <c>random_page_cost</c> above the include would override it:
     /// <see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/> finds such a line and the render leaves the key out.
     ///
-    /// <para><b>Why.</b> The store lives on SSD-backed volumes (EBS gp3 at 3,000 to 6,000 provisioned IOPS in the
-    /// measured case). With PostgreSQL's default of 4 the planner prices a BRIN index's lossy heap pages as
-    /// random reads, and on a large production store it chose a sequential scan over the whole
-    /// <c>query_store_interval_wide</c> table for a 12-hour window (3.2 million blocks) even with a BRIN index
-    /// on <c>collection_time</c>. <c>SET LOCAL random_page_cost = 1.1</c> moved the 6-hour, 12-hour and 48-hour
-    /// windows onto the BRIN index: a 24-hour read took 4.3 s warm (about 37 s cold, at the volume's throughput cap) instead of 98.8 s cold on the full scan.</para>
+    /// <para>Why: on SSD-backed volumes at PostgreSQL's default of 4 the planner priced a BRIN index's lossy heap pages as random reads and
+    /// chose a sequential scan over all of <c>query_store_interval_wide</c> for a 12-hour window. <c>SET LOCAL random_page_cost = 1.1</c>
+    /// moved the 6-, 12- and 48-hour windows onto the index: a 24-hour read took 4.3 s warm instead of 98.8 s cold.</para>
     ///
-    /// <para><b>Why 1.1 and not 1.0.</b> <c>seq_page_cost</c> stays at its default of 1.0. The PostgreSQL 18
-    /// documentation says the default of 4.0 assumes most random reads (indexed reads) are cached, that
-    /// network-attached storage latency shrinks the relative cost of random access, and that decreasing the
-    /// value is appropriate when data is largely cached or latency is high; it also says a value below
-    /// <c>seq_page_cost</c> is not physically sensible, and that setting the two equal only makes sense for a
-    /// database entirely in RAM. This store is on SSD-backed network volumes and is not entirely cached, so it
-    /// stays just above <c>seq_page_cost</c>. 1.1 is the measured figure, not a documented one.</para>
+    /// <para>1.1, not 1.0: a value below <c>seq_page_cost</c> (1.0) is not physically sensible and equal values suit a database entirely in RAM
+    /// (PostgreSQL 18 docs). 1.1 is the measured figure, not a documented one.</para>
     ///
-    /// <para><c>random_page_cost</c> is <c>user</c>-context, so a reload applies it. A value set
-    /// with <c>ALTER SYSTEM</c> lives in <c>postgresql.auto.conf</c> and wins over this file; nothing here reads
-    /// or writes that file.</para>
+    /// <para><c>user</c>-context, so a reload applies it. <c>ALTER SYSTEM</c> in <c>postgresql.auto.conf</c> wins over this file.</para>
     /// </summary>
     public static string BuildPlannerPageCostConfAppend()
     {
@@ -2796,19 +2089,13 @@ public sealed class DarlingManagedPostgres
 
     /// <summary>
     /// The lock-wait logging block (#9267): <c>log_lock_waits = on</c> only. Rendered into <c>darling-managed.conf</c> by
-    /// <see cref="ManagedConfFile.RenderBody"/> and not appended to <c>postgresql.conf</c> as a numbered legacy block: it has no
-    /// marker, like the planner page cost and telemetry lines, and it reaches an existing store the same way
-    /// (<see cref="ManagedConfFile.ManagedOnlyKeys"/>), with the same guard for an operator's own line above the include
-    /// (<see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
+    /// <see cref="ManagedConfFile.RenderBody"/> with no marker, and reaches an existing store like the planner page cost line
+    /// (<see cref="ManagedConfFile.ManagedOnlyKeys"/>, <see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
     ///
-    /// <para><b>Why.</b> PostgreSQL's default is off. When a store write runs for seconds there is no way to tell from the log
-    /// whether it waited on a lock or on I/O. With the setting on, a session that waits on a lock longer than
-    /// <c>deadlock_timeout</c> (1 s by default) logs one line when the wait ends, and a wait that ends in a deadlock check logs
-    /// one while it waits. The cost is those lines, written only for a wait over the timeout.</para>
+    /// <para>Why: with the default off, a store write that runs for seconds cannot be told from an I/O wait. On, a session that waits on a lock
+    /// longer than <c>deadlock_timeout</c> logs one line when the wait ends.</para>
     ///
-    /// <para><b>Context and precedence.</b> The setting is <c>superuser</c>-context, so a reload applies it. A value set with
-    /// <c>ALTER SYSTEM</c> lives in <c>postgresql.auto.conf</c>, which is read after this file and wins. Nothing here reads or
-    /// writes that file.</para>
+    /// <para><c>superuser</c>-context, so a reload applies it. <c>ALTER SYSTEM</c> in <c>postgresql.auto.conf</c> wins.</para>
     /// </summary>
     public static string BuildLogLockWaitsConfAppend()
     {
@@ -2823,25 +2110,18 @@ public sealed class DarlingManagedPostgres
     /// <summary>
     /// The autovacuum throttle block (#11520): <see cref="WindowsVacuumTick.CostDelaySetting"/> and
     /// <see cref="WindowsVacuumTick.CostLimitSetting"/>, written only for a store that runs on Windows
-    /// (<see cref="ManagedConfFile.RenderInputs.IsWindowsHost"/>). Rendered into <c>darling-managed.conf</c> by
-    /// <see cref="ManagedConfFile.RenderBody"/> and not appended to <c>postgresql.conf</c> as a numbered legacy block: it has no marker,
-    /// like the lock-wait logging line, and it reaches an existing store the same way (<see cref="ManagedConfFile.ManagedOnlyKeys"/>),
-    /// with the same guard for an operator's own line above the include (<see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
+    /// (<see cref="ManagedConfFile.RenderInputs.IsWindowsHost"/>). Rendered into <c>darling-managed.conf</c> with no marker, and reaches an
+    /// existing store like the lock-wait line (<see cref="ManagedConfFile.ManagedOnlyKeys"/>,
+    /// <see cref="ManagedConfFile.FindOperatorLinesAboveInclude"/>).
     ///
-    /// <para><b>Why.</b> PostgreSQL sleeps a vacuum cost delay on a timer that wakes at the Windows tick, so a delay below one tick
-    /// sleeps about one tick. Measured on PostgreSQL 18.7 on Windows Server 2025, a 2 ms delay slept 15.1 ms per sleep, and a vacuum
-    /// that took 7.2 s unthrottled took 404 s at the default 2 ms per 200 cost units. A delay of 20 ms with a limit of 2000 is the same
-    /// nominal 100,000 cost units a second, the rate a Linux store already gets. A 20 ms delay slept 27.9 ms on the same kind of server,
-    /// so the pair runs at about three quarters of nominal, about five times the real rate of the default. The values are
-    /// <see cref="WindowsVacuumTick.CostDelayValue"/> and <see cref="WindowsVacuumTick.CostLimitValue"/>, and
-    /// <see cref="WindowsVacuumTick.CostLimitValue"/> says why the limit is not raised to make up the rest. The cost is the autovacuum
-    /// I/O of a worker that is no longer slept away: in the lab a vacuum beside a read load took 45.3 s at the pair against 140.8 s at
-    /// the default, so it did the same I/O about three times as fast while it ran.</para>
+    /// <para>Why: PostgreSQL sleeps a vacuum cost delay on a timer that wakes at the Windows tick, so a delay below one tick sleeps about one
+    /// tick. On PostgreSQL 18.7 on Windows Server 2025 a 2 ms delay slept 15.1 ms, and a vacuum that took 7.2 s unthrottled took 404 s at the
+    /// default. A 20 ms delay with a limit of 2000 is the same nominal rate a Linux store gets and slept 27.9 ms, about five times the real
+    /// rate of the default. <see cref="WindowsVacuumTick.CostLimitValue"/> says why the limit is not raised further. The cost is the I/O of a
+    /// worker that is no longer slept away.</para>
     ///
-    /// <para><b>Context and precedence.</b> Both settings are <c>sighup</c>-context, so a reload applies them. A value set with
-    /// <c>ALTER SYSTEM</c> lives in <c>postgresql.auto.conf</c>, which is read after this file and wins. Nothing here reads or writes
-    /// that file. The maintenance <c>VACUUM</c> sessions of <c>TimescaleSupport</c> copy autovacuum's delay and limit, so they follow
-    /// these values.</para>
+    /// <para><c>sighup</c>-context, so a reload applies it. <c>ALTER SYSTEM</c> in <c>postgresql.auto.conf</c> wins. The maintenance
+    /// <c>VACUUM</c> sessions of <c>TimescaleSupport</c> copy autovacuum's delay and limit, so they follow these values.</para>
     /// </summary>
     public static string BuildWindowsVacuumTickConfAppend()
     {
@@ -2862,19 +2142,13 @@ public sealed class DarlingManagedPostgres
     internal const string TelemetryLevelValue = "off";
 
     /// <summary>
-    /// The telemetry block (#7446): <c>timescaledb.telemetry_level = off</c> only. Rendered into
-    /// <c>darling-managed.conf</c> by <see cref="ManagedConfFile.RenderBody"/> and not appended to
-    /// <c>postgresql.conf</c> as a numbered legacy block: it has no marker, like the planner page cost line
-    /// above, and it reaches an existing store the same way (<see cref="ManagedConfFile.ManagedOnlyKeys"/>).
+    /// The telemetry block (#7446): <c>timescaledb.telemetry_level = off</c> only. Rendered into <c>darling-managed.conf</c> with no marker, and
+    /// reaches an existing store like the planner page cost line (<see cref="ManagedConfFile.ManagedOnlyKeys"/>).
     ///
-    /// <para><b>Why.</b> The bundled TimescaleDB defaults the level to <c>basic</c> (measured on 2.30.1), so an
-    /// unmodified store phones home daily. A monitoring product on a restricted network should make no
-    /// outbound call its operator did not choose.</para>
+    /// <para>Why: the bundled TimescaleDB defaults the level to <c>basic</c> (measured on 2.30.1), so an unmodified store phones home daily.</para>
     ///
-    /// <para><b>Context and precedence.</b> The setting is <c>user</c>-context (measured: <c>pg_settings.context</c>
-    /// is <c>user</c>), so a reload applies it. A value set with <c>ALTER SYSTEM</c> lives in
-    /// <c>postgresql.auto.conf</c>, which is read after this file and wins, so an operator can turn the report
-    /// back on. Nothing here reads or writes that file.</para>
+    /// <para><c>user</c>-context, so a reload applies it. <c>ALTER SYSTEM</c> in <c>postgresql.auto.conf</c> wins, so an operator can turn the
+    /// report back on.</para>
     /// </summary>
     public static string BuildTelemetryLevelConfAppend()
     {
@@ -2885,9 +2159,8 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// <c>pg_reload_conf()</c>, then waits up to five seconds for <c>pg_conf_load_time()</c> to move, so a read right
-    /// after sees the reloaded values (the reload signal is handled asynchronously). A failure is logged and never
-    /// fails the start.
+    /// <c>pg_reload_conf()</c>, then waits up to five seconds for <c>pg_conf_load_time()</c> to move, because the reload signal is handled
+    /// asynchronously. A failure is logged and never fails the start.
     /// </summary>
     internal async Task ReloadConfAndWaitAsync(string connectionString, CancellationToken cancellationToken)
     {
@@ -2928,14 +2201,10 @@ public sealed class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Sets the extension's <c>policy_telemetry</c> job to run only while the level is not <c>off</c> (#7446).
-    /// Measured on 2.30.1: with the level off the job still runs, returns false, and TimescaleDB records every run
-    /// as Failed with no error text, a daily false failure at the top of the job list. The job is found by
-    /// <c>proc_name</c> (never by id), so no row is a no-op, and only a row whose <c>scheduled</c> differs is
-    /// altered, so a start that finds it settled writes nothing. An operator who sets the level back to
-    /// <c>basic</c> with <c>ALTER SYSTEM</c> gets the job back at the next start. Reads the level in force, so it
-    /// follows whichever file won. A store without the extension yet (a new store, when the start reaches this pass)
-    /// has no job and is left alone here; the worker runs the pass again right after it creates the extension.
+    /// Sets the extension's <c>policy_telemetry</c> job to run only while the level is not <c>off</c> (#7446). Measured on 2.30.1: with the
+    /// level off the job still runs, returns false, and TimescaleDB records every run as Failed with no error text. The job is found by
+    /// <c>proc_name</c>, so no row is a no-op, and only a row whose <c>scheduled</c> differs is altered. Reads the level in force, so it follows
+    /// whichever file won. A store without the extension yet has no job, and the worker runs the pass again after it creates the extension.
     /// </summary>
     internal const string TelemetryJobReconcileSql = @"
 SELECT count(*)::int
@@ -3019,13 +2288,11 @@ FROM (
     internal const int WalSizingVerdictToleranceDivisor = 8;
 
     /// <summary>
-    /// Whether <paramref name="currentMaxWalSizeMb"/> is a rung the ladder would pick for ANY free-space reading
-    /// within one eighth of <paramref name="freeDiskBytesOnDataVolume"/> either way (#5459). The writer re-derives
-    /// a rung at each service start, but the host profile and the stored verdicts re-derive from a LATER reading
-    /// of a volume that other work keeps filling and emptying; a volume sitting within a few hundred MB of a rung
-    /// edge (16, 32, 64 or 128 GB free) therefore read "stale after a hardware change" on a store nobody had
-    /// touched. A real hardware change halves or doubles the headroom, which moves the rung by far more than this
-    /// band, so it still reads stale. The ladder is monotonic, so the two ends bound every rung in between.
+    /// Whether <paramref name="currentMaxWalSizeMb"/> is a rung the ladder would pick for ANY free-space reading within one eighth of
+    /// <paramref name="freeDiskBytesOnDataVolume"/> either way (#5459). The host profile and stored verdicts re-derive from a LATER reading of
+    /// a volume that other work keeps filling, so a volume within a few hundred MB of a rung edge (16, 32, 64 or 128 GB free) read "stale after
+    /// a hardware change" on an untouched store. A real change halves or doubles headroom, far more than this band. The ladder is monotonic,
+    /// so the two ends bound every rung between.
     /// </summary>
     internal static bool IsWalSizeWithinDriftOf(long freeDiskBytesOnDataVolume, long currentMaxWalSizeMb)
     {
@@ -3037,9 +2304,8 @@ FROM (
     }
 
     /// <summary>
-    /// The PostgreSQL major whose release notes moved <c>checkpoint_completion_target</c>'s default from 0.5 to
-    /// 0.9 (PostgreSQL 14, E.25.3.1.9: <i>"Change checkpoint_completion_target default to 0.9 (Stephen Frost).
-    /// The previous default was 0.5."</i>). The v12 block pins 0.9 only on majors BELOW this one.
+    /// The PostgreSQL major whose release notes moved <c>checkpoint_completion_target</c>'s default from 0.5 to 0.9 (14, E.25.3.1.9). The v12
+    /// block pins 0.9 only on majors BELOW this one.
     /// </summary>
     internal const int CheckpointCompletionTargetDefaultChangedMajor = 14;
 
@@ -3047,9 +2313,8 @@ FROM (
     internal const string CheckpointCompletionTargetPin = "0.9";
 
     /// <summary>
-    /// The three settings the v12 block may author, and therefore the keys
-    /// <see cref="FindWalSizingAutoConfOverrides"/> looks for in <c>postgresql.auto.conf</c>: an
-    /// <c>ALTER SYSTEM</c> on any of them outranks the block by PostgreSQL's precedence, and the start says so.
+    /// The three settings the v12 block may author, so the keys <see cref="FindWalSizingAutoConfOverrides"/> looks for in
+    /// <c>postgresql.auto.conf</c>: an <c>ALTER SYSTEM</c> on any of them outranks the block, and the start says so.
     /// </summary>
     internal static readonly string[] WalSizingSettingNames = { "max_wal_size", "min_wal_size", "checkpoint_completion_target" };
 
@@ -3057,19 +2322,14 @@ FROM (
     internal readonly record struct WalSettings(int MaxWalSizeMb, int MinWalSizeMb);
 
     /// <summary>
-    /// Derives the WAL sizing from the free space on the data volume — PURE and testable via an injected byte
-    /// count, the way <see cref="DeriveMemorySettings"/> derives from RAM (#3802).
+    /// Derives the WAL sizing from the free space on the data volume, pure through an injected byte count (#3802).
     ///
-    /// <para><c>max_wal_size</c> = <c>free / 8</c>, clamped to [1 GB, 16 GB], then FLOORED to the power-of-two
-    /// ladder 1, 2, 4, 8, 16 GB. The clamp is the formula; the ladder is what makes a check that runs on every
-    /// start converge instead of appending — a re-author needs the free space to halve or double, not to move
-    /// (see <see cref="ConfMarkerV12"/>). The rungs therefore sit at 16, 32, 64 and 128 GB free.
-    /// <c>min_wal_size</c> = <c>max(80 MB, max_wal_size / 4)</c>.</para>
+    /// <para><c>max_wal_size</c> = <c>free / 8</c>, clamped to [1 GB, 16 GB], then FLOORED to the power-of-two ladder 1, 2, 4, 8, 16 GB, so a
+    /// check that runs on every start converges instead of appending (see <see cref="ConfMarkerV12"/>). The rungs sit at 16, 32, 64 and
+    /// 128 GB free. <c>min_wal_size</c> = <c>max(80 MB, max_wal_size / 4)</c>.</para>
     ///
-    /// <para>A non-positive reading derives as ZERO free — the floor, PostgreSQL's own default — rather than
-    /// as some fallback volume, because "cannot afford it" is the only honest answer to "could not measure it".
-    /// The caller never passes one: <see cref="EnsureConfAppended"/> skips the whole v12 check without an
-    /// authoritative disk reading, exactly as v8 does without an authoritative RAM reading.</para>
+    /// <para>A non-positive reading derives as ZERO free, the floor, because "cannot afford it" is the only honest answer to "could not
+    /// measure it". The caller never passes one: <see cref="EnsureConfAppended"/> skips the v12 check without an authoritative disk reading.</para>
     /// </summary>
     internal static WalSettings DeriveWalSettings(long freeDiskBytesOnDataVolume)
     {
@@ -3092,13 +2352,10 @@ FROM (
     }
 
     /// <summary>
-    /// <see cref="DeriveWalSettings(long)"/> for the managed file's render (#5459), which re-derives at every
-    /// service start from a reading of a volume that other work keeps filling and emptying. When
-    /// <paramref name="inForceMaxWalSizeMb"/> is a rung of the ladder that <see cref="IsWalSizeWithinDriftOf"/>
-    /// accepts for this reading, the answer is that rung's settings: the file already holds it, and a reading a
-    /// few hundred MB across a ladder edge is not a change in headroom. Anything else, a null, a value off the
-    /// ladder, or a rung one eighth of the free space away or more, derives plainly from the reading, so a real
-    /// halving or doubling of the headroom still moves the rung.
+    /// <see cref="DeriveWalSettings(long)"/> for the managed file's render (#5459), which re-derives at every service start from a volume that
+    /// keeps filling and emptying. When <paramref name="inForceMaxWalSizeMb"/> is a rung <see cref="IsWalSizeWithinDriftOf"/> accepts for this
+    /// reading, the answer is that rung's settings. Anything else (null, off the ladder, a rung one eighth of the free space away or more)
+    /// derives plainly, so a real halving or doubling of headroom still moves the rung.
     /// </summary>
     internal static WalSettings DeriveWalSettings(long freeDiskBytesOnDataVolume, long? inForceMaxWalSizeMb)
     {
@@ -3120,20 +2377,16 @@ FROM (
     }
 
     /// <summary>
-    /// Whether the v12 block emits <c>checkpoint_completion_target = 0.9</c> for a store on this PostgreSQL
-    /// major: only BELOW 14, where the default was 0.5 (see
-    /// <see cref="CheckpointCompletionTargetDefaultChangedMajor"/>). An unknown major (0, from an unreadable
-    /// <c>PG_VERSION</c>) pins it — the pin is a no-op where the default is already 0.9 and the fix where it is
-    /// not, so emitting is the answer that cannot be wrong.
+    /// Whether the v12 block emits <c>checkpoint_completion_target = 0.9</c>: only BELOW 14, where the default was 0.5
+    /// (<see cref="CheckpointCompletionTargetDefaultChangedMajor"/>). An unknown major (0, from an unreadable <c>PG_VERSION</c>) pins it, since
+    /// the pin is a no-op where the default is already 0.9.
     /// </summary>
     internal static bool PinsCheckpointCompletionTarget(int postgresMajor)
         => postgresMajor < CheckpointCompletionTargetDefaultChangedMajor;
 
     /// <summary>
-    /// The <c>checkpoint_completion_target</c> clause of the v12 start line — what the block did about it and
-    /// why, for the major it saw. Three shapes: pinned on a known pre-14 major (naming the major and its old
-    /// 0.5 default), pinned on an unreadable major (saying so, and that the pin is harmless on 14+), or left at
-    /// the named major's own 0.9 default. Pure so the wording is pinned alongside the decision it reports.
+    /// The <c>checkpoint_completion_target</c> clause of the v12 start line: pinned on a known pre-14 major, pinned on an unreadable major
+    /// (harmless on 14+), or left at the major's own 0.9 default. Pure so the wording is pinned with the decision.
     /// </summary>
     internal static string DescribeCheckpointCompletionTarget(int postgresMajor)
     {
@@ -3148,43 +2401,35 @@ FROM (
     }
 
     /// <summary>
-    /// The v12 stamp line for a derived sizing on a given major (#3802) — the outputs the block beneath it
-    /// carries, formatted invariantly so the comparison is a plain ordinal match on a machine with any locale.
-    /// Every input the block's CONTENT depends on is in here (both sizes and the major that decides the
-    /// checkpoint pin), so "the last stamp equals this one" means "the block in force is the block we would
-    /// write". The raw free-disk figure is deliberately NOT in it; see <see cref="ConfWalSizingStampPrefix"/>.
+    /// The v12 stamp line for a derived sizing on a given major (#3802), formatted invariantly for an ordinal match. Every input the block's
+    /// content depends on is in it (both sizes and the major), so "the last stamp equals this one" means "the block in force is the block we
+    /// would write". The raw free-disk figure is deliberately not (see <see cref="ConfWalSizingStampPrefix"/>).
     /// </summary>
     internal static string BuildWalSizingStamp(WalSettings settings, int postgresMajor)
         => FormattableString.Invariant(
             $"{ConfWalSizingStampPrefix}max_wal_size_mb={settings.MaxWalSizeMb} min_wal_size_mb={settings.MinWalSizeMb} pg_major={postgresMajor}");
 
     /// <summary>
-    /// True when the MOST RECENT v12 stamp in the conf equals <paramref name="expectedStamp"/> — the test that
-    /// decides whether <see cref="BuildWalSizingConfAppend"/> needs to run (#3802). Last, not any, for the v8
-    /// reason (<see cref="ConfHasCurrentHardwareFingerprint"/>): postgresql.conf takes the last occurrence, so a
-    /// volume that shrank and grew back would otherwise find its old stamp still present, skip, and leave the
-    /// shrunken block in force.
+    /// True when the MOST RECENT v12 stamp in the conf equals <paramref name="expectedStamp"/>, deciding whether
+    /// <see cref="BuildWalSizingConfAppend"/> runs (#3802). Last, not any (see <see cref="ConfHasCurrentHardwareFingerprint"/>): a volume that
+    /// shrank and grew back would otherwise find its old stamp and leave the shrunken block in force.
     /// </summary>
     internal static bool ConfHasCurrentWalSizingStamp(string conf, string expectedStamp)
         => LastLineWithPrefixEquals(conf, ConfWalSizingStampPrefix, expectedStamp);
 
     /// <summary>
-    /// True when the MOST RECENT v12 stamp in the conf names the same PostgreSQL major as
-    /// <paramref name="postgresMajor"/> and a <c>max_wal_size</c> that <see cref="IsWalSizeWithinDriftOf"/>
-    /// accepts for <paramref name="freeDiskBytesOnDataVolume"/> (#5459). The writer's twin of the verdict
-    /// tolerance, through the same function so the two cannot disagree: a volume whose reading crosses a rung
-    /// edge back and forth between starts keeps the block it wrote instead of appending a new one on every
-    /// crossing. A different major, a halved or doubled headroom, a stamp that does not parse, or no stamp at
-    /// all is not "within drift" and the caller appends as before.
+    /// True when the MOST RECENT v12 stamp names the same PostgreSQL major as <paramref name="postgresMajor"/> and a <c>max_wal_size</c> that
+    /// <see cref="IsWalSizeWithinDriftOf"/> accepts for <paramref name="freeDiskBytesOnDataVolume"/> (#5459). It shares that function with the
+    /// verdict tolerance so the two cannot disagree, and a reading that crosses a rung edge between starts keeps its block. A different major,
+    /// halved or doubled headroom, an unparseable stamp or none is not "within drift".
     /// </summary>
     internal static bool ConfHasWalSizingStampWithinDrift(string conf, long freeDiskBytesOnDataVolume, int postgresMajor)
         => ConfHasWalSizingStampWithinDrift(conf, freeDiskBytesOnDataVolume, postgresMajor, out _, out _);
 
     /// <summary>
-    /// The same test, handing back the <c>max_wal_size</c> and <c>min_wal_size</c> (MB) the stamp names, from the
-    /// one parse that decides it (#5459). The caller's "kept" log line names the values IN FORCE, which are the
-    /// stamp's, not the ones this start's reading would derive. Both are 0 when the stamp is absent or does not
-    /// parse; they are set whenever it parses, whether or not the verdict is "within drift".
+    /// The same test, handing back the <c>max_wal_size</c> and <c>min_wal_size</c> (MB) the stamp names (#5459), because the caller's "kept"
+    /// log line names the values IN FORCE, not the ones this start's reading would derive. Both are 0 when the stamp is absent or does not
+    /// parse and are set whenever it parses.
     /// </summary>
     internal static bool ConfHasWalSizingStampWithinDrift(
         string conf, long freeDiskBytesOnDataVolume, int postgresMajor, out long stampMaxWalMb, out long stampMinWalMb)
@@ -3216,16 +2461,13 @@ FROM (
     }
 
     /// <summary>
-    /// The v12 block (#3802): the marker, the stamp, one comment line recording the headroom it was derived
-    /// from (so an operator reading postgresql.conf later can see WHY 8192MB without the service log), then
-    /// <c>max_wal_size</c> and <c>min_wal_size</c> in whole MB, and <c>checkpoint_completion_target = 0.9</c>
-    /// only on a pre-14 major. Pure: the same inputs write the same bytes, which is what lets the stamp stand
-    /// for the block. Takes the total-disk figure for the comment only — nothing is derived from it.
+    /// The v12 block (#3802): the marker, the stamp, one comment line recording the headroom it was derived from (so an operator reading
+    /// postgresql.conf can see why), then <c>max_wal_size</c> and <c>min_wal_size</c> in whole MB, and
+    /// <c>checkpoint_completion_target = 0.9</c> only on a pre-14 major. Pure, so the same inputs write the same bytes, which is what lets the
+    /// stamp stand for the block. The total-disk figure feeds the comment only.
     ///
-    /// <para>Carries no <see cref="ConfHardwareFingerprintPrefix"/> line, so the v8 staleness check's invariant
-    /// about what it reads is untouched; its own stamp sits under a different prefix for exactly that reason.
-    /// Supersedes v4's fixed <c>max_wal_size = 4GB</c> by last-occurrence-wins and restates nothing else — the
-    /// blocks compose, they do not compete.</para>
+    /// <para>No <see cref="ConfHardwareFingerprintPrefix"/> line, so the v8 staleness check is untouched. It supersedes v4's
+    /// <c>max_wal_size = 4GB</c> by last occurrence and restates nothing else.</para>
     /// </summary>
     internal static string BuildWalSizingConfAppend(
         long freeDiskBytesOnDataVolume, long totalDiskBytesOnDataVolume, int postgresMajor, long? inForceMaxWalSizeMb = null)
@@ -3250,13 +2492,9 @@ FROM (
     }
 
     /// <summary>
-    /// The WAL keys <c>postgresql.auto.conf</c> assigns, with the value each carries — the pure half of the
-    /// ALTER SYSTEM check (#3802). <c>ALTER SYSTEM</c> writes one <c>name = 'value'</c> line per setting and
-    /// rewrites the file on every change, so there is normally one assignment per key; the LAST one is taken
-    /// regardless, because that is what PostgreSQL honours. Comment lines (the file's own "Do not edit this
-    /// file manually!" header) and lines naming other settings are ignored. Null or empty text (no file, or an
-    /// empty one) yields no overrides. Values are returned as written, quotes included, so the log line shows
-    /// the operator exactly what the file says.
+    /// The WAL keys <c>postgresql.auto.conf</c> assigns, with their values (#3802). <c>ALTER SYSTEM</c> rewrites the file on every change, so
+    /// there is normally one assignment per key, and the LAST is taken regardless because that is what PostgreSQL honours. Comments and other
+    /// settings are ignored. Values come back as written, quotes included.
     /// </summary>
     internal static IReadOnlyList<(string Name, string Value)> FindWalSizingAutoConfOverrides(string? autoConfText)
     {
@@ -3305,21 +2543,16 @@ FROM (
         => (Math.Max(0L, bytes) / (1024d * 1024d * 1024d)).ToString("F1", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The derived managed-mode connection string: <c>127.0.0.1</c> + port + darling/darling + the
-    /// generated password, carrying the collect/config <see cref="SearchPath"/> so every pooled connection
-    /// resolves the bare table names to the V8 schemas regardless of the database default. Uses the explicit
-    /// IPv4 loopback rather than the name "localhost": listen_addresses binds IPv4 <c>127.0.0.1</c> (plus the
-    /// optional network IP when exposed), NOT <c>::1</c>, so a host that resolves "localhost" to IPv6 first
-    /// could otherwise miss the listener. (darling-network-endpoints)
+    /// The derived managed-mode connection string: <c>127.0.0.1</c> + port + darling/darling + the generated password, carrying the
+    /// <see cref="SearchPath"/>. It uses the IPv4 loopback rather than "localhost" (darling-network-endpoints): listen_addresses binds IPv4
+    /// <c>127.0.0.1</c> and not <c>::1</c>, so a host that resolves "localhost" to IPv6 first could miss the listener.
     /// </summary>
     public static string BuildConnectionString(int port, string password)
         => BuildRoleConnectionString(port, UserName, password);
 
     /// <summary>
-    /// Builds a non-pooled connection string for the #4215 migration's <c>pg_file_settings</c> snapshot. The
-    /// snapshot is a one-shot read that must land on the server this start just launched, never on a pooled
-    /// socket left over from an earlier server lifetime in the same process — the same stale-pool failure
-    /// fixed in <c>DarlingStoreUpgradeTests</c> (#4397).
+    /// Builds a non-pooled connection string for the #4215 migration's <c>pg_file_settings</c> snapshot, which must land on the server this
+    /// start just launched, never on a pooled socket left from an earlier server lifetime in the same process (#4397).
     /// </summary>
     private static string MigrationSnapshotConnectionString(string connectionString)
     {
@@ -3329,14 +2562,9 @@ FROM (
     }
 
     /// <summary>
-    /// Builds a managed loopback connection string for a specific login role — shared by
-    /// <see cref="BuildConnectionString"/> (the owner) and
-    /// <see cref="TryBuildMcpConnectionStringFromStoredCredential"/> (the <c>mcp</c> role). Same
-    /// <c>127.0.0.1</c> + port + <see cref="SearchPath"/> shape; only the username/password and
-    /// <paramref name="applicationName"/> differ. <paramref name="applicationName"/> is null for the
-    /// owner (whose <c>ApplicationName</c> stays Npgsql's default) and set for the <c>viewer</c>/<c>mcp</c>
-    /// roles (#4442 scope 2) so the connection names itself in <c>pg_stat_activity</c> without a store-side
-    /// change.
+    /// Builds a managed loopback connection string for a login role, shared by <see cref="BuildConnectionString"/> and
+    /// <see cref="TryBuildMcpConnectionStringFromStoredCredential"/>. <paramref name="applicationName"/> is null for the owner (Npgsql's
+    /// default) and set for the other roles (#4442) so the connection names itself in <c>pg_stat_activity</c>.
     /// </summary>
     private static string BuildRoleConnectionString(int port, string username, string password, string? applicationName = null, int maxPoolSize = DefaultMaxPoolSize)
     {
@@ -3379,9 +2607,8 @@ FROM (
     }
 
     /// <summary>
-    /// Derives the managed connection string from the stored credential WITHOUT touching the
-    /// server — for secondary consumers (the MCP host) that must never bootstrap; the worker
-    /// owns the lifecycle. Null until the worker's first initdb has written the credential.
+    /// Derives the managed connection string from the stored credential WITHOUT touching the server, for consumers (the MCP host) that must
+    /// never bootstrap. Null until the worker's first initdb has written the credential.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static string? TryBuildConnectionStringFromStoredCredential(PostgresConfig config)
@@ -3390,12 +2617,9 @@ FROM (
     }
 
     /// <summary>
-    /// Derives the MCP store connection string from the stored <c>mcp</c>-role credential WITHOUT touching
-    /// the server (darling-network-endpoints, D3-role) — the least-privilege pool the MCP host connects as
-    /// instead of the owner. Same <c>127.0.0.1</c> + port + <see cref="SearchPath"/> shape as the owner
-    /// string, but <c>Username = mcp</c>. Null until <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/>
-    /// has written the credential — which happens AFTER migration, later than the owner credential, so the
-    /// MCP host's first-boot poll budget must tolerate the delay.
+    /// Derives the MCP store connection string from the stored <c>mcp</c>-role credential WITHOUT touching the server
+    /// (darling-network-endpoints). Null until <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> has written the credential, which
+    /// happens AFTER migration, so the MCP host's first-boot poll budget must tolerate the delay.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static string? TryBuildMcpConnectionStringFromStoredCredential(PostgresConfig config)
@@ -3404,12 +2628,9 @@ FROM (
     }
 
     /// <summary>
-    /// Derives the store connection string from the stored <c>viewer</c>-role credential WITHOUT touching the
-    /// server (#1562) — the least-privilege READ-ONLY pool the web dashboard host connects as (not the owner,
-    /// not <c>mcp</c>). Same <c>127.0.0.1</c> + port + <see cref="SearchPath"/> shape as the owner string, but
-    /// <c>Username = viewer</c>. Null until <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> has written
-    /// the credential (AFTER migration), so the web host's first-boot poll budget must tolerate the delay — the
-    /// twin of <see cref="TryBuildMcpConnectionStringFromStoredCredential"/>.
+    /// Derives the read-only store connection string for the web dashboard host from the stored <c>viewer</c>-role credential WITHOUT touching
+    /// the server (#1562). Null until <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> has written the credential (AFTER migration),
+    /// so the web host's first-boot poll budget must tolerate the delay.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static string? TryBuildViewerConnectionStringFromStoredCredential(PostgresConfig config)
@@ -3418,10 +2639,9 @@ FROM (
     }
 
     /// <summary>
-    /// Derives the web dashboard host's WRITE-capable connection string from the stored <c>web</c>-role credential WITHOUT touching the server:
-    /// the login that holds the writes the dashboard's pages make (mute rules, dismissals, custom alerts, server add and edit, the command
-    /// requests), which the read-only <c>viewer</c> login does not hold. Null until <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/>
-    /// has written the credential. Never derived from the viewer credential: the caller that falls back to viewer reads only.
+    /// Derives the web dashboard host's WRITE-capable connection string from the stored <c>web</c>-role credential WITHOUT touching the server.
+    /// Null until <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> has written the credential. Never derived from the viewer
+    /// credential: a caller that falls back to viewer reads only.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static string? TryBuildWebConnectionStringFromStoredCredential(PostgresConfig config)
@@ -3430,10 +2650,9 @@ FROM (
     }
 
     /// <summary>
-    /// Derives the web dashboard's ADMIN-writes connection string from the stored <c>admin</c>-role credential WITHOUT touching the server (#6600):
-    /// the login the Viewer already uses, on a pool of at most <see cref="WebAdminMaxPoolSize"/> connections named
-    /// <see cref="WebAdminApplicationName"/>. Null until <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> has written the credential,
-    /// the twin of <see cref="TryBuildViewerConnectionStringFromStoredCredential"/>.
+    /// Derives the web dashboard's ADMIN-writes connection string from the stored <c>admin</c>-role credential WITHOUT touching the server
+    /// (#6600), on a pool of at most <see cref="WebAdminMaxPoolSize"/> connections named <see cref="WebAdminApplicationName"/>. Null until
+    /// <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> has written the credential.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public static string? TryBuildWebAdminConnectionStringFromStoredCredential(PostgresConfig config)
@@ -3442,9 +2661,8 @@ FROM (
     }
 
     /// <summary>
-    /// The one body behind every <c>TryBuild*ConnectionStringFromStoredCredential</c>: resolve the credential file for the role, return null
-    /// when it has not been written yet, otherwise unprotect it and build the role's connection string. The five callers differ only in the
-    /// path function, the role, the application name and the pool size.
+    /// The body behind every <c>TryBuild*ConnectionStringFromStoredCredential</c>: null when the role's credential file is not written yet,
+    /// otherwise unprotect it and build the connection string.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private static string? TryBuildRoleConnectionStringFromStoredCredential(
@@ -3467,11 +2685,9 @@ FROM (
         marker is { State: DarlingStoreUpgrade.AutoConfCarryStateTrialPassed } && !cancellationToken.IsCancellationRequested;
 
     /// <summary>
-    /// The whole first-run story, idempotent: locate/unpack the runtime, initdb if the data
-    /// directory has no cluster, self-heal the conf append, start the server if nothing is
-    /// listening on the data directory, create the darling database if missing, and return the
-    /// ready-to-use connection string. Throws (actionably) on any failure — the worker logs it
-    /// critical and exits cleanly.
+    /// The idempotent first run: unpack the runtime, initdb if there is no cluster, self-heal the conf append, start the server if nothing is
+    /// listening on the data directory, create the darling database and return the connection string. Throws actionably on any failure, which
+    /// the worker logs critical before a clean exit.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public async Task<string> EnsureRunningAsync(CancellationToken cancellationToken)
@@ -3852,11 +3068,9 @@ FROM (
     }
 
     /// <summary>
-    /// Runs Step A, resumes a pending Step A, or re-verifies a hand-edited migrated conf — whichever
-    /// <paramref name="confState"/> calls for. <see
-    /// cref="ManagedConfMigrationState.Kind.Verified"/> does nothing here; Step B runs separately. Everything
-    /// is caught: a migration failure logs and reports, it never throws — the store this start already
-    /// brought up must not go down over a verification step.
+    /// Runs Step A, resumes a pending Step A, or re-verifies a hand-edited migrated conf, whichever <paramref name="confState"/> calls for.
+    /// <see cref="ManagedConfMigrationState.Kind.Verified"/> does nothing here (Step B runs separately). Everything is caught: a migration
+    /// failure logs and reports, because the store this start already brought up must not go down over a verification step.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task<ManagedConfMigrationOutcome?> MigrateManagedConfAsync(
@@ -4044,9 +3258,8 @@ FROM (
     }
 
     /// <summary>
-    /// pg_ctl stop -m fast, ONLY when this process started the server. Called on worker
-    /// shutdown; never throws (a failed stop at shutdown is a warning, not a crash) and never
-    /// takes the (already-cancelled) stopping token.
+    /// pg_ctl stop -m fast, ONLY when this process started the server. Never throws (a failed stop at shutdown is a warning) and never takes
+    /// the already-cancelled stopping token.
     /// </summary>
     public async Task StopIfStartedByThisProcessAsync()
     {
@@ -4100,9 +3313,8 @@ FROM (
     }
 
     /// <summary>
-    /// Locates pg-runtime\pgsql\bin beside the service; when only pg-runtime.zip is present
-    /// (fresh install, or someone deleted the extracted copy) it self-heals by extracting.
-    /// Neither present is a packaging problem with a packaging answer, not a retry loop.
+    /// Locates pg-runtime\pgsql\bin beside the service, self-healing by extracting pg-runtime.zip when only the zip is present. Neither
+    /// present is a packaging problem, not a retry loop.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task<string> EnsureRuntimeAsync(CancellationToken cancellationToken)
@@ -4182,13 +3394,10 @@ FROM (
     }
 
     /// <summary>
-    /// First-run initdb. The credential is generated and DPAPI-persisted BEFORE initdb runs:
-    /// if the order were reversed, a crash after a successful initdb would leave a cluster whose
-    /// password nobody knows. A failed initdb leaves the credential file behind harmlessly —
-    /// the next attempt regenerates and overwrites it. initdb cleans up its partial data directory
-    /// when it exits non-zero by itself, but not when it is killed (the 180 s timeout, a service stop, or a
-    /// kill from outside the service, which returns a non-zero code): the marker stays on any non-zero exit
-    /// and any throw, so that case is covered by <see cref="RunInitdbWithMarkerAsync"/> and <see cref="DiscardInterruptedInitdb"/> (#7191).
+    /// First-run initdb. The credential is generated and DPAPI-persisted BEFORE initdb runs: reversed, a crash after a successful initdb would
+    /// leave a cluster whose password nobody knows. A failed initdb leaves the credential file behind harmlessly, and the next attempt
+    /// overwrites it. initdb cleans up its partial directory on a non-zero exit of its own but not when killed, which
+    /// <see cref="RunInitdbWithMarkerAsync"/> and <see cref="DiscardInterruptedInitdb"/> cover (#7191).
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task InitializeClusterAsync(string binDirectory, CancellationToken cancellationToken)
@@ -4251,9 +3460,8 @@ FROM (
     }
 
     /// <summary>
-    /// The file beside the data directory that exists while a first-run initdb is in flight, or after one was
-    /// stopped. It holds the full path of the data directory it was written for (#7191), because the file name is
-    /// fixed and sits in the parent folder, which other data directories can share.
+    /// The file beside the data directory that exists while a first-run initdb is in flight, or after one was stopped. It holds the full
+    /// path of its data directory (#7191), because the file name is fixed and the parent folder can be shared by other data directories.
     /// </summary>
     internal const string InitdbIncompleteMarkerFileName = "pg-initdb-incomplete.marker";
 
@@ -4273,20 +3481,14 @@ FROM (
         => Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
 
     /// <summary>
-    /// Runs the first-run initdb between writing and removing <see cref="InitdbIncompleteMarkerFileName"/>
-    /// (#7191). initdb writes <c>PG_VERSION</c> long before the cluster is usable, and a killed initdb (the
-    /// 180 s timeout, a service stop, a power cut) cannot run its own cleanup, so without the marker the next
-    /// start would see <c>PG_VERSION</c>, take the existing-cluster branch and fail on a half-made cluster for
-    /// good. The marker is removed only on exit code 0. It stays on any non-zero exit and when
-    /// <paramref name="runInitdb"/> throws (<see cref="RunToolAsync"/> throws after killing the tree on both the
-    /// timeout and a stop), and when the process dies with the service: an initdb killed from outside the service
-    /// (Task Manager, a crash, an out-of-memory kill) returns a non-zero code instead of throwing, and removing
-    /// the marker on that return would leave its half-made folder blocking every later start. The marker is
-    /// written only when the data directory is absent or empty, so a folder that held anything never gets one
-    /// (a mistyped <c>postgres.dataDirectory</c> that names a folder with files in it: initdb exits 1 "exists but
-    /// is not empty" and touches nothing). The marker records the data directory's full path, so
-    /// <see cref="DiscardInterruptedInitdb"/>, which reads it on a later start, acts only on the directory this
-    /// initdb was started for.
+    /// Runs the first-run initdb between writing and removing <see cref="InitdbIncompleteMarkerFileName"/> (#7191). initdb writes
+    /// <c>PG_VERSION</c> long before the cluster is usable and a killed initdb cannot clean up, so without the marker the next start would take
+    /// the existing-cluster branch and fail on a half-made cluster for good.
+    ///
+    /// <para>The marker is removed only on exit code 0. It stays on any non-zero exit (an initdb killed from outside the service returns a
+    /// non-zero code instead of throwing) and when <paramref name="runInitdb"/> throws. It is written only when the data directory is absent
+    /// or empty, so a mistyped <c>postgres.dataDirectory</c> naming a folder with files never gets one. It records the full path so
+    /// <see cref="DiscardInterruptedInitdb"/> acts only on the directory this initdb was started for.</para>
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunInitdbWithMarkerAsync(
         string dataDirectory, Func<Task<(int ExitCode, string Output)>> runInitdb)
@@ -4311,19 +3513,16 @@ FROM (
     }
 
     /// <summary>
-    /// A first-run initdb that never finished left <see cref="InitdbIncompleteMarkerFileName"/> beside the data
-    /// directory, naming it, and a half-made cluster that is not a store (#7191). Moves that folder aside to
-    /// <c>&lt;dataDirectory&gt;.interrupted-yyyyMMddHHmmss</c> (an empty one is just removed) and removes the
-    /// marker, so the start initializes again. A folder that holds <c>postmaster.opts</c> or <c>backup_label</c> is a
-    /// real store (a restored backup, say), not a half-made initdb: it is left exactly as it is, the stale marker is
-    /// deleted and the start goes on against it. Before any other non-empty folder is moved, a copy of the shared
-    /// <c>pg-credential.dpapi</c> is made beside it, because the next initdb overwrites that file. It never deletes a non-empty folder: the marker survives every
-    /// non-zero initdb exit, so it can sit on disk until an operator has pointed <c>postgres.dataDirectory</c>
-    /// at a sibling store or restored a backup into the same folder, and either would be lost to a delete.
-    /// Acts only when the marker names exactly this directory (full paths, case-insensitive on Windows only). A
-    /// marker that names another directory, or holds no readable path, is left in place with one warning and
-    /// nothing is touched. When the move throws, the exception propagates and the marker stays, so the start
-    /// fails with the reason and nothing is lost. Does nothing when there is no marker.
+    /// A first-run initdb that never finished left <see cref="InitdbIncompleteMarkerFileName"/> naming a half-made cluster (#7191). Moves
+    /// that folder aside to <c>&lt;dataDirectory&gt;.interrupted-yyyyMMddHHmmss</c> (an empty one is removed) and removes the marker so the
+    /// start initializes again. A shared <c>pg-credential.dpapi</c> is copied beside it first, because the next initdb overwrites it.
+    ///
+    /// <para>It never deletes a non-empty folder: the marker survives every non-zero exit, so it can outlive an operator pointing
+    /// <c>postgres.dataDirectory</c> at a sibling store or restoring a backup into the same folder. A folder holding <c>postmaster.opts</c> or
+    /// <c>backup_label</c> is a real store and is left alone, with the stale marker deleted.</para>
+    ///
+    /// <para>Acts only when the marker names exactly this directory (full paths, case-insensitive on Windows only). Another directory or an
+    /// unreadable path leaves the marker with one warning. When the move throws, the marker stays and the start fails with the reason.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static void DiscardInterruptedInitdb(string dataDirectory, ILogger logger)
@@ -4412,11 +3611,9 @@ FROM (
     }
 
     /// <summary>
-    /// The first-run initdb failure, as an operator reads it (#2186). The leading clause is unchanged on
-    /// purpose — it is what the existing field reports and the issue tracker are searchable by — and
-    /// everything the raw form withheld follows it: the exit code decoded, the loader diagnosis when
-    /// Windows set that code, and an <c>Output:</c> field that says it is empty BECAUSE the process was
-    /// killed before it could write, rather than looking like data that failed to arrive.
+    /// The first-run initdb failure as an operator reads it (#2186). The leading clause is unchanged so field reports and the issue tracker
+    /// stay searchable. After it come the decoded exit code, the loader diagnosis when Windows set that code, and an <c>Output:</c> field that
+    /// says it is empty BECAUSE the process was killed.
     /// </summary>
     internal static string BuildInitDbFailureMessage(
         int exitCode, string exePath, string dataDirectory, string output, string runtimeProbe = "")
@@ -4428,16 +3625,11 @@ FROM (
     /// <summary>
     /// Asks each of the two binaries for its version and reports which one could not load (#2185).
     ///
-    /// <para><b>Never throws and never blocks meaningfully.</b> This runs on a path that has ALREADY failed
-    /// fatally, and its only job is to add a sentence to an exception that is about to be raised. A probe that
-    /// threw would replace a precise "initdb failed, here is why" with whatever the probe hit; a probe that
-    /// hung would turn a fast failure into a service that appears wedged at startup. So every fault mode —
-    /// missing file, unreadable directory, cancellation, timeout — resolves to the empty string, which
-    /// composes to the exact message the product produced before this existed.</para>
+    /// <para>Never throws and never blocks meaningfully: this runs on a path that has already failed fatally, and a throw would replace the
+    /// precise initdb failure while a hang would make the service look wedged. Every fault (missing file, unreadable directory, cancellation,
+    /// timeout) resolves to the empty string.</para>
     ///
-    /// <para><c>--version</c> is the right probe because it is the ONE invocation that loads the binary and
-    /// its full dependency chain without touching the data directory, the port, or the cluster: it is the
-    /// loader test with no side effect. A five-second budget is generous for a process that prints one line.</para>
+    /// <para><c>--version</c> loads the binary and its dependency chain without touching the data directory, the port or the cluster.</para>
     /// </summary>
     private static async Task<string> ProbeRuntimeBinariesAsync(string binDirectory, CancellationToken cancellationToken)
     {
@@ -4462,19 +3654,14 @@ FROM (
     }
 
     /// <summary>
-    /// Marker-guarded conf append, re-checked on EVERY start — heals the crash window between
-    /// initdb and the first append, which would otherwise silently cost TimescaleDB
-    /// (shared_preload_libraries missing = CREATE EXTENSION fails = plain-PG degradation).
+    /// Marker-guarded conf append, re-checked on EVERY start, which heals the crash window between initdb and the first append that would
+    /// otherwise cost TimescaleDB (no shared_preload_libraries, CREATE EXTENSION fails, plain-PG degradation).
     ///
-    /// <para>Takes the data directory rather than reading the field, because the store upgrade (#1706)
-    /// must apply the SAME blocks to the freshly-initdb'd cluster BEFORE pg_upgrade runs: pg_upgrade
-    /// starts the new cluster internally to restore the dump, and restoring TimescaleDB into a server
-    /// that has not preloaded its library fails outright. Healing it afterwards would be too late.</para>
+    /// <para>Takes the data directory because the store upgrade (#1706) must apply the SAME blocks to the new cluster BEFORE pg_upgrade runs:
+    /// pg_upgrade starts that cluster to restore the dump, and restoring TimescaleDB into a server that has not preloaded its library fails.</para>
     ///
-    /// <para>Windows-attributed as of #3802 because the v12 heal reads the data directory's major through
-    /// <see cref="DarlingStoreUpgrade.TryReadDataDirectoryMajor"/>, whose class is Windows-only. Nothing about
-    /// the attribute is new in substance: the constructor already carries it, so every instance method here
-    /// has only ever been reachable on Windows.</para>
+    /// <para>Windows-attributed because the v12 heal reads the data directory's major through
+    /// <see cref="DarlingStoreUpgrade.TryReadDataDirectoryMajor"/>, whose class is Windows-only.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal void EnsureConfAppended(string dataDirectory) => EnsureConfAppended(dataDirectory, null);
@@ -4871,11 +4058,9 @@ FROM (
        carries these settings. */
 
     /// <summary>
-    /// Gathers this host's current values for <see cref="ManagedConfFile.RenderInputs"/> — the SAME readers
-    /// v3/v5/v7/v8/v12/v13 already use above (<see cref="GetTotalPhysicalMemoryBytes"/>,
-    /// <see cref="TryGetAuthoritativePhysicalMemoryBytes"/>, <see cref="TryReadDataVolumeSpace"/>,
-    /// <see cref="TimescaleSupport.HypertableCount"/>, <see cref="ReadConfAssignments"/> for the preload list in
-    /// force), so a fresh render never disagrees with what those readers would have told the old blocks.
+    /// Gathers this host's values for <see cref="ManagedConfFile.RenderInputs"/> with the SAME readers v3/v5/v7/v8/v12/v13 use
+    /// (<see cref="GetTotalPhysicalMemoryBytes"/>, <see cref="TryGetAuthoritativePhysicalMemoryBytes"/>, <see cref="TryReadDataVolumeSpace"/>,
+    /// <see cref="TimescaleSupport.HypertableCount"/>, <see cref="ReadConfAssignments"/>), so a fresh render never disagrees with the old blocks.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal ManagedConfFile.RenderInputs GatherManagedConfRenderInputs(string dataDirectory, int postgresMajor)
@@ -4932,28 +4117,17 @@ FROM (
     }
 
     /// <summary>
-    /// Test-only seam (#4215): when the CURRENT async flow sets this, <see
-    /// cref="WriteManagedConfFile"/> applies it to the freshly rendered text before hand-edit detection or
-    /// writing — so a live test can prove the rejected-value / last-good fallback path without depending on a
-    /// real bug to produce a bad render. <c>AsyncLocal</c>, not a plain static field: its value flows only with
-    /// the call stack that sets it (through every <c>await</c>), so a value one test's flow sets is invisible to
-    /// any other test's flow running concurrently on a different one — xunit parallelizes test classes by
-    /// default, and this class's own gated tests start real managed servers too. Internal, so only
-    /// <c>Darling.Tests</c> can reach it (<c>InternalsVisibleTo</c>) — nothing a config file sets ever touches
-    /// this; it is a delegate reference a unit test installs directly.
+    /// Test-only seam (#4215): applied to the freshly rendered text in <see cref="WriteManagedConfFile"/> so a live test can prove the
+    /// rejected-value fallback without a real bad render. <c>AsyncLocal</c> because xunit parallelizes test classes, and a plain static would
+    /// leak one test's override into another's. Internal, so only <c>Darling.Tests</c> reaches it.
     /// </summary>
     internal static readonly AsyncLocal<Func<string, string>?> TestOnlyRenderOverride = new();
 
     /// <summary>
-    /// Renders and, unless the file on disk is a hand edit (<see cref="ManagedConfFile.IsHandEdited"/>) or its
-    /// BODY already matches the fresh render's body, replaces <c>darling-managed.conf</c> (<see
-    /// cref="ManagedConfFile.ShouldReplaceManagedConf"/> — #4215's flake fix: a header-only difference, such as
-    /// <c>data-volume-free-gib</c> crossing a rounding boundary between two starts with nothing else changed,
-    /// never triggers a rewrite, since the header describes the inputs as of the last body change and a
-    /// display field can legitimately lag). Always ensures the <c>include</c> line is present in
-    /// <c>postgresql.conf</c> — there is no opt-out — whichever branch it takes. Never throws: an I/O failure is
-    /// reported in the result and the file already in force stays in force, exactly like a failed <see
-    /// cref="EnsureConfAppended"/> append would today.
+    /// Renders and, unless the file on disk is a hand edit (<see cref="ManagedConfFile.IsHandEdited"/>) or its BODY already matches the fresh
+    /// body, replaces <c>darling-managed.conf</c> (<see cref="ManagedConfFile.ShouldReplaceManagedConf"/>, #4215). A header-only difference,
+    /// such as <c>data-volume-free-gib</c> crossing a rounding boundary, never triggers a rewrite. Always ensures the <c>include</c> line is
+    /// present in <c>postgresql.conf</c>. Never throws: an I/O failure is reported in the result and the file in force stays in force.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal ManagedConfWriteResult WriteManagedConfFile(string dataDirectory, int postgresMajor)
@@ -5033,11 +4207,8 @@ FROM (
     }
 
     /// <summary>
-    /// Appends <see cref="ManagedConfFile.IncludeLine"/> to <c>postgresql.conf</c> when it is missing.
-    /// There is no opt-out, so an operator who removes it gets it back, with a warning, on the next start.
-    /// A present include in any form PostgreSQL itself would parse the same way
-    /// (<see cref="ManagedConfFile.HasManagedInclude"/>) is left exactly where it is — never moved, never
-    /// duplicated.
+    /// Appends <see cref="ManagedConfFile.IncludeLine"/> to <c>postgresql.conf</c> when missing, with a warning on the next start if an operator
+    /// removed it. An include PostgreSQL parses the same way (<see cref="ManagedConfFile.HasManagedInclude"/>) is never moved or duplicated.
     /// </summary>
     internal void EnsureManagedIncludeLine(string dataDirectory)
     {
@@ -5055,11 +4226,9 @@ FROM (
     }
 
     /// <summary>
-    /// The <c>postgres -C</c> validation: parses every
-    /// configuration file this data directory's postgresql.conf reaches, <c>darling-managed.conf</c> included,
-    /// and exits without starting a postmaster. <c>-C</c> FIRST is load-bearing: PostgreSQL only skips its
-    /// "refuses to run as an administrator" check when <c>-C</c> is the very first argument, and this service
-    /// can run under LocalSystem or an admin domain account.
+    /// The <c>postgres -C</c> validation: parses every configuration file this data directory's postgresql.conf reaches, <c>darling-managed.conf</c>
+    /// included, without starting a postmaster. <c>-C</c> FIRST is load-bearing: PostgreSQL skips its "refuses to run as an administrator" check
+    /// only when <c>-C</c> is the first argument, and this service can run under LocalSystem or an admin domain account.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static async Task<(bool Valid, string Output)> ValidateManagedConfAsync(
@@ -5072,9 +4241,8 @@ FROM (
     }
 
     /// <summary>
-    /// The recovery message for a rejected <c>darling-managed.conf</c>: names
-    /// the two ways an operator can fix a value the product's own formula got wrong for this host — a line
-    /// after the include in <c>postgresql.conf</c>, or <c>ALTER SYSTEM</c> once a store is running on it.
+    /// The recovery message for a rejected <c>darling-managed.conf</c>: a line after the include in <c>postgresql.conf</c>, or
+    /// <c>ALTER SYSTEM</c> once a store is running on it.
     /// </summary>
     internal static string BuildManagedConfValidationFailureMessage(string dataDirectory, string postgresOutput)
         => $"{ManagedConfFile.FileName} in {dataDirectory} was rejected by postgres -C: {postgresOutput}\n" +
@@ -5082,10 +4250,9 @@ FROM (
            $"{Path.Combine(dataDirectory, "postgresql.conf")}, or with ALTER SYSTEM once the store is running.";
 
     /// <summary>
-    /// Everything <see cref="EnsureRunningAsync"/> needs before it can start a server on this data directory
-    /// (#4215): render/write the managed file, validate it, and fall back to the last file that started
-    /// cleanly rather than repeat a start failure forever. Runs
-    /// only on the service-owned start path — see the caller; the adopted-listener path never calls this.
+    /// Everything <see cref="EnsureRunningAsync"/> needs before it can start a server on this data directory (#4215): write and validate the
+    /// managed file, and fall back to the last file that started cleanly rather than repeat a start failure forever. Service-owned start path
+    /// only, never the adopted-listener path.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal async Task EnsureManagedConfReadyAsync(string binDirectory, string dataDirectory, CancellationToken cancellationToken)
@@ -5122,10 +4289,8 @@ FROM (
     }
 
     /// <summary>
-    /// Copies the file this start just proved PostgreSQL accepts to <see cref="ManagedConfFile.LastGoodFileName"/>
-    /// (design step 2), so the NEXT start has something to fall back to if a formula or a constant later
-    /// produces a value this runtime refuses. Never throws: a failed copy leaves the previous last-good file
-    /// (if any) exactly as it was, which is strictly better than crashing a start that just succeeded.
+    /// Copies the file this start just proved PostgreSQL accepts to <see cref="ManagedConfFile.LastGoodFileName"/>, the fallback for a later
+    /// start whose render this runtime refuses. Never throws: a failed copy leaves the previous last-good file as it was.
     /// </summary>
     internal void SaveLastGoodManagedConf(string dataDirectory)
     {
@@ -5144,19 +4309,13 @@ FROM (
     }
 
     /// <summary>
-    /// The v12 ALTER SYSTEM check (#3802): reads <c>postgresql.auto.conf</c> in the data directory and logs ONE
-    /// warning per WAL key it assigns, naming the key, the value as written, the figure the product derived
-    /// instead, and the precedence that makes the file's value the one that runs. It changes nothing — the
-    /// block is authored regardless and the auto.conf is never edited or deleted; the v10 <c>lc_messages</c>
-    /// note is the precedent for stating the precedence rather than fighting it, and <c>ALTER SYSTEM RESET</c>
-    /// is the operator's move. Split from <see cref="EnsureConfAppended"/> so the log line can be pinned with a
-    /// fake auto.conf and a capturing logger, without a data directory that can start.
+    /// The v12 ALTER SYSTEM check (#3802): logs ONE warning per WAL key <c>postgresql.auto.conf</c> assigns, naming the key, the value as
+    /// written, the figure the product derived and the precedence that makes the file's value the one that runs. It changes nothing: the block
+    /// is authored regardless and the auto.conf is never edited, as for the v10 <c>lc_messages</c> note. <c>ALTER SYSTEM RESET</c> is the
+    /// operator's move. Split from <see cref="EnsureConfAppended"/> so the line can be pinned with a fake auto.conf.
     ///
-    /// <para>Never throws: an unreadable auto.conf is logged at Debug and treated as "no overrides" — the block
-    /// is still authored, and this is a diagnostic, not a gate. WARNING rather than INFORMATION because the
-    /// block is INERT for that key while the override stands, and an operator reading the log for "why is the
-    /// effective value not what the product derived" needs the answer to stand out from the v12 line above
-    /// it that reports the derivation as if it applied.</para>
+    /// <para>Never throws: an unreadable auto.conf is logged at Debug and treated as "no overrides". Warning, not Information, because the
+    /// block is inert for that key while the override stands and the answer must stand out from the v12 line that reports the derivation.</para>
     /// </summary>
     internal void LogWalSizingAutoConfOverrides(string dataDirectory, WalSettings derived)
     {
@@ -5187,19 +4346,14 @@ FROM (
     }
 
     /// <summary>
-    /// The AUTHORITATIVE free/total read of the volume holding <paramref name="dataDirectory"/> (#3802), made
-    /// for the directory's own volume through <see cref="DarlingStoreUpgrade.ReadVolumeSpace"/>, the call the
-    /// store upgrade's headroom check makes. A data directory on a volume mounted at a folder is sized from that
-    /// volume, not from the one behind its drive letter. The free figure is the one available to the caller
-    /// rather than the volume's total free space: it honours a quota on the service account, and the WAL is
-    /// written by the postmaster running AS that account, so it is the figure that bounds what the server can
-    /// actually write — the upgrade's headroom decision makes the same choice.
+    /// The AUTHORITATIVE free/total read of the volume holding <paramref name="dataDirectory"/> (#3802), through
+    /// <see cref="DarlingStoreUpgrade.ReadVolumeSpace"/>, the call the store upgrade's headroom check makes. A data directory on a volume
+    /// mounted at a folder is sized from that volume. The free figure is the one available to the caller, which honours a service-account
+    /// quota and bounds what the postmaster, running AS that account, can write.
     ///
-    /// <para>False, with both figures zero, when the directory cannot be asked, the volume reports no size, or
-    /// the read throws — and false is the v8 discipline's "do nothing" signal, not a value to size from. Logged
-    /// at Warning here so the skip in <see cref="EnsureConfAppended"/> has its cause beside it.
-    /// <paramref name="readVolumeSpace"/> replaces the read, so a test can say what the volume holds and what
-    /// a failed read looks like.</para>
+    /// <para>False, with both figures zero, when the directory cannot be asked, the volume reports no size or the read throws. False is the
+    /// v8 discipline's "do nothing" signal, logged at Warning so the skip in <see cref="EnsureConfAppended"/> has its cause beside it.
+    /// <paramref name="readVolumeSpace"/> replaces the read for tests.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal bool TryReadDataVolumeSpace(
@@ -5227,11 +4381,9 @@ FROM (
     }
 
     /// <summary>
-    /// Total physical RAM in bytes, read once per bootstrap to size the v3 memory block — the runtime
-    /// analogue of the worker sizing's hypertable count. Uses the Win32 <c>GlobalMemoryStatusEx</c>
-    /// (<c>ullTotalPhys</c> = the machine's installed physical memory); on the rare failure it falls back to
-    /// the GC's view of total available memory, then to a conservative 4 GB, so sizing never runs on a
-    /// zero/garbage reading. Windows-only, like the rest of this managed-mode class.
+    /// Total physical RAM in bytes, read once per bootstrap to size the v3 memory block. Uses <c>GlobalMemoryStatusEx</c>
+    /// (<c>ullTotalPhys</c>), falling back to the GC's view of total available memory, then to a conservative 4 GB, so sizing never runs on
+    /// a zero or garbage reading.
     /// </summary>
     private long GetTotalPhysicalMemoryBytes()
         => TryGetAuthoritativePhysicalMemoryBytes(out var authoritative)
@@ -5241,21 +4393,11 @@ FROM (
                 : MemoryFallbackRamBytes;
 
     /// <summary>
-    /// The AUTHORITATIVE physical-RAM read: true only when <c>GlobalMemoryStatusEx</c> actually reported
-    /// the machine's installed memory. Split out from <see cref="GetTotalPhysicalMemoryBytes"/> for #2845,
-    /// because the v8 hardware block needs to distinguish "the RAM is X" from "we could not read the RAM
-    /// and are guessing", and the guess is not a stable quantity.
-    ///
-    /// <para><b>Why the distinction is load-bearing.</b> The fallback tier below is
-    /// <c>GC.GetGCMemoryInfo().TotalAvailableMemoryBytes</c> — a LIVE snapshot of what the runtime believes
-    /// is available, not a hardware property. It varies between calls and sits well under true physical RAM.
-    /// v1-v7 are marker-gated, so a bad reading could only ever stick once and the best-effort guess was the
-    /// right trade for them. v8 re-evaluates on EVERY start for the life of the cluster, which turns the
-    /// same rare Win32 failure into unbounded chances to (a) mint a novel fingerprint and append a block on
-    /// each blip, and (b) derive effective_cache_size/maintenance_work_mem from the low guess and have them
-    /// take effect on that very start. So v8 asks for the authoritative reading and does NOTHING without
-    /// one: if we cannot read the RAM we cannot know whether it changed, and leaving the last known-good
-    /// block in force is strictly safer than re-deriving from a number we do not trust.</para>
+    /// The AUTHORITATIVE physical-RAM read: true only when <c>GlobalMemoryStatusEx</c> reported the installed memory (#2845). The fallback in
+    /// <see cref="GetTotalPhysicalMemoryBytes"/> is a LIVE GC snapshot that varies between calls and sits under true RAM. v1-v7 are
+    /// marker-gated, so a bad reading stuck at most once. v8 re-evaluates on EVERY start, so the same rare Win32 failure would mint a novel
+    /// fingerprint per blip and derive settings from the low guess. v8 therefore does nothing without an authoritative reading: leaving the
+    /// last known-good block in force is safer than re-deriving from a number we do not trust.
     /// </summary>
     private bool TryGetAuthoritativePhysicalMemoryBytes(out long totalPhysicalMemoryBytes)
     {
@@ -5279,12 +4421,9 @@ FROM (
     }
 
     /// <summary>
-    /// The RAW <c>GlobalMemoryStatusEx</c> read, with no logger dependency (#4214) — split out of
-    /// <see cref="TryGetAuthoritativePhysicalMemoryBytes"/> so the host-profile check's RAM fact can call the
-    /// SAME authoritative read this class sizes Postgres from, rather than a second P/Invoke of the same API
-    /// (the "RAM: reuse the authoritative read on Windows" ruling). <paramref name="thrown"/> carries the
-    /// exception on the rare throw path so each caller can log its own wording without this method taking a
-    /// logger; <paramref name="win32Error"/> is <see cref="Marshal.GetLastWin32Error"/> on a clean false.
+    /// The RAW <c>GlobalMemoryStatusEx</c> read with no logger dependency (#4214), so the host-profile check's RAM fact calls the SAME read
+    /// this class sizes Postgres from. <paramref name="thrown"/> carries the exception on the rare throw path so each caller logs its own
+    /// wording. <paramref name="win32Error"/> is <see cref="Marshal.GetLastWin32Error"/> on a clean false.
     /// </summary>
     internal static bool TryReadWindowsPhysicalMemoryBytes(out long totalPhysicalMemoryBytes, out int win32Error, out Exception? thrown)
         => TryReadWindowsMemoryStatus(out totalPhysicalMemoryBytes, out _, out win32Error, out thrown);
@@ -5345,11 +4484,9 @@ FROM (
     private static extern bool GlobalMemoryStatusEx([In, Out] MemoryStatusEx lpBuffer);
 
     /// <summary>
-    /// The runtime-swap gate's view of "is anything running here" (#1706): TRUE only for an unambiguous
-    /// running postmaster. Unlike <see cref="IsRunningAsync"/> this never throws — it runs BEFORE the data
-    /// directory is known to exist (a host with an extracted runtime but a failed initdb answers 4, not 3),
-    /// and for the swap decision "cannot tell" and "not running" have the same safe answer: the swap only
-    /// needs to know nobody is holding the binaries open.
+    /// The runtime-swap gate's view of "is anything running here" (#1706): TRUE only for an unambiguous running postmaster. Unlike
+    /// <see cref="IsRunningAsync"/> it never throws, because it runs BEFORE the data directory is known to exist. For the swap, "cannot tell"
+    /// and "not running" have the same safe answer: nobody is holding the binaries open.
     /// </summary>
     private async Task<bool> TryIsRunningAsync(string binDirectory, CancellationToken cancellationToken)
     {
@@ -5373,14 +4510,12 @@ FROM (
     }
 
     /// <summary>
-    /// Detects and, when required, performs the in-place major upgrade of an EXISTING data directory
-    /// (#1706). Three outcomes, all of which leave a startable store:
+    /// Detects and, when required, performs the in-place major upgrade of an EXISTING data directory (#1706):
     /// <list type="bullet">
-    /// <item>Data directory major EQUALS the bundled major — nothing to do, the overwhelmingly common case.</item>
-    /// <item>Data directory is OLDER — run the orchestrated pg_upgrade, or (on any failure) revert and keep
-    /// running the old major.</item>
-    /// <item>Data directory is NEWER than the bundled runtime — REFUSE to start. PostgreSQL cannot open a
-    /// newer cluster with older binaries; starting anyway is how a downgrade silently corrupts a store.</item>
+    /// <item>Same major as the bundle: nothing to do.</item>
+    /// <item>Older: run the orchestrated pg_upgrade, or on any failure revert and keep the old major.</item>
+    /// <item>Newer than the bundled runtime: REFUSE to start, because older binaries cannot open a newer cluster and starting anyway is how a
+    /// downgrade corrupts a store.</item>
     /// </list>
     /// </summary>
     [SupportedOSPlatform("windows")]
@@ -5522,9 +4657,8 @@ FROM (
     }
 
     /// <summary>
-    /// The TimescaleDB version the bundled runtime ships, read from its own
-    /// <c>share\extension\timescaledb.control</c>. This is the version the store's extension must reach:
-    /// every TimescaleDB function resolves to a version-suffixed library, and the runtime carries exactly one.
+    /// The TimescaleDB version the bundled runtime ships, read from <c>share\extension\timescaledb.control</c>. The store's extension must reach
+    /// it, because every TimescaleDB function resolves to a version-suffixed library and the runtime carries exactly one.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private static string? ReadBundledTimescaleVersion(string binDirectory)
@@ -5567,10 +4701,9 @@ FROM (
     }
 
     /// <summary>
-    /// The pg_ctl status failure (#2186). The data-directory verdict is CONDITIONAL: pg_ctl's own codes
-    /// (4 = bad or inaccessible data directory) do say the directory is unusable, but a Windows status
-    /// says only that pg_ctl never ran, and blaming the data directory for that sends an operator to
-    /// delete a perfectly good store over a missing DLL.
+    /// The pg_ctl status failure (#2186). The data-directory verdict is CONDITIONAL: pg_ctl's own codes (4 = bad or inaccessible directory)
+    /// say the directory is unusable, but a Windows status says only that pg_ctl never ran, and blaming the directory sends an operator to
+    /// delete a good store over a missing DLL.
     /// </summary>
     internal static string BuildStatusFailureMessage(int exitCode, string exePath, string dataDirectory, string output)
     {
@@ -5582,13 +4715,10 @@ FROM (
     }
 
     /// <summary>
-    /// pg_ctl start, windowed (-w): returns only when the server accepts connections. The <c>-o</c>
-    /// runtime override carries the port (authoritative over the conf line), listen_addresses (always
-    /// <c>127.0.0.1</c>, plus the network IP when exposed — <c>-c</c> outranks postgresql.auto.conf, so
-    /// this forces loopback even against a hand-edited <c>ALTER SYSTEM</c>), and the ssl trio when exposed
-    /// (darling-network-endpoints, D2/D6). pg_ctl itself handles a stale postmaster.pid from a crash (the
-    /// new postmaster validates and replaces it); when start still fails, the server log tail is surfaced
-    /// in the error because that is where Postgres explains itself.
+    /// pg_ctl start, windowed (-w): returns only when the server accepts connections. The <c>-o</c> override carries the port (authoritative
+    /// over the conf line), listen_addresses (always <c>127.0.0.1</c>, plus the network IP when exposed: <c>-c</c> outranks
+    /// postgresql.auto.conf, so this forces loopback even against a hand-edited <c>ALTER SYSTEM</c>), and the ssl trio when exposed
+    /// (darling-network-endpoints). pg_ctl handles a stale postmaster.pid itself. A failed start surfaces the server log tail.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal async Task StartServerAsync(string binDirectory, NetworkPlan networkPlan, CancellationToken cancellationToken)
@@ -5671,11 +4801,9 @@ FROM (
     }
 
     /// <summary>
-    /// The state of the postmaster on <paramref name="dataDirectory"/> (#11691). Liveness is
-    /// <see cref="DarlingStoreUpgrade.FindLivePostmaster"/>, the check the store upgrade already uses to refuse work
-    /// under a running server: the pid file's process must be alive and a <c>postgres</c> process. The status is the pid
-    /// file's eighth line, which PostgreSQL writes as <c>starting</c>, then <c>ready</c> once it accepts connections
-    /// (<c>stopping</c> on the way down). A pid file with no status line yet is a postmaster that has only just begun.
+    /// The state of the postmaster on <paramref name="dataDirectory"/> (#11691). Liveness is <see cref="DarlingStoreUpgrade.FindLivePostmaster"/>
+    /// (a live <c>postgres</c> process behind the pid file). The status is the pid file's eighth line: <c>starting</c>, <c>ready</c> once it
+    /// accepts connections, <c>stopping</c> on the way down. No status line yet is a postmaster that has only just begun.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static PostmasterState ReadPostmasterState(string dataDirectory)
@@ -5709,17 +4837,14 @@ FROM (
     }
 
     /// <summary>
-    /// #11691: called when <c>pg_ctl start -w</c> ended without a ready server, by this class's start and by the store
-    /// upgrade's quiesced start. When the postmaster on <paramref name="dataDirectory"/> is still alive and starting
-    /// (crash recovery after an unclean shutdown outlasts the pg_ctl wait), the caller takes ownership of it
-    /// (<paramref name="setOwned"/>(true), before the first wait, so a cancelled wait keeps it) and this waits with no
-    /// fixed cap for as long as it lives, logging the elapsed time and the newest server log line every
-    /// <paramref name="logInterval"/>. A postmaster that is already ready at the first look finished recovering after
-    /// pg_ctl's last poll and before this one: the callers reach here only when nothing was running before pg_ctl started,
-    /// so it is the one pg_ctl just started, and it is taken, not failed. True when it is ready. False when there was no
-    /// live postmaster to wait for, or it exited while waited on (<paramref name="setOwned"/>(false) then): the caller
-    /// reports the start failure as it always has. A cancelled wait (the service stopping) throws, ownership kept, and
-    /// the caller's stop path stops the postmaster.
+    /// #11691: called when <c>pg_ctl start -w</c> ended without a ready server. When the postmaster is still alive and starting (crash
+    /// recovery outlasts the pg_ctl wait), the caller takes ownership (<paramref name="setOwned"/>(true), before the first wait, so a cancelled
+    /// wait keeps it) and this waits with no fixed cap while it lives, logging elapsed time and the newest log line every
+    /// <paramref name="logInterval"/>.
+    ///
+    /// <para>A postmaster already ready at the first look finished recovering after pg_ctl's last poll. Callers reach here only when nothing
+    /// ran before pg_ctl started, so it is taken, not failed. True when ready. False when there was no live postmaster or it exited while
+    /// waited on (<paramref name="setOwned"/>(false) then). A cancelled wait throws with ownership kept, so the caller's stop path stops it.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static async Task<bool> WaitForRecoveringPostmasterAsync(
@@ -5808,9 +4933,8 @@ FROM (
     }
 
     /// <summary>
-    /// When the rescue marker exists, a previous runtime update never finished, and a failed start is most
-    /// likely its consequence. Names the marker to delete and the runtime that last opened the store.
-    /// Read-only: it changes no state. Null when there is no marker.
+    /// When the rescue marker exists, a previous runtime update never finished and a failed start is likely its consequence. Names the marker
+    /// to delete and the runtime that last opened the store. Read-only. Null when there is no marker.
     /// </summary>
     internal static string? InterruptedRuntimeUpdateHint(string runtimeRoot)
     {
@@ -5829,11 +4953,8 @@ FROM (
     }
 
     /// <summary>
-    /// The pg_ctl start failure (#2186). Its <c>Server log tail</c> has the same trap the initdb message's
-    /// <c>Output</c> had: a loader status means pg_ctl died before it could start a postmaster, so the tail
-    /// reads "(no server log written)" — accurate, and completely misleading about where to look. The
-    /// diagnosis says which situation this is before the tail invites an operator to read a log that was
-    /// never going to exist.
+    /// The pg_ctl start failure (#2186). A loader status means pg_ctl died before it could start a postmaster, so the log tail reads
+    /// "(no server log written)", which misleads about where to look. The diagnosis names which situation this is before the tail.
     /// </summary>
     internal static string BuildStartFailureMessage(int exitCode, string exePath, string dataDirectory, string serverLogTail)
         => $"pg_ctl start failed (exit code {DarlingToolExitCode.Describe(exitCode)}) for {dataDirectory}." +
@@ -5846,9 +4967,8 @@ FROM (
     internal const long LegacyServerLogCapBytes = 10L * 1024 * 1024;
 
     /// <summary>
-    /// Rolls an oversized <c>pg.log</c> to <c>pg.log.old</c> (replace-existing, so the pair can never grow
-    /// past two files). Static and failure-tolerant: a locked or missing file logs a warning and never
-    /// blocks the server start — the cap is hygiene, not a precondition.
+    /// Rolls an oversized <c>pg.log</c> to <c>pg.log.old</c> (replace-existing, so the pair never grows past two files). A locked or missing
+    /// file logs a warning and never blocks the start: the cap is hygiene, not a precondition.
     /// </summary>
     internal static void CapLegacyServerLog(string serverLogPath, long capBytes, ILogger? logger)
     {
@@ -5892,10 +5012,9 @@ FROM (
     }
 
     /// <summary>
-    /// The file that best answers "what did Postgres just say?" — the NEWEST-modified of the pg_ctl
-    /// <c>pg.log</c> and the v6 logging collector's ring files (<c>&lt;data&gt;\log\*.log</c>). A start that
-    /// fails before the collector comes up wrote its reason to pg.log (the newest by definition); a server
-    /// that started and then complained wrote to the ring. Null when nothing exists yet. Static for tests.
+    /// The NEWEST-modified of the pg_ctl <c>pg.log</c> and the v6 logging collector's ring files (<c>&lt;data&gt;\log\*.log</c>). A start
+    /// that fails before the collector comes up wrote to pg.log, and a server that started and then complained wrote to the ring. Null when
+    /// nothing exists yet.
     /// </summary>
     internal static string? PickNewestServerLog(string serverLogPath, string dataDirectory)
     {
@@ -5941,10 +5060,8 @@ FROM (
     }
 
     /// <summary>
-    /// CREATE DATABASE darling if missing, via the maintenance database. Doubles as the
-    /// bootstrap's end-to-end auth check: this is the first real connection with the derived
-    /// credential, so a wrong/stale credential fails HERE with a clear Postgres auth error
-    /// instead of somewhere inside the migration path.
+    /// CREATE DATABASE darling if missing, via the maintenance database. It is the first real connection with the derived credential, so a
+    /// stale credential fails HERE with a clear Postgres auth error instead of inside the migration path.
     /// </summary>
     private async Task EnsureDatabaseAsync(string connectionString, CancellationToken cancellationToken)
     {
@@ -6016,27 +5133,21 @@ FROM (
     /// <summary>
     /// Attempts for the first store interaction after a server start, and the pause between them.
     ///
-    /// <para><c>pg_ctl -w</c> returns when the postmaster reports it is accepting connections, but on
-    /// Windows that is not quite the same as "the next backend will spawn and survive". Every backend is
-    /// its own process that must re-reserve the shared-memory region at the postmaster's base address —
-    /// the error-487 surface this class already documents at length behind the 1 GB <c>shared_buffers</c>
-    /// cap (#1559). Losing that race presents to Npgsql not as a refused connection but as one that
-    /// authenticates and then dies on its first query (<c>Exception while writing to stream</c>), which is
-    /// exactly what a freshly upgraded cluster produced here while the server itself was demonstrably
-    /// healthy and stayed up for minutes afterwards.</para>
+    /// <para><c>pg_ctl -w</c> returns when the postmaster accepts connections, but on Windows every backend must re-reserve the shared-memory
+    /// region at the postmaster's base address (the error-487 surface behind the 1 GB <c>shared_buffers</c> cap, #1559). Losing that race
+    /// reaches Npgsql as a connection that authenticates and then dies on its first query (<c>Exception while writing to stream</c>), as a
+    /// freshly upgraded cluster showed while the server stayed healthy.</para>
     /// </summary>
     internal const int FirstConnectionAttempts = 6;
     internal static readonly TimeSpan s_firstConnectionRetryDelay = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// Whether an exception is a transport-level fault worth retrying (socket reset, stream write failure,
-    /// timeout) rather than a definitive answer from a working server (bad password, missing role).
-    /// <see cref="PostgresException"/> means the server replied, so it is never transient by this test.
+    /// Whether an exception is a transport-level fault worth retrying (socket reset, stream write failure, timeout) rather than a definitive
+    /// answer from a working server (bad password, missing role). <see cref="PostgresException"/> means the server replied, so it is never
+    /// transient by this test.
     ///
-    /// <para>The predicate itself lives in <see cref="PostgresTransportFault"/>, shared with the collector
-    /// runner's store-write re-attempt. The RETRY POLICY stays here — six attempts two seconds apart, sized
-    /// for the post-start shared-memory race above — because that is what differs between the two regimes;
-    /// the question asked of the exception does not.</para>
+    /// <para>The predicate lives in <see cref="PostgresTransportFault"/>, shared with the collector runner's store-write re-attempt. The retry
+    /// policy stays here, sized for the post-start shared-memory race above.</para>
     /// </summary>
     private static bool IsTransientConnectionFault(Exception exception)
         => PostgresTransportFault.IsTransportFault(exception);
@@ -6095,9 +5206,9 @@ FROM (
     }
 
     /// <summary>
-    /// Best-effort restrictive ACL on the credential directory (V8 hardening). A failure is logged
-    /// loud but never bricks the service — the fresh-install path (the service account owns the
-    /// just-created directory) succeeds, and the trusted-owner read guard is the complementary defense.
+    /// Best-effort restrictive ACL on the credential directory (V8 hardening). A failure is logged loud but never bricks the service: the
+    /// fresh-install path succeeds because the service account owns the new directory, and the trusted-owner read guard is the complementary
+    /// defense.
     /// </summary>
     /// <returns>Whether the ACL was applied; a first start refuses initdb when it was not.</returns>
     [SupportedOSPlatform("windows")]
@@ -6135,13 +5246,10 @@ FROM (
     }
 
     /// <summary>
-    /// Why a first initdb must not run under <paramref name="storeFolder"/>, or null when it may. The data
-    /// directory initdb creates inherits this folder's ACL, and it holds query text, plans and every monitored
-    /// server's encrypted password. An ordinary user can create a folder under ProgramData and own it before the
-    /// service ever starts; the service cannot re-ACL what it does not own (WRITE_DAC comes with ownership or
-    /// FullControl), and until now it logged that failure and ran initdb anyway, so the new store was readable by
-    /// every local user. Only a fresh cluster is judged: an existing store's data is already where it is, and
-    /// refusing to start it would stop collection without protecting anything.
+    /// Why a first initdb must not run under <paramref name="storeFolder"/>, or null when it may. The data directory initdb creates inherits
+    /// this folder's ACL and holds query text, plans and every monitored server's encrypted password. An ordinary user can create and own a
+    /// folder under ProgramData before the service starts, and the service cannot re-ACL what it does not own (WRITE_DAC comes with ownership or
+    /// FullControl). Only a fresh cluster is judged: refusing an existing store would stop collection without protecting anything.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static string? StoreFolderProblem(string storeFolder, bool lockedDown)
@@ -6188,14 +5296,12 @@ FROM (
     }
 
     /// <summary>
-    /// Settles which folder is the store folder. A real folder is itself. A store folder that is a junction or symbolic
-    /// link is the real folder it points to, but only when the link's own owner is trusted (read without following the
-    /// link), the folder the link sits in grants Users, Everyone and Authenticated Users no right to remove or replace
-    /// an entry or change its permissions, the link points straight at a directory (not at another link, not at a drive
-    /// root) and that directory's owner is trusted. Anything else is refused with the reason. An earlier release ran on
-    /// such a store, so it is not refused outright; it logs one warning that the supported way to place the store
-    /// elsewhere is the data directory in <c>darling.json</c>. Every check and permission write after this one runs on
-    /// the returned folder, never on the link.
+    /// Settles which folder is the store folder. A real folder is itself. A junction or symbolic link is the real folder it points to, but
+    /// only when the link's own owner is trusted (read without following the link), the folder holding the link grants Users, Everyone and
+    /// Authenticated Users no right to remove or replace an entry or change permissions, the link points straight at a directory (not
+    /// another link, not a drive root) and that directory's owner is trusted. Anything else is refused with the reason. An earlier release ran
+    /// on such a store, so it logs one warning that the supported way to place the store elsewhere is the data directory in <c>darling.json</c>.
+    /// Every later check and permission write runs on the returned folder, never on the link.
     /// </summary>
     /// <returns>Null when the store may be used, with <paramref name="effectiveFolder"/> the folder to judge and
     /// restrict; otherwise why not.</returns>
@@ -6352,12 +5458,9 @@ FROM (
         "before it uses them.";
 
     /// <summary>
-    /// The sentence about links followed by <see cref="StoreRepairCommands"/>, one line each after a line break (#7267).
-    /// <c>icacls</c> follows a junction or symbolic link into whatever it points at even with <c>/L</c>, which governs only
-    /// a link named on the command line (measured: with a junction at <c>data\pg_tblspc\16384</c>, a reset with
-    /// <c>/T /C /L</c> reset the files inside the junction's target). So a link anywhere under the store folder sends the
-    /// owner change and the reset to its target, and every printed copy of the four commands says to take the links out
-    /// first and make them again after. Every refusal that prints the commands uses this, not the bare commands.
+    /// The sentence about links followed by <see cref="StoreRepairCommands"/> (#7267). <c>icacls</c> follows a junction or symbolic link into
+    /// its target even with <c>/L</c>, which governs only a link named on the command line (measured: a reset with <c>/T /C /L</c> reset the
+    /// files inside a junction's target). So every refusal that prints the commands says to take the links out first and make them again after.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static string StoreRepairInstructions(string storeFolder)
@@ -6370,15 +5473,11 @@ FROM (
     }
 
     /// <summary>
-    /// The one command sequence that makes a whole store folder acceptable to <see cref="StoreContentsProblem"/> at
-    /// once (#7267), one command per line after a line break. A store folder made by hand has its maker as owner and
-    /// explicit or inherited access on items far below the folder (the data directory, its files, pg.log, the keys).
-    /// The service tightens an item it owns or can restore, but it cannot rewrite one that Administrators own and
-    /// that grants it nothing, so the earlier advice (one <c>/setowner</c>, then <c>/inheritance:r</c> on the single
-    /// item a start named) made each start name the next item. The sequence: Administrators own the folder and
-    /// everything in it, the folder itself is cleared of its own and inherited access, the folder is protected and
-    /// granted to SYSTEM, Administrators and the service account, and everything below it is reset to inherit that.
-    /// Principals are SIDs where the service account is not involved, so no account name has to translate.
+    /// The one command sequence that makes a whole store folder acceptable to <see cref="StoreContentsProblem"/> at once (#7267), one command
+    /// per line. A hand-made store folder has its maker as owner and access on items far below it. The service cannot rewrite an item that
+    /// Administrators own and that grants it nothing, so the earlier one-item advice made each start name the next item. The sequence:
+    /// Administrators own everything, the folder is cleared of its own and inherited access, protected and granted to SYSTEM, Administrators
+    /// and the service account, and everything below resets to inherit that. Principals are SIDs except the service account.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static string StoreRepairCommands(string storeFolder)
@@ -6405,25 +5504,19 @@ FROM (
     ];
 
     /// <summary>
-    /// Why the managed store must not be initialized or started under <paramref name="storeFolder"/>, or null when it
-    /// may. Judges what the service writes into the store folder and opens again on every start: the data directory,
-    /// its settings files (<see cref="StoreConfFileNames"/>), <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the
-    /// service log folder. Each one that exists must not be
-    /// a junction or link and must be owned by SYSTEM, Administrators, TrustedInstaller, the service account or this
-    /// service's own account (<c>NT SERVICE\&lt;service name&gt;</c>, which still owns the files after the Log On account
-    /// was changed); the data directory's own entries (<c>postgresql.conf</c>, <c>postgresql.auto.conf</c>,
-    /// <c>pg_hba.conf</c> and the rest) must be owned the same way. initdb, pg_ctl and the key writers open these names
-    /// without asking who made them, and PostgreSQL does not check who owns a data directory on Windows, so something
-    /// another user made first would be used as it is. An item or folder that cannot be opened, listed or read is
-    /// reported, never skipped as if it were empty.
+    /// Why the managed store must not be initialized or started under <paramref name="storeFolder"/>, or null when it may. Judges what the
+    /// service writes into the folder and opens on every start: the data directory, its settings files (<see cref="StoreConfFileNames"/>),
+    /// <c>pg.log</c>, <c>server.key</c>, <c>server.crt</c> and the service log folder. Each existing one must not be a junction or link and
+    /// must be owned by SYSTEM, Administrators, TrustedInstaller, the service account or this service's own account
+    /// (<c>NT SERVICE\&lt;service name&gt;</c>, which still owns files after a Log On change). The data directory's own entries must be owned
+    /// the same way, because initdb, pg_ctl and the key writers open these names without asking who made them and PostgreSQL does not check
+    /// data directory ownership on Windows. An item that cannot be opened, listed or read is reported, never skipped as empty.
     ///
-    /// <para>An item that passes those and is readable by Users, Authenticated Users, Everyone or INTERACTIVE, or, for
-    /// a directory, can be written to or have its permissions changed by anyone beyond the trusted accounts, is not
-    /// refused. The service owns or can restore it, so it is given the protected ACL through a handle opened without
-    /// following links and judged again; it is refused only when that rewrite fails or the second look still finds
-    /// the access. An earlier release locked the store folder best-effort, and a store it could not lock reaches this
-    /// check with the access its parent folder handed down. Unlike <see cref="StoreFolderProblem"/> this judges an
-    /// existing store too: its files are the ones a start would run.</para>
+    /// <para>An item readable by Users, Authenticated Users, Everyone or INTERACTIVE, or a directory writable by anyone beyond the trusted
+    /// accounts, is not refused outright. The service owns or can restore it, so it is given the protected ACL through a handle opened without
+    /// following links and judged again, and refused only when that fails or the second look still finds the access. An earlier release
+    /// locked the folder best-effort, so such a store reaches here with the access its parent handed down. Unlike
+    /// <see cref="StoreFolderProblem"/> this judges an existing store too.</para>
     /// </summary>
     /// <param name="tightenItem">Gives <paramref name="path"/> (a file or directory under the store folder) the
     /// protected ACL; null on success, otherwise why not. A seam: production uses
@@ -6622,9 +5715,8 @@ FROM (
         "again, which creates the store folder with the right owner and ACL before the first start.";
 
     /// <summary>
-    /// Writes a secret to a file that carries the hardened ACL from its first byte, UTF-8 without a BOM like
-    /// <see cref="File.WriteAllText(string, string)"/>. A leftover from an earlier failed attempt is removed first,
-    /// because the create refuses to open an existing file rather than write through whatever appeared there.
+    /// Writes a secret to a file that carries the hardened ACL from its first byte, UTF-8 without a BOM. A leftover from a failed attempt is
+    /// removed first, because the create refuses to open an existing file.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static void WriteHardenedText(string path, string text)
@@ -6635,10 +5727,8 @@ FROM (
     }
 
     /// <summary>
-    /// Best-effort restrictive ACL on one credential file — same posture as <see cref="TryHardenDirectory"/>,
-    /// and the same verify-don't-assume rule the config file already had: the harden is attempted, then the
-    /// RESULT is checked, because "we tried" is not the same claim as "the secret is not readable". These blobs
-    /// are machine-scoped DPAPI, so read access IS the secret.
+    /// Best-effort restrictive ACL on one credential file (see <see cref="TryHardenDirectory"/>). The harden is attempted, then the RESULT is
+    /// checked, because these blobs are machine-scoped DPAPI and read access IS the secret.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private void TryHardenCredentialFile(string path, bool allowInteractiveRead)
@@ -6681,11 +5771,9 @@ FROM (
 
     /// <summary>
     /// Whether <paramref name="folder"/> is the root of a volume: <c>D:\</c>, a UNC share root (<c>\\server\share</c>, which
-    /// <see cref="Path.GetPathRoot(string)"/> returns without the trailing separator the full path has) or a volume
-    /// path (<c>\\?\Volume{...}\</c>, which is what a folder that mounts a volume resolves to). A folder that mounts a
-    /// volume, such as <c>C:\mnt\data</c>, has the root of the drive it sits on as its <c>GetPathRoot</c>, so it is judged
-    /// by its link: <see cref="ResolveStoreFolder"/> refuses a link whose target is a volume root. Pure string work: it
-    /// reads nothing from the disk.
+    /// <see cref="Path.GetPathRoot(string)"/> returns without the trailing separator) or a volume path (<c>\\?\Volume{...}\</c>). A folder
+    /// that mounts a volume, such as <c>C:\mnt\data</c>, has the drive's root as its <c>GetPathRoot</c>, so <see cref="ResolveStoreFolder"/>
+    /// judges it by its link. Pure string work.
     /// </summary>
     internal static bool IsDriveRoot(string folder)
     {
@@ -6732,13 +5820,11 @@ FROM (
             runtimeCheckMs, storeFolderLockMs, storeFolderLockOutcome, storeContentsCheckMs, retainedCopySweepMs, installDirectoryReportMs);
 
     /// <summary>
-    /// Locks the store folder, except a drive root (#7363). The lock protects the folder's ACL, drops what it inherited and
-    /// writes entries that every file and folder below it inherits, so on a drive root it would rewrite the access of the
-    /// whole drive, again on every start. A drive root is left as it is and is not called locked. For a store that already
-    /// exists the start goes on and logs an error that says so, because the data directory, pg.log, server.key and each
-    /// credential file beside it are still checked and restricted one by one at every start, and the new cluster of a
-    /// major upgrade is restricted as soon as initdb has made it (<c>DarlingStoreUpgrade.InitializeNewClusterAsync</c>).
-    /// A new store under a drive root is refused before initdb by <see cref="RefuseInitdbOnUnlockedStoreFolder"/>.
+    /// Locks the store folder, except a drive root (#7363): the lock drops inherited access and writes entries every file below inherits, so
+    /// on a drive root it would rewrite the whole drive's access on every start. An existing store goes on and logs an error, because the data
+    /// directory, pg.log, server.key and each credential file are still restricted one by one at every start, and a major upgrade's new
+    /// cluster as soon as initdb has made it (<c>DarlingStoreUpgrade.InitializeNewClusterAsync</c>). A new store under a drive root is refused
+    /// before initdb by <see cref="RefuseInitdbOnUnlockedStoreFolder"/>.
     /// </summary>
     /// <param name="harden">Locks one folder (<see cref="TryHardenDirectory"/> in production); never called for a drive root.</param>
     /// <returns>Whether the folder was locked.</returns>
@@ -6773,11 +5859,9 @@ FROM (
     }
 
     /// <summary>
-    /// The resolved network state for one start. <see cref="Mode"/> = Exposed carries the validated bind
-    /// IP, canonical CIDR, pg_hba role, and generated cert/key paths; Loopback carries a non-null
-    /// <see cref="DegradeReason"/> only when it is a FAIL-CLOSED degrade from an INTENDED exposure (null
-    /// when the store is simply loopback-by-default). Resolved before start so listen/ssl ride the -o
-    /// override and the reconcile can run the disable path for a degrade.
+    /// The resolved network state for one start. <see cref="Mode"/> = Exposed carries the validated bind IP, canonical CIDR, pg_hba role and
+    /// cert/key paths. Loopback carries a non-null <see cref="DegradeReason"/> only for a FAIL-CLOSED degrade from an INTENDED exposure.
+    /// Resolved before start so listen/ssl ride the -o override and the reconcile can run the disable path for a degrade.
     /// </summary>
     internal sealed record NetworkPlan(
         NetworkMode Mode,
@@ -6796,21 +5880,17 @@ FROM (
     }
 
     /// <summary>
-    /// The store's exposure decision after PURE validation (no I/O, no cert gen). <see cref="Exposed"/>=false
-    /// with a non-null <see cref="DegradeReason"/> is a FAIL-CLOSED degrade from an intended exposure;
-    /// Exposed=false with a null reason is loopback-by-default; Exposed=true carries the validated
-    /// ListenIp/Cidr/Role.
+    /// The store's exposure decision after PURE validation. Exposed=false with a <see cref="DegradeReason"/> is a FAIL-CLOSED degrade from an
+    /// intended exposure, Exposed=false with a null reason is loopback-by-default, and Exposed=true carries the validated ListenIp/Cidr/Role.
     /// </summary>
     internal sealed record NetworkExposureDecision(
         bool Exposed, string? ListenIp, string? Cidr, IReadOnlyList<string>? Roles, string? DegradeReason);
 
     /// <summary>
-    /// PURE validation of postgres.network into a <see cref="NetworkExposureDecision"/> — NO I/O and NO cert
-    /// generation (the caller does that on a valid decision), so it is unit-testable without a live server.
-    /// Degrades to loopback WITH a reason on: a listen value that is not a parseable IP; a missing/invalid
-    /// allowFrom CIDR or an address-family mismatch; a role outside {viewer, admin}; or a cert path
-    /// (<paramref name="certPath"/>/<paramref name="keyPath"/>) that contains whitespace (the -o string
-    /// cannot nest-quote a space -> PG fail-DEAD). Never a fatal Validate() (D-validate).
+    /// PURE validation of postgres.network into a <see cref="NetworkExposureDecision"/>: no I/O and no cert generation, so it is unit-testable
+    /// without a live server. Degrades to loopback WITH a reason on an unparseable listen IP, a missing or invalid allowFrom CIDR or address
+    /// family mismatch, a role outside {viewer, admin}, or a cert path (<paramref name="certPath"/>/<paramref name="keyPath"/>) containing
+    /// whitespace (the -o string cannot nest-quote a space, and PG would fail dead). Never a fatal Validate() (D-validate).
     /// </summary>
     internal static NetworkExposureDecision ResolveNetworkExposure(PostgresNetworkConfig? network, string certPath, string keyPath)
     {
@@ -6876,9 +5956,8 @@ FROM (
     }
 
     /// <summary>
-    /// Validates postgres.network (via <see cref="ResolveNetworkExposure"/>) and, on a valid exposure,
-    /// generates the TLS cert — returning the effective <see cref="NetworkPlan"/>. NEVER throws: a cert-gen
-    /// failure degrades to loopback with a reason (D6/D-validate).
+    /// Validates postgres.network (<see cref="ResolveNetworkExposure"/>) and, on a valid exposure, generates the TLS cert, returning the
+    /// effective <see cref="NetworkPlan"/>. NEVER throws: a cert-gen failure degrades to loopback with a reason (D6/D-validate).
     /// </summary>
     [SupportedOSPlatform("windows")]
     private NetworkPlan BuildNetworkPlan()
@@ -6920,15 +5999,11 @@ FROM (
     }
 
     /// <summary>
-    /// Idempotent self-signed server cert for store TLS verify-full (D6): reuse the existing PEM pair ONLY if
-    /// it loads AND its SAN still covers the current <paramref name="listenIp"/> (delete both to rotate),
-    /// else generate a ~10-year cert with BOTH an iPAddress SAN (the listen IP, for verify-full by IP) AND a
-    /// dnsName SAN (the machine hostname, so the operator can connect by name if IP-SAN validation ever
-    /// disappoints, or when listen=0.0.0.0). Regenerating on an UNREADABLE cert avoids fail-DEADing an
-    /// <c>ssl=on</c> start (exposure-adjacent, Round 4 #3); regenerating on a SAN/IP change keeps verify-full
-    /// working after a bind-IP change. The private key is written unencrypted PKCS#8 PEM (what postgres reads)
-    /// and hardened NON-interactive (SYSTEM + Administrators + service account only) — the postmaster reads
-    /// it, never an interactive user.
+    /// Idempotent self-signed server cert for store TLS verify-full (D6): reuse the existing PEM pair ONLY if it loads AND its SAN still
+    /// covers <paramref name="listenIp"/> (delete both to rotate), else generate a ~10-year cert with an iPAddress SAN (for verify-full by IP)
+    /// and a dnsName SAN (the machine hostname, for listen=0.0.0.0 or connecting by name). Regenerating on an UNREADABLE cert avoids failing
+    /// an <c>ssl=on</c> start dead. The private key is unencrypted PKCS#8 PEM (what postgres reads), hardened NON-interactive because only the
+    /// postmaster reads it.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal void EnsureServerCertificate(IPAddress listenIp, string certPath, string keyPath)
@@ -7005,9 +6080,9 @@ FROM (
         => Path.Combine(Path.GetDirectoryName(certPath) ?? ".", "root.crt");
 
     /// <summary>
-    /// Whether <paramref name="certificate"/> carries an iPAddress SAN equal to <paramref name="listenIp"/>
-    /// — the reuse gate for the store TLS cert (verify-full pins the IP SAN). Reads the SAN extension
-    /// (OID 2.5.29.17) via <see cref="X509SubjectAlternativeNameExtension.EnumerateIPAddresses"/>. Pure.
+    /// Whether <paramref name="certificate"/> carries an iPAddress SAN equal to <paramref name="listenIp"/>, the reuse gate for the store TLS
+    /// cert (verify-full pins the IP SAN). Reads the SAN extension (OID 2.5.29.17) via
+    /// <see cref="X509SubjectAlternativeNameExtension.EnumerateIPAddresses"/>. Pure.
     /// </summary>
     internal static bool CertificateSanCoversIp(X509Certificate2 certificate, IPAddress listenIp)
     {
@@ -7043,13 +6118,11 @@ FROM (
     }
 
     /// <summary>
-    /// Builds the pg_ctl <c>-o</c> runtime-override payload (the INNER string, no wrapping quotes):
-    /// always <c>-p {port} -c listen_addresses=127.0.0.1</c> (loopback FIRST, forced every start — <c>-c</c>
-    /// outranks postgresql.auto.conf), the network IP appended when exposed, and the ssl trio
-    /// (<c>ssl=on</c> + cert/key) when a cert is present. NO single quotes and NO spaces inside any value
-    /// (Windows CRT arg parsing treats only double quotes as metacharacters, and postgres re-splits the
-    /// -o payload on interior spaces); cert paths are forward-slashed here and space-free-gated by the
-    /// caller. Pure + testable (D2/D6).
+    /// Builds the pg_ctl <c>-o</c> runtime-override payload (the inner string, no wrapping quotes): always
+    /// <c>-p {port} -c listen_addresses=127.0.0.1</c> (loopback FIRST and forced every start, since <c>-c</c> outranks postgresql.auto.conf),
+    /// the network IP appended when exposed, and the ssl trio when a cert is present. No single quotes and no spaces inside any value (Windows
+    /// CRT arg parsing treats only double quotes as metacharacters, and postgres re-splits the -o payload on spaces), so cert paths are
+    /// forward-slashed here and space-free-gated by the caller. Pure (D2/D6).
     /// </summary>
     internal static string BuildServerRuntimeOptions(int port, string? networkListenIp, string? sslCertFile, string? sslKeyFile)
     {
@@ -7061,12 +6134,9 @@ FROM (
     }
 
     /// <summary>
-    /// The SSL trio ("-c ssl=on -c ssl_cert_file=... -c ssl_key_file=..."), leading space and all — the same
-    /// shape as <see cref="DarlingStoreUpgrade"/>'s own extraServerOptions constants, so it drops straight
-    /// into StartClusterAsync's extraServerOptions parameter. Factored out of
-    /// <see cref="BuildServerRuntimeOptions"/> (no behavior change there) so the auto.conf carry trial (#4280
-    /// round-2 part 2, item 2) can append the SAME option string to its own start, rather than restate the
-    /// "-c" names a second time. Empty when either path is missing.
+    /// The SSL trio ("-c ssl=on -c ssl_cert_file=... -c ssl_key_file=..."), leading space included, in the shape of
+    /// <see cref="DarlingStoreUpgrade"/>'s extraServerOptions constants. Shared with the auto.conf carry trial (#4280) so the "-c" names are
+    /// not restated. Empty when either path is missing.
     /// </summary>
     internal static string BuildSslServerOptions(string? sslCertFile, string? sslKeyFile)
     {
@@ -7083,14 +6153,11 @@ FROM (
     }
 
     /// <summary>
-    /// The effective <c>listen_addresses</c> value for a given network bind — the SINGLE source of truth so
-    /// the <c>-o</c> override and the start-log can never drift. Null/empty ⇒ <c>127.0.0.1</c> (loopback
-    /// only). Exactly <c>0.0.0.0</c> ⇒ <c>0.0.0.0</c> ALONE: the IPv4 wildcard already covers 127.0.0.1 for
-    /// the service's own owner connection, and Windows PG cannot ALSO bind an explicit 127.0.0.1 on the same
-    /// port (overlapping IPv4 -> WSAEADDRINUSE). Everything else — a specific IPv4, a specific IPv6, OR the
-    /// IPv6 wildcard <c>::</c> — keeps the <c>127.0.0.1,</c> prefix so the hardcoded-IPv4 owner ALWAYS
-    /// connects (different families / non-overlapping IPv4 = no WSAEADDRINUSE; <c>::</c> binds IPv6-only on
-    /// Windows and would otherwise strand the owner). Pure + testable.
+    /// The effective <c>listen_addresses</c> for a network bind, the SINGLE source of truth for the <c>-o</c> override and the start log.
+    /// Null or empty gives <c>127.0.0.1</c>. Exactly <c>0.0.0.0</c> gives <c>0.0.0.0</c> ALONE: the IPv4 wildcard already covers 127.0.0.1
+    /// for the owner connection, and Windows PG cannot also bind an explicit 127.0.0.1 on the same port (WSAEADDRINUSE). Anything else,
+    /// including the IPv6 wildcard <c>::</c>, keeps the <c>127.0.0.1,</c> prefix so the IPv4 owner connection always works (<c>::</c> binds
+    /// IPv6-only on Windows and would strand it). Pure.
     /// </summary>
     internal static string BuildListenAddresses(string? networkListenIp)
     {
@@ -7111,19 +6178,16 @@ FROM (
     private static string ToForwardSlashes(string path) => path.Replace('\\', '/');
 
     /// <summary>
-    /// The Darling-managed pg_hba network rule: <c>hostssl darling &lt;role&gt; &lt;cidr&gt; scram-sha-256</c>
-    /// — TLS-required (hostssl rejects a non-TLS network client), scoped to the darling database and exactly
-    /// the given login role and CIDR; never <c>all</c>, never the superuser (D5/D6). Pure + testable.
+    /// The Darling-managed pg_hba network rule: <c>hostssl darling &lt;role&gt; &lt;cidr&gt; scram-sha-256</c>. hostssl rejects a non-TLS
+    /// network client. Scoped to the darling database and exactly the given role and CIDR, never <c>all</c>, never the superuser (D5/D6). Pure.
     /// </summary>
     internal static string BuildNetworkPgHbaLine(string role, string cidr)
         => $"hostssl {DatabaseName} {PgHbaRoleField(role)} {cidr} scram-sha-256";
 
     /// <summary>
-    /// The pg_hba user field for one <c>postgres.network.role</c> token (#5654), mapped explicitly: <c>viewer</c> and
-    /// <c>admin</c> are the login roles of those names, and <c>sources</c> is <c>+darling_alert_sources</c>, the group every
-    /// registered external alert source login belongs to (pg_hba's <c>+</c> matches a role's members). Anything else throws:
-    /// the normalizer admits only these three, and a pg_hba line must never fall back to <c>all</c> or a name it did not
-    /// check. Pure.
+    /// The pg_hba user field for one <c>postgres.network.role</c> token (#5654): <c>viewer</c> and <c>admin</c> map to the login roles of those
+    /// names, and <c>sources</c> to <c>+darling_alert_sources</c>, the group of every registered alert source login (pg_hba's <c>+</c> matches
+    /// members). Anything else throws, because a pg_hba line must never fall back to <c>all</c> or a name it did not check. Pure.
     /// </summary>
     internal static string PgHbaRoleField(string token) => token switch
     {
@@ -7134,11 +6198,9 @@ FROM (
     };
 
     /// <summary>
-    /// A role or database name as a pg_hba field (#5654): bare when it is plain lower-case letters, digits and underscores
-    /// and not one of pg_hba's keywords (<c>all</c>, <c>sameuser</c>, <c>samerole</c>, <c>samegroup</c>,
-    /// <c>replication</c>), double-quoted otherwise. pg_hba reads a quoted word as a name, never as a keyword, so a role
-    /// named <c>all</c> is that one role and not every role. The same rule as the reject lines of
-    /// <c>tools/provision-roles.sql</c>. Pure.
+    /// A role or database name as a pg_hba field (#5654): bare when plain lower-case letters, digits and underscores and not a pg_hba keyword
+    /// (<c>all</c>, <c>sameuser</c>, <c>samerole</c>, <c>samegroup</c>, <c>replication</c>), double-quoted otherwise. pg_hba reads a quoted
+    /// word as a name, so a role named <c>all</c> is that one role. Same rule as the reject lines of <c>tools/provision-roles.sql</c>. Pure.
     /// </summary>
     internal static string QuotePgHbaName(string name)
         => name.Length > 0
@@ -7154,8 +6216,8 @@ FROM (
 
     /// <summary>
     /// The network roles the managed pg_hba block writes a line for (#5654): <paramref name="roles"/> as configured, less
-    /// <see cref="AlertSourcesNetworkToken"/> unless <paramref name="groupExtras"/> was read and is empty (the group's members at
-    /// any depth are exactly the registered, marked source logins). Null means the members could not be read. Pure.
+    /// <see cref="AlertSourcesNetworkToken"/> unless <paramref name="groupExtras"/> was read and is empty (the group's members at any depth
+    /// are exactly the registered, marked source logins). Null means the members could not be read. Pure.
     /// </summary>
     internal static IReadOnlyList<string> AdmittedNetworkRoles(IReadOnlyList<string> roles, IReadOnlyList<string>? groupExtras)
     {
@@ -7177,39 +6239,30 @@ FROM (
     }
 
     /// <summary>
-    /// The managed pg_hba block for every admitted role (#2665) — one <c>hostssl</c> line each, in the
-    /// order <see cref="DarlingNetwork.NormalizeNetworkRoles"/> settled on, so the text is identical however
-    /// the field was written and the reconciler does not rewrite-and-reload on a reordering.
+    /// The managed pg_hba block for every admitted role (#2665): one <c>hostssl</c> line each, in the order
+    /// <see cref="DarlingNetwork.NormalizeNetworkRoles"/> settled on, so a reordering does not rewrite and reload.
     ///
-    /// <para>Each line still names exactly one role and one CIDR: never <c>all</c>, never the superuser
-    /// (D5/D6). A list admits more roles, it does not widen what any one line grants — and because these
-    /// live INSIDE the managed block, tightening <c>allowFrom</c> narrows all of them, which is exactly what
-    /// a hand-added second line outside the markers would not do.</para>
+    /// <para>Each line names exactly one role and one CIDR, never <c>all</c>, never the superuser (D5/D6). The lines live INSIDE the managed
+    /// block, so tightening <c>allowFrom</c> narrows all of them, which a hand-added line outside the markers would not.</para>
     /// </summary>
     internal static string BuildNetworkPgHbaLines(IReadOnlyList<string> roles, string cidr)
         => string.Join("\n", roles.Select(role => BuildNetworkPgHbaLine(role, cidr)));
 
     /// <summary>
-    /// Whether the live pg_hba.conf needs reconciling (darling-network-endpoints): true when there is a rule
-    /// to apply (<paramref name="desiredLine"/> non-null = exposing) OR the file still carries a Darling
-    /// managed block to remove (<see cref="PgHbaBeginMarker"/> present = a disable edge). FALSE for a store
-    /// that was never exposed and is not being exposed — so the reconcile skips reading-normalizing-rewriting
-    /// an untouched operator pg_hba (<see cref="ReconcilePgHba"/> normalizes CRLF and trims trailing blanks,
-    /// which would otherwise be a spurious write + reload + firewall spawn on a store never opted in). Pure.
+    /// Whether the live pg_hba.conf needs reconciling (darling-network-endpoints): true when there is a rule to apply
+    /// (<paramref name="desiredLine"/> non-null) OR the file still carries a managed block to remove (<see cref="PgHbaBeginMarker"/>). False for a
+    /// store never exposed, so an untouched operator pg_hba is not normalized (<see cref="ReconcilePgHba"/> normalizes CRLF and trailing blanks)
+    /// and rewritten with a reload and firewall spawn. Pure.
     /// </summary>
     public static bool NeedsPgHbaReconcile(string current, string? desiredLine)
         => desiredLine is not null
         || (current is not null && current.Contains(PgHbaBeginMarker, StringComparison.Ordinal));
 
     /// <summary>
-    /// Pure marked-block reconcile for pg_hba.conf (D5): returns <paramref name="existing"/> with the
-    /// Darling-managed block (between <see cref="PgHbaBeginMarker"/> and <see cref="PgHbaEndMarker"/>) set
-    /// to <paramref name="desiredRuleLine"/> when non-empty, or REMOVED when null/empty (disable).
-    /// Every non-marked line is preserved verbatim; a narrowing CIDR REPLACES the block (old removed, new
-    /// appended); idempotent (re-running with the same desired yields identical text).
-    /// <para>Since #2665 the desired text may be SEVERAL newline-separated rules (one per admitted role,
-    /// from <see cref="BuildNetworkPgHbaLines"/>). That needs no code change here — this always replaced the
-    /// whole block rather than a line — but it is why the parameter is a block, not a rule.</para>
+    /// Pure marked-block reconcile for pg_hba.conf (D5): returns <paramref name="existing"/> with the block between
+    /// <see cref="PgHbaBeginMarker"/> and <see cref="PgHbaEndMarker"/> set to <paramref name="desiredRuleLine"/>, or REMOVED when null or empty.
+    /// Every non-marked line is kept verbatim, a narrowing CIDR REPLACES the block, and re-running with the same input is idempotent. The
+    /// desired text may be several newline-separated rules (#2665, <see cref="BuildNetworkPgHbaLines"/>) because the whole block is replaced.
     /// </summary>
     public static string ReconcilePgHba(string existing, string? desiredRuleLine)
     {
@@ -7264,9 +6317,8 @@ FROM (
     }
 
     /// <summary>
-    /// <paramref name="existing"/> pg_hba text with the alert sources line (user field <c>+darling_alert_sources</c>) taken
-    /// out of the managed block (#5654); the block's other lines stay, and a block left empty is removed. Text outside the
-    /// block is kept as <see cref="ReconcilePgHba"/> keeps it. <c>Removed</c> is false, and the text unchanged, when the
+    /// <paramref name="existing"/> pg_hba text with the alert sources line (user field <c>+darling_alert_sources</c>) taken out of the managed
+    /// block (#5654). The block's other lines stay and a block left empty is removed. <c>Removed</c> is false, with the text unchanged, when the
     /// block holds no such line. Pure.
     /// </summary>
     internal static (string Text, bool Removed) RemoveAlertSourcePgHbaLine(string existing)
@@ -7309,12 +6361,10 @@ FROM (
     }
 
     /// <summary>
-    /// Takes the alert sources line out of the managed store's live pg_hba.conf at once (#5654), for the add and rotate
-    /// verbs when <c>darling_alert_sources</c> has members besides the source logins: rewrites the file without it
-    /// (<see cref="RemoveAlertSourcePgHbaLine"/>) and has the server reload it (<c>pg_reload_conf()</c> on
-    /// <paramref name="connection"/>, the store owner). Returns null when the line is out of the file and the server was
-    /// told to reload (or the line was not there), else why it could not be done: the line written at the last service
-    /// start then stays live until the next start.
+    /// Takes the alert sources line out of the live pg_hba.conf at once (#5654), for the add and rotate verbs when
+    /// <c>darling_alert_sources</c> has members besides the source logins: rewrites the file (<see cref="RemoveAlertSourcePgHbaLine"/>) and
+    /// reloads through <paramref name="connection"/>. Returns null on success or when the line was not there, else why it could not be done
+    /// (the line then stays live until the next service start).
     /// </summary>
     internal static async Task<string?> DropAlertSourcePgHbaLineAsync(string dataDirectory, NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -7345,11 +6395,9 @@ FROM (
     }
 
     /// <summary>
-    /// #5654: runs the network reconcile once more, after the role provisioning that follows the bootstrap, when this
-    /// start's first pass left the alert sources pg_hba line out because <c>darling_alert_sources</c> had extra
-    /// members. Provisioning revokes the extras it can, so a line left out for those members is written (and the
-    /// server reloaded) on this start instead of the next. Does nothing when the first pass did not leave the line out
-    /// for that reason. Never throws, like the reconcile it runs.
+    /// #5654: runs the network reconcile again after the role provisioning that follows the bootstrap, when the first pass left the alert
+    /// sources pg_hba line out because <c>darling_alert_sources</c> had extra members. Provisioning revokes the extras it can, so the line is
+    /// written on this start instead of the next. Never throws, like the reconcile it runs.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal async Task ReconcileNetworkAfterRoleProvisioningAsync(CancellationToken cancellationToken)
@@ -7364,14 +6412,11 @@ FROM (
     }
 
     /// <summary>
-    /// Reconciles the LIVE server's network access to <paramref name="plan"/> (D5), symmetric and
-    /// fail-closed. Rewrites the pg_hba marked block (add the hostssl rule when exposed, remove it when
-    /// loopback/degraded), reloads (exit-checked), verifies the intended rule really took via
-    /// <c>pg_hba_file_rules</c> (a reload returns 0 for mere SIGHUP delivery even if a malformed file is
-    /// rejected), guards an ADOPTED server whose live listen_addresses cannot be changed without a restart
-    /// the service will not perform, and best-effort (dis)installs the firewall rule. NEVER throws
-    /// (Round 4 #3): its whole body is caught so a reconcile failure logs + degrades, it does not abort the
-    /// bootstrap (whose contract is throw => service-exit).
+    /// Reconciles the LIVE server's network access to <paramref name="plan"/> (D5), symmetric and fail-closed: rewrites the pg_hba marked block,
+    /// reloads (exit-checked), verifies the rule took via <c>pg_hba_file_rules</c> (a reload returns 0 for mere SIGHUP delivery even if a
+    /// malformed file is rejected), guards an ADOPTED server whose listen_addresses cannot change without a restart the service will not
+    /// perform, and best-effort (dis)installs the firewall rule. NEVER throws: a failure logs and degrades, because a throw would abort the
+    /// bootstrap, whose contract is throw => service exit.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task ReconcileNetworkAsync(
@@ -7506,10 +6551,9 @@ FROM (
     }
 
     /// <summary>
-    /// The exposed-store verdict from the counts <see cref="VerifyPgHbaAsync"/> reads (#5654): distinct admitted roles with a
-    /// live rule against how many were admitted, and distinct left-out roles with a live rule. A left-out role that is
-    /// live fails first, so a block reduced to no line at all (only <c>sources</c> configured, and the group has other
-    /// members) is checked for the line it must not have rather than passing on zero of zero. Pure.
+    /// The exposed-store verdict from the counts <see cref="VerifyPgHbaAsync"/> reads (#5654): admitted roles with a live rule against how many
+    /// were admitted, and left-out roles with a live rule. A live left-out role fails first, so a block with no line at all (only
+    /// <c>sources</c> configured, and the group has other members) is checked for the line it must not have, not passed on zero of zero. Pure.
     /// </summary>
     internal static PgHbaVerdict ExposedPgHbaVerdict(int admitted, long admittedLive, int leftOut, long leftOutLive)
         => leftOut > 0 && leftOutLive > 0 ? PgHbaVerdict.LeftOutRoleLive
@@ -7517,10 +6561,9 @@ FROM (
             : PgHbaVerdict.Ok;
 
     /// <summary>
-    /// Confirms the live pg_hba rules match intent via <c>pg_hba_file_rules</c>: no rule has a parse error,
-    /// and a Darling hostssl rule exists for EVERY admitted network role when exposed / for none of them
-    /// when loopback (#2665). A mismatch is logged critical (a reload delivers a SIGHUP that Postgres may
-    /// then reject). Best-effort — a query failure degrades to a warning, not a throw.
+    /// Confirms the live pg_hba rules match intent via <c>pg_hba_file_rules</c>: no parse error, and a hostssl rule for EVERY admitted network
+    /// role when exposed or for none when loopback (#2665). A mismatch is logged critical, since Postgres may reject the SIGHUP'd file.
+    /// A query failure degrades to a warning.
     /// </summary>
     private async Task VerifyPgHbaAsync(
         string ownerConnectionString, NetworkPlan plan, IReadOnlyList<string> leftOut, bool reloaded, CancellationToken cancellationToken)
@@ -7629,11 +6672,10 @@ FROM (
     }
 
     /// <summary>
-    /// For an ADOPTED (not-started-by-us) server the -o listen_addresses override never applied, so its live
-    /// binding is whatever its operator started it with. Compares <c>SHOW listen_addresses</c> to intent: an
-    /// exposed plan needs the network IP live (else LogCritical — the pg_hba rule is in place but the port is
-    /// not bound; the operator must restart their postmaster); a disable on a still-wide adopted listener is
-    /// a warning (auth closed, but the port stays bound until the operator restarts — the documented residual).
+    /// For an ADOPTED server the -o listen_addresses override never applied, so its live binding is whatever its operator started it with.
+    /// Compares <c>SHOW listen_addresses</c> to intent: an exposed plan needs the network IP live (else LogCritical, since the pg_hba rule is in
+    /// place but the port is not bound). A disable on a still-wide adopted listener is a warning (auth closed, port bound until the operator
+    /// restarts).
     /// </summary>
     private async Task GuardAdoptedListenAsync(string ownerConnectionString, NetworkPlan plan, CancellationToken cancellationToken)
     {
@@ -7709,18 +6751,12 @@ FROM (
     internal static string StoreFirewallRuleName(int port) => $"PerformanceMonitor Darling store (port {port})";
 
     /// <summary>
-    /// PowerShell single-quoted literal. Inside <c>'…'</c> PowerShell expands nothing — no <c>$</c>, no
-    /// backtick escapes, no subexpressions — so the ONE metacharacter is the quote itself, escaped by
-    /// doubling it. PowerShell reads FIVE characters as a single quote: the apostrophe U+0027 and the
-    /// typographic U+2018, U+2019, U+201A and U+201B (it closes a single-quoted string on any of them, and a
-    /// quote character followed by another stands for one quote inside the string), so all five are doubled
-    /// — the same rule as the PowerShell SDK's <c>CodeGeneration.EscapeSingleQuotedStringContent</c>. Every
-    /// value the firewall builders interpolate goes through this (#1646): the builders are then safe no
-    /// matter what a caller hands them, INDEPENDENT of the caller-side CIDR parse that is the primary fix.
-    /// The rule names are internally generated and contain no quotes, so quoting them leaves the emitted
-    /// command byte-for-byte what it has always been.
-    /// <para><c>internal</c> so <see cref="DarlingFirewallCheck.BuildProbeCommand"/> escapes the rule name
-    /// through this same one helper rather than growing a second, subtly different quoting rule (#1771).</para>
+    /// PowerShell single-quoted literal. Inside <c>'…'</c> PowerShell expands nothing, so the one metacharacter is the quote, escaped by
+    /// doubling. PowerShell reads FIVE characters as a single quote (the apostrophe U+0027 and U+2018, U+2019, U+201A, U+201B), so all five
+    /// are doubled, as in the PowerShell SDK's <c>CodeGeneration.EscapeSingleQuotedStringContent</c>. Every value the firewall builders
+    /// interpolate goes through this (#1646), independent of the caller-side CIDR parse.
+    /// <para><c>internal</c> so <see cref="DarlingFirewallCheck.BuildProbeCommand"/> escapes the rule name through this one helper
+    /// instead of a second quoting rule (#1771).</para>
     /// </summary>
     internal static string SingleQuotedPowerShell(string value)
     {
@@ -7738,30 +6774,21 @@ FROM (
         return quoted.Append('\'').ToString();
     }
 
-    /// <summary>Idempotent-named enable command (remove-by-name then add) — the exact scoped command the docs
-    /// lead with (D1). Pure + testable.
+    /// <summary>Idempotent-named enable command (remove-by-name then add), the scoped command the docs lead with (D1). Pure.
     ///
-    /// <para>#5288: <paramref name="remoteCidr"/> is ONE CIDR, or the CANONICAL comma-joined list
-    /// (<c>CidrAllowList.ToString()</c>, the text <c>FirewallRulePlan.Cidr</c> and both hosts carry). Each
-    /// element is single-quoted on its own and the elements are joined by <c>,</c> with no spaces — PowerShell's
-    /// array syntax, which <c>-RemoteAddress</c> takes: <c>-RemoteAddress '10.8.0.0/16','192.168.1.5/32'</c>.
-    /// ONE CIDR is byte-for-byte what it was before the list existed: <c>-RemoteAddress '192.168.1.0/24'</c>.
-    /// An EMPTY element (a blank value, a doubled comma, a trailing comma) throws
-    /// <see cref="ArgumentException"/> instead of emitting <c>''</c>: a rule scoped by a quietly dropped entry
-    /// is the wrong way to find a typo. An element holding a character outside an address and prefix length
-    /// (<c>0-9</c>, <c>A-F</c>, <c>a-f</c>, <c>:</c>, <c>.</c>, <c>/</c>) throws as well, so only an address-shaped
-    /// element is ever quoted into the command. This is still no parser — the split is on the already-canonical
-    /// text and does no parsing and no trimming (<see cref="Hosting.CidrAllowList"/> owns those) — and each
-    /// element is one single-quoted literal through <see cref="SingleQuotedPowerShell"/> (#1646).</para></summary>
+    /// <para>#5288: <paramref name="remoteCidr"/> is ONE CIDR or the canonical comma-joined list (<c>CidrAllowList.ToString()</c>). Each
+    /// element is single-quoted on its own and joined by <c>,</c> with no spaces, PowerShell's array syntax for <c>-RemoteAddress</c>:
+    /// <c>-RemoteAddress '10.8.0.0/16','192.168.1.5/32'</c>. An EMPTY element (blank, doubled or trailing comma) throws
+    /// <see cref="ArgumentException"/> instead of emitting <c>''</c>, because a rule scoped by a quietly dropped entry is the wrong way to find
+    /// a typo. An element holding a character outside an address and prefix length (<c>0-9</c>, <c>A-F</c>, <c>a-f</c>, <c>:</c>, <c>.</c>,
+    /// <c>/</c>) throws as well. This is no parser: <see cref="Hosting.CidrAllowList"/> owns parsing and trimming (#1646).</para></summary>
     internal static string BuildFirewallEnableCommand(string ruleName, int port, string remoteCidr)
         => $"Remove-NetFirewallRule -DisplayName {SingleQuotedPowerShell(ruleName)} -ErrorAction SilentlyContinue; " +
            $"New-NetFirewallRule -DisplayName {SingleQuotedPowerShell(ruleName)} -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -RemoteAddress {QuotedRemoteAddressList(remoteCidr)} | Out-Null";
 
-    /// <summary>#5288: the <c>-RemoteAddress</c> value for <see cref="BuildFirewallEnableCommand"/> — every
-    /// comma-separated element through <see cref="SingleQuotedPowerShell"/>, joined by <c>,</c>. Throws
-    /// <see cref="ArgumentException"/> on an empty (or whitespace-only) element rather than emitting <c>''</c>,
-    /// and on an element holding any character outside <c>[0-9A-Fa-f:./]</c> (an address and prefix length) —
-    /// a quote, a space, a semicolon — rather than quoting it.</summary>
+    /// <summary>#5288: the <c>-RemoteAddress</c> value for <see cref="BuildFirewallEnableCommand"/>: each comma-separated element through
+    /// <see cref="SingleQuotedPowerShell"/>, joined by <c>,</c>. Throws <see cref="ArgumentException"/> on an empty element or one holding a
+    /// character outside <c>[0-9A-Fa-f:./]</c> rather than quoting it.</summary>
     private static string QuotedRemoteAddressList(string remoteCidr)
     {
         ArgumentNullException.ThrowIfNull(remoteCidr);
@@ -7795,36 +6822,24 @@ FROM (
     }
 
     /// <summary>
-    /// Idempotent-named disable command (remove-by-name). Pure + testable.
-    /// Deliberately NOT `-ErrorAction SilentlyContinue`: that suppresses the error OUTPUT but the cmdlet
-    /// failure still makes powershell.exe exit 1, so removing an already-absent rule — the COMMON no-op
-    /// (the rule was never created, or a prior shutdown already removed it) — logged
-    /// "Could not remove the firewall rule automatically (exit 1: )" with an EMPTY message on every
-    /// shutdown, on every host. "Rule absent" IS this command's desired end state, so ObjectNotFound is
-    /// swallowed and we exit 0; any OTHER failure (e.g. access denied, which leaves a stale allow rule
-    /// behind and is worth knowing about) rethrows so the caller still warns — with a real message.
-    /// The catch alone is not enough: a caught error leaves the exit state non-zero, hence the exit 0.
+    /// Idempotent-named disable command (remove-by-name). Deliberately NOT `-ErrorAction SilentlyContinue`: it hides the error output but the
+    /// cmdlet failure still makes powershell.exe exit 1, so removing an already-absent rule (the common no-op) logged "Could not remove the
+    /// firewall rule automatically (exit 1: )" with an empty message on every shutdown. "Rule absent" is the desired end state, so
+    /// ObjectNotFound is swallowed, while any OTHER failure (access denied leaves a stale allow rule) rethrows so the caller warns with a
+    /// real message. A caught error leaves the exit state non-zero, hence the exit 0.
     /// </summary>
     internal static string BuildFirewallDisableCommand(string ruleName)
         => $"try {{ Remove-NetFirewallRule -DisplayName {SingleQuotedPowerShell(ruleName)} -ErrorAction Stop }} " +
            $"catch {{ if ($_.CategoryInfo.Category -ne 'ObjectNotFound') {{ throw }} }}; exit 0";
 
     /// <summary>
-    /// Removes EVERY rule matching a DisplayName wildcard — how the elevated verb clears one surface's rules
-    /// for ALL ports before ensuring the current one (#1771). The port lives in the rule NAME, so a port change
-    /// does not update a rule, it strands the old one as an inbound allow rule on a port nothing serves; only a
-    /// wildcard sweep can reach it.
-    /// <para>Shaped exactly like <see cref="BuildFirewallDisableCommand"/> rather than with
-    /// <c>-ErrorAction SilentlyContinue</c>, and for the same reason: SilentlyContinue hides the error TEXT but
-    /// still exits 1, so a genuine failure (access denied, leaving a stale allow rule behind) would report as
-    /// "exit 1:" with an EMPTY message — the trap that builder documents. Catching ObjectNotFound and
-    /// rethrowing anything else keeps a real failure loud and a no-op quiet. A wildcard matching nothing is not
-    /// an error here anyway (verified on Windows 11 26200, where the exact-name form DOES raise
-    /// ObjectNotFound), but the shape costs nothing and does not depend on that.</para>
-    /// <para>This is a COMPLETE command, not a fragment: the trailing <c>exit 0</c> means it must be run as its
-    /// own step and never string-concatenated ahead of another command, which would terminate the shell before
-    /// that command ran. Callers MUST pass a wildcard from
-    /// <see cref="DarlingFirewallCheck.SurfaceRuleWildcard"/>, never an operator-supplied string.</para>
+    /// Removes EVERY rule matching a DisplayName wildcard, how the elevated verb clears one surface's rules for ALL ports before ensuring the
+    /// current one (#1771). The port lives in the rule NAME, so a port change strands the old rule as an inbound allow on a port nothing
+    /// serves, which only a wildcard sweep reaches.
+    /// <para>Shaped like <see cref="BuildFirewallDisableCommand"/> (catch ObjectNotFound, rethrow anything else) for the same exit-1 reason.
+    /// A wildcard matching nothing is not an error on Windows 11 26200, but the shape does not depend on that.</para>
+    /// <para>A COMPLETE command, not a fragment: the trailing <c>exit 0</c> would terminate the shell before a command concatenated after it.
+    /// Callers MUST pass a wildcard from <see cref="DarlingFirewallCheck.SurfaceRuleWildcard"/>, never an operator-supplied string.</para>
     /// </summary>
     internal static string BuildFirewallSweepCommand(string displayNameWildcard)
         => $"try {{ Remove-NetFirewallRule -DisplayName {SingleQuotedPowerShell(displayNameWildcard)} -ErrorAction Stop }} " +
@@ -7836,11 +6851,9 @@ FROM (
     private FirewallRuleVerdict? _lastFirewallVerdict;
 
     /// <summary>
-    /// Read-only firewall VERIFICATION for the store's scoped rule (#1771). This used to add/remove the rule
-    /// itself, which the service account cannot do — the identical structural bug the MCP and web hosts had,
-    /// fixed the same way: the elevated installer creates the rule, and the running service only reports what
-    /// it finds. The firewall is defense-in-depth, NOT the boundary (pg_hba + TLS are), so a check that cannot
-    /// run NEVER fails startup.
+    /// Read-only firewall VERIFICATION for the store's scoped rule (#1771). The service account cannot add or remove the rule, so the
+    /// elevated installer creates it and the service only reports what it finds. The firewall is defense-in-depth, NOT the boundary (pg_hba
+    /// and TLS are), so a check that cannot run NEVER fails startup.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private async Task CheckStoreFirewallAsync(bool exposed, string? cidr, CancellationToken cancellationToken)
@@ -7849,16 +6862,11 @@ FROM (
             _lastFirewallRule, _lastFirewallVerdict, _logger, cancellationToken);
 
     /// <summary>
-    /// Runs a PowerShell command with captured, interleaved stdout+stderr and a timeout. <c>internal</c>
-    /// so the elevated <c>--configure-firewall</c> verb and the runtime firewall CHECK
-    /// (<see cref="DarlingFirewallCheck"/>) reuse it instead of duplicating it — the command shapes are shared
-    /// via the pure <see cref="BuildFirewallEnableCommand"/>/<see cref="BuildFirewallDisableCommand"/>
-    /// builders.
-    /// <paramref name="timeout"/> is optional and defaults to the shared status timeout
-    /// (<see cref="s_statusTimeout"/>); the <c>--configure-network</c> wizard passes a longer one for a
-    /// service restart, which routinely exceeds the status budget. Existing callers are unaffected.
-    /// A token that is already cancelled when the call is made throws before powershell.exe starts (see
-    /// <see cref="RunToolAsync"/>).
+    /// Runs a PowerShell command with captured, interleaved stdout+stderr and a timeout. <c>internal</c> so the elevated
+    /// <c>--configure-firewall</c> verb and the runtime check (<see cref="DarlingFirewallCheck"/>) share it, and the command shapes come from
+    /// <see cref="BuildFirewallEnableCommand"/>/<see cref="BuildFirewallDisableCommand"/>. <paramref name="timeout"/> defaults to
+    /// <see cref="s_statusTimeout"/>, and the <c>--configure-network</c> wizard passes a longer one for a service restart. A token already
+    /// cancelled at the call throws before powershell.exe starts (see <see cref="RunToolAsync"/>).
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunPowerShellAsync(
         string command, CancellationToken cancellationToken, TimeSpan? timeout = null)
@@ -7924,10 +6932,8 @@ FROM (
     }
 
     /// <summary>
-    /// Applies the optional per-invocation environment and working directory shared by both process
-    /// runners. Values are ADDED to the inherited environment rather than replacing it — a PG tool still
-    /// needs PATH, TEMP and the rest — and an existing name is overwritten so a caller's PGPASSFILE always
-    /// wins over one that happens to be set for the service account.
+    /// Applies the optional per-invocation environment and working directory shared by both process runners. Values are ADDED to the inherited
+    /// environment (a PG tool still needs PATH and TEMP), and an existing name is overwritten so a caller's PGPASSFILE wins.
     /// </summary>
     private static void ApplyProcessEnvironment(
         ProcessStartInfo startInfo, IReadOnlyDictionary<string, string>? environment, string? workingDirectory)
@@ -7947,25 +6953,19 @@ FROM (
     }
 
     /// <summary>
-    /// Runs one PG tool with captured, interleaved stdout+stderr and a hard timeout. The
-    /// service's stopping token cancels a bootstrap mid-flight; the shutdown stop path passes
-    /// CancellationToken.None because its token is by definition already cancelled.
+    /// Runs one PG tool with captured, interleaved stdout+stderr and a hard timeout. The service's stopping token cancels a bootstrap
+    /// mid-flight, and the shutdown stop path passes CancellationToken.None because its token is already cancelled.
     ///
-    /// <para><paramref name="environment"/> carries per-invocation variables the tool needs — today
-    /// <c>PGPASSFILE</c> for the store-upgrade path (#1706), whose libpq-based tools must authenticate
-    /// without a password prompt. <c>internal</c> for the same reason: <see cref="DarlingStoreUpgrade"/>
-    /// runs the same class of tool and must not grow a second process runner with its own timeout,
-    /// cancellation and capture semantics.</para>
+    /// <para><paramref name="environment"/> carries per-invocation variables such as <c>PGPASSFILE</c> for the store-upgrade path (#1706),
+    /// whose libpq tools must authenticate without a prompt. <c>internal</c> so <see cref="DarlingStoreUpgrade"/> does not grow a second
+    /// runner with its own timeout, cancellation and capture semantics.</para>
     ///
-    /// <para>A token that is already cancelled when the call is made throws
-    /// <see cref="OperationCanceledException"/> before anything starts, whether the child would have been
-    /// instant or slow: the wait on a child that has already exited does not look at its token, so the check
-    /// is made here first. A stop, put-back or other cleanup that runs while a cancellation unwinds therefore
-    /// passes <c>CancellationToken.None</c> or a fresh timeout token, never its method's own.</para>
+    /// <para>A token already cancelled at the call throws <see cref="OperationCanceledException"/> before anything starts, because the wait on
+    /// an already-exited child does not look at its token. A stop, put-back or other cleanup that runs while a cancellation unwinds
+    /// therefore passes <c>CancellationToken.None</c> or a fresh timeout token.</para>
     ///
-    /// <para>After a cancelled or timed-out wait the child's tree is killed through <see cref="KillTreeAfterWait"/>,
-    /// so a kill that cannot end every process never replaces the cancellation or the timeout (#10880).
-    /// <paramref name="killTree"/> stands in for that kill in tests and is null everywhere else.</para>
+    /// <para>After a cancelled or timed-out wait the child's tree is killed through <see cref="KillTreeAfterWait"/>, so a kill that cannot end
+    /// every process never replaces the cancellation or timeout (#10880). <paramref name="killTree"/> stands in for it in tests.</para>
     /// </summary>
     internal static async Task<(int ExitCode, string Output)> RunToolAsync(
         string exePath,
@@ -8052,28 +7052,17 @@ FROM (
     }
 
     /// <summary>
-    /// Runs the ONE tool whose spawned server outlives it — pg_ctl start — with NO output
-    /// redirection, waiting on process exit alone. Redirecting here is a guaranteed hang on
-    /// SUCCESS: pg_ctl launches postgres.exe with handle inheritance, the postmaster keeps the
-    /// pipe write-ends open for its whole lifetime, so the pipes never reach EOF — and
-    /// <see cref="Process.WaitForExitAsync(CancellationToken)"/> waits for redirected output to
-    /// drain (dotnet/runtime#42556), so a healthy start times out after pg_ctl itself has long
-    /// exited. Caught live by the gated bootstrap E2E. The lost pg_ctl console text is the
-    /// throwaway "waiting for server to start..." narration; the real failure story is the -l
-    /// server log, which the caller surfaces via <see cref="ReadServerLogTail"/>. initdb and
-    /// pg_ctl stop/status stay on <see cref="RunToolAsync"/> — nothing they spawn survives them,
-    /// so their pipes close and their captured output is worth having.
+    /// Runs the ONE tool whose spawned server outlives it, pg_ctl start, with NO output redirection, waiting on process exit alone.
+    /// Redirecting hangs on SUCCESS: pg_ctl launches postgres.exe with handle inheritance and the postmaster keeps the pipe write-ends open for
+    /// its lifetime, and <see cref="Process.WaitForExitAsync(CancellationToken)"/> waits for redirected output to drain
+    /// (dotnet/runtime#42556). The lost console text is throwaway narration, and the caller surfaces the -l server log through
+    /// <see cref="ReadServerLogTail"/>. initdb and pg_ctl stop/status stay on <see cref="RunToolAsync"/> because nothing they spawn survives them.
     ///
-    /// <para><b>pg_upgrade rides this runner too</b> (#1706), for exactly the same reason: it starts each
-    /// cluster's postmaster through pg_ctl, so redirecting its output inherits the handles into servers that
-    /// hold them open for their lifetime. Its diagnostics come from the log files it writes under the new
-    /// data directory, which is why they are read on failure instead of captured here.</para>
+    /// <para>pg_upgrade rides this runner too (#1706), because it starts each cluster's postmaster through pg_ctl. Its diagnostics come from
+    /// the log files it writes under the new data directory.</para>
     ///
-    /// <para>The same early check as <see cref="RunToolAsync"/>: a token that is already cancelled when the
-    /// call is made throws before the process starts.</para>
-    ///
-    /// <para>The same tree kill after a cancelled or timed-out wait, through <see cref="KillTreeAfterWait"/>, and the
-    /// same <paramref name="killTree"/> stand-in for tests.</para>
+    /// <para>Same early cancelled-token check, tree kill through <see cref="KillTreeAfterWait"/> and <paramref name="killTree"/> test
+    /// stand-in as <see cref="RunToolAsync"/>.</para>
     /// </summary>
     internal static async Task<int> RunDetachingToolAsync(
         string exePath,
@@ -8134,15 +7123,11 @@ FROM (
     }
 
     /// <summary>
-    /// Ends a runner's child and every process it started, once the wait on the child was cancelled or timed out.
-    /// <see cref="Process.Kill(bool)"/> throws <see cref="AggregateException"/> when it cannot end every process in
-    /// the tree, <see cref="System.ComponentModel.Win32Exception"/> when the child could not be ended or is ending,
-    /// <see cref="NotSupportedException"/> for a process it cannot end from here, and
-    /// <see cref="InvalidOperationException"/> when the child has exited or the process tree could not be listed.
-    /// None of them may take the place of the cancellation or the <see cref="TimeoutException"/> the runner throws
-    /// next (#10880), so all are caught here. The reason a tree kill fell short is returned for the timeout's
-    /// message, and null when the kill went through or the child has exited. <paramref name="killTree"/> stands in
-    /// for the tree kill in tests, so a runner can be driven through a kill that falls short; null is the real tree kill.
+    /// Ends a runner's child and every process it started, once the wait on the child was cancelled or timed out. <see cref="Process.Kill(bool)"/>
+    /// throws <see cref="AggregateException"/>, <see cref="System.ComponentModel.Win32Exception"/>, <see cref="NotSupportedException"/> or
+    /// <see cref="InvalidOperationException"/> in various partial-kill states. None may replace the cancellation or the
+    /// <see cref="TimeoutException"/> the runner throws next (#10880), so all are caught. Returns the reason a kill fell short for the timeout's
+    /// message, or null when it went through or the child has exited. <paramref name="killTree"/> stands in for the tree kill in tests.
     /// </summary>
     private static string? KillTreeAfterWait(Process process, Action<Process>? killTree)
     {

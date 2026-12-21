@@ -22,23 +22,18 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The read behind the web Manage Servers grid (#5239): every CONFIGURED server, enabled or not, with the
-/// facts the desktop's Manage Servers window shows - whether collection is on, the authentication mode, the
-/// monthly cost and when the server was added - beside the engine, version and freshness the grid already had.
+/// The read behind the web Manage Servers grid (#5239): every configured server, enabled or not, with the facts the desktop's
+/// Manage Servers window shows beside the engine, version and freshness the grid already had.
 ///
-/// <para><b>Why not <c>list_servers</c>.</b> That tool filters <c>WHERE s.is_enabled</c> for every consumer (the
-/// MCP clients, the peers block) and must keep doing so, so a disabled server can never appear in it. This read
-/// starts from <c>config.config_monitored_servers</c>, the desired state, and left-joins the collected registry
-/// row, so a server that is configured but has not connected yet still has a row. A server that was removed is
-/// not configured and does not appear.</para>
+/// <para>It starts from <c>config.config_monitored_servers</c> and left-joins the collected registry row, so a configured server that
+/// has not connected yet still has a row. <c>list_servers</c> filters <c>WHERE s.is_enabled</c> for every consumer and must keep
+/// doing so, so it cannot serve this grid.</para>
 ///
-/// <para><b>Credentials never leave the store.</b> The statement names the columns it reads, and none of them is
-/// a credential: no <c>username</c>, no <c>encrypted_password</c>, no remediation login. <c>auth</c> is a mode
-/// label ("sql" or "integrated"), not a secret. Every column below is in the <c>viewer</c> role's column grant
+/// <para><b>Credentials never leave the store.</b> The statement names its columns, and none is a credential (no <c>username</c>,
+/// <c>encrypted_password</c> or remediation login). <c>auth</c> is a mode label. Every column is in the <c>viewer</c> role's column grant
 /// (<see cref="DarlingManagedRoles.ViewerRestrictedConfigTables"/>).</para>
 ///
-/// <para><b>Display-ready.</b> The browser computes nothing: status, auth and cost arrive as the words and the
-/// formatted string the grid paints, and the rows arrive in a total order.</para>
+/// <para>The browser computes nothing: status, auth and cost arrive as display words and the rows arrive in a total order.</para>
 /// </summary>
 internal static class DarlingAdminServersReader
 {
@@ -47,8 +42,8 @@ internal static class DarlingAdminServersReader
 
     /// <summary>
     /// Configured servers with their collected registry row (if any) and newest collection. $-free, so a
-    /// test can pin the dialect ungated. The lateral probe is the same per-server ordered descent
-    /// <see cref="DarlingDataReader.ServerListSql"/> uses.
+    /// test can pin the dialect ungated. The lateral probe is the per-server ordered descent of
+    /// <see cref="DarlingDataReader.ServerListSql"/>.
     /// </summary>
     internal const string AdminServersSql = $"""
         SELECT
@@ -209,8 +204,8 @@ internal static class DarlingAdminServersReader
 
     /// <summary>
     /// The Auth column's words for a row of this engine. A PostgreSQL target stores the same "sql" mode as a SQL Server
-    /// login, but "SQL Server" on a PostgreSQL row read as the wrong product (click-through 12), so its stored password
-    /// login is "Username and password". Every other mode, and every SQL Server row, reads as <see cref="AuthLabel(string?)"/>.
+    /// login, but "SQL Server" on a PostgreSQL row read as the wrong product, so it reads "Username and password".
+    /// Every other mode reads as <see cref="AuthLabel(string?)"/>.
     /// </summary>
     internal static string? AuthLabel(string? auth, string engineKind) =>
         MonitoredEngineKind.IsPostgres(engineKind) && string.Equals(auth, "sql", StringComparison.OrdinalIgnoreCase)

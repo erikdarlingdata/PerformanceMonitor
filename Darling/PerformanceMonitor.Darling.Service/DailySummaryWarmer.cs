@@ -22,36 +22,26 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// #8370: builds the closed-day block of <see cref="DailySummaryRangeCache{TRow}"/> for every monitored SQL Server before
-/// a visitor asks for it. The Overview's Daily Summary tile and its Daily Health Calendar both read
-/// <c>get_daily_summary_range</c> over <see cref="DaysBack"/> days ending today, and the cache (#4232, #6809) serves the
-/// closed days of that range from one block until the next UTC day boundary plus
-/// <see cref="DailySummaryRangeCache{TRow}.ClosedGrace"/>. The block lives in the service process, so every service start
-/// and every new UTC day otherwise put each server's first visitor on a cold read of about thirty compressed days of
-/// <c>wait_stats</c>: 7 to 13 seconds on a large store, against under a second from the block.
+/// a visitor asks. The Overview's Daily Summary tile and Daily Health Calendar read <c>get_daily_summary_range</c> over
+/// <see cref="DaysBack"/> days ending today, and the cache (#4232, #6809) serves the closed days from one block until the next UTC
+/// day boundary plus <see cref="DailySummaryRangeCache{TRow}.ClosedGrace"/>. The block lives in the service process, so otherwise
+/// each start and each new UTC day puts every server's first visitor on a cold read of about thirty compressed days of
+/// <c>wait_stats</c>.
 ///
-/// <para><b>Schedule.</b> One pass <see cref="StartDelay"/> after the service starts, so the collectors' first connects
-/// and the start-up repairs go first, then one pass just after each UTC day boundary (<see cref="NextPassUtc"/>), when
-/// the Overview's 31-days-ending-today key moves to the new day. The cache key carries the range, so a block built the
-/// day before sits under yesterday's key until it expires and serves nobody; the pass at 00:01 builds the new day's
-/// block while <see cref="DailySummaryRangeCache{TRow}.OpenStartUtc"/> is still yesterday, so it holds the days before
-/// yesterday, a visitor before 02:00 hits with a one-day tail read, and a visitor after 02:00 hits with a two-day tail
-/// read that also grows the block. A pass that straddles midnight is followed by the new day's pass at its 00:01, or at
-/// once, because the servers it warmed before midnight hold a block under the old day's key. A pass with a failed
-/// server, or one the heavy-read gate refused, is tried again after <see cref="RetryDelayFor"/>, never later than the
-/// next due pass. No pass runs while the service is paused,
-/// while a materialization repair is rebuilding the rollups, while neither the web host nor the MCP host is on (nothing
-/// reads the block then), or while <c>dailySummaryWarmerEnabled</c> is off in the config file; it looks again every
-/// <see cref="DeferredRecheck"/> and logs one line when it first defers (#8554).</para>
+/// <para><b>Schedule.</b> One pass <see cref="StartDelay"/> after start, then one just after each UTC day boundary
+/// (<see cref="NextPassUtc"/>), when the Overview's key moves to the new day. A pass that straddles midnight is followed by the
+/// new day's pass, since the servers warmed before midnight hold a block under the old key. A pass with a failed server, or one the
+/// heavy-read gate refused, is retried after <see cref="RetryDelayFor"/>, never later than the next due pass. No pass runs while
+/// the service is paused, a materialization repair is rebuilding the rollups, neither the web host nor the MCP host is on, or
+/// <c>dailySummaryWarmerEnabled</c> is off. It rechecks every <see cref="DeferredRecheck"/> and logs one line when it first defers (#8554).</para>
 ///
 /// <para><b>Load.</b> One server at a time, each read under the read-admission gate (<see cref="ReadAdmission"/>) as the
-/// <c>7d+</c> web read it stands in for, so it takes one of <c>reads.maxHeavyReads</c> slots and queues behind a
-/// visitor's read like any other. A refusal (the store is busy) ends the pass. A server already warm costs the days before
-/// the retention horizon and the trend read (#9039: not the open day's read, whose rows the warm read throws away), and a retry pass re-reads only what failed.</para>
+/// <c>7d+</c> web read it stands in for, so it queues behind a visitor's read. A refusal ends the pass. A warm server costs only the
+/// days before the retention horizon and the trend read (#9039), and a retry pass re-reads only what failed.</para>
 ///
-/// <para><b>Refresh (#8824).</b> A pass repeats every <see cref="RefreshInterval"/>, not once a day, because a block serves the days
-/// before the retention horizon for one hour only and a visitor after the hour paid their read, with the open day's, on pages
-/// no one had read since the pass. Each repeat re-reads them (the warm read passes <c>refreshSubHorizon</c>) and the 24-hour
-/// <c>total_waits</c> trend the Overview's wait strip reads. A failed or refused pass backs off 15, 30, 60, then 120 minutes, never the 30-minute interval.</para>
+/// <para><b>Refresh (#8824).</b> A pass repeats every <see cref="RefreshInterval"/>, because a block serves the days before the
+/// retention horizon for one hour only. Each repeat re-reads them (<c>refreshSubHorizon</c>) and the 24-hour <c>total_waits</c> trend.
+/// A failed or refused pass backs off 15, 30, 60, then 120 minutes.</para>
 /// </summary>
 public sealed class DailySummaryWarmer
 {
@@ -78,11 +68,8 @@ public sealed class DailySummaryWarmer
 
     internal static readonly TimeSpan MaxRetryDelay = TimeSpan.FromHours(2);
 
-    /// <summary>#8824: the longest the warmer waits between passes. Each pass re-reads every server's days before the retention
-    /// horizon (a block serves them for <see cref="DailySummaryRangeCache{TRow}.SubHorizonTtl"/>, one hour) and its open day, and
-    /// reads the 24-hour wait trend, so a visitor an hour or more after the start no longer pays for those reads, the first of
-    /// which found the store's pages cold. Half the hour, so a pass that runs long still lands inside it, and the pages the
-    /// reads touched are recent when the visitor comes.</summary>
+    /// <summary>#8824: the longest the warmer waits between passes. A block serves the days before the retention horizon for
+    /// <see cref="DailySummaryRangeCache{TRow}.SubHorizonTtl"/>, one hour, so half of it lets a long pass still land inside the hour.</summary>
     internal static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(30);
 
     private readonly Func<IReadOnlyList<(int ServerId, string Name)>> _servers;
@@ -101,8 +88,7 @@ public sealed class DailySummaryWarmer
     /// <param name="clock">UTC now; tests pass one that moves.</param>
     /// <param name="delay">Waits the given span; tests pass one that records and advances the clock.</param>
     /// <param name="registered">#9334: the ids of the servers the store's registry holds, read once per pass. A server not in it is
-    /// skipped at Debug and tried again on a later pass, because the reads resolve the server through that registry and answer
-    /// "no servers are registered yet" until the first connection writes the row. Null warms every server (the old behaviour).</param>
+    /// skipped at Debug and retried on a later pass, because the reads resolve the server through that registry. Null warms every server.</param>
     public DailySummaryWarmer(
         Func<IReadOnlyList<(int ServerId, string Name)>> servers,
         Func<int, string, CancellationToken, Task> warm,

@@ -13,15 +13,12 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5649: the ONE spelling of which files beside <c>darling.json</c> count as its backups. The service's
-/// start-up hardening (<c>DarlingWorker.TryHardenConfigBackups</c>) and the CLI's permission check both take
-/// EVERY <c>darling.json.bak-*</c> file, not only the <c>darling.json.bak-yyyyMMdd-HHmmss</c> names the config
-/// verbs write, because a backup an operator named by hand holds the same secrets. The install and upgrade
-/// scripts spell the same prefix once (<c>BackupPrefix</c> in <c>Get-DarlingServiceWrittenNames</c>) and test it with
-/// an ordinal, case-insensitive <c>StartsWith</c>; a test pins that spelling to <see cref="Prefix"/> so the scripts'
-/// pre-lock check and this hardening cannot drift apart. The search pattern handed to a directory listing only
-/// narrows the list: <see cref="IsBackupName"/> decides, so the two sides cannot read a name differently under
-/// another culture.
+/// #5649: the one spelling of which files beside <c>darling.json</c> count as its backups. The service's start-up hardening
+/// (<c>DarlingWorker.TryHardenConfigBackups</c>) and the CLI's permission check both take every <c>darling.json.bak-*</c>
+/// file, because a backup an operator named by hand holds the same secrets. The install and upgrade scripts spell the prefix
+/// once (<c>BackupPrefix</c> in <c>Get-DarlingServiceWrittenNames</c>), and a test pins it to <see cref="Prefix"/>.
+/// <see cref="IsBackupName"/> decides, and the directory-listing pattern only narrows the list, so the two sides cannot read
+/// a name differently under another culture.
 /// </summary>
 internal static class DarlingConfigBackup
 {
@@ -36,9 +33,7 @@ internal static class DarlingConfigBackup
 
     /// <summary>The name the config verbs give the backup they write beside <paramref name="configPath"/>: the config path, then
     /// <see cref="Tail"/>, then <paramref name="stamp"/>, and <c>-N</c> after the stamp when <paramref name="suffix"/> is 2 or more
-    /// (the stamp has one-second resolution, so a second edit in the same second takes the next free number).
-    /// The writer builds its name here, so <see cref="Tail"/> is the one spelling for both the name that is written and the
-    /// names <see cref="IsBackupName"/> reads back.</summary>
+    /// (the stamp has one-second resolution, so a second edit in the same second takes the next number).</summary>
     public static string BackupPath(string configPath, string stamp, int suffix = 1) =>
         suffix <= 1 ? configPath + Tail + stamp : configPath + Tail + stamp + "-" + suffix.ToString(System.Globalization.CultureInfo.InvariantCulture);
 

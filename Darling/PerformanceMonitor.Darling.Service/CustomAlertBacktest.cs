@@ -19,15 +19,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5911: replays a custom alert rule over history already in the store and reports where it WOULD have fired and
-/// cleared. It forks neither half of the live engine. The value at each step is the evaluator's own scalar seam
-/// (<see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/>) run "as of" that step, and the fire / clear decision is
-/// <see cref="AlertPersistenceGate.Evaluate"/> with the rule's own breach / clear samples, applied the way
-/// <c>CustomAlertEvaluator.EvaluateRuleForServerAsync</c> applies it: a no-data step freezes the streak and is never a
-/// breach or a clear. So on the same samples the replay fires and clears where the live engine would.
+/// #5911: replays a custom alert rule over history already in the store and reports where it would have fired and
+/// cleared. The value at each step is the evaluator's scalar seam (<see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/>)
+/// run "as of" that step, and the decision is <see cref="AlertPersistenceGate.Evaluate"/> applied the way
+/// <c>CustomAlertEvaluator.EvaluateRuleForServerAsync</c> applies it: a no-data step freezes the streak.
 /// <para><b>Load.</b> One call is bounded by <see cref="MaxSpan"/>, <see cref="MaxServers"/>, <see cref="MaxQueries"/> and
-/// <see cref="MaxElapsed"/>. The step is never finer than <see cref="StepsPerSpan"/> steps per span, so the full fleet of
-/// ten servers is at most 2,880 panel queries. A replay a cap stops is answered partial, with what it covered.</para>
+/// <see cref="MaxElapsed"/>, with steps never finer than <see cref="StepsPerSpan"/> per span. A replay a cap stops is answered partial.</para>
 /// </summary>
 public static class CustomAlertBacktest
 {
@@ -76,9 +73,9 @@ public static class CustomAlertBacktest
 
     /// <summary>
     /// The cadence a source is collected at on one server: the smallest effective interval among the collectors that write
-    /// <paramref name="sourceTable"/>, each resolved the way the scheduler resolves it (this server's override, then the
-    /// fleet's, then the shipped default; an on-load collector counts as daily). <see cref="FallbackCadence"/> when no
-    /// collector in the catalog writes the table.
+    /// <paramref name="sourceTable"/>, resolved the way the scheduler resolves it (this server's override, then the
+    /// fleet's, then the shipped default, with an on-load collector counted as daily). <see cref="FallbackCadence"/> when no
+    /// collector writes the table.
     /// </summary>
     public static TimeSpan CadenceFor(string sourceTable, int serverId, IReadOnlyList<ScheduleOverride> overrides)
     {
@@ -131,8 +128,7 @@ public static class CustomAlertBacktest
 
     /// <summary>
     /// One server's replay state, fed one step at a time. <see cref="Observe"/> is the live engine's decision half without
-    /// the delivery: a null value freezes the streak (no gate call), and a value runs <see cref="AlertPersistenceGate.Evaluate"/>
-    /// with <c>IsBreaching</c> and the rule's breach / clear samples, from the same initial state a new rule starts in.
+    /// the delivery: a null value freezes the streak, and a value runs <see cref="AlertPersistenceGate.Evaluate"/>.
     /// </summary>
     public sealed class ServerReplay
     {
@@ -289,22 +285,17 @@ public static class CustomAlertBacktest
         Target target, IReadOnlyList<DateTime> steps, TimeSpan remaining, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Runs the steps across the servers, always the least advanced server next (ties in the order given), so a replay a cap stops has covered
-    /// about the same stretch of history on each server. Without <paramref name="sampleSet"/> that is every server's k-th step before any
-    /// server's k+1-th. With it a visit is one set of steps, so a cap can leave servers apart by at most the largest set read so far (at
-    /// most <see cref="MaxSetSteps"/>), because the next visit always goes to the server that is furthest behind. A replay no cap stops
-    /// reads the same steps either way. <paramref name="sample"/> is one panel query: the rule's
-    /// value on a server as of a step. The query cap is checked before each query, and the time cap both before each query
-    /// and as a cancellation on the query in flight; a query the time cap cancels is not counted as run. A query that
-    /// throws anything else ends that server's replay (its earlier steps stay, <see cref="ServerReplay.FailureReason"/>
-    /// says why) and the other servers carry on.
-    /// <para>#11777: with <paramref name="sampleSet"/> a server's first set is <see cref="FirstSetSteps"/> steps, read in one round trip
-    /// instead of one per step, and each later set is sized by what that server's last visit cost per step and the time left on the cap
-    /// (<see cref="NextSetSteps"/>). Every step still counts as one query against <paramref name="maxQueries"/>, a step the set did not
-    /// answer is read by <paramref name="sample"/> as before, and a set that throws, including one that runs past its own deadline
-    /// (bounded by the time left on the cap, so it fails before the cap does), sends that run, and every later one of that server, to
-    /// <paramref name="sample"/>, one step per visit, so a read that fails ends the server's replay at the same step it always did.
-    /// Only the time cap's own cancellation of a set stops the replay, and it discards that set: its steps were not run.</para>
+    /// Runs the steps across the servers, always the least advanced server next (ties in the order given), so a replay a cap stops has
+    /// covered about the same stretch of history on each server. With <paramref name="sampleSet"/> a visit is one set of steps, so a cap
+    /// can leave servers apart by at most the largest set read so far (<see cref="MaxSetSteps"/>). <paramref name="sample"/> is one panel
+    /// query. The query cap is checked before each query, and the time cap both before each query and as a cancellation on the query in
+    /// flight, and a query the time cap cancels is not counted. A query that throws anything else ends that server's replay
+    /// (<see cref="ServerReplay.FailureReason"/> says why) and the others carry on.
+    /// <para>#11777: a server's first set is <see cref="FirstSetSteps"/> steps in one round trip, and each later set is sized by the last
+    /// visit's cost per step and the time left on the cap (<see cref="NextSetSteps"/>). Every step still counts against
+    /// <paramref name="maxQueries"/>. A set that throws, including one past its own deadline, sends that server to
+    /// <paramref name="sample"/>, one step per visit. Only the time cap's own cancellation of a set stops the replay, and it discards
+    /// that set.</para>
     /// </summary>
     public static async Task<Run> ReplayAsync(
         IReadOnlyList<ServerReplay> servers,
