@@ -21,12 +21,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #7656: the web Admin page's write of the Slack bot token and app-level token on the notification settings row
-/// (<c>PUT /api/slack-bot-tokens</c>). Each token is sealed by the service for its own slot on the settings row and no proxy
-/// (<see cref="NotificationRouteWriter.SealNewSettingsValue"/>, the code the Viewer and the channels tool seal with) and written
-/// through the store's <c>set_notification_channels</c> function, which stores only sealed text or empty and returns only whether
-/// each was saved before. A field left out, null or blank keeps the saved token; <c>-</c> removes it. The answer says set or not
-/// set and never carries a value, sealed or typed; a refused value is named by its field and never echoed.
+/// #7656: the web Admin page's write of the Slack bot token and app-level token (<c>PUT /api/slack-bot-tokens</c>). Each is sealed for its
+/// own slot with no proxy (<see cref="NotificationRouteWriter.SealNewSettingsValue"/>, as the Viewer and the channels tool seal) and written
+/// through the store's <c>set_notification_channels</c>, which stores only sealed text or empty. A field left out, null or blank keeps the
+/// saved token, <c>-</c> removes it. The answer says set or not set and never carries a value. A refused value is named by field, never echoed.
 /// </summary>
 internal static class DarlingWebSlackBotTokens
 {

@@ -19,34 +19,30 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The three components of the buffer-cache composite, each differenced over the window in its own CTE
-    /// and joined into ONE row: block hits and reads from <c>pg_database_stats</c> (every flavour, every
-    /// major), <c>shared_buffers</c> evictions from <c>pg_io_stats</c> (PG 16+), and the bgwriter counters
-    /// from <c>pg_write_stats</c> (PG 14+). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window, <c>$4</c>
-    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (#8156: in every arm, a difference whose own
-    /// interval is longer than the gap policy spans a collector outage and is left out, as the coverage witness
-    /// leaves its seconds out of the observed time the rates divide by).
+    /// The three components of the buffer-cache composite, each differenced over the window in its own CTE and joined into
+    /// one row: block hits and reads from <c>pg_database_stats</c> (every flavour and major), <c>shared_buffers</c>
+    /// evictions from <c>pg_io_stats</c> (PG 16+), and bgwriter counters from <c>pg_write_stats</c> (PG 14+). <c>$1</c>
+    /// server_id, <c>$2</c>/<c>$3</c> window, <c>$4</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (#8156):
+    /// in every arm a difference whose own interval is longer than the gap policy spans a collector outage and is left
+    /// out, as the coverage witness leaves its seconds out of the observed time the rates divide by.
     ///
-    /// <para><b>The differencing is <c>DarlingPgDatabaseReader.PgDatabaseSql</c>'s, verbatim for the
-    /// <c>pg_database_stats</c> arm and applied unchanged to the other two tables' reset stamps</b>: per-series
-    /// <c>LAG</c>, <c>GREATEST(raw, 0)</c>, and the reset as <c>ROW_NUMBER() OVER series &gt; 1 AND stamp IS
-    /// DISTINCT FROM LAG(stamp)</c>. The comment on that read records the NULL→timestamp first-reset trap
-    /// that a <c>LAG(stamp) IS NOT NULL</c> guard falls into; it is not re-derived here. The database arm
-    /// partitions by <c>database_name</c> (NULL included — the shared-relation row is a series of its own),
-    /// the I/O arm by <c>(backend_type, object_type, context)</c> as <c>DarlingPgIoReader.PgIoSql</c> does,
-    /// and the bgwriter arm is one series guarded by <c>bgwriter_stats_reset</c>.</para>
+    /// <para>The differencing is <c>DarlingPgDatabaseReader.PgDatabaseSql</c>'s, verbatim for <c>pg_database_stats</c> and
+    /// unchanged for the other two tables' reset stamps: per-series <c>LAG</c>, <c>GREATEST(raw, 0)</c>, and the reset as
+    /// <c>ROW_NUMBER() OVER series &gt; 1 AND stamp IS DISTINCT FROM LAG(stamp)</c>. That read's comment records the
+    /// NULL to timestamp first-reset trap a <c>LAG(stamp) IS NOT NULL</c> guard falls into. The database arm partitions by
+    /// <c>database_name</c> (NULL included, since the shared-relation row is its own series), the I/O arm by
+    /// <c>(backend_type, object_type, context)</c> as <c>DarlingPgIoReader.PgIoSql</c> does, and the bgwriter arm is one
+    /// series guarded by <c>bgwriter_stats_reset</c>.</para>
     ///
-    /// <para><b>Which evictions count.</b> <c>object_type = 'relation' AND context = 'normal'</c>: an eviction
-    /// in the <c>normal</c> context is a page pushed out of <c>shared_buffers</c> to make room, which is the
-    /// cache-too-small signal. The <c>vacuum</c>, <c>bulkread</c> and <c>bulkwrite</c> contexts run through
-    /// ring buffers whose evictions are the ring recycling by design, and counting them would make every
-    /// <c>VACUUM</c> and every <c>COPY</c> look like cache pressure.</para>
+    /// <para>Only <c>object_type = 'relation' AND context = 'normal'</c> evictions count: a page pushed out of
+    /// <c>shared_buffers</c> to make room is the cache-too-small signal. The <c>vacuum</c>, <c>bulkread</c> and
+    /// <c>bulkwrite</c> contexts use ring buffers whose evictions are the ring recycling by design, and counting them
+    /// would make every <c>VACUUM</c> and <c>COPY</c> look like cache pressure.</para>
     ///
-    /// <para><b>Structural absence is reported as absence.</b> <c>evictions_tracked</c> is true only when a
-    /// <c>pg_io_stats</c> row in the window carried a non-NULL <c>evictions</c>; below PG 16 the collector
-    /// does not apply and the CTE returns one row of zeros with <c>false</c>. <c>bgwriter_tracked</c> likewise
-    /// for <c>maxwritten_clean</c> (PG 14+). An empty CTE still yields a row (aggregates over nothing), so the
-    /// <c>CROSS JOIN</c> never loses the arms that DO have data.</para>
+    /// <para>Structural absence is reported as absence. <c>evictions_tracked</c> is true only when a <c>pg_io_stats</c> row
+    /// in the window carried a non-NULL <c>evictions</c> (below PG 16 the CTE returns one row of zeros with
+    /// <c>false</c>), and <c>bgwriter_tracked</c> likewise for <c>maxwritten_clean</c> (PG 14+). An empty CTE still yields
+    /// a row, so the <c>CROSS JOIN</c> never loses the arms that have data.</para>
     /// </summary>
     public const string PgTargetBufferCompositeSql = @"
 WITH db_differenced AS (
@@ -162,38 +158,28 @@ CROSS JOIN io
 CROSS JOIN bg";
 
     /// <summary>
-    /// <c>PG_BUFFER_CACHE_PRESSURE</c> (filled by lane 2 — #3542 step 2, design §3.8): deliberately ONE fact
-    /// over three components rather than three facts, because the components are correlated measurements
-    /// of one thing — a working set larger than <c>shared_buffers</c> — and three facts would count that one
-    /// thing three times in severity and in the story list (D2; OtterTune's PostgreSQL metric clusters formed
-    /// around exactly these counters). Each component rides as metadata so the scorer grades them separately
-    /// and the advice states each; <see cref="Fact.Value"/> is the MISS SHARE, Δblks_read / (Δblks_hit +
-    /// Δblks_read) over the window — the one figure every flavour and major reports — in [0, 1].
+    /// <c>PG_BUFFER_CACHE_PRESSURE</c> (#3542, design §3.8): one fact over three components, not three, because they are
+    /// correlated measurements of one thing (a working set larger than <c>shared_buffers</c>) and three facts would count
+    /// it three times in severity and in the story list (D2). Each component rides as metadata so the scorer grades them
+    /// separately. <see cref="Fact.Value"/> is the miss share, Δblks_read / (Δblks_hit + Δblks_read) over the window, the
+    /// one figure every flavour and major reports, in [0, 1].
     ///
-    /// <para><b>Per-component honesty flags, all read by the scorer.</b> <c>hit_ratio_suppressed = 1</c> on
-    /// Aurora (off the registry fact's <c>is_aurora</c>): Aurora serves a <c>blks_read</c> from either its
-    /// storage volume or the local NVMe tier, and <c>pg_stat_database</c> cannot tell which, so the community
-    /// hit-ratio arithmetic is misleading there (the V64 note on <c>storage_blks_read</c> /
-    /// <c>orcache_blks_hit</c>) — the number is stated, never graded. <c>evictions_tracked = 0</c> below PG 16,
-    /// where <c>pg_stat_io</c> does not exist: the eviction arm is structurally absent and the composite rests
-    /// on hit ratio and bgwriter alone, and says so. <c>bgwriter_tracked = 0</c> below PG 14. A composite
-    /// with every arm suppressed or untracked scores 0 and the advice explains which arms were unavailable
-    /// on this flavour and major (D6).</para>
+    /// <para>Honesty flags, all read by the scorer. <c>hit_ratio_suppressed = 1</c> on Aurora (the registry fact's
+    /// <c>is_aurora</c>): a <c>blks_read</c> comes from either the storage volume or the local NVMe tier and
+    /// <c>pg_stat_database</c> cannot tell which (the V64 note on <c>storage_blks_read</c> / <c>orcache_blks_hit</c>), so
+    /// the number is stated and never graded. <c>evictions_tracked = 0</c> below PG 16 (no <c>pg_stat_io</c>) and
+    /// <c>bgwriter_tracked = 0</c> below PG 14. A composite with every arm suppressed or untracked scores 0 and the advice
+    /// says which arms were unavailable (D6).</para>
     ///
-    /// <para><b>Rates are over OBSERVED time (#3538 A7)</b>, and two of them are dimensionless by design so
-    /// they mean the same on every host. <c>cache_turnovers_per_hour</c> = evictions × block size /
-    /// <c>shared_buffers</c> bytes per observed hour — how many times the whole cache was replaced —
-    /// computable only when the config collector emitted <c>shared_buffers</c> a moment before this method
-    /// ran. <c>bgwriter_halt_share</c> = <c>maxwritten_clean</c> / the rounds the bgwriter could have run
-    /// (observed seconds / <c>bgwriter_delay</c>): the share of its wake-ups on which it hit
-    /// <c>bgwriter_lru_maxpages</c> and stopped with dirty buffers still ahead of the clock sweep, leaving
-    /// backends to write their own. Both denominators are engine-defined; the bars over the ratios are the
-    /// scorer's.</para>
+    /// <para>Rates are over observed time (#3538 A7) and two are dimensionless so they mean the same on every host.
+    /// <c>cache_turnovers_per_hour</c> = evictions × block size / <c>shared_buffers</c> bytes per observed hour, available
+    /// only when the config collector emitted <c>shared_buffers</c> first. <c>bgwriter_halt_share</c> =
+    /// <c>maxwritten_clean</c> / the rounds the bgwriter could have run (observed seconds / <c>bgwriter_delay</c>), the
+    /// share of wake-ups that hit <c>bgwriter_lru_maxpages</c> and stopped with dirty buffers still ahead of the clock
+    /// sweep. The bars over the ratios are the scorer's.</para>
     ///
-    /// <para><b>What is NOT emitted.</b> No fact when the window has no observed time, or when nothing moved —
-    /// no block requests, no evictions, no buffer allocations — because a composite over zero traffic is a
-    /// claim about an idle server, not about its cache. The plumbing e2e plants flat counters and expects
-    /// exactly this silence.</para>
+    /// <para>No fact when the window has no observed time or nothing moved (no block requests, evictions or buffer
+    /// allocations), because a composite over zero traffic is a claim about an idle server, not its cache.</para>
     /// </summary>
     private async partial Task CollectBufferFactsAsync(AnalysisContext context, List<Fact> facts)
     {

@@ -75,11 +75,9 @@ public sealed class RemediationLoginResolution
 }
 
 /// <summary>
-/// Resolves a server's remediation login (#5632, step 6; #5240). The store holds the login NAME and a REFERENCE (<c>env:NAME</c> or
-/// <c>file:path</c>, read on the Darling host); the secret itself never sits in the store. This resolves the reference when an action runs.
-/// <para>It is the same two prefixes, matched case-sensitively at the start of the slot, and the same trimming of a file's text as the
-/// service's <c>DarlingSecretSource</c>. It is restated here, not reused, because that type lives in the service assembly and this assembly
-/// never references the service. A test pins that the two agree on what is a reference.</para>
+/// Resolves a server's remediation login (#5632, #5240). The store holds the login name and a reference (<c>env:NAME</c> or
+/// <c>file:path</c>, read on the Darling host), never the secret. The prefixes and a file's trimming match the service's
+/// <c>DarlingSecretSource</c>, restated because this assembly never references the service. A test pins that the two agree.
 /// </summary>
 public static class RemediationLoginResolver
 {

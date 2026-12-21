@@ -21,9 +21,8 @@ public sealed partial class PgFactCollector
 {
     /// <summary>
     /// #11356: the whole hours of the analysis window the hourly host rollup (<c>query_stats_host_hourly</c>) may serve a query fact read, or null
-    /// to read raw alone: a window with fewer whole hours than the rollup's floor, a store without the rollup, or an hour of the span the rollup does
-    /// not hold whole anywhere but at either end (<see cref="QueryStatsHostHourly.UsableMidAsync"/>, which names the rules). Run it on the read's own
-    /// repeatable-read transaction and run the read's statement on the same one, so a build or a late row between the two cannot change what this answered.
+    /// to read raw alone: too few whole hours, no rollup, or an hour not held whole (<see cref="QueryStatsHostHourly.UsableMidAsync"/> names the rules).
+    /// Run it on the read's own repeatable-read transaction, with the read's statement, so a build or late row cannot change what it answered.
     /// </summary>
     private static async Task<(DateTime MidStart, DateTime MidEnd)?> UsableHostHourlyMidAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context, string family, string? read)

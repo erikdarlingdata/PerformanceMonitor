@@ -9,12 +9,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The one sentence builder for a web write the store refuses (#6445). The web host signs in to the store as the read-only <c>viewer</c> role
-/// unless <c>postgres.webConnectionString</c> names another login, and the service already knows which kind of store it runs on. On the managed
-/// store that setting is a validation error, so naming it (or "the admin login") sends the user to an option the store refuses. The sentence
-/// therefore depends on <see cref="PostgresConfig.Managed"/>: a managed store says the dashboard lists only and the Viewer app makes the change,
-/// a store the operator brought points <c>postgres.webConnectionString</c> at the web role the roles script creates, never an admin or owner login (#9894). On the managed store with <c>web.allowAdminWrites</c>
-/// off (#6600) the sentence says changes are turned off and names that switch, and with it on the refusal is about the store login's privilege and names no switch (#7402).
+/// The one sentence builder for a web write the store refuses (#6445). The web host signs in as the read-only <c>viewer</c> role unless
+/// <c>postgres.webConnectionString</c> names another login. The sentence depends on <see cref="PostgresConfig.Managed"/>: on the managed
+/// store that setting is a validation error, so the sentence says the dashboard lists only and the Viewer app makes the change. A store
+/// the operator brought points <c>postgres.webConnectionString</c> at the web role the roles script creates, never an admin or owner login
+/// (#9894). With <c>web.allowAdminWrites</c> off on the managed store (#6600) it says changes are turned off and names that switch, and
+/// with it on the refusal is about the login's privilege and names no switch (#7402).
 /// </summary>
 internal static class DarlingWebStoreWrites
 {
@@ -55,11 +55,10 @@ internal static class DarlingWebStoreWrites
     internal static bool IsManaged(PostgresConfig? postgres) => postgres?.Managed == true;
 
     /// <summary>The 403 sentence for a write the web's store login cannot make. <paramref name="cannot"/> finishes "this dashboard cannot ..."
-    /// (for example <c>record feedback</c>). <paramref name="instead"/> is the imperative that says where to do it, with no final period.
-    /// <paramref name="bringYourOwnExtra"/> is appended on a store you bring yourself only. <paramref name="webLoginWrite"/> is true for a
-    /// write the <c>web</c> role holds the grant for (the store refused the dashboard's login for privilege): on a store you bring yourself the
-    /// sentence then points at the <c>web</c> role, not the admin login. <paramref name="adminWritesOff"/> is true on the
-    /// managed store when the dashboard has no admin pool (<c>web.allowAdminWrites</c> is off), and then the sentence names the switch.</summary>
+    /// (<c>record feedback</c>). <paramref name="instead"/> is the imperative saying where to do it, with no final period.
+    /// <paramref name="bringYourOwnExtra"/> is appended only on a store you bring. <paramref name="webLoginWrite"/> is true for a write the
+    /// <c>web</c> role holds the grant for, so on a brought store the sentence points at the <c>web</c> role, not the admin login.
+    /// <paramref name="adminWritesOff"/> is true on the managed store when <c>web.allowAdminWrites</c> is off, and the sentence names it.</summary>
     internal static string Refused(string cannot, bool managedStore, string instead = "Use the Viewer app to make the change",
         string? bringYourOwnExtra = null, bool adminWritesOff = false, bool webLoginWrite = false) =>
         managedStore
@@ -81,12 +80,11 @@ internal static class DarlingWebStoreWrites
 
 /// <summary>
 /// The web dashboard's second, small connection pool for its Admin writes on the managed store (#6600). The dashboard reads as the
-/// <c>web</c> role there, which holds no grant for those writes. This arm signs in as the managed <c>admin</c> role (the Viewer's login, which every
-/// managed start already provisions with a stored credential file) and is used only for a request whose seat is a signed-in admin
-/// (<see cref="DarlingWebSeat.IsSignedInAdmin"/>), for the write and for the access check that tells the page whether to show its controls.
-/// Reads stay on the dashboard's own pool. It is built only on the managed store with <c>web.allowAdminWrites</c> on; a store the operator
-/// brings never gets one. The data source is built on first use: while the credential file is missing the arm answers "not available" and
-/// tries again on the next request, and once built it is kept. It never falls back to the owner connection.
+/// <c>web</c> role there, which holds no grant for those writes. This arm signs in as the managed <c>admin</c> role and serves only a
+/// signed-in admin seat (<see cref="DarlingWebSeat.IsSignedInAdmin"/>), for the write and for the access check that shows the page its
+/// controls. Reads stay on the dashboard's own pool. It exists only on the managed store with <c>web.allowAdminWrites</c> on. The data
+/// source is built on first use: while the credential file is missing the arm answers "not available" and retries on the next request.
+/// It never falls back to the owner connection.
 /// </summary>
 public sealed class WebAdminArm : IDisposable
 {
@@ -119,13 +117,11 @@ public sealed class WebAdminArm : IDisposable
         return new WebAdminArm(() => DarlingManagedPostgres.TryBuildWebAdminConnectionStringFromStoredCredential(postgres));
     }
 
-    /// <summary>The start-up warning for OIDC sign-in with no role mapping (<c>web.network.oidc.roleClaim</c> unset): every user who signs in at the
-    /// identity provider then holds the edit seat. What that reaches depends on the store: on the managed store it is the web login's own writes
-    /// (<see cref="DarlingWebStoreWrites.EditSeatWrites"/>, adding a server among them), plus the Admin writes while
-    /// <paramref name="adminArm"/> exists; on a store you bring it is whatever the web login's own grants allow
-    /// (<c>postgres.webConnectionString</c>), which the service cannot see from here. With <paramref name="personalOperatorTokens"/> (personal MCP
-    /// tokens served with <c>adminRole: operator</c>, #8737) it also says that each of them can mint an MCP operator token. Logs nothing when there
-    /// is no OIDC sign-in or a role mapping exists (viewer-only included). Returns whether it warned.</summary>
+    /// <summary>The start-up warning for OIDC sign-in with no role mapping (<c>web.network.oidc.roleClaim</c> unset): every user who signs in
+    /// then holds the edit seat. On the managed store that reaches the web login's own writes (<see cref="DarlingWebStoreWrites.EditSeatWrites"/>,
+    /// adding a server among them) plus the Admin writes while <paramref name="adminArm"/> exists. On a brought store it is whatever
+    /// <c>postgres.webConnectionString</c> allows, which the service cannot see. With <paramref name="personalOperatorTokens"/> (#8737) it
+    /// also says each can mint an MCP operator token. Logs nothing with no OIDC sign-in or with a role mapping. Returns whether it warned.</summary>
     internal static bool WarnWhenOidcHasNoRoleMapping(DarlingWebOidcClient? oidc, bool managedStore, WebAdminArm? adminArm, ILogger logger,
         bool personalOperatorTokens = false)
     {

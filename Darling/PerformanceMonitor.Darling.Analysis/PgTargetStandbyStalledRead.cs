@@ -81,9 +81,9 @@ public static class StandbyStalledFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12099: <c>PG_STANDBY_STALLED</c>. Reads the newest <c>pg_standby_stats</c> samples of the last <see cref="StandbyStalledFinding.FreshMinutes"/> minutes
-    /// through <see cref="DarlingPgStandbyStatsReader"/>, the read <c>get_pg_standby_stats</c> serves. A primary, an Aurora target and a standby that is
-    /// replaying have no sample or no verdict, so the fact is absent there.
+    /// #12099: <c>PG_STANDBY_STALLED</c>. Reads the newest <c>pg_standby_stats</c> samples of the last
+    /// <see cref="StandbyStalledFinding.FreshMinutes"/> minutes through <see cref="DarlingPgStandbyStatsReader"/>. A primary, an
+    /// Aurora target and a replaying standby emit nothing.
     /// </summary>
     private async Task ReadStandbyStalledFactAsync(AnalysisContext context, List<Fact> facts)
     {

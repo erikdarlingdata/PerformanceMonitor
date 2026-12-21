@@ -138,56 +138,6 @@ public sealed class PgTargetAnomalyTests
         Assert.Empty(typeof(PgTargetBaselineProvider).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly));
     }
 
-    /// <summary>
-    /// #3691 v2 plumbing: the v2 baselines and detectors exist as REACHABLE stubs until their lane lands — the metric
-    /// names are declared and pg_-prefixed, the SQL Server provider has no arm for them, an unfilled PostgreSQL arm
-    /// answers null (the same answer as "no arm", so the shared reader reports no baseline rather than a bucket built
-    /// from nothing), the root detector awaits each stub after the five v1 detectors, and every stub file carries
-    /// the exact marker the content briefs quote (a filled family keeps it, as v1's did). The wave-2 name has no arm
-    /// at all. Lanes 11 (I/O read latency), 12 (replay lag) and 15 (WAL volume) have landed: their metrics moved out
-    /// of the inert loop (11 and 15 into <see cref="s_pgMetricNames"/>); <c>PgTargetIoTests</c>, <c>PgTargetReplicationTests</c>
-    /// and <c>PgTargetWriteTests</c> pin the filled arms' shapes.
-    /// </summary>
-    [Fact]
-    public void TheV2BaselinesAndDetectors_AreReachableInertStubs_EachNamingItsLane()
-    {
-        /* Lanes 11, 12, 15, 17, 27 and 28 filled pg_io_read_latency, pg_replay_lag_bytes, pg_wal_bytes_per_sec,
-           pg_blocked_sessions, pg_statement_mean_ms and pg_cpu_burn_cores (each arm pinned in its own family's tests; the
-           served ones also in s_pgMetricNames above); only the wave-2 name still answers null — it has no arm at all. */
-        /* #12132: pg_autovacuum_workers has an arm now (s_pgMetricNames pins its shape); the SQL Server provider still has none. */
-        Assert.Contains(MetricNames.PgAutovacuumWorkers, s_pgMetricNames);
-        Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgAutovacuumWorkers));
-        Assert.Contains(MetricNames.PgBlockedSessions, s_pgMetricNames);
-        Assert.Contains(MetricNames.PgStatementMeanMs, s_pgMetricNames);
-        Assert.NotNull(PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgReplayLagBytes));
-        Assert.Contains(MetricNames.PgWalBytesPerSec, s_pgMetricNames);
-
-        var provider = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetBaselineProvider.cs");
-        Assert.Contains("MetricNames.PgIoReadLatency => IoReadLatencyBaselineQuery(),", provider, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgReplayLagBytes => ReplayLagBaselineQuery(),", provider, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgWalBytesPerSec => WalBytesPerSecBaselineQuery(),", provider, StringComparison.Ordinal);
-        /* wave 3 (#3691): the blocking arm, routed to the partial lane 17 filled. */
-        Assert.Contains("MetricNames.PgBlockedSessions => BlockedSessionsBaselineQuery(),", provider, StringComparison.Ordinal);
-        /* v3 (#3691 plumbing): both arms filled — the plan arm by lane 27, the kernel arm by lane 28 — and still routed here. */
-        Assert.Contains("MetricNames.PgStatementMeanMs => StatementMeanMsBaselineQuery(),", provider, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgCpuBurnCores => CpuBurnCoresBaselineQuery(),", provider, StringComparison.Ordinal);
-
-        foreach (var (file, lane) in new[]
-        {
-            ("PgTargetAnomalyDetector.Io.cs", 11), ("PgTargetAnomalyDetector.Replication.cs", 12), ("PgTargetAnomalyDetector.Wal.cs", 15),
-            ("PgTargetBaselineProvider.Io.cs", 11), ("PgTargetBaselineProvider.Replication.cs", 12), ("PgTargetBaselineProvider.Wal.cs", 15),
-            /* wave 3 (#3691 between waves): the blocking family's two Darling-side stubs. */
-            ("PgTargetAnomalyDetector.Blocking.cs", 17), ("PgTargetBaselineProvider.Blocking.cs", 17),
-            /* v3 (#3691 plumbing): the plan and kernel families' four Darling-side stubs. */
-            ("PgTargetAnomalyDetector.Plans.cs", 27), ("PgTargetBaselineProvider.Plans.cs", 27),
-            ("PgTargetAnomalyDetector.Kernel.cs", 28), ("PgTargetBaselineProvider.Kernel.cs", 28),
-        })
-        {
-            var text = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file);
-            Assert.Contains($"/* filled by lane {lane}", text, StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public void EachCleanCte_ReadsItsCollectorTable_AndOnlyCollectorTablesOrCtes()
     {

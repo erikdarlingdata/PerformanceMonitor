@@ -21,10 +21,9 @@ public sealed partial class PgFactCollector
 {
     /// <summary>
     /// #11356: <see cref="ProcedureStatsSql"/>'s figures with the middle whole hours <c>[$4, $5)</c> read from
-    /// <c>collect.procedure_stats_io_hourly</c> and the two edges read from raw: <c>[$2, $4)</c> and <c>[$5, $3]</c>. The rollup keeps the
-    /// sums of the rows with a measured interval, the population <see cref="ProcedureStatsSql"/> reads, per procedure and hour, so the grouping
-    /// by name after the union gives the same sums and the same names. The statement runs only after the count guard proved the hours
-    /// (<see cref="PlanProcedureStatsMidAsync"/>).
+    /// <c>collect.procedure_stats_io_hourly</c> and the edges <c>[$2, $4)</c> and <c>[$5, $3]</c> from raw. The rollup keeps the sums of
+    /// rows with a measured interval, per procedure and hour, so grouping by name after the union gives the same sums. It runs only
+    /// after the count guard proved the hours (<see cref="PlanProcedureStatsMidAsync"/>).
     /// </summary>
     public const string ProcedureStatsHourlyEdgesSql = @"
 SELECT
@@ -85,14 +84,12 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
     /// <summary>
     /// #11356: the middle whole hours of the window that <c>procedure_stats_io_hourly</c> may answer, or null to read raw alone.
     /// The mid runs from the first whole hour at or after the window's start to the last whole hour at or before its end, and stops at
-    /// the rollup's materialization watermark, so an hour the rollup has not built reads raw with the edge after it. It is trusted only
-    /// when the count guard dashboards run (<see cref="IntervalRollupCountGuard.SqlForBound"/>, the bound form of
-    /// <see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/>, over the io hourly
-    /// and its sample-count child, one row per hour, <see cref="IoHourlySampleCounts"/>) proves that the rollup holds every raw row the hour
-    /// ledger counted, hour by hour, in the same snapshot as the read. The plain form of the guard sums every rollup row of the window, which
-    /// costs more than the raw read it would protect, so a store without the child (below its rung, or not yet created) reads raw. A guard
-    /// that fails, covers too little of the window, times out or faults reads raw too: the window is the same and the figures are the same, only
-    /// slower. A fault is undone to its savepoint so the read still runs in the snapshot. The caller owns <paramref name="snapshot"/>.
+    /// the rollup's materialization watermark. It is trusted only when the count guard (<see cref="IntervalRollupCountGuard.SqlForBound"/>,
+    /// the bound form of <see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/>, over the io hourly and its
+    /// sample-count child <see cref="IoHourlySampleCounts"/>) proves the rollup holds every raw row the hour ledger counted, hour by hour,
+    /// in the read's snapshot. The plain guard costs more than the raw read, so a store without the child reads raw. A guard that fails,
+    /// covers too little, times out or faults reads raw too (same figures, only slower). A fault is undone to its savepoint so the read
+    /// still runs in the snapshot. The caller owns <paramref name="snapshot"/>.
     /// </summary>
     private async Task<(DateTime Start, DateTime End)?> PlanProcedureStatsMidAsync(
         NpgsqlConnection connection, NpgsqlTransaction snapshot, int serverId, DateTime start, DateTime end, AnalysisContext context)

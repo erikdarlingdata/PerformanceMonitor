@@ -11,36 +11,18 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_cpu_burn_cores</c>: cores busy per collection from <c>pg_kernel_stats</c> — the reset-aware
-    /// <c>exec_user_time_ms + exec_system_time_ms + plan_cpu_time_ms</c> differences (<c>stats_since</c> the reset
-    /// witness) summed across statements, over the collection's own gap. /* filled by lane 28 of #3691 — the marker
-    /// stays, as v1's did. The arm is a CTE chain ending in <c>clean(collection_time, v)</c> followed by the ONE
-    /// <see cref="PgBaselineProvider.RobustTierScaffold"/> — the #3653 Q6 contract: the scaffold binds the hour-of-week
-    /// key through the ROOT's clock parameters (<c>$4..$6</c> after <c>$3</c>), never its own <c>EXTRACT</c>
-    /// (LocalClockBucketKeyTests reads every arm) — window bounds <c>&gt;= $2 AND &lt; $3</c>, <c>::DOUBLE PRECISION</c>
-    /// on the value, <c>server_id = $1</c>, no bare <c>now()</c>; the baseline census in <c>PgTargetAnomalyTests</c>
-    /// gained the metric's (name, table) row in the same PR, and <c>pg_kernel_stats</c> joined
-    /// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> the day this arm first read it (BaselineSupplyTests
-    /// derives that set from the arms' text and fails without the floor). */
+    /// <c>pg_cpu_burn_cores</c>: cores busy per collection from <c>pg_kernel_stats</c>, the reset-aware differences of
+    /// <c>exec_user_time_ms + exec_system_time_ms + plan_cpu_time_ms</c> (<c>stats_since</c> is the reset witness) summed
+    /// across statements over the collection's own gap. /* filled by lane 28 */
     ///
-    /// <para><b>One differencing, three readers.</b> This is <c>PgTargetFactCollector.PgTargetKernelCpuSql</c>'s
-    /// differencing with the half-open upper bound (<c>&lt; $3</c>, every arm's shape): <c>LAG</c> per (database,
-    /// <c>query_id</c>) identity, a reset (<c>stats_since</c> moved, or the counter went backwards) taking the current
-    /// value WHOLE (the table's own reader's rule — the counters restarted from zero inside the interval, so the current
-    /// value is the CPU since), a delta admitted only when the identity's previous row is the immediately preceding
-    /// collection (<c>prev_k = k - 1</c> on the window's <c>DENSE_RANK</c> ordinal — the top-500 capture can drop and
-    /// re-admit a statement; a re-entry's lump would spike one sample),
-    /// summed per collection over the series' own second-truncated gap. The fact's peak and mean, the detector's window
-    /// statistics and this bucket are therefore one unit — cores busy per collection — and a rate the fact states is a
-    /// rate the bucket can be asked about.</para>
+    /// <para>Same differencing as <c>PgTargetFactCollector.PgTargetKernelCpuSql</c> with the half-open upper bound
+    /// (<c>&lt; $3</c>), so the fact, the detector window and this bucket share one unit. A reset takes the current value
+    /// whole. A delta counts only when the previous row is the immediately preceding collection (<c>prev_k = k - 1</c>),
+    /// because the top-500 capture can drop and re-admit a statement and the re-entry lump would spike one sample.</para>
     ///
-    /// <para><b>A collection with rows and zero delta is a ZERO sample; a collection with no rows is missing.</b> The
-    /// collector writes a row per tracked statement whenever the function answers, so a quiet minute on an installed
-    /// extension is rows with zero deltas — a legitimate small value that stays in — while no rows at all (the extension
-    /// absent, or the collector off) yields an EMPTY bucket (<c>SampleCount</c> 0, the "no baseline" answer) rather than
-    /// a thirty-day distribution of zeros with a zero MAD against which any first core would be infinitely deviant. The
-    /// detector reads the window before it asks for this bucket, so on the measured fleet (no <c>pg_stat_kcache</c>)
-    /// this query does not run at all; the shape here is the belt to that brace.</para>
+    /// <para>A collection with rows and zero delta is a zero sample. A collection with no rows is missing, which gives an
+    /// empty bucket (<c>SampleCount</c> 0) rather than a distribution of zeros with a zero MAD. The detector reads its
+    /// window first, so without <c>pg_stat_kcache</c> this query does not run.</para>
     /// </summary>
     private static partial string? CpuBurnCoresBaselineQuery() => @"
 WITH ranked AS (

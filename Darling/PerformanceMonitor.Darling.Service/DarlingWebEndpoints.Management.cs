@@ -50,32 +50,21 @@ public static partial class DarlingWebEndpoints
     private const string UnreadableAnswerBody = "{\"status\":\"error\",\"message\":\"The answer could not be read.\"}";
 
     /// <summary>
-    /// <c>POST /api/servers</c>: adds monitored servers (the web twin of the MCP <c>add_servers</c> tool). The body
-    /// is the same JSON ARRAY of server objects the tool takes, and the route hands it to the SAME core
-    /// (<see cref="DarlingMcpServerAdminTools.AddServersAsync(NpgsqlDataSource, string, DarlingMcpServerAdminTools.ServerProbe, CancellationToken)"/>),
-    /// so the web surface accepts exactly what the tool accepts, probes the server from the service before saving,
-    /// and answers with the core's own <c>{requested, added, skipped, collided, failed, results}</c> envelope. The
-    /// core's whole-request refusal (<c>{"status":"invalid"}</c>) is a 400; every other envelope is a 200, with
-    /// each entry's outcome in <c>results</c>.
-    ///
-    /// <para><b>Gates.</b> A read-only seat is refused by the host's group-level write gate
-    /// (<see cref="DarlingWebSeat.IsRequestAllowed"/>) and again here, because this is the one route that carries a
-    /// credential. <c>application/json</c> is required (415 otherwise, the CSRF defense the mute routes use). At most
-    /// <see cref="MaxServersPerAddRequest"/> servers per request (400 above that). One add runs at a time per host
-    /// process: a second request that arrives while one is running answers 429, because each entry is probed over
-    /// the network and a caller must not be able to queue unbounded probes from the service. The write runs on the
-    /// host's <c>viewer</c> pool, whose <c>INSERT</c> on <c>config_monitored_servers</c> is the floor beneath the
-    /// seat gate; <c>encrypted_password</c> stays SELECT-carved from it.</para>
-    ///
-    /// <para><b>Credentials.</b> A password or client secret travels only in the request body. The route never echoes
-    /// the body, never logs it, and every 400 it composes is a fixed sentence (a parse failure names no part of the
-    /// body, because a JSON parser's message can quote the character it stopped at). A text of the core's answer that
-    /// repeats a submitted secret is withheld whole before it is written (<see cref="WithheldIfSecretRepeated"/>), as a
-    /// backstop: the core's answers carry none today. The core's caught-exception envelope never reaches the wire
-    /// either: it answers through <see cref="ServerErrorResult"/>'s fixed body, like every other write route.</para>
-    ///
-    /// <para><b>Audit.</b> Who added a server is not stored on the row, so one Information line per added server is
-    /// the record: the editor principal, the server name and the auth mode, never the secret.</para>
+    /// <c>POST /api/servers</c>: adds monitored servers, the web twin of the MCP <c>add_servers</c> tool. The body is the tool's JSON array,
+    /// handed to the same core (<see cref="DarlingMcpServerAdminTools.AddServersAsync(NpgsqlDataSource, string, DarlingMcpServerAdminTools.ServerProbe, CancellationToken)"/>),
+    /// which probes each server before saving. The core's whole-request refusal (<c>{"status":"invalid"}</c>) is a 400, every other
+    /// envelope is a 200 with each outcome in <c>results</c>.
+    /// <para>A read-only seat is refused by the host's write gate and again here, because this route carries a credential.
+    /// <c>application/json</c> is required (415). At most <see cref="MaxServersPerAddRequest"/> servers per request (400). One add runs
+    /// at a time per host: a second answers 429, so a caller cannot queue unbounded network probes. The write runs on the
+    /// <c>viewer</c> pool, whose <c>INSERT</c> on <c>config_monitored_servers</c> is the floor beneath the seat gate, with
+    /// <c>encrypted_password</c> SELECT-carved from it.</para>
+    /// <para>A password or client secret travels only in the request body. The route never echoes or logs it, and every 400 is a
+    /// fixed sentence because a JSON parser's message can quote the character it stopped at. A core answer text that repeats a
+    /// submitted secret is withheld whole (<see cref="WithheldIfSecretRepeated"/>) as a backstop. The core's caught-exception envelope
+    /// never reaches the wire, it answers through <see cref="ServerErrorResult"/>'s fixed body.</para>
+    /// <para>Who added a server is not stored on the row, so one Information line per added server (editor principal, server name,
+    /// auth mode, never the secret) is the record.</para>
     /// </summary>
     internal static void MapServers(
         WebApplication app, NpgsqlDataSource postgres, ILogger logger,
@@ -280,9 +269,8 @@ public static partial class DarlingWebEndpoints
     internal const int MaxServerEditBodyBytes = 8 * 1024;
 
     /// <summary>
-    /// PURE: parses the edit body, or names why it is not acceptable with a fixed sentence that quotes no part of the
-    /// body. It must be a JSON object with no duplicate key, and the web route ALWAYS requires
-    /// <c>expected_modified_at</c> (a non-empty string): a form that did not read the row first cannot edit it.
+    /// PURE: parses the edit body, or names why not with a fixed sentence that quotes no part of it. It must be a JSON object with no
+    /// duplicate key, and always carry a non-empty <c>expected_modified_at</c> so a form that did not read the row cannot edit it.
     /// </summary>
     internal static bool TryReadServerEditBody(string body, out JsonObject changes, out string? refusal)
     {
@@ -320,9 +308,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The HTTP status an edit answer maps to: <see cref="ServerTagEnvelopeStatus"/> plus <c>collides</c> as 409, and
-    /// <c>connection_failed</c> as 200 with the status in the body (add answers a failed probe the same way), so the
-    /// page branches on <c>status</c> and no new convention is invented. Pure.
+    /// The HTTP status an edit answer maps to: <see cref="ServerTagEnvelopeStatus"/> plus <c>collides</c> as 409 and
+    /// <c>connection_failed</c> as 200 with the status in the body, as add answers a failed probe. Pure.
     /// </summary>
     internal static int ServerEditEnvelopeStatus(string result)
     {
@@ -438,16 +425,12 @@ public static partial class DarlingWebEndpoints
     internal sealed record ServerWriteRun(IResult? Early, string? Answer, Stopwatch? Stopwatch);
 
     /// <summary>
-    /// The ONE place the server-write slot is taken, held and freed (#5268's fix, shared by add and edit so the next
-    /// server-write route cannot reintroduce the race). <c>Wait(0)</c> or 429; the core starts; two exits can free the
-    /// slot, the handler when the core finished inside the wait and the core's own continuation when it outlives the
-    /// wait, and both go through one <see cref="SingleReleaseSlot"/> so it is freed at most once; the handler frees it
-    /// in <c>finally</c> BEFORE the caller writes any answer, so a client that sends again the moment it reads the
-    /// answer finds the slot free. A core that outlives <paramref name="timeout"/> answers 503 and keeps the slot
-    /// until it finishes, and a core that outlives it can still commit: <paramref name="auditLateAnswer"/> receives
-    /// its answer when it finishes, so the route's audit line is written for a write the client was told nothing
-    /// about. It runs after the request is over, so it must not touch the HttpContext. Only the exception TYPE is
-    /// ever logged or answered: its message could quote a value the request carried.
+    /// The one place the server-write slot is taken, held and freed, shared by add and edit (#5268). <c>Wait(0)</c> or 429. Two exits can
+    /// free the slot, the handler when the core finishes inside the wait and the core's continuation when it outlives it, both through one
+    /// <see cref="SingleReleaseSlot"/>. The handler frees it in <c>finally</c> before the answer is written, so a client that sends
+    /// again at once finds it free. A core that outlives <paramref name="timeout"/> answers 503, keeps the slot and can still commit:
+    /// <paramref name="auditLateAnswer"/> receives its answer so the audit line is still written. It runs after the request is over,
+    /// so it must not touch the HttpContext. Only the exception type is logged or answered, its message could quote a request value.
     /// </summary>
     private static async Task<ServerWriteRun> RunInServerWriteSlotAsync(
         SemaphoreSlim gate, Func<Task<string>> start, TimeSpan timeout, ServerWriteSlotLabels labels, ILogger logger,
@@ -518,9 +501,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// Frees one acquired slot of a one-slot gate at most once, however many exits call <see cref="Release"/> and in
-    /// whatever order. A plain second <c>Release</c> is not harmless: if another add has already taken the slot in
-    /// between, the extra release frees the slot that add holds, and a third add runs beside it.
+    /// Frees one acquired slot of a one-slot gate at most once, in any order of exits. A second plain <c>Release</c> would free the
+    /// slot another add has taken in between, and a third add would run beside it.
     /// </summary>
     internal sealed class SingleReleaseSlot
     {
@@ -539,12 +521,9 @@ public static partial class DarlingWebEndpoints
         }
 
         /// <summary>
-        /// Frees the slot on the first call; every later call does nothing, but it does not RETURN until the first
-        /// call has really freed the gate (#6440). A flag flipped with Interlocked.Exchange before gate.Release() let a
-        /// second caller see "already released" and return while the first caller, preempted between the flag and
-        /// the Release, had not freed the gate yet: the handler then sent its answer, the client sent its next
-        /// edit, and that edit was refused with 429. The lock makes the second caller wait that moment out. Nothing
-        /// inside it blocks or awaits.
+        /// Frees the slot on the first call. Later calls do nothing but do not return until the first has freed the gate (#6440). A flag
+        /// flipped before <c>gate.Release()</c> let a second caller return while the first, preempted between the two, had not freed the
+        /// gate, so the client's next edit was refused with 429. Nothing inside the lock blocks or awaits.
         /// </summary>
         internal void Release()
         {
@@ -563,9 +542,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// PURE: parses the add body into its entries. False with a fixed, caller-facing <paramref name="refusal"/>
-    /// when the body is not a JSON array of 1 to <see cref="MaxServersPerAddRequest"/> objects. The refusal names
-    /// no part of the body.
+    /// PURE: parses the add body. False with a fixed <paramref name="refusal"/> naming no part of the body when it is not a JSON array
+    /// of 1 to <see cref="MaxServersPerAddRequest"/> objects.
     /// </summary>
     internal static bool TryReadServerAddBody(string body, out List<JsonObject> entries, out string? refusal)
     {
@@ -652,12 +630,10 @@ public static partial class DarlingWebEndpoints
         return secrets;
     }
 
-    /// <summary>PURE: <paramref name="text"/> as it is, or the sentence that stands in for it when it repeats a submitted secret
-    /// (#9693). This is the rule the edit and add cores apply to a driver's text
-    /// (<see cref="DarlingMcpServerAdminTools.RepeatsTypedSecret"/>, <see cref="DarlingMcpServerAdminTools.WithheldText"/>): the
-    /// text is withheld whole and never rewritten around the secret, because a text with the secret cut out shows which of its
-    /// words was the secret (a password of <c>saved</c> would mark that word in "Not saved"). <paramref name="what"/> names the
-    /// text the sentence stands in for.</summary>
+    /// <summary>PURE: <paramref name="text"/> as it is, or the sentence standing in for it when it repeats a submitted secret (#9693),
+    /// the rule the add and edit cores apply (<see cref="DarlingMcpServerAdminTools.RepeatsTypedSecret"/>,
+    /// <see cref="DarlingMcpServerAdminTools.WithheldText"/>). The text is withheld whole, because cutting the secret out would mark which
+    /// word it was (a password of <c>saved</c> would show in "Not saved"). <paramref name="what"/> names the withheld text.</summary>
     internal static string WithheldIfSecretRepeated(string text, IReadOnlyList<string> secrets, string what) =>
         DarlingMcpServerAdminTools.RepeatsTypedSecret(text, [.. secrets]) ? DarlingMcpServerAdminTools.WithheldText(what, null) : text;
 

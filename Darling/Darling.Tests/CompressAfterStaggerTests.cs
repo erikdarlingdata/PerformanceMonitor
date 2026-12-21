@@ -137,14 +137,14 @@ public sealed class CompressAfterStaggerTests
     /// The phase minutes stay where the refresh grid puts them: no compression policy starts before the
     /// compression band opens, which is the minute the heaviest refresh's window closes
     /// (<see cref="TimescaleSupport.HeaviestRefreshStartMinute"/> plus
-    /// <see cref="TimescaleSupport.HeaviestRefreshWindowMinutes"/>, :35 on the shipped grid). This change
+    /// <see cref="TimescaleSupport.HeaviestRefreshWindowMinutes"/>, :34 on the shipped grid, which moved from :35 when the two distributed AG link hypertables (#12342) widened the compression band by a minute). This change
     /// alters WHICH HOUR a heavy table becomes eligible, never which minute its policy starts on.
     /// </summary>
     [Fact]
     public void EveryCompressionJob_PhaseMinuteAtLeast36()
     {
         var bandOpens = TimescaleSupport.HeaviestRefreshStartMinute + TimescaleSupport.HeaviestRefreshWindowMinutes;
-        Assert.Equal(35, bandOpens);
+        Assert.Equal(34, bandOpens);
         foreach (var table in TimescaleSupport.CompressionPhaseOrder)
         {
             if (TimescaleSupport.TryCompressionPhaseMinutesFor(table, out var minute))

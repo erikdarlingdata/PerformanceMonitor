@@ -12,14 +12,13 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// One node of a PostgreSQL <c>EXPLAIN (FORMAT JSON)</c> or <c>auto_explain</c> plan (#12275). A separate model from the
-/// SQL Server showplan one: the two engines share no operator names, counters or warnings, so only the severity enum and
-/// the finding shape are shared with <c>PlanAnalyzer</c>.
+/// One node of a PostgreSQL <c>EXPLAIN (FORMAT JSON)</c> or <c>auto_explain</c> plan (#12275). A separate model from the SQL Server showplan
+/// one: the two engines share no operator names, counters or warnings, so only the severity enum and the finding shape are shared with
+/// <c>PlanAnalyzer</c>.
 ///
-/// <para><b>Per-loop numbers.</b> PostgreSQL reports <c>Actual Rows</c>, <c>Actual Total Time</c> and
-/// <c>Rows Removed by Filter</c> as the average over one loop of the node. A node on the inner side of a Nested Loop
-/// runs many loops, so the raw number understates it by that factor. The raw per-loop values are kept as read
-/// (<see cref="ActualRows"/>, <see cref="RowsRemovedByFilter"/>, <see cref="ActualTotalTimeMs"/>) and the totals a rule
+/// <para><b>Per-loop numbers.</b> PostgreSQL reports <c>Actual Rows</c>, <c>Actual Total Time</c> and <c>Rows Removed by Filter</c> as the
+/// average over one loop of the node, so a node on the inner side of a Nested Loop is understated by its loop count. The raw per-loop values
+/// are kept as read (<see cref="ActualRows"/>, <see cref="RowsRemovedByFilter"/>, <see cref="ActualTotalTimeMs"/>) and the totals a rule
 /// compares are computed with <see cref="ActualLoops"/> (<see cref="TotalActualRows"/>, <see cref="TotalRowsRemovedByFilter"/>,
 /// <see cref="TotalTimeMs"/>). A field the plan did not carry is null, never 0.</para>
 /// </summary>
@@ -99,9 +98,9 @@ internal sealed class PgPlanNode
     public double? TotalTimeMs => ActualTotalTimeMs is { } t && ActualLoops is { } loops ? t * loops : null;
 
     /// <summary>
-    /// Milliseconds spent in this node alone: its total over every loop minus its children's totals over every loop,
-    /// never below 0 (parallel workers and rounding can make the subtraction dip under). Null when the node or any
-    /// child has no timing, because a partial subtraction would blame this node for the missing child's time.
+    /// Milliseconds spent in this node alone: its total over every loop minus its children's totals, never below 0 (parallel workers and
+    /// rounding can dip it under). Null when the node or any child has no timing, because a partial subtraction would blame this node for
+    /// the missing child's time.
     /// </summary>
     public double? ExclusiveTimeMs
     {

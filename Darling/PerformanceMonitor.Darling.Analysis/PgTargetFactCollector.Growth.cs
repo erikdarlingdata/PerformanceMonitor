@@ -18,36 +18,15 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The database growth TREND read over <c>pg_database_size_stats</c> (V136): for every database with a sized
-    /// sample in the lookback, the latest sample beside the earliest, ranked by growth of <c>size_bytes</c>, the top
-    /// <c>$7</c> rows — each row also carrying the server-wide population counts and the instance total's own trend,
-    /// and ONE row of counts with NULL database columns when no database qualified (the <c>LEFT JOIN</c> against the
-    /// summary), so the caller can tell "nothing grew" from "nothing could be sized" from "no rows".
-    ///
-    /// <para><b>Sized</b> means <c>size_bytes IS NOT NULL</c>: the collector writes NULL where the monitoring role has
-    /// neither CONNECT on the database nor <c>pg_read_all_stats</c> (the two tests <c>dbsize.c</c> makes), so a NULL
-    /// is "could not measure", never zero. A database with no sized sample at all in the lookback is counted in
-    /// <c>databases_unsized</c> and contributes nothing; a database whose sizing flipped inside the lookback
-    /// contributes only its sized samples.</para>
-    ///
-    /// <para><b>The instance total is trended from <c>total_bytes</c>, never summed.</b> The collector denormalises
-    /// the instance total onto every row and writes it NULL on EVERY row when any database is unsized — a sum over the
-    /// databases this role can see is not the instance total (the R5 rule). The read takes one <c>total_bytes</c> per
-    /// <c>collection_time</c> where it is not NULL, and the total's trend exists only when at least <c>$4</c> such
-    /// samples exist; otherwise <c>total_samples</c> says how few and the fact says the total is unavailable.</para>
-    ///
-    /// <para><b>Trend, never spot.</b> The graded quantity is <c>growth_bytes</c> = latest − earliest size across the
-    /// lookback, for databases with at least <c>$4</c> samples; <c>databases_over_line</c> applies the SAME two-arm
-    /// line the scorer grades (<c>$5</c> bytes, <c>$6</c> fraction of the earliest size — an earliest zero passes the
-    /// fraction arm, so the bytes arm decides) so the count and the grade cannot drift. Window functions run before
-    /// the <c>LIMIT</c>, so the counts are over every qualifying database. Templates are ranked with the rest: a
-    /// template that grows is exactly the kind of surprise worth a name.</para>
-    ///
-    /// <para><b>Span.</b> <c>$2</c>/<c>$3</c> are the LOOKBACK bounds — <see cref="PgTargetScorer.GrowthLookbackDays"/>
-    /// before the window end, to the window end — not the pass window: the collector is hourly and a database grows in
-    /// days, and the fact stamps the span it read.</para>
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (naive UTC), <c>$4</c> minimum samples, <c>$5</c> growth line
-    /// bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit.
+    /// Database growth trend over <c>pg_database_size_stats</c> (V136): per database with a sized sample in the lookback, the latest sample
+    /// beside the earliest, top <c>$7</c> by growth, each row carrying server-wide counts and the instance total's trend. One row of counts
+    /// with NULL database columns when none qualified (the <c>LEFT JOIN</c> to the summary).
+    /// Sized means <c>size_bytes IS NOT NULL</c>: NULL is "could not measure" (no CONNECT or <c>pg_read_all_stats</c>), never zero.
+    /// The instance total trends from <c>total_bytes</c>, never a sum, because the collector writes it NULL on every row when any
+    /// database is unsized (R5). <c>databases_over_line</c> uses the scorer's two-arm line so count and grade agree.
+    /// Window functions run before the <c>LIMIT</c>.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> lookback (naive UTC, <see cref="PgTargetScorer.GrowthLookbackDays"/>, not the pass window),
+    /// <c>$4</c> minimum samples, <c>$5</c> growth line bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit.
     /// </summary>
     public const string PgTargetDatabaseGrowthSql = @"
 WITH rows_in AS (
@@ -143,22 +122,10 @@ LEFT JOIN ranked AS g ON TRUE
 ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
 
     /// <summary>
-    /// <c>PG_DATABASE_GROWTH</c> — the database whose size grew most across the lookback, with the top three by name
-    /// and the instance total's own trend beside it — filled by lane 38 of #3691. One read behind its own degrade so a
-    /// pre-V136 store costs only this fact. The growth-rate anomaly lives in <c>PgTargetAnomalyDetector.Growth.cs</c>
-    /// over the same table.
-    ///
-    /// <para>Emission is evidence-gated: no rows in the lookback → no fact, never a zero. Rows exist → ONE fact, always,
-    /// so <c>get_analysis_facts</c> shows the population (databases seen, unsized, with enough samples, over the line)
-    /// even when nothing graded — and when nothing COULD grade, the fact says which honesty gate withheld it
-    /// (<see cref="PgTargetScorer.GrowthUnavailableReasonKey"/>) rather than reading as "no growth".</para>
-    ///
-    /// <para>Every command sets <c>CommandTimeout = FactCommandTimeoutSeconds</c>, every store call passes
-    /// <c>context.CancellationToken</c>, and the lookback is <see cref="PgTargetScorer.GrowthLookbackDays"/> before the
-    /// window END — a longer span than the pass window, deliberately, and stamped on the fact. Nothing here divides by
-    /// <see cref="AnalysisContext.ObservedDurationMs"/>: growth is a LEVEL differenced across the database's own
-    /// samples, and the fact carries its own sample count instead of borrowing the one-minute coverage fraction (which
-    /// would be a lie about an hourly series).</para>
+    /// <c>PG_DATABASE_GROWTH</c>: the fastest-growing database across the lookback, with the top three and the instance total's trend.
+    /// One read behind its own degrade so a pre-V136 store costs only this fact. No rows means no fact. Rows mean one fact, which names the
+    /// withholding gate (<see cref="PgTargetScorer.GrowthUnavailableReasonKey"/>) when nothing could grade.
+    /// Growth is a level, so nothing divides by <see cref="AnalysisContext.ObservedDurationMs"/>.
     /// </summary>
     private async partial Task CollectGrowthFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -298,11 +265,8 @@ ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
     }
 
     /// <summary>
-    /// The slope and its straight-line extrapolation: bytes per day over the subject's own span (hours → days), the
-    /// percentage per day where the earliest size lets one be computed, and days-to-double = latest size over bytes per
-    /// day — a STRAIGHT LINE from the lookback's two ends, stated as such by the advice. Nothing is stamped for a span
-    /// of zero (one distinct timestamp) or a non-positive slope (a database that shrank or held still has no doubling
-    /// time, and the absence is the honest value).
+    /// Slope and straight-line extrapolation: bytes per day over the subject's span, percent per day when the earliest size allows,
+    /// days-to-double as latest size over bytes per day. Nothing is stamped for a zero span or a non-positive slope.
     /// </summary>
     private static void StampSlope(Fact fact, string perDayKey, string? pctPerDayKey, string doublingKey, long growth, long latest, double spanHours, long first)
     {

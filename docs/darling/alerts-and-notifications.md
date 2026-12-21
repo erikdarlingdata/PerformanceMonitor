@@ -121,10 +121,10 @@ These keys are in the same `alerts` section and are first-run seeds like the tab
 | `notifyConnectionChanges` | `true` | Send the Server Unreachable and Server Restored alerts |
 | `notifyConnectionDownAtStartup` | `false` | Also announce a server that is already down on its first connect attempt after the service starts |
 | `connectionRefireMinutes` | `0` | Re-announce a server that stays down every N minutes. `0` is off |
-| `notifyAgHealth` | `true` | Master switch for the Availability Group alerts (failover, replica disconnect and reconnect, sync fell behind, database suspended) |
-| `agLagAlertSeconds` | `300` | AG Sync Fell Behind fires when a secondary's lag reaches this many seconds. `0` is off |
+| `notifyAgHealth` | `true` | Master switch for the Availability Group alerts (failover, replica disconnect and reconnect, sync fell behind, database suspended) and the distributed availability group alerts (link disconnected, link not healthy, lag) |
+| `agLagAlertSeconds` | `300` | AG Sync Fell Behind fires when a secondary's lag reaches this many seconds. Distributed AG Lag uses the same value for the worst database on a link. `0` is off |
 | `agRedoQueueAlertKb` | `0` | The second AG Sync Fell Behind trigger: a secondary's redo queue in KB. `0` is off |
-| `agDisconnectRefireMinutes` | `0` | Re-announce a replica that stays disconnected every N minutes. `0` is off |
+| `agDisconnectRefireMinutes` | `0` | Re-announce a replica, or a distributed AG link, that stays disconnected every N minutes. `0` is off |
 | `pvsEnabled` | `true` | The persistent version store alert (SQL Server databases with accelerated database recovery) |
 | `pvsThresholdPercent` | `40` | Fire when the version store reaches this percent of the database's data files. `0` turns the check off |
 | `pvsFloorGb` | `1` | A breach also needs at least this many GB of version store. `0` removes the floor |

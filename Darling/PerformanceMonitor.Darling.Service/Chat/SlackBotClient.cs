@@ -46,9 +46,9 @@ public interface ISlackCardApi
 
 /// <summary>
 /// #7656: the Slack Web API client of the bot: <c>chat.postMessage</c> with the bot token as a bearer header. Every post sets
-/// <c>unfurl_links</c> and <c>unfurl_media</c> to false, so Slack fetches no URL an agent wrote (the design's security points).
-/// The token is held here and goes only into the Authorization header: it is never logged, never put in a result, and every
-/// text that could echo it (a response body, an exception message) passes through <see cref="Redact"/> first.
+/// <c>unfurl_links</c> and <c>unfurl_media</c> to false, so Slack fetches no URL an agent wrote. The token goes only into the
+/// Authorization header and never into a log or result. Every text that could echo it (a response body, an exception message)
+/// passes through <see cref="Redact"/> first.
 /// </summary>
 public sealed class SlackBotClient : ISlackBotPosts, ISlackCardApi
 {

@@ -15,11 +15,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12101: the decision behind <see cref="PgTargetFactKeys.SubscriptionStalled"/>. It takes the rows <c>get_pg_subscriptions</c> returns (the newest capture of each
-/// subscription, with the apply and sync errors that accrued across the window), so the analysis result and the read state the same numbers. A subscription counts when it
-/// is enabled with no apply worker, or when its apply or sync errors rose in the window. Errors count whatever the enabled flag says, because a subscription created with
-/// <c>disable_on_error</c> disables itself on the very error that stalled it. A disabled subscription with no new errors is its owner's choice and does not count. The
-/// error counters are NULL below PostgreSQL 15, and a NULL counts as no errors.
+/// #12101: the decision behind <see cref="PgTargetFactKeys.SubscriptionStalled"/>. It takes the rows <c>get_pg_subscriptions</c>
+/// returns, so the analysis and the read state the same numbers. A subscription counts when it is enabled with no apply worker, or
+/// its apply or sync errors rose in the window. Errors count whatever the enabled flag says, because
+/// <c>disable_on_error</c> disables a subscription on the very error that stalled it. A disabled subscription with no new errors is
+/// its owner's choice. The error counters are NULL below PostgreSQL 15, and NULL counts as no errors.
 /// </summary>
 public static class PgTargetSubscriptionStalledFinding
 {
@@ -81,9 +81,9 @@ public static class PgTargetSubscriptionStalledFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12101: <c>PG_SUBSCRIPTION_STALLED</c>. Reads the stored <c>pg_subscription_stats</c> captures of the last <see cref="PgTargetSubscriptionStalledFinding.WindowHours"/>
-    /// hours ending at the analysis window's end through <see cref="DarlingPgSubscriptionReader"/> and emits one fact when a subscription has no apply worker or its errors
-    /// rose. No capture (a target with no subscription, a collector that has not run, a pre-V372 store) emits nothing.
+    /// #12101: <c>PG_SUBSCRIPTION_STALLED</c>. Reads the <c>pg_subscription_stats</c> captures of the last
+    /// <see cref="PgTargetSubscriptionStalledFinding.WindowHours"/> hours through <see cref="DarlingPgSubscriptionReader"/> and
+    /// emits one fact when a subscription has no apply worker or its errors rose. No capture emits nothing.
     /// </summary>
     private async Task ReadSubscriptionStalledFactAsync(AnalysisContext context, List<Fact> facts)
     {

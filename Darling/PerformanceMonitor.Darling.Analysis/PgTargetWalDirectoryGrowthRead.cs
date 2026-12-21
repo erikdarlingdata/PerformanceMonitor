@@ -15,10 +15,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12097: the decision behind <see cref="PgTargetFactKeys.WalDirectoryGrowth"/>. It takes the oldest and the newest <c>pg_disk_usage</c> row of the window,
-/// the two rows <c>get_pg_disk_usage</c> measures <c>disk.wal.growth_bytes</c> between, so the analysis result and the read state the same number. It fires when the
-/// directory grew by <see cref="PgTargetAdvice.WalGrowthMinBytes"/> and by <see cref="PgTargetAdvice.WalGrowthMinFraction"/> of where it started. A snapshot the role
-/// could not read (no <c>pg_ls_waldir()</c> grant) has no size and never fires.
+/// #12097: the decision behind <see cref="PgTargetFactKeys.WalDirectoryGrowth"/>. It takes the oldest and newest
+/// <c>pg_disk_usage</c> row of the window, the rows <c>get_pg_disk_usage</c> measures <c>disk.wal.growth_bytes</c> between. It
+/// fires when the directory grew by <see cref="PgTargetAdvice.WalGrowthMinBytes"/> and
+/// <see cref="PgTargetAdvice.WalGrowthMinFraction"/> of its start. A snapshot the role could not read (no
+/// <c>pg_ls_waldir()</c> grant) has no size and never fires.
 /// </summary>
 public static class PgTargetWalDirectoryGrowthFinding
 {
@@ -78,9 +79,9 @@ public static class PgTargetWalDirectoryGrowthFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12097: <c>PG_WAL_DIRECTORY_GROWTH</c>. Reads the stored <c>pg_disk_usage</c> snapshots of the last <see cref="PgTargetWalDirectoryGrowthFinding.WindowHours"/>
-    /// hours ending at the analysis window's end through <see cref="DarlingPgDiskUsageReader"/> and emits one fact when the directory grew past the bars. No snapshot
-    /// (an Aurora target, a collector that has not run, a pre-V372 store) emits nothing.
+    /// #12097: <c>PG_WAL_DIRECTORY_GROWTH</c>. Reads the <c>pg_disk_usage</c> snapshots of the last
+    /// <see cref="PgTargetWalDirectoryGrowthFinding.WindowHours"/> hours through <see cref="DarlingPgDiskUsageReader"/> and emits
+    /// one fact when the directory grew past the bars. No snapshot emits nothing.
     /// </summary>
     private async Task ReadWalDirectoryGrowthFactAsync(AnalysisContext context, List<Fact> facts)
     {

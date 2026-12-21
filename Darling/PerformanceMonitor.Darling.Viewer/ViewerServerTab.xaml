@@ -5421,6 +5421,9 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgVacuumNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5668,6 +5671,23 @@
                         <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Index Passes" Binding="{Binding IndexPasses}" Width="110"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Running For" Binding="{Binding Running}" SortMemberPath="RunningSort" Width="110"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="19" Text="7. Recommendations: what to change so autovacuum keeps up (advice only, nothing here is run)" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="20" x:Name="PgVacuumAdviceNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="21" x:Name="PgVacuumAdviceGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="90" MaxHeight="260"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Scope" Binding="{Binding Scope}" Width="70"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Table or setting" Binding="{Binding Table}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Advice" Binding="{Binding Summary}" Width="420"/>
+                        <!-- The statement is the cell's text, so selecting the row and copying (Ctrl+C) puts it on the clipboard. -->
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="SQL" Binding="{Binding Sql}" Width="*"/>
                     </DataGrid.Columns>
                 </DataGrid>
 
