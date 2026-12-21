@@ -122,6 +122,10 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
         SqlTransaction? transaction = null;
         var readerCommands = new List<SqlCommand>();
         var readers = new List<SqlDataReader>();
+        /* Closed only after the rollback: a MARS session cannot close its open reader while its other request waits on the blocker's
+           lock, so closing this one first would hold the rollback until the waiter times out. */
+        var waiterReaderCommands = new List<SqlCommand>();
+        var waiterReaders = new List<SqlDataReader>();
         Task? waiting = null;
         var waitingObserved = false;
         try
@@ -163,8 +167,8 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
                 var waiterReader = new SqlCommand(
                     "USE msdb; SELECT TOP (200000) a.object_id, b.object_id, REPLICATE(CONVERT(nvarchar(max), N'x'), 400) AS filler FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;",
                     waiter) { CommandTimeout = 120 };
-                readerCommands.Add(waiterReader);
-                readers.Add(await waiterReader.ExecuteReaderAsync(ct));
+                waiterReaderCommands.Add(waiterReader);
+                waiterReaders.Add(await waiterReader.ExecuteReaderAsync(ct));
             }
 
             /* The setup must reproduce the multiplication, or the assertions below would pass on old code. */
@@ -254,6 +258,8 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
                     /* The body already failed and its exception is the one reported. The waiter is closed with its connection below. */
                 }
             }
+
+            await CloseReadersAsync(waiterReaderCommands, waiterReaders);
 
             if (waiter is not null)
             {
