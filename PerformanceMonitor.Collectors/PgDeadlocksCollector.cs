@@ -17,32 +17,20 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// PostgreSQL deadlock reports, read out of the server log (#2661).
 ///
-/// <para><b>We had the count and nothing else.</b> <c>pg_stat_database.deadlocks</c> says a number went up;
-/// this says which sessions, holding what, running what SQL. Measured against a real 17.11 target, the log
-/// report carries the full wait graph, every participant's complete statement text, and the relation and
-/// tuple the conflict landed on.</para>
+/// <para><c>pg_stat_database.deadlocks</c> gives a count. The log report carries the wait graph, every
+/// participant's statement text and the relation and tuple of the conflict.</para>
 ///
-/// <para><b>Nothing has to be ENABLED on the target</b>, which is what makes this different from plan
-/// capture. <c>auto_explain</c> needs a preload and a restart — on a managed fleet that is a
-/// parameter-group change and a reboot — while a deadlock report is written at default settings, and
-/// <c>log_lock_waits</c> governs ordinary lock waits rather than this.</para>
+/// <para>Nothing has to be enabled on the target, unlike <c>auto_explain</c>, which needs a preload and a restart.
+/// Two preconditions remain: the log must be readable (<see cref="PgPlanCaptureCollector"/>,
+/// <c>pg_plan_capture_readiness</c>), and verbose enough. <c>log_error_verbosity = terse</c> drops DETAIL, so a
+/// readable log yields zero rows and reads as a server that does not deadlock (#3030).</para>
 ///
-/// <para><b>Two preconditions, though, not one.</b> The log has to be READABLE, which
-/// <see cref="PgPlanCaptureCollector"/> already established and <c>pg_plan_capture_readiness</c> already
-/// reports on. It also has to be verbose enough to carry the report: <c>log_error_verbosity = terse</c>
-/// drops the DETAIL field, which is the entire graph, leaving the <c>ERROR</c> line and nothing for the
-/// parser to match. A perfectly readable log at terse verbosity yields zero rows and reads as a server
-/// that does not deadlock (#3030).</para>
-///
-/// <para>Reads the same bounded tail of the same file as plan capture, by the same two routes: this
-/// definition where there is a filesystem, and the RDS log API at a managed target, chosen at dispatch.
-/// Every row carries a hash of its graph and the store dedupes on it, because both routes hand the same
-/// report over more than once — but NOT by the same mechanism, and the difference decides what a
-/// truncated report costs. This definition's window OVERLAPS between cycles on purpose, so a report cut
-/// in half at the edge of one read is whole in the next. The RDS route is consume-once: its resume marker
-/// advances past everything a successful cycle CONSUMED, not merely what that cycle stored, so a report
-/// cut at one of its chunk boundaries is not completed while the marker lives, and its own repeats come
-/// from a restart discarding that in-process marker or from a write that did not land (#3008, #3009).</para>
+/// <para>Reads the same bounded tail as plan capture by the same two routes, this definition where there is a
+/// filesystem and the RDS log API at a managed target, chosen at dispatch. Rows carry a graph hash and the store
+/// dedupes on it. This definition's window overlaps between cycles, so a report cut at one read's edge is whole in
+/// the next. The RDS route is consume-once: its resume marker advances past everything consumed, so a report cut
+/// at a chunk boundary is not completed while the marker lives, and repeats come from a restart or a write that
+/// did not land (#3008, #3009).</para>
 /// </summary>
 public sealed class PgDeadlocksCollector : PostgresCollectorDefinitionBase<PgDeadlocksCollector.Row>
 {
@@ -278,8 +266,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
     /// <summary>
     /// The count a consumer records on its collection-log row when the csvlog parser discarded a record
-    /// (#4053 part b1), the same measurement <see cref="PgLogEventsCollector.CsvRecordsDiscardedMeasurement"/>
-    /// spells — ONE label, so an operator reads the same name whichever collector's row carries it.
+    /// (#4053 part b1), the same label as <see cref="PgLogEventsCollector.CsvRecordsDiscardedMeasurement"/>.
     /// </summary>
     /* A literal, not a reference to PgLogEventsCollector.CsvRecordsDiscardedMeasurement: the measurement-label gate
        (CollectorMeasurementSeamTests) reads labels only as string-literal consts in the collector's own file. It
@@ -287,11 +274,10 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     private const string CsvRecordsDiscardedMeasurement = "csv_records_discarded";
 
     /// <summary>
-    /// #4058 item 1: deadlock-shaped entries the csvlog route skipped because they were not actually written
-    /// by PostgreSQL's own <c>DeadLockReport</c> — a database client's <c>RAISE</c> built to imitate a
-    /// deadlock, caught by <see cref="PgDeadlockLogParser.IsRaiseShaped"/> before <see cref="PgDeadlockLogParser.FromEntry"/>
-    /// ever runs. Counted rather than silently dropped, following <see cref="PgPlanCaptureCollector.ForgedCaptureMeasurement"/>'s
-    /// pattern for the plan-capture twin of this same issue.
+    /// #4058 item 1: deadlock-shaped entries the csvlog route skipped because PostgreSQL's <c>DeadLockReport</c>
+    /// did not write them (a client <c>RAISE</c> imitating one), caught by
+    /// <see cref="PgDeadlockLogParser.IsRaiseShaped"/> before <see cref="PgDeadlockLogParser.FromEntry"/> runs.
+    /// Counted, as <see cref="PgPlanCaptureCollector.ForgedCaptureMeasurement"/> does for plan capture.
     /// </summary>
     public const string RaiseShapedDeadlocksSkippedMeasurement = "raise_shaped_deadlocks_skipped";
 
@@ -312,13 +298,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
     /// <summary>
     /// Every PostgreSQL target except Azure, for the reason <see cref="PgPlanCaptureCollector"/> gives: gating on the
-    /// engine would report deadlock capture as a PERMANENT gap on Aurora and RDS, which is false — those targets
-    /// reach the same table through the RDS log API. The route is chosen at dispatch, so this definition
-    /// never executes against a managed target.
+    /// engine would report deadlock capture as a permanent gap on Aurora and RDS, which reach the same table through
+    /// the RDS log API. The route is chosen at dispatch.
     ///
-    /// <para><b>Azure Database for PostgreSQL is the exception (#12297).</b> Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road
-    /// reaches the server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false
-    /// here is the engine-capability gap the read surfaces report as not_collected, naming Azure.</para>
+    /// <para>Azure Database for PostgreSQL is the exception (#12297). It keeps <c>logging_collector</c> off and owns
+    /// <c>pg_read_file</c>, so no grant reaches the server log from SQL. A false here is the engine-capability gap
+    /// the read surfaces report as not_collected, naming Azure.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
@@ -494,13 +479,10 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     }
 
     /// <summary>
-    /// The csvlog route's own row read (#4053 part b1): decode the whole tail body, check its two marker
-    /// values, resync it into typed entries with <see cref="PgServerLogCsvParser"/>, apply the same
-    /// foreign-zone rule the stderr path applies through <see cref="PgDeadlockLogParser.FromReport(string?, bool, out int)"/>'s
-    /// assembler, then keep only the entries that are deadlock reports (<see cref="PgDeadlockLogParser.FromEntry"/>
-    /// returns non-null for those and null for every other row the tail carries — most of it). Column 0 is the
-    /// whole tail body here, never a regexp candidate, so it is decoded exactly as <c>PgLogEventsCollector</c>'s
-    /// own csvlog branch decodes it.
+    /// The csvlog route's row read (#4053 part b1): decode the whole tail body, check its two marker values, resync
+    /// it into typed entries with <see cref="PgServerLogCsvParser"/>, apply the stderr path's foreign-zone rule, and
+    /// keep the entries <see cref="PgDeadlockLogParser.FromEntry"/> accepts. Column 0 is the whole tail body, decoded
+    /// as <c>PgLogEventsCollector</c>'s csvlog branch decodes it.
     /// </summary>
     private static async Task ReadCsvRowAsync(
         DbDataReader reader, CollectorContext context, List<Row> rows, CancellationToken cancellationToken)
