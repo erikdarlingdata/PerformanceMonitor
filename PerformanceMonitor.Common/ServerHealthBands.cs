@@ -2941,14 +2941,22 @@ namespace PerformanceMonitor.Common
         /// <summary>The collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
         public const string PgCpuUtilizationCollectorName = "pg_cpu_utilization";
 
+        /// <summary>The second collector whose <c>EXTENSION_MISSING</c> run means Performance Insights is off (#12407).</summary>
+        public const string PgWaitInsightsCollectorName = "pg_wait_insights";
+
+        /// <summary>True for the collectors that record <c>EXTENSION_MISSING</c> when Performance Insights is off (#12407).</summary>
+        public static bool IsPerformanceInsightsCollector(string? collectorName) =>
+            string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            || string.Equals(collectorName, PgWaitInsightsCollectorName, StringComparison.Ordinal);
+
         /// <summary>
         /// The success count <see cref="Classify"/> is given (#9101): zero when
         /// <see cref="EmptySuccessesBeforeExtensionMissing"/> holds, so the ladder reads the window as the skip
         /// alone and returns <see cref="ExtensionMissing"/>, and <paramref name="successCount"/> otherwise.
         /// Resolved by the caller, like the cadence, so the ladder stays a function of run-class counts. Every
         /// surface passes this to <see cref="Classify"/> and <see cref="RecoveryCouldChangeBand"/>, and keeps
-        /// reporting the raw count. The last three parameters are the #11926 collector rule, see
-        /// <see cref="EmptySuccessesBeforeExtensionMissing"/>.
+        /// reporting the raw count. The collector name, hours and cadence are the #11926 collector rule, see
+        /// <see cref="EmptySuccessesBeforeExtensionMissing"/>, and the error count is the #12407 one, see <see cref="SetupStateAfterErrors"/>.
         /// </summary>
         public static long SuccessCountForLadder(
             long totalRuns,
@@ -2959,12 +2967,68 @@ namespace PerformanceMonitor.Common
             DateTime? lastProductiveTimeUtc,
             string? collectorName,
             double hoursSinceLastSuccess,
-            int frequencyMinutes = 0) =>
+            int frequencyMinutes = 0,
+            long errorCount = 0,
+            double hoursSinceLastNonSkip = 0) =>
             EmptySuccessesBeforeExtensionMissing(
                 totalRuns, successCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc, lastProductiveTimeUtc,
                 collectorName, hoursSinceLastSuccess, frequencyMinutes)
+                || SetupStateAfterErrors(
+                    collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
+                    hoursSinceLastNonSkip, frequencyMinutes)
                 ? 0
                 : successCount;
+
+        /// <summary>
+        /// The error count <see cref="Classify"/> is given: zero when <see cref="SetupStateAfterErrors"/> holds, so the
+        /// errors left in the window do not keep the setup state off the band, and <paramref name="errorCount"/> otherwise (#12407).
+        /// </summary>
+        public static long ErrorCountForLadder(
+            long totalRuns,
+            long successCount,
+            long errorCount,
+            long extensionMissingCount,
+            DateTime? lastRunTimeUtc,
+            DateTime? lastNonSkipTimeUtc,
+            string? collectorName,
+            double hoursSinceLastNonSkip,
+            int frequencyMinutes = 0) =>
+            SetupStateAfterErrors(
+                collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
+                hoursSinceLastNonSkip, frequencyMinutes)
+                ? 0
+                : errorCount;
+
+        /// <summary>
+        /// Whether a window of successes, errors and <c>EXTENSION_MISSING</c> runs for a Performance Insights collector
+        /// (<see cref="IsPerformanceInsightsCollector"/>) ends in the setup state (#12407). The newest run is the named skip and the newest
+        /// error or success is past the STALE cutoff, so no error is recent and the collector is not failing now. A window that also
+        /// holds a refusal, an abandoned or a yielded run keeps the ordinary ladder, and so does one with an error inside the cutoff.
+        /// </summary>
+        public static bool SetupStateAfterErrors(
+            string? collectorName,
+            long totalRuns,
+            long successCount,
+            long errorCount,
+            long extensionMissingCount,
+            DateTime? lastRunTimeUtc,
+            DateTime? lastNonSkipTimeUtc,
+            double hoursSinceLastNonSkip,
+            int frequencyMinutes)
+        {
+            if (!IsPerformanceInsightsCollector(collectorName)
+                || errorCount <= 0
+                || extensionMissingCount <= 0
+                || totalRuns != successCount + errorCount + extensionMissingCount
+                || lastRunTimeUtc is null
+                || lastNonSkipTimeUtc is null)
+            {
+                return false;
+            }
+
+            return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value
+                && hoursSinceLastNonSkip > StaleThresholdHours(frequencyMinutes);
+        }
 
         /// <summary>True for the Always On collectors (the two ordinary AG ones and the two distributed AG link ones, #12342). On a SQL Server without Always On they run, find nothing and log HEALTHY
         /// with zero rows (#6828, click-through 5).</summary>

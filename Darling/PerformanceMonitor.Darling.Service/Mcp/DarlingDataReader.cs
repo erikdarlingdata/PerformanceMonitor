@@ -6708,7 +6708,7 @@ internal sealed class CollectorHealth
     /// <summary>#5666: whether the newest-runs streak could move this row's band
     /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), over the same inputs <see cref="HealthStatus"/> reads.</summary>
     internal bool RecoveryCouldChangeBand => CollectorHealthClassifier.RecoveryCouldChangeBand(
-        TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+        TotalRuns, LadderSuccessCount, LadderErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
         HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote);
 
     /// <summary>#5646: the "recovered" sentence for a collector the recovery rule kept off WARNING, or null. Only
@@ -6880,7 +6880,18 @@ internal sealed class CollectorHealth
     /// </summary>
     internal long LadderSuccessCount => CollectorHealthClassifier.SuccessCountForLadder(
         TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime,
-        CollectorName, HoursSinceLastSuccess, FrequencyMinutes);
+        CollectorName, HoursSinceLastSuccess, FrequencyMinutes, ErrorCount, HoursSinceLastNonSkip);
+
+    /// <summary>#12407: hours since the newest run that was not a named skip (an error or a success), 999 when there is none.</summary>
+    internal double HoursSinceLastNonSkip => LastNonSkipTime.HasValue
+        ? (DateTime.UtcNow - LastNonSkipTime.Value).TotalHours
+        : 999;
+
+    /// <summary>#12407: the error count the ladder reads (<see cref="CollectorHealthClassifier.ErrorCountForLadder"/>): zero for a
+    /// Performance Insights collector whose window ends in the setup state, else <see cref="ErrorCount"/>.</summary>
+    internal long LadderErrorCount => CollectorHealthClassifier.ErrorCountForLadder(
+        TotalRuns, SuccessCount, ErrorCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime,
+        CollectorName, HoursSinceLastNonSkip, FrequencyMinutes);
 
     /// <summary>
     /// The row's band: the shared ladder's verdict with #3819's regression FLOOR applied over it, WARNING where the ladder said
@@ -6891,7 +6902,7 @@ internal sealed class CollectorHealth
     /// </summary>
     public string HealthStatus => CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
-            TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+            TotalRuns, LadderSuccessCount, LadderErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
         /* #3885: both regression classes reach the floor. A produced-then-stopped collector is the one
            that most needs it — its successes are FRESH, so the staleness ladder has nothing to say and
