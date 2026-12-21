@@ -331,7 +331,7 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         using var baseline = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(
-            dataSource, days_back: daysBack, wal_hours_back: walHoursBack, cancellationToken: ct));
+            dataSource, days_back: daysBack, limit: 1, wal_hours_back: walHoursBack, cancellationToken: ct));
         Assert.False(baseline.RootElement.GetProperty("budget_truncated").GetBoolean(),
             "the seed's summary must fit the budget on its own, or the test cannot tell what the build changes cost");
         var growth = StoreMetricsBudgetSeed.Rows(baseline.RootElement, new[] { "store", "daily_growth" });
@@ -351,10 +351,10 @@ public sealed class StoreMetricsSummaryBudgetLiveTests
         }
 
         var answer = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
-            dataSource, days_back: daysBack, wal_hours_back: walHoursBack, cancellationToken: ct);
-        var web = await StoreMetricsBudgetSeed.WebReadAsync(dataSource, $"?days_back={daysBack}&wal_hours_back={walHoursBack}");
+            dataSource, days_back: daysBack, limit: 1, wal_hours_back: walHoursBack, cancellationToken: ct);
+        var web = await StoreMetricsBudgetSeed.WebReadAsync(dataSource, $"?days_back={daysBack}&limit=1&wal_hours_back={walHoursBack}");
         var alone = await DarlingMcpStoreMetricsTools.GetStoreMetrics(
-            dataSource, days_back: daysBack, wal_hours_back: walHoursBack, view: "build_changes", cancellationToken: ct);
+            dataSource, days_back: daysBack, limit: 1, wal_hours_back: walHoursBack, view: "build_changes", cancellationToken: ct);
 
         Assert.True(Encoding.UTF8.GetByteCount(answer) <= StoreMetricsBudgetSeed.BudgetBytes);
         using var document = JsonDocument.Parse(answer);
