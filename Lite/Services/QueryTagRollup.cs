@@ -13,10 +13,8 @@ using System.Linq;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The shaping half of the Lite resource-use-by-tag roll-up (#5992): grouped facts in, tag rows (own and subtree figure), an
-/// <c>untagged</c> row and a section total out. Pure, so the tree maths is the same for every section, for one server and for the
-/// all-servers view, and the Lite UI (#5993) can call it. The output keys match Darling's reader (#5983). Sections are never
-/// added together: each is assembled from its own source's facts only.
+/// Shapes grouped facts into tag rows (own and subtree figure), an <c>untagged</c> row and a section total (#5992).
+/// Sections are never added together. The output keys match Darling's reader (#5983).
 /// </summary>
 public static class QueryTagRollup
 {
@@ -61,9 +59,8 @@ public static class QueryTagRollup
     }
 
     /// <summary>
-    /// Shapes one additive section for one scope. Within the section the tag rows' own figures plus <c>untagged</c> add up to
-    /// <c>total</c> (the map holds one tag per key). With <paramref name="tagFilter"/> the rows hold only that tag's subtree, there is
-    /// no <c>untagged</c> row, and <c>total</c> is the filtered tag's subtree figure.
+    /// Shapes one additive section for one scope. Own figures plus <c>untagged</c> add up to <c>total</c>. With
+    /// <paramref name="tagFilter"/> the rows hold only that tag's subtree, there is no <c>untagged</c> row, and <c>total</c> is that subtree figure.
     /// </summary>
     public static Dictionary<string, object?> Assemble(
         QueryTagRollupSection section, IReadOnlyList<QueryTagRollupFact> facts, IReadOnlyList<QueryTagRow> tags, int? tagFilter, int limit)

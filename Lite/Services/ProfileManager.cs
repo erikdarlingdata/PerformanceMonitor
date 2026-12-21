@@ -18,25 +18,19 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Manages named, reusable credential profiles persisted to <c>profiles.json</c> in the SHARED config
-/// directory (alongside <c>servers.json</c>), mirroring <see cref="ServerManager"/>'s persistence
-/// discipline (System.Text.Json WriteIndented, <c>.bak</c> backup/restore-on-corruption, a lock, CRUD).
-///
-/// SECURITY: profile secrets live ONLY in Windows Credential Manager under the key
-/// <c>PerformanceMonitorLite_profile_{id}</c> via <see cref="CredentialService"/>; profiles.json holds
-/// no secret. ManagedIdentity profiles store no secret at all.
-///
-/// Implements <see cref="IProfileLookup"/> so <see cref="ServerManager"/> can resolve profile-backed
-/// servers through the same fail-closed logic without depending on this concrete class (§3.1).
-/// Holds a ONE-WAY reference to <see cref="ServerManager"/> for the referential-integrity (in-use)
-/// query only (§6); <see cref="ServerManager"/> never depends on <see cref="ProfileManager"/>.
+/// Named, reusable credential profiles persisted to <c>profiles.json</c> in the SHARED config directory (alongside
+/// <c>servers.json</c>), with <see cref="ServerManager"/>'s persistence discipline (WriteIndented, <c>.bak</c> backup and
+/// restore-on-corruption, a lock, CRUD).
+/// <para>SECURITY: profile secrets live ONLY in Windows Credential Manager under <c>PerformanceMonitorLite_profile_{id}</c> via
+/// <see cref="CredentialService"/>, and profiles.json holds none. ManagedIdentity profiles store no secret.</para>
+/// <para>Implements <see cref="IProfileLookup"/> so <see cref="ServerManager"/> resolves profile-backed servers fail-closed without
+/// depending on this class. It holds a one-way reference to <see cref="ServerManager"/> for the in-use query only.</para>
 /// </summary>
 public class ProfileManager : IProfileLookup
 {
     /// <summary>
-    /// Credential Manager key prefix for profile secrets. Combined with the bare profile id this yields
-    /// <c>profile_{id}</c>; since servers pass a bare GUID and profiles a <c>profile_</c>-prefixed id,
-    /// the namespaces cannot collide (nor with the SMTP/webhook literals).
+    /// Credential Manager key prefix for profile secrets. Servers pass a bare GUID and profiles a <c>profile_</c>-prefixed id,
+    /// so the namespaces cannot collide (nor with the SMTP/webhook literals).
     /// </summary>
     public const string ProfileKeyPrefix = "profile_";
 
@@ -96,7 +90,7 @@ public class ProfileManager : IProfileLookup
 
     /// <summary>
     /// Adds a new profile. For SqlServer/ServicePrincipal the secret is stored in Credential Manager
-    /// under <c>profile_{id}</c>; ManagedIdentity stores no secret.
+    /// under <c>profile_{id}</c>. ManagedIdentity stores no secret.
     /// </summary>
     /// <param name="profile">The profile to add (auth type + non-secret fields).</param>
     /// <param name="username">SQL username or SP client id (the Credential Manager username).</param>
@@ -172,10 +166,9 @@ public class ProfileManager : IProfileLookup
     }
 
     /// <summary>
-    /// Deletes a profile and its stored secret. Blocked (throws) while ANY server references it —
-    /// referential integrity is a delete-constraint, not a cascade (§6). Best-effort: it reads this
-    /// process's in-memory server list, so cross-user/in-process races may slip through; the §2
-    /// fail-closed resolution guard is the actual safety net.
+    /// Deletes a profile and its stored secret. Throws while ANY server references it, as a delete-constraint rather than a cascade.
+    /// It reads this process's in-memory server list, so cross-user races may slip through, and the fail-closed resolution guard is
+    /// the safety net.
     /// </summary>
     public void DeleteProfile(string id)
     {
@@ -242,10 +235,9 @@ public class ProfileManager : IProfileLookup
     }
 
     /// <summary>
-    /// Imports credential profiles from an external profiles.json file (mirrors
-    /// <see cref="ServerManager.ImportServersFromFile"/>). Upserts by Id; existing ids are skipped.
-    /// Secrets are NOT importable (Credential Manager is per-user/machine) — an imported profile needs
-    /// its secret entered once via the profile editor. Returns (imported, skipped).
+    /// Imports credential profiles from an external profiles.json file (mirrors <see cref="ServerManager.ImportServersFromFile"/>).
+    /// Existing ids are skipped. Secrets are not importable (Credential Manager is per-user/machine), so an imported profile needs its
+    /// secret entered once in the profile editor. Returns (imported, skipped).
     /// </summary>
     public (int Imported, int Skipped) ImportProfilesFromFile(string profilesJsonPath)
     {
@@ -353,9 +345,9 @@ public class ProfileManager : IProfileLookup
         authType is AuthenticationTypes.SqlServer or AuthenticationTypes.ServicePrincipal or AuthenticationTypes.ManagedIdentity;
 
     /// <summary>
-    /// The profiles read from profiles.json, without any whose sign-in type a profile cannot have (Windows, the interactive
-    /// Entra modes, or an unknown value): the editor never writes one, so it is left out and a server that names it is asked
-    /// about before Lite connects, as for a profile that is not found.
+    /// The profiles read from profiles.json, without any whose sign-in type a profile cannot have (Windows, the interactive Entra modes,
+    /// or an unknown value). The editor never writes one, and a server that names it is asked about before Lite connects, as for a
+    /// profile that is not found.
     /// </summary>
     private List<CredentialProfile> ProfilesWithAValidAuthType(List<CredentialProfile>? profiles)
     {

@@ -25,15 +25,9 @@ public partial class LocalDataService
        v_plan_cache_stats archive view; collection_time is UTC (GetTimeRange). */
 
     /// <summary>
-    /// The Plan Cache size trend: single-use vs multi-use cache size (MB) per collection, summed across
-    /// every (cacheobjtype, objtype) group — the Dashboard's Plan Cache chart shape (single-use bloat),
-    /// bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234). The per-collection sum (inner
-    /// <c>per_collection</c>) is unchanged; the outer bucket AVERAGES that sum across the collections a
-    /// bucket holds (a gauge, not an accumulating counter). A bucket holding exactly one physical
-    /// collection is stamped at that collection's own raw time rather than the bucket grid when EVERY
-    /// bucket this call returned is such a singleton (ruling item 3). 2,016 rows over 7 days at the
-    /// collector's 5-minute cadence, two objtype groups per collection, with no cap, is the issue's own
-    /// measured number.
+    /// The Plan Cache size trend: single-use vs multi-use cache size (MB) per collection, summed across every (cacheobjtype, objtype)
+    /// group, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234). The outer bucket averages the per-collection sum
+    /// (a gauge). Points are stamped at the raw collection time when every bucket is a singleton.
     /// </summary>
     public async Task<List<PlanCacheTrendPoint>> GetPlanCacheTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -88,10 +82,8 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The bucketed plan-cache trend statement text (#4234), pulled out of
-    /// <see cref="GetPlanCacheTrendAsync"/> so its shape is checkable without a live DuckDB. $1
-    /// server_id, $2/$3 the UTC window (also the GREATEST clamp so the first bucket never renders
-    /// earlier than the window), $4 the bucket width in minutes.
+    /// The bucketed plan-cache trend statement text (#4234), separate from <see cref="GetPlanCacheTrendAsync"/> so its shape is
+    /// checkable without DuckDB. $1 server_id, $2/$3 the UTC window (also the GREATEST clamp), $4 the bucket width in minutes.
     /// </summary>
     internal static string PlanCacheTrendSql => $@"
 WITH per_collection AS
@@ -183,10 +175,9 @@ LIMIT 30";
     }
 
     /// <summary>
-    /// The Plan Cache summary read: the TRUE total plan count and single-use plan count (SUM over EVERY
-    /// group, uncapped) plus the oldest cached plan's create time (MIN) at the most recent collection in
-    /// the window. Computed independently of the top-30 grid so "Total Plans" is exact even when the grid
-    /// is capped. An aggregate with no GROUP BY always returns one row, so an empty window yields (0,0,null).
+    /// The Plan Cache summary read: the true total and single-use plan counts (SUM over every group, uncapped) plus the oldest cached
+    /// plan's create time at the most recent collection in the window. Independent of the top-30 grid, so "Total Plans" is exact when
+    /// the grid is capped. An aggregate with no GROUP BY always returns one row, so an empty window yields (0,0,null).
     /// </summary>
     public async Task<PlanCacheSummary> GetPlanCacheSummaryAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -245,9 +236,8 @@ AND   collection_time = (SELECT mx FROM latest)";
     }
 
     /// <summary>
-    /// The plan-cache bloat classification (single-use plan bloat), a pure client-side derivation by the one rule
-    /// every surface shares, <see cref="PlanCacheBloatRule"/> (#7445): a ratio over compiled plans only, and no
-    /// bloat while the single-use plans take under 100 MB.
+    /// The plan-cache bloat classification, derived client-side by the one rule every surface shares, <see cref="PlanCacheBloatRule"/>
+    /// (#7445).
     /// </summary>
     public static PlanCacheBloat ClassifyPlanCacheBloat(PlanCacheSummary summary)
     {

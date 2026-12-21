@@ -27,8 +27,7 @@ public partial class RemoteCollectorService
 {
     /// <summary>
     /// Replaces the look for a legacy long-query session that an older install created again: called with the server and the
-    /// database (empty on server scope), true when the session exists there. Null in production, where the ensure's own batch
-    /// looks.
+    /// database (empty on server scope), true when the session exists there. Null in production.
     /// </summary>
     internal Func<ServerConnection, string, bool>? LegacyLongQuerySessionExistsForTests { get; set; }
 
@@ -60,7 +59,7 @@ WHERE des.name = @legacy_session_name;";
     /// <summary>
     /// One long-query reconcile's share of the legacy step: whether the step runs this pass, the one listing of every database
     /// that the step and the drop of this install's own session share, and the failure the step keeps until the rest of the
-    /// reconcile has run. The pass throws that failure at its end, so each reconcile costs the retry cap one failed pass at most.
+    /// reconcile has run. The pass throws that failure at its end.
     /// </summary>
     private sealed class LongQueryReconcilePass
     {
@@ -117,12 +116,12 @@ WHERE des.name = @legacy_session_name;";
 
     /// <summary>
     /// Drops the legacy session where it is not yet recorded as dropped, and records each drop right after it, so a later pass
-    /// retries only the databases that failed. On Azure SQL Database that is every listed database except master and the databases
-    /// monitored as their own servers, as the trace-off path lists them (<see cref="LongQueryTraceDatabases.Plan"/>); the "Databases that get Extended Events sessions" list,
-    /// an exclusion and another registration's session do not spare a database, because nothing owns the legacy session any more. A database
-    /// monitored as its own server runs its own legacy drop, under its own record. Server scope is the one database named with an
-    /// empty string. A failure is kept on the pass, not thrown, so this install's own session is still created. A record that
-    /// cannot be read skips the step for this pass: it is never taken for "not dropped".
+    /// retries only the failed databases. On Azure SQL Database that is every listed database except master and the databases
+    /// monitored as their own servers (<see cref="LongQueryTraceDatabases.Plan"/>), whatever the extended events list,
+    /// exclusions or another registration's session say, since nothing owns the legacy session. A database monitored as its own
+    /// server runs its own legacy drop. Server scope is the one database named with an empty string. A failure is kept on the
+    /// pass, not thrown, so this install's own session is still created. A record that cannot be read skips the step for this
+    /// pass: it is never taken for "not dropped".
     /// </summary>
     private async Task RunLegacyLongQuerySessionAsync(
         ServerConnection server, LongQueryReconcilePass pass, bool isAzureSqlDatabase, bool afterTheCap, CancellationToken cancellationToken)
