@@ -16,13 +16,8 @@ using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>
-/// Darling's settings adapter for the shared alert engine: implements both the engine threshold surface (<see cref="IAlertEngineSettings"/>) and the
-/// delivery surface (<see cref="IAlertSettings"/>, consumed by the shared <c>EmailSendCore</c> and <c>WebhookAlertService</c>) over one
-/// <see cref="DarlingConfig"/>, the twin of Lite's <c>AppAlertSettings</c>. Reads pass through (the config is held by reference, so a reload shows
-/// immediately), with the clamps Lite applies at load (cooldowns 1 to 120, failed-job lookback 1 to 1440, low-disk % 0 to 100, low-disk GB at least 0).
-/// SMTP is enabled when host, from and to are all configured, and a webhook channel when its URL is set.
-/// </summary>
+/// <summary>Darling's adapter for the shared alert engine: implements <see cref="IAlertEngineSettings"/> and <see cref="IAlertSettings"/>
+/// over one <see cref="DarlingConfig"/>, the twin of Lite's <c>AppAlertSettings</c>. Reads pass through the by-reference config.</summary>
 public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
 {
     private readonly DarlingConfig _config;
@@ -256,15 +251,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public int SelfStoreGrowthObjectFloorGb => Math.Max(0, _config.Alerts.SelfStoreGrowthObjectFloorGb);
     public int CollectionStaleMinutes => Math.Clamp(_config.Alerts.CollectionStaleMinutes, 5, 1440);
 
-    /// <summary>#2136: the Store Job Over Cadence warning percent. Clamped [5, 100].
-    ///
-    /// <para>The ceiling is structural: at 100 the Warning tier merges into the fixed Critical tier, so higher values would silently disable the warning.</para>
-    ///
-    /// <para>The floor is 5 because the distribution is bimodal (#3060, correcting #2136's "worst job runs ~7% of cadence"). Over <c>collect.store_metrics</c>'
-    /// <c>object_kind = 'background_job'</c> series on both production 42-server stores, the Query Store workload store had p50 0.003%, p90 0.056%, p99 6.1%,
-    /// p99.9 69.6% and a maximum of 369.5% of cadence over 48,030 readings, and its sibling a maximum of 62.6% over 64,646. The tail belongs to the
-    /// continuous-aggregate refresh family. A floor must not fire on the healthy body, and 5 is ~90x the 90th percentile. Only 73 readings sit in [5, 7),
-    /// so moving it changes almost no outcome, and lowering it would admit settings that fire on ordinary compression work.</para></summary>
+    /// <summary>#2136: the Store Job Over Cadence warning percent, clamped to [5, 100].
+    /// At 100 the Warning tier merges into the fixed Critical tier. The floor sits well above the healthy body of the cadence distribution (#3060).</summary>
     public int StoreJobCadenceWarnPercent => Math.Clamp(_config.Alerts.StoreJobCadenceWarnPercent, 5, 100);
 
     /// <summary>#3297 (V119): the Retention Held WARNING tier, clamped like its siblings so a hand-edited store value cannot drive a nonsense threshold. Both
@@ -296,11 +284,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
         PostgresAlertEvaluator.CountThresholdFloor,
         _config.Alerts.PgBlockingCountThreshold);
 
-    /// <summary>#3368 (V120): the deadlock health band's tiers as one value, because they are only read together.
-    ///
-    /// <para>The clamp lives on <see cref="PerformanceMonitor.Common.DeadlockRateThresholds"/> and not here, because the band is in
-    /// <c>PerformanceMonitor.Common</c> and both cards construct it, so a clamp here would leave the viewer's card reading raw store values. The MCP write
-    /// bound names the same two constants, so <c>update_alert_settings</c> cannot accept a value the clamp rewrites.</para></summary>
+    /// <summary>#3368 (V120): the deadlock band's tiers as one value. The clamp lives on <see cref="PerformanceMonitor.Common.DeadlockRateThresholds"/>
+    /// because both cards construct it from <c>PerformanceMonitor.Common</c>.</summary>
     public DeadlockRateThresholds DeadlockRateThresholds => new(
         _config.Alerts.DeadlockWarnPerHour,
         _config.Alerts.DeadlockCriticalPerHour);
@@ -330,22 +315,16 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
        the store's value (loaded over the file's) is what the engine reads. */
     public IReadOnlyList<string> ExcludedVolumes => _config.Alerts.ExcludedVolumes;
 
-    /// <summary>
-    /// The global deadlock and blocking delivery mode (#1141), read live through the by-reference config. The deliverer resolves a per-server override against
-    /// it with the shared <c>AlertDeliveryModeResolver</c>. It is not on the shared IAlertSettings surface and is consumed by
-    /// <see cref="DarlingAlertDeliverer"/> off the concrete type.
-    /// </summary>
+    /// <summary>The global deadlock and blocking delivery mode (#1141), read live. Not on <see cref="IAlertSettings"/>:
+    /// <see cref="DarlingAlertDeliverer"/> reads it off the concrete type.</summary>
     public AlertNotificationMode DeliveryMode => _config.Alerts.DeliveryMode;
 
     /// <summary>Per-event mode's per-cycle incident cap before the "+N more" batch (#1141); clamped 1–100 like
     /// Lite/the viewer so a hand-edited store value can't drive an unbounded fan-out.</summary>
     public int PerEventMax => Math.Clamp(_config.Alerts.PerEventMax, 1, 100);
 
-    /// <summary>
-    /// Whether the Server-Unreachable and Server-Restored connect-edge alerts are delivered (V20), read live through the by-reference config. It is not on
-    /// <see cref="IAlertEngineSettings"/>, since the connect edge is not a sweep condition, and <see cref="DarlingSelfAlertEvaluator"/> consumes it off this
-    /// concrete type. Default true.
-    /// </summary>
+    /// <summary>Whether Server-Unreachable and Server-Restored alerts are delivered (V20). Not on <see cref="IAlertEngineSettings"/>:
+    /// <see cref="DarlingSelfAlertEvaluator"/> reads it off the concrete type.</summary>
     public bool NotifyConnectionChanges => _config.Alerts.NotifyConnectionChanges;
 
     /// <summary>#1659 opt-in (V33), read live like <see cref="NotifyConnectionChanges"/>: announce a server
@@ -419,12 +398,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public string SmtpFromAddress => _config.Smtp.From;
     public string SmtpRecipients => _config.Smtp.To;
 
-    /// <summary>
-    /// The SMTP password: smtp.encryptedPassword (a sealed value, or DPAPI on Windows; preferred) else smtp.password — a
-    /// literal or an <c>env:</c>/<c>file:</c> reference (#1804), the only non-Windows email path; null
-    /// when neither is set. Called inside EmailSendCore's send try/catch, so a decrypt/dereference
-    /// failure surfaces as that alert's send_error rather than killing the sweep.
-    /// </summary>
+    /// <summary>The SMTP password: the encrypted value first, else a literal or <c>env:</c>/<c>file:</c> reference (#1804), the only non-Windows path.
+    /// Called inside EmailSendCore's send try/catch, so a decrypt failure becomes that alert's send_error.</summary>
     public string? GetSmtpPassword()
     {
         var blob = _config.Smtp.EncryptedPassword;
@@ -485,11 +460,7 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /// carried the fire.</summary>
     public ResolutionChannelFlags ResolutionFlags => ResolutionChannelFlags.From(Opened.Webhooks, _config.Smtp);
 
-    /// <summary>#3598 (V131): the sparse notification routes, read live through the by-reference config seam
-    /// like every sibling — <c>StoreConfigProvider.ApplyToConfig</c> swaps the list on every beacon change,
-    /// which the routes table's own trigger bumps, so a route authored in the Viewer lands on the next firing
-    /// with no restart. Lite's adapter (<c>AppAlertSettings</c>) overrides the interface's empty default too, from its own
-    /// DuckDB routes table (#5750); an adapter with no routes table resolves every firing to its parent channels.</summary>
+    /// <summary>#3598 (V131): the sparse notification routes, read live. An adapter with no routes table resolves every firing to its parent channels.</summary>
     public IReadOnlyList<NotificationRoute> NotificationRoutes => Opened.Routes;
 
     /* Scheduled-analysis notifications (AN3): the shared AnalysisNotificationService's severity floor
@@ -504,28 +475,10 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /// separate messages before they batch" knob, so one operator setting governs both.</summary>
     public int AnalysisPageCap => PerEventMax;
 
-    /// <summary>
-    /// #3712: where an uncorroborated finding goes — resolved from the knob's TWO homes with <b>store non-NULL
-    /// wins over file</b>: <c>config_alert_settings.analysis_uncorroborated_route</c> (V137, read into
-    /// <see cref="AnalysisConfig.StoreUncorroboratedRoute"/>) when it holds a route, else darling.json's
-    /// <c>analysis.uncorroboratedRoute</c> (<see cref="AnalysisConfig.UncorroboratedRoute"/>, carried across the
-    /// store swap), else the shipped <c>digest</c>, which is the interface's default. Read live through the
-    /// by-reference seam like every sibling, so the store's hot-reload (<c>ApplyToConfig</c> swaps
-    /// <c>config.Analysis</c>) reaches the gate without reconstruction.
-    ///
-    /// <para><b>Why the store wins.</b> An operator who flips the Viewer's Settings toggle or calls
-    /// <c>update_alert_settings</c> expects the change to take effect — without a restart, without a file edit
-    /// on the service box, and without knowing which of two places holds the losing value. The file is the
-    /// INSTALL-TIME default: it is read once at start, is not hot-reloaded, and on a container install may be
-    /// nobody's to edit. The store is the surface the product already hot-reloads for every other alert knob
-    /// (V17's statement-level <c>trg_bump_alert_settings</c> bumps <c>config_version</c> on any write to the
-    /// row), so a value written there is live within one 15 s beacon tick and is consulted by
-    /// <c>AnalysisNotificationService</c> on the next scheduled-analysis delivery. NULL in the store is the
-    /// third state — "the file governs" — which is what every existing store reads after the V137 upgrade, so
-    /// nothing moved on upgrade day; <c>get_alert_settings</c> says which home decided under
-    /// <c>analysis.uncorroborated_route_source</c>. The resolver is <see cref="ResolveUncorroboratedRoute"/>,
-    /// shared with that tool so the two never disagree about one row.</para>
-    /// </summary>
+    /// <summary>#3712: where an uncorroborated finding goes. A store value (V137) that holds a route wins over darling.json's
+    /// <c>analysis.uncorroboratedRoute</c>, else <c>digest</c>. The file is read once at start and is not hot-reloaded,
+    /// so the store must win for a Viewer or <c>update_alert_settings</c> change to apply live. NULL in the store means the file governs.
+    /// <see cref="ResolveUncorroboratedRoute"/> is shared with <c>get_alert_settings</c>.</summary>
     public FindingRoute UncorroboratedFindingRoute =>
         ResolveUncorroboratedRoute(_config.Analysis.StoreUncorroboratedRoute, _config.Analysis.UncorroboratedRoute).Route;
 
@@ -542,16 +495,10 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /// value reads here too, deliberately: "default" is a true statement there where "file" would not be).</summary>
     public const string RouteSourceDefault = "default";
 
-    /// <summary>
-    /// The one resolver for the #3712 route knob's two homes, pure so both the engine seam above and
-    /// <c>get_alert_settings</c> / <c>update_alert_settings</c> read one row the same way. Precedence: a store
-    /// value that parses (<see cref="FindingRouting.TryParseRoute"/>, case-insensitive) wins; else a file value
-    /// that parses; else <see cref="FindingRoute.Digest"/>. <c>StoreValueIgnored</c> is true when the store
-    /// held something that is neither route — impossible under the V137 CHECK, possible on a store whose CHECK
-    /// was dropped by hand — so the caller that has a logger (<c>StoreConfigProvider.LoadViewAsync</c>) can say
-    /// so rather than let a misspelling silently turn an operator's PAGE back into the digest, which is the one
-    /// failure the knob exists to make impossible and the reason the rung carries a CHECK at all.
-    /// </summary>
+    /// <summary>The one resolver for the #3712 route knob, shared by the engine seam and <c>get_alert_settings</c> / <c>update_alert_settings</c>.
+    /// A parsing store value wins, then a parsing file value, then <see cref="FindingRoute.Digest"/>.
+    /// <c>StoreValueIgnored</c> is true when the store holds neither route (possible only if its CHECK was dropped),
+    /// so the caller can log it instead of silently turning a PAGE into the digest.</summary>
     public static UncorroboratedRouteResolution ResolveUncorroboratedRoute(string? storeValue, string? fileValue)
     {
         if (FindingRouting.TryParseRoute(storeValue) is { } fromStore)
@@ -568,17 +515,9 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
         return new UncorroboratedRouteResolution(FindingRoute.Digest, RouteSourceDefault, storeValueIgnored);
     }
 
-    /// <summary>#2710: the triage-link base — <c>web.publicBaseUrl</c>, read live through the by-reference
-    /// config seam like every sibling. File-authoritative on purpose (see the WebConfig doc comment): a store
-    /// config reload overwrites only Web.Enabled/Web.Port, so this survives it.
-    ///
-    /// <para>Ruled (#4220, 2026-09-25): the only reason to omit the link is that there is nothing to open, so
-    /// this gates on <c>Web.Enabled</c> (live, for the same reason above) and nothing else. A loopback-only
-    /// bind, a host the Host guard would otherwise have rejected (fixed at the guard instead — see
-    /// <see cref="PerformanceMonitor.Common.HostHeaderGuard"/>), and a base shaped like it carries a
-    /// credential are the operator's own configuration and still get a link; the last of those gets a
-    /// one-time startup warning instead (<c>PerformanceMonitor.Notifications.TriageLink.DescribeCredentialShapedBaseWarning</c>).</para>
-    /// </summary>
+    /// <summary>#2710: the triage-link base, <c>web.publicBaseUrl</c>. File-authoritative (see WebConfig): a store reload overwrites only Web.Enabled and Web.Port.
+    /// Gated on <c>Web.Enabled</c> alone (#4220): a loopback bind or a credential-shaped base still gets a link,
+    /// and the latter a one-time startup warning (<c>PerformanceMonitor.Notifications.TriageLink.DescribeCredentialShapedBaseWarning</c>).</summary>
     public string TriageBaseUrl => TriageBaseUrlOf(_config);
 
     /// <summary>The one definition of <see cref="TriageBaseUrl"/>, for a seat that holds the config and not this object
@@ -586,14 +525,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     internal static string TriageBaseUrlOf(DarlingConfig config) => config.Web.Enabled ? (config.Web.PublicBaseUrl ?? "") : "";
 }
 
-/// <summary>
-/// The outcome of <see cref="DarlingAlertSettings.ResolveUncorroboratedRoute"/> (#3712): the route the gate
-/// applies, the wire word for WHICH home decided it (<see cref="DarlingAlertSettings.RouteSourceStore"/> /
-/// <see cref="DarlingAlertSettings.RouteSourceFile"/> / <see cref="DarlingAlertSettings.RouteSourceDefault"/>),
-/// and whether the store held a value the resolver had to ignore. <c>Source</c> is what
-/// <c>get_alert_settings</c> publishes as <c>analysis.uncorroborated_route_source</c>; <c>Route</c> is what it
-/// publishes as <c>analysis.uncorroborated_route</c> and what <c>AnalysisNotificationService</c> reads.
-/// </summary>
+/// <summary>The outcome of <see cref="DarlingAlertSettings.ResolveUncorroboratedRoute"/> (#3712): the route, which home decided it
+/// (<c>Source</c>, published as <c>analysis.uncorroborated_route_source</c>), and whether the store held a value that was ignored.</summary>
 public readonly record struct UncorroboratedRouteResolution(FindingRoute Route, string Source, bool StoreValueIgnored)
 {
     /// <summary>The effective route's wire spelling (<c>digest</c> / <c>page</c>) — never null, unlike the
