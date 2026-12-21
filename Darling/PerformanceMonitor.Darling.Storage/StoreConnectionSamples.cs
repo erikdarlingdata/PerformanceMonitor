@@ -21,25 +21,22 @@ namespace PerformanceMonitor.Darling.Storage;
 public readonly record struct StoreHostLoad(double? CpuPercent, long? AvailableMemoryBytes, double? DiskQueueLength);
 
 /// <summary>
-/// The store's own connection pressure, once a minute (#9437). When a client of the store timed out opening a connection, nothing
-/// afterwards said whether the pool was full, the slots were taken, or the host stalled. Two plain tables answer it:
-/// <c>collect.store_connection_samples</c> holds one row per (role, application name, state, wait event type) with the count of client
-/// backends, and <c>collect.store_connection_slots</c> holds one row per sample with the slots in use against the slots a normal role
-/// may use, plus the host's load when the host reader has it.
+/// The store's own connection pressure, once a minute (#9437). <c>collect.store_connection_samples</c> holds one row per (role,
+/// application name, state, wait event type) with the client backend count, and <c>collect.store_connection_slots</c> holds one row
+/// per sample with slots in use against slots a normal role may use, plus host load when the host reader has it.
 ///
-/// <para><b>One statement.</b> A single statement groups <c>pg_stat_activity</c> once and writes both tables from that one snapshot, so the
-/// minute's slot row and its group rows always agree. The sample counts <c>backend_type = 'client backend'</c> only: background workers,
-/// autovacuum workers and WAL senders have their own limits and do not use a <c>max_connections</c> slot.</para>
+/// <para><b>One statement</b> groups <c>pg_stat_activity</c> once and writes both tables, so the slot row and group rows agree. Only
+/// <c>backend_type = 'client backend'</c> counts: other backend types do not use a <c>max_connections</c> slot.</para>
 ///
 /// <para><b>Headroom.</b> <c>slots_available</c> is <c>max_connections</c> less <c>superuser_reserved_connections</c> less
-/// <c>reserved_connections</c> (PostgreSQL 16 and later, 0 before) less every client backend counted, the sampling connection included. It is
-/// stored raw and can go below zero when superusers are using the reserved slots, which is itself the finding.</para>
+/// <c>reserved_connections</c> (PostgreSQL 16 and later, 0 before) less every client backend, the sampling connection included.
+/// It is stored raw and goes below zero when superusers use the reserved slots.</para>
 ///
-/// <para><b>Visibility.</b> A role that is not a superuser and not in <c>pg_read_all_stats</c> sees NULL state and wait columns for other
-/// roles' backends. The counts stay right, and the rows keep the NULLs, so a read can tell a store the role could not see into.</para>
+/// <para><b>Visibility.</b> A role that is not a superuser and not in <c>pg_read_all_stats</c> sees NULL state and wait columns for
+/// other roles' backends. Counts stay right and the NULLs stay in the rows.</para>
 ///
-/// <para><b>Host load.</b> The host figures are filled only from what the service already reads for the store's host, and only for a store on
-/// the same host. Anything else is NULL, and the read says <c>host_load: not_available</c> once.</para>
+/// <para><b>Host load</b> comes only from what the service already reads for the store's host, and only for a store on the same host.
+/// Anything else is NULL, and the read says <c>host_load: not_available</c> once.</para>
 /// </summary>
 public static class StoreConnectionSamples
 {
@@ -87,9 +84,9 @@ CREATE TABLE IF NOT EXISTS collect.store_connection_slots
 );";
 
     /// <summary>
-    /// The sample. $1 sample_time (naive UTC), $2 host CPU percent, $3 host available memory bytes, $4 host disk queue, each NULL when the
-    /// host reader has no figure. <c>reserved_connections</c> exists from PostgreSQL 16, and <c>current_setting(name, true)</c> answers NULL
-    /// for a setting the server does not have, which the statement reads as 0.
+    /// The sample. $1 sample_time (naive UTC), $2 host CPU percent, $3 host available memory bytes, $4 host disk queue, each NULL when
+    /// the host reader has no figure. <c>reserved_connections</c> exists from PostgreSQL 16, and <c>current_setting(name, true)</c>
+    /// answers NULL for a missing setting, which the statement reads as 0.
     /// </summary>
     public const string CaptureSql = @"
 WITH g AS
