@@ -21,8 +21,7 @@ internal static class RejectedConfigCopy
 {
     /// <summary>
     /// Copies a config file that could not be read to <c>&lt;file&gt;.rejected-&lt;UTC stamp&gt;</c> beside it and returns that path.
-    /// A copy is never overwritten, and a rejected file that already has a byte-identical copy beside it keeps that copy instead
-    /// of adding another, so starting Lite again on a file the user has not fixed yet adds nothing. When no copy can be made the
+    /// A copy is never overwritten, and a byte-identical copy already beside it is reused. When no copy can be made the
     /// result says so instead of a path.
     /// </summary>
     internal static string Keep(string filePath)

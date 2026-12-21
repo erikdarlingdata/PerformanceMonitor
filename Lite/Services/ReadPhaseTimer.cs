@@ -17,19 +17,14 @@ using PerformanceMonitorLite.Helpers;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Where one store read spent its time (#5371): the read-lock wait, the connection open, the statement execute and the row
-/// read, each timed apart. The field trace of a 248 s Collection Health read could not say which of those it was, and the
-/// answer decides the fix: a lock wait is a writer parked ahead of us, an execute is the engine's own work (or its pool and
-/// threads shared with an archive scan), a row read is the client side.
+/// Where one store read spent its time (#5371): lock wait, connection open, statement execute and row read, timed apart.
+/// A lock wait is a writer parked ahead of us, an execute is the engine's work, a row read is the client side.
 ///
-/// <para>There is no separate "prepare" phase. DuckDB.NET's <c>Prepare()</c> parses and binds nothing (0.09 ms on the
-/// shipped statement, which then took about 25 ms to execute), so the statement's parse, bind and plan cost, which grows
-/// with the number of archive files, is part of the execute phase, and the log line says so.</para>
+/// <para>There is no "prepare" phase: DuckDB.NET's <c>Prepare()</c> parses and binds nothing, so parse, bind and plan cost
+/// (which grows with the archive file count) is in the execute phase.</para>
 ///
-/// <para>The total is the SUM of the phases, which cover the read end to end, so a test can hand it fake phase times and
-/// get a deterministic total. <see cref="Report"/> logs one <c>SLOW METHOD</c> block, through the profiler's own writer
-/// and under the profiler's own threshold, carrying all four numbers in its context line. A read under the threshold logs
-/// nothing. A read a newer request superseded logs one plain line saying so instead.</para>
+/// <para>The total is the sum of the phases. <see cref="Report"/> logs one <c>SLOW METHOD</c> block through the profiler's writer
+/// and threshold. A read a newer request superseded logs one plain line instead.</para>
 /// </summary>
 internal sealed class ReadPhaseTimer
 {
@@ -87,9 +82,8 @@ internal sealed class ReadPhaseTimer
 
     /// <summary>
     /// The slow-read line of a <c>TimeQuery</c> read (#7256): <c>lock wait 12 ms, open 3 ms, query and row read 900 ms</c>.
-    /// Such a read times itself from its first line, so it cannot tell the statement from the row reading: whatever
-    /// part of <paramref name="elapsedMs"/> the lock wait, the open and a limiter slot wait do not account for is
-    /// reported as the query and the row reading together. A read that waited for an archive slot says so.
+    /// Such a read cannot tell the statement from the row reading, so the part of <paramref name="elapsedMs"/> that the lock
+    /// wait, open and archive slot wait do not account for is reported as query and row read together.
     /// </summary>
     internal string DescribeAgainstElapsed(double elapsedMs)
     {
@@ -106,12 +100,10 @@ internal sealed class ReadPhaseTimer
 
     /// <summary>
     /// Logs the read as a slow method when its total passes the profiler's threshold. <paramref name="sink"/> replaces the
-    /// profiler's writer (a test's seam); it is called only for a read that passed the threshold.
+    /// profiler's writer (a test's seam).
     ///
-    /// <para>A <paramref name="cancelled"/> read, one a newer request stopped on purpose, is not a slow method: it logs ONE
-    /// plain line, <c>cancelled after N ms (superseded)</c> with the phases it got through, and no <c>SLOW METHOD</c> block.
-    /// It still has to pass the threshold, since a read cut off in a few milliseconds is not worth a line. The sink, when
-    /// given, receives that same line as its context.</para>
+    /// <para>A <paramref name="cancelled"/> read (a newer request stopped it on purpose) logs one plain line,
+    /// <c>cancelled after N ms (superseded)</c>, and no <c>SLOW METHOD</c> block. It still has to pass the threshold.</para>
     /// </summary>
     internal void Report(string readName, Action<string, double, string>? sink = null, bool cancelled = false, [CallerFilePath] string filePath = "", [CallerLineNumber] int lineNumber = 0)
     {
