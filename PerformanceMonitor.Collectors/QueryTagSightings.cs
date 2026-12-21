@@ -14,12 +14,10 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The one way every collector describes the query keys and caller fields a row saw (#5980, part of #5971).
-/// A collector's <c>DescribeQueryTagSightings</c> builds its sightings here so the rules that must be the same
-/// everywhere are written once: an unusable hash (<see cref="QueryHashIdentity.IsUnknown"/>) yields no sighting and
-/// a usable one is keyed in its one <c>0x</c> text, a text sample is cut to
-/// <see cref="QueryTagLimits.TextSampleCap"/>, and a caller key with no application, login or host yields
-/// nothing. It reads values and returns records; it opens no connection and writes nothing.
+/// The one way every collector describes the query keys and caller fields a row saw (#5980, part of #5971). An
+/// unusable hash (<see cref="QueryHashIdentity.IsUnknown"/>) yields no sighting, a usable one is keyed in its one
+/// <c>0x</c> text, a text sample is cut to <see cref="QueryTagLimits.TextSampleCap"/>, and a caller key with no
+/// application, login or host yields nothing. It opens no connection and writes nothing.
 /// </summary>
 public static class QueryTagSightings
 {
