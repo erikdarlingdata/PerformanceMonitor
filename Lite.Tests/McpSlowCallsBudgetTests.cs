@@ -84,7 +84,7 @@ public sealed class McpSlowCallsBudgetTests : IDisposable
 
         var root = JsonDocument.Parse(json).RootElement;
         Assert.False(root.GetProperty("budget_truncated").GetBoolean());
-        Assert.False(root.TryGetProperty("budget_note", out _));
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("budget_note").ValueKind);
         Assert.Equal(2, root.GetProperty("slow_calls").GetArrayLength());
         Assert.Equal(3, root.GetProperty("per_tool").GetArrayLength());
     }
