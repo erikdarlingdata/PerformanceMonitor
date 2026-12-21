@@ -26,18 +26,16 @@ namespace PerformanceMonitor.Darling.Service;
 /// the databases and the session's events, lets <see cref="SchemaWorkPlanner"/> decide what each database needs, reads the catalog of
 /// the ones that need it, writes the versions, and logs one pass row per database read.
 ///
-/// <para><b>Order.</b> The databases that need work go oldest first: the one the last pass reached longest ago (the later of the stored
-/// "seen in scope" stamp and when a pass of this process last started it), a never-seen one before any. Neither a database that fails
-/// every pass nor the pass budget leaves the same databases unread pass after pass.</para>
+/// <para><b>Order.</b> Databases that need work go oldest first (the later of the stored "seen in scope" stamp and when this process
+/// last started it), a never-seen one before any, so neither a failing database nor the pass budget leaves the same databases
+/// unread pass after pass.</para>
 ///
-/// <para><b>Budgets.</b> A database's read gets 120 seconds and the pass five minutes, checked before a database starts, so one slow
-/// database cannot hold the sweep. A database whose work did not finish (an error, either budget) is not stamped as seen in scope and its
-/// state row is not advanced, so the planner reconciles it on the next pass. The server's event position still advances, because the
-/// events it passed are not read again.</para>
+/// <para><b>Budgets.</b> A database's read and the pass are budgeted, checked before a database starts, so one slow database cannot
+/// hold the sweep. A database whose work did not finish is not stamped as seen in scope and its state row is not advanced, so the
+/// planner reconciles it next pass. The server's event position still advances, because the events it passed are not read again.</para>
 ///
-/// <para><b>Azure SQL Database</b> has one session per database, so each database is opened, ensured, probed, planned and read on its
-/// own connection. The server row (empty database name) holds the pass stamp and each database row holds that database's own session
-/// position; the planner is called once per database with a server state made from the two.</para>
+/// <para><b>Azure SQL Database</b> has one session per database, so each database gets its own connection. The server row (empty
+/// database name) holds the pass stamp and each database row holds that database's own session position.</para>
 /// </summary>
 public static class DarlingSchemaCapture
 {
@@ -77,10 +75,10 @@ public static class DarlingSchemaCapture
     }
 
     /// <summary>
-    /// Drops this install's session on a server whose <c>schema_objects</c> collector is off, once (#7643). Only a server the store shows
-    /// ran the collector is touched, so a server that never did costs one store read and then nothing until its next pass. After a drop
-    /// the store forgets the session (<see cref="SchemaCaptureStateStore.ClearSessionAsync"/>), so it is not dropped again. A failure
-    /// leaves the state as it was and the next sweep tries again; it never throws.
+    /// Drops this install's session on a server whose <c>schema_objects</c> collector is off, once (#7643). Only a server the
+    /// store shows ran the collector is touched. After a drop the store forgets the session
+    /// (<see cref="SchemaCaptureStateStore.ClearSessionAsync"/>). A failure leaves the state as it was, the next sweep tries
+    /// again, and it never throws.
     /// </summary>
     internal static async Task DropWhenDisabledAsync(
         DarlingCollectorRunner runner,
