@@ -176,6 +176,8 @@ public sealed class QueryHeatmapBudgetTests : IClassFixture<SharedDuckDbFixture>
         var bytes = Encoding.UTF8.GetByteCount(json);
         Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a raised limit answered {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget");
         Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        /* #12398: the cell cap did not cut here (420 cells under the 2,016 limit), the budget did, and `truncated` is true for either cut. */
+        Assert.True(root.GetProperty("truncated").GetBoolean(), "a budget cut leaves cells out, so truncated is true");
         Assert.Contains("bucket_minutes", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
 
         var cellCount = root.GetProperty("cell_count").GetInt32();
@@ -188,6 +190,13 @@ public sealed class QueryHeatmapBudgetTests : IClassFixture<SharedDuckDbFixture>
         /* The newest bins are the ones kept, in reading order: the last bin is the newest seeded one. */
         var newestKept = DateTime.Parse(root.GetProperty("last_time_bin").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind);
         Assert.Equal(t0, newestKept.ToUniversalTime().Kind == DateTimeKind.Utc ? DateTime.SpecifyKind(newestKept, DateTimeKind.Unspecified) : newestKept);
+
+        /* #12398: the same window in 60-minute bins fits the budget and the cap, so both flags are false. */
+        var fitJson = await McpQueryTools.GetQueryHeatmap(
+            service, _serverManager, ServerName, 24, null, null, 60, 2016, null, false);
+        var fitRoot = Root(fitJson);
+        Assert.False(fitRoot.GetProperty("truncated").GetBoolean());
+        Assert.False(fitRoot.TryGetProperty("budget_truncated", out _));
     }
 
     private static JsonElement Root(string json) => JsonDocument.Parse(json).RootElement;

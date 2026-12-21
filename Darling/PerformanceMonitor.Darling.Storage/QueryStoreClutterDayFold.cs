@@ -17,28 +17,23 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9384: a Query Store clutter day built from its 24 hourly clutter rows (<see cref="QueryStoreClutterHourly"/>) soon after the day ends,
-/// instead of from raw at <see cref="QueryStoreClosedDayRollup.CloseAfter"/>. The clutter daily rows share the closed-day built row with the
-/// Query Store grid tables, so a clutter day waited for the grid's close (more than a day after midnight) and the plan-churn read served the
-/// newest day and a half from the hourly table. The clutter rows are placed by <c>collection_time</c>, which is stamped at collection, and an
-/// hour closes at its end plus <see cref="QueryStoreClutterHourly.Grace"/>, so the day can close as soon as all of its hours have.
+/// #9384: a Query Store clutter day built from its 24 hourly clutter rows (<see cref="QueryStoreClutterHourly"/>) soon after the day
+/// ends, instead of from raw at <see cref="QueryStoreClosedDayRollup.CloseAfter"/>. An hour closes at its end plus
+/// <see cref="QueryStoreClutterHourly.Grace"/>, so the day can close as soon as all its hours have.
 ///
-/// <para><b>The stamp.</b> <c>query_store_clutter_day_built</c> says which (server, day) this fold built. It is separate from the grid's
-/// <c>built_at</c>, so the clutter day closes before the grid day does. The grid's own build at <see cref="QueryStoreClosedDayRollup.CloseAfter"/>
-/// still builds a clutter day (from raw, or keeps the one it has when raw is purged, #9287) and stamps it on the grid row as before. When it does,
-/// it removes this stamp: the grid row is then the one that says the day is served.</para>
+/// <para><b>The stamp.</b> <c>query_store_clutter_day_built</c> says which (server, day) this fold built, separate from the grid's
+/// <c>built_at</c>. The grid's own build removes this stamp when it builds the clutter day itself (#9287).</para>
 ///
-/// <para><b>The fold.</b> A (server, day) is planned when all 24 of its hours are built and unmarked, and it has no stamp, or a marked one. The
-/// fold takes the stamp first, checks the hours again under it, clears the day and fills it from the hours: the earliest <c>first_seen</c> and
-/// the latest <c>last_seen</c> per plan, and the sum of the collections. A collection belongs to exactly one hour, so the sums are the day's.</para>
+/// <para><b>The fold.</b> A (server, day) is planned when all 24 hours are built and unmarked and it has no stamp or a marked one.
+/// The fold takes the stamp first, rechecks the hours, clears the day and fills it: earliest <c>first_seen</c>, latest
+/// <c>last_seen</c> per plan, and the sum of collections (each belongs to exactly one hour).</para>
 ///
-/// <para><b>Late rows.</b> A raw batch whose hour is already closed marks the hour (<see cref="QueryStoreClutterHourly.TryMarkLateHourAsync"/>)
-/// and, in the same transaction, the hour's clutter day (<see cref="MarkLateDaySql"/>). The mark and the fold take the same stamp row, so a row
-/// written while its day is folded is either read by the fold or marks the day after it. A marked day is read from the hours again until the next
-/// tick rebuilds it.</para>
+/// <para><b>Late rows.</b> A raw batch whose hour is already closed marks the hour
+/// (<see cref="QueryStoreClutterHourly.TryMarkLateHourAsync"/>) and, in the same transaction, its day (<see cref="MarkLateDaySql"/>).
+/// The mark and the fold take the same stamp row, so a concurrent row is either read by the fold or marks the day after it.</para>
 ///
-/// <para><b>Retention.</b> The tick removes a stamped day's clutter rows and stamp once the day is before the first whole day inside the day
-/// rollups' retention, the edge <see cref="QueryStoreClosedDayRollup.GcAsync"/> uses for the days it built.</para>
+/// <para><b>Retention.</b> The tick removes a stamped day's rows and stamp once the day is before the first whole day inside the day
+/// rollups' retention, the edge <see cref="QueryStoreClosedDayRollup.GcAsync"/> uses.</para>
 /// </summary>
 public static class QueryStoreClutterDayFold
 {
@@ -118,10 +113,9 @@ SET rebuild_needed = true
 WHERE NOT b.rebuild_needed;";
 
     /// <summary>
-    /// The days due now: one row per (server, day) whose 24 hours are all built and unmarked, that has ended and <see cref="QueryStoreClutterHourly.Grace"/>
-    /// has passed, and that has no stamp, a marked one, or one older than the newest of its hours (an older build rebuilt an hour and does not mark
-    /// the day), newest day first. A day the grid already built from raw with its clutter rows current is left to that stamp (a day with a marked
-    /// stamp is folded again either way). $1 now, $2 the day rollups' retention in days, $3 the grace, $4 the cap.
+    /// The days due now, newest first: all 24 hours built and unmarked, the day ended and <see cref="QueryStoreClutterHourly.Grace"/>
+    /// passed, and no stamp, a marked one, or one older than the newest hour (an older build rebuilt an hour without marking the day).
+    /// A day the grid built from raw with current clutter rows is left to that stamp. $1 now, $2 retention days, $3 grace, $4 cap.
     /// </summary>
     public static readonly string PlanSql = $@"
 WITH full_days AS
@@ -289,9 +283,9 @@ WHERE b.day_utc < ({QueryStoreClosedDayRollup.FirstWholeDaySql("$1", "$2")});",
     }
 
     /// <summary>
-    /// The clutter-day step of one tick, after the hourly step has built and rebuilt the hours: the prune, then the planned folds, newest day first,
-    /// each in its own transaction. A fold that fails is logged and the loop goes on, and the next tick plans it again. No fold starts once
-    /// <see cref="QueryStoreClosedDayRollup.MaxTickDuration"/> has passed on <paramref name="elapsed"/>.
+    /// The clutter-day step of one tick: the prune, then the planned folds newest first, each in its own transaction. A failed fold is
+    /// logged and replanned next tick. No fold starts once <see cref="QueryStoreClosedDayRollup.MaxTickDuration"/> has passed on
+    /// <paramref name="elapsed"/>.
     /// </summary>
     public static async Task<TickResult> RunAsync(
         NpgsqlConnection connection, DateTime nowUtc, int retentionDays, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken)

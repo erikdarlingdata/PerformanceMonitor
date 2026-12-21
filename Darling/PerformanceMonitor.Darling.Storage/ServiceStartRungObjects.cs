@@ -34,16 +34,17 @@ public sealed record ServiceStartRungObjectList(
     Guid StartId, string ServiceHost, string ProductVersion, DateTime StartedUtc, string RungName, int Attempt, IReadOnlyList<ServiceStartRungObject> Objects);
 
 /// <summary>
-/// What each migration rung created, changed or dropped (V311, #9438): one row per object in <c>collect.service_start_rung_objects</c>, a child of the
-/// rung row in <c>collect.service_start_rungs</c> (#9415) keyed by start, rung version and attempt. The runner takes a catalog snapshot before and after
-/// each rung and diffs them (<see cref="MigrationCatalogSnapshot"/>), and the service writes the rows with the rung rows once the tables exist.
+/// What each migration rung created, changed or dropped (V311, #9438): one row per object in
+/// <c>collect.service_start_rung_objects</c>, a child of the rung row in <c>collect.service_start_rungs</c> (#9415) keyed by start,
+/// rung version and attempt. The runner snapshots the catalog before and after each rung and diffs them
+/// (<see cref="MigrationCatalogSnapshot"/>), and the service writes the rows with the rung rows once the tables exist.
 ///
-/// <para><b>A store with no version when the ladder starts records no object rows.</b> A ladder from version 0 runs every rung, and listing every object
-/// as created tells no one anything. The start writes one marker row instead (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>), and the read
-/// shows it as <c>objects: fresh_install</c> on each of that start's rung rows.</para>
+/// <para>A ladder from version 0 runs every rung and listing every object as created tells no one anything, so such a start writes
+/// one marker row (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>), which the read shows as <c>objects: fresh_install</c>
+/// on each of that start's rung rows.</para>
 ///
-/// <para><b>Retention.</b> The rows go with their start, in <see cref="ServiceStartHistory.RetentionSql"/>: <see cref="ServiceStartHistory.RetentionDays"/> days
-/// after the start's last flush, the same as the rung rows.</para>
+/// <para>The rows go with their start in <see cref="ServiceStartHistory.RetentionSql"/>, after
+/// <see cref="ServiceStartHistory.RetentionDays"/> days from its last flush.</para>
 /// </summary>
 public static class ServiceStartRungObjects
 {

@@ -17,40 +17,29 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9413: what the monitoring store's OWN tables did each hour, as deltas. <c>get_store_metrics</c> kept each table's size and
-/// row count, and <c>get_store_table_health</c> reads live counters that run from the last statistics reset, so neither could say
-/// which table an hourly pass wrote or read, or when that started.
+/// #9413: what the monitoring store's OWN tables did each hour, as deltas. <c>get_store_metrics</c> keeps size and row count and
+/// <c>get_store_table_health</c> reads live counters from the last statistics reset, so neither says which table an hourly pass wrote or read.
 ///
-/// <para><b>Shape (V308).</b> <c>collect.store_table_activity</c> holds one row per store table per hour that table was active:
-/// the tuples inserted, updated (and how many of those HOT) and deleted, heap and index blocks read and hit, sequential and index
-/// scans, vacuums and analyzes, and how many of the table's relations (chunks, compressed chunks, partitions) were scanned in
-/// the hour. The values are the hour's DIFFERENCES, not raw counters, which is the one place this table departs from the
-/// <c>store_metrics</c> convention (raw counters, the read differences them). It cannot follow it: a table's raw counters are
-/// the sum over its chunks, and retention drops chunks every day, so a rolled-up raw sum falls whenever a chunk goes and a reader
-/// cannot tell that from a statistics reset. The difference has to be taken per relation, before the roll-up.</para>
+/// <para><c>collect.store_table_activity</c> (V308) holds one row per store table per active hour: tuples inserted, updated (and HOT) and
+/// deleted, heap and index blocks read and hit, scans, vacuums and analyzes, and how many relations (chunks, compressed chunks, partitions)
+/// were scanned. The values are the hour's DIFFERENCES, unlike the raw counters of <c>store_metrics</c>, because a table's raw counters are the
+/// sum over its chunks and retention drops chunks daily, so a rolled-up raw sum falls and reads as a statistics reset. The difference is taken
+/// per relation before the roll-up.</para>
 ///
-/// <para><b>Baseline.</b> <c>collect.store_table_activity_baseline</c> holds the last capture's counters per relation (the
-/// relation's oid is the key) and the database's statistics reset time it was read at, so a restart of the service costs nothing: the previous capture is on disk. It holds only relations
-/// with a non-zero counter. A relation it does not hold has a baseline of zero, which is the same thing, so a chunk created in
-/// the hour counts its whole life as the hour's activity. The first capture on a store has no baseline and writes none of the
-/// activity rows: its counters began at the last statistics reset, which is not an hour. When the database's statistics reset time
-/// differs from the one stored with the baseline, a reset (<c>pg_stat_reset()</c>, or the discard of every statistic after a crash) ran between the
-/// two captures, and every counter of that capture is counted from zero: the value is everything counted since the reset, which is inside the
-/// interval, even where the counter has already climbed back above its old baseline. A counter below its baseline with no change of reset time
-/// means one table's counters were reset alone, and its new value is taken as the difference the same way. The checkpointer rows store NULL there
-/// because they keep raw counters. Each row carries <c>interval_seconds</c>, the time since the previous capture, so a skipped
-/// tick shows as a longer interval and not as a busy hour.</para>
+/// <para><c>collect.store_table_activity_baseline</c> holds the last capture's counters per relation (keyed by oid) and the statistics reset
+/// time it was read at, so a service restart costs nothing. It holds only relations with a non-zero counter, and a missing one has a baseline
+/// of zero, so a chunk created in the hour counts its whole life. The first capture writes no activity rows, since its counters began at the last
+/// statistics reset. A different reset time (<c>pg_stat_reset()</c>, or the discard of statistics after a crash) means every counter is counted
+/// from zero, even one that has climbed back above its old baseline. A counter below its baseline with the same reset time means one table was
+/// reset alone, and its new value is the difference. The checkpointer rows store NULL there because they keep raw counters. Each row carries
+/// <c>interval_seconds</c>, so a skipped tick shows as a longer interval and not a busy hour.</para>
 ///
-/// <para><b>Roll-up.</b> A plain chunk, and a leaf of a natively partitioned table, goes to its inheritance parent. A compressed
-/// chunk's relation is in no inheritance chain from 2.29 on (and in the wrong one before), so it goes through
-/// <c>compression_settings.compress_relid</c> to its chunk and from there to the hypertable: the join the sizing statements
-/// already use, which holds on every TimescaleDB version the store runs. A continuous aggregate's materialization is named by its
-/// view, as <c>store_metrics</c> names it. A relation that is none of these is its own row. Only relations that were active in the
-/// hour are rolled up, so the cost follows the activity and not the chunk count.</para>
+/// <para>Roll-up: a plain chunk or a native partition leaf goes to its inheritance parent. A compressed chunk is in no inheritance chain from
+/// 2.29 on (and the wrong one before), so it goes through <c>compression_settings.compress_relid</c> to its chunk and the hypertable, the join
+/// the sizing statements use. A continuous aggregate is named by its view, as <c>store_metrics</c> does. Only relations active in the hour roll up.</para>
 ///
-/// <para><b>Retention.</b> The capture's own DELETE of rows past <see cref="StoreSelfMetrics.RetentionDays"/>, the same bound as
-/// <c>store_metrics</c>. Both tables are plain tables outside the collector catalog, so nothing converts them to hypertables and
-/// the retention purge never reaches them. The baseline is one capture's worth and is replaced each time.</para>
+/// <para>Retention is the capture's own DELETE past <see cref="StoreSelfMetrics.RetentionDays"/>. Both tables are plain tables outside the
+/// collector catalog, so no hypertable conversion or retention purge reaches them. The baseline is replaced each capture.</para>
 /// </summary>
 public static class StoreTableActivity
 {
@@ -145,10 +134,9 @@ CREATE TABLE IF NOT EXISTS collect.store_table_activity_baseline
     private static string Sum(string alias) => string.Join(" + ", Counters.Select(c => alias + "." + c.Column));
 
     /// <summary>
-    /// One relation's difference per counter. When the database's statistics reset time differs from the one stored with the baseline, every counter
-    /// is counted from zero (the difference is the current value), whatever the baseline says: a busy table's counter can climb back above its old
-    /// baseline before the next capture. Otherwise a counter at or above its baseline is the difference, and a counter below it ran from a reset of
-    /// that table alone inside the interval, so its whole value is the difference. No baseline row is a baseline of zero.
+    /// One relation's difference per counter. A different statistics reset time counts every counter from zero, since a busy table's counter can climb
+    /// back above its old baseline before the next capture. Otherwise a counter at or above its baseline is the difference, and one below it means
+    /// that table alone was reset, so its whole value is the difference. No baseline row is a baseline of zero.
     /// </summary>
     private static readonly string DeltaColumnsSql = string.Join(", ", Counters.Select(c =>
         "CASE WHEN rs.seen THEN c." + c.Column + " WHEN c." + c.Column + " >= coalesce(p." + c.Column + ", 0) THEN c." + c.Column + " - coalesce(p." + c.Column + ", 0) ELSE c." + c.Column + " END AS " + c.Column));
@@ -158,9 +146,9 @@ CREATE TABLE IF NOT EXISTS collect.store_table_activity_baseline
     private static readonly string FinalColumnsSql = string.Join(", ", Counters.Select(c => "r." + c.Column));
 
     /// <summary>
-    /// The activity rows for the hour. $1 is the capture's metric_time (naive UTC). With no baseline the statement writes nothing (the first
-    /// capture, or a store whose last baseline was lost). The TimescaleDB form also maps a compressed chunk's relation to its chunk and
-    /// names a continuous aggregate by its view. <paramref name="timescale"/> is the worker's cached TimescaleDB detection.
+    /// The activity rows for the hour. $1 is the capture's metric_time (naive UTC). With no baseline nothing is written. The TimescaleDB form
+    /// also maps a compressed chunk's relation to its chunk and names a continuous aggregate by its view. <paramref name="timescale"/> is the
+    /// worker's cached TimescaleDB detection.
     /// </summary>
     public static string ActivityInsertSql(bool timescale)
     {
@@ -234,12 +222,11 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
     public const string RetentionDeleteSql = "DELETE FROM collect.store_table_activity WHERE metric_time < $1";
 
     /// <summary>
-    /// Takes one capture: the hour's differences into <c>store_table_activity</c>, then the baseline replaced with the counters it was
-    /// taken from, in ONE repeatable-read transaction so the baseline is exactly what the differences were measured against (a relation
-    /// created while the capture ran is in both or in neither). Retention follows outside the transaction. Returns the activity rows written.
+    /// One capture: the hour's differences into <c>store_table_activity</c>, then the baseline replaced, in ONE repeatable-read transaction so
+    /// the baseline is exactly what the differences were measured against. Retention follows outside it. Returns the activity rows written.
     ///
-    /// <para>Never fails the tick: any error other than a cancellation is logged and the hour has no rows. The next capture then reads
-    /// the older baseline, so the interval it carries is longer and no activity is lost, only its hour boundary.</para>
+    /// <para>Never fails the tick: any error but a cancellation is logged and the hour has no rows. The next capture reads the older baseline,
+    /// so its interval is longer and only the hour boundary is lost.</para>
     /// </summary>
     public static async Task<int> CaptureAsync(
         NpgsqlConnection connection,

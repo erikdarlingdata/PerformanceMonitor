@@ -15,14 +15,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One collector's cost over the health window, in the shape the sweep-pressure arithmetic reads (#6384): the columns of
-/// <see cref="CollectionHealthStatements.ComposedSql"/> it needs (average, p95 and max duration) plus the cadence the
-/// collector is scheduled at on the server (the effective interval, not the shipped default).
+/// One collector's cost over the health window for the sweep-pressure arithmetic (#6384): the needed columns of
+/// <see cref="CollectionHealthStatements.ComposedSql"/> plus the cadence the collector is scheduled at on the server (the effective
+/// interval, not the shipped default).
 /// </summary>
 /// <param name="CollectorName">The collector.</param>
 /// <param name="AvgDurationMs">Average run duration over the window.</param>
 /// <param name="P95DurationMs">The p95 run duration as the statement reports it.</param>
-/// <param name="P95Bucketed">True when <paramref name="P95DurationMs"/> is the upper bound of a duration bucket, which is how
+/// <param name="P95Bucketed">True when <paramref name="P95DurationMs"/> is the upper bound of a duration bucket, as
 /// <see cref="CollectionHealthStatements.ComposedSql"/> reports it.</param>
 /// <param name="MaxDurationMs">The slowest run in the window.</param>
 /// <param name="FrequencyMinutes">The effective cadence on this server.</param>
@@ -52,8 +52,8 @@ public sealed record HeaviestCollectorRow(
     double PctOfSweepBudgetPerRun);
 
 /// <summary>
-/// The sweep-pressure roll-up and the heaviest-collector ranking (#2296, #2446, #4999), moved here from the service's MCP
-/// tool (#6384) so the web's <c>get_collection_health</c> and the viewer's Collection Health tab compute both from one place.
+/// The sweep-pressure roll-up and the heaviest-collector ranking (#2296, #2446, #4999), shared by the web's <c>get_collection_health</c> and the
+/// viewer's Collection Health tab (#6384).
 /// </summary>
 /// <param name="Pressure">The roll-up over the collectors that run in the body.</param>
 /// <param name="Heaviest">The heaviest body collectors, worst first.</param>
