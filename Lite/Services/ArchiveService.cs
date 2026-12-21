@@ -291,7 +291,7 @@ public class ArchiveService
     ];
 
     /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
-       as the reset point is. Past it the reset copies none of them or their catalog, and the builder (#12536) builds no new day. */
+       as the reset point is. Past it the reset copies none of them or their catalog. The builder stops at ObjectUsageDaySums.BuilderHeadroom of it (#12536). */
     internal const double ObjectUsageSumsResetShare = 0.2;
 
     /* The reset point the share is taken of; the process-wide limit unless a test sets another. */
