@@ -25,76 +25,50 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Daily retention purge for the Darling Postgres store. The extension-free baseline is
-/// DELETE-based and works on any Postgres; when the worker detected TimescaleDB
-/// (<c>timescaleAvailable</c> — see TimescaleSupport in Darling.Storage) the collector tables
-/// purge via hypertable <c>drop_chunks</c> instead, which detaches whole expired chunks in O(1)
-/// instead of scanning rows. collection_log — a hypertable since V23, though converted directly by the
-/// V23 migration rather than the catalog loop — purges the SAME way (drop_chunks with a DELETE fallback for
-/// a plain-PostgreSQL store). config_alert_log, config.config_command and collect.plan_force_actions stay
-/// DELETE-based either way (never converted — the first two are plain config-side registry tables, and the
-/// journal keeps an identity PRIMARY KEY its own rows reference), as do the analysis tables
-/// (PgFindingStore.CleanupOldFindingsAsync owns those). Retention horizons are the shared
-/// per-collector <see cref="CollectorScheduleDefaults"/> (identity-pinned to Lite's
-/// ScheduleManager table), so both SKUs keep the same data horizons out of the box. NOTE: Lite
-/// archives expired rows to parquet before deleting (ArchiveService); Darling deliberately
-/// purges without archiving — with Timescale, the compression policy on old chunks IS the
-/// archival tier (compressed chunks stay queryable), and the plain-PG story remains
-/// purge-without-archive for now.
-/// <para>Every sweep writes one AUDITABLE run-record to collection_log under a fleet-sentinel server_id
-/// (<see cref="DarlingObservability.FleetServerId"/>, never a real server) — SUCCESS, WARNING (some
-/// tables failed their statement, already logged + isolated), or ERROR — so a stalled or partial purge is
-/// visible in the collection log, not just the service log. The DELETE path drains each table in
-/// one-day time slices (<see cref="TimeSlicedDeleteSql"/> — the compressed-chunk-safe successor to the
-/// Dashboard's DELETE TOP idiom); collection_log is kept 2x the base data-retention window so a
-/// run-record outlives the metric rows it explains.</para>
+/// Daily retention purge for the Darling Postgres store. The baseline is DELETE-based and works on any Postgres. With
+/// TimescaleDB (<c>timescaleAvailable</c>, see TimescaleSupport in Darling.Storage) the collector tables purge via
+/// hypertable <c>drop_chunks</c>, which detaches whole expired chunks. collection_log (a hypertable since V23) purges the
+/// same way, with a DELETE fallback on plain PostgreSQL. config_alert_log, config.config_command and
+/// collect.plan_force_actions stay DELETE-based, as do the analysis tables (PgFindingStore.CleanupOldFindingsAsync owns
+/// those). Horizons are the shared per-collector <see cref="CollectorScheduleDefaults"/>, identity-pinned to Lite's
+/// ScheduleManager table. Lite archives expired rows to parquet first, Darling purges without archiving: with Timescale the
+/// compression policy is the archival tier.
+/// <para>Every sweep writes one run-record to collection_log under the fleet-sentinel server_id
+/// (<see cref="DarlingObservability.FleetServerId"/>): SUCCESS, WARNING (some tables failed, logged and isolated) or ERROR.
+/// The DELETE path drains each table in one-day slices (<see cref="TimeSlicedDeleteSql"/>), which is compressed-chunk-safe.
+/// collection_log is kept 2x the base window so a run-record outlives the metric rows it explains.</para>
 /// </summary>
 public static class DarlingRetention
 {
     /// <summary>
-    /// The base data-retention window the collection_log horizon is a multiple of. 30 days matches the
-    /// dominant collector <see cref="CollectorScheduleDefaults"/> horizon and the Dashboard's
-    /// <c>@effective_retention_days</c> default (config.data_retention).
-    /// <para>#3653: the NUMBER lives on <see cref="DarlingRetentionHorizons"/> in Storage, where the daily-summary
-    /// readers of both apps (the MCP health reader and the viewer's calendar, which cannot see this assembly)
-    /// judge a day against the same horizon this purge enforces. This and the three aliases below keep the
-    /// purge's own names; the values are read from one place.</para>
+    /// The base data-retention window the collection_log horizon is a multiple of. 30 days matches the dominant
+    /// <see cref="CollectorScheduleDefaults"/> horizon and the Dashboard's <c>@effective_retention_days</c> default.
+    /// <para>#3653: the number lives on <see cref="DarlingRetentionHorizons"/> in Storage, so the daily-summary readers of both
+    /// apps judge a day against the horizon this purge enforces. This and the aliases below keep the purge's names.</para>
     /// </summary>
     internal const int DataRetentionBaseDays = DarlingRetentionHorizons.DataRetentionBaseDays;
 
     /// <summary>
-    /// collection_log isn't a collector, so it has no <see cref="CollectorScheduleDefaults"/> entry to carry
-    /// its horizon. It is kept at 2x the base window (mirrors the Dashboard's <c>retention_date x2</c> rule)
-    /// so a collector run-record survives long enough to diagnose WHY a collector failed AFTER its metric
-    /// rows have aged out — a 30-day metric row and its failure log would otherwise expire together, erasing
-    /// the evidence. Effectively 60 days. Aliased from Storage (#3653, see <see cref="DataRetentionBaseDays"/>).
+    /// collection_log is not a collector, so it has no <see cref="CollectorScheduleDefaults"/> entry. It is kept at 2x the base
+    /// window (as the Dashboard's <c>retention_date x2</c>), so a run-record outlives its metric rows and can still explain a
+    /// failure. Aliased from Storage (#3653, see <see cref="DataRetentionBaseDays"/>).
     /// </summary>
     internal const int CollectionLogRetentionDays = DarlingRetentionHorizons.CollectionLogRetentionDays;
 
     /// <summary>
-    /// #1743 follow-up: the raw collectors whose hypertables serve baselines DIRECTLY (their
-    /// retired sum/sumsq rollups could not produce a median). Their effective purge horizon is
-    /// floored at <see cref="BaselineMath.BaselineWindowDays"/> regardless of the user-editable
-    /// schedule — the product-controlled insulation the rollups' fixed retention used to provide.
-    /// BaselineSupplyTests pins membership against the provider's raw-reading arms. Aliased from Storage
-    /// (#3653, see <see cref="DataRetentionBaseDays"/>): the daily-summary horizon floors the same collectors.
-    /// Since #3691 the set also carries the four <c>pg_*</c> hypertables the PostgreSQL-target baselines read
-    /// directly; the Storage declaration says why.
+    /// #1743: the raw collectors whose hypertables serve baselines directly (their retired sum/sumsq rollups could not produce
+    /// a median). Their purge horizon is floored at <see cref="BaselineMath.BaselineWindowDays"/> whatever the user-editable
+    /// schedule says. BaselineSupplyTests pins membership against the provider's raw-reading arms. Aliased from Storage (#3653,
+    /// see <see cref="DataRetentionBaseDays"/>), where #3691 adds the four <c>pg_*</c> hypertables the PostgreSQL baselines read.
     /// </summary>
     internal static readonly IReadOnlySet<string> BaselineServingRawCollectors = DarlingRetentionHorizons.BaselineServingRawCollectors;
 
     /// <summary>
-    /// The horizon the purge ACTUALLY applies to one collector, given the days the schedule resolver produced:
-    /// clamped at one day (a retention of 0/negative would flip the cutoff into the present/future and
-    /// drop_chunks / DELETE the entire table — belt-and-suspenders with the resolver + the V17 CHECK), then
-    /// floored at <see cref="BaselineMath.BaselineWindowDays"/> for the <see cref="BaselineServingRawCollectors"/>
-    /// (#1743 follow-up / #1757, and #3691 for the PostgreSQL four) — the raw hypertables that serve baselines
-    /// directly get a product-controlled floor at the baseline window, restoring at the purge itself the
-    /// insulation the retired rollups' fixed retention used to provide by construction. Without it, lowering
-    /// one of these collectors' user-editable retention below 30 days silently shortens that family's baseline
-    /// supply; with it, the operator's shorter setting applies to nothing on these tables (their floor IS the
-    /// product's baseline contract). Pure, and the ONLY place the two rules meet, so BaselineSupplyTests can
-    /// drive a 7-day setting through the real seam for each member instead of reading the sweep's source.
+    /// The horizon the purge applies to one collector, given the resolved days: clamped at one day (0 or negative would put
+    /// the cutoff in the present and drop_chunks / DELETE the whole table, a second guard beside the resolver and the V17
+    /// CHECK), then floored at <see cref="BaselineMath.BaselineWindowDays"/> for the
+    /// <see cref="BaselineServingRawCollectors"/> (#1757, #3691), so a user retention under 30 days cannot shorten their
+    /// baseline supply. Pure, and the only place the two rules meet, so BaselineSupplyTests can drive it directly.
     /// </summary>
     internal static int EffectivePurgeRetentionDays(string collectorName, int resolvedDays)
     {
@@ -105,8 +79,8 @@ public static class DarlingRetention
     }
 
     /// <summary>
-    /// True when the collector's target table is one of the three raw relations, so a store that runs TimescaleDB may keep its raw rows
-    /// under the gated raw purge instead of the schedule (#11043). A caller that only needs the answer for a store asks the probe
+    /// True when the collector's target table is one of the three raw relations, so a store running TimescaleDB may keep its raw
+    /// rows under the gated raw purge instead of the schedule (#11043). Callers ask the probe
     /// (<see cref="ProbeGatedRawRelationsAsync"/>) only when this is true.
     /// </summary>
     internal static bool TargetsRawRelation(string collectorName) =>
@@ -114,12 +88,11 @@ public static class DarlingRetention
             && TimescaleSupport.RawRelations.Contains(c.TargetTable));
 
     /// <summary>
-    /// The days the store keeps this collector's RAW rows when that is not what the schedule says (#11043), or null when the schedule's
-    /// days (<see cref="EffectivePurgeRetentionDays"/>) are the raw rows' too. A raw relation the sweep leaves to the gated raw purge
-    /// (<paramref name="gatedRawRelations"/>, the set <see cref="ProbeGatedRawRelationsAsync"/> reads) loses its rows at
-    /// <see cref="TimescaleSupport.RawRetentionSpan"/> whatever the schedule holds, and its rollups follow the store's own rollup policy
-    /// (the hourly rollups drop at <see cref="TimescaleSupport.HourlyRetentionInterval"/>, the daily ones are kept), not the schedule. A
-    /// plain store lists none, so every collector answers null there.
+    /// The days the store keeps this collector's raw rows when that differs from the schedule (#11043), or null when
+    /// <see cref="EffectivePurgeRetentionDays"/> applies to the raw rows too. A raw relation left to the gated raw purge
+    /// (<paramref name="gatedRawRelations"/>, from <see cref="ProbeGatedRawRelationsAsync"/>) loses rows at
+    /// <see cref="TimescaleSupport.RawRetentionSpan"/> whatever the schedule holds. Its rollups follow the store's rollup policy
+    /// (hourly drop at <see cref="TimescaleSupport.HourlyRetentionInterval"/>, daily kept). A plain store lists none.
     /// </summary>
     internal static int? RawKeptDays(string collectorName, IReadOnlySet<string> gatedRawRelations)
     {
@@ -130,11 +103,9 @@ public static class DarlingRetention
     }
 
     /// <summary>
-    /// The days the purge keeps <c>query_store_stats</c>' raw rows for (#9221): the retention of the collector whose target table it is,
-    /// through <see cref="EffectivePurgeRetentionDays"/>, which is the argument <see cref="PurgeAsync"/> builds for that catalog entry. The
-    /// collector is named <c>query_store</c> and its table <c>query_store_stats</c>, and the schedule rows and defaults are keyed by the
-    /// collector, so a caller that passes the table name finds no default and throws. Taking the name from the catalog keeps the
-    /// hourly clutter step on the purge's own horizon.
+    /// The days the purge keeps <c>query_store_stats</c> raw rows (#9221): the retention of the collector whose target table it
+    /// is, through <see cref="EffectivePurgeRetentionDays"/>. The collector is named <c>query_store</c> and schedule rows and
+    /// defaults are keyed by collector, so passing the table name would find no default and throw.
     /// </summary>
     internal static int QueryStoreStatsPurgeRetentionDays(IReadOnlyList<ScheduleOverride> overrides)
     {
@@ -143,129 +114,87 @@ public static class DarlingRetention
     }
 
     /// <summary>
-    /// config_alert_log (the fired-alert history: what alerted + delivery status, read by the viewer Alert
-    /// History tab and the get_alert_history MCP tool) is a plain <c>config</c>-schema registry table — NOT a
-    /// collector (so it has no <see cref="CollectorScheduleDefaults"/> horizon) and NOT a hypertable (so it
-    /// purges via batched DELETE, never drop_chunks). It is INSERT-only (PgAlertHistoryStore) with no other
-    /// purge path, so without a horizon it grows unbounded — the same class as the #1471 findings-cleanup gap.
-    /// Kept 90 days (a quarter): alert history is low-volume and a valuable audit trail, so the horizon is
-    /// generous, but it is BOUNDED. No operator setting governs this today (config_alert_settings carries the
-    /// cooldown / lookback knobs, not an alert-history horizon), so this constant is the single source of truth
-    /// — read from Storage since #3653 (see <see cref="DataRetentionBaseDays"/>).
+    /// config_alert_log (fired-alert history, read by the viewer Alert History tab and <c>get_alert_history</c>) is a plain
+    /// <c>config</c> table, not a collector and not a hypertable, so it purges by batched DELETE. It is INSERT-only
+    /// (PgAlertHistoryStore), so without a horizon it grows unbounded (as the #1471 findings gap did). Kept 90 days. No operator
+    /// setting governs it. Read from Storage since #3653 (see <see cref="DataRetentionBaseDays"/>).
     /// </summary>
     internal const int AlertHistoryRetentionDays = DarlingRetentionHorizons.AlertHistoryRetentionDays;
 
     /// <summary>
-    /// config.config_command (the imperative command queue the Viewer/MCP/CLI enqueue into and the service
-    /// executes) keeps its TERMINAL rows this long. Unlike config_alert_log this is not an audit surface
-    /// anyone reads — nothing in the viewer or the MCP tools queries command HISTORY; a caller polls its own
-    /// command_id for a terminal result and moves on — so the retained rows exist purely for post-hoc "what did
-    /// the service actually do" forensics, which is worth exactly as long as the metric data they would be
-    /// correlated against (<see cref="DataRetentionBaseDays"/>). It is also higher-volume than alert history:
-    /// every viewer live-plan / actual-plan / active-queries fetch enqueues a row, which is why it gets the
-    /// base window rather than the alert log's generous 90 days.
+    /// config.config_command keeps its terminal rows this long. Nothing reads command history (callers poll their own
+    /// command_id), so the rows exist only for forensics, worth as long as the metric data
+    /// (<see cref="DataRetentionBaseDays"/>). It is higher-volume than alert history (every live-plan, actual-plan and
+    /// active-queries fetch enqueues a row), hence the base window and not 90 days.
     /// </summary>
     internal const int CommandHistoryRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// collect.plan_force_actions (the auto force-plan bot's decision journal) keeps its rows this long. Like
-    /// config_alert_log it is neither a collector (no <see cref="CollectorScheduleDefaults"/> horizon) nor a
-    /// hypertable, and it is APPEND-ONLY with no other purge path — so this horizon is the only thing bounding
-    /// it. The bot's own cooldowns bound the arrival RATE, which is not a size bound: a bounded rate over
-    /// unbounded time is unbounded.
-    /// <para>A full year — deliberately the longest horizon in the store, because this is the audit trail of a
-    /// bot WRITING to production servers and it has to outlive the metrics that motivated each decision
-    /// (<see cref="DataRetentionBaseDays"/>) by enough that "why did this plan change" is still answerable
-    /// releases later. That is 4x the alert log's already-generous <see cref="AlertHistoryRetentionDays"/> and
-    /// 12x the metric window, and it is nearly free: volume is capped by the bot's per-query cooldown and
-    /// per-server daily force budget, so the ceiling is a few decisions per server per day rather than a
-    /// sample per collection cycle. It also clears, by a wide margin, the longest window the bot itself reads
-    /// back when judging eligibility (a week, for the two-taken-back-forces cooldown), so retention can never
-    /// make the bot forget a decision it is still bound by. Generous, but BOUNDED — a monitoring store is
-    /// sized for rolling windows, and "forever" is not a horizon. No operator setting governs this, so the
-    /// constant is the single source of truth.</para>
+    /// collect.plan_force_actions (the auto force-plan bot's decision journal) keeps its rows this long. It is not a collector
+    /// or a hypertable and is append-only with no other purge path, so this horizon is the only bound. The bot's cooldowns bound
+    /// the rate, not the size.
+    /// <para>A full year, the longest in the store: this is the audit trail of a bot writing to production servers and must
+    /// outlive the metrics behind each decision (<see cref="DataRetentionBaseDays"/>). It is nearly free, since the per-query
+    /// cooldown and per-server daily force budget cap volume at a few decisions per server per day, and it clears the longest
+    /// window the bot reads back (a week, for the two-taken-back-forces cooldown). No operator setting governs it.</para>
     /// </summary>
     internal const int PlanForceLedgerRetentionDays = 365;
 
     /// <summary>
-    /// <c>collect.oversized_plan_backlog</c> (#3392) keeps a row this long past its LAST SIGHTING — not past
-    /// its creation, and not past its capture.
+    /// <c>collect.oversized_plan_backlog</c> (#3392) keeps a row this long past its last sighting, not its creation or capture.
     ///
-    /// <para><b>Why <c>last_seen_at</c> is the right column.</b> A backlog row exists to explain a
-    /// <c>query_stats</c> / <c>procedure_stats</c> row whose plan XML was omitted for size. Once every fact
-    /// row that could reference that plan has aged out, the backlog entry explains nothing and its content is
-    /// a plan nobody can reach a row for. Keying the horizon on the sighting rather than the insert also
-    /// means a plan that is STILL being collected is never pruned — a 144-day cache resident (measured on the
-    /// fleet's outlier server) keeps its content for as long as it keeps recurring, which is the whole point
-    /// of going back for it.</para>
+    /// <para>A backlog row explains a <c>query_stats</c> / <c>procedure_stats</c> row whose plan XML was omitted for size. Once
+    /// every fact row that could reference the plan has aged out, it explains nothing. Keying on the sighting means a plan still
+    /// being collected is never pruned.</para>
     ///
-    /// <para><see cref="DataRetentionBaseDays"/> rather than a literal of the same value, so the backlog stays
-    /// worth exactly as long as the data it explains instead of holding at 30 on its own if that window ever
-    /// moves. It is also the horizon <c>CollectorScheduleDefaults</c> gives both feeding collectors
-    /// today.</para>
+    /// <para>It uses <see cref="DataRetentionBaseDays"/> so the backlog follows the data it explains, and it matches the horizon
+    /// of both feeding collectors.</para>
     ///
-    /// <para>Like <see cref="AlertHistoryRetentionDays"/> and <see cref="PlanForceLedgerRetentionDays"/> this
-    /// is neither a collector (no schedule entry) nor a hypertable, and nothing else prunes it — so this
-    /// horizon is the only thing bounding a table whose rows carry megabytes of plan XML each. No operator
-    /// setting governs it, so the constant is the single source of truth.</para>
+    /// <para>Like <see cref="AlertHistoryRetentionDays"/> and <see cref="PlanForceLedgerRetentionDays"/> it is not a collector or
+    /// hypertable and nothing else prunes it, so this horizon alone bounds a table whose rows carry megabytes of plan XML. No
+    /// operator setting governs it.</para>
     /// </summary>
     internal const int OversizedPlanBacklogRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// #6977: the reconcile-run log's horizon, <see cref="DataRetentionBaseDays"/> like the oversized-plan backlog and the
-    /// fleet-sweep run records. <c>collect.raw_chunk_interval_reconcile_runs</c> is one row per reconcile run, written by
-    /// <c>RawChunkIntervalReconciler</c> and never read back: the planner's "days since the last move" input comes from
-    /// <c>raw_chunk_interval_rung_history</c>, not from this table. So no decision needs any of its history and the
-    /// base horizon is only an operator-facing look-back. About one row a day plus one per service start, so it was never urgent, only unbounded.
+    /// #6977: the reconcile-run log's horizon. <c>collect.raw_chunk_interval_reconcile_runs</c> is one row per reconcile run,
+    /// written by <c>RawChunkIntervalReconciler</c> and never read back (the planner's "days since the last move" comes from
+    /// <c>raw_chunk_interval_rung_history</c>), so the base horizon is only an operator look-back.
     /// </summary>
     internal const int RawChunkIntervalReconcileRunsRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// #3953: the latest-snapshot interval table's horizon, on <c>first_execution_time</c>: the ruled 15 days, the
-    /// detector's 14-day window plus a day. A named constant, not a knob, and in no collector schedule: the table's
-    /// horizon is the detector's, not the store's, so a held purge (#1759) does not hold it. It is deliberately NOT a
-    /// raw-tier coverage consumer and NOT in <c>RetentionPolicies</c>: it has no <c>bucket</c> column for the arming
-    /// gate to measure, and joining the gate would hold raw's purge until the table covered raw's oldest row.
+    /// #3953: the latest-snapshot interval table's horizon, on <c>first_execution_time</c>: 15 days, the detector's 14-day window
+    /// plus a day. Not a knob and in no collector schedule: the horizon is the detector's, so a held purge (#1759) does not hold
+    /// it. It is not in <c>RetentionPolicies</c> and not a raw-tier coverage consumer: it has no <c>bucket</c> column for the
+    /// arming gate, and joining the gate would hold raw's purge until the table covered raw's oldest row.
     /// </summary>
     internal const int QueryStoreIntervalLatestRetentionDays = 15;
 
     /// <summary>
-    /// #3953 (V145): the WIDE interval table's own horizon, on <c>first_execution_time</c>, kept separately from
-    /// <see cref="QueryStoreIntervalLatestRetentionDays"/> because the two tables serve different readers at
-    /// different windows. The table keeps 10 days and deletes row by row on <c>first_execution_time</c>. A Query
-    /// Store interval can span a day, so 8 days is exactly the edge for an interval that starts just past the
-    /// horizon and closes inside a 7-day window; 9 days gave a day of margin. #5809 raised it to 10 so
-    /// get_query_store_regressions can read this table: its span is the 7-day baseline plus the window (8 days for
-    /// a 24-hour call), and the wide gate's #5541 edge (span start - 26 h at or above the table floor) needs
-    /// 8 days + 26 h = 9 days 2 hours held, which 9 days never is. Windows up to about 46 hours now take the
-    /// table; longer ones read raw. Reads use the table below raw's
-    /// chunk floor, down to L = max(window start, filled_since, table floor + 26 h (the purge-edge margin)), where the table floor is
-    /// the oldest <c>first_execution_time</c> the purge has left. Like <see cref="QueryStoreIntervalLatestRetentionDays"/>
-    /// this is a named constant, not a knob, and in no collector schedule.
+    /// #3953 (V145): the wide interval table's own horizon, on <c>first_execution_time</c>, separate from
+    /// <see cref="QueryStoreIntervalLatestRetentionDays"/> because the two serve different readers. #5809 raised it to 10 days so
+    /// get_query_store_regressions can read it: its span is the 7-day baseline plus the window (8 days for a 24-hour call), and
+    /// the wide gate's #5541 edge (span start - 26 h at or above the table floor) needs 9 days 2 hours held. Windows up to about
+    /// 46 hours take the table, longer ones read raw. Reads go below raw's chunk floor down to L = max(window start,
+    /// filled_since, table floor + 26 h), where the table floor is the oldest <c>first_execution_time</c> the purge left. Not a
+    /// knob and in no collector schedule.
     /// </summary>
     internal const int QueryStoreIntervalWideRetentionDays = QueryStoreIntervalPartitions.WideHorizonDays;
 
     /// <summary>
-    /// #3466 (lane 2): the fleet-sweep tables' horizon — the base data horizon, deliberately, because a
-    /// sweep document is a summary OF the base data and a sweep outliving the rows it summarized explains
-    /// nothing: its drill-downs dangle and its diffs cite evidence no reader can re-check. Runs and their
-    /// two children prune on the run's <c>swept_at</c>; watch items prune on <c>last_seen_at</c> — the
-    /// backlog's rule, and last-seen means SIGHTING, never evaluation (the engine carries the stamps
-    /// through a miss unchanged) — so an episode still being carried never loses its row, however old
-    /// its birth record is: an open item is at most one standing miss from its last sighting before the
-    /// exit bar closes it, while a row nothing ever resights ages out on schedule. Wired HERE, in the
-    /// lane that makes the engine write the tables, exactly as lane 1's rung doc promised — the backlog
-    /// precedent of retention landing beside the writer rather than beside the DDL.
+    /// #3466: the fleet-sweep tables' horizon, the base data horizon, because a sweep document summarizes the base data and one
+    /// outliving it has dangling drill-downs and diffs no reader can re-check. Runs and their two children prune on
+    /// <c>swept_at</c>. Watch items prune on <c>last_seen_at</c>, the backlog's rule, where last-seen means sighting, never
+    /// evaluation (the engine carries the stamps through a miss), so an episode still being carried never loses its row.
     /// </summary>
     internal const int FleetSweepRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// The terminal-status filter for the command purge — the two states
-    /// <c>ViewerDataService.IsTerminal</c> recognizes, which are also the only two
-    /// <c>DarlingCommandExecutor</c> ever writes (its report path and its stale-command reaper). A
-    /// <c>pending</c> or <c>in_progress</c> row is NEVER purged no matter how old: deleting a live command
-    /// would strand the caller polling it, and an ancient pending row means an operator queued something the
-    /// service has not run yet — the reaper's job, not retention's.
+    /// The terminal-status filter for the command purge: the two states <c>ViewerDataService.IsTerminal</c> recognizes, the only
+    /// two <c>DarlingCommandExecutor</c> writes (its report path and stale-command reaper). A <c>pending</c> or
+    /// <c>in_progress</c> row is never purged: deleting a live command would strand its poller, and an old pending row is the
+    /// reaper's job.
     /// </summary>
     internal const string TerminalCommandStatuses = "status IN ('succeeded', 'failed')";
 
@@ -281,41 +210,34 @@ public static class DarlingRetention
         "DELETE FROM config.mcp_personal_token WHERE least(coalesce(revoked_at, expires_at), expires_at) < $1";
 
     /// <summary>
-    /// config.external_alert_pending (the queue of alerts other services submit, #5654) keeps its FINISHED rows this long.
-    /// Like the command queue it is not an audit surface: the alert history row is the record of an alert, and the queue
-    /// row only says what the drain did with the submission, which is worth as long as the metric data it sits beside
-    /// (<see cref="DataRetentionBaseDays"/>). It is the only thing that bounds the table, because a source may submit up to
-    /// its per-minute cap for as long as it runs.
+    /// config.external_alert_pending (alerts other services submit, #5654) keeps its finished rows this long. Like the command
+    /// queue it is not an audit surface (alert history is the record). Nothing else bounds the table, since a source may submit up
+    /// to its per-minute cap for as long as it runs.
     /// </summary>
     internal const int ExternalAlertRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// The finished-row filter for the external alert queue purge: every status except the two a live row holds. A
-    /// <c>pending</c> row is never purged however old, because it has not been delivered or expired yet, and a
-    /// <c>claimed</c> row belongs to a run that may still be sending (the reaper marks a dead run's claims
-    /// <c>interrupted</c>, which makes them finished). Compile-time constant, never user input.
+    /// The finished-row filter for the external alert queue purge: every status except the two a live row holds. A <c>pending</c>
+    /// row is undelivered and a <c>claimed</c> row may still be sending (the reaper marks a dead run's claims <c>interrupted</c>,
+    /// which makes them finished). Compile-time constant.
     /// </summary>
     internal const string FinishedExternalAlertStatuses = "status NOT IN ('pending', 'claimed')";
 
     /// <summary>
-    /// The purge filter for config.external_alert_state (#5654): a subject that is not firing. A cleared subject's row only
-    /// keeps the identity of its last episode, which the next fire overwrites, so deleting it changes nothing a clear or a
-    /// fire reads (an absent row reads as not firing). A firing row is never purged, however old. Compile-time constant,
-    /// never user input. The age column is <c>last_fired_at</c>, which a clear does not move, so it is the last time the
-    /// subject fired and a row cleared long after its fire goes with the horizon too.
+    /// The purge filter for config.external_alert_state (#5654): a subject that is not firing. A cleared row only keeps its last
+    /// episode's identity, which the next fire overwrites, and an absent row reads as not firing. A firing row is never purged.
+    /// The age column is <c>last_fired_at</c>, which a clear does not move.
     /// </summary>
     internal const string ClearedExternalAlertState = "NOT firing";
 
     /// <summary>
-    /// config.investigation_requests and config.investigation_journal (#5632 Phase A) keep their rows this long: a year, like
-    /// <see cref="PlanForceLedgerRetentionDays"/>, because an investigation records what an agent was asked and answered.
-    /// <para>config.investigation_feedback (V191, #5909) needs no pass of its own: it references its request with
-    /// <c>ON DELETE CASCADE</c>, and the request purge below is a DELETE, so a report's feedback goes with the aged request
-    /// and a younger request's stays. A practice request (<c>practice_of</c>) is a request and ages like any other.
-    /// config.config_threshold_overrides is configuration and is never aged.</para>
-    /// <para>config.investigation_notes and config.agent_environment_profiles get no retention pass: a person writes or
-    /// approves them, so they are configuration, and a note already carries its own <c>expires_at</c>, past which no brief
-    /// states it.</para>
+    /// config.investigation_requests and config.investigation_journal (#5632) keep their rows a year, like
+    /// <see cref="PlanForceLedgerRetentionDays"/>, because they record what an agent was asked and answered.
+    /// <para>config.investigation_feedback (V191, #5909) needs no pass: its <c>ON DELETE CASCADE</c> from the request does it.
+    /// A practice request (<c>practice_of</c>) ages like any other. config.config_threshold_overrides is configuration and never
+    /// ages.</para>
+    /// <para>config.investigation_notes and config.agent_environment_profiles get no pass: they are configuration, and a note
+    /// carries its own <c>expires_at</c>.</para>
     /// </summary>
     internal const int InvestigationRetentionDays = 365;
 
@@ -332,13 +254,11 @@ public static class DarlingRetention
     internal const string ClearInvestigationBriefSql =
         "UPDATE config.investigation_requests SET brief = NULL WHERE brief IS NOT NULL AND opened_at < $1";
 
-    /// <summary>The evidence rows of a request (config.investigation_evidence, V193, #5997) are cleared with its brief, at
-    /// <see cref="InvestigationBriefRetentionDays"/>, and the rest of the request keeps <see cref="InvestigationRetentionDays"/>.
-    /// A request that is still open or claimed keeps its evidence however old (<see cref="FinishedInvestigationStates"/>, the
-    /// request purge's own filter): an agent may still be reading it. Evidence also goes with its request at the year
-    /// (<c>ON DELETE CASCADE</c>). The delete is capped at <see cref="InvestigationEvidenceBatchRows"/> rows a statement and
-    /// the drain loop repeats it until a statement deletes nothing. Compile-time constant, never user input; <c>$1</c> is the
-    /// cutoff.</summary>
+    /// <summary>The evidence rows of a request (config.investigation_evidence, V193, #5997) are cleared with its brief at
+    /// <see cref="InvestigationBriefRetentionDays"/>, and the request keeps <see cref="InvestigationRetentionDays"/>. A request
+    /// still open or claimed keeps its evidence (<see cref="FinishedInvestigationStates"/>), since an agent may be reading it.
+    /// Evidence also goes with its request at the year (<c>ON DELETE CASCADE</c>). The delete is capped at
+    /// <see cref="InvestigationEvidenceBatchRows"/> rows a statement and the drain loop repeats it. <c>$1</c> is the cutoff.</summary>
     internal static readonly string ClearInvestigationEvidenceSql =
         "DELETE FROM config.investigation_evidence WHERE evidence_id IN ("
         + "SELECT e.evidence_id FROM config.investigation_evidence AS e "
@@ -359,9 +279,9 @@ public static class DarlingRetention
         "DELETE FROM config.investigation_signature_days WHERE day < $1::date";
 
     /// <summary>
-    /// The planned change windows (config.investigation_change_windows, V318, #9485) a request still points at are never deleted, so a window
-    /// ages out no earlier than the requests it held. A window goes when it ended before the cutoff (<c>$1</c>, the same year as the requests)
-    /// and no request names it. A request that is still open or claimed is kept by the request purge, and so keeps its window here.
+    /// The planned change windows (config.investigation_change_windows, V318, #9485) a request still points at are never deleted.
+    /// A window goes when it ended before the cutoff (<c>$1</c>) and no request names it. A request still open or claimed is
+    /// kept by the request purge, and so keeps its window.
     /// </summary>
     internal const string PurgeInvestigationChangeWindowsSql =
         "DELETE FROM config.investigation_change_windows AS w WHERE w.ends_at < $1 "

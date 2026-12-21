@@ -14,11 +14,10 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>The password key the store currently publishes.</summary>
 public sealed record PublishedKey(string KeyId, byte[] Spki);
 
-/// <summary>What the service found about its password key at start: the key file, and the key the store publishes.
-/// <see cref="FromSetting"/> is true when the key came from the <c>passwordKey</c> setting instead of the key file; the
-/// file fields then describe that key, and <see cref="FoundAfterOpenDirectory"/> is ignored. <see cref="KeyFolder"/> is the folder the
-/// service looked in, and <see cref="InContainer"/> says whether it runs in the container (#9750): only there is that folder a volume,
-/// so only there do the reasons say "volume".</summary>
+/// <summary>What the service found about its password key at start: the key file and the key the store publishes.
+/// <see cref="FromSetting"/> is true when the key came from the <c>passwordKey</c> setting, and the file fields then
+/// describe that key and <see cref="FoundAfterOpenDirectory"/> is ignored. <see cref="KeyFolder"/> is the folder looked in.
+/// <see cref="InContainer"/> (#9750) makes the reasons say "volume", since only there is the folder one.</summary>
 public sealed record PasswordKeyFacts(
     bool FilePresent, bool FileUntrusted, string? FileRefusal, byte[]? FileSpki,
     bool FoundAfterOpenDirectory, PublishedKey? StoreCurrent, bool FileKeyRetiredInStore, bool FromSetting = false,
