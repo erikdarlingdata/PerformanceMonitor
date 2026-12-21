@@ -153,8 +153,9 @@ public sealed class McpToolGuideHeadsPlatformTests
     [
         ("get_fleet_overview", "One pre-banded card per server"),
         ("get_fleet_overview", "collector-health fields use a separate scan, not hours_back"),
-        ("get_fleet_overview", "HostStats (self-hosted PostgreSQL, system_stats) fills it"),
-        ("get_fleet_overview", "PostgreSQL buffer_pool_mb and threads are always null"),
+        ("get_fleet_overview", "HostStats (self-hosted PostgreSQL, system_stats) fills total_cpu_percent"),
+        ("get_fleet_overview", "else NoSourceForEngine (or plain RDS with no CPU run yet)"),
+        ("get_fleet_overview", "PostgreSQL buffer_pool_mb and threads are always null (no DMV equivalent), not a gap"),
         ("add_servers", "written to the shared central store immediately if new and reachable, no confirm step"),
         ("add_servers", "visible to every client"),
         ("add_servers", "one failed connection or a duplicate does not stop the rest"),
@@ -190,7 +191,7 @@ public sealed class McpToolGuideHeadsPlatformTests
     /// <summary>
     /// get_fleet_overview's exhaustive cpu_source enumeration (RingBuffer / PerformanceInsights / NotCollected /
     /// NoSourceForEngine, each with its own parenthetical) would blow the 620-char head budget on its own; the
-    /// head states the two outcomes that matter (a real gap vs. a structural null) and the full enumeration
+    /// head states the outcomes that matter (a real gap, a setup state, a missing source) and the full enumeration
     /// rides the tail verbatim, a get_tool_guide call away.
     /// </summary>
     [Fact]
