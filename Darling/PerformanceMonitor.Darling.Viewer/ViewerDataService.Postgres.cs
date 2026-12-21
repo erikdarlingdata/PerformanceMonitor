@@ -282,7 +282,30 @@ public sealed partial class ViewerDataService
     public Task<DarlingPgVacuumAdvice.Section> GetPgVacuumAdviceAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgVacuumAdvice.ReadAsync(
-            _dataSource, serverId, startUtc, endUtc, ct => DarlingPgVacuumAdvice.ReadEngineAsync(_dataSource, serverId, ct), null, cancellationToken);
+            _dataSource, serverId, startUtc, endUtc, ct => DarlingPgVacuumAdvice.ReadEngineAsync(_dataSource, serverId, ct),
+            (what, ex, readFailed) => LogSkippedVacuumSource(VacuumReadFailureGate, serverId, DateTime.UtcNow, what, ex, readFailed, ViewerLogger.Warn, ViewerLogger.Debug),
+            cancellationToken);
+
+    private static readonly VacuumReadFailureLogGate VacuumReadFailureGate = new();
+
+    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per <see cref="VacuumReadFailureLogGate.MinGap"/> and a debug line otherwise (#12514).</summary>
+    internal static void LogSkippedVacuumSource(
+        VacuumReadFailureLogGate gate, int serverId, DateTime nowUtc, string what, Exception ex, bool readFailed,
+        Action<string, string> warn, Action<string, string> debug)
+    {
+        if (!readFailed)
+        {
+            debug("Vacuum", $"{what}: {ex.Message}");
+        }
+        else if (gate.IsDue(serverId, nowUtc))
+        {
+            warn("Vacuum", $"{what} (server {serverId}), further failed reads for this server are not logged for a while: {ViewerRefreshFailure.Chain(ex)}");
+        }
+        else
+        {
+            debug("Vacuum", $"{what} (server {serverId}), failed read held back by the log gate: {ViewerRefreshFailure.Chain(ex)}");
+        }
+    }
 
     /// <summary>Vacuum tab, panel 3 — per-database transaction-ID and multixact freeze headroom.</summary>
     public Task<List<DarlingPgWraparoundReader.PgWraparoundRow>> GetPgWraparoundAsync(
