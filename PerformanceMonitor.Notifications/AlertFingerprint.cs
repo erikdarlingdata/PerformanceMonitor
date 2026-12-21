@@ -16,18 +16,11 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Computes the stable, machine-readable dedup fingerprint and the human-readable involved-objects
-/// list that ride on an <see cref="AlertIncident"/> (#1140). Downstream automation (e.g. a Logic App
-/// creating Azure DevOps tickets) matches on the fingerprint to collapse recurrences of the same
-/// incident instead of opening a new ticket each time.
-///
-/// <para>
-/// The fingerprint hashes only STABLE identity members — the involved objects (or a natural key like
-/// a query_hash / job name / mount point), scoped by server and incident type. Volatile per-sample
-/// values (wait time, durations, SPIDs, counts) are deliberately excluded so the same incident hashes
-/// identically across collection cycles. Reuses the SHA-256 idiom from
-/// <c>PerformanceMonitor.Analysis.InferenceEngine</c>.
-/// </para>
+/// Computes the stable, machine-readable dedup fingerprint and the human-readable involved-objects list that
+/// ride on an <see cref="AlertIncident"/> (#1140). Downstream automation matches on the fingerprint to
+/// collapse recurrences. It hashes only stable identity members (involved objects or a natural key, scoped by
+/// server and incident type), so volatile values (wait time, durations, SPIDs, counts) never change it.
+/// Reuses the SHA-256 idiom from <c>PerformanceMonitor.Analysis.InferenceEngine</c>.
 /// </summary>
 public static class AlertFingerprint
 {
@@ -45,10 +38,9 @@ public static class AlertFingerprint
     private static readonly Regex s_whitespace = new(@"\s+", RegexOptions.Compiled);
 
     /// <summary>
-    /// Builds an incident from the set of fully-qualified objects it involves. The fingerprint is a
-    /// hash over (serverName, incidentType, sorted-distinct-normalized objects); the returned
-    /// <see cref="AlertIncident.InvolvedObjects"/> preserves the original casing (deduped, ordered)
-    /// for display. Returns <c>null</c> when no usable object remains (caller emits no incident).
+    /// Builds an incident from the set of fully-qualified objects it involves. The fingerprint hashes
+    /// (serverName, incidentType, sorted-distinct-normalized objects). <see cref="AlertIncident.InvolvedObjects"/>
+    /// keeps the original casing for display. Returns <c>null</c> when no usable object remains.
     /// </summary>
     public static AlertIncident? ForObjects(
         string serverName,
@@ -81,9 +73,8 @@ public static class AlertFingerprint
 
     /// <summary>
     /// Builds an incident from a single natural key (a query_hash, job name, mount point, or a
-    /// "database:object_id" fallback) rather than an object set. The fingerprint hashes
-    /// (serverName, incidentType, normalized naturalKey); <paramref name="displayObjects"/> are
-    /// shown to the user but do NOT affect the key. Returns <c>null</c> when the key is blank.
+    /// "database:object_id" fallback). <paramref name="displayObjects"/> are shown but do not affect the key.
+    /// Returns <c>null</c> when the key is blank.
     /// </summary>
     public static AlertIncident? ForKey(
         string serverName,
@@ -108,20 +99,15 @@ public static class AlertFingerprint
     }
 
     /// <summary>
-    /// The server string to hash into a dedup key. It is <paramref name="serverName"/> unchanged EXCEPT when
-    /// another registration carries the same display name (<paramref name="nameIsShared"/>) and the server has
-    /// a store id: then it is <c>name#id</c>.
+    /// The server string to hash into a dedup key: <paramref name="serverName"/> unchanged, except when another
+    /// registration carries the same display name (<paramref name="nameIsShared"/>) and the server has a store
+    /// id, then <c>name#id</c>.
     ///
-    /// <para><b>Why only a shared name.</b> The display name is not unique: two databases registered with blank
-    /// names on one Azure SQL Database logical server both display as the host, and two registrations can be
-    /// typed with the same name. The same incident then hashed to the same key and a pager or webhook merged
-    /// two real incidents. A server whose name is unique is already distinct by name, and changing its key
-    /// would re-deliver every live incident on it and open a fresh PagerDuty incident, so its key stays
-    /// byte-identical, whether the name is blank-on-host, host-equal or typed.</para>
-    ///
-    /// <para><b>Stability.</b> The id is the deterministic store id (a hash of the canonical storage
-    /// identity), so a registration's key is the same across restarts. It changes when the server joins or
-    /// leaves a same-named group, which is exactly when its name becomes, or stops being, ambiguous.</para>
+    /// <para>The display name is not unique: two databases registered with blank names on one Azure SQL
+    /// Database logical server both display as the host, and two registrations can share a typed name. Their
+    /// incidents hashed to one key and a pager merged them. A unique name keeps its key byte-identical, because
+    /// changing it would re-deliver every live incident and open a fresh PagerDuty incident. The id is the
+    /// deterministic store id, so keys are stable across restarts.</para>
     /// </summary>
     public static string ServerIdentity(string serverName, int? serverId, bool nameIsShared) =>
         nameIsShared && serverId.HasValue
@@ -129,10 +115,8 @@ public static class AlertFingerprint
             : serverName;
 
     /// <summary>
-    /// The display names that more than one registration carries, compared ordinal (a name differing only by
-    /// case is a different name to every consumer of the key). The one helper both sides call over the same
-    /// population, so the alert path and the MCP <c>dedup_key</c> filter cannot disagree on which servers
-    /// get a suffix.
+    /// The display names that more than one registration carries, compared ordinal. The one helper both the
+    /// alert path and the MCP <c>dedup_key</c> filter call, so they cannot disagree on which servers get a suffix.
     /// </summary>
     public static IReadOnlySet<string> SharedDisplayNames(IEnumerable<string> displayNames)
     {
