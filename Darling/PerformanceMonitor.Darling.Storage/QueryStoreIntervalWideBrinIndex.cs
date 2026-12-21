@@ -14,70 +14,32 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// A BRIN index on <c>collect.query_store_interval_wide (collection_time)</c> (#4605), built in the
-/// background after the service is up rather than by a migration rung.
+/// A BRIN index on <c>collect.query_store_interval_wide (collection_time)</c> (#4605), built in the background after the
+/// service is up. Without it a Query Store panel over 12 hours or more reads the table on <c>collection_time</c> with a
+/// Parallel Seq Scan (24 h: 3.18M blocks, 98.8 s cold on a 28 GB store). With it, at <c>random_page_cost</c> 1.1, the same
+/// read is a Bitmap Heap Scan (24 h: 4.3 s). After a retention cycle freed pages are reused, BRIN ranges widen and old
+/// windows may fall back to a Seq Scan. Results stay exact. A periodic <c>REINDEX INDEX CONCURRENTLY</c> would fix that and is not done here.
 ///
-/// <para><b>Why the table needs it.</b> Nothing serves <c>collection_time</c> on this table: its only
-/// secondary index leads with <c>first_execution_time</c>. A Custom Views Query Store panel over 12 hours or
-/// more reads the table on <c>collection_time</c> and Parallel-Seq-Scans all of it. On a large production
-/// monitoring store (28 GB, 3.1 of the then 9-day horizon held) a 24-hour fleet panel read 3.18M blocks, 98.8 s cold. With
-/// the index, on the same store at <c>random_page_cost</c> 1.1, a warm Parallel Bitmap Heap Scan read 24 h in
-/// 4.3 s (1.14M blocks), 12 h in 1.6 s, 6 h in 0.8 s and 48 h in 9.2 s. Those figures are from a store still
-/// inside its first retention cycle. Once the 10-day purge runs (9 days before #5809), the freed early pages are reused by new
-/// rows, so BRIN ranges widen: windows ending now should stay selective, while historical windows lose
-/// selectivity and the plan may flip back to a Seq Scan for part of the cycle. Results stay exact and
-/// nothing is slower than without the index. If that matters, the remedy is a periodic
-/// <c>REINDEX INDEX CONCURRENTLY</c>, which this class does not do. (The hourly summarize of new ranges is
-/// <see cref="QueryStoreIntervalBrin"/>'s; it does not re-summarize a range that widened.)</para>
+/// <para><b>BRIN, not btree.</b> The writer's upsert rewrites <c>collection_time</c> on every update. A btree on it would make
+/// every update non-HOT (#4250). From PostgreSQL 16 an update stays HOT when only summarizing (BRIN) indexed columns change.
+/// Below 16 <see cref="Decide"/> skips the build.</para>
 ///
-/// <para><b>Why BRIN and not a btree.</b> The writer's upsert (<c>QueryStoreIntervalWide.cs</c>,
-/// <c>ON CONFLICT ... DO UPDATE SET collection_time = EXCLUDED.collection_time, ...</c>) rewrites
-/// <c>collection_time</c> on every update, and 99.9% of this table's updates are HOT (heap-only) today. Any
-/// btree on <c>collection_time</c>, or a covering <c>INCLUDE</c> of the measures, would make every one of them
-/// non-HOT: the regression class #4250 fixed. From PostgreSQL 16 an update stays HOT when the only indexed
-/// columns it changes are summarizing (BRIN) ones. Measured on that store in one rolled-back transaction:
-/// updating <c>collection_time</c> and <c>execution_count</c> on 20 rows was 20/20 HOT; the control, updating
-/// <c>first_execution_time</c> (btree-indexed) on 20 other rows, was 0/20. The column's physical correlation
-/// was 0.9998, which is what makes a BRIN selective: rows land in time order and an update rewrites the
-/// value to a newer time within the same neighbourhood.</para>
+/// <para><b>Not a migration rung.</b> <c>CREATE INDEX CONCURRENTLY</c> cannot run in a transaction (25001), and a plain build
+/// blocks the writer for the whole heap read (108 s at 25 GB). The ensure is idempotent and runs on every start.</para>
 ///
-/// <para><b>Below PostgreSQL 16 the index is not built.</b> Without summarizing-index HOT support the BRIN
-/// would make every upsert non-HOT, so <see cref="Decide"/> skips the build and the ensure logs why. A
-/// bring-your-own store on PostgreSQL 14 or 15 keeps today's plans and today's HOT rate.</para>
+/// <para><b>Hypertables are refused.</b> TimescaleDB refuses <c>CONCURRENTLY</c> on a hypertable, so the ensure skips with a warning.</para>
 ///
-/// <para><b>Why not a migration rung.</b> Migrations run in one transaction and block startup, and
-/// <c>CREATE INDEX CONCURRENTLY</c> cannot run inside a transaction (25001). A plain in-rung build would hold
-/// a lock that blocks the writer for the whole heap read: 108 s at 25 GB, minutes at a full 10 days. A
-/// background <c>CONCURRENTLY</c> build blocked no writes when measured. An applied rung also never
-/// changes, so the ensure is idempotent and runs on every start instead: a fresh store builds an empty
-/// table's index instantly and no table-creation change is needed.</para>
+/// <para><b>Autosummarize is off (#5594).</b> The autovacuum work item waits on the lock a running VACUUM holds and after
+/// <c>deadlock_timeout</c> cancels that VACUUM, so a big drain never finished vacuuming. Instead a VACUUM summarizes new
+/// ranges when it ends and <see cref="QueryStoreIntervalBrin.SummarizeNewRangesAsync"/> does so hourly. An unsummarized range is
+/// always scanned, so results stay correct. <see cref="QueryStoreIntervalBrin.TurnOffAutosummarizeAsync"/> turns it off on an older index.</para>
 ///
-/// <para><b>Hypertables are refused.</b> The table is a plain heap. TimescaleDB refuses <c>CONCURRENTLY</c>
-/// on a hypertable, so if the table is ever converted the ensure skips with a warning instead of failing
-/// or retrying.</para>
+/// <para><b>Start delay, validity read, build.</b> They are <see cref="QueryStoreBackgroundIndexes"/>'s: it waits
+/// <see cref="QueryStoreBackgroundIndexes.StartDelay"/> because a big store's IOPS are capped after a restart. One attempt is made per start.
+/// An interrupted build leaves an INVALID index that <c>IF NOT EXISTS</c> would keep, so the ensure drops it first.</para>
 ///
-/// <para><b>Autosummarize is off (#5594; #4862 turned it on).</b> <c>autosummarize = on</c> lets an autovacuum work item
-/// summarize each new block range, but the item waits for the table's <c>SHARE UPDATE EXCLUSIVE</c> lock, the one a
-/// running VACUUM holds, and after <c>deadlock_timeout</c> PostgreSQL cancels that VACUUM. After a big retention drain the
-/// table's vacuum was cancelled every couple of minutes and never finished. Off, a VACUUM summarizes new ranges when it
-/// ends and <see cref="QueryStoreIntervalBrin.SummarizeNewRangesAsync"/> summarizes hourly in between, without ever
-/// cancelling a vacuum. A range that is not summarized yet is always read by the scan, so results stay correct while the
-/// summary catches up; the index is 856 kB on that store. An index built with <c>on</c> by an earlier build is turned off
-/// by <see cref="QueryStoreIntervalBrin.TurnOffAutosummarizeAsync"/>.</para>
-///
-/// <para><b>The start delay, the validity read and the build.</b> They are
-/// <see cref="QueryStoreBackgroundIndexes"/>'s, shared with the btree #4952 adds: it waits
-/// <see cref="QueryStoreBackgroundIndexes.StartDelay"/> (20 minutes) first, because after an install or restart a
-/// big store's volume sits at its IOPS cap for about 15 minutes (cold cache, migrations, the retention purge, the
-/// continuous-aggregate refresh) and a full-heap read on top slows all of it. One attempt is made per service
-/// start; a failure or an interrupted build is retried at the next start. An interrupted <c>CONCURRENTLY</c> build
-/// leaves an INVALID index behind, which <c>IF NOT EXISTS</c> would silently keep, so the ensure reads validity
-/// first and drops an INVALID leftover before building.</para>
-///
-/// <para><b>Reads take the index only at a low <c>random_page_cost</c>.</b> At the default of 4 the planner
-/// still chooses the sequential scan for a 12-hour window even with this index present; at about 1.1 or
-/// lower it chooses a Bitmap Heap Scan over the BRIN. The managed store sets 1.1; a bring-your-own store
-/// on SSD needs its operator to.</para>
+/// <para><b>Reads use the index only at a low <c>random_page_cost</c>.</b> At the default of 4 the planner still picks the
+/// sequential scan. The managed store sets 1.1, a bring-your-own store on SSD needs its operator to.</para>
 /// </summary>
 public static class QueryStoreIntervalWideBrinIndex
 {
@@ -125,8 +87,7 @@ public static class QueryStoreIntervalWideBrinIndex
 
     /// <summary>
     /// The pure build-or-skip decision, <see cref="QueryStoreBackgroundIndexes.Decide"/> for this index. The version
-    /// check comes first: below 160000 a BRIN on <c>collection_time</c> makes every upsert non-HOT, whatever the table
-    /// is.
+    /// check comes first: below 160000 the BRIN makes every upsert non-HOT.
     /// </summary>
     public static BrinDecision Decide(int serverVersionNum, bool tableIsHypertable)
     {
