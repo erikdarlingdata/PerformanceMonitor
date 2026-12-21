@@ -12,11 +12,10 @@ using System.Globalization;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Validates the Settings window's two Client Timeouts boxes (#5640) as a PAIR, the twin of
-/// <see cref="RunnableQueueBarsInput"/>. The rules are the ones <c>AttentionEvaluator.ClampBars</c> applies when the
-/// engine reads the settings (each bar a whole number of at least 1, Critical never below Warning), but the window
-/// refuses a bad pair with a message instead of clamping it silently, so the stored bars are the bars the operator
-/// typed. Both bars change together or neither does. Pure, so the rules are testable without a WPF window.
+/// Validates the Settings window's two Client Timeouts boxes (#5640) as a PAIR, the twin of <see cref="RunnableQueueBarsInput"/>.
+/// The rules are those <c>AttentionEvaluator.ClampBars</c> applies (each bar a whole number of at least 1, Critical never below
+/// Warning), but the window refuses a bad pair with a message instead of clamping it, so the stored bars are the ones typed.
+/// Both bars change together or neither does. Pure, so the rules are testable without a WPF window.
 /// </summary>
 internal static class ClientTimeoutsBarsInput
 {

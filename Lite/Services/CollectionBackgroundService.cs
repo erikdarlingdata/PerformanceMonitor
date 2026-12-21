@@ -126,9 +126,8 @@ public class CollectionBackgroundService : BackgroundService
     private static readonly TimeSpan AnalysisUnwindGrace = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Bookkeeping for one in-flight analysis pass. A class, not a struct, so the loop can update
-    /// the report counters in place without a read-modify-write race against the completion
-    /// continuation (which only ever removes the whole entry).
+    /// Bookkeeping for one in-flight analysis pass. A class so the loop can update the report counters in place without a
+    /// read-modify-write race against the completion continuation, which only removes the whole entry.
     /// </summary>
     private sealed class AnalysisPassState
     {
@@ -197,9 +196,9 @@ public class CollectionBackgroundService : BackgroundService
     public DateTime? LastCollectionTime { get; private set; }
 
     /// <summary>
-    /// #8533: raised on the loop's own thread when a cycle starts and when it ends, after <see cref="IsCollecting"/> has changed
-    /// and, for a cycle that finished, after <see cref="LastCollectionTime"/> has. The status bar repaints its collection label
-    /// from it. A listener that throws is logged and does not reach the loop.
+    /// #8533: raised on the loop's thread when a cycle starts and when it ends, after <see cref="IsCollecting"/> changed and, for a finished
+    /// cycle, after <see cref="LastCollectionTime"/> did. The status bar repaints its collection label from it. A listener that throws is
+    /// logged and does not reach the loop.
     /// </summary>
     public event Action? CycleStateChanged;
 
@@ -244,10 +243,9 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #8533: one cycle's collector pass, between its two cycle signals. <see cref="IsCollecting"/> is true while
-    /// <paramref name="collect"/> runs. A pass that finishes sets <see cref="LastCollectionTime"/> before it clears
-    /// <see cref="IsCollecting"/>, so a listener to the cycle-end signal reads the new time. A pass that fails or is cancelled
-    /// clears <see cref="IsCollecting"/>, leaves the time as it was, and throws to the loop.
+    /// #8533: one cycle's collector pass, between its two cycle signals. <see cref="IsCollecting"/> is true while <paramref name="collect"/>
+    /// runs. A finished pass sets <see cref="LastCollectionTime"/> before it clears <see cref="IsCollecting"/>, so a cycle-end listener reads
+    /// the new time. A failed or cancelled pass clears <see cref="IsCollecting"/>, leaves the time, and throws to the loop.
     /// </summary>
     internal async Task RunCollectorPassAsync(Func<Task> collect)
     {
@@ -420,10 +418,9 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #5643: after the wait returns the next cycle's stamp, says so when slots were skipped: one Warning line and one
-    /// <c>collection_log</c> row per enabled server (<see cref="RemoteCollectorService.LogSkippedCycleAsync"/>). A cycle on
-    /// time, a stamp a hair off the grid and #4732's backward clock step skip nothing and say nothing. Nothing here throws
-    /// but a stop: a failed record is logged and the loop carries on.
+    /// #5643: after the wait returns the next cycle's stamp, says so when slots were skipped: one Warning line and one <c>collection_log</c>
+    /// row per enabled server (<see cref="RemoteCollectorService.LogSkippedCycleAsync"/>). A cycle on time, a stamp a hair off the grid and
+    /// #4732's backward clock step skip nothing and say nothing. Nothing here throws but a stop: a failed record is logged.
     /// </summary>
     internal async Task ReportSkippedSlotsAsync(DateTime previousCycleStart, DateTime nextCycleStart, TimeSpan cycleElapsed,
         TimeSpan waitElapsed, IReadOnlyList<CycleStep> steps, CancellationToken cancellationToken)
@@ -449,11 +446,10 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #5642: the pileup check's own loop. It waits <paramref name="interval"/>, runs one pass when
-    /// <paramref name="canRun"/> says the service may, and waits again; the pass is awaited before the next wait
-    /// starts, so passes never overlap. A pass that throws costs that pass (reported to <paramref name="onFault"/>),
-    /// never the loop. Only the stopping token ends it, and a stop during the wait or the pass leaves quietly.
-    /// Static, with the delay passed in, so a test drives it with a fake delay and no real waiting.
+    /// #5642: the pileup check's own loop. It waits <paramref name="interval"/>, runs one pass when <paramref name="canRun"/> says the service
+    /// may, and waits again. The pass is awaited before the next wait, so passes never overlap. A pass that throws costs that pass
+    /// (reported to <paramref name="onFault"/>), never the loop. Only the stopping token ends it. Static, with the delay passed in, so a test
+    /// uses a fake delay.
     /// </summary>
     internal static async Task RunPileupCadenceAsync(
         TimeSpan interval,
@@ -498,11 +494,10 @@ public class CollectionBackgroundService : BackgroundService
     internal sealed record HousekeepingLoop(string Name, IReadOnlyList<HousekeepingStep> Steps);
 
     /// <summary>
-    /// #5731: the three housekeeping loops. Maintenance runs archival, retention, the findings purge and the
-    /// dismissed-alert purge in that order, because archival and retention both delete or merge parquet files and must
-    /// not overlap, and the two purges follow archival (a size-triggered reset empties and restores the sidecar the
-    /// dismissed-alert purge trims). The Query Store backfill and the scheduled analysis each get a loop of their own, so
-    /// a long compaction does not hold either back; both carry their own per-server timeouts.
+    /// #5731: the three housekeeping loops. Maintenance runs archival, retention, the findings purge and the dismissed-alert purge in that
+    /// order: archival and retention both delete or merge parquet files and must not overlap, and the purges follow archival (a
+    /// size-triggered reset empties and restores the sidecar the dismissed-alert purge trims). The Query Store backfill and the scheduled
+    /// analysis each get their own loop, so a long compaction holds neither back. Both carry their own per-server timeouts.
     /// </summary>
     internal IReadOnlyList<HousekeepingLoop> BuildHousekeepingLoops() =>
     [
@@ -548,11 +543,10 @@ public class CollectionBackgroundService : BackgroundService
 
     /// <summary>
     /// #5731: starts one <see cref="RunPileupCadenceAsync"/> loop per entry of <paramref name="loops"/>, each ticking at
-    /// <paramref name="interval"/> behind the same gate and each running its steps in order. No loop ticks before
-    /// <paramref name="firstRound"/> completes. A step that throws costs that step for that tick
-    /// (<paramref name="onFault"/>), never the steps after it or the loop; only the stopping token ends a loop. The loops
-    /// are independent of each other and of the collection loop, which is the point: a step that takes minutes holds up
-    /// only its own loop. Static, with the delay passed in, so a test drives it with a fake delay and no real waiting.
+    /// <paramref name="interval"/> behind the same gate and running its steps in order. No loop ticks before <paramref name="firstRound"/>
+    /// completes. A step that throws costs that step for that tick (<paramref name="onFault"/>), never the steps after it or the loop.
+    /// Only the stopping token ends a loop. The loops are independent of each other and of the collection loop, so a step that takes minutes
+    /// holds up only its own loop. Static, with the delay passed in, so a test uses a fake delay.
     /// </summary>
     internal static Task[] StartHousekeepingLoops(
         IReadOnlyList<HousekeepingLoop> loops,
@@ -624,9 +618,8 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #5642: runs <paramref name="body"/> only when <paramref name="gate"/> is free, holding it until the body
-    /// leaves, and returns false without running when another call holds it. The pileup pass uses it so one pass
-    /// runs at a time however it is reached.
+    /// #5642: runs <paramref name="body"/> only when <paramref name="gate"/> is free, holding it until the body leaves, and returns false
+    /// without running when another call holds it. The pileup pass uses it so one pass runs at a time.
     /// </summary>
     internal static async Task<bool> RunExclusiveAsync(SemaphoreSlim gate, Func<Task> body)
     {
@@ -647,21 +640,16 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #4728: waits for the next slot on the collector grid and returns the logical start of the cycle to run.
-    /// The wait is normally one interval, and <paramref name="cycleStart"/> becomes the slot it waited for. After
-    /// the computer sleeps and resumes, though, the delay returns long after that slot, and handing the collectors
-    /// a slot from before the sleep would run every collector that was due then and run it again at the next slot
-    /// a minute later. When the delay returns a whole interval or more past its slot, the cycle starts at the
-    /// latest grid slot at or before now instead (the same arithmetic as Darling's ServedSlot): a slot missed
-    /// during a stall is skipped, not replayed (<see cref="CollectorCadence.NextDue"/>). #4732: a wall clock that
-    /// stepped backwards does not pause the loop or run a cycle twice. A cycle stamp more than one interval ahead of the
-    /// clock at the start of the wait is a step between waits: there is no wait and the cycle starts at the clock's reading.
-    /// A stamp up to one interval ahead (the delay returned a hair before its slot, or the clock stepped back by less than
-    /// an interval) keeps its grid slot, and the wait is one interval from now, never longer, so the next cycle is one
-    /// interval after the one that just ran instead of straight after it. A delay that returns more than one interval
-    /// behind the slot it waited for (<see cref="CollectorCadence.ClampDue"/>) is a step during the wait: that cycle starts
-    /// at the clock's reading too, so it runs once and the next one is a whole interval later. Static, with the clock
-    /// and the delay passed in, so a test drives this path with a fake clock and a fake delay.
+    /// #4728: waits for the next slot on the collector grid and returns the logical start of the cycle to run. Normally the wait is one
+    /// interval and <paramref name="cycleStart"/> becomes the slot it waited for. After the computer sleeps and resumes, the delay returns long
+    /// after that slot, and handing the collectors a pre-sleep slot would run every due collector twice. When the delay returns a whole interval
+    /// or more past its slot, the cycle starts at the latest grid slot at or before now (as Darling's ServedSlot): a slot missed during a
+    /// stall is skipped, not replayed (<see cref="CollectorCadence.NextDue"/>).
+    /// #4732: a wall clock that stepped backwards neither pauses the loop nor runs a cycle twice. A stamp more than one interval ahead of the
+    /// clock at the start of the wait is a step between waits: no wait, and the cycle starts at the clock's reading. A stamp up to one interval
+    /// ahead keeps its grid slot and the wait is one interval from now, never longer. A delay returning more than one interval behind its slot
+    /// (<see cref="CollectorCadence.ClampDue"/>) is a step during the wait: that cycle starts at the clock's reading, and the next is a whole
+    /// interval later. Static, with the clock and delay passed in, so a test uses a fake clock and delay.
     /// </summary>
     internal static async Task<DateTime> WaitForNextCycleAsync(
         DateTime cycleStart,
@@ -708,13 +696,11 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #4732: whether a housekeeping job (the Query Store backfill, archival, retention, the two cleanups and analysis)
-    /// that last ran at <paramref name="lastRunUtc"/> is due at <paramref name="nowUtc"/>. The jobs used to decide from
-    /// the elapsed time since their last run, so a wall clock that stepped backwards made it negative and each job waited
-    /// out the step. A last run ahead of the clock can only be that step (a run is stamped with the clock at the time it
-    /// runs), so it counts as due (<see cref="CollectorCadence.ClampDue"/>, the rule the collector schedule applies to
-    /// <c>lastRun + interval</c>). A last run in the past decides exactly as "the interval has elapsed" did. One function for
-    /// every job, with the clock passed in, so a test drives it without waiting.
+    /// #4732: whether a housekeeping job (the Query Store backfill, archival, retention, the two cleanups and analysis) that last ran at
+    /// <paramref name="lastRunUtc"/> is due at <paramref name="nowUtc"/>. Deciding from elapsed time goes negative when the wall clock steps
+    /// backwards and the job waits out the step. A last run ahead of the clock can only be that step, so it counts as due
+    /// (<see cref="CollectorCadence.ClampDue"/>, the rule the collector schedule applies to <c>lastRun + interval</c>). One function for every
+    /// job, with the clock passed in, so a test runs it without waiting.
     /// </summary>
     internal static bool HousekeepingIsDue(DateTime lastRunUtc, TimeSpan interval, DateTime nowUtc) =>
         CollectorCadence.IntervalElapsed(lastRunUtc, nowUtc, interval);
@@ -800,18 +786,15 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// How soon a time-due archival pass that skipped a unit of work retries (#5731). The pass skips a table, a
-    /// compaction group or a swap-journal replay when the store's write lock was not free within its budget; the
-    /// rows stay where they were, so waiting out the whole <see cref="ArchiveInterval"/> would leave them there for
-    /// an hour. Long enough that a retry does not hammer a lock a long read is holding.
+    /// How soon a time-due archival pass that skipped a unit of work retries (#5731). The pass skips a table, a compaction group or a
+    /// swap-journal replay when the write lock was not free within its budget, so waiting out <see cref="ArchiveInterval"/> would leave
+    /// the rows there for an hour. Long enough that a retry does not hammer a lock a long read is holding.
     /// </summary>
     internal static readonly TimeSpan ArchiveRetryDelay = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// The value <c>_lastArchiveTime</c> takes when an archival pass ends (#5731). A complete pass stamps the clock, so
-    /// the next one is a full <see cref="ArchiveInterval"/> away. An incomplete one stamps
-    /// <see cref="ArchiveRetryDelay"/> short of due: <see cref="HousekeepingIsDue"/> then reads it as due that long
-    /// from now, through the same rule every other job uses.
+    /// The value <c>_lastArchiveTime</c> takes when an archival pass ends (#5731). A complete pass stamps the clock. An incomplete one stamps
+    /// <see cref="ArchiveRetryDelay"/> short of due, so <see cref="HousekeepingIsDue"/> reads it as due that long from now.
     /// </summary>
     internal static DateTime ArchiveStampAfterRun(bool complete, DateTime nowUtc) =>
         complete ? nowUtc : nowUtc - (ArchiveInterval - ArchiveRetryDelay);
@@ -906,8 +889,8 @@ public class CollectionBackgroundService : BackgroundService
 
     /// <summary>
     /// #12229: once per start, reads the archive footer ranges and spans the first analysis comparison would read cold
-    /// (<see cref="ArchiveService.WarmArchiveReadsAsync"/>). It follows the first tick's archival and retention (#12240), so their changes to the
-    /// archive leave the step after this one nothing to repeat. The stop token ends it quietly and leaves the step to run again.
+    /// (<see cref="ArchiveService.WarmArchiveReadsAsync"/>). It follows the first tick's archival and retention (#12240), so their archive
+    /// changes leave the next step nothing to repeat. The stop token ends it quietly and leaves the step to run again.
     /// </summary>
     private async Task RunArchiveReadWarmOnceAsync(CancellationToken stoppingToken)
     {
@@ -930,9 +913,9 @@ public class CollectionBackgroundService : BackgroundService
     private bool _archiveReadWarmPending;
 
     /// <summary>
-    /// #12229: after retention, the last change in a tick that makes the spans cold, reads the archive footers and spans again when archival or retention
-    /// changed the archive (<c>_archiveReadWarmPending</c>) or the view generation differs from the last warm's (#12240), which also catches a
-    /// view rebuild outside this loop. A tick that changed nothing reads nothing. The stop token ends it quietly and leaves the warm due.
+    /// #12229: after retention, the last change in a tick that makes the spans cold, reads the archive footers and spans again when archival
+    /// or retention changed the archive (<c>_archiveReadWarmPending</c>) or the view generation differs from the last warm's (#12240), which
+    /// also catches a view rebuild outside this loop. A tick that changed nothing reads nothing. The stop token ends it and leaves the warm due.
     /// </summary>
     private async Task RunArchiveReadWarmAfterPassAsync(CancellationToken stoppingToken)
     {
@@ -954,13 +937,12 @@ public class CollectionBackgroundService : BackgroundService
         _archiveReadWarmPending || (_archiveReadWarmedGeneration is { } warmed && warmed != (_duckDb?.ArchiveViewGeneration ?? 0));
 
     /// <summary>
-    /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The
-    /// archive pass is first due an hour after start, and until it runs the plan-regression cost read uses raw rows. The housekeeping
-    /// loops wait for the first collection round to end and then one <see cref="HousekeepingInterval"/>, so the pass is never inside the first
-    /// collection cycle or ahead of the first window. A derived-file build reads one source on a private connection and takes no store lock. The
-    /// hot-day check and each hot-day build do take one hold of the store's read lock (#12219). The step shares the maintenance loop with archival and
-    /// retention so it never overlaps them, and takes the same per-folder gate as the hourly pass.
-    /// The stop token ends it quietly. A failed build is logged by the pass and left to the hourly pass, so the step is done either way.
+    /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The archive
+    /// pass is first due an hour after start, and until then the plan-regression cost read uses raw rows. The housekeeping loops wait for the
+    /// first collection round and then one <see cref="HousekeepingInterval"/>, so the pass never runs inside the first collection cycle. A
+    /// derived-file build reads one source on a private connection and takes no store lock, but the hot-day check and each hot-day build take
+    /// one hold of the store's read lock (#12219). The step shares the maintenance loop with archival and retention so it never overlaps them,
+    /// and takes the hourly pass's per-folder gate. The stop token ends it quietly. A failed build is logged and left to the hourly pass.
     /// </summary>
     private async Task RunQueryStoreDerivedStartupOnceAsync(CancellationToken stoppingToken)
     {
@@ -979,7 +961,7 @@ public class CollectionBackgroundService : BackgroundService
     /// <summary>
     /// #9994 part 2: folds the Query Store rows committed since the last refresh into the newest-row table every
     /// <see cref="QueryStoreIntervalNewest.RefreshInterval"/>. A write lock busy for the whole budget skips the tick without a stamp, so the
-    /// next tick retries. A failure is logged and the next tick retries too: a reader of a longer pending tail is slower, never wrong.
+    /// next tick retries. A failure is logged and the next tick retries: a reader of a longer pending tail is slower, never wrong.
     /// </summary>
     private async Task RunQueryStoreIntervalNewestIfDueAsync(CancellationToken stoppingToken)
     {
@@ -1055,16 +1037,10 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// Purges analysis findings past the shared retention horizon on a daily cadence.
-    /// FindingStore has always declared CleanupOldFindingsAsync, but nothing scheduled it,
-    /// so analysis_findings grew until a size-triggered ArchiveAllAndResetAsync incidentally
-    /// wiped the WHOLE DuckDB (losing ALL findings, not just aged ones — analysis_findings is
-    /// not in ArchiveService.ArchivableTables, so routine archival never touched it). This
-    /// reads that horizon from the one place it is named (<see cref="AnalysisRetentionDefaults"/>)
-    /// instead of a literal per site: the same rolling window the other editions intend, and the
-    /// one Darling's daily purge rides. Gated on _duckDb — the dependency the cleanup needs —
-    /// so it is independent of the parquet RetentionService. Never throws: logs and degrades
-    /// like the archival/retention ticks above.
+    /// Purges analysis findings past the shared retention horizon (<see cref="AnalysisRetentionDefaults"/>) on a daily cadence.
+    /// analysis_findings is not in ArchiveService.ArchivableTables, so routine archival never touches it, and only a size-triggered
+    /// ArchiveAllAndResetAsync wiped it (the WHOLE DuckDB, not just aged findings). Gated on _duckDb, so it is independent of the parquet
+    /// RetentionService. Never throws: logs and degrades like the archival/retention ticks.
     /// </summary>
     private async Task RunFindingsCleanupIfDueAsync()
     {
@@ -1094,8 +1070,8 @@ public class CollectionBackgroundService : BackgroundService
     private ObjectUsageChainBuilder? _objectUsageChainBuilder;
 
     /// <summary>
-    /// #9596: builds the chain of every database that is behind (a store from an earlier version backfills each database from its oldest stored
-    /// snapshot here, in the background, while <c>get_object_usage</c> folds), then purges chain rows past their horizon. Never throws: a
+    /// #9596: builds the chain of every database that is behind (a store from an earlier version backfills each database from its oldest
+    /// stored snapshot, in the background, while <c>get_object_usage</c> folds), then purges chain rows past their horizon. Never throws: a
     /// failed pass is logged and the next one retries.
     /// </summary>
     private async Task RunObjectUsageChainIfDueAsync(CancellationToken stoppingToken)
@@ -1145,11 +1121,11 @@ public class CollectionBackgroundService : BackgroundService
     internal TimeSpan ObjectUsageWarmBudgetPerServer { get; set; } = ObjectUsageWarmBudget;
 
     /// <summary>
-    /// #9885: parses each enabled server's stored Query Store statement texts into the object usage parse cache, once per server per start, after
-    /// the chain's first pass has ended (so the warm never competes with the first backfill) and only while the MCP server is on. It runs on this
-    /// housekeeping loop, so no reader waits for it, ends with the loop's stop token, stops a server's warm at its time budget, and writes one
-    /// Information line per server. A reader that arrives meanwhile is answered (the cache is thread-safe). Never throws apart from the stop:
-    /// a failed server is logged and not retried until the next start.
+    /// #9885: parses each enabled server's stored Query Store statement texts into the object usage parse cache, once per server per start,
+    /// after the chain's first pass has ended (so the warm never competes with the first backfill) and only while the MCP server is on.
+    /// It runs on this housekeeping loop so no reader waits for it, ends with the loop's stop token, stops a server's warm at its time budget,
+    /// and writes one Information line per server. A reader that arrives meanwhile is answered (the cache is thread-safe). Never throws apart
+    /// from the stop: a failed server is logged and not retried until the next start.
     /// </summary>
     private async Task RunObjectUsageWarmOnceAsync(CancellationToken stoppingToken)
     {
@@ -1225,14 +1201,10 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// Purges dismissed_archive_alerts rows past their retention horizon on a daily cadence. The
-    /// sidecar was the one table in Lite with NO purge path at all (#1651): it is INSERT-only, and
-    /// because it is in ArchiveService.PreservedConfigTables it is restored intact after the 512 MB
-    /// emergency reset that incidentally bounds everything else — so it grew for the life of the
-    /// install. It stays preserved (losing it resurrects every dismissal at once); this just gives it
-    /// the age horizon it never had. Kept a SEPARATE tick from the findings cleanup above rather than
-    /// folded into it so one purge failing cannot skip the other. Never throws: logs and degrades
-    /// like the archival/retention ticks.
+    /// Purges dismissed_archive_alerts rows past their retention horizon on a daily cadence (#1651). The table is INSERT-only and in
+    /// ArchiveService.PreservedConfigTables, so it is restored intact after the emergency reset (losing it resurrects every dismissal at once).
+    /// A SEPARATE tick from the findings cleanup so one purge failing cannot skip the other. Never throws: logs and degrades like the
+    /// archival/retention ticks.
     /// </summary>
     private async Task RunDismissedAlertsCleanupIfDueAsync()
     {
@@ -1250,9 +1222,8 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// The two daily purges, each in its own try so neither can skip the other or hold back the gate. The
-    /// dismissed-alerts gate advances as soon as that purge succeeds: a routine write-lock timeout in the
-    /// sightings purge (#5989) must not turn the daily sweep into a per-tick one.
+    /// The two daily purges, each in its own try so neither skips the other or holds back the gate. The dismissed-alerts gate advances as soon as
+    /// that purge succeeds: a routine write-lock timeout in the sightings purge (#5989) must not turn the daily sweep into a per-tick one.
     /// </summary>
     internal static async Task RunDismissedAlertsPurgesAsync(Func<Task> purgeDismissedAlerts, Func<Task> purgeSightings, Action advanceGate, ILogger? logger)
     {
@@ -1278,9 +1249,8 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// A failed daily purge. A write-lock timeout (#9196) is the routine outcome of a burst of reads holding the store, not a fault:
-    /// one Warning line that names the holder, as the neighbouring passes write it, with no stack and no Error. Anything else keeps
-    /// its Error with the exception.
+    /// A failed daily purge. A write-lock timeout (#9196) is the routine outcome of a burst of reads holding the store, not a fault: one Warning
+    /// line that names the holder, as the neighbouring passes write it, with no stack and no Error. Anything else keeps its Error with the exception.
     /// </summary>
     private static void LogPurgeFailure(ILogger? logger, Exception ex, string pass, string outcome)
     {
@@ -1294,36 +1264,25 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// Whether a finished analysis pass may route its findings to the notification channels: the master
-    /// alerts switch AND the analysis family toggle — the same AND'd idiom Lite's connection edge already
-    /// uses (<c>App.AlertsEnabled &amp;&amp; App.NotifyConnectionChanges</c>, MainWindow.xaml.cs) and the
-    /// Darling twin of DarlingWorker.ShouldNotifyAnalysisFindings. #3464: the family toggle alone decided
-    /// this on both SKUs, so an operator who flipped the master switch off still got analysis mail — the
-    /// measured Darling incident delivered 38 minutes into a fleet-wide mute, and Lite's copy of the gate
-    /// had the identical shape. The D0 split is unchanged: analysis still runs and persists regardless,
-    /// so the Recommendations tab keeps filling while the channels stay silent. Static and pure over the
-    /// live App statics so the truth table is testable without a background service.
+    /// Whether a finished analysis pass may route its findings to the notification channels: the master alerts switch AND the analysis family
+    /// toggle, the same AND'd idiom as Lite's connection edge (<c>App.AlertsEnabled &amp;&amp; App.NotifyConnectionChanges</c>, MainWindow.xaml.cs)
+    /// and the Darling twin DarlingWorker.ShouldNotifyAnalysisFindings (#3464). Analysis still runs and persists regardless, so the
+    /// Recommendations tab keeps filling while the channels stay silent. Static and pure over the live App statics, so the truth table is testable.
     /// </summary>
     internal static bool ShouldNotifyAnalysisFindings() =>
         App.AlertsEnabled && App.AnalysisNotificationsEnabled;
 
     /// <summary>
-    /// #3467: one same-statement-pileup evaluation per enabled server, per collection cycle — Lite's
-    /// twin of the Darling worker's EvaluateSameStatementPileupAsync. Reads the newest active-query
-    /// snapshot window (v_query_snapshots alone; the trigger must survive Query-Store-less
-    /// deployments, #2296), hands it to the shared detector, and routes any detection through the
-    /// SAME finding machinery the scheduled pass uses — mute-filter → materialize → drill-down →
-    /// persist → notify-if-delivering — so the finding inherits the mute registry, the occurrence
-    /// folding that makes episode two a recurrence on episode one's incident trail, notify_severity,
-    /// and the incident-keyed cooldown, and adds no delivery SEMANTICS of its own. It is a new delivery
-    /// call site, which is a different thing and is accounted for as one: the single NotifyAsync below
-    /// sits under the ShouldNotifyAnalysisFindings local, carries its own #3465 census entry (Inline),
-    /// and is pinned in both directions by AlertMasterSwitchSurfaceTests.
+    /// #3467: one same-statement-pileup evaluation per enabled server, per collection cycle, Lite's twin of the Darling worker's
+    /// EvaluateSameStatementPileupAsync. Reads the newest active-query snapshot window (v_query_snapshots alone, so the trigger survives
+    /// Query-Store-less deployments, #2296), hands it to the shared detector, and routes a detection through the same finding machinery as the
+    /// scheduled pass (mute-filter, materialize, drill-down, persist, notify-if-delivering), so the finding inherits the mute registry, occurrence
+    /// folding, notify_severity and the incident-keyed cooldown. The single NotifyAsync below sits under the ShouldNotifyAnalysisFindings
+    /// local, carries its own #3465 census entry (Inline), and is pinned in both directions by AlertMasterSwitchSurfaceTests.
     ///
-    /// <para>Production is gated by App.AnalysisEnabled (D0 — findings persist whatever the master
-    /// switch says); delivery alone rides ShouldNotifyAnalysisFindings (#3464). The whole sweep is
-    /// best-effort per cycle: a fault costs one log line and this cycle's evaluation, never the
-    /// collection loop — a live pileup is re-derived by the next cycle for as long as it lasts.</para>
+    /// <para>Production is gated by App.AnalysisEnabled (D0, findings persist whatever the master switch says), and delivery alone rides
+    /// ShouldNotifyAnalysisFindings (#3464). A fault costs one log line and this cycle's evaluation, never the collection loop: the next cycle
+    /// re-derives a live pileup.</para>
     /// </summary>
     private async Task RunPileupSweepAsync(CancellationToken stoppingToken)
     {
@@ -1446,10 +1405,8 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// Runs the triage engine for each enabled server on the independent
-    /// AnalysisIntervalMinutes cadence and persists findings to DuckDB. Production is
-    /// gated by App.AnalysisEnabled (default ON, D0); findings are only routed to the
-    /// notification channels when the master alerts switch AND
+    /// Runs the triage engine for each enabled server on the independent AnalysisIntervalMinutes cadence and persists findings to DuckDB.
+    /// Gated by App.AnalysisEnabled (default ON, D0). Findings reach the notification channels only when the master alerts switch AND
     /// App.AnalysisNotificationsEnabled are both on (#3464).
     /// </summary>
     private async Task RunAnalysisIfDueAsync(CancellationToken stoppingToken)
@@ -1645,12 +1602,10 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #2412: reports a server whose analysis pass is still in flight from an earlier cycle. The
-    /// in-flight guard is deliberately released only on true completion — that is what stops a hung
-    /// server piling up tasks — but it also means a pass that never completes leaves the marker set
-    /// for the life of the process, and every later cycle skipped that server with nothing said. A
-    /// cancellation raised at the budget clears the great majority of those; what remains is the
-    /// pass wedged where no token reaches, and this is what makes that visible instead of silent.
+    /// #2412: reports a server whose analysis pass is still in flight from an earlier cycle. The in-flight guard is released only on true
+    /// completion, which stops a hung server piling up tasks, but a pass that never completes leaves the marker set for the life of the
+    /// process and every later cycle skips that server silently. A cancellation at the budget clears most of those. This reports the pass
+    /// wedged where no token reaches.
     /// </summary>
     private void ReportStuckAnalysis(int serverId, string serverName, TimeSpan timeout)
     {

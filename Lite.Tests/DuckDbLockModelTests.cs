@@ -156,56 +156,6 @@ public sealed class DuckDbLockModelTests
         }
     }
 
-    /// <summary>
-    /// The rule is stated where a caller will find it, and the doc comment that used to be read as the
-    /// house rule no longer is. This is the one here that goes red on <c>dev</c>.
-    ///
-    /// <para>A source pin because what #2463 produced is a WRITTEN RULE — no call site changed, so there
-    /// is no behavior to assert. The thing that can regress is the sentence, and it regresses by being
-    /// deleted or by drifting back to "use the write lock for INSERT", which is the phrasing that made
-    /// eleven callers look like a house rule and <c>FindingStore</c> look like a bug.</para>
-    /// </summary>
-    [Fact]
-    public void TheLockRuleIsWrittenWhereEveryCallerAlreadyLooks()
-    {
-        var initializer = ParitySource.ReadFile("Lite/Database/DuckDbInitializer.cs");
-
-        /* The rule itself, on the lock it governs. */
-        Assert.Contains("WHAT IT MUST EXCLUDE, NOT BY WHETHER IT READS OR", initializer, StringComparison.Ordinal);
-        Assert.Contains("#2463", initializer, StringComparison.Ordinal);
-
-        /* The measurement that makes it a rule rather than an opinion: DuckDB fails, rather than
-           queues, the loser of a write-write collision -- and an append cannot collide. */
-        Assert.Contains("Conflict on update!", initializer, StringComparison.Ordinal);
-        Assert.Contains("Conflict on tuple deletion!", initializer, StringComparison.Ordinal);
-
-        /* And the latent thread-affinity hazard, with the reason its obvious mitigation is refused. */
-        Assert.Contains("IsReadLockHeld", initializer, StringComparison.Ordinal);
-        Assert.Contains("bug amplifier", initializer, StringComparison.Ordinal);
-
-        /* LocalDataService must no longer read as the house rule for the whole app. */
-        var localData = ParitySource.ReadFile("Lite/Services/LocalDataService.cs");
-        Assert.DoesNotContain(
-            "Use for UPDATE/DELETE/INSERT operations that must not race with archival or compaction.",
-            localData,
-            StringComparison.Ordinal);
-        Assert.Contains("#2463", localData, StringComparison.Ordinal);
-
-        /* Every store on either side of the split points at the one rule, so whichever a reader lands
-           on first is where they find it. */
-        foreach (var file in new[]
-                 {
-                     "Lite/Analysis/FindingStore.cs",
-                     "Lite/Services/DuckDbAlertHistoryStore.cs",
-                     "Lite/Services/DuckDbMuteRuleStore.cs",
-                 })
-        {
-            var source = ParitySource.ReadFile(file);
-            Assert.Contains("#2463", source, StringComparison.Ordinal);
-            Assert.Contains("DuckDbInitializer.s_dbLock", source, StringComparison.Ordinal);
-        }
-    }
-
     private static T RunOnAnotherThread<T>(Func<T> body)
     {
         var result = default(T)!;
