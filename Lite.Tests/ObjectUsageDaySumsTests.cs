@@ -13,7 +13,9 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -330,6 +332,331 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal(
             new[] { (_today.AddDays(-3), true), (_today.AddDays(-2), true), (_today.AddDays(-1), false) },
             catalog.ToArray());
+    }
+
+    /// <summary>Asks for the store's write lock from a thread of its own, as a housekeeping writer does, and returns why it did not get it, or null.</summary>
+    private Exception? WriterOutcome()
+    {
+        Exception? failure = null;
+        var writer = new Thread(() =>
+        {
+            try
+            {
+                using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(10)))
+                {
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }) { IsBackground = true };
+        writer.Start();
+        return writer.Join(TimeSpan.FromSeconds(60)) ? failure : new TimeoutException("the writer neither got the lock nor gave up");
+    }
+
+    /// <summary>
+    /// Pins the slicing: each built day runs its prepare, statements, modules, texts and catalog slices as five holds, and no hold is still
+    /// open when a step ends. The writer asks after the hold, so what fails on a build that holds across steps is the lock, and what fails on
+    /// a build that merges slices is the step count. A writer that asks during a hold is the next test.
+    /// </summary>
+    [Fact]
+    public async Task EachDayIsBuiltInFiveSlices_AndNoHoldOutlastsItsStep()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        /* The outcomes are checked after the build, since the builder's catch blocks swallow a failure thrown from the seam. */
+        var steps = new List<string>();
+        var writerFailures = new List<Exception>();
+        await ObjectUsageDaySums.BuildAsync(
+            _store, logger: null, maxDays: 2, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                steps.Add(step);
+                if (WriterOutcome() is { } failure)
+                {
+                    writerFailures.Add(failure);
+                }
+            });
+
+        Assert.Empty(writerFailures);
+        Assert.DoesNotContain("day unusable", steps);
+        Assert.Contains("server list", steps);
+        Assert.Contains("due scan", steps);
+        Assert.Equal(2, steps.Count(s => s == "day catalog"));
+        foreach (var slice in new[] { "day prepare", "day statements", "day modules", "day texts" })
+        {
+            Assert.Equal(2, steps.Count(s => s == slice));
+        }
+    }
+
+    /// <summary>
+    /// A poll clock that never times out: a writer asks again only when its wake is raised, as the builder's yield raises it. Once the
+    /// builder has yielded, <paramref name="onYield"/> runs before the writer's next ask, so that ask finds the lock free.
+    /// </summary>
+    private sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop) : IWritePollClock
+    {
+        public long NowTicks() => 0;
+
+        public void WaitForWakeOrTime(Task wake, TimeSpan duration)
+        {
+            Task.WaitAny(new[] { wake, stop }, TimeSpan.FromSeconds(30));
+            if (wake.IsCompleted && yielded())
+            {
+                onYield();
+            }
+        }
+    }
+
+    /// <summary>Another reader's hold and a writer on a thread of its own: the hold fails the writer's first ask, so the writer is polling.</summary>
+    private sealed class PollingWriterRig(DuckDbInitializer store)
+    {
+        private static readonly TimeSpan Hang = TimeSpan.FromSeconds(30);
+        private readonly ManualResetEventSlim _otherHeld = new(false);
+        private readonly ManualResetEventSlim _otherRelease = new(false);
+        private readonly ManualResetEventSlim _writerHeld = new(false);
+        private readonly TaskCompletionSource _stop = new();
+        private Thread? _otherReader;
+        private Thread? _writer;
+
+        internal Exception? WriterFailure { get; private set; }
+
+        internal Task Stop => _stop.Task;
+
+        internal void StartWriterBehindAnotherReader()
+        {
+            _otherReader = new Thread(() =>
+            {
+                using (store.AcquireReadLock())
+                {
+                    _otherHeld.Set();
+                    _otherRelease.Wait(Hang);
+                }
+            }) { IsBackground = true };
+            _otherReader.Start();
+            if (!_otherHeld.Wait(Hang))
+            {
+                throw new TimeoutException("the other reader never took the read lock");
+            }
+
+            _writer = new Thread(() =>
+            {
+                try
+                {
+                    using (store.AcquireWriteLock(Hang))
+                    {
+                        _writerHeld.Set();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriterFailure = ex;
+                }
+            }) { IsBackground = true };
+            _writer.Start();
+            TestWait.WaitUntil(() => store.PollingWriterCountForTests > 0, Hang, TimeSpan.FromMilliseconds(1), "the writer polling for the lock");
+        }
+
+        internal bool WriterHoldsTheLock() => _writerHeld.Wait(Hang);
+
+        internal void ReleaseOtherReader()
+        {
+            _otherRelease.Set();
+            _otherReader?.Join(Hang);
+        }
+
+        internal void Finish()
+        {
+            _stop.TrySetResult();
+            ReleaseOtherReader();
+            _writer?.Join(Hang);
+        }
+    }
+
+    /// <summary>
+    /// A writer already polling when a step's hold ends (held off by another reader until the builder's yield wakes it) takes the lock
+    /// before the builder's next hold begins. Without the yield nothing wakes the writer, so it is still polling at the next step.
+    /// </summary>
+    [Fact]
+    public async Task AWriterPollingWhenAStepEnds_GetsTheLockBeforeTheNextStep()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        var store = _store!;
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        store.NotesNoMeasuredReadHoldForTests = true;
+        var rig = new PollingWriterRig(store);
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 0, rig.ReleaseOtherReader, rig.Stop);
+        var yields = -1;
+        var heldBeforeNextStep = false;
+        try
+        {
+            await ObjectUsageDaySums.BuildAsync(
+                store, logger: null, maxDays: 1, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+                afterStep: step =>
+                {
+                    if (step == "server list")
+                    {
+                        rig.StartWriterBehindAnotherReader();
+                    }
+                    else if (step == "watermark")
+                    {
+                        yields = store.PollingWriterYieldCountForTests;
+                        heldBeforeNextStep = yields > 0 && rig.WriterHoldsTheLock();
+                    }
+                });
+        }
+        finally
+        {
+            rig.Finish();
+        }
+
+        Assert.Null(rig.WriterFailure);
+        Assert.True(yields > 0, "the builder did not yield to the writer that was polling when its step ended");
+        Assert.True(heldBeforeNextStep, "the writer did not hold the lock before the builder's next step");
+    }
+
+    [Fact]
+    public async Task ADayStoppedAfterItsFirstSums_HasNoCatalogRow_AndTheReadTakesItFromItsRows()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+
+        /* Newest first: the third day stops after its statements slice, so the two days before it are built and the third holds some sums and no catalog row. */
+        var statementSlices = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ObjectUsageDaySums.BuildAsync(
+            _store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                if (step == "day statements" && ++statementSlices == 3)
+                {
+                    throw new OperationCanceledException();
+                }
+            }));
+
+        var stoppedDay = _today.AddDays(-3);
+        long catalogRows;
+        long statementRows;
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            catalogRows = RowCount(c, "SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", stoppedDay);
+            statementRows = RowCount(c, "SELECT count(*) FROM object_usage_day_statements WHERE server_id = $1 AND day = CAST($2 AS DATE)", stoppedDay);
+        }
+
+        Assert.Equal(0L, catalogRows);
+        Assert.True(statementRows > 0, "the day stopped before its first sums were written, so the stop proves nothing");
+
+        var service = new LocalDataService(_store);
+        var start = _today.AddDays(-6).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)), DateOnly.FromDateTime(_today.AddDays(-1)) }, plan.SummedDays.OrderBy(d => d).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// A snapshot of a day arrives after the day's statements slice: the catalog slice finds rows that no longer match the first slice's
+    /// fingerprint, so the pass writes no catalog row and does not count the day, the reads take the day from its rows, and the next pass builds it.
+    /// </summary>
+    [Fact]
+    public async Task ADayWhoseRowsMovedAfterItsStatementsSlice_GetsNoCatalogRow_AndTheNextPassBuildsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await InitStoreAsync();
+        var store = _store!;
+        using (store.AcquireReadLock())
+        using (var c = store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+
+        /* Newest first: the first statements slice is the newest day's, and the late snapshot adds an execution count to one of its intervals. */
+        var movedDay = _today.AddDays(-1);
+        var moved = false;
+        var built = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 3, nowUtc: _today.AddHours(12), cancellationToken: ct,
+            afterStep: step =>
+            {
+                if (step == "day statements" && !moved)
+                {
+                    using (store.AcquireReadLock())
+                    using (var c = store.CreateConnection())
+                    {
+                        c.Open();
+                        Snapshot(c, movedDay.AddHours(3).AddMinutes(55), movedDay.AddHours(3), "Sales", 1, 103, 40, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+                    }
+
+                    moved = true;
+                }
+            });
+
+        Assert.True(moved, "the late snapshot was never written, so the pass proves nothing");
+        Assert.Equal(0L, CatalogRowsOf(movedDay));
+        Assert.Equal(2, built);
+
+        var service = new LocalDataService(store);
+        var start = _today.AddDays(-6).AddHours(12);
+        var expectedAfterFirstPass = new[] { DateOnly.FromDateTime(_today.AddDays(-3)), DateOnly.FromDateTime(_today.AddDays(-2)) };
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(expectedAfterFirstPass, plan.SummedDays.OrderBy(d => d).ToArray());
+        }
+
+        var rebuilt = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 1, nowUtc: _today.AddHours(12), cancellationToken: ct);
+        Assert.Equal(1, rebuilt);
+        Assert.Equal(1L, CatalogRowsOf(movedDay));
+
+        var expectedAfterSecondPass = new[] { DateOnly.FromDateTime(_today.AddDays(-3)), DateOnly.FromDateTime(_today.AddDays(-2)), DateOnly.FromDateTime(movedDay) };
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(expectedAfterSecondPass, plan.SummedDays.OrderBy(d => d).ToArray());
+        }
+    }
+
+    private long CatalogRowsOf(DateTime day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            return RowCount(c, "SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", day);
+        }
+    }
+
+    private static long RowCount(DuckDBConnection connection, string sql, DateTime day)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        command.Parameters.Add(new DuckDBParameter { Value = day });
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     [Fact]
