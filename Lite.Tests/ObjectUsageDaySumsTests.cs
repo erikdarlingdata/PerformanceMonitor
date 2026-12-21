@@ -1227,4 +1227,89 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             afterStep: step => quickTries += step == "day prepare" ? 1 : 0, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
         Assert.Equal(6, quickTries);
     }
+
+    /// <summary>Seeds one snapshot a day on the closed days <paramref name="from"/> to <paramref name="to"/> back, older than the recent days every pass rescans.</summary>
+    private async Task SeedOldDaysAsync(int from, int to)
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            for (var d = from; d <= to; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APassStoppedByItsBudget_LeavesItsUntriedOldDays_ForTheResumedPassToBuild()
+    {
+        const int Oldest = 11;
+        var oldDays = Oldest - ObjectUsageDaySums.RecentDays;
+        await SeedOldDaysAsync(from: ObjectUsageDaySums.RecentDays + 1, to: Oldest);
+        var store = _store!;
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+
+        /* Every reading of the slow clock is past the budget: the pass tries its floor of days, newest first, and stops with the older days untried. */
+        var first = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
+            budget: TimeSpan.FromSeconds(20), time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, first);
+
+        /* The newest built day loses its catalog row. A pass that rescans from the floor finds it due again, and the resumed pass reads only the days the first one left. */
+        var newest = _today.AddDays(-(ObjectUsageDaySums.RecentDays + 1));
+        using (store.AcquireReadLock())
+        using (var c = store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "DELETE FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, newest);
+        }
+
+        var second = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct);
+        Assert.Equal(oldDays - ObjectUsageDaySums.BudgetFloorTries, second);
+        Assert.Equal(0L, CatalogRowsOf(newest));
+        for (var d = ObjectUsageDaySums.RecentDays + 2; d <= Oldest; d++)
+        {
+            Assert.Equal(1L, CatalogRowsOf(_today.AddDays(-d)));
+        }
+    }
+
+    [Fact]
+    public async Task AnOldDayLeftUncatalogedByAMovedArchiveViewGeneration_IsBuiltByTheNextPass_BesideTheDaysTheCapLeft()
+    {
+        const int Oldest = 8;
+        await SeedOldDaysAsync(from: ObjectUsageDaySums.RecentDays + 1, to: Oldest);
+        var store = _store!;
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+        var bumped = false;
+
+        /* The generation moves after the newest old day's statements slice, so its catalog slice writes no row, and the cap ends the pass after two tries. */
+        var first = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 2, nowUtc: now, cancellationToken: ct,
+            afterStep: step =>
+            {
+                if (step == "day statements" && !bumped)
+                {
+                    store.BumpArchiveViewGeneration();
+                    bumped = true;
+                }
+            });
+        Assert.True(bumped, "the generation never moved, so the pass proves nothing");
+        Assert.Equal(1, first);
+
+        var uncataloged = _today.AddDays(-(ObjectUsageDaySums.RecentDays + 1));
+        Assert.Equal(0L, CatalogRowsOf(uncataloged));
+
+        var second = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct);
+        Assert.Equal(Oldest - ObjectUsageDaySums.RecentDays - first, second);
+        for (var d = ObjectUsageDaySums.RecentDays + 1; d <= Oldest; d++)
+        {
+            Assert.Equal(1L, CatalogRowsOf(_today.AddDays(-d)));
+        }
+    }
 }
