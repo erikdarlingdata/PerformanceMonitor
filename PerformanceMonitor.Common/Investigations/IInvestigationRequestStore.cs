@@ -15,9 +15,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The store operations of Level 1 investigations (#5632 Phase A), as one contract each product's store implements (#5820):
-/// Darling's PostgreSQL <c>InvestigationRequestStore</c> and, later, Lite's DuckDB store. Every time is UTC. Each store
-/// documents how it keeps the open-or-join, claim and submit rules atomic.
+/// The store operations of Level 1 investigations (#5632, #5820), one contract for Darling's PostgreSQL
+/// <c>InvestigationRequestStore</c> and Lite's DuckDB store. Every time is UTC. Each store documents how it keeps
+/// the open-or-join, claim and submit rules atomic.
 /// </summary>
 public interface IInvestigationRequestStore
 {

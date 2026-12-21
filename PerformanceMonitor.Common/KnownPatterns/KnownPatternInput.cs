@@ -11,9 +11,9 @@ using System;
 namespace PerformanceMonitor.Common.KnownPatterns;
 
 /// <summary>
-/// #6334: what a writer sends to add or change a known-pattern entry, and the one place its rules are checked, so the web editor, the
-/// Viewer and the store's functions refuse the same things in the same words. <see cref="Validate"/> returns the reason a write is
-/// refused, or null; <see cref="Normalize"/> trims text, turns blank metric and zone into NULL (any / UTC) and fills the default window.
+/// #6334: what a writer sends to add or change a known-pattern entry, and the one place its rules are checked, so the web editor,
+/// the Viewer and the store's functions refuse the same things in the same words. <see cref="Validate"/> returns the reason a
+/// write is refused, or null. <see cref="Normalize"/> trims text, turns blank metric and zone into NULL and fills the default window.
 /// </summary>
 public sealed record KnownPatternInput(
     int? ServerId,

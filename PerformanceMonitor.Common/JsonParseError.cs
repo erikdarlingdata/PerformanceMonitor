@@ -15,8 +15,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// #9245: the text a person sees when JSON they entered or sent does not parse. System.Text.Json's own message quotes the
-/// input from the bad token to the end of the input, and a server list, a settings body or a webhook
-/// header can hold a password or a token there. So the answer names where the JSON broke and nothing from the input.
+/// input from the bad token to the end, and a server list, a settings body or a webhook header can hold a password or a token
+/// there. So the answer names where the JSON broke and nothing from the input.
 /// </summary>
 public static class JsonParseError
 {
@@ -41,7 +41,7 @@ public static class JsonParseError
     /// decodes a string only when it is read, so a repeated key or a lone surrogate escape (<c>\ud800</c>) passes the parse and
     /// throws on the first read, as an <see cref="ArgumentException"/> or an <see cref="InvalidOperationException"/>, never a
     /// <see cref="JsonException"/>. True for those two: a caller that reads agent-supplied JSON catches them
-    /// (<c>catch (Exception ex) when (JsonParseError.IsLazyReadFault(ex))</c>) and answers with a message, not a tool error.
+    /// (<c>catch (Exception ex) when (JsonParseError.IsLazyReadFault(ex))</c>) and answers with a message.
     /// </summary>
     public static bool IsLazyReadFault(Exception ex) => ex is ArgumentException or InvalidOperationException;
 
@@ -52,8 +52,8 @@ public static class JsonParseError
 
     /// <summary>
     /// Reads every property and every string under <paramref name="node"/> now, so a repeated key or a lone surrogate escape
-    /// (#11338) shows here and nowhere later. Returns <see cref="LazyReadReason"/>'s sentence for the first one found, or null when
-    /// the whole tree reads. A caller that stores, measures or walks the node afterwards calls this first.
+    /// (#11338) shows here. Returns <see cref="LazyReadReason"/>'s sentence for the first one found, or null when the whole
+    /// tree reads. A caller that stores, measures or walks the node afterwards calls this first.
     /// </summary>
     public static string? UnreadableReason(JsonNode? node)
     {

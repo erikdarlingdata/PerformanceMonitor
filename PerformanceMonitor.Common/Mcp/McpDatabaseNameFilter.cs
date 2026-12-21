@@ -19,11 +19,11 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Reads, for one call, the stored database names of the server the call names that equal the given name ignoring letter case: the
-/// newest list's, plus the given spelling itself when the host finds it on an earlier list in its look-back. Null when there is nothing to
-/// resolve against (the server does not resolve, or the store holds no database list for it): the call then runs with the name as
-/// given and says nothing about it. An empty list means the server has a list and no such name is on it. The answer carries the
-/// time the newest list was taken, so what the filter tells the caller about that list is dated.
+/// Reads, for one call, the stored database names of the server the call names that equal the given name ignoring letter case:
+/// the newest list's, plus the given spelling itself when the host finds it on an earlier list in its look-back. Null when there
+/// is nothing to resolve against (the server does not resolve, or the store holds no database list for it): the call then runs
+/// with the name as given. An empty list means the server has a list and no such name is on it. The answer carries the time the
+/// newest list was taken, so what the filter tells the caller about that list is dated.
 /// </summary>
 /// <param name="services">The request's services.</param>
 /// <param name="serverName">The call's <c>server_name</c>, or null when it sent none.</param>

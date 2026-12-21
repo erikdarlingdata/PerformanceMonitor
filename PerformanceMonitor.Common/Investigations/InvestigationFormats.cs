@@ -5,10 +5,10 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The format numbers of Level 1 investigations (#5632 Phase A, plan section 7): the shape of the brief Darling composes
+/// The format numbers of Level 1 investigations (#5632): the shape of the brief Darling composes
 /// (<see cref="BriefFormat"/>) and the report shapes it accepts back (<see cref="AcceptedReportFormats"/>). Claim and submit
-/// check the report format first, before any store work, so an agent built for another shape is told plainly which one this
-/// Darling speaks. When a format 2 exists, the previous format stays accepted for at least one minor release after it.
+/// check the report format before any store work, so an agent built for another shape is told which one this Darling speaks.
+/// When a format 2 exists, the previous format stays accepted for at least one minor release.
 /// </summary>
 public static class InvestigationFormats
 {

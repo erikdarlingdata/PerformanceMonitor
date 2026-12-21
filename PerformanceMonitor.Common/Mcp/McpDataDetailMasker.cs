@@ -21,17 +21,15 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Applies <c>mcp.dataDetail</c> (#5632) to what the MCP tools hand out: the field table is
-/// <see cref="McpDataDetailKeys"/>. It runs on a tool's answer (<see cref="McpDataDetailFilter"/>), on the
-/// investigation brief, and on the earlier reports a brief carries (<see cref="MaskJson(string, McpDataDetail, bool)"/>
-/// with <c>freeText</c>); never inside a reader, so every reader keeps returning what it read.
+/// Applies <c>mcp.dataDetail</c> (#5632) to what the MCP tools hand out, by the field table <see cref="McpDataDetailKeys"/>. It
+/// runs on a tool's answer (<see cref="McpDataDetailFilter"/>), on the investigation brief, and on the earlier reports a brief
+/// carries (<see cref="MaskJson(string, McpDataDetail, bool)"/> with <c>freeText</c>), never inside a reader.
 /// <list type="bullet">
 /// <item>JSON is walked by <c>SensitiveStatements.JsonCore</c>, keyed: a value is masked by its key's class, or by its
 /// context label's class (<c>{"label": "Query", "value": ...}</c>).</item>
-/// <item>Any value that is XML is masked by shape whatever its key: a showplan is withheld under
-/// <c>metadataOnly</c> and has its values replaced under <c>maskLiterals</c>; a deadlock or blocked-process report
-/// keeps its shape, with its input buffers and frames masked as statements and its logins and hosts masked as
-/// identities.</item>
+/// <item>Any value that is XML is masked by shape whatever its key: a showplan is withheld under <c>metadataOnly</c> and has its
+/// values replaced under <c>maskLiterals</c>. A deadlock or blocked-process report keeps its shape, with input buffers and
+/// frames masked as statements and logins and hosts masked as identities.</item>
 /// <item>A whole answer that is not JSON is error text.</item>
 /// <item>Under <see cref="McpDataDetail.MetadataOnly"/> a login or host becomes <c>login#</c> or <c>host#</c> plus 8 hex
 /// characters of a keyed hash of its name (<see cref="PseudonymKey"/>), the same in every answer from one store (#6066). With no
@@ -70,10 +68,9 @@ public sealed class McpDataDetailMasker
     /// #11269: this answer's masker, told that the tool that built the answer already masked the values under
     /// <paramref name="keys"/> by its own rule, inside the top-level properties named in <paramref name="underTopLevelKeys"/>
     /// (a stored brief, the reports, the journal). <see cref="Answer(string)"/> keeps those keys inside those subtrees only.
-    /// The host filter masks every answer by key and <c>text</c> is a statement key, so a correction's or a note's <c>text</c>,
-    /// which <see cref="FreeProse"/> already masked as a sentence, would be masked a second time as SQL and <c>session's</c> would
-    /// turn into <c>session'?'</c> again. Every other value of the answer, a <c>text</c> the tool did not mask (a person's
-    /// words in <c>person_requests</c>) included, is judged by the table.
+    /// The host filter masks by key and <c>text</c> is a statement key, so a <c>text</c> that <see cref="FreeProse"/> already masked
+    /// as a sentence would be masked again as SQL and <c>session's</c> would turn into <c>session'?'</c>. Every other value,
+    /// a <c>text</c> the tool did not mask (<c>person_requests</c>) included, is judged by the table.
     /// </summary>
     public McpDataDetailMasker KeepingSelfMasked(IEnumerable<string> keys, IEnumerable<string> underTopLevelKeys)
     {
@@ -84,19 +81,17 @@ public sealed class McpDataDetailMasker
 
     /// <summary>
     /// One answer's masker at <paramref name="mode"/>, with no pseudonym key: under <c>metadataOnly</c> a login or host is
-    /// numbered per answer (<c>login#1</c>), the numbering used when a store's key is not available (#6066). For
-    /// <c>full</c> and <c>maskLiterals</c>, which keep logins and hosts, this is the whole API; every <c>metadataOnly</c>
-    /// call site passes the store's key through <see cref="ForAnswer(McpDataDetail, PseudonymKey?)"/>.
+    /// numbered per answer (<c>login#1</c>, #6066). For <c>full</c> and <c>maskLiterals</c>, which keep logins and hosts, this is
+    /// the whole API. Every <c>metadataOnly</c> call site passes the store's key through <see cref="ForAnswer(McpDataDetail, PseudonymKey?)"/>.
     /// </summary>
     public static McpDataDetailMasker ForAnswer(McpDataDetail mode) => ForAnswer(mode, null);
 
     /// <summary>
-    /// One answer's masker at <paramref name="mode"/> (#5632, #6066): every field, JSON document and free text it masks shares
-    /// one set of pseudonyms. Under <c>metadataOnly</c> with a <paramref name="key"/>, a login is
-    /// <c>login#</c> plus 8 hex from the key's keyed hash of its name, the same in every answer from one store; two different
-    /// names that hash to one pseudonym in this answer get a <c>-2</c>, <c>-3</c> suffix, so they never share one. With no
-    /// key (not read yet, or the read failed) the numbering is per answer, <c>login#1</c>, which hides every name too.
-    /// Make one per answer (a tool's result, a brief); never share one across answers.
+    /// One answer's masker at <paramref name="mode"/> (#5632, #6066): every field, JSON document and free text it masks shares one
+    /// set of pseudonyms. Under <c>metadataOnly</c> with a <paramref name="key"/>, a login is <c>login#</c> plus 8 hex from the
+    /// key's keyed hash of its name, the same in every answer from one store. Two names that hash to one pseudonym in this answer
+    /// get a <c>-2</c>, <c>-3</c> suffix. With no key (not read yet, or the read failed) the numbering is per answer,
+    /// <c>login#1</c>, which hides every name too. Make one per answer, never share one across answers.
     /// </summary>
     public static McpDataDetailMasker ForAnswer(McpDataDetail mode, PseudonymKey? key)
     {
@@ -107,8 +102,8 @@ public sealed class McpDataDetailMasker
     /// <summary>
     /// Masks <paramref name="output"/> (a tool's answer, a brief, or an earlier report) at <paramref name="mode"/>.
     /// Under <see cref="McpDataDetail.Full"/>, and whenever nothing changes, the SAME instance comes back.
-    /// <paramref name="freeText"/> is for text a person or an agent wrote (an earlier report composed into a later
-    /// brief): every string the table does not list has its literals replaced too, under both masked levels.
+    /// <paramref name="freeText"/> is for text a person or an agent wrote (an earlier report composed into a later brief): every
+    /// string the table does not list has its literals replaced too, under both masked levels.
     /// </summary>
     public static string MaskJson(string output, McpDataDetail mode, bool freeText = false, PseudonymKey? key = null) =>
         ForAnswer(mode, key).Json(output, freeText);
@@ -130,13 +125,12 @@ public sealed class McpDataDetailMasker
     }
 
     /// <summary>
-    /// A tool's whole JSON answer, as the host filter masks it (#5632 Phase A, L8 ruling). The status envelope's
-    /// <c>message</c> (the top-level <c>message</c> of an object that also carries a top-level string <c>status</c>) is
-    /// Darling's own sentence the operator must read: a <c>precondition</c> names the fix, an <c>unavailable</c> says
-    /// what is missing. It is masked as free text under both levels (its literals and digits replaced) and never
-    /// withheld; under <c>metadataOnly</c> the logins and client hosts it quotes are also numbered
-    /// (<see cref="NumberEnvelopeNames"/>). Every other field, a <c>message</c> key inside a result row included, is masked by
-    /// <see cref="Json(string, bool)"/> as before. The SAME instance when nothing changed.
+    /// A tool's whole JSON answer, as the host filter masks it (#5632). The status envelope's <c>message</c> (the top-level
+    /// <c>message</c> of an object that also carries a top-level string <c>status</c>) is Darling's own sentence the operator must
+    /// read: a <c>precondition</c> names the fix, an <c>unavailable</c> says what is missing. It is masked as free text under both
+    /// levels (literals and digits replaced) and never withheld. Under <c>metadataOnly</c> the logins and client hosts it quotes
+    /// are also numbered (<see cref="NumberEnvelopeNames"/>). Every other field, a <c>message</c> key inside a result row
+    /// included, is masked by <see cref="Json(string, bool)"/>. The SAME instance when nothing changed.
     /// </summary>
     public string Answer(string output)
     {
@@ -160,9 +154,9 @@ public sealed class McpDataDetailMasker
 
     /// <summary>
     /// #11269: <see cref="Answer(string)"/> for a masker told <see cref="KeepingSelfMasked"/>. The subtrees the tool masked itself
-    /// are lifted out (a JSON null keeps each key in its place), the rest of the answer is masked by the table with no key kept,
-    /// and each subtree is masked with its self-masked keys kept and put back. Both passes share this masker's pseudonyms. An
-    /// answer that is not a JSON object, or has none of the subtrees, is masked by the table throughout.
+    /// are lifted out (a JSON null keeps each key in its place), the rest is masked by the table with no key kept, and each subtree
+    /// is masked with its self-masked keys kept and put back. Both passes share this masker's pseudonyms. An answer that is not a
+    /// JSON object, or has none of the subtrees, is masked by the table throughout.
     /// </summary>
     private string AnswerKeepingSelfMasked(string output)
     {
@@ -217,14 +211,14 @@ public sealed class McpDataDetailMasker
     }
 
     /// <summary>
-    /// Under <c>metadataOnly</c>, the logins and client hosts a status sentence quotes, pseudonymised like every
-    /// other login and host of this answer (#5632 review L5, #6066). <see cref="MaskLiterals"/> keeps double-quoted and bracketed
-    /// text as identifiers, and a <c>precondition</c> sentence appends the monitored server's own words (SQL Server 916:
-    /// <c>The server principal "DOMAIN\login" is not able to access the database "db"</c>; PostgreSQL:
+    /// Under <c>metadataOnly</c>, the logins and client hosts a status sentence quotes, pseudonymised like every other login and
+    /// host of this answer (#5632, #6066). <see cref="MaskLiterals"/> keeps double-quoted and bracketed text as identifiers, and a
+    /// <c>precondition</c> sentence appends the monitored server's own words (SQL Server 916:
+    /// <c>The server principal "DOMAIN\login" is not able to access the database "db"</c>, PostgreSQL:
     /// <c>... for user "monitor"</c>), so the double-quoted name after <c>principal</c>, <c>user</c>, <c>login</c> or
     /// <c>role</c> becomes a login number and a <c>[CLIENT: ...]</c> address a host number. A PostgreSQL predefined role
     /// (<c>pg_</c> prefix, which no created role may carry) is the grant the sentence names, not a login, and is kept.
-    /// The sentence is masked, never withheld. Under <c>maskLiterals</c> logins and hosts are kept, as everywhere.
+    /// Under <c>maskLiterals</c> logins and hosts are kept.
     /// </summary>
     private string NumberEnvelopeNames(string message)
     {
@@ -281,11 +275,10 @@ public sealed class McpDataDetailMasker
         _mode == McpDataDetail.Full || text is null ? text : Value(null, text, freeText: false);
 
     /// <summary>
-    /// #11269: <see cref="FreeText"/> for text written in sentences (a report's root cause, a note, a reason), where an
-    /// apostrophe inside a word (<c>session's</c>) is not the start of a quoted string. The same in every mode (withheld
-    /// under <c>metadataOnly</c>, XML by its shape, an own placeholder kept) except that <c>maskLiterals</c> masks with
-    /// <see cref="MaskProse"/>, so a quoted value and a number are still replaced. Text that is SQL, JSON or collected
-    /// text stays on <see cref="FreeText"/>.
+    /// #11269: <see cref="FreeText"/> for text written in sentences (a report's root cause, a note, a reason), where an apostrophe
+    /// inside a word (<c>session's</c>) does not start a quoted string. The same in every mode except that <c>maskLiterals</c>
+    /// masks with <see cref="MaskProse"/>, so a quoted value and a number are still replaced. SQL, JSON or collected text stays on
+    /// <see cref="FreeText"/>.
     /// </summary>
     public string? FreeProse(string? text) =>
         _mode == McpDataDetail.Full || text is null ? text : Value(null, text, freeText: false, prose: true);
@@ -346,10 +339,9 @@ public sealed class McpDataDetailMasker
     private const string Host = "host";
 
     /// <summary>
-    /// The pseudonym of <paramref name="value"/> as a <paramref name="kind"/> in this answer. With the store's key it is the
-    /// keyed hash (<see cref="PseudonymKey.Hex8"/>), the same name in every answer; a different name that lands on a pseudonym
-    /// this answer already gave another name takes the next free <c>-n</c> suffix. With no key it is the per-answer number
-    /// <c>login#1</c> (#6066): still no name, never the real one.
+    /// The pseudonym of <paramref name="value"/> as a <paramref name="kind"/> in this answer. With the store's key it is the keyed
+    /// hash (<see cref="PseudonymKey.Hex8"/>), the same name in every answer. A different name that lands on a pseudonym this answer
+    /// already gave another name takes the next free <c>-n</c> suffix. With no key it is the per-answer number <c>login#1</c> (#6066).
     /// </summary>
     private string Pseudonym(string kind, string value)
     {
@@ -380,11 +372,11 @@ public sealed class McpDataDetailMasker
     }
 
     /// <summary>
-    /// An XML value. A showplan is withheld whole under <c>metadataOnly</c>. Otherwise every attribute and every
-    /// text node is masked by its name's class (a text node takes its element's name, or the <c>name</c> attribute of
-    /// its element or parent, the Extended Events <c>&lt;data name="sql_text"&gt;&lt;value&gt;</c> shape); the plan
-    /// value attributes (<c>SensitiveStatements.IsPlanValueAttribute</c>) are parameter values, and a nested plan is
-    /// masked as a plan. XML that does not parse is withheld.
+    /// An XML value. A showplan is withheld whole under <c>metadataOnly</c>. Otherwise every attribute and text node is masked by
+    /// its name's class (a text node takes its element's name, or the <c>name</c> attribute of its element or parent, the Extended
+    /// Events <c>&lt;data name="sql_text"&gt;&lt;value&gt;</c> shape). The plan value attributes
+    /// (<c>SensitiveStatements.IsPlanValueAttribute</c>) are parameter values, and a nested plan is masked as a plan. XML that
+    /// does not parse is withheld.
     /// </summary>
     private string? Xml(string? key, string? value)
     {
@@ -471,24 +463,23 @@ public sealed class McpDataDetailMasker
     }
 
     /// <summary>
-    /// <paramref name="text"/> with every literal replaced: a quoted string (<c>'...'</c>, with <c>''</c> inside it) and
-    /// a PostgreSQL dollar-quoted string become <c>'?'</c>; a number that starts a token (<c>42</c>, <c>1.5e3</c>,
-    /// <c>0x1F</c>) becomes <c>?</c>; a comment becomes an empty comment, because a comment can hold anything.
-    /// Identifiers are kept: bracketed and double-quoted names, and digits inside a name (<c>t1</c>, <c>@p1</c>,
-    /// <c>$1</c>, <c>#tmp2</c>). The SAME instance comes back when there is nothing to replace.
+    /// <paramref name="text"/> with every literal replaced: a quoted string (<c>'...'</c>, with <c>''</c> inside it) and a
+    /// PostgreSQL dollar-quoted string become <c>'?'</c>, a number that starts a token (<c>42</c>, <c>1.5e3</c>, <c>0x1F</c>)
+    /// becomes <c>?</c>, a comment becomes an empty comment because it can hold anything. Identifiers are kept: bracketed and
+    /// double-quoted names, and digits inside a name (<c>t1</c>, <c>@p1</c>, <c>$1</c>, <c>#tmp2</c>). The SAME instance comes
+    /// back when there is nothing to replace.
     /// </summary>
     public static string MaskLiterals(string text) => MaskCore(text, prose: false);
 
     /// <summary>
-    /// #7106: <see cref="MaskLiterals"/> for text an agent or a person wrote in sentences, such as a report notice's root
-    /// cause. An apostrophe after an ASCII letter that makes a contraction or a possessive (<c>session's</c>, <c>doesn't</c>,
-    /// <c>we'll</c>, <c>sessions' locks</c>) is part of a word, not the start of a quoted string, so the rest of the sentence
-    /// stays readable (#11269). Any other quote is a literal: <c>N'abc'</c>, <c>'abc'</c>, <c>name='abc'</c>, <c>'it''s'</c>,
-    /// <c>THEN'abc'</c>, a quote after a non-ASCII letter (<c>值为'Smith'的行</c>) and the apostrophe of <c>O'Brien</c>.
+    /// #7106: <see cref="MaskLiterals"/> for text an agent or a person wrote in sentences, such as a report notice's root cause.
+    /// An apostrophe after an ASCII letter that makes a contraction or a possessive (<c>session's</c>, <c>doesn't</c>,
+    /// <c>we'll</c>, <c>sessions' locks</c>) is part of a word, not the start of a quoted string (#11269). Any other quote is a
+    /// literal: <c>N'abc'</c>, <c>'abc'</c>, <c>name='abc'</c>, <c>'it''s'</c>, <c>THEN'abc'</c>, a quote after a non-ASCII letter
+    /// (<c>值为'Smith'的行</c>) and the apostrophe of <c>O'Brien</c>.
     /// <c>--</c> is not a comment in prose (an agent writes " -- " as a dash), though a quoted value after it is still masked.
     /// A <c>/* */</c> comment is blanked as in SQL text (#11269), since it can carry a name or a number. Everything else is as
-    /// <see cref="MaskLiterals"/>.
-    /// SQL text keeps using <see cref="MaskLiterals"/>, where an apostrophe is always a quote.
+    /// <see cref="MaskLiterals"/>. SQL text keeps using <see cref="MaskLiterals"/>, where an apostrophe is always a quote.
     /// </summary>
     public static string MaskProse(string text) => MaskCore(text, prose: true);
 
@@ -631,11 +622,10 @@ public sealed class McpDataDetailMasker
 
     /// <summary>True when the apostrophe at <paramref name="index"/> is part of an English word (#7106, #11269): it follows an
     /// ASCII letter and what comes next is a contraction or possessive ending (<c>s</c>, <c>t</c>, <c>d</c>, <c>m</c>,
-    /// <c>ll</c>, <c>re</c> or <c>ve</c>, then no letter, as in <c>session's</c> and <c>doesn't</c>), or it is the <c>s'</c> of a
-    /// possessive plural before white space or the end (<c>sessions' locks</c>). Every other apostrophe opens a literal:
-    /// one after a non-ASCII letter, a digit or punctuation, one before any other word (<c>THEN'secret'ELSE</c>,
-    /// <c>O'Brien</c>), and one after a single string-prefix letter that starts a token (<c>N'abc'</c>, <c>E'abc'</c>,
-    /// <c>B'101'</c>, <c>X'1F'</c>).</summary>
+    /// <c>ll</c>, <c>re</c> or <c>ve</c>, then no letter), or it is the <c>s'</c> of a possessive plural before white space or the
+    /// end (<c>sessions' locks</c>). Every other apostrophe opens a literal: one after a non-ASCII letter, a digit or
+    /// punctuation, one before any other word (<c>THEN'secret'ELSE</c>, <c>O'Brien</c>), and one after a single string-prefix
+    /// letter that starts a token (<c>N'abc'</c>, <c>E'abc'</c>, <c>B'101'</c>, <c>X'1F'</c>).</summary>
     private static bool IsWordApostrophe(string text, int index)
     {
         if (index == 0 || !char.IsAsciiLetter(text[index - 1])) return false;
