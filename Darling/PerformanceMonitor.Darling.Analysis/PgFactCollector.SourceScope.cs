@@ -19,7 +19,7 @@ public sealed partial class PgFactCollector
     /// <summary>
     /// #8570: the <see cref="Fact.Source"/> of every fact each family read writes, read from the family's code (its own
     /// <c>new Fact</c> sites and the shared builders it calls: <c>FactCollectorHelpers</c>, <c>TempDbFileSetup</c>,
-    /// <c>BlockingChainFactBuilder</c>). A family that is not listed is never skipped.
+    /// <c>BlockingChainFactBuilder</c>). A family not listed is never skipped.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string[]> FamilySources = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
@@ -58,16 +58,14 @@ public sealed partial class PgFactCollector
     };
 
     /// <summary>
-    /// #8570: the sources a read may narrow to, each with the families its facts need for scoring beyond the families that
-    /// write it. <c>FactScorer.ScoreAll</c> scores a fact from its own value (layer 1), then from the facts its key's
-    /// amplifiers read (layer 2), then caps the tuning-class keys unless a THREADPOOL, SOS_SCHEDULER_YIELD or
-    /// RESOURCE_SEMAPHORE wait co-fired (layer 3). A source that is not listed reads every family, and so does any
-    /// request that holds one.
+    /// #8570: the sources a read may narrow to, each with the families its facts need for scoring beyond the families that write it.
+    /// <c>FactScorer.ScoreAll</c> scores a fact from its own value (layer 1), then from the facts its key's amplifiers read (layer 2), then
+    /// caps the tuning-class keys unless a THREADPOOL, SOS_SCHEDULER_YIELD or RESOURCE_SEMAPHORE wait co-fired (layer 3). A source not
+    /// listed reads every family, and so does any request that holds one.
     /// <list type="bullet">
     /// <item><description><c>queries</c>: QUERY_SPILLS reads MEMORY_GRANT_PENDING and the RESOURCE_SEMAPHORE wait,
     /// PARAMETER_SENSITIVITY reads MEMORY_GRANT_PENDING, PLAN_REGRESSION reads CPU_SPIKE and CPU_SQL_PERCENT, and
-    /// QUERY_HIGH_DOP is a tuning-class key (the three waits). ACTIVE_QUERIES, PROCEDURE_STATS, MISSING_INDEX and
-    /// PLAN_WARNING have no amplifier. None reads an ANOMALY_* fact.</description></item>
+    /// QUERY_HIGH_DOP is a tuning-class key (the three waits). The rest have no amplifier. None reads an ANOMALY_* fact.</description></item>
     /// <item><description><c>bad_actor</c> and <c>jobs</c>: BAD_ACTOR_&lt;hash&gt; and RUNNING_JOBS have no amplifier and
     /// are not tuning-class.</description></item>
     /// <item><description><c>sessions</c> and <c>coverage</c>: context sources, scored 0, so no amplifier runs. The coverage

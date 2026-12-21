@@ -147,6 +147,8 @@ public static class CollectorEngineCapability
             ["database_states"] = "the sys.databases state snapshot",
             ["ag_replica_states"] = "the Always On availability replica states",
             ["ag_database_replica_states"] = "the Always On per-database replica states",
+            ["dag_link_states"] = "the Always On distributed AG link states",
+            ["dag_link_db_states"] = "the Always On distributed AG database link states",
 
             /* The collectors that run on EVERY SQL Server, and therefore had nothing to say while the
                EDITION axis was the only one (#2532). On a PostgreSQL target every one of them is a

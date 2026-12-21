@@ -67,12 +67,15 @@ public static class PgCapacityHeadroomFinding
     public sealed record Gauges(long? LockTableEntries, long? BackgroundWorkers, long? PreparedCount, long? OldestPreparedSeconds, double SampleAgeSeconds);
 
     /// <summary>
-    /// The lock table limit: <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), the product PostgreSQL's <c>InitLocks</c> sizes the table with (#12134).
-    /// MaxBackends is <c>max_connections</c> + the autovacuum workers (<c>autovacuum_worker_slots</c> on 18, else <c>autovacuum_max_workers</c>) + the special worker processes (the
-    /// autovacuum launcher, plus the slot sync worker from 17: 1 before 17, 2 from 17) + <c>max_worker_processes</c> + <c>max_wal_senders</c>. The documentation states the table's size
-    /// as the product with <c>max_connections</c> alone, which is about a fifth short on the defaults. When a MaxBackends term is not in the snapshot the limit falls back to that
-    /// documented product and is flagged <c>LowerBound</c>, because the true table is at least that big. Also whether any term waits for a restart. Null when
-    /// <c>max_locks_per_transaction</c>, <c>max_connections</c> or <c>max_prepared_transactions</c> is not in the snapshot, so a missing setting is "limit not read" and never a small limit.
+    /// The lock table limit (#12134): <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>),
+    /// the product PostgreSQL's <c>InitLocks</c> sizes the table with. MaxBackends is <c>max_connections</c> + the
+    /// autovacuum workers (<c>autovacuum_worker_slots</c> on 18, else <c>autovacuum_max_workers</c>) + the special worker
+    /// processes (the autovacuum launcher, plus the slot sync worker from 17) + <c>max_worker_processes</c> +
+    /// <c>max_wal_senders</c>. The documentation gives the product with <c>max_connections</c> alone, about a fifth short
+    /// on the defaults. When a MaxBackends term is missing the limit falls back to that product and is flagged
+    /// <c>LowerBound</c>, since the true table is at least that big. Also whether any term waits for a restart. Null when
+    /// <c>max_locks_per_transaction</c>, <c>max_connections</c> or <c>max_prepared_transactions</c> is missing, so a
+    /// missing setting is "limit not read" and never a small limit.
     /// </summary>
     public static (long Limit, bool PendingRestart, long LocksPerTransaction, bool LowerBound)? LockTableLimit(IReadOnlyDictionary<string, (long Limit, bool PendingRestart)> limits, int? serverMajor = null)
     {

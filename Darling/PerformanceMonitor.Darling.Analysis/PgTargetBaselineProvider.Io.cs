@@ -11,35 +11,22 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_io_read_latency</c>: ms per data-file read per FIFTEEN-MINUTE sample, from the reset-aware <c>pg_io_stats</c> counter differences (<c>read_time_ms</c> / <c>reads</c> deltas, per (backend_type, context) identity, <c>object_type = 'relation'</c>), summed over identities and rated only for samples that clear the reads floor.
-    /// <para>/* filled by lane 11 of #3691. The arm is a CTE chain ending in <c>clean(collection_time, v)</c>
-    /// followed by the ONE <c>PgBaselineProvider.RobustTierScaffold</c>, window bounds <c>&gt;= $2 AND &lt; $3</c>,
-    /// <c>::DOUBLE PRECISION</c> on the value (the io-arm rule), <c>server_id = $1</c>, no bare <c>now()</c>; the
-    /// baseline census in <c>PgTargetAnomalyTests</c> gained the metric's (name, table) row in the same PR. */</para>
+    /// <c>pg_io_read_latency</c>: ms per data-file read per FIFTEEN-MINUTE sample, from reset-aware <c>pg_io_stats</c> counter differences
+    /// per (backend_type, context) identity, <c>object_type = 'relation'</c>, summed over identities and rated only for samples that clear the reads floor.
+    /// <para>The arm ends in <c>clean(collection_time, v)</c> then the one <c>PgBaselineProvider.RobustTierScaffold</c>, with <c>&gt;= $2 AND &lt; $3</c>,
+    /// <c>::DOUBLE PRECISION</c> on the value, <c>server_id = $1</c> and no bare <c>now()</c> (#3691).</para>
     ///
-    /// <para><b>The quarter-hour, not the hour — and why (#3691 between waves, lane 11's own proposal).</b> The
-    /// quantity is the one the calibration read distributed (§B1: ms per read) and the one
-    /// <c>PgTargetAnomalyDetector.IoLatencyWindowSql</c> takes its peak from; a one-minute quotient would be a
-    /// noisier series of the same thing and no floor could be applied to it. Lane 11 shipped it at the HOUR grain,
-    /// and the scaffold keys each <c>clean</c> row by hour-of-day × day-of-week, so one row per hour was ONE sample
-    /// per hour-of-week bucket per week — four or five in a 30-day window, under <c>BaselineMath.RestoreThreshold</c>
-    /// (15) — and <c>BaselineMath.SelectBucket</c> collapsed to the hour-of-DAY tier (~30 samples, confidence 0.85)
-    /// on EVERY pass; the live e2e pinned that collapse. Four samples an hour puts ~17–20 in each hour-of-week
-    /// bucket, so the tier the operator reads ("routine for this hour of the week") is the one that answers. The
-    /// ms-per-read quotient survives re-bucketing (a ratio of two sums is the same ratio over any partition of the
-    /// same rows); what changes is the per-sample reads population, which is why the floor moved with the grain.
-    /// <c>date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01')</c> is the bucket: a fixed origin on a
-    /// quarter-hour boundary, so the four samples of an hour are :00 / :15 / :30 / :45 for every server.</para>
+    /// <para>Quarter-hour grain, not hour: the scaffold keys each row by hour-of-day x day-of-week, so one row per hour gave four or five samples per
+    /// bucket, under <c>BaselineMath.RestoreThreshold</c> (15), and <c>BaselineMath.SelectBucket</c> collapsed to the hour-of-day tier on every pass.
+    /// Four samples an hour gives about 17 to 20 per bucket. The ms-per-read quotient survives re-bucketing, but the per-sample reads population shrinks,
+    /// so the floor moved with the grain. <c>date_bin('15 minutes', collection_time, TIMESTAMP '2000-01-01')</c> uses a fixed origin, so the samples are
+    /// :00 / :15 / :30 / :45 for every server. A one-minute quotient would be noisier and no floor could apply.</para>
     ///
-    /// <para><b>The differencing.</b> <c>MAX(counter)</c> per identity per sample is that identity's last value in
-    /// the quarter-hour (cumulative within an epoch); the sample-over-sample difference clamped at 0 is the sample's
-    /// operations, a reset dropping one sample's contribution rather than the series (the same posture as the
-    /// collector's per-sample <c>GREATEST(raw, 0)</c>, at the coarser grain). The first sample of each identity has
-    /// no predecessor, is NULL, and is not in <c>per_sample</c>. Samples under the floor (the literal 250 —
-    /// <c>PgTargetScorer.IoBaselineBucketMinimumReads</c>; <c>PgTargetIoTests</c> pins them equal) are not rated: a
-    /// quotient over a handful of reads is noise on either side of the comparison, and the low-reads tail is what
-    /// the calibration read saw at 1–17 reads an hour. With <c>track_io_timing</c> off every rated sample is 0 ms;
-    /// the bucket then describes nothing and the detector's floor keeps it silent.</para>
+    /// <para>Differencing: <c>MAX(counter)</c> per identity per sample is its last value in the quarter-hour. The difference clamped at 0 is the sample's
+    /// operations, so a reset drops one sample's contribution rather than the series. The first sample of an identity has no predecessor and is not in
+    /// <c>per_sample</c>. Samples under the floor (the literal 250, equal to <c>PgTargetScorer.IoBaselineBucketMinimumReads</c>, pinned by
+    /// <c>PgTargetIoTests</c>) are not rated, since a quotient over a handful of reads is noise. With <c>track_io_timing</c> off every rated sample is 0 ms,
+    /// the bucket describes nothing and the detector's floor keeps it silent.</para>
     /// </summary>
     private static partial string? IoReadLatencyBaselineQuery() => @"
 WITH sampled AS (

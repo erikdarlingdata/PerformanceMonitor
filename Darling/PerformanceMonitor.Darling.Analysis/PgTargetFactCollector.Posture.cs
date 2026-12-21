@@ -19,39 +19,14 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The posture settings (the three durability settings and <c>data_checksums</c>, #12130) from the LATEST <c>pg_server_config</c> snapshot, joined to the registry
-    /// for the engine kind. <c>$1</c> server_id, <c>$2</c> the lower bound
-    /// <see cref="ConfigSnapshotLowerBounds"/> hands it (#3928). This family is filled by lane 8 (#3542 step 8, D6).
-    ///
-    /// <para><b>Why a second read of a snapshot lane 2 also reads.</b> The config family and the posture family
-    /// read the same hourly <c>pg_server_config</c> rows, and the plan considered letting the config read emit
-    /// the posture facts as a side effect. It does not, on purpose: the whole point of <c>pg_posture</c> is
-    /// that nothing in the tuning machinery can reach it, and a shared read is a shared file — the moment one
-    /// method emits both sources, a change to how config facts are normalised or gated is a change to how
-    /// posture facts are emitted, reviewed by whoever owns config that week. Three rows an hour buys
-    /// file-level isolation; the isolation is what the source exists for.</para>
-    ///
-    /// <para><b>The snapshot, not the window.</b> <c>pg_server_config</c> is a 60-minute schedule
-    /// (<c>CollectorScheduleDefaults</c>), and the newest snapshot is the server's configuration NOW whatever
-    /// the analysis window is. Pinning <c>collection_time = MAX(collection_time)</c> is the
-    /// <c>DarlingPgServerConfigReader.CurrentConfigSql</c> shape verbatim, including its reasoning that an
-    /// hours filter would return nothing on a server whose hourly collector last ran just outside the window,
-    /// which reads as "this server has no durability settings". The age of the snapshot travels on the fact
-    /// (<c>snapshot_age_minutes</c>) so the advice can say how current its statement is. The lower bound does
-    /// not change that answer (#3928): the read first looks only at snapshots taken from a day before the
-    /// window's end onward, and at every retained snapshot only when there are none, so it still takes the
-    /// newest snapshot however old, and the bound only spares the planner a year of chunks.</para>
-    ///
-    /// <para><b>The three-source exclusion</b> (<c>client</c>, <c>session</c>, <c>override</c>) is the reader's
-    /// too, for the reader's reason: <c>pg_settings</c> is a per-backend view, and a row whose source is the
-    /// collector's own session describes that connection, not the server. A <c>SET synchronous_commit = off</c>
-    /// in the collector's session would otherwise read as the server's policy.</para>
-    ///
-    /// <para><b>The registry join</b> is the one non-collector table an analysis read may name
-    /// (<c>PgTargetFactCollectorTests</c>), and it is here rather than read off the metadata fact emitted one
-    /// step earlier because that fact is emitted only when the major is known: a stamped Aurora row with a
-    /// NULL major would otherwise be graded as stock and its platform-managed <c>fsync</c> read as the
-    /// operator's choice.</para>
+    /// Posture settings (durability settings and <c>data_checksums</c>, #12130) from the latest <c>pg_server_config</c> snapshot, joined to the registry
+    /// for the engine kind. <c>$1</c> server_id, <c>$2</c> lower bound from <see cref="ConfigSnapshotLowerBounds"/> (#3928).
+    /// A separate read from the config family so nothing in the tuning machinery can reach <c>pg_posture</c>: a shared read couples their normalisation and gating.
+    /// Latest snapshot, not the window: <c>pg_server_config</c> is hourly (<c>CollectorScheduleDefaults</c>), and an hours filter would find nothing when the collector
+    /// last ran just outside the window (<c>DarlingPgServerConfigReader.CurrentConfigSql</c>). The age rides on the fact as <c>snapshot_age_minutes</c>.
+    /// The <c>client</c>, <c>session</c>, <c>override</c> source exclusion is the reader's: a row from the collector's own session describes that connection, not the server.
+    /// The registry join is the one non-collector table an analysis read may name (<c>PgTargetFactCollectorTests</c>). It is here and not read off the metadata fact
+    /// because that fact needs a known major, and a stamped Aurora row with a NULL major would be graded as stock, reading platform-managed <c>fsync</c> as a choice.
     /// </summary>
     public const string PgTargetPostureSql = """
         SELECT
@@ -86,30 +61,13 @@ public sealed partial class PgTargetFactCollector
         """;
 
     /// <summary>
-    /// The posture settings (the durability settings <c>fsync</c>, <c>full_page_writes</c>, <c>synchronous_commit</c>, and <c>data_checksums</c>, an <c>internal</c> setting) as
-    /// <see cref="PgTargetSources.PostureSource"/> facts — one per setting the snapshot carries, emitted
-    /// whether the setting is on or off, so a target's posture is visible in <c>get_analysis_facts</c> as a
-    /// statement and not only as a complaint. The SQL is <see cref="PgTargetPostureSql"/>.
-    ///
-    /// <para><b>What the fact says.</b> <c>Value</c> is 1 when the setting is <c>off</c> and 0 otherwise — the
-    /// finding condition is categorical, as <c>CONFIG_PRIORITY_BOOST</c>'s is on the SQL Server side, and the
-    /// only value of <c>synchronous_commit</c> that gives up LOCAL durability is <c>off</c>: <c>local</c>,
-    /// <c>remote_write</c> and <c>remote_apply</c> differ in what they wait for on a standby and all keep the
-    /// local commit durable. Metadata: <c>managed_by_platform</c> (1 when the engine is Aurora and the setting
-    /// is <c>fsync</c> or <c>full_page_writes</c> — Aurora's storage layer owns both and the parameter group
-    /// does not expose them, so the value is the platform's and is graded 0 by the scorer, D6);
-    /// <c>requires_restart</c> (1 when <c>pg_settings.context</c> is <c>postmaster</c>);
-    /// <c>session_settable</c> (1 when the context is <c>user</c> / <c>superuser</c> / <c>backend</c>, i.e. a
-    /// per-session <c>SET</c> can override the server default — true of <c>synchronous_commit</c>, false of
-    /// the other two, which are <c>sighup</c>: <c>ALTER SYSTEM</c> plus <c>pg_reload_conf()</c>, no restart);
-    /// <c>pending_restart</c>; <c>is_default</c> (PostgreSQL's own <c>source = 'default'</c> verdict, whether
-    /// somebody set it, which is narrower than the reader's <c>is_default</c> since #7409); <c>snapshot_age_minutes</c> against
-    /// the window end, never the wall clock.</para>
-    ///
-    /// <para><b>What it does not do.</b> No fact when the snapshot has no row for a setting (a pre-V102 store,
-    /// or a collector that has not yet run on this server): an absent row makes no claim, and a fabricated
-    /// "on" would be the fabricated zero the #3541 A12 sweep removed elsewhere. No rate, so nothing here
-    /// divides by the observed window. Nothing here reads the value of any other family's fact.</para>
+    /// The posture settings as <see cref="PgTargetSources.PostureSource"/> facts, one per setting the snapshot carries, emitted on or off so posture shows in
+    /// <c>get_analysis_facts</c> as a statement. SQL is <see cref="PgTargetPostureSql"/>.
+    /// <c>Value</c> is 1 when the setting is <c>off</c>: only <c>off</c> gives up local durability for <c>synchronous_commit</c>.
+    /// <c>managed_by_platform</c> is 1 for <c>fsync</c> or <c>full_page_writes</c> on Aurora, whose storage layer owns both, and the scorer grades it 0 (D6).
+    /// <c>requires_restart</c> is <c>pg_settings.context = postmaster</c>. <c>session_settable</c> is context <c>user</c>, <c>superuser</c> or <c>backend</c>.
+    /// <c>is_default</c> is PostgreSQL's own <c>source = 'default'</c> (#7409). <c>snapshot_age_minutes</c> is against the window end, never the wall clock.
+    /// No fact when the snapshot has no row for a setting (pre-V102 store, collector not yet run): an absent row makes no claim (#3541).
     /// </summary>
     private async partial Task CollectPostureFactsAsync(AnalysisContext context, List<Fact> facts)
     {

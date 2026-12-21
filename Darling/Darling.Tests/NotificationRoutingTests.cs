@@ -529,6 +529,8 @@ public sealed class NotificationRoutingTests
             WaitPileupEvaluator.MetricName,
             AgAlertPolicy.FailoverMetric, AgAlertPolicy.ReplicaDisconnectedMetric, AgAlertPolicy.ReplicaReconnectedMetric,
             AgAlertPolicy.SyncFellBehindMetric, AgAlertPolicy.DatabaseSuspendedMetric,
+            /* #12342: the distributed AG link alerts fire through the evaluator's constants. */
+            DagAlertPolicy.LinkDisconnectedMetric, DagAlertPolicy.LinkNotHealthyMetric, DagAlertPolicy.LagMetric,
             DarlingSelfAlertEvaluator.CollectorCostDigestMetric, DarlingSelfAlertEvaluator.FleetSweepRollupMetric,
             DarlingSelfAlertEvaluator.AnalysisSinglesDigestMetric,
             /* #7041: the scheduled Daily Health Report, fired through the constant. */

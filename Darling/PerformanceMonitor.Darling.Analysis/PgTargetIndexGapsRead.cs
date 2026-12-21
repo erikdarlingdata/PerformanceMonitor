@@ -19,10 +19,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12137: the decisions behind <see cref="PgTargetFactKeys.DuplicateIndex"/> and <see cref="PgTargetFactKeys.FkWithoutIndex"/>. Both read the findings of the newest stored
-/// <c>pg_index_gaps</c> capture through <see cref="DarlingPgIndexGapsReader"/> (the rows <c>get_pg_index_gaps</c> lists, with the scan counts joined in), then add what else the
-/// store holds about the tables involved: the hourly table counters of <c>pg_table_bloat_stats</c> for the write rate, and the ungranted locks of <c>pg_lock_stats</c>. A figure the
-/// store does not have is left out of the fact and never counted as zero.
+/// #12137: the decisions behind <see cref="PgTargetFactKeys.DuplicateIndex"/> and <see cref="PgTargetFactKeys.FkWithoutIndex"/>.
+/// Both read the newest stored <c>pg_index_gaps</c> capture through <see cref="DarlingPgIndexGapsReader"/> (the rows
+/// <c>get_pg_index_gaps</c> lists), then add the hourly table counters of <c>pg_table_bloat_stats</c> for the write rate and the
+/// ungranted locks of <c>pg_lock_stats</c>. A figure the store does not have is left out of the fact, never counted as zero.
 /// </summary>
 public static class PgIndexGapsFinding
 {
@@ -206,9 +206,11 @@ public static class PgIndexGapsFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The newest samples of <c>pg_table_bloat_stats</c> for the wanted tables, differenced like <c>DarlingPgTableBloatReader.PgTableCountersSql</c> (the positive difference between
-    /// consecutive samples, summed, so a counter that went down after a statistics reset adds nothing), over only the samples that carry the counters (the rows stored before V367 hold
-    /// none), with the seconds from the first to the last of them so the caller can give a daily rate. $1 server_id, $2/$3 window (naive UTC), $4/$5/$6 database, schema and table names, position by position.
+    /// The newest <c>pg_table_bloat_stats</c> samples for the wanted tables, differenced like
+    /// <c>DarlingPgTableBloatReader.PgTableCountersSql</c> (positive differences summed, so a counter that went down after a reset
+    /// adds nothing), over only samples that carry the counters (rows stored before V367 hold none), with the seconds from the
+    /// first to the last so the caller can give a daily rate. $1 server_id, $2/$3 window (naive UTC), $4/$5/$6 database, schema and
+    /// table names, position by position.
     /// </summary>
     internal const string IndexGapsTableRatesSql = @"
 WITH wanted AS (
@@ -242,9 +244,10 @@ FROM sampled
 GROUP BY database_name, schema_name, table_name";
 
     /// <summary>
-    /// #12137: <c>PG_DUPLICATE_INDEX</c> and <c>PG_FK_WITHOUT_INDEX</c>. Reads the newest stored <c>pg_index_gaps</c> capture of the last <see cref="PgIndexGapsFinding.WindowHours"/> hours ending at the
-    /// analysis window's end (a run that found nothing stores no row, so no capture and a clean capture both emit nothing), then the write rates of the tables the findings name and the
-    /// lock waits on the referencing tables, and emits one fact per kind. A failed side read costs only that figure: the fact is still emitted without it.
+    /// #12137: <c>PG_DUPLICATE_INDEX</c> and <c>PG_FK_WITHOUT_INDEX</c>. Reads the newest <c>pg_index_gaps</c> capture of the last
+    /// <see cref="PgIndexGapsFinding.WindowHours"/> hours ending at the window's end (a run that found nothing stores no row, so no
+    /// capture and a clean capture both emit nothing), then the write rates of the named tables and lock waits on the referencing
+    /// tables, and emits one fact per kind. A failed side read costs only that figure.
     /// </summary>
     private async Task ReadIndexGapsFactsAsync(AnalysisContext context, List<Fact> facts)
     {

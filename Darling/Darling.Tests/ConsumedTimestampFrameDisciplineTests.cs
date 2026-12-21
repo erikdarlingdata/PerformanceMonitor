@@ -125,6 +125,8 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         ("sys.dm_hadr_database_replica_states",
             ["last_commit_time", "last_hardened_time", "last_received_time", "last_redone_time"],
             ClockFrame.ServerLocal, "an AG DMV shipped verbatim"),
+        ("sys.dm_hadr_availability_replica_states", ["last_connect_error_timestamp"],
+            ClockFrame.ServerLocal, "an AG DMV shipped verbatim (#12342, dag_link_states.last_connect_error_time)"),
         ("sys.dm_db_index_usage_stats",
             ["last_user_seek", "last_user_scan", "last_user_lookup", "last_user_update"],
             ClockFrame.ServerLocal, "a DMV shipped verbatim"),

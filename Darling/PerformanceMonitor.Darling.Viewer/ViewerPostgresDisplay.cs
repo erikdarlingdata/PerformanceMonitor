@@ -2767,6 +2767,46 @@ internal static class PgDisplay
             .ThenBy(r => r.Table, StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>One recommendation of the vacuum advice (#12362 part C), the same item <c>get_pg_autovacuum_health</c> serves under <c>recommendations</c>. <see cref="Sql"/> is blank for advice a managed engine takes through its parameter group.</summary>
+    internal sealed class VacuumAdviceRow
+    {
+        public string Scope { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string Table { get; init; } = "";
+        public string Summary { get; init; } = "";
+        /// <summary>The statement for a DBA to review and apply. Nothing in the product runs it.</summary>
+        public string Sql { get; init; } = "";
+    }
+
+    /// <summary>The rows of the Recommendations grid, in the order the shared builder gave them.</summary>
+    internal static List<VacuumAdviceRow> VacuumAdvice(DarlingPgVacuumAdvice.Section section) =>
+        section.Result.Items
+            .Select(i => new VacuumAdviceRow
+            {
+                Scope = i.Scope,
+                Database = i.Database ?? "",
+                Table = string.IsNullOrEmpty(i.Target) ? (i.Scope == "server" ? "whole server" : "") : i.Target,
+                Summary = i.Summary,
+                Sql = i.Sql ?? "",
+            })
+            .ToList();
+
+    /// <summary>
+    /// The note over the Recommendations grid, in the words the web page and <c>get_pg_autovacuum_health</c> use: the basis, that the advice is never run
+    /// by the product, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
+    /// </summary>
+    internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section)
+    {
+        var parts = new List<string> { section.Result.Basis.TrimEnd('.') + ".", "Advice only: nothing here is run by the product." };
+        if (section.TablesTruncated)
+        {
+            parts.Add("More tables fell behind than shown.");
+        }
+
+        parts.Add(section.Result.Items.Count == 0 ? "No vacuum recommendations for this window." : section.Result.LargeTableNote);
+        return string.Join(" ", parts);
+    }
+
     private static string DurationText(double seconds) => seconds switch
     {
         < 90 => $"{seconds:0} s",

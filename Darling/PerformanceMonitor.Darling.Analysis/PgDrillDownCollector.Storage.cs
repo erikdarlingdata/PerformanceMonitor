@@ -72,8 +72,7 @@ LIMIT 10";
 
     /// <summary>
     /// True when the finding is about the write figure alone (#7449): that figure covers log files and tempdb only, so the
-    /// drill-down lists those files by write stall. A finding that also carries the read fact, or neither, gets every file
-    /// ordered by read stall, the read figure's own scope.
+    /// drill-down lists those files by write stall. A finding with the read fact, or neither, gets every file ordered by read stall.
     /// </summary>
     private static bool ServesWriteLatencyOnly(AnalysisFinding finding) =>
         finding.PathKeys.Contains("IO_WRITE_LATENCY_MS", StringComparer.Ordinal)
@@ -103,12 +102,10 @@ ORDER BY total_size_mb DESC
 LIMIT 50";
 
     /// <summary>
-    /// Lists the large (>= 10 GB) data/log files on PERCENTAGE autogrowth (WS3), latest
-    /// snapshot per file within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's
-    /// end (#3896), excluding system databases — and attaches a copy-paste
-    /// ALTER DATABASE ... MODIFY FILE fix per file (FILEGROWTH set to a size-tiered fixed MB).
-    /// Same structured fields + SHARED renderer as the Lite/Dashboard collectors so the
-    /// copy-paste is byte-identical across apps.
+    /// Lists the large (>= 10 GB) data/log files on PERCENTAGE autogrowth (WS3), latest snapshot per file within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896), excluding system
+    /// databases, with a copy-paste ALTER DATABASE ... MODIFY FILE fix per file (FILEGROWTH set to a size-tiered fixed MB). The same
+    /// fields and SHARED renderer as the Lite/Dashboard collectors keep the copy-paste byte-identical across apps.
     /// </summary>
     private async Task CollectAutogrowthPercentFiles(AnalysisFinding finding, AnalysisContext context)
     {

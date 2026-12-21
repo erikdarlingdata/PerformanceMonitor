@@ -23,9 +23,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>
-/// #7656: the bot's posts, with the token read from the opened settings at each post. A token saved after start is used at the next
-/// post; a blank token means the pass is not ready and posts nothing, so every row waits unmarked for one. The client is rebuilt only
-/// when the token changes.
+/// #7656: the bot's posts, with the token read from the opened settings at each post. A blank token means the pass is not ready
+/// and posts nothing, so every row waits unmarked. The client is rebuilt only when the token changes.
 /// </summary>
 public sealed class SettingsSlackBotPosts(Func<string> token, string? apiBase = null, string? responseUrlHost = null) : ISlackBotPosts, ISlackCardApi
 {
@@ -77,26 +76,21 @@ public sealed class SettingsSlackBotPosts(Func<string> token, string? apiBase = 
 }
 
 /// <summary>
-/// #7656: one pass of the Slack thread posts, after the other request-event sends. It reads the journal rows of the kinds in
-/// <see cref="PostedEvents"/> from the last <see cref="ReadWindow"/> that have no post mark (a mark says what was posted; the window
-/// bounds what each pass reads, so a pass costs the window's rows and not the journal's), in time
-/// order, so a request's <c>opened</c> row posts first and opens its thread, and every later row replies in it. A follow-up's request
-/// post replies in its <c>follow_up_of</c> parent's thread and inherits it, one level deep: the parent's stored thread is used when it
-/// exists and sits in the route's current bot channel, else the follow-up opens a thread of its own. A change whose result never came
-/// posts once as result unknown after <see cref="UnknownAfter"/>.
+/// #7656: one pass of the Slack thread posts, after the other request-event sends. It reads, in time order, the journal rows
+/// of the kinds in <see cref="PostedEvents"/> from the last <see cref="ReadWindow"/> that have no post mark, so a request's
+/// <c>opened</c> row posts first and opens its thread and every later row replies in it. A follow-up's request post replies in
+/// its <c>follow_up_of</c> parent's thread when that is stored and sits in the route's current bot channel, else it opens its
+/// own. A change whose result never came posts once as result unknown after <see cref="UnknownAfter"/>.
 ///
-/// <para>A request gets its parent post only when it opened at or after the time its route got its bot channel
-/// (<see cref="NotificationRoute.SlackBotChannelSetAt"/>), so a route that gets a channel later does not post every open request's
-/// history. The stamp gates the parent post alone: a request with a stored thread keeps posting its later rows into it when the channel
-/// changes. A request opened before the stamp gets no thread, its rows are marked with the gate as the reason and never posted,
-/// whichever pass reads them (each row carries its request's opened time, so a later row read in a later pass is gated the same
-/// way as its parent), and a follow-up of it starts a thread of its own.</para>
+/// <para>A request gets its parent post only when it opened at or after <see cref="NotificationRoute.SlackBotChannelSetAt"/>,
+/// so a route that gets a channel later does not post every open request's history. The stamp gates the parent post alone: a
+/// request with a stored thread keeps posting into it when the channel changes. A request opened before the stamp gets no
+/// thread, and its rows are marked with the gate as the reason and never posted.</para>
 ///
-/// <para>When a parent post fails, the request has no thread, so its later posts are skipped with one log line and marked, never
-/// posted at the top level. A pending note's card (#7658) is the exception: read with no thread, it waits unmarked for up to
-/// <see cref="NoteThreadWait"/>, so the pass that opens the thread, or the next one, posts it there; past the wait it is marked with
-/// <see cref="NoThreadForNote"/>. A 429 ends the pass: the post's mark is released, the channel waits for Retry-After in the shared
-/// <see cref="SlackPostThrottle"/>, and no pass posts to it before then. Every other failure keeps its mark.</para>
+/// <para>When a parent post fails, later posts of the request are skipped with one log line and marked, never posted at the top
+/// level. A pending note's card (#7658) is the exception: it waits unmarked for up to <see cref="NoteThreadWait"/> for the
+/// thread, then is marked with <see cref="NoThreadForNote"/>. A 429 ends the pass: the post's mark is released and the channel
+/// waits for Retry-After in the shared <see cref="SlackPostThrottle"/>. Every other failure keeps its mark.</para>
 /// </summary>
 public sealed class SlackThreadPass
 {
@@ -128,12 +122,11 @@ public sealed class SlackThreadPass
     public const string NoThreadForNote = "its request had no Slack thread an hour after the note was written";
 
     /// <summary>
-    /// The journal kinds that post. The parent from <c>opened</c>; the claim; the report; each change's result (<c>action_done</c>,
-    /// <c>action_failed</c>, a person's <c>action_undone</c>); a proposal when made and at each final state; and the end:
-    /// <c>resolved</c>, <c>closed</c>, <c>expired</c> and <c>claims_exhausted</c>. Not posted: <c>joined</c> (the alert webhook
-    /// already posts the new alert), <c>action_called</c> (its result posts, else result unknown), <c>proposal_first_press</c> and
-    /// <c>proposal_approved</c> (the run or failure follows in seconds and names the approver), and every agent-facing or delivery
-    /// mark.
+    /// The journal kinds that post: the parent from <c>opened</c>, the claim, the report, each change's result
+    /// (<c>action_done</c>, <c>action_failed</c>, <c>action_undone</c>), a proposal when made and at each final state, and the
+    /// end (<c>resolved</c>, <c>closed</c>, <c>expired</c>, <c>claims_exhausted</c>). Not posted: <c>joined</c> (the alert
+    /// webhook posts the alert), <c>action_called</c> (its result posts), <c>proposal_first_press</c> and
+    /// <c>proposal_approved</c> (the run or failure follows and names the approver), and agent-facing or delivery marks.
     /// </summary>
     public static readonly IReadOnlyList<string> PostedEvents =
     [

@@ -28,9 +28,8 @@ internal readonly record struct CheckpointSyncMax(DateTime SampledUtc, long Sync
 internal readonly record struct CheckpointSync(DateTime PreviousSampleUtc, DateTime SampledUtc, long SyncMs)
 {
     /// <summary>
-    /// The earliest the sync can have started: the checkpoint ended somewhere after <see cref="PreviousSampleUtc"/>, so it
-    /// started no earlier than that minus its length. The samples are a minute apart and say no more than that, so the
-    /// span from here to <see cref="SampledUtc"/> holds the whole sync and up to a sampling interval that was not sync.
+    /// The earliest the sync can have started: it ended after <see cref="PreviousSampleUtc"/>, so it started no earlier than that
+    /// minus its length. The span to <see cref="SampledUtc"/> holds the whole sync and up to a sampling interval that was not sync.
     /// </summary>
     public DateTime StartedUtc => PreviousSampleUtc.AddMilliseconds(-SyncMs);
 
@@ -41,37 +40,28 @@ internal readonly record struct CheckpointSync(DateTime PreviousSampleUtc, DateT
 }
 
 /// <summary>
-/// Finds each checkpoint sync inside a window, and the longest of them, from once-a-minute reads of the
-/// checkpointer's CUMULATIVE sync time (#4823). The hourly rows hold cumulative counters, so they give the hour's
-/// total sync time and an average per checkpoint: one checkpoint that synced for 23.5 s among four in the hour reads
-/// as an average of 5.9 s, and neither figure says which minute it ran in. A difference taken every minute does, and
-/// the Store Checkpointer Pressure self-alert fires when a store read or write suffered in such a minute,
-/// inside a sync that ran for at least the read deadline (#9549).
+/// Finds each checkpoint sync inside a window, and the longest, from once-a-minute reads of the checkpointer's CUMULATIVE sync
+/// time (#4823). The hourly rows give an hour's total and an average per checkpoint, which hides which minute one long sync ran
+/// in. The Store Checkpointer Pressure self-alert fires when a store read or write suffered inside a sync that ran for at least
+/// the read deadline (#9549).
 ///
-/// <para><b>Why the sync delta alone, with no checkpoint count beside it.</b> PostgreSQL adds a checkpoint's whole
-/// sync time to <c>sync_time</c> when the checkpoint ENDS, while <c>num_timed</c> counts it when it STARTS (and
-/// counts skipped ones on 17), so pairing a minute's count with that minute's sync time misattributes. A minute's
-/// sync delta is one checkpoint's sync, or the sum of two that ended inside the same minute, which can only
+/// <para>Only the sync delta is used, with no checkpoint count: PostgreSQL adds a checkpoint's whole sync time to
+/// <c>sync_time</c> when it ENDS, while <c>num_timed</c> counts it when it STARTS (and skipped ones on 17), so pairing the two
+/// misattributes. A minute's delta is one checkpoint's sync, or the sum of two that ended in the same minute, so it can only
 /// over-report.</para>
 ///
-/// <para><b>What a sample does.</b> <see cref="Observe"/> keeps the previous cumulative value. When the new value is
-/// at or above it, the difference is the sync time finished since the last sample, and the largest difference (and
-/// the time of the sample that saw it) is the window maximum. A value BELOW the previous one is a restart or a
-/// statistics reset: it becomes the new baseline and states no difference, never a negative or a clamped zero. The
-/// first sample has nothing to subtract from and only sets the baseline. <see cref="TakeWindowMax"/> returns the
-/// window maximum and clears it; the baseline stays, so the next window's first difference is against the last
-/// sample of this one. A minute in which no sync time finished is a measured difference of zero, so a window of
-/// quiet minutes reads as a zero maximum and null means only that no difference was taken.</para>
+/// <para><see cref="Observe"/> keeps the previous cumulative value. A value at or above it yields the difference, and the
+/// largest is the window maximum. A value BELOW it is a restart or a statistics reset: it becomes the new baseline and states
+/// no difference, never a negative or a clamped zero. The first sample only sets the baseline. <see cref="TakeWindowMax"/>
+/// returns the maximum and clears it but keeps the baseline. A minute with no sync finished is a measured zero, so null means
+/// only that no difference was taken.</para>
 ///
-/// <para><b>Every sync of the window is kept too (#9549).</b> Each difference above zero is one
-/// <see cref="CheckpointSync"/>: the two sample times it finished between and its length. <see cref="TakeWindowMax"/>
-/// moves the window's syncs to <see cref="TakenSyncs"/>, where the hourly evaluation reads which minutes a sync ran
-/// in, and starts a new list. A window that is not taken keeps its syncs, the way it keeps its maximum. The list holds
-/// at most <see cref="MaxWindowSyncs"/>, the newest: a day of minutes, far past the hour a window covers.</para>
+/// <para>Each difference above zero is also one <see cref="CheckpointSync"/>, moved by <see cref="TakeWindowMax"/> to
+/// <see cref="TakenSyncs"/>. A window that is not taken keeps its syncs. The list holds at most
+/// <see cref="MaxWindowSyncs"/>, the newest.</para>
 ///
-/// <para>One instance is shared by the worker's minute loop (<see cref="Observe"/>) and its hourly evaluation
-/// (<see cref="TakeWindowMax"/>), so both are guarded by one lock. In memory only: a service restart starts a new
-/// baseline, and the syncs before it are not seen.</para>
+/// <para>The worker's minute loop (<see cref="Observe"/>) and hourly evaluation (<see cref="TakeWindowMax"/>) share one
+/// instance under one lock. In memory only: a restart starts a new baseline.</para>
 /// </summary>
 internal sealed class CheckpointSyncSampler
 {

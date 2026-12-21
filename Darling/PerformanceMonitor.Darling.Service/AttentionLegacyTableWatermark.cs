@@ -15,10 +15,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8967: the attention watermark's read of the swapped-out table. After the swap <c>collect.attention_events</c> holds only the rows
-/// written since, and the older ones sit in <c>collect.attention_events_legacy</c> until the copy ends. The legacy table never changes,
-/// so the greater of the two tables' MAX for the server is exact at any copy progress. This reads the legacy half, and answers NULL
-/// when the table is gone.
+/// #8967: the attention watermark's read of the swapped-out table. After the swap <c>collect.attention_events</c> holds
+/// only newer rows and the older ones sit in <c>collect.attention_events_legacy</c> until the copy ends. The legacy table
+/// never changes, so the greater of the two tables' MAX is exact at any copy progress. This reads the legacy half, and
+/// answers NULL when the table is gone.
 /// </summary>
 internal static class AttentionLegacyTableWatermark
 {
@@ -27,12 +27,10 @@ internal static class AttentionLegacyTableWatermark
     private const string LegacyTable = "collect.attention_events_legacy";
 
     /// <summary>
-    /// The server's newest <paramref name="columnName"/> in the legacy table, or NULL when there is no legacy table or no row for the
-    /// server. With <paramref name="databaseColumnName"/> and <paramref name="databaseName"/> the answer is for that one database only
-    /// (the Azure SQL Database per-database read). The legacy table is the whole retained history, so the read is bounded the way the
-    /// live table's is: anchored on the server's newest <c>collection_time</c> (one step down the <c>(server_id, collection_time)</c>
-    /// index) and probed over the recent window, then the week, then unbounded only for a server (or database) whose last stretch held
-    /// no timestamped row.
+    /// The server's newest <paramref name="columnName"/> in the legacy table, or NULL when there is no legacy table or no
+    /// row for the server. With <paramref name="databaseColumnName"/> and <paramref name="databaseName"/> the answer is for
+    /// that one database only (the Azure SQL Database per-database read). Bounded like the live table's read: anchored on
+    /// the newest <c>collection_time</c>, probed over the recent window, then the week, then unbounded.
     /// </summary>
     internal static async Task<DateTime?> ReadAsync(
         NpgsqlConnection connection, int serverId, string columnName, int commandTimeoutSeconds, CancellationToken cancellationToken,
