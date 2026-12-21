@@ -1,10 +1,8 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
-// Where the host's GCF filter gets its format from (#5320). The real service registers none,
-// so GcfCallToolFilter reads DARLING_OUTPUT_FORMAT through GcfOutput.Enabled on each call,
-// exactly as before. A test host registers one to pin the format, so a test class that sets
-// the environment variable (or a live class running beside it) cannot re-encode another
-// class's answer mid-run.
+// Where the host's GCF filter gets its format from (#5320). The real service registers none, so GcfCallToolFilter reads
+// DARLING_OUTPUT_FORMAT through GcfOutput.Enabled. A test host registers one so a test class that sets the environment
+// variable cannot re-encode another class's answer mid-run.
 public interface IGcfOutputFormat
 {
     bool Enabled { get; }
