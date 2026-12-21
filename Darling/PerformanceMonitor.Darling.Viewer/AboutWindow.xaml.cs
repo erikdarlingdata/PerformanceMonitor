@@ -16,12 +16,9 @@ using Velopack;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's About dialog — app name, version (read from the viewer assembly), copyright, and
-/// links. A faithful mirror of Lite's <see cref="T:PerformanceMonitorLite.Windows.AboutWindow"/>,
-/// including the "Check for Updates" affordance now that the remote-seat viewer ships as its own
-/// Velopack Setup.exe (#1555): it tries Velopack (check → download → apply-and-restart) first, and
-/// falls back to the shared GitHub-releases check (opens the releases page) — which is also what the
-/// co-located viewer inside the service zip gets, since Velopack no-ops on a non-Velopack install.
+/// The viewer's About dialog, a mirror of Lite's <see cref="T:PerformanceMonitorLite.Windows.AboutWindow"/>. "Check for
+/// Updates" tries Velopack first (#1555) and falls back to the shared GitHub-releases check, which is all the
+/// co-located viewer in the service zip gets since Velopack no-ops on a non-Velopack install.
 /// </summary>
 public partial class AboutWindow : Window
 {
