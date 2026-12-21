@@ -1071,9 +1071,9 @@ public class CollectionBackgroundService : BackgroundService
     private DateTime _lastObjectUsageChainTime = DateTime.MinValue;
     private ObjectUsageChainBuilder? _objectUsageChainBuilder;
 
-    /// <summary>#12402: how often the per-day sums pass looks for closed days with no sums. Each day is one hold of the read lock, newest first,
-    /// so a store from an earlier version fills its days over the passes while reads take the raw rows. A pass builds days until it has used the
-    /// budget or built the cap, whichever comes first (#12496).</summary>
+    /// <summary>#12402: how often the per-day sums pass looks for closed days with no sums. Each day is built in short holds of the read lock
+    /// (#12495), newest first, so a store from an earlier version fills its days over the passes while reads take the raw rows. A pass tries days
+    /// until it has used the budget or tried the cap, whichever comes first (#12496).</summary>
     internal static readonly TimeSpan ObjectUsageDaySumsInterval = TimeSpan.FromMinutes(10);
 
     internal static readonly TimeSpan ObjectUsageDaySumsPassBudget = TimeSpan.FromSeconds(20);
@@ -1093,7 +1093,7 @@ public class CollectionBackgroundService : BackgroundService
         try
         {
             var built = await ObjectUsageDaySums.BuildAsync(
-                _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, ObjectUsageDaySumsPassBudget);
+                _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, budget: ObjectUsageDaySumsPassBudget);
             _lastObjectUsageDaySumsTime = DateTime.UtcNow;
             if (built > 0)
             {
