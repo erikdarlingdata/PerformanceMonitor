@@ -18,20 +18,21 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The persisted read behind Lite's <c>get_object_usage</c> (#9596, twinning Darling's <c>DarlingObjectUsageReader</c> of #9349). The window is
-/// replayed over the chain's per-snapshot facts (<see cref="ObjectUsageWindowReplay"/>, shared with Darling) and the stored deltas are summed,
-/// so the read touches one row per snapshot and the moved indexes instead of every index row of every snapshot. Whenever the chain cannot prove
-/// the full fold's answer (no chain yet, a chain behind the newest snapshot, an older step version, a step the window decides differently, a
-/// stored row missing) <see cref="GetObjectUsageWindowAsync"/> takes the full fold, so the answer never differs from it.
+/// The persisted read behind Lite's <c>get_object_usage</c> (#9596, twinning Darling's <c>DarlingObjectUsageReader</c> of #9349).
+/// The window is replayed over the chain's per-snapshot facts (<see cref="ObjectUsageWindowReplay"/>, shared with Darling) and the
+/// stored deltas are summed. Whenever the chain cannot prove the full fold's answer (no chain, a chain behind the newest snapshot,
+/// an older step version, a step the window decides differently, a stored row missing) <see cref="GetObjectUsageWindowAsync"/> takes
+/// the full fold.
 /// </summary>
 public partial class LocalDataService
 {
     /// <summary>
-    /// The window's baseline, the newest raw snapshot of one database, and how many distinct snapshots lie between them, both ends included. The
-    /// baseline is the snapshot <see cref="ObjectUsageWindowRead.Sql"/> starts from: <see cref="ObjectUsageWindowRead.BaselineCte"/> itself, else
-    /// the first snapshot at or after the start. The newest snapshot is read only from the baseline's earliest possible time onward, so the archive
-    /// files before the window stay closed. The count is what the chain's facts must equal (#9596): a snapshot that lands at or before the chain's
-    /// newest time (a late write, a clock stepped back) is a hole the facts' own links do not show. $1 server_id, $2 database_name, $3 the window start.
+    /// The window's baseline (the snapshot <see cref="ObjectUsageWindowRead.Sql"/> starts from: <see cref="ObjectUsageWindowRead.BaselineCte"/>
+    /// itself, else the first snapshot at or after the start), the newest raw snapshot of one database, and how many distinct snapshots
+    /// lie between them, both ends included. The newest snapshot is read only from the baseline's earliest possible time onward, so
+    /// archive files before the window stay closed. The count is what the chain's facts must equal (#9596): a snapshot landing at or
+    /// before the chain's newest time (a late write, a clock stepped back) is a hole the facts' links do not show.
+    /// $1 server_id, $2 database_name, $3 the window start.
     /// </summary>
     internal static readonly string ObjectUsageBoundsSql = ObjectUsageWindowRead.BaselineCte + $"""
     ,

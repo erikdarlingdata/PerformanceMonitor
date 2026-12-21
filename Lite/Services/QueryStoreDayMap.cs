@@ -18,20 +18,18 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// Which servers and which UTC hours of <c>first_execution_time</c> each derived newest-row file holds (#11484), with the count of its
-/// Regular rows for each. A derived file never changes once written, so its map is read once for each path, length and write time, by one
-/// narrow read of the file, and kept beside the file's bounds (<c>QueryStoreReducedSource.KeepBoundsOf</c>): a build keeps it as it
-/// keeps the bounds, and the startup warm reads the rest. The compare's read by day names the files a hold must open from it and prices a
-/// hold from its counts. The map holds no read logic: it answers what a file holds, and a day is the sum of its 24 hours.
-///
-/// <para>The key of an interval holds its <c>first_execution_time</c>, so an interval is in exactly one hour and one day. A row with no
-/// <c>first_execution_time</c> has an entry of its own (<see cref="Entry.Hour"/> null).</para>
+/// Regular rows for each. A derived file never changes once written, so its map is read once per path, length and write time, by one
+/// narrow read, and kept beside the file's bounds (<c>QueryStoreReducedSource.KeepBoundsOf</c>). The compare's read by day names the
+/// files a hold must open from it and prices a hold from its counts. The map answers what a file holds and a day is the sum of its 24 hours.
+/// <para>An interval is in exactly one hour and day. A row with no <c>first_execution_time</c> has an entry of its own
+/// (<see cref="Entry.Hour"/> null).</para>
 /// </summary>
 internal static class QueryStoreDayMap
 {
     /// <summary>
-    /// One server's Regular rows of one hour in one file. <see cref="Hour"/> is null for the rows with no <c>first_execution_time</c>. <see cref="MaxLet"/>
-    /// is the newest <c>last_execution_time</c> of those rows, null when none has one (#11246): a day whose rows all end before a window's start passes
-    /// no row of it.
+    /// One server's Regular rows of one hour in one file. <see cref="Hour"/> is null for rows with no <c>first_execution_time</c>.
+    /// <see cref="MaxLet"/> is the newest <c>last_execution_time</c> of those rows, null when none has one (#11246), so a day whose
+    /// rows all end before a window's start passes no row of it.
     /// </summary>
     internal readonly record struct Entry(int ServerId, DateTime? Hour, long Rows, DateTime? MaxLet = null);
 
@@ -77,9 +75,9 @@ internal static class QueryStoreDayMap
     internal static bool IsKept(string path) => TryGet(path) is not null;
 
     /// <summary>
-    /// Reads the map of the derived file at <paramref name="path"/> and keeps it under the file's current length and write time. <paramref name="readPath"/>
-    /// is the file to read when it is not yet at <paramref name="path"/> (a build reads its temp file before it moves it into place, and a move keeps the
-    /// length and write time).
+    /// Reads the map of the derived file at <paramref name="path"/> and keeps it under the file's current length and write time.
+    /// <paramref name="readPath"/> is the file to read when it is not yet at <paramref name="path"/> (a build reads its temp file
+    /// before the move, and a move keeps the length and write time).
     /// </summary>
     internal static void KeepDaysOf(DuckDBConnection connection, string path, string? readPath = null)
     {
@@ -109,9 +107,9 @@ GROUP BY server_id, hour";
     }
 
     /// <summary>
-    /// Reads the map of every file in <paramref name="paths"/> that has none kept, one file at a time on one private connection with no store lock,
-    /// and a slot of <paramref name="limiter"/> for each (the start-up footer warm takes a slot too, and also the read lock for each footer). A file that vanishes or is replaced under the read is skipped:
-    /// the caller sees it unkept. Returns the files read.
+    /// Reads the map of every file in <paramref name="paths"/> that has none kept, one at a time on one private connection with no store
+    /// lock, and a slot of <paramref name="limiter"/> for each. A file that vanishes or is replaced under the read is skipped and the
+    /// caller sees it unkept. Returns the files read.
     /// </summary>
     internal static async System.Threading.Tasks.Task<int> EnsureAsync(
         IEnumerable<string> paths, System.Threading.CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null)

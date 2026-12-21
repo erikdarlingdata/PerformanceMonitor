@@ -18,37 +18,19 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The DuckDB read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload
-/// (#3652): for a list of (database, query_id, plan_id) force targets, what the store's two forcing-aware
-/// collectors last saw. Darling's <c>DarlingForcePlanTargetStateReader</c> is the Postgres twin, kept
-/// shape-for-shape (the Lite.Tests parity pin holds the two texts equal but for the view names and the
-/// parameter casts) so the two SKUs cannot reach different verdicts from the same facts.
-///
-/// <para><b>One statement, one row per requested target, LEFT JOINs throughout.</b> The targets travel as
-/// a <c>VALUES</c> list (three positional parameters per target after the two fixed ones) and are the
-/// driving table, so every requested target comes back — with all-null halves when nothing was collected
-/// for it — and the pure function can tell "no snapshot" (a note) from "snapshot says unforced" (a fact).
-/// Four halves per row:</para>
-/// <list type="bullet">
-/// <item><b>The target plan's newest <c>query_store_stats</c> row.</b> The table holds one row per plan
-/// PER INTERVAL per collection and the forcing columns are plan-level attributes repeated across them, so
-/// each (plan, collection_time) collapses with MAX first — the same discipline as the forced-plan-failure
-/// alert read (<see cref="LocalDataService.ForcePlanFailuresSql"/>), whose <c>force_failure_count</c> this half reads.</item>
-/// <item><b>The newest forced plan of the same query that is NOT the target</b>, because SQL Server keeps
-/// one forced plan per query and a manual force of the target would replace it silently.</item>
-/// <item><b>The newest <c>plan_correction</c> RECOMMENDATION row for (database, query_id)</b> —
-/// <c>recommendation_name IS NOT NULL</c> drops the enablement-only rows, as the grid read does.</item>
-/// <item><b>The database's newest FORCE_LAST_GOOD_PLAN enablement row inside the lookback</b>, joined by
-/// database.</item>
-/// </list>
-///
-/// <para>Both scans are bounded by <c>collection_time &gt; $2</c>, the caller's clock minus
-/// <see cref="ForcePlanTargetState.Lookback"/>, BOUND rather than written <c>now() - INTERVAL</c>:
-/// <c>collection_time</c> is naive UTC and <c>now()</c> is TIMESTAMP WITH TIME ZONE, so the mixed
-/// comparison would resolve in the host's session zone (the <see cref="LocalDataService.ForcePlanFailuresSql"/> remarks
-/// carry the measurement). The enablement half takes each database's newest row inside the lookback (#4770), not only the
-/// server's newest capture: a capture lands one database at a time, so the newest one can lack a database an
-/// earlier one had, and a database with no row at all inside the lookback comes back unknown.</para>
+/// The DuckDB read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload (#3652): what the
+/// store's two forcing-aware collectors last saw for each (database, query_id, plan_id) force target. Darling's
+/// <c>DarlingForcePlanTargetStateReader</c> is the Postgres twin: the Lite.Tests parity pin holds the two texts equal
+/// but for view names and parameter casts.
+/// <para>One row per requested target (LEFT JOINs from a <c>VALUES</c> list), so a target with nothing collected
+/// comes back with null halves and the caller can tell "no snapshot" from "snapshot says unforced". Four halves:
+/// the target plan's newest <c>query_store_stats</c> row (MAX per plan and collection_time, because forcing columns repeat
+/// across intervals, as in <see cref="LocalDataService.ForcePlanFailuresSql"/>), the newest forced plan of the same query
+/// that is not the target (SQL Server keeps one forced plan per query), the newest <c>plan_correction</c> recommendation row
+/// (<c>recommendation_name IS NOT NULL</c> drops enablement-only rows), and the database's newest FORCE_LAST_GOOD_PLAN
+/// enablement row inside the lookback (#4770).</para>
+/// <para>The lookback start <c>$2</c> is bound, not <c>now() - INTERVAL</c>: <c>collection_time</c> is naive UTC and
+/// <c>now()</c> is TIMESTAMP WITH TIME ZONE, so the mixed comparison would resolve in the host's session zone.</para>
 /// </summary>
 public static class ForcePlanTargetStateReader
 {
@@ -231,12 +213,8 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     }
 
     /// <summary>
-    /// Runs the statement through a command the caller created on its own open connection (the
-    /// <c>LockedConnection</c> and the analysis service's raw <c>DuckDBConnection</c> both hand one out, and
-    /// share nothing else). Distinct targets only — a finding can carry the same
-    /// (database, query_id, plan_id) twice across replicas (#1882), and the VALUES list would then hand
-    /// back two identical rows for one key. <paramref name="nowUtc"/> is the caller's clock so a test can
-    /// pin the window edge; production passes <see cref="DateTime.UtcNow"/>.
+    /// Runs the statement through a command the caller created on its own open connection. Targets are distinct because a
+    /// finding can carry the same key twice across replicas (#1882). <paramref name="nowUtc"/> lets a test pin the window edge.
     /// </summary>
     public static Task<IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadAsync(
         DuckDBCommand command, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,

@@ -23,14 +23,10 @@ public partial class LocalDataService
     private const string DailyQueriesSourceMarker = "/*daily_queries_source*/";
 
     /// <summary>
-    /// The Performance Calendar / Daily Summary aggregate, grouped one row per day over a half-open
-    /// [fromDate, toDate) window. One row is returned for every day that had ANY collection (present in
-    /// the collection log or any source view); days with no collection are simply absent, which the
-    /// calendar renders as <see cref="DailyHealthBand.NoData"/>. Each row's composite band is computed by
-    /// the shared <see cref="DailyHealthBandCalculator"/> so it bands identically to the Darling viewer.
-    ///
-    /// This is the single source of truth for the daily aggregate; <see cref="GetDailySummaryAsync"/>
-    /// (single day) delegates here so the calendar cell and the drilled-in day can never disagree.
+    /// The Performance Calendar / Daily Summary aggregate, one row per day over a half-open [fromDate, toDate) window. A day appears when ANY
+    /// source had a collection, and days without one are absent, which the calendar renders as <see cref="DailyHealthBand.NoData"/>.
+    /// <see cref="DailyHealthBandCalculator"/> computes the band, shared with the Darling viewer. <see cref="GetDailySummaryAsync"/>
+    /// delegates here so the calendar cell and the drilled-in day agree.
     /// </summary>
     private static readonly string DailySummaryRangeSql = @"
 WITH wait_per_type AS (
@@ -312,15 +308,10 @@ ORDER BY s.d";
     internal Func<Task>? DailyArchiveListedForTests { get; set; }
 
     /// <summary>
-    /// The oldest UTC day every daily-summary source still holds on Lite (#3541 A9):
-    /// <see cref="RetentionService.OldestRetainedInstant"/>, the first month start at or after the archive
-    /// retention's cutoff. It is not the cutoff day itself: the cleanup deletes an archive file whole once the
-    /// month it is named for falls before the cutoff, so the rows between the cutoff and the next month start
-    /// are gone with it, and a horizon at the cutoff read those days as held and uncollected rather than
-    /// purged. The Overview freshness band reads the same instant (#3967), so the two surfaces agree on when
-    /// Lite's history ends. Month arithmetic rather than <see cref="DailySummaryRetention.HorizonFor"/>'s
-    /// day count, because Lite's horizon is DECLARED in months
-    /// (<see cref="RetentionService.ArchiveRetentionMonths"/>).
+    /// The oldest UTC day every daily-summary source still holds on Lite (#3541 A9): <see cref="RetentionService.OldestRetainedInstant"/>,
+    /// the first month start at or after the archive retention's cutoff. Not the cutoff day itself: cleanup deletes an archive file whole once
+    /// its month falls before the cutoff, so the days up to the next month start are gone too. The Overview freshness band reads the same
+    /// instant (#3967). Month arithmetic, not <see cref="DailySummaryRetention.HorizonFor"/>'s day count, because Lite's horizon is declared in months.
     /// </summary>
     internal static DateTime DailySummaryRetentionHorizon(DateTime utcNow) =>
         RetentionService.OldestRetainedInstant(utcNow);
@@ -333,11 +324,8 @@ ORDER BY s.d";
 
     private DateTime ReaderUtcNow() => ClockForTests?.Invoke() ?? DateTime.UtcNow;
 
-    /// <summary>
-    /// Gets the daily summary for a specific date (or today if null). Delegates to the range query for a
-    /// single day so the single-day contract shares the one aggregate; returns a No-Data row when the day
-    /// had no collection.
-    /// </summary>
+    /// <summary>Gets the daily summary for one date (today if null) through the range query, so the day and range contracts share one aggregate.
+    /// Returns a No-Data row when the day had no collection.</summary>
     public async Task<DailySummaryRow?> GetDailySummaryAsync(int serverId, DateTime? summaryDate = null)
     {
         var targetDate = summaryDate?.Date ?? ReaderUtcNow().Date;

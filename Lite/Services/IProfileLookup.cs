@@ -11,13 +11,9 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Read-only seam for looking up a <see cref="CredentialProfile"/> by id, implemented by
-/// <see cref="ProfileManager"/>. Exists to keep credential resolution acyclic: <see cref="ServerManager"/>
-/// holds this abstraction (late-injected, default null = today's no-profile behavior) so its own
-/// <c>CheckConnectionAsync</c> can resolve through the SAME fail-closed atomic-tuple logic as the
-/// external consumers, WITHOUT taking a hard dependency on <see cref="ProfileManager"/> (which itself
-/// depends on <see cref="ServerManager"/> for the referential-integrity query). Coupling stays one-way:
-/// <c>ServerManager → IProfileLookup ← ProfileManager</c>, and separately <c>ProfileManager → ServerManager</c>.
+/// Read-only seam for looking up a <see cref="CredentialProfile"/> by id, implemented by <see cref="ProfileManager"/>. It keeps
+/// credential resolution acyclic: <see cref="ServerManager"/> holds this abstraction (late-injected, default null) instead of
+/// <see cref="ProfileManager"/>, which depends on <see cref="ServerManager"/> for the referential-integrity query.
 /// </summary>
 public interface IProfileLookup
 {

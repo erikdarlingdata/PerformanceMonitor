@@ -16,9 +16,8 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Gets the latest free space for each distinct volume on the server, ordered worst (lowest free %)
-    /// first, for low-disk alert checking. Files on the same volume share one row. Volumes with no
-    /// mount point (Azure SQL DB has no volume stats) are excluded, so the result is empty there.
+    /// The latest free space for each distinct volume, lowest free % first. Files on one volume share a row.
+    /// Volumes with no mount point (Azure SQL DB) are excluded.
     /// </summary>
     public async Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(int serverId)
     {

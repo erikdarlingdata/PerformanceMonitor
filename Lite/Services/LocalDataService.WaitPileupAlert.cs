@@ -19,8 +19,8 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// The DuckDB reads of the Wait Pile-up alert (#10153), the twins of <c>DarlingAlertReadAdapter.GetWaitPileupWindowAsync</c> and
-/// <c>GetWaitPileupRequestsAsync</c>. Dumb by contract: the runs and the per-collection counts are returned as stored, and
-/// <see cref="WaitPileupEvaluator.Read"/> matches them, leaves out the excluded waits and databases and judges.
+/// <c>GetWaitPileupRequestsAsync</c>. They return the runs and per-collection counts as stored, and
+/// <see cref="WaitPileupEvaluator.Read"/> does the matching, exclusion and judging.
 /// </summary>
 public sealed partial class LocalDataService
 {
@@ -57,8 +57,7 @@ GROUP BY collection_time, trim(wait_type), database_name
 
     /// <summary>
     /// The runs since <paramref name="now"/> less <paramref name="lookbackMinutes"/>, and the counts from <see cref="WaitPileupEvaluator.CountsFloor"/>
-    /// on (none when it is null), so the counts read takes only the collections the rule at <paramref name="windowMinutes"/> judges (#10153).
-    /// <paramref name="now"/> is the engine's evaluation time.
+    /// on (none when null), so the counts read takes only the collections the rule at <paramref name="windowMinutes"/> judges (#10153).
     /// </summary>
     public async Task<WaitPileupWindow> GetWaitPileupWindowAsync(int serverId, int lookbackMinutes, DateTime now, int windowMinutes)
     {
@@ -117,10 +116,9 @@ GROUP BY collection_time, trim(wait_type), database_name
     }
 
     /// <summary>
-    /// The card's requests: the rows of the one snapshot collection <paramref name="collectionTimeUtc"/> whose trimmed wait type is in
-    /// <paramref name="waitTypes"/>, longest elapsed first, at most <paramref name="maxRows"/> rows for each wait type. The same session rules as the
-    /// counts. Rows in <paramref name="excludedDatabases"/> are left out in the query, ahead of the cap, with the entry rule the window read applies
-    /// in C# (<c>DatabaseNamePattern</c>, through the Long-Running Query builder), so the cap counts only rows the card can show (#10752).
+    /// The card's requests: rows of the snapshot collection <paramref name="collectionTimeUtc"/> whose trimmed wait type is in
+    /// <paramref name="waitTypes"/>, longest elapsed first, at most <paramref name="maxRows"/> per wait type.
+    /// Rows in <paramref name="excludedDatabases"/> are dropped in the query, ahead of the cap, so the cap counts only rows the card can show (#10752).
     /// </summary>
     public async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
         int serverId, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows)

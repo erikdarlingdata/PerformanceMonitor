@@ -16,9 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects the always-on DMV blocking snapshot via the shared
-    /// <see cref="DmvBlockingSnapshotCollector"/> definition (the layered minimum-wait floors and
-    /// the synthetic negative monitor_loop live there — the cross-SKU parity contract).
+    /// Collects the always-on DMV blocking snapshot via the shared <see cref="DmvBlockingSnapshotCollector"/> definition.
     /// </summary>
     private Task<int> CollectDmvBlockingSnapshotAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(DmvBlockingSnapshotCollector.Instance, server, cancellationToken);

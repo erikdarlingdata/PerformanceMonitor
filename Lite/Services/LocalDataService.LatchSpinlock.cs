@@ -26,9 +26,8 @@ public partial class LocalDataService
        parquet), matching every other Lite trend reader. */
 
     /// <summary>
-    /// The Latch Stats trend: the per-second wait rate for the TOP 5 latch classes (by total delta wait
-    /// time over the window), normalized to ms/sec via each row's stored sample_interval_seconds (the
-    /// per-class LAG interval only for pre-v60 rows that never recorded one, #3540).
+    /// The Latch Stats trend: the per-second wait rate for the top 5 latch classes by total delta wait time, in ms/sec via each
+    /// row's stored sample_interval_seconds (the per-class LAG interval only for pre-v60 rows, #3540).
     /// </summary>
     public async Task<List<LatchStatsTrendPoint>> GetLatchStatsTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -109,15 +108,9 @@ ORDER BY latch_class, collection_time";
     public const int LatchSpinlockGridRowCap = 20;
 
     /// <summary>
-    /// The Latch Stats latest-snapshot grid: every latch class captured at the most recent collection in
-    /// the window, ordered by the last interval's delta wait time then cumulative wait time, capped at
-    /// <paramref name="limit"/> classes.
-    ///
-    /// <para>The cap is a PARAMETER with the grid's value as its default (#3653, the #3541 A3 class on Lite).
-    /// It was <c>LIMIT 20</c> while <c>get_latch_stats</c> published <c>latch_count</c> as if it were the
-    /// snapshot's population — a server with 30 latch classes in its newest snapshot answered 20 with nothing
-    /// on the envelope to say so. The MCP tool passes <c>limit + 1</c> and reads the extra row as truncation;
-    /// the grid passes nothing.</para>
+    /// The Latch Stats latest-snapshot grid: every latch class at the most recent collection in the window, ordered by the last
+    /// interval's delta wait time then cumulative wait time, capped at <paramref name="limit"/>.
+    /// <para>The cap is a parameter (#3653): the MCP tool passes <c>limit + 1</c> and reads the extra row as truncation.</para>
     /// </summary>
     public async Task<List<LatchStatsSnapshotRow>> GetLatchStatsSnapshotAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = LatchSpinlockGridRowCap)
     {
@@ -181,9 +174,8 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// The Spinlock Stats trend: the per-second collision rate for the TOP 5 spinlocks (by total delta
-    /// collisions over the window), the collision analog of the latch trend — collisions/sec via the
-    /// per-name LAG interval.
+    /// The Spinlock Stats trend: the per-second collision rate for the top 5 spinlocks by total delta collisions, via the per-name
+    /// LAG interval.
     /// </summary>
     public async Task<List<SpinlockStatsTrendPoint>> GetSpinlockStatsTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -259,12 +251,9 @@ ORDER BY spinlock_name, collection_time";
     }
 
     /// <summary>
-    /// The Spinlock Stats latest-snapshot grid: every spinlock captured at the most recent collection in
-    /// the window, ordered by the last interval's delta collisions then cumulative collisions, capped at
-    /// <paramref name="limit"/> spinlocks. The cap is a parameter defaulting to
-    /// <see cref="LatchSpinlockGridRowCap"/> for the reason <see cref="GetLatchStatsSnapshotAsync"/> gives;
-    /// this one matters more, because sys.dm_os_spinlock_stats carries well over a hundred spinlocks and
-    /// <c>get_spinlock_stats</c>' <c>spinlock_count</c> read as the population when it was the cap.
+    /// The Spinlock Stats latest-snapshot grid: every spinlock at the most recent collection in the window, ordered by the last
+    /// interval's delta collisions then cumulative collisions, capped at <paramref name="limit"/>. The cap is a parameter for the
+    /// reason <see cref="GetLatchStatsSnapshotAsync"/> gives.
     /// </summary>
     public async Task<List<SpinlockStatsSnapshotRow>> GetSpinlockStatsSnapshotAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = LatchSpinlockGridRowCap)
     {
@@ -340,15 +329,11 @@ public class LatchStatsTrendPoint
     public double WaitTimeMsPerSecond { get; set; }
 }
 
-/// <summary>One row of the Latch Stats latest-snapshot grid: cumulative counters plus the last interval's
-/// deltas for one latch class at the most recent collection in the window.
-/// <para>The two deltas are nullable (#3653 A7): <c>null</c> when <see cref="SampleIntervalSeconds"/> is the
-/// calculator's 0 marker — the stored (0, 0) of a restart or first sighting, whose zeros are fabricated, not
-/// measured (#3540) — so the grid renders "—" where it used to render a confident 0, and <c>get_latch_stats</c>
-/// (which shares this row) publishes null for them, the #3642 rule reaching that twin. <see cref="IntervalDisplay"/>
-/// says why beside them, or gives the seconds the deltas accrued over, or "not stored" for a pre-v60 row whose
-/// deltas are real and kept. The rule is <see cref="DeltaSeriesShaping.ReadableDelta"/>, shared with the Darling
-/// viewer's twin record.</para></summary>
+/// <summary>One row of the Latch Stats latest-snapshot grid: cumulative counters plus the last interval's deltas for one latch
+/// class.
+/// <para>The two deltas are null when <see cref="SampleIntervalSeconds"/> is the calculator's 0 marker (a restart or first
+/// sighting, whose stored zeros are fabricated, #3540, #3653). <see cref="IntervalDisplay"/> says why. The rule is
+/// <see cref="DeltaSeriesShaping.ReadableDelta"/>, shared with the Darling viewer's twin record.</para></summary>
 public class LatchStatsSnapshotRow
 {
     /// <summary>The snapshot this row belongs to (#3541 A10); every row of one snapshot shares it.</summary>
