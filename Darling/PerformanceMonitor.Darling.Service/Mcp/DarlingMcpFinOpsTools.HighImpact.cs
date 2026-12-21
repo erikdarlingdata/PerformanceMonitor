@@ -27,7 +27,7 @@ public sealed partial class DarlingMcpFinOpsTools
         "high_impact: top query hashes on six measures, scored and banded.";
 
     internal const string HighImpactViewGuide =
-        "high_impact reads the query-stats window for the server, keeps the top limit query hashes on each of the six measures (CPU, duration, reads, writes, memory and executions), and ranks the union by impact_score 0-100 (the mean percent-rank across the six measures). impact_band is high at 80 and above, medium at 60 and above, else low. peak_memory_mb is the max_grant_kb reading of the hash's newest plan in the window (that plan's largest memory grant since it was cached, not a total and not necessarily a grant inside the window). On a store with the hourly query rollup the totals come from it, so the window can reach past the raw rows. There the memory measure ranks the hashes that ran in the newest 24 hours of the window. peak_memory_mb is null, which is not a grant of zero, when no grant was read: the sample it is read from carries none, or on such a store the hash last ran before the raw rows begin. When the rollup lacks an hour inside the raw rows, the whole window is read from the raw rows instead. Otherwise hours older than the raw rows are read from the rollup as it holds them. Past the raw rows the rollup supplies whole hours, so effective_start is the first served hour and window_edges_note, served_start, start_dropped_from, materialized_to and end_hour_counted_whole name the edges: the partial first hour is not in the figures, and the raw rows take over from materialized_to. The *_share_pct fields are each row's share of the kept set's total, rounded to 0.1. The figures are summed across every database that ran the hash: database_name is the one with the most CPU for it in the window and database_count is how many databases are in the total. sample_query_text is the first 200 characters of the hash's busiest statement; the full text and the plan are not returned, has_plan only says whether a plan was captured. Both come from the hash's busiest sample in the newest 24 hours of the window. A hash with no sample there takes its newest sample in the window, and reads an empty text and has_plan false when that sample is older than the raw rows. No cost fields.";
+        "high_impact reads the query-stats window for the server, keeps the top limit query hashes on each of the six measures (CPU, duration, reads, writes, memory and executions), and ranks the union by impact_score 0-100 (the mean percent-rank across the six measures). impact_band is high at 80 and above, medium at 60 and above, else low. peak_memory_mb is the max_grant_kb reading of the hash's newest plan in the window (that plan's largest memory grant since it was cached, not a total and not necessarily a grant inside the window). On a store with the hourly query rollup the totals come from it, so the window can reach past the raw rows. There the memory measure ranks the hashes that ran in the newest 24 hours of the window. peak_memory_mb is null, which is not a grant of zero, when no grant was read: the sample it is read from carries none, or on such a store the hash last ran before the raw rows begin. When the rollup lacks an hour inside the raw rows, the whole window is read from the raw rows instead. Otherwise hours older than the raw rows are read from the rollup as it holds them. The *_share_pct fields are each row's share of the kept set's total, rounded to 0.1. The figures are summed across every database that ran the hash: database_name is the one with the most CPU for it in the window and database_count is how many databases are in the total. sample_query_text is the first 200 characters of the hash's busiest statement; the full text and the plan are not returned, has_plan only says whether a plan was captured. Both come from the hash's busiest sample in the newest 24 hours of the window. A hash with no sample there takes its newest sample in the window, and reads an empty text and has_plan false when that sample is older than the raw rows. No cost fields.";
 
     private static async Task<string> ReadHighImpactAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, int limit, CancellationToken ct, ILogger? logger = null)
@@ -74,53 +74,7 @@ public sealed partial class DarlingMcpFinOpsTools
             rows = rows.Select(HighImpactRow).ToList(),
         }, McpHelpers.JsonOptions)!.AsObject();
         DroppedDatabaseRows.MarkByName(payload, dropped, "rows");
-        if (route is not null)
-        {
-            /* #12399: past raw retention the hourly route's first whole hour starts the figures, so the edges are named and effective_start
-               is the first served hour. Inside raw retention the raw rows answer the edges and nothing is added. */
-            var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, ct);
-            var tier = RetentionTierRouter.Resolve(
-                now, start, rollups.QueryGrainHourly, rollups.QueryGrainDaily,
-                coverage.For(TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsDailyView));
-            if (tier != RetentionTier.Raw)
-            {
-                foreach (var (key, value) in HighImpactEdges(start, route))
-                {
-                    if (value is not null)
-                    {
-                        payload[key] = JsonSerializer.SerializeToNode(value, McpHelpers.JsonOptions);
-                    }
-                }
-
-                var served = McpHelpers.FormatEffectiveStart(route.HourlyStartUtc);
-                if (!notice.IsUnavailable && (notice.EffectiveStart is null || string.CompareOrdinal(served, notice.EffectiveStart) > 0))
-                {
-                    payload["effective_start"] = served;
-                }
-            }
-        }
-
         return DarlingMcpWindowNotice.Finish(payload.ToJsonString(McpHelpers.JsonOptions), notice);
-    }
-
-    /// <summary>
-    /// #12399: the edges of a high-impact read whose first part is the hourly rollup. The rollup is read for the whole hours in
-    /// <c>[HourlyStartUtc, HourlyEndUtc)</c> and the raw rows answer from <c>HourlyEndUtc</c> on, so the end of the window is exact and only the
-    /// start moves: <c>served_start</c> is the first rollup hour (its partial first hour is not in the figures when raw no longer holds it),
-    /// <c>start_dropped_from</c> is the requested start when it moved, and <c>materialized_to</c> is the last built hour, where the raw rows take over.
-    /// </summary>
-    internal static System.Collections.Generic.Dictionary<string, object?> HighImpactEdges(DateTime requestedStart, FinOpsIoHourlyRoute.Route route)
-    {
-        var note = HourlyWindowEdges.StartNote(requestedStart, route.HourlyStartUtc);
-        var built = McpHelpers.FormatEffectiveStart(route.HourlyEndUtc);
-        return new System.Collections.Generic.Dictionary<string, object?>
-        {
-            ["window_edges_note"] = (note is null ? "" : note + "; ") + $"hourly rollup hours are read from {McpHelpers.FormatEffectiveStart(route.HourlyStartUtc)} to {built}, and the raw rows are read from {built} on",
-            ["served_start"] = McpHelpers.FormatEffectiveStart(route.HourlyStartUtc),
-            ["start_dropped_from"] = route.HourlyStartUtc > requestedStart ? McpHelpers.FormatEffectiveStart(requestedStart) : null,
-            ["materialized_to"] = built,
-            ["end_hour_counted_whole"] = false,
-        };
     }
 
     /// <summary>#11473: says what <c>limit</c> counts and which table answered. The limit caps each of the six measures, the rows are
