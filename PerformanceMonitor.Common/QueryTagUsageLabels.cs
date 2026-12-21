@@ -40,6 +40,7 @@ public static class QueryTagUsageLabels
         ["blocking_reports"] = "Blocking reports",
         ["blocking_snapshots"] = "Blocking snapshots",
         ["deadlocks"] = "Deadlocks",
+        ["pg_active_sessions"] = "PostgreSQL",
     };
 
     private static readonly Dictionary<string, string> Measures = new()
@@ -58,7 +59,15 @@ public static class QueryTagUsageLabels
         ["caused_snapshots"] = "Caused snapshots",
         ["deadlocks"] = "Deadlocks",
         ["processes"] = "Processes",
+        ["active_session_samples"] = "Sampled active sessions",
+        ["waiting_session_samples"] = "Of which waiting",
     };
+
+    /// <summary>
+    /// #12363: the line every PostgreSQL by-tag table carries (the web page and the Darling viewer): the figures count stored session samples
+    /// in the window, so they are never CPU or time and never added to another section.
+    /// </summary>
+    public const string PgSamplesNote = "Counts of session samples in the window, not CPU or time.";
 
     /// <summary>The section heading for a section's field name ("plan_cache" reads "Plan cache").</summary>
     public static string SectionTitle(string name) => Sections.TryGetValue(name, out var title) ? title : name;

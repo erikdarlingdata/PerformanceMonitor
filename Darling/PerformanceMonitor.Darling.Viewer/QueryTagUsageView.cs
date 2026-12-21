@@ -103,12 +103,20 @@ public static class QueryTagUsageView
         return reasons;
     }
 
-    /// <summary>The servers with at least one row in any of the six sections (before any tag filter).</summary>
+    /// <summary>
+    /// The servers with at least one row in any of the six SQL Server sections (before any tag filter). #12363: a PostgreSQL server's session
+    /// samples are not a SQL Server row, so they keep it reading not_collected in the six sections, as the MCP tool does.
+    /// </summary>
     public static HashSet<int> ServersWithRows(QueryTagRollupData data)
     {
         var ids = new HashSet<int>();
-        foreach (var facts in data.Sections.Values)
+        foreach (var (name, facts) in data.Sections)
         {
+            if (name == QueryTagRollupSection.PgActiveSessions.Name)
+            {
+                continue;
+            }
+
             foreach (var fact in facts)
             {
                 ids.Add(fact.ServerId);
@@ -137,12 +145,17 @@ public static class QueryTagUsageView
 
         var tables = new List<QueryTagUsageTable>();
         var notServed = new List<string>();
+        /* #12363: a scope of PostgreSQL targets that holds no SQL Server row has no SQL Server table to show (the MCP tool sends none); a mixed
+           scope, or a server whose registry row says PostgreSQL but that holds SQL Server rows (#7374), shows both arms, each in its own unit. */
+        var pgIds = data.PgServerIds ?? [];
+        var pgScope = scope.Where(s => pgIds.Contains(s.Id)).ToList();
+        var pgOnly = pgScope.Count > 0 && pgScope.Count == scope.Count && ServersWithRows(data).Count == 0;
         var anyUnfiltered = data.Deadlocks.Count > 0;
         var anyData = tagFilter is null
             ? data.Deadlocks.Count > 0
             : data.Deadlocks.Any(d => d.ProcessesByTag.Keys.Any(k => IsUnder(k, tagFilter.Value, data.Tags)));
 
-        foreach (var section in Additive)
+        foreach (var section in pgOnly ? Array.Empty<QueryTagRollupSection>() : Additive)
         {
             var facts = data.Sections.GetValueOrDefault(section.Name) ?? [];
             anyUnfiltered |= facts.Count > 0;
@@ -177,33 +190,45 @@ public static class QueryTagUsageView
                 sectionNotCollected, section == QueryTagRollupSection.QueryStore ? queryStoreNotCollected : null);
             if (data.Notes.TryGetValue(section.Name, out var note))
             {
-                block["note"] = note;
-                /* #6794: in the all-servers view each server's own table carries the note too, not only the fleet total. */
-                if (block.GetValueOrDefault("servers") is IEnumerable<object> perServer)
-                {
-                    foreach (var server in perServer.OfType<Dictionary<string, object?>>())
-                    {
-                        /* #7374: a section note says how the read reached the window, which says nothing about a server the engine never collects for. */
-                        if (server.GetValueOrDefault("status") as string == "not_collected")
-                        {
-                            continue;
-                        }
-
-                        server["note"] = note;
-                    }
-                }
+                SetNote(block, note);
             }
 
             Add(tables, block, section);
         }
 
-        data.Unavailable.TryGetValue(QueryTagRollupSection.Deadlocks.Name, out var deadlockWhy);
-        if (deadlockWhy is not null)
+        if (!pgOnly)
         {
-            notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(QueryTagRollupSection.Deadlocks.Name)} is unavailable: {deadlockWhy}");
+            data.Unavailable.TryGetValue(QueryTagRollupSection.Deadlocks.Name, out var deadlockWhy);
+            if (deadlockWhy is not null)
+            {
+                notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(QueryTagRollupSection.Deadlocks.Name)} is unavailable: {deadlockWhy}");
+            }
+
+            Add(tables, WrapDeadlocks(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy, notCollected), QueryTagRollupSection.Deadlocks);
         }
 
-        Add(tables, WrapDeadlocks(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy, notCollected), QueryTagRollupSection.Deadlocks);
+        /* #12363: the PostgreSQL table, last, in its own unit (sampled active sessions, never CPU or time) and added to no other section. */
+        if (pgScope.Count > 0)
+        {
+            var pg = QueryTagRollupSection.PgActiveSessions;
+            var pgFacts = data.Sections.GetValueOrDefault(pg.Name) ?? [];
+            anyUnfiltered |= pgFacts.Count > 0;
+            anyData |= tagFilter is null ? pgFacts.Count > 0 : pgFacts.Any(f => f.TagId is int id && IsUnder(id, tagFilter.Value, data.Tags));
+            data.Unavailable.TryGetValue(pg.Name, out var pgWhy);
+            if (pgWhy is not null)
+            {
+                notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(pg.Name)} is unavailable: {pgWhy}");
+            }
+
+            var pgBlock = Wrap(pg, pgFacts, pgScope, allServers, data.Tags, tagFilter, limit, pgWhy, null, null);
+            if (pgFacts.Count == 0 && pgWhy is null)
+            {
+                pgBlock["message"] = "No active session samples in the window.";
+            }
+
+            SetNote(pgBlock, PerformanceMonitor.Common.QueryTagUsageLabels.PgSamplesNote);
+            Add(tables, pgBlock, pg);
+        }
 
         string? message = null;
         if (tagFilter is int tagId && !anyData && anyUnfiltered)
@@ -221,6 +246,25 @@ public static class QueryTagUsageView
         }
 
         return new QueryTagUsageResult(message, tables);
+    }
+
+    /// <summary>A section's note on its block and, in the all-servers view, on each server's own table (#6794).</summary>
+    private static void SetNote(Dictionary<string, object?> block, string note)
+    {
+        block["note"] = note;
+        if (block.GetValueOrDefault("servers") is IEnumerable<object> perServer)
+        {
+            foreach (var server in perServer.OfType<Dictionary<string, object?>>())
+            {
+                /* #7374: a section note says how the read reached the window, which says nothing about a server the engine never collects for. */
+                if (server.GetValueOrDefault("status") as string == "not_collected")
+                {
+                    continue;
+                }
+
+                server["note"] = note;
+            }
+        }
     }
 
     /// <summary>#7376: the read found the Query Store interval table missing (its section is unavailable with the Missing reason), as opposed to the gate refusing every server. A missing table is a gap that can close, so no server is read not_collected for it.</summary>
