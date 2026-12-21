@@ -17,17 +17,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #4825: "Purge Now" starts the purge in the background and the service answers at once, so the command's reply
-/// no longer carries the totals. The service writes them to collection_log when the run finishes: one
-/// <c>data_retention</c> record with the sweep's totals, then (on a TimescaleDB store) a second one, after the
-/// gated raw step, whose text contains <c>, raw tables:</c>. This is the viewer's way of getting them back: it
-/// polls <see cref="ViewerDataService.GetManualPurgeRunRecordsAsync"/> from the <c>startedAtUtc</c> the service
-/// answered with (the service's own clock, the one those records are stamped from, so no viewer or server clock
-/// enters the comparison) and shows what turns up.
-///
-/// <para>WPF-free on purpose: <see cref="WatchAsync"/> takes the read, the delay, the clock and the two outputs
-/// (the indicator text and the tab reload) as parameters, so a test drives the whole loop with a scripted read and
-/// a fake clock. <c>ViewerServerTab.CollectionHealth.cs</c> wires it to the real ones.</para>
+/// #4825: "Purge Now" starts the purge in the background and the service answers at once, so the reply carries no totals. The
+/// service writes them to collection_log when the run finishes: one <c>data_retention</c> record with the sweep's totals, then
+/// (on a TimescaleDB store) a second one, after the gated raw step, whose text contains <c>, raw tables:</c>. This polls
+/// <see cref="ViewerDataService.GetManualPurgeRunRecordsAsync"/> from the <c>startedAtUtc</c> the service answered with (the
+/// service's own clock, which stamps those records) and shows what turns up.
+/// <para>WPF-free: <see cref="WatchAsync"/> takes the read, delay, clock and outputs as parameters so a test drives the loop
+/// with a scripted read and a fake clock.</para>
 /// </summary>
 internal static class PurgeNowWatch
 {
@@ -54,10 +50,9 @@ internal static class PurgeNowWatch
     private const string LabelPrefix = "Manual purge (purge_now";
 
     /// <summary>
-    /// Reads the <c>startedAtUtc</c> a current service puts in the <c>started</c> reply, as a naive-UTC
-    /// <see cref="DateTime"/> (Kind Unspecified, the form the store's <c>timestamp</c> columns take). False when the
-    /// reply has none: an <c>alreadyRunning</c> reply, a reply from a service that ran the purge inline, or
-    /// anything unreadable. The caller then has nothing to watch for.
+    /// Reads the <c>startedAtUtc</c> from the <c>started</c> reply as a naive-UTC <see cref="DateTime"/> (Kind Unspecified, the
+    /// form the store's <c>timestamp</c> columns take). False when the reply has none (<c>alreadyRunning</c>, an inline purge,
+    /// or unreadable), so there is nothing to watch for.
     /// </summary>
     internal static bool TryReadStartedAtUtc(string? resultJson, out DateTime startedAtUtc)
     {
@@ -101,16 +96,12 @@ internal static class PurgeNowWatch
         => $"Purge running in the background ({((int)elapsed.TotalMinutes).ToString(CultureInfo.InvariantCulture)} min so far)";
 
     /// <summary>
-    /// Watches for the purge that started at <paramref name="startedAtUtc"/> to finish, and reports through
-    /// <paramref name="show"/> (the indicator text). Every <see cref="PollInterval"/> it reads the run records from
-    /// <paramref name="startedAtUtc"/> on. Until the totals record (the one whose text does not contain
-    /// <c>, raw tables:</c>) appears it shows <see cref="RunningText"/>; when it does, it shows the record's status
-    /// and summary line and calls <paramref name="reload"/> once, then keeps looking for up to
-    /// <see cref="RawRecordWait"/> for the raw-table record and adds its status to the same line. It stops after
-    /// <see cref="GiveUpAfter"/> without totals, saying what that can mean and where to look. A failed read shows once and the loop
-    /// carries on; the tail after the totals never overwrites them. Cancelling <paramref name="cancellationToken"/>
-    /// (the tab closed or unloaded, or a newer purge replaced this watch) ends it quietly, with nothing written after.
-    ///
+    /// Watches for the purge that started at <paramref name="startedAtUtc"/> to finish and reports through <paramref name="show"/>.
+    /// Every <see cref="PollInterval"/> it reads the run records from <paramref name="startedAtUtc"/> on. Until the totals record
+    /// (text without <c>, raw tables:</c>) appears it shows <see cref="RunningText"/>. Then it shows that record's status and
+    /// summary, calls <paramref name="reload"/> once, and keeps looking up to <see cref="RawRecordWait"/> for the raw-table record,
+    /// adding its status to the same line. It stops after <see cref="GiveUpAfter"/> without totals. A failed read shows once and the
+    /// loop carries on, and the tail never overwrites the totals. Cancelling <paramref name="cancellationToken"/> ends it quietly.
     /// <para><paramref name="reload"/> must handle its own failures: an exception from it ends the watch.</para>
     /// </summary>
     /// <param name="startedAtUtc">The service's start time for this purge (see <see cref="TryReadStartedAtUtc"/>).</param>
@@ -217,10 +208,9 @@ internal static class PurgeNowWatch
     }
 
     /// <summary>
-    /// Finds this run's totals record and, if it is there, its raw-table record, in the records read from the run's
-    /// start on. The first record without <c>, raw tables:</c> is the totals; the first raw-table record after it is
-    /// its raw line. A second totals record is the NEXT purge's, so nothing after it counts as this run's raw line
-    /// (a raw record whose write failed must not be filled in by the next run's).
+    /// Finds this run's totals record and its raw-table record in the records read from the run's start on. The first record
+    /// without <c>, raw tables:</c> is the totals and the first raw-table record after it is its raw line. A second totals record
+    /// is the NEXT purge's, so nothing after it counts as this run's raw line.
     /// </summary>
     private static (ManualPurgeRunRecord? Totals, ManualPurgeRunRecord? Raw) Classify(IEnumerable<ManualPurgeRunRecord> records)
     {

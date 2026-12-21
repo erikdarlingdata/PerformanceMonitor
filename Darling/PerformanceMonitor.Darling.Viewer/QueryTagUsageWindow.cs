@@ -16,8 +16,9 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #5988 part B: "Resource use by tag" for one server or all servers, the twin of Lite's <c>QueryTagUsageWindow</c>. One table per section (plan cache,
-/// Query Store, procedures, blocking reports, blocking snapshots, deadlocks, and PostgreSQL session samples for a PostgreSQL target), never added together. Read-only: the figures come from
+/// #5988 part B: "Resource use by tag" for one server or all servers, the twin of Lite's <c>QueryTagUsageWindow</c>. One
+/// read-only table per section (plan cache, Query Store, procedures, blocking reports, blocking snapshots, deadlocks, and
+/// PostgreSQL session samples for a PostgreSQL target), never added together. Figures come from
 /// <see cref="ViewerDataService.GetQueryTagRollupDataAsync"/>, shaped by <see cref="QueryTagUsageView"/>.
 /// </summary>
 public sealed class QueryTagUsageWindow : Window
