@@ -77,7 +77,7 @@ public sealed class McpConfigHistoryTools
                 /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
                 var answer = await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
-                        $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Server configuration is captured on connect and then on its schedule (hourly by default), so at least two snapshots are needed to detect a change.",
+                        $"No server configuration changes detected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. Server configuration is captured on connect and then on its schedule (hourly by default), so at least two snapshots are needed to detect a change.",
                         (await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
                 /* #11044: with no capture stored, logged runs that all timed out or failed read nothing from the server, so that is unavailable
@@ -155,7 +155,7 @@ public sealed class McpConfigHistoryTools
                     /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_config",
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.StatusForDatabase("empty",
-                            $"No database configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}{McpDatabaseSelection.ForChosen(database is null ? null : new[] { database })}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
+                            $"No database configuration changes detected {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}{McpDatabaseSelection.ForChosen(database is null ? null : new[] { database })}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
                             database,
                             (await WindowNoticeAsync(dataService, QueryWindowRelation.DatabaseConfig, resolved.ServerId, hours_back, windowEnd, "database_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
@@ -207,7 +207,7 @@ public sealed class McpConfigHistoryTools
     {
         var none = runFacts.NoTraceFlagsEnabled();
         return none is null
-            ? $"No trace flag changes detected {McpHelpers.InTheLast($"{hoursBack} hours")}. Config is captured on connect, so at least two snapshots are needed to detect a change."
+            ? $"No trace flag changes detected {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. Config is captured on connect, so at least two snapshots are needed to detect a change."
             : none + " A successful run that finds no flag stores no rows and counts as an empty capture, so a flag turned off shows as a change at that run's time; none falls in this window.";
     }
 

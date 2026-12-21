@@ -20,8 +20,8 @@ public sealed record ReportNoticeChange(string Tool, string Object, string Resul
 
 /// <summary>
 /// #6979: what one report notice says. <see cref="RootCauseFirstLine"/> is already masked, and null when the data detail
-/// leaves the root cause out. <see cref="Changes"/> holds every change: the renderer shows at most 10 and counts the rest.
-/// <see cref="BaseUrl"/> is the web dashboard's public base URL, empty for no links. The request id is a Guid, as in the store.
+/// leaves the root cause out. <see cref="Changes"/> holds every change and the renderer shows at most 10.
+/// <see cref="BaseUrl"/> is the web dashboard's public base URL, empty for no links.
 /// </summary>
 public sealed record ReportNoticeContent(
     Guid RequestId, string Verdict, string ServerName, string Metric, string? RootCauseFirstLine,

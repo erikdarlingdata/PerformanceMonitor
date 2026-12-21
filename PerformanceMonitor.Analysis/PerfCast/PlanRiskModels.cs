@@ -15,8 +15,7 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// #10535: what one stored plan says about its query's memory grant. The serial figures are the only grant figures an estimated plan
 /// holds. <paramref name="ConsumerInputGrows"/> is true when a sort or hash (not a TopN Sort) reads a base object access of 1,000 or more
 /// estimated rows. <paramref name="EstimatedAvailableKb"/> is the grant the optimizer assumed one query could get, null when the plan has
-/// none. <paramref name="Actual"/> is true for an actual plan (a statement with MaxUsedMemory). <paramref name="MemoryOperators"/> are
-/// its sorts' and hashes' physical operators.
+/// none. <paramref name="Actual"/> is true for an actual plan. <paramref name="MemoryOperators"/> are its sorts' and hashes' physical operators.
 /// </summary>
 public sealed record PlanRiskPlanFacts(
     long SerialRequiredKb, long SerialDesiredKb, bool ConsumerInputGrows, long? EstimatedAvailableKb, bool Actual,
@@ -29,7 +28,7 @@ public sealed record PlanRiskPlanFacts(
 /// rows: the executions of the intervals that spilled, the newest such row, and the sum of delta_spills, which counts 8 KB pages, not
 /// spill events (#11084). They are null when the spills were not read (#11039). <paramref name="DatabaseName"/> is the database with the
 /// most of the hash's CPU, whose plan <paramref name="Plan"/> is. <paramref name="OtherDatabases"/> counts the hash's other named
-/// databases with CPU in the lookback, which its CPU is summed across (#11115, a row with no database name is not counted, #11116).
+/// databases with CPU in the lookback (#11115, a row with no database name is not counted, #11116).
 /// <paramref name="UnnamedCpu"/> says rows with no database name held CPU for the hash, which is in <paramref name="CpuMs"/> (#11150).
 /// </summary>
 public sealed record PlanRiskCandidate(
@@ -44,11 +43,10 @@ public sealed record PlanRiskCandidate(
 /// target above 0 (#10978). <paramref name="SpillsRead"/> is false when the spills read did not finish within
 /// <paramref name="SpillsReadSeconds"/> (#11039): no query is judged on its spills and no sentence says one has none.
 /// <paramref name="SpillsOutOfReach"/> says the spill floor is at or after the window end (#11082). <paramref name="GrantCapPercent"/> is
-/// the default workload group's request_max_memory_grant_percent (#11042), the share of the target <paramref name="StoreLineKb"/> was
-/// drawn at, null when the store holds none or one the setting does not allow, and the line is then the Resource Governor default of 25%.
-/// <paramref name="GrantCapZeroSnapshotUtc"/> is set when the newest stored cap is exactly 0 (SQL Server 2019 and later): each query
-/// then runs at the memory it requires, so no plan is judged against any line. Spills are still judged. The <c>*SnapshotUtc</c> values
-/// are the collection times of the stored rows read.
+/// the default workload group's request_max_memory_grant_percent (#11042), null when the store holds none or one the setting does not
+/// allow, and the line is then the Resource Governor default of 25%. <paramref name="GrantCapZeroSnapshotUtc"/> is set when the newest
+/// stored cap is exactly 0 (SQL Server 2019 and later): each query then runs at the memory it requires, so no plan is judged against any
+/// line. Spills are still judged. The <c>*SnapshotUtc</c> values are the collection times of the stored rows read.
 /// </summary>
 public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,

@@ -35,16 +35,11 @@ public sealed record ServiceStartRungObjectList(
 
 /// <summary>
 /// What each migration rung created, changed or dropped (V311, #9438): one row per object in
-/// <c>collect.service_start_rung_objects</c>, a child of the rung row in <c>collect.service_start_rungs</c> (#9415) keyed by start,
-/// rung version and attempt. The runner snapshots the catalog before and after each rung and diffs them
-/// (<see cref="MigrationCatalogSnapshot"/>), and the service writes the rows with the rung rows once the tables exist.
-///
-/// <para>A ladder from version 0 runs every rung and listing every object as created tells no one anything, so such a start writes
-/// one marker row (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>), which the read shows as <c>objects: fresh_install</c>
-/// on each of that start's rung rows.</para>
-///
-/// <para>The rows go with their start in <see cref="ServiceStartHistory.RetentionSql"/>, after
-/// <see cref="ServiceStartHistory.RetentionDays"/> days from its last flush.</para>
+/// <c>collect.service_start_rung_objects</c>, a child of the rung row in <c>collect.service_start_rungs</c> (#9415). The
+/// runner snapshots the catalog before and after each rung and diffs them (<see cref="MigrationCatalogSnapshot"/>).
+/// <para>A ladder from version 0 writes one marker row (rung 0, kind <c>ladder</c>, action <c>fresh_install</c>) instead of
+/// listing every object as created. The read shows it as <c>objects: fresh_install</c> on each of that start's rung rows.</para>
+/// <para>The rows go with their start in <see cref="ServiceStartHistory.RetentionSql"/>.</para>
 /// </summary>
 public static class ServiceStartRungObjects
 {
@@ -126,9 +121,9 @@ ORDER BY p.process_started_at DESC, p.start_id, o.attempt, o.ordinal;";
     }
 
     /// <summary>
-    /// The rows of <paramref name="rungVersion"/> for the newest <paramref name="limit"/> starts that have any, newest first. <paramref name="sinceUtc"/> keeps the
-    /// starts that began at or after it, and <paramref name="serviceHost"/> one host's starts. A store without the tables throws <see cref="PostgresException"/> with
-    /// <see cref="PostgresErrorCodes.UndefinedTable"/>, so the caller can say why.
+    /// The rows of <paramref name="rungVersion"/> for the newest <paramref name="limit"/> starts that have any, newest first.
+    /// A store without the tables throws <see cref="PostgresException"/> with <see cref="PostgresErrorCodes.UndefinedTable"/>,
+    /// so the caller can say why.
     /// </summary>
     public static async Task<IReadOnlyList<ServiceStartRungObjectList>> ReadRungAsync(
         NpgsqlDataSource dataSource, int rungVersion, int limit, string? serviceHost, DateTime? sinceUtc, CancellationToken cancellationToken = default)

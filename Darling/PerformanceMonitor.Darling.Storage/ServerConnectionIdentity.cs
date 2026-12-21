@@ -11,10 +11,9 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Every setting that decides where a monitored server is reached and how it is trusted (#5366): the fields a saved
-/// password is bound to, and the set an edit or a connection test compares before a stored password may be reused.
-/// It is built from the stored row by one mapping, <see cref="FromStoredColumns"/>, and compared by one rule,
-/// <see cref="Differ"/>.
+/// Every setting that decides where a monitored server is reached and how it is trusted (#5366): the fields a saved password
+/// is bound to, compared by <see cref="Differ"/> before a stored password may be reused. Built from a stored row by
+/// <see cref="FromStoredColumns"/>.
 /// </summary>
 public readonly record struct ServerConnectionIdentity(
     string Host, int Port, string Engine, string? Database, bool ReadOnlyIntent, string Auth, string? Username,
@@ -35,9 +34,8 @@ public readonly record struct ServerConnectionIdentity(
             encryptMode ?? "", trust, multiSubnet, QueryStoreReplicaSetting.Normalize(queryStoreReplica) ?? "");
 
     /// <summary>
-    /// True when <paramref name="b"/> connects differently from <paramref name="a"/>. Host, database and username
-    /// compare ordinally, the port compares as a number, authentication, encrypt mode and engine ignore case, the
-    /// flags compare as stored, and the Query Store replica (#6254) compares ordinally after trimming, empty and null alike.
+    /// True when <paramref name="b"/> connects differently from <paramref name="a"/>. Authentication, encrypt mode and engine
+    /// ignore case, and the Query Store replica (#6254) compares ordinally after trimming, empty and null alike.
     /// </summary>
     public static bool Differ(ServerConnectionIdentity a, ServerConnectionIdentity b) =>
         !string.Equals(a.Host, b.Host, StringComparison.Ordinal)

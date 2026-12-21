@@ -15,22 +15,17 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The store side of the Instance Restarted and Memory Dumps alerts (#8884).
-///
-/// <para>Restart collects nothing new. <see cref="ServerEpoch"/> persists, for each identity carrier
-/// (<c>wait_stats</c> and <c>cpu_utilization</c>), the instance's start time and <c>@@SERVERNAME</c> as the pair
-/// <see cref="ServerEpoch.IdentityStateKey"/> beside the pair it replaced
-/// (<see cref="ServerEpoch.IdentityPreviousStateKey"/>) in <c>collector_state</c>. <see cref="JudgeRestart"/> reads
-/// it: a restart is a start time that moved later while the name did not. A name that moved is a failover or a rename,
-/// which the Availability Group alerts cover.</para>
-///
+/// <para>Restart collects nothing new. <see cref="ServerEpoch"/> persists, for each identity carrier (<c>wait_stats</c> and
+/// <c>cpu_utilization</c>), the instance's start time and <c>@@SERVERNAME</c> as the pair <see cref="ServerEpoch.IdentityStateKey"/>
+/// beside the pair it replaced (<see cref="ServerEpoch.IdentityPreviousStateKey"/>) in <c>collector_state</c>.
+/// <see cref="JudgeRestart"/> reads it: a restart is a start time that moved later while the name did not. A name that moved is
+/// a failover or a rename, which the Availability Group alerts cover.</para>
 /// <para><c>cpu_utilization</c> reads <c>sys.dm_server_memory_dumps</c> in its existing round trip and hands
-/// <see cref="ObserveMemoryDumps"/> the total, the newest creation time (UTC) and the count of the last ten minutes.
-/// The stamp is persisted as <see cref="MemoryDumpsStateKey"/>, and the stamp it replaced goes to
-/// <see cref="MemoryDumpsPreviousStateKey"/>. <see cref="JudgeMemoryDumps"/> reads that pair. Both keys are rows of the
-/// existing table.</para>
-///
-/// <para>The judges are pure and take the rows both stores return for <see cref="StateSql"/>, so the Lite (DuckDB) and
-/// Darling (PostgreSQL) read adapters only execute SQL (the <see cref="BaselineDiscontinuities.Compose"/> idiom).</para>
+/// <see cref="ObserveMemoryDumps"/> the total, the newest creation time (UTC) and the count of the last ten minutes. The stamp is
+/// persisted as <see cref="MemoryDumpsStateKey"/>, the stamp it replaced as <see cref="MemoryDumpsPreviousStateKey"/>, and
+/// <see cref="JudgeMemoryDumps"/> reads that pair.</para>
+/// <para>The judges are pure and take the rows both stores return for <see cref="StateSql"/>, so the Lite (DuckDB) and Darling
+/// (PostgreSQL) read adapters only execute SQL (the <see cref="BaselineDiscontinuities.Compose"/> idiom).</para>
 /// </summary>
 public static class InstanceEvents
 {
@@ -50,10 +45,9 @@ public static class InstanceEvents
     private const char Separator = '|';
 
     /// <summary>
-    /// The identity pairs and memory dump stamps one server's collectors have persisted, with the instant each was
-    /// written. <c>$1</c> is server_id. There is no collector filter, for the reason
-    /// <see cref="BaselineDiscontinuities.IdentityPairSql"/> gives. Built from the key constants so a renamed key fails
-    /// at compile time.
+    /// The identity pairs and memory dump stamps one server's collectors have persisted, with the instant each was written.
+    /// <c>$1</c> is server_id. There is no collector filter, for the reason <see cref="BaselineDiscontinuities.IdentityPairSql"/>
+    /// gives. Built from the key constants so a renamed key fails at compile time.
     /// </summary>
     public const string StateSql =
         "SELECT collector_name, state_key, state_value, updated_at\n"
@@ -112,14 +106,13 @@ public static class InstanceEvents
     }
 
     /// <summary>
-    /// The memory dump observation for a SQL Server target. <paramref name="current"/> is null when the read failed or the
-    /// engine has no dump view (Azure SQL Database, no permission): nothing is compared or persisted, so a failed pass can
-    /// neither fire nor erase the stored stamp. A newest creation time later than the stored one is a rise, and the run's
-    /// note gets <see cref="MemoryDumpsNewMeasurement"/>. The first observation is only recorded. The stamp is staged only
-    /// when its newest time or total changed, so a steady pass writes no state row and the last-ten-minutes figure ageing
-    /// out does not refresh it. A staged stamp over a stored one stages the replaced stamp under
-    /// <see cref="MemoryDumpsPreviousStateKey"/>, rise or not, so after a drop the pair holds the stamp before and after
-    /// it, which <see cref="JudgeMemoryDumps"/> never reads as a rise. Returns true on a rise.
+    /// The memory dump observation for a SQL Server target. <paramref name="current"/> is null when the read failed or the engine
+    /// has no dump view (Azure SQL Database, no permission): nothing is compared or persisted, so a failed pass can neither fire nor
+    /// erase the stored stamp. A newest creation time later than the stored one is a rise, and the run's note gets
+    /// <see cref="MemoryDumpsNewMeasurement"/>. The first observation is only recorded. The stamp is staged only when its newest time
+    /// or total changed, so the last-ten-minutes figure ageing out does not refresh it. A staged stamp over a stored one stages the
+    /// replaced stamp under <see cref="MemoryDumpsPreviousStateKey"/>, rise or not, so after a drop <see cref="JudgeMemoryDumps"/>
+    /// never reads the pair as a rise. Returns true on a rise.
     /// </summary>
     public static bool ObserveMemoryDumps(CollectorContext context, MemoryDumpStamp? current)
     {
@@ -170,10 +163,10 @@ public static class InstanceEvents
     }
 
     /// <summary>
-    /// The newest restart the persisted identity pairs hold, or null. A carrier's pair is a restart when both start times
-    /// are known, the current one is later, and the server name did not move (unchanged, or unknown on either side). A name
-    /// that moved is a failover or rename. A carrier with only a current pair never counts. Of several carriers the pair
-    /// persisted last wins. The caller decides how old is too old, and whether it fired already.
+    /// The newest restart the persisted identity pairs hold, or null. A carrier's pair is a restart when both start times are
+    /// known, the current one is later, and the server name did not move (unchanged, or unknown on either side). A carrier with only
+    /// a current pair never counts. Of several carriers the pair persisted last wins. The caller decides how old is too old, and
+    /// whether it fired already.
     /// </summary>
     public static RestartObservation? JudgeRestart(IReadOnlyList<BaselineDiscontinuities.StateRow> rows)
     {
@@ -211,9 +204,9 @@ public static class InstanceEvents
     }
 
     /// <summary>
-    /// The newest rise the persisted memory dump stamps hold, or null: the current stamp has a newest time and the previous
-    /// stamp has none or an earlier one. No previous stamp, a stamp that failed to parse, or a current stamp with no dump
-    /// never counts. The caller decides how old is too old, and whether that dump fired already.
+    /// The newest rise the persisted memory dump stamps hold, or null: the current stamp has a newest time and the previous stamp
+    /// has none or an earlier one. No previous stamp, an unparsable stamp, or a current stamp with no dump never counts. The caller
+    /// decides how old is too old, and whether that dump fired already.
     /// </summary>
     public static MemoryDumpObservation? JudgeMemoryDumps(IReadOnlyList<BaselineDiscontinuities.StateRow> rows)
     {

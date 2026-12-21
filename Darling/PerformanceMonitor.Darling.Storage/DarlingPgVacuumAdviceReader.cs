@@ -29,10 +29,10 @@ public static class DarlingPgVacuumAdviceReader
     public sealed record IndexPhaseRow(string? DatabaseName, string? Relation, int Samples, int IndexPhaseSamples);
 
     /// <summary>
-    /// The tables that fell behind: dead tuples above the sample's own <c>vacuum_threshold</c> (computed by the collector from the table's
-    /// reloptions when set, else the server settings) in at least <c>$4</c> samples, with at least <c>$5</c> live rows at the newest sample,
-    /// worst dead-to-trigger ratio first, at most <c>$6</c>. The collector stores a table only while it has pending work, so the sample
-    /// count is the count of captures that found work. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive).
+    /// The tables that fell behind: dead tuples above the sample's own <c>vacuum_threshold</c> (from the table's reloptions when set) in at
+    /// least <c>$4</c> samples, with at least <c>$5</c> live rows at the newest sample, worst dead-to-trigger ratio first, at most <c>$6</c>.
+    /// The collector stores a table only while it has pending work, so the sample count is the captures that found work.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive).
     /// </summary>
     public const string TablesSql = """
         WITH s AS (

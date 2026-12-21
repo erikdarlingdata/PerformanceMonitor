@@ -18,9 +18,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// #5993 part B: "Resource use by tag" for one server or all. One table per section (plan cache, Query Store, procedures,
-/// blocking reports, blocking snapshots, deadlocks), never added together. Reads <see cref="LocalDataService.GetQueryTagRollupDataAsync"/>
-/// and <see cref="QueryTagRollup"/>, shaped by <see cref="QueryTagUsageView"/>.
+/// #5993 part B: "Resource use by tag" for one server or all. One table per section, never added together. Reads
+/// <see cref="LocalDataService.GetQueryTagRollupDataAsync"/> and <see cref="QueryTagRollup"/>, shaped by <see cref="QueryTagUsageView"/>.
 /// </summary>
 public sealed class QueryTagUsageWindow : Window
 {

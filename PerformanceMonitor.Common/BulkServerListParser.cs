@@ -11,29 +11,22 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Parses the "Add Multiple Servers" paste box into a typed list of server rows + a parallel list of
-/// per-line errors — shared verbatim by Lite and the Darling viewer so the two bulk dialogs can never
-/// drift on grammar. Pure, synchronous, allocation-light (the Common-root pure-static precedent set by
-/// <see cref="IndexCleanupAnalyzer"/>).
+/// Parses the "Add Multiple Servers" paste box into a typed list of server rows and a parallel list of per-line errors,
+/// shared by Lite and the Darling viewer so the two bulk dialogs cannot drift on grammar.
 ///
-/// <para>Grammar (one server per line, <c>server[, display name][, database]</c>): lines split on CRLF or
-/// LF; blank lines and lines whose trimmed text starts with <c>#</c> are skipped; a line containing a TAB
-/// is tab-separated, otherwise comma-separated (so a spreadsheet paste keeps commas inside a field);
-/// every field is trimmed and trailing empty fields are dropped (tolerating trailing separators and Excel's
-/// trailing empty cells); the first field is the server name (empty → an error), fields two and three are
-/// the optional display name and database (empty-after-trim → null, INTERIOR empties are null not errors),
-/// and more than three fields is an error. The parser does NO duplicate detection and NO normalization —
-/// both are app-side by design (the shared <see cref="ServerIdHelper"/> identity + each app's dedupe gate).</para>
+/// <para>Grammar (one server per line, <c>server[, display name][, database]</c>): lines split on CRLF or LF. Blank lines
+/// and lines starting with <c>#</c> are skipped. A line containing a TAB is tab-separated, otherwise comma-separated (so a
+/// spreadsheet paste keeps commas inside a field). Every field is trimmed and trailing empty fields are dropped. The first
+/// field is the server name (empty is an error), fields two and three are the optional display name and database
+/// (empty after trim is null, interior empties are null not errors), and more than three fields is an error. There is no
+/// duplicate detection or normalization: both are app-side (<see cref="ServerIdHelper"/> identity plus each app's dedupe).</para>
 ///
-/// <para>Port rule (#2027): SQL Server's own non-default-port syntax is <c>host,port</c>, which collides
-/// with the comma grammar — under the plain rules <c>sql01,2433</c> parsed as server "sql01" with display
-/// name "2433", silently connecting to the default port. So on a COMMA-separated line, a second field that
-/// is a pure number in the valid port range (1–65535) is a PORT riding the server name, not a display name:
-/// it folds back into field one and the remaining fields shift left, so
-/// <c>sql01,2433, Prod POS, master</c> is server "sql01,2433" + display + database. The one thing this
-/// costs is a pure-numeric display name on a comma line — use the tab form for that (the same escape the
-/// grammar already prescribes for display names containing commas). Tab-separated lines are untouched:
-/// their first cell already carries <c>host,port</c> intact.</para>
+/// <para>Port rule (#2027): SQL Server's non-default-port syntax is <c>host,port</c>, which collides with the comma
+/// grammar: <c>sql01,2433</c> would parse as server "sql01" with display name "2433" and silently connect to the default
+/// port. So on a COMMA-separated line, a second field that is a pure number in the port range (1-65535) is a PORT riding
+/// the server name: it folds back into field one and the remaining fields shift left, so
+/// <c>sql01,2433, Prod POS, master</c> is server "sql01,2433" + display + database. A pure-numeric display name on a comma
+/// line needs the tab form. Tab-separated lines are untouched, as their first cell already carries <c>host,port</c>.</para>
 /// </summary>
 public static class BulkServerListParser
 {

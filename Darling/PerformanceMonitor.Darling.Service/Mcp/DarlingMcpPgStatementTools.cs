@@ -135,7 +135,7 @@ public sealed class DarlingMcpPgStatementTools
                    withheld), and a later read can have it. unavailable says the data could exist and does not right now. */
                 return McpHelpers.Status(
                     "unavailable",
-                    $"No statement with a fingerprint ran on this server in the {hoursBack} hours ending {now:yyyy-MM-ddTHH:mm:ssZ}: every statement of the window has no stored text yet or its text is withheld by the sensitive filter. "
+                    $"No statement with a fingerprint ran on this server in the {CountText.Plural(hoursBack, "hour")} ending {now:yyyy-MM-ddTHH:mm:ssZ}: every statement of the window has no stored text yet or its text is withheld by the sensitive filter. "
                     + "Read without group_by to see them by queryid.");
             }
 
@@ -456,7 +456,7 @@ public sealed class DarlingMcpPgStatementTools
                 event_type = w.EventType,
                 @event = w.Event,
                 samples = w.SampleCount,
-                pct_of_statement_samples = Math.Round((double)w.SampleCount / total * 100, 1),
+                pct_of_statement_samples = Math.Round((double)w.SampleCount / total * 100, 1), // #12494: a percent, 0 to 100, as on the detail read
             })
             .ToList();
         return (top, total, "ok");
@@ -776,7 +776,7 @@ public sealed class DarlingMcpPgStatementTools
                     event_type = w.EventType,
                     @event = w.Event,
                     samples = w.SampleCount,
-                    pct_of_statement_samples = Finite((double)w.SampleCount / Math.Max(1, waits.Samples), 1),
+                    pct_of_statement_samples = Finite((double)w.SampleCount / Math.Max(1, waits.Samples) * 100, 1), // #12494: a percent, 0 to 100, as on the top-queries read
                 }).ToList(),
             },
             /* #12055: the waits Performance Insights stored for this queryid (its sql_db_id), a source apart from the sampler's waits above, and the two are never added. A

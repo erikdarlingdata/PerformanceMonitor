@@ -24,10 +24,10 @@ public sealed partial class SqlServerRemediationExecutor
     internal static readonly string[] RecompilableTypes = ["P", "PC", "FN", "IF", "TF", "FS", "FT", "TR"];
 
     /// <summary>
-    /// The module recompile batch (#6569), run in the request's database: it resolves the name to an object id, reads what the
-    /// object is and whether the login holds <c>ALTER</c>, and, only when <c>@run</c> is 1 and the object is an accepted module the
-    /// login may alter, runs <c>sys.sp_recompile</c> on that same object, so the check and the recompile cannot see two objects. The
-    /// name goes in as the typed parameter <c>@p0</c>, never in the batch text.
+    /// The module recompile batch (#6569), run in the request's database: it resolves the name to an object id, reads what the object is and
+    /// whether the login holds <c>ALTER</c>, and, only when <c>@run</c> is 1 and the object is an accepted module the login may alter, runs
+    /// <c>sys.sp_recompile</c> on that same object id, so the check and the recompile cannot see two objects. The name goes in as the typed
+    /// parameter <c>@p0</c>, never in the batch text.
     /// </summary>
     internal static readonly string RecompileBatchSql = @"
 DECLARE @id integer = OBJECT_ID(@p0);
@@ -49,11 +49,10 @@ SELECT found = CASE WHEN @id IS NULL THEN 0 ELSE 1 END, type = @type, type_desc 
        schema_name = @schema, object_name = @name, ran = CONVERT(bigint, @ran);";
 
     /// <summary>
-    /// Recompiles one procedure, function or trigger with <c>sys.sp_recompile</c> (#6569) so the next run compiles a new plan. The
-    /// permit names the database and object (<see cref="ModuleRecompileStatement.TryNormalize"/>'s form). One batch gathers whether
-    /// the name resolves (<c>module_not_found</c>), whether it is a procedure, function or trigger (<c>not_a_module</c>) and whether
-    /// the login holds <c>ALTER</c> (<c>recompile_permission_denied</c>). Those are the only refusals. SQL Server and Azure SQL
-    /// Database both have the procedure.
+    /// Recompiles one procedure, function or trigger with <c>sys.sp_recompile</c> (#6569). The permit names the database and object
+    /// (<see cref="ModuleRecompileStatement.TryNormalize"/>'s form). One batch gathers whether the name resolves (<c>module_not_found</c>),
+    /// whether it is a procedure, function or trigger (<c>not_a_module</c>) and whether the login holds <c>ALTER</c>
+    /// (<c>recompile_permission_denied</c>). Those are the only refusals. SQL Server and Azure SQL Database both have the procedure.
     /// </summary>
     public async Task<RemediationResult> RecompileModuleAsync(ServerActionPermit permit, string moduleName, bool dryRun, CancellationToken ct)
     {

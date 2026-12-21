@@ -18,7 +18,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// #12277 part C: the "Index candidates" panel beside the single hypothetical-index check. One tick per ranked candidate (at most
 /// <see cref="PgIndexCandidateSelection.MaxChecked"/>), and "Check selected" sends ONE <c>test_hypothetical_indexes</c> command.
-/// The rules are in <see cref="PgIndexCandidateSelection"/> and <see cref="PgIndexCandidateResults"/> so they are tested without a window.
 /// </summary>
 public partial class ViewerServerTab
 {

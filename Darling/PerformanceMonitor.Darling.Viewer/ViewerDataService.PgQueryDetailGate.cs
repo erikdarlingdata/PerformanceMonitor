@@ -18,19 +18,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #12320: the status gate of the query detail window (#12273), without which a part with no row reads <c>empty</c>, an all-clear for a
+/// #12320: the status gate of the query detail window (#12273). Without it a part with no row reads <c>empty</c>, an all-clear for a
 /// collector that never ran in the window. The service's <c>DarlingMcpPgStatementTools.QueryDetailGateAsync</c> decides in the same
-/// order from classes the viewer does not reference, so this is the viewer's copy over the engine note, the collector's latest named
-/// skip, and the successful runs in the window (<see cref="CollectorRunFacts"/>, shared with the service).
+/// order from classes the viewer does not reference (<see cref="CollectorRunFacts"/> is shared).
 /// </summary>
 public static class ViewerPgQueryDetailGate
 {
     /// <summary>
-    /// The status and sentence for one part's collector, or null for an analysis pass that finished in the window (the part then reads
-    /// <c>empty</c> with its own text). The order is the service's: the analysis pass is its own log row and never a collector run, then
-    /// <c>not_collected</c> (the engine never collects it, or it runs only on an Aurora or RDS endpoint this target has no run of), then
-    /// <c>precondition</c> (the latest run was a named skip), then <c>empty</c> when it ran in the window, else <c>unavailable</c>. Each read
-    /// is a delegate so one that is not needed is not made.
+    /// The status and sentence for one part's collector, or null for an analysis pass that finished in the window. The order is
+    /// the service's: the analysis pass, then <c>not_collected</c>, <c>precondition</c> (latest run was a named skip), <c>empty</c>
+    /// (ran in the window), else <c>unavailable</c>. Each read is a delegate so one that is not needed is not made.
     /// </summary>
     internal static async Task<(string Status, string Message)?> DecideAsync(
         string collector, string serverName, int hoursBack, string? engineNote,

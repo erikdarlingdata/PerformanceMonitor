@@ -12,10 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Which columns get no value list (#5565), decided by the column and not length alone: query text, statement text,
-/// plan and XML columns, prose, and the display strings that stand in for a number or time ("...Text",
-/// "...Formatted") keep the text match, because a list of them is a wall of near-unique strings. The column-name
-/// rules read the bound property's name.
+/// Which columns get no value list (#5565): query text, statement text, plan and XML columns, prose, and the display strings
+/// that stand in for a number or time ("...Text", "...Formatted") keep the text match, because a list of them is a wall of
+/// near-unique strings. The column-name rules read the bound property's name.
 /// </summary>
 public static class ColumnValueListColumns
 {

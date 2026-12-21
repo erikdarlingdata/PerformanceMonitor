@@ -17,9 +17,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7643: the capture cursor of <c>collect.schema_capture_state</c> outside a database's own write: the whole state of one server read
-/// at the start of a pass, the server row stored at its end, the "seen in scope" stamp, and the clearing of a dropped session. The
-/// database rows are written by <see cref="SchemaVersionStore.ApplyAsync"/>, in the transaction of the versions they describe.
+/// #7643: the capture cursor of <c>collect.schema_capture_state</c> outside a database's own write. The database rows are
+/// written by <see cref="SchemaVersionStore.ApplyAsync"/>, in the transaction of the versions they describe.
 /// </summary>
 public static class SchemaCaptureStateStore
 {
@@ -94,10 +93,9 @@ WHERE server_id = $1", c) { CommandTimeout = SchemaVersionStore.WriteCommandTime
     }
 
     /// <summary>
-    /// Records on the server row that the pass found the event session running at <paramref name="at"/>, before anything else of the pass
-    /// can fail: an event read, a probe or a store write that fails after the session was made, or a service that stops during a long
-    /// baseline, still leaves the store knowing there is a session to drop. Only this column is written; the full server row is stored at
-    /// the end of the pass by <see cref="SaveAsync"/>, which leaves it alone.
+    /// Records on the server row that the pass found the event session running at <paramref name="at"/>, before anything else of
+    /// the pass can fail, so the store still knows there is a session to drop after a failure or a stop mid-baseline. Only this
+    /// column is written. <see cref="SaveAsync"/> leaves it alone.
     /// </summary>
     public static async Task MarkSessionEnsuredAsync(NpgsqlConnection c, int serverId, DateTime at, CancellationToken ct)
     {
@@ -146,9 +144,9 @@ WHERE server_id = ANY($1) AND (session_create_time IS NOT NULL OR session_ensure
     }
 
     /// <summary>
-    /// Forgets the session after it was dropped: its position is cleared on every row of the server, and the server row's "seen in scope" stamp
-    /// moves to <paramref name="at"/>. Every database row's stamp is then older than the server's, so the first pass after the collector is
-    /// switched on again reconciles each database for what changed while no session recorded it.
+    /// Forgets a dropped session: its position is cleared on every row of the server, and the server row's "seen
+    /// in scope" stamp moves to <paramref name="at"/>. Every database row's stamp is then older than the server's, so the first
+    /// pass after the collector is switched on again reconciles each database.
     /// </summary>
     public static async Task ClearSessionAsync(NpgsqlConnection c, int serverId, DateTime at, CancellationToken ct)
     {

@@ -19,14 +19,11 @@ public sealed partial class PgTargetFactCollector
 {
     /// <summary>
     /// #12130: the increase of <c>pg_database_stats.checksum_failures</c> per database over the window. <c>$1</c> server_id,
-    /// <c>$2</c>/<c>$3</c> window (naive UTC). The differencing is <see cref="PgTargetDatabaseCountersSql"/>'s (per-series
-    /// <c>LAG</c> over the filled rows only, the explicit reset as <c>ROW_NUMBER() &gt; 1 AND stats_reset IS DISTINCT FROM LAG(stats_reset)</c>), with one
-    /// difference in policy: this is a COUNT of failures, not a rate, so the gap policy that drops a difference spanning a collector
-    /// outage does not apply (a failure counted between two samples happened inside the window), and a reset interval is dropped
-    /// rather than clamped, because a counter that restarted from zero and climbed past its old value would otherwise read as that
-    /// many failures. A NULL counter (PostgreSQL older than 12, or checksums off) on either side makes the difference NULL, which
-    /// the <c>raw_failures &gt; 0</c> test leaves out, so it never fires. A negative difference (a restart the timestamp cannot see)
-    /// is left out by the same test. <c>stats_reset_count</c> counts the reset intervals so the advice can say the figure may be low.
+    /// <c>$2</c>/<c>$3</c> window (naive UTC). The differencing is <see cref="PgTargetDatabaseCountersSql"/>'s, with one policy difference:
+    /// this is a count of failures, not a rate, so the gap policy that drops a difference spanning a collector outage does not apply. A reset
+    /// interval is dropped rather than clamped, because a counter that restarted from zero and climbed past its old value would read as that
+    /// many failures. A NULL counter (PostgreSQL older than 12, or checksums off) or a negative difference is left out by the
+    /// <c>raw_failures &gt; 0</c> test. <c>stats_reset_count</c> counts the reset intervals so the advice can say the figure may be low.
     /// </summary>
     public const string PgTargetChecksumFailuresSql = @"
 WITH differenced AS (
@@ -59,10 +56,9 @@ GROUP BY database_name";
 
     /// <summary>
     /// #12130: <c>PG_CHECKSUM_FAILURES</c>, one fact for the server: the window's increase summed over every database
-    /// (<see cref="PgTargetChecksumFailuresSql"/>), <see cref="Fact.DatabaseName"/> the database with the most (NULL when the
-    /// shared catalogs have the most), <c>databases_affected</c> and <c>top_database_count</c> beside it, <c>window_hours</c> the
-    /// analysis window and <c>stats_reset_count</c> the reset intervals left out. No fact when nothing increased. Runs before
-    /// the rate families' early returns because it needs two samples, not observed seconds.
+    /// (<see cref="PgTargetChecksumFailuresSql"/>), <see cref="Fact.DatabaseName"/> the database with the most (NULL when the shared catalogs
+    /// have the most). No fact when nothing increased. Runs before the rate families' early returns because it needs two samples, not
+    /// observed seconds.
     /// </summary>
     private async Task AddChecksumFailuresFactAsync(AnalysisContext context, List<Fact> facts)
     {

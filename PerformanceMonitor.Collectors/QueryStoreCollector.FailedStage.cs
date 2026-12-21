@@ -27,14 +27,11 @@ public sealed partial class QueryStoreCollector
     private const string StatementStart = "SELECT /* PerformanceMonitorLite */";
 
     /// <summary>
-    /// #10800: the per-database read in the shape that lets a divide by zero inside a Query Store view read as NULL.
-    /// It is <see cref="BuildPerItemQuery"/> with <c>SET ANSI_WARNINGS OFF</c> and <c>SET ARITHABORT OFF</c> on the first
+    /// #10800: <see cref="BuildPerItemQuery"/> with <c>SET ANSI_WARNINGS OFF</c> and <c>SET ARITHABORT OFF</c> on the first
     /// line and each slice average in its retry form (<see cref="WeightedAverage"/>), each on the line it holds in the
-    /// normal shape, so <see cref="StageAtLine"/> reads both alike. Both settings apply inside the nested sp_executesql
-    /// only. A runner sends this once, after the normal read failed with <see cref="DivideByZeroErrorNumber"/>. An
-    /// uncomputable slice average reads NULL, and the interval's average is the weighted mean of the computable slices,
-    /// with their executions only in the denominator. An interval with no computable slice reads NULL, which the row
-    /// reader takes as 0.
+    /// normal shape, so <see cref="StageAtLine"/> reads both alike. A runner sends it once, after the normal read failed with
+    /// <see cref="DivideByZeroErrorNumber"/>. An uncomputable slice average reads NULL and the interval's average is the
+    /// weighted mean of the computable slices. An interval with none reads NULL, which the row reader takes as 0.
     /// </summary>
     public CollectorQuery BuildDivideByZeroTolerantPerItemQuery(string item, CollectorContext context)
     {
@@ -51,10 +48,9 @@ public sealed partial class QueryStoreCollector
 
     /// <summary>
     /// #10800: which stage of the query_store batch holds <paramref name="lineNumber"/>, the line SQL Server reported an
-    /// error on: "slice", "interval", "plan", "query", "text", "final read", or "setup" for lines before the first staged
-    /// statement. Null when the error carries no line (0). Lines count from the sp_executesql string's first line for the
-    /// per-database form, from the text's first line for the direct form. Each stage runs from its statement's first
-    /// line to the next statement's.
+    /// error on: "slice", "interval", "plan", "query", "text", "final read", or "setup" before the first staged statement.
+    /// Null when the error carries no line (0). Lines count from the sp_executesql string's first line for the per-database
+    /// form, from the text's first line for the direct form.
     /// </summary>
     public static string? StageAtLine(string commandText, int lineNumber)
     {

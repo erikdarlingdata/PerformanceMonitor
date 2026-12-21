@@ -124,10 +124,9 @@ public sealed class ColumnValueListing
 }
 
 /// <summary>
-/// The ticks on a column's value list, from an existing filter state, and the state they make. Everything ticked is
-/// None. Fewer unticked than ticked is Hide the unticked, so a value that first appears after a refresh still shows.
-/// Otherwise ShowOnly the ticked (nothing ticked is no rows). A value the stored filter names but the rows do not
-/// hold is kept, not listed.
+/// The ticks on a column's value list, from an existing filter state, and the state they make. Everything ticked is None.
+/// Fewer unticked than ticked is Hide the unticked, so a value that first appears after a refresh still shows. Otherwise
+/// ShowOnly the ticked (nothing ticked is no rows). A value the stored filter names but the rows do not hold is kept, not listed.
 /// </summary>
 public sealed class ColumnValueSelection
 {

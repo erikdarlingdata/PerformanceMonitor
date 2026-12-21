@@ -22,8 +22,7 @@ public sealed partial class PgTargetFactCollector
     /// <summary>
     /// #12130: the <c>corruption</c> family of <c>pg_log_events</c> (SQLSTATE XX001 and XX002), one row per database: the events in the
     /// window, counted once each by <c>raw_line_hash</c> (a tail read that overlaps the last one stores a line again), and the newest
-    /// message with its time. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). The window test is the cancel read's:
-    /// <c>occurred_at</c> inside it and the row collected inside it.
+    /// message with its time. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
     /// </summary>
     public const string PgTargetCorruptionEventsSql = @"
 WITH in_window AS (
@@ -76,10 +75,9 @@ GROUP BY w.database_name";
     }
 
     /// <summary>
-    /// #12130: <c>PG_CORRUPTION_LOG_EVENTS</c>, one fact for the server: the window's events summed over every database
-    /// (<see cref="PgTargetCorruptionEventsSql"/>), <see cref="Fact.DatabaseName"/> the database with the most, <see cref="Fact.ObjectName"/>
-    /// and <c>block</c> from the newest message across all of them. No fact when the window holds none, which is also what a log with no
-    /// SQLSTATE produces, because nothing is classified there.
+    /// #12130: <c>PG_CORRUPTION_LOG_EVENTS</c>, one fact for the server: the window's events summed over every database, with
+    /// <see cref="Fact.DatabaseName"/> the database with the most and <see cref="Fact.ObjectName"/> and <c>block</c> from the newest message.
+    /// No fact when the window holds none, which is also what a log with no SQLSTATE produces.
     /// </summary>
     private async Task AddCorruptionLogEventsFactAsync(AnalysisContext context, List<Fact> facts)
     {
