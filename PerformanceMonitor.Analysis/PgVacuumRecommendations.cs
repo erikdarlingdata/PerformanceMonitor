@@ -278,11 +278,11 @@ public static class PgVacuumRecommendations
             if (log.MeanWalBytes is { } wal)
                 numbers["log_mean_wal_bytes"] = Math.Round(wal);
 
-            logSentence = string.Create(CultureInfo.InvariantCulture,
-                $"The server log holds {(log.AtCap ? "at least " : string.Empty)}{log.VacuumRuns:N0} automatic vacuum {(log.VacuumRuns == 1 ? "run" : "runs")} of it in the window"
-                + (meanTuples is { } m ? $", removing {m:N0} dead tuples each on average" : string.Empty)
-                + (log.MeanDurationMs is { } d ? $", {d / 1000:0.#} seconds each on average" : string.Empty)
-                + (log.MeanWalBytes is { } w ? $", {w:N0} bytes of WAL each on average" : string.Empty) + ". ");
+            logSentence = FormattableString.Invariant(
+                    $"The server log holds {(log.AtCap ? "at least " : string.Empty)}{log.VacuumRuns:N0} automatic vacuum {(log.VacuumRuns == 1 ? "run" : "runs")} of it in the window")
+                + (meanTuples is { } m ? FormattableString.Invariant($", removing {m:N0} dead tuples each on average") : string.Empty)
+                + (log.MeanDurationMs is { } d ? FormattableString.Invariant($", {d / 1000:0.#} seconds each on average") : string.Empty)
+                + (log.MeanWalBytes is { } w ? FormattableString.Invariant($", {w:N0} bytes of WAL each on average") : string.Empty) + ". ";
         }
 
         /* #12362 part B: autovacuum already visits this table often and each run removes little. Starting it earlier would only add runs that find
