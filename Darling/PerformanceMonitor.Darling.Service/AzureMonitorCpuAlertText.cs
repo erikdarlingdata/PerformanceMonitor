@@ -3,9 +3,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The High CPU alert's text for an Azure flexible server (#12299), whose <c>pg_cpu_utilization</c> rows are Azure Monitor <c>cpu_percent</c>
-/// readings: a share of the server's fixed compute, so the text names that source and never the ACU capacity or "allocated capacity" the
-/// AWS arms say.
+/// The High CPU alert's text for an Azure flexible server (#12299). <c>pg_cpu_utilization</c> rows are Azure Monitor
+/// <c>cpu_percent</c> readings, a share of fixed compute, so the text never says ACU capacity or "allocated capacity".
 /// </summary>
 internal static class AzureMonitorCpuAlertText
 {
