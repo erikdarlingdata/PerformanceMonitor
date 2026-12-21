@@ -59,7 +59,8 @@ public sealed class DagLinkTablesLiveTests
                 await again.ExecuteNonQueryAsync(ct);
             }
 
-            Assert.Equal(PgDagLinkTables.Version, StorageVersion.SchemaVersion);
+            /* The rung is in the ladder: a later rung (V393, #12361) raises the newest version past it, so the check is a floor, not an equality. */
+            Assert.True(StorageVersion.SchemaVersion >= PgDagLinkTables.Version);
             bodySucceeded = true;
         }
         finally
