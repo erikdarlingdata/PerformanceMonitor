@@ -597,10 +597,10 @@ public sealed class RollupCoverageRoutingTests
                 continue;
             }
 
-            /* TimescaleSupport.cs is the builder: HourlyRelationFor is DEFINED there, and its own method
+            /* TimescaleSupport.cs and its partial files (#12489) are the builder: HourlyRelationFor is DEFINED there, and its own method
                body/XML doc necessarily says the name. Kept out of the scan entirely rather than pattern-
                matched around, because a definition site saying its own name is not a call site. */
-            if (string.Equals(Path.GetFileName(relative), "TimescaleSupport.cs", StringComparison.OrdinalIgnoreCase))
+            if (Path.GetFileName(relative).StartsWith("TimescaleSupport.", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -675,7 +675,7 @@ public sealed class RollupCoverageRoutingTests
         {
             var relative = Path.GetRelativePath(root!, file);
             if (IsExcludedFromScan(relative)
-                || string.Equals(Path.GetFileName(relative), "TimescaleSupport.cs", StringComparison.OrdinalIgnoreCase))
+                || Path.GetFileName(relative).StartsWith("TimescaleSupport.", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
