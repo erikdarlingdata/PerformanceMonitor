@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// A target's server-wide <c>log_error_verbosity</c> (#12075), as <see cref="PgLogFormatCapability"/> reads it. It decides
-/// whether the stderr readers take a SQLSTATE front (<c>00000: </c>) off a message: <see cref="Verbose"/> writes one on
-/// every primary line, <see cref="Default"/> and <see cref="Terse"/> none.
+/// A target's server-wide <c>log_error_verbosity</c> (#12075). <see cref="Verbose"/> writes a SQLSTATE front
+/// (<c>00000: </c>) on every primary line, <see cref="Default"/> and <see cref="Terse"/> none.
 /// </summary>
 public enum PgLogErrorVerbosity
 {

@@ -12,14 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The shared CPU Scheduler latest-snapshot projection + pressure classification — previously duplicated
-/// (byte-for-byte for the classification, behaviorally identical for the projection) as
-/// <c>BuildCpuSchedulerMetrics</c> / <c>ClassifyCpuPressure</c> in both Lite
-/// (<c>ServerTab.CpuScheduler.cs</c>) and the Darling viewer (<c>ViewerServerTab.CpuScheduler.cs</c>). Both
-/// read a single <c>cpu_scheduler_stats</c> row through <see cref="ICpuSchedulerSnapshot"/>, so the warning-flag
-/// row projection, the worker-utilization math, the memory formatting, and the install/47
-/// <c>report.cpu_scheduler_pressure</c> banding all live here once. Pure (no WPF, no time helpers) — each app
-/// keeps only its own data read and chart render.
+/// The shared CPU Scheduler latest-snapshot projection and pressure classification for Lite and the Darling viewer. Both
+/// read a single <c>cpu_scheduler_stats</c> row through <see cref="ICpuSchedulerSnapshot"/>. Pure (no WPF, no time helpers).
 /// </summary>
 public static class CpuSchedulerMetrics
 {
@@ -74,13 +68,10 @@ public static class CpuSchedulerMetrics
     }
 
     /// <summary>
-    /// The rolled-up CPU-scheduler pressure classification, a pure client-side derivation of install/47's
-    /// <c>report.cpu_scheduler_pressure</c> (pressure_level + recommendation). The banding is the proc's CASE with one
-    /// deliberate difference: runnable task queue &gt; 50 CRITICAL / &gt; 20 HIGH / &gt; 10 MEDIUM, then the collector's
-    /// worker-exhaustion flag CRITICAL, then the runnable-tasks and queued-requests warning flags. The flag means a task
-    /// is waiting for a worker (the scheduler work queue is not empty). The proc also raises HIGH when current workers
-    /// pass 90% of max worker threads; that arm is not here (#8778), because the worker pool keeps idle workers after a
-    /// burst and the workers of system tasks fall outside max worker threads, so an idle server can sit above 100%.
+    /// Client-side derivation of install/47's <c>report.cpu_scheduler_pressure</c> (pressure_level + recommendation). The banding
+    /// is the proc's CASE with one difference: the proc's HIGH arm for current workers above 90% of max worker threads is not
+    /// here (#8778), because the pool keeps idle workers after a burst and system-task workers fall outside max worker threads,
+    /// so an idle server can sit above 100%. The exhaustion flag means a task is waiting for a worker.
     /// </summary>
     public static CpuPressure ClassifyCpuPressure(ICpuSchedulerSnapshot s)
     {

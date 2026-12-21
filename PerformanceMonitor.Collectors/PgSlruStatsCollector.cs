@@ -19,22 +19,14 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The simple least-recently-used (SLRU) caches of a PostgreSQL server (#12136): <c>pg_stat_slru</c>, PostgreSQL 13+, one
-/// row per cache. A high read share on <c>Subtrans</c> is the signature of a transaction that overflowed its 64
-/// subtransaction slots, and on the multixact caches of many sessions locking the same rows.
+/// row per cache. A high read share on <c>Subtrans</c> signals a transaction that overflowed its 64 subtransaction slots.
 ///
-/// <para>Stored on change (#12302): a cache's row is stored when a counter, its <c>stats_reset</c> or its
-/// <c>postmaster_start_time</c> differs from the last stored row, on the first sample since the service started, when the
-/// cache has no stored row, and when the last stored row is <see cref="RefreshHours"/> old. Otherwise the run is still a
-/// success in <c>collection_log</c>. The last stored sample is carried in the collector's state
-/// (<see cref="LastStoredStateKey"/>).</para>
+/// <para>Stored on change (#12302): a row is stored when a counter, <c>stats_reset</c> or <c>postmaster_start_time</c>
+/// differs from the last stored row, on the first sample of a service run, when the cache has no stored row, and when the
+/// last stored row is <see cref="RefreshHours"/> old (state in <see cref="LastStoredStateKey"/>).</para>
 ///
-/// <para>Counters are stored cumulative since the row's own <c>stats_reset</c> (<c>pg_stat_reset_slru</c> resets one cache
-/// at a time) and differenced when read. The read leaves out the interval a reset, a restart or a move to another instance
-/// (shown by <c>postmaster_start_time</c>) falls in, so a reset never reads as a negative delta. A cache the server has not
-/// named yet is absent, never zero.</para>
-///
-/// <para>PostgreSQL 17 made the cache sizes settable (<c>subtransaction_buffers</c> and siblings), which the advice reads
-/// from the config snapshot. <c>pg_monitor</c> can read the view.</para>
+/// <para>Counters are stored cumulative since the row's own <c>stats_reset</c> and differenced when read. The read skips the
+/// interval a reset, restart or move to another instance falls in, so a reset never reads as a negative delta.</para>
 /// </summary>
 public sealed class PgSlruStatsCollector : PostgresCollectorDefinitionBase<PgSlruStatsCollector.Row>
 {
@@ -155,10 +147,8 @@ ORDER BY s.name";
     }
 
     /// <summary>
-    /// The rows to store and, in <paramref name="pendingState"/>, the state to save with them (#12302). A cache is stored when
-    /// it has no last stored sample, the service run is not the one that stored it, any column differs (a NULL against a number
-    /// is a difference), or its last stored row is <see cref="RefreshHours"/> old or newer than
-    /// <paramref name="collectionTime"/>. State that does not parse reads as no last sample.
+    /// The rows to store and, in <paramref name="pendingState"/>, the state to save with them (#12302). State that does not
+    /// parse reads as no last sample.
     /// </summary>
     internal static List<Row> SelectChanged(
         IReadOnlyList<Row> read,

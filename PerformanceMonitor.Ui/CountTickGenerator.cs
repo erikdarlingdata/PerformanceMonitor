@@ -14,9 +14,8 @@ namespace PerformanceMonitor.Ui
 {
     /// <summary>
     /// #7606: the left-axis ticks of a chart that counts things (blocked sessions, deadlocks, tasks, events). The stock automatic
-    /// ticks step by 0.5 for small counts and labelled "0.5" sessions. A count has only whole ticks, and at least one above zero
-    /// when the axis reaches 1 (the two-tick floor of <see cref="MinimumTickGenerator"/>). Install it with
-    /// <see cref="ChartStyle.UseCountAxis"/>.
+    /// ticks step by 0.5 for small counts. A count has only whole ticks, and at least one above zero when the axis reaches 1 (the
+    /// two-tick floor of <see cref="MinimumTickGenerator"/>). Install it with <see cref="ChartStyle.UseCountAxis"/>.
     /// </summary>
     public sealed class CountTickGenerator : ScottPlot.ITickGenerator
     {

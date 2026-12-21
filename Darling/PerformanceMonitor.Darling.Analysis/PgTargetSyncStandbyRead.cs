@@ -127,12 +127,11 @@ public static class SyncStandbyFinding
     }
 
     /// <summary>
-    /// The verdict from the setting's stored text (<c>null</c> when no snapshot holds it) and the connected standbys whose
-    /// <c>sync_state</c> is <c>sync</c> or <c>quorum</c> in the newest sample (<c>null</c> when no sample is stored). A setting that
-    /// is off needs no sample, and a missing sample is never read as zero. <paramref name="redactedRows"/> of
-    /// <paramref name="sampleRows"/> have a NULL <c>sync_state</c> (a login without <c>pg_read_all_stats</c>): a sample of only
-    /// those says nothing, and in a mixed sample they count as possibly in sync, so the verdict fires only when even they cannot
-    /// make up the requirement.
+    /// The verdict from the setting's stored text (<c>null</c> when no snapshot holds it) and the connected standbys whose <c>sync_state</c> is
+    /// <c>sync</c> or <c>quorum</c> in the newest sample (<c>null</c> when no sample is stored). A setting that is off needs no sample, and a
+    /// missing sample is never read as zero. <paramref name="redactedRows"/> of <paramref name="sampleRows"/> have a NULL <c>sync_state</c> (a
+    /// login without <c>pg_read_all_stats</c>): a sample of only those says nothing, and in a mixed sample they count as possibly in sync, so
+    /// the verdict fires only when even they cannot make up the requirement.
     /// </summary>
     public static Verdict Decide(string? settingText, int? connectedSyncOrQuorum, int redactedRows = 0, int sampleRows = 0)
     {
@@ -191,10 +190,10 @@ public sealed partial class PgTargetFactCollector
     private static readonly TimeSpan s_syncSampleMaxAge = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// #12188: the runner stamps a sample's rows with the run's start and <c>collection_log</c> with its end
-    /// (<c>DarlingObservability</c> writes <c>UtcNow</c> after the work), so a run's log row is later than its own rows. A sample
-    /// is the run's own when the log row is within the logged duration plus this slack. CHOSEN, not measured: it covers the clock
-    /// reads around the logged work and stays under the collector's shortest cadence.
+    /// #12188: the runner stamps a sample's rows with the run's start and <c>collection_log</c> with its end (<c>DarlingObservability</c> writes
+    /// <c>UtcNow</c> after the work), so a run's log row is later than its own rows. A sample is the run's own when the log row is within the
+    /// logged duration plus this slack. CHOSEN, not measured: it covers the clock reads around the logged work and stays under the
+    /// collector's shortest cadence.
     /// </summary>
     private static readonly TimeSpan s_syncRunSampleSlack = TimeSpan.FromSeconds(30);
 
