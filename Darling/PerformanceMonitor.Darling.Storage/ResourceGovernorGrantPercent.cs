@@ -9,19 +9,15 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V349 (#11042): <c>collect.resource_governor_stats.request_max_memory_grant_percent</c>, the workload group's per-request memory grant cap as
-/// a percent. <see cref="PerformanceMonitor.Collectors.ResourceGovernorStatsCollector"/> stores the server's <c>_numeric</c> column where it has
-/// one (SQL Server 2019 and later, Managed Instance), which holds a fractional cap such as 12.5, and the integer column elsewhere. It is a
-/// setting, not a counter: stored as read, never differenced, and the same on every row of one group until someone alters the group. NULL on a
-/// row stored before this rung, and NULL means unknown.
+/// V349 (#11042): <c>collect.resource_governor_stats.request_max_memory_grant_percent</c>, the group's per-request grant cap.
+/// The collector stores the <c>_numeric</c> column where the server has one (a fractional cap such as 12.5), else the integer column.
+/// A setting, never differenced. NULL means unknown.
 ///
-/// <para>Nullable with no DEFAULT. The table is a plain table on every store
-/// (<see cref="PerformanceMonitor.Collectors.ResourceGovernorStatsCollector.StaysPlainTable"/>), never a hypertable, so there is no compressed
-/// chunk and the ADD COLUMN is catalog-only. <b>Appended LAST</b> in the collector's payload order, so a fresh store (generated from the payload
-/// columns, where this ALTER no-ops) and an upgraded one share one column order. The table has no <c>v_</c> passthrough view.</para>
+/// <para>Nullable with no DEFAULT: the table is plain on every store
+/// (<see cref="PerformanceMonitor.Collectors.ResourceGovernorStatsCollector.StaysPlainTable"/>), so the ADD COLUMN is catalog-only.
+/// Appended LAST in the payload order so a fresh store (where this ALTER no-ops) and an upgraded one share one column order.</para>
 ///
-/// <para><b>Rolling back.</b> One nullable column. An older build's COPY names its own columns, so the column stays NULL on the rows it writes,
-/// and no older read names it, so a rollback needs no step and no README line.</para>
+/// <para>Rollback needs no step: an older build's COPY names its own columns, and no older read names this one.</para>
 /// </summary>
 public static class ResourceGovernorGrantPercent
 {

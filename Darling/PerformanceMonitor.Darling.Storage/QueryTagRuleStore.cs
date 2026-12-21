@@ -94,11 +94,10 @@ public sealed record QueryTagSightingRow(
     DateTimeOffset LastSeen);
 
 /// <summary>
-/// Reads and writes of the query tag rules (#5982, wave 2 of #5971) over <c>config.query_tag_rules</c>, plus the reads the
-/// rule tools need beside them: the tags (to refuse a rule for an unknown tag), the registered servers, the hand assignments, the
-/// sightings and the version row. The matching and the validation live in <c>PerformanceMonitor.Common.QueryTags</c>; this class
-/// only moves rows. A rule write changes no map row: the statement trigger of V192 bumps <c>rules_version</c> and the next
-/// collector pass rebuilds the map.
+/// Reads and writes of the query tag rules (#5982) over <c>config.query_tag_rules</c>, plus the reads the rule tools need: the tags,
+/// the registered servers, the hand assignments, the sightings and the version row. Matching and validation live in
+/// <c>PerformanceMonitor.Common.QueryTags</c>. A rule write changes no map row: the statement trigger of V192 bumps
+/// <c>rules_version</c> and the next collector pass rebuilds the map.
 /// </summary>
 public sealed class QueryTagRuleStore
 {
@@ -180,11 +179,10 @@ public sealed class QueryTagRuleStore
     }
 
     /// <summary>
-    /// A partial edit of one rule, under a lock and writing only the fields it names (#5982 review). The shape is the server-tag
-    /// store's: <see cref="RuleLockKey"/> is held for the transaction, the rule is read under it, <paramref name="check"/> (the
-    /// validation) runs on that fresh read, and the <c>SET</c> list holds only the named fields whose value differs. Two edits to one
-    /// rule, one naming <c>enabled</c> and one naming <c>pattern</c>, therefore both survive: neither writes back a value it read.
-    /// <paramref name="check"/> returns a refusal to stop with nothing written, or null to go on.
+    /// A partial edit of one rule under a lock, writing only the fields it names (#5982). <see cref="RuleLockKey"/> is held for the
+    /// transaction, <paramref name="check"/> (the validation) runs on the rule read under it, and the <c>SET</c> list holds only the
+    /// named fields whose value differs, so two edits naming different fields both survive. <paramref name="check"/> returns a refusal
+    /// to stop with nothing written, or null to go on.
     /// </summary>
     public async Task<QueryTagRuleUpdateResult<TRefusal>> UpdateRuleAsync<TRefusal>(
         long id, QueryTagRuleEdit edit, Func<QueryTagRuleRow, Task<TRefusal?>> check, CancellationToken ct = default)

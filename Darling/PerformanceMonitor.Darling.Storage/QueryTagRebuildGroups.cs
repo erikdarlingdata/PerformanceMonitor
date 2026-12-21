@@ -12,43 +12,29 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Which servers of one map pass are rebuilt from one read of the sightings tables (#9705). Pure: no store, no I/O. A
-/// rebuild reads both tables front to back, so a pass that rebuilds N servers one at a time reads every block of both
-/// tables N times. A group is read once (<see cref="QueryTagMapStore.ReadRebuildRowsAsync"/>), each row going to its own
-/// server's <see cref="QueryTagRebuildMerge"/>, and every merge of the group is held until its map is written. So a group
-/// is bounded by the rows its servers are estimated to have in both tables together
-/// (<see cref="QueryTagMapStore.RebuildGroupRows"/>), which bounds the tagged keys it can hold.
+/// Which servers of one map pass are rebuilt from one read of the sightings tables (#9705). Pure: no store, no I/O. A group is
+/// read once (<see cref="QueryTagMapStore.ReadRebuildRowsAsync"/>) so N servers do not read every block N times, and is bounded by
+/// the rows its servers are estimated to have (<see cref="QueryTagMapStore.RebuildGroupRows"/>), which bounds the tagged keys held.
 /// </summary>
 internal static class QueryTagRebuildGroups
 {
     /// <summary>
-    /// What the store says of one table and its <c>server_id</c> column. <paramref name="Tuples"/> and
-    /// <paramref name="Pages"/> are <c>pg_class.reltuples</c> and <c>relpages</c>, the rows and the heap blocks counted at the
-    /// last vacuum or analyze: -1 rows for a table that has had neither. <paramref name="CurrentPages"/> is the heap blocks
-    /// the table has now. <paramref name="Distinct"/> is <c>pg_stats.n_distinct</c>, none when the column has no statistics
-    /// row: above zero a count of distinct servers, below zero minus the distinct servers as a fraction of the rows.
-    /// <paramref name="CommonServers"/> and <paramref name="CommonShares"/> are <c>most_common_vals</c> and
-    /// <c>most_common_freqs</c>, each share a fraction of the rows. <paramref name="BlockSize"/> is the store's
-    /// <c>block_size</c>, the bytes of one heap block.
+    /// What the store says of one table and its <c>server_id</c> column. <paramref name="Tuples"/> and <paramref name="Pages"/> are
+    /// <c>pg_class.reltuples</c> and <c>relpages</c> (-1 rows for a table never vacuumed or analyzed). <paramref name="CurrentPages"/>
+    /// is the heap blocks now. <paramref name="Distinct"/> is <c>pg_stats.n_distinct</c>, none without statistics.
+    /// <paramref name="CommonServers"/> and <paramref name="CommonShares"/> are <c>most_common_vals</c> and <c>most_common_freqs</c>.
+    /// <paramref name="BlockSize"/> is the store's <c>block_size</c>.
     /// </summary>
     internal sealed record ServerStatistics(
         double Tuples, double Pages, double CurrentPages, double? Distinct, IReadOnlyList<int> CommonServers, IReadOnlyList<double> CommonShares, int BlockSize);
 
-    /// <summary>
-    /// The most rows one heap block of <paramref name="blockSize"/> bytes can hold, PostgreSQL's <c>MaxHeapTuplesPerPage</c>:
-    /// the block without its 24-byte page header, over the least a row takes, a 4-byte line pointer and a 24-byte row header
-    /// (the 23-byte header rounded up to 8). That is 291 for the default 8 kB block.
-    /// </summary>
+    /// <summary>PostgreSQL's <c>MaxHeapTuplesPerPage</c> for a block of <paramref name="blockSize"/> bytes.</summary>
     internal static int MaxHeapTuplesPerPage(int blockSize) => Math.Max(1, (blockSize - 24) / 28);
 
     /// <summary>
-    /// The rows a table has now, estimated as the planner estimates them: the rows a block held at the last vacuum or
-    /// analyze, times the blocks the table has now. The counted rows alone are the table as it was then, so a table that was
-    /// analyzed empty and filled since would count no rows. A table with no blocks now has no rows, whatever was counted.
-    /// When the table has blocks now and the count gives no rows a block to scale (a table never vacuumed or analyzed, or
-    /// one counted with no blocks or with no rows), its rows are the most its blocks can hold
-    /// (<see cref="MaxHeapTuplesPerPage"/>): a ceiling, so a small table that stays under the autoanalyze threshold still
-    /// groups its servers and a large one is never taken for a small one.
+    /// The rows a table has now, estimated as the planner does: rows per block at the last vacuum or analyze, times the blocks now.
+    /// With blocks but no usable count (never analyzed, or counted empty), the rows are the most the blocks can hold
+    /// (<see cref="MaxHeapTuplesPerPage"/>): a ceiling, so a large table is never taken for a small one.
     /// </summary>
     internal static double EstimateTableRows(ServerStatistics statistics)
     {
@@ -68,12 +54,10 @@ internal static class QueryTagRebuildGroups
     }
 
     /// <summary>
-    /// The rows of one table that the statistics give one server, or none when the store has no plain table of that name to
-    /// estimate. A table with no blocks gives every server zero. A server among the most common values gets its share of the
-    /// table's rows (<see cref="EstimateTableRows"/>). Any other server gets the share the common values leave, split evenly
-    /// over the distinct servers that are not among them. A server the statistics cannot place gets all the table's rows, so
-    /// it is never taken for a small one: the column has no statistics, or the common values leave no share or no distinct
-    /// server for it, which is what a server added since the last analyze looks like.
+    /// The rows of one table that the statistics give one server, or none when the store has no plain table of that name. A server among
+    /// the most common values gets its share. Any other gets the leftover share split over the remaining distinct servers. A server the
+    /// statistics cannot place (for example one added since the last analyze) gets all the table's rows, so it is never taken for a
+    /// small one.
     /// </summary>
     internal static double? EstimateRows(ServerStatistics? statistics, int serverId)
     {
@@ -116,9 +100,8 @@ internal static class QueryTagRebuildGroups
     }
 
     /// <summary>
-    /// Splits <paramref name="serverIds"/> into groups, in their order, each group's estimated rows together within
-    /// <paramref name="budgetRows"/>. A server whose estimate alone is over the budget is a group of one, and so is a server
-    /// with no estimate in <paramref name="estimatedRows"/>: with no estimates every server is read alone.
+    /// Splits <paramref name="serverIds"/> into groups, in order, each group's estimated rows within <paramref name="budgetRows"/>.
+    /// A server over the budget alone, or with no estimate in <paramref name="estimatedRows"/>, is a group of one.
     /// </summary>
     internal static List<List<int>> Form(IReadOnlyList<int> serverIds, IReadOnlyDictionary<int, double>? estimatedRows, double budgetRows)
     {

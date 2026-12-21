@@ -16,95 +16,66 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The BRIN indexes on the Query Store interval tables and autovacuum (#5594): they are summarized by the service, never
-/// by an autovacuum work item, so a running VACUUM of a big table is not cancelled for them.
+/// The BRIN indexes on the Query Store interval tables and autovacuum (#5594): the service summarizes them, never an autovacuum work
+/// item, so a running VACUUM of a big table is not cancelled for them.
 ///
-/// <para><b>The defect.</b> <c>autosummarize = on</c> (#4862) queues a "BRIN summarize" autovacuum work item for every new
-/// block range. The work item needs <c>SHARE UPDATE EXCLUSIVE</c> on the table, the same lock a VACUUM holds, so it waits;
-/// after <c>deadlock_timeout</c> (1 s) PostgreSQL cancels the blocking autovacuum for any waiter. On a store that had just
-/// drained 17.8 M rows from a 12.3 M-block table, the table's autovacuum was cancelled 8 times in 14 minutes and had not
-/// finished since: each attempt got 170 K to 313 K blocks in. On a throwaway PostgreSQL 18 rig (a 1 GB table, a throttled
-/// VACUUM, 3,000 rows inserted every 0.7 s) it was cancelled 69 times in 240 s and never finished.</para>
+/// <para><b>The defect.</b> <c>autosummarize = on</c> (#4862) queues a "BRIN summarize" autovacuum work item for every new block range.
+/// It needs <c>SHARE UPDATE EXCLUSIVE</c> on the table, the lock a VACUUM holds, so after <c>deadlock_timeout</c> (1 s) PostgreSQL
+/// cancels the blocking autovacuum. A store's autovacuum on a 12.3 M-block table was cancelled 8 times in 14 minutes and never finished.</para>
 ///
-/// <para><b>Off, everywhere.</b> New builds say <c>autosummarize = off</c> (<see cref="QueryStoreIntervalWideBrinIndex"/>, and
-/// V171's parent index, so a day partition made by <c>PARTITION OF</c> or <c>ATTACH</c> clones <c>off</c>).
-/// <see cref="TurnOffAutosummarizeAsync"/> turns it off on every existing BRIN leaf of a table (the legacy table's, each
-/// day leaf's, DEFAULT's): it reads the catalog and alters only an index that is still on, so a converged store pays one
-/// catalog read. It runs on the hourly convergence pass, which also runs on the start path before the collectors. A store
-/// that ran V171 before the parent said <c>off</c> keeps an <c>on</c> parent, and the partitioned parent index cannot be
-/// altered ("This operation is not supported for partitioned indexes", PostgreSQL 18; a parent index is a catalog template
-/// with no storage, so its setting changes nothing by itself), so such a store keeps cloning <c>on</c>. Promotion and
-/// create-ahead therefore turn it off inside the transaction that makes the leaf, while the leaf is new and nothing else
-/// holds it.</para>
+/// <para><b>Off, everywhere.</b> New builds say <c>autosummarize = off</c> (<see cref="QueryStoreIntervalWideBrinIndex"/> and V171's
+/// parent index). <see cref="TurnOffAutosummarizeAsync"/> turns it off on every existing BRIN leaf, altering only an index still on, on
+/// the hourly convergence pass and the start path. A store that ran V171 before the parent said <c>off</c> keeps an <c>on</c> parent,
+/// which cannot be altered ("This operation is not supported for partitioned indexes", PostgreSQL 18), so such a store keeps cloning
+/// <c>on</c>. Promotion and create-ahead therefore turn it off inside the transaction that makes the leaf.</para>
 ///
-/// <para><b>The lock the ALTER takes.</b> <c>ALTER INDEX ... SET (autosummarize = off)</c> takes ACCESS EXCLUSIVE on the INDEX,
-/// not the table (measured with pg_locks on PostgreSQL 18.6). A running VACUUM holds ROW EXCLUSIVE on each of its table's
-/// indexes for its whole run, so the ALTER waits for it, and a queued ACCESS EXCLUSIVE request blocks everything that asks
-/// for the index after it: the collectors' inserts (ROW EXCLUSIVE) and also every read that does not prune the leaf (the
-/// planner takes ACCESS SHARE on each index of a leaf it plans against). So the wait is felt by readers as well as writers.
-/// What the holder is decides whether waiting does any good:</para>
+/// <para><b>The lock the ALTER takes.</b> <c>ALTER INDEX ... SET (autosummarize = off)</c> takes ACCESS EXCLUSIVE on the INDEX, not the
+/// table (measured on PostgreSQL 18.6). A running VACUUM holds ROW EXCLUSIVE on each of its table's indexes for its whole run, so the
+/// ALTER waits, and a queued ACCESS EXCLUSIVE request blocks the collectors' inserts and every read that does not prune the leaf. What
+/// the holder is decides whether waiting helps:</para>
 /// <list type="bullet">
-/// <item>A regular autovacuum is cancelled by the deadlock check after <c>deadlock_timeout</c>, and the ALTER goes through
-/// (measured: 1,008 ms, one cancel). That is deliberately accepted: it happens once per index, ends the cancel loop for
-/// good, and the VACUUM it cancels was being cancelled every couple of minutes anyway.</item>
-/// <item>An anti-wraparound autovacuum and a manual VACUUM (any role) are never cancelled: waiting for them only queues
-/// the ALTER, and the leaf's writers and readers with it. A store that never finished vacuuming its big legacy table is the
-/// likely one to be in anti-wraparound. So an index whose table <c>pg_stat_progress_vacuum</c> shows being vacuumed by one
-/// of those is not asked for at all: the step leaves it on, says so, and the next pass tries again
-/// (<see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/>). A vacuum is anti-wraparound by either of two signals.
-/// First, its table's <c>age(relfrozenxid)</c> or <c>mxid_age(relminmxid)</c> is past <c>autovacuum_freeze_max_age</c> or
-/// <c>autovacuum_multixact_freeze_max_age</c>, the smaller of the table's own setting and the server's (autovacuum does the
-/// same in <c>relation_needs_vacanalyze</c>; <see cref="AntiWraparoundAgeSql"/>). Second, the worker's own activity text ends
-/// in <c>(to prevent wraparound)</c>, which autovacuum writes for exactly that flag; it also covers a multixact member-space
-/// limit that SQL cannot read. A vacuum whose backend is not an autovacuum worker is a manual one. A role that may not see another role's worker reads NULL from
-/// <c>pg_stat_progress_vacuum</c> and <c>pg_stat_activity</c> (measured), and then only the next point applies.</item>
-/// <item>What no check can see waits at most <c>min(5 s, deadlock_timeout + 1 s)</c> (<see cref="TurnOffLockTimeoutMs"/>,
-/// read at run time in the same session): a regular autovacuum still gets its <c>deadlock_timeout</c> to be cancelled plus a
-/// second to let go, and a futile wait is about 2 s on a default server, not 5.</item>
+/// <item>A regular autovacuum is cancelled by the deadlock check after <c>deadlock_timeout</c> and the ALTER goes through (measured
+/// 1,008 ms). The cancel happens once per index and ends the cancel loop.</item>
+/// <item>An anti-wraparound autovacuum and a manual VACUUM (any role) are never cancelled, so waiting only queues the ALTER and the
+/// leaf's writers and readers. An index whose table <c>pg_stat_progress_vacuum</c> shows vacuumed by one of those is skipped and
+/// retried next pass (<see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/>). A vacuum is anti-wraparound when its table's
+/// <c>age(relfrozenxid)</c> or <c>mxid_age(relminmxid)</c> is past <c>autovacuum_freeze_max_age</c> or
+/// <c>autovacuum_multixact_freeze_max_age</c>, the smaller of the table's own and the server's (<see cref="AntiWraparoundAgeSql"/>),
+/// or when the worker's activity text ends in <c>(to prevent wraparound)</c>, which also covers a multixact member-space limit SQL
+/// cannot read. A vacuum whose backend is not an autovacuum worker is manual. A role that may not see another role's worker reads NULL
+/// from <c>pg_stat_progress_vacuum</c> and <c>pg_stat_activity</c> (measured), and then only the next point applies.</item>
+/// <item>What no check can see waits at most <c>min(5 s, deadlock_timeout + 1 s)</c> (<see cref="TurnOffLockTimeoutMs"/>, read at run
+/// time in the same session), so a futile wait is about 2 s on a default server.</item>
 /// </list>
-/// <para>The turn-off and the summarize run on different tasks (the convergence pass and the background task, 20 minutes
-/// apart after a start and each hourly), each on its own connection, so nothing keeps them from overlapping. They do not
-/// get in each other's way: <c>brin_summarize_range</c> takes its <c>SHARE UPDATE EXCLUSIVE</c> locks inside the call and
-/// releases them when the call ends (measured with pg_locks: none held after it), so the summarize holds the index for one
-/// range at a time, not for its run. Measured on PostgreSQL 18.6, an ALTER sent 1.5 s into a 10.7 s summarize of a
-/// 156 K-block table took 150 ms and the summarize finished every range. A lock timeout or a skipped index moves on to the
-/// next index of the table; the step reports <c>RetryLater</c> after the loop.</para>
+/// <para>The turn-off and the summarize run on different tasks and connections and may overlap. They do not block each other:
+/// <c>brin_summarize_range</c> releases its <c>SHARE UPDATE EXCLUSIVE</c> locks when the call ends (measured with pg_locks), so the
+/// summarize holds the index for one range at a time. A lock timeout or skipped index moves on to the table's next index and the step
+/// reports <c>RetryLater</c> after the loop.</para>
 ///
-/// <para><b>Summarizing, explicitly.</b> Without autosummarize a range is summarized only when VACUUM reaches the end of
-/// its table, and an unsummarized range is always read, so every <c>collection_time</c> read through the BRIN scans the
-/// unsummarized tail of every leaf it touches. Measured on a throwaway rig (a 111 K-block table, a 6 h window of 24 h):
-/// 27,904 blocks with no tail, 38,895 with a 10% tail (+39%), 50,006 with a 20% tail (+79%), 27,904 again once
-/// summarized; and a leaf that stops growing keeps its tail until another VACUUM comes. Insert-driven autovacuum fires
-/// after 20% growth, so the tail is real. <see cref="SummarizeNewRangesAsync"/> closes it hourly. Summarizing takes the same
-/// <c>SHARE UPDATE EXCLUSIVE</c> a VACUUM holds, so it must never be the waiter that cancels one: it reads
-/// <c>deadlock_timeout</c> at run time, runs each index in its own transaction under a <c>lock_timeout</c> of half of it
-/// (capped at <see cref="MaximumSummarizeLockTimeoutMs"/>), skips an index whose table <c>pg_stat_progress_vacuum</c> shows
-/// being vacuumed without asking for a lock, and does nothing when <c>deadlock_timeout</c> is under
+/// <para><b>Summarizing, explicitly.</b> Without autosummarize a range is summarized only when VACUUM reaches the end of its table,
+/// and an unsummarized range is always read, so every <c>collection_time</c> read through the BRIN scans the unsummarized tail of each
+/// leaf. Measured on a rig (111 K-block table, 6 h of 24 h): 27,904 blocks with no tail, 38,895 with a 10% tail, 50,006 with 20%.
+/// <see cref="SummarizeNewRangesAsync"/> closes it hourly. Summarizing takes the same <c>SHARE UPDATE EXCLUSIVE</c> a VACUUM holds, so
+/// it must never be the waiter that cancels one. It reads <c>deadlock_timeout</c> at run time, runs each index in its own transaction
+/// under a <c>lock_timeout</c> of half of it (capped at <see cref="MaximumSummarizeLockTimeoutMs"/>), skips an index whose table
+/// <c>pg_stat_progress_vacuum</c> shows being vacuumed, and does nothing when <c>deadlock_timeout</c> is under
 /// <see cref="MinimumDeadlockTimeoutMs"/>.</para>
 ///
 /// <para><b>Stopping between ranges.</b> <c>brin_summarize_new_values</c> cannot be stopped cleanly. A range is summarized by
-/// first inserting a placeholder tuple for it and then reading its 128 blocks, so a <c>statement_timeout</c> cancel lands
-/// inside a range nearly every time, and a range that has any tuple (a placeholder included) is skipped by every later
-/// summarize. Measured on PostgreSQL 18.6: a 150 ms <c>statement_timeout</c> on a 47 K-block table left a placeholder; a second
-/// <c>brin_summarize_new_values</c> and a <c>brin_summarize_range</c> on that very block both returned without touching it;
-/// only <c>brin_desummarize_range</c> and then a summarize healed it. A placeholder is always returned by a scan, so that
-/// range (128 blocks) would be read by every query for good, one per deadline hit. So the summarize is one statement per
-/// index that calls <c>brin_summarize_range</c> for each range of the heap in block order, each call guarded by a clock check
-/// against <see cref="SummarizeBudgetSeconds"/>: when the budget is spent the remaining ranges are not started, and the
-/// next pass continues at the first range still missing. Measured: a 200 ms budget summarized 24 ranges, left no
-/// placeholder, and the next pass finished the other 342. A <c>statement_timeout</c> of <see cref="SummarizeBackstopSeconds"/>
-/// past the budget stays as a backstop for a read that stalls; only that one can leave a placeholder. The cost of testing
-/// every range each pass is about 3 microseconds a range (measured on summarized ranges), about 0.3 s for a 12.3 M-block table. The
-/// budget is reached only by a tail nothing has ever summarized: at the 14,600 to 36,000 blocks a second measured on the rig
-/// (a 156 K-block table took 10.7 s, a 47 K-block one 1.2 s), the 12.3 M-block legacy table of the store in #5594 is 6 to 14
-/// minutes of reading, more from a slower disk, so several hourly passes; one hour's growth of a day leaf (one 24th of a
-/// leaf, for example 17 K blocks of 400 K) is a second or two. A call with nothing to summarize costs a few
-/// milliseconds.</para>
+/// inserting a placeholder tuple and then reading its 128 blocks, so a <c>statement_timeout</c> cancel lands inside a range nearly
+/// every time, and a range with any tuple (a placeholder included) is skipped by every later summarize. A placeholder is always
+/// returned by a scan, so that range would be read by every query for good (measured on PostgreSQL 18.6: only
+/// <c>brin_desummarize_range</c> then a summarize healed it). So the summarize is one statement per index calling
+/// <c>brin_summarize_range</c> per range in block order, each call guarded by a clock check against
+/// <see cref="SummarizeBudgetSeconds"/>: when the budget is spent the remaining ranges are not started and the next pass continues at
+/// the first range still missing. A <c>statement_timeout</c> of <see cref="SummarizeBackstopSeconds"/> past the budget stays as a
+/// backstop for a stalled read, and only that can leave a placeholder. Testing every range costs about 3 microseconds a range
+/// (measured). The budget is reached only by a tail nothing has ever summarized, such as the 12.3 M-block legacy table of #5594
+/// (6 to 14 minutes of reading at the measured 14,600 to 36,000 blocks a second, so several hourly passes).</para>
 ///
-/// <para><b>Only leaves.</b> A partitioned index (relkind <c>I</c>) has no storage: it can be neither altered nor
-/// summarized. Every statement here names a leaf index found in the catalog (<c>format('%I.%I')</c>, never a built-up
-/// string), through the table's partition tree, so a future leaf is covered the day it exists. A leaf dropped between the
-/// catalog read and its statement (the sweep drops expired days) is skipped.</para>
+/// <para><b>Only leaves.</b> A partitioned index (relkind <c>I</c>) has no storage and can be neither altered nor summarized. Every
+/// statement names a leaf index found in the catalog (<c>format('%I.%I')</c>) through the table's partition tree, so a future leaf is
+/// covered at once. A leaf dropped between the catalog read and its statement is skipped.</para>
 /// </summary>
 public static class QueryStoreIntervalBrin
 {
@@ -238,19 +209,17 @@ FROM
 
     /// <summary>
     /// The lock wait of a summarize in milliseconds for a server whose <c>deadlock_timeout</c> is
-    /// <paramref name="deadlockTimeoutMs"/>: half of it, at most <see cref="MaximumSummarizeLockTimeoutMs"/>, so always
-    /// strictly below it; 0 when <paramref name="deadlockTimeoutMs"/> is under <see cref="MinimumDeadlockTimeoutMs"/>, which
-    /// means the step does not run.
+    /// <paramref name="deadlockTimeoutMs"/>: half of it, at most <see cref="MaximumSummarizeLockTimeoutMs"/>, so always below it. 0
+    /// when it is under <see cref="MinimumDeadlockTimeoutMs"/>, which means the step does not run.
     /// </summary>
     public static int SummarizeLockTimeoutMs(int deadlockTimeoutMs) =>
         deadlockTimeoutMs < MinimumDeadlockTimeoutMs ? 0 : Math.Min(deadlockTimeoutMs / 2, MaximumSummarizeLockTimeoutMs);
 
     /// <summary>
     /// The lock wait of the turn-off ALTER in milliseconds for a server whose <c>deadlock_timeout</c> is
-    /// <paramref name="deadlockTimeoutMs"/>: <c>deadlock_timeout</c> plus one second, at most the step's usual
-    /// <see cref="QueryStoreIntervalPartitions.LockTimeoutSeconds"/>. A regular autovacuum is cancelled by the deadlock check
-    /// at <c>deadlock_timeout</c>, so this gives it that and a second to let go; a wait that long on a holder that is not
-    /// cancelled is the most a request that queues readers and writers should cost.
+    /// <paramref name="deadlockTimeoutMs"/>: that plus one second, at most <see cref="QueryStoreIntervalPartitions.LockTimeoutSeconds"/>.
+    /// A regular autovacuum is cancelled at <c>deadlock_timeout</c>, so this gives it a second to let go, and no more is worth
+    /// queueing readers and writers behind an ALTER.
     /// </summary>
     public static int TurnOffLockTimeoutMs(int deadlockTimeoutMs) =>
         (int)Math.Min(QueryStoreIntervalPartitions.LockTimeoutSeconds * 1000L, Math.Max(deadlockTimeoutMs, 1) + 1000L);
@@ -279,9 +248,9 @@ FROM
     }
 
     /// <summary>
-    /// Turns <c>autosummarize</c> off on every BRIN leaf index of <paramref name="relation"/> and its partitions that still has
-    /// it on, inside <paramref name="transaction"/> (which carries its own <c>lock_timeout</c>). For a partition the same
-    /// transaction has just created or locked, so the ALTER waits for nothing. Returns how many indexes it altered.
+    /// Turns <c>autosummarize</c> off on every BRIN leaf index of <paramref name="relation"/> and its partitions that still has it on,
+    /// inside <paramref name="transaction"/> (which carries its own <c>lock_timeout</c>). For a partition the same transaction just
+    /// created or locked, so the ALTER waits for nothing. Returns how many indexes it altered.
     /// </summary>
     internal static async Task<int> TurnOffInTransactionAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string relation, CancellationToken cancellationToken)
@@ -297,13 +266,10 @@ FROM
     }
 
     /// <summary>
-    /// The convergence step: every BRIN leaf index of <paramref name="table"/> that still has <c>autosummarize</c> on (an
-    /// index built by #4862, V171's legacy and parent copies, a day leaf that cloned the parent's option) is altered off,
-    /// each in its own transaction under <see cref="TurnOffLockTimeoutMs"/>. An index a holder that cannot be cancelled has
-    /// (see the class remarks) is skipped without a lock request; a lock timeout rolls that index back. Neither stops the
-    /// other indexes of the table; either one makes the outcome
-    /// <see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/>, and the indexes already done stay done. Count is the
-    /// number of indexes altered.
+    /// The convergence step: every BRIN leaf index of <paramref name="table"/> that still has <c>autosummarize</c> on is altered off,
+    /// each in its own transaction under <see cref="TurnOffLockTimeoutMs"/>. An index held by a vacuum that cannot be cancelled (see the
+    /// class remarks) is skipped without a lock request, and a lock timeout rolls that index back. Neither stops the other indexes, and
+    /// either makes the outcome <see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/>. Count is the number altered.
     /// </summary>
     public static async Task<QueryStoreIntervalPartitions.StepResult> TurnOffAutosummarizeAsync(
         NpgsqlConnection connection, QueryStoreIntervalPartitions.IntervalTable table, ILogger logger, CancellationToken cancellationToken)
@@ -401,13 +367,12 @@ FROM
     }
 
     /// <summary>
-    /// The hourly summarize (see the class remarks): every range not yet summarized on each valid BRIN leaf index of
-    /// <paramref name="table"/>, each index in its own transaction, under a <c>lock_timeout</c> strictly below
-    /// <c>deadlock_timeout</c> and a <see cref="SummarizeBudgetSeconds"/> budget that stops it between ranges. An index whose
-    /// table is being vacuumed is skipped without a lock request. Count is the number of ranges summarized. A lock timeout
-    /// is <see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/>; a <c>deadlock_timeout</c> too short to leave
-    /// room is <see cref="QueryStoreIntervalPartitions.StepOutcome.NotReady"/>. Never throws for a lock, a budget or a
-    /// dropped leaf; shutdown propagates.
+    /// The hourly summarize (see the class remarks): every unsummarized range on each valid BRIN leaf index of
+    /// <paramref name="table"/>, each index in its own transaction, under a <c>lock_timeout</c> below <c>deadlock_timeout</c> and a
+    /// <see cref="SummarizeBudgetSeconds"/> budget that stops it between ranges. An index whose table is being vacuumed is skipped
+    /// without a lock request. Count is the ranges summarized. A lock timeout is
+    /// <see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/> and a <c>deadlock_timeout</c> too short to leave room is
+    /// <see cref="QueryStoreIntervalPartitions.StepOutcome.NotReady"/>. Never throws for a lock, budget or dropped leaf. Shutdown propagates.
     /// </summary>
     public static async Task<QueryStoreIntervalPartitions.StepResult> SummarizeNewRangesAsync(
         NpgsqlConnection connection, QueryStoreIntervalPartitions.IntervalTable table, ILogger logger, CancellationToken cancellationToken)
@@ -533,9 +498,9 @@ FROM
     }
 
     /// <summary>
-    /// Whether a failed summarize means the index was dropped under it: the error is the one <c>brin_summarize_range</c> raises for
-    /// a missing index (XX000, or 42P01 from a name that no longer resolves) AND the index no longer resolves. Any other error, or
-    /// an XX000 for an index that is still there, is a real fault and is rethrown (#5594 round 2 L2).
+    /// Whether a failed summarize means the index was dropped under it: the error is the one <c>brin_summarize_range</c> raises for a
+    /// missing index (XX000, or 42P01 from an unresolvable name) AND the index does not resolve. Any other error is a real
+    /// fault and is rethrown (#5594).
     /// </summary>
     internal static bool IsDroppedIndexError(string? sqlState, bool indexStillExists) =>
         !indexStillExists

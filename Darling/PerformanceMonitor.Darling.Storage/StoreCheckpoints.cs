@@ -19,33 +19,24 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9414: one row per checkpoint and restartpoint of the monitoring store's own PostgreSQL server, read from the
-/// <c>checkpoint starting</c> and <c>checkpoint complete</c> lines the store log sweep (<see cref="StoreLogSweep"/>) already
-/// reads. The hourly checkpointer totals say how many checkpoints an hour ran. They cannot say which ones synced many more
-/// files than the rest, or whether time or WAL started them, and a checkpoint settings trial needs those figures for every
-/// checkpoint in its window.
+/// #9414: one row per checkpoint and restartpoint of the store's own PostgreSQL server, read from the
+/// <c>checkpoint starting</c> and <c>checkpoint complete</c> lines the store log sweep (<see cref="StoreLogSweep"/>) reads.
+/// The hourly checkpointer totals cannot say which checkpoints synced more files than the rest or whether time or WAL started them.
 ///
-/// <para><b>Shape (V309).</b> <c>collect.store_checkpoints</c>: one row per checkpoint. The start line gives the reason and
-/// the flags and opens the row, the complete line closes it and gives the figures. A complete line whose start line was
-/// never seen (logging was off, or the start line was in a file the ring has since overwritten) still gets a row, with no
-/// reason and a start time worked out from its end time and total time. A start line with no complete line stays
-/// open, <c>ended_at</c> NULL: the checkpoint was still running when the log was last read, or, when a later checkpoint of the same kind
-/// has started, it died with a crash or restart.</para>
+/// <para><b>Shape (V309).</b> The start line opens the row with the reason and flags, the complete line closes it with the figures.
+/// A complete line with no start line (logging was off, or the file was overwritten) still gets a row, with no reason and a start
+/// time worked out from its end time and total time. A start line with no complete line stays open, <c>ended_at</c> NULL.</para>
 ///
-/// <para><b>The log's clock.</b> A log line's stamp is <c>%m</c>, rendered in the server's <c>log_timezone</c>, which the
-/// service does not set (see <see cref="StoreLogClassifier"/>). The stamp is therefore handed to the store as a naive
-/// timestamp and converted there with the server's own <c>log_timezone</c>, so no zone is guessed here. A line with no
-/// stamp at all (a <c>log_line_prefix</c> that carries no time) cannot be placed in time and is counted, not stored.</para>
+/// <para><b>The log's clock.</b> A log stamp is <c>%m</c> in the server's <c>log_timezone</c> (see <see cref="StoreLogClassifier"/>).
+/// It is handed to the store as a naive timestamp and converted there, so no zone is guessed here. A line with no stamp cannot
+/// be placed in time and is counted, not stored.</para>
 ///
-/// <para><b>Formats</b>, from <c>LogCheckpointEnd</c> in <c>xlog.c</c> of each stable branch. PostgreSQL 14 and 15 write
-/// <c>checkpoint complete: wrote N buffers (P%); A WAL file(s) added, R removed, C recycled; write=..., sync=..., total=...;
-/// sync files=N, longest=..., average=...; distance=N kB, estimate=N kB</c>. PostgreSQL 16 and 17 add
-/// <c>; lsn=X/X, redo lsn=X/X</c>. PostgreSQL 18 adds <c>, wrote N SLRU buffers</c> after the buffer count. A restartpoint is the
-/// same line with that word. The start line is <c>checkpoint starting:</c> followed by space-separated flag words, the same on
-/// every major. A line this parser does not recognise as a complete line is left alone. A line it recognises
-/// as one but cannot read the figures of is stored with no figures and <c>unparsed</c> set, never guessed.</para>
+/// <para><b>Formats</b>, from <c>LogCheckpointEnd</c> in <c>xlog.c</c>. PostgreSQL 16 and 17 add <c>; lsn=X/X, redo lsn=X/X</c> to the 14
+/// and 15 line, and 18 adds <c>, wrote N SLRU buffers</c> after the buffer count. A restartpoint is the same line with that word.
+/// A line this parser does not recognise as a complete line is left alone. One it recognises but cannot read the figures of is
+/// stored with no figures and <c>unparsed</c> set.</para>
 ///
-/// <para><b>Retention.</b> The store log's: <see cref="StoreLogSweep.RetentionDays"/>.</para>
+/// <para><b>Retention.</b> <see cref="StoreLogSweep.RetentionDays"/>.</para>
 /// </summary>
 public static class StoreCheckpoints
 {
@@ -105,9 +96,9 @@ INSERT INTO collect.store_checkpoints (kind, started_at, reason, flags, capture_
 VALUES ($1, " + StampToUtc("$2") + ", $3, $4, $5)";
 
     /// <summary>
-    /// The open row a complete line closes: the newest of that kind, still open, that started within a few seconds of the
-    /// complete line's end time less its total time (the two clocks are the same checkpoint's). With no total time ($3 NULL) the
-    /// newest open one that started within a day before the end. $1 kind, $2 log stamp of the end, $3 total_ms or NULL.
+    /// The open row a complete line closes: the newest open one of that kind that started within a few seconds of the end time less
+    /// the total time. With no total time ($3 NULL), the newest open one that started within a day before the end.
+    /// $1 kind, $2 log stamp of the end, $3 total_ms or NULL.
     /// </summary>
     public static readonly string OpenRowSql = @"
 WITH e AS (SELECT " + StampToUtc("$2") + @" AS ended)
@@ -349,10 +340,8 @@ FROM (SELECT " + StampToUtc("$2") + @" AS ended) AS e";
     }
 
     /// <summary>
-    /// Writes a slab's checkpoint lines inside the sweep's transaction, behind a savepoint of their own: a fault here (a column
-    /// out of range on a line no build has seen) rolls back to the savepoint and is logged, so the census rows and the marker the
-    /// same transaction carries still land, and the next capture is not stuck on the same bytes. Returns how many rows it wrote or
-    /// closed, or -1 when the savepoint was rolled back.
+    /// Writes a slab's checkpoint lines inside the sweep's transaction behind a savepoint: a fault here rolls back to the savepoint and
+    /// is logged, so the census rows and the marker in the same transaction still land. Returns rows written or closed, or -1 on rollback.
     /// </summary>
     internal static async Task<int> WriteAsync(
         NpgsqlConnection connection,
