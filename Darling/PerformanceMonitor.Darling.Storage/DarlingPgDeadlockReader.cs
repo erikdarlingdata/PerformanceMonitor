@@ -14,25 +14,17 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// Reads the stored PostgreSQL deadlock reports (#2661).
 ///
-/// <para><b>Once per deadlock, not once per sighting.</b> On the <c>pg_read_file</c> route the collector
-/// re-reads an overlapping tail of the server log every cycle on purpose, so a report inside the window
-/// arrives again and again until it falls out. Every read here groups on <c>deadlock_hash</c> and takes
-/// the earliest sighting, which is also the closest to when it actually happened.</para>
+/// <para>Once per deadlock, not once per sighting: on the <c>pg_read_file</c> route the collector re-reads an overlapping log
+/// tail every cycle, so every read groups on <c>deadlock_hash</c> and takes the earliest sighting, the closest to when it
+/// happened. The RDS log-API route consumes once but can re-offer a window after a restart or a failed write (#3008), and there a
+/// low <c>times_seen</c> is the ordinary state and nothing in a row says which transport produced it (#3009).</para>
 ///
-/// <para>The grouping still earns its place on the consume-once RDS log-API route, which can re-offer a
-/// window after a restart or a write that did not land (#3008). But there a report normally arrives ONCE,
-/// so a low <c>times_seen</c> is the ordinary state rather than a partial count, and nothing in a row
-/// says which transport produced it (#3009).</para>
-///
-/// <para><b>The SQL in a report is normalized on the way out as well as on the way in</b> (#4005). Since #4005
-/// the collector stores each query with its literals replaced by <c>?</c>, and a query that cannot be read to
-/// its end withheld (<see cref="PgDeadlockLogParser.NormalizeGraph"/>). A row stored before then holds them
-/// raw, so every read here puts the victim statement and the graph through the same normalization; it is
-/// idempotent, so a row stored since comes back unchanged, and the 90-day retention ages the older ones out.
-/// Such a row's <c>deadlock_hash</c> is over its raw graph, which makes it a test for the literals the read
-/// just normalized away (#4004), so it is never returned and never looked up by:
-/// <see cref="PgDeadlockLogParser.ReportIdentity"/> names that row instead, and
-/// <see cref="PgDeadlockLogParser.RawGraphHashSql"/> is how it is told apart.</para>
+/// <para>The SQL in a report is normalized on the way out (#4005). The collector stores queries with literals replaced by
+/// <c>?</c> and a query that cannot be read to its end withheld (<see cref="PgDeadlockLogParser.NormalizeGraph"/>), and an older
+/// row holds them raw, so every read normalizes the victim statement and graph (idempotent). Such a row's <c>deadlock_hash</c> is
+/// over its raw graph, a test for the literals just normalized away (#4004), so it is never returned or looked up by:
+/// <see cref="PgDeadlockLogParser.ReportIdentity"/> names it and <see cref="PgDeadlockLogParser.RawGraphHashSql"/> tells it
+/// apart.</para>
 /// </summary>
 public static class DarlingPgDeadlockReader
 {
@@ -61,14 +53,11 @@ public static class DarlingPgDeadlockReader
     /// <summary>
     /// Deadlocks in the window, newest first, one row per distinct report.
     ///
-    /// <para>Windowed on <c>occurred_at</c> rather than <c>collection_time</c>, and the difference is not
-    /// cosmetic: a report is collected some minutes AFTER it happened, and can be collected repeatedly for
-    /// as long as it stays in the log tail. Filtering on collection time would put a deadlock in the wrong
-    /// window and would move it every cycle. <c>occurred_at</c> is nullable (a report whose timestamp the parser
-    /// could not read), so the window falls back to <c>collection_time</c> for it, the same expression the
-    /// analysis' exemplar count and list use. <c>$5</c> is the <see cref="EventWindowFloor"/> for
-    /// <c>$2</c> (bound after the limit so <c>LIMIT $4</c> keeps its number), a lower bound on
-    /// <c>collection_time</c> only so a late-collected report still counts.</para>
+    /// <para>Windowed on <c>occurred_at</c>, not <c>collection_time</c>: a report is collected minutes after it happened and
+    /// repeatedly while it stays in the log tail, which would put it in the wrong window and move it every cycle. <c>occurred_at</c>
+    /// is nullable (an unreadable timestamp), so the window falls back to <c>collection_time</c>, the same expression the analysis'
+    /// exemplar count and list use. <c>$5</c> is the <see cref="EventWindowFloor"/> for <c>$2</c> (bound after the limit so
+    /// <c>LIMIT $4</c> keeps its number), a lower bound on <c>collection_time</c> only so a late-collected report still counts.</para>
     /// </summary>
     public const string DeadlocksSql = """
         SELECT
@@ -112,23 +101,17 @@ public static class DarlingPgDeadlockReader
     /// <summary>
     /// Reports in full, including the graph text the collector stored.
     ///
-    /// <para><b>The identity is optional</b>, and that is what lets this be a panel as well as a drill-down.
-    /// With one it answers about a single report; without one it returns the most recent graphs, which is
-    /// the shape the SQL Server "Deadlock Graphs" panel already has and the reason a reader does not have to
-    /// call the summary first just to see a graph. <c>$2</c> is a hash, <c>$3</c>/<c>$4</c> the timestamp and
-    /// victim pid of a <see cref="PgDeadlockLogParser.ReportIdentity"/> (#4005). A hash finds only a row whose
-    /// hash is not over its raw graph, so a raw hash a reader computed from a guess finds nothing; the pair,
-    /// which every read shows anyway, finds the report whichever build stored it.</para>
+    /// <para>The identity is optional, so this serves a panel as well as a drill-down: with one it answers about a single report,
+    /// without one it returns the most recent graphs (the SQL Server "Deadlock Graphs" panel's shape). <c>$2</c> is a hash,
+    /// <c>$3</c>/<c>$4</c> the timestamp and victim pid of a <see cref="PgDeadlockLogParser.ReportIdentity"/> (#4005). A hash finds
+    /// only a row whose hash is not over its raw graph, while the pair finds the report whichever build stored it.</para>
     ///
-    /// <para><c>DISTINCT ON (deadlock_hash)</c> for the same reason every read here groups: on the
-    /// <c>pg_read_file</c> route the collector re-reads an overlapping tail, so without it the newest few
-    /// rows are frequently the same report several times over. Costless where that route is not in
-    /// use.</para>
+    /// <para><c>DISTINCT ON (deadlock_hash)</c> because the <c>pg_read_file</c> route re-reads an overlapping tail, so the newest rows
+    /// are often the same report repeated.</para>
     ///
-    /// <para><b>Newest first, in an outer query</b> (#4005). The DISTINCT ON key has to lead the inner sort and
-    /// the LIMIT sat on that sort, so without an identity this returned the reports whose hashes sort first
-    /// rather than the most recent. The raw-hash test is out there too, so it runs once per report rather than
-    /// once per sighting.</para>
+    /// <para>Newest first runs in an outer query (#4005): the DISTINCT ON key must lead the inner sort and the LIMIT sat on it, so
+    /// without an identity this returned the reports whose hashes sort first. The raw-hash test is out there too, so it runs once per
+    /// report.</para>
     /// </summary>
     public const string DeadlockDetailSql = """
         SELECT

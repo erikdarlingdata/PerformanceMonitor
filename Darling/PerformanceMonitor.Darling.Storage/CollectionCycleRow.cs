@@ -4,15 +4,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5735: the one spelling of the <c>collection_log</c> row that records the collection slots a server's loop stepped
-/// over (Lite's twin is <c>CollectionCycleSkip</c>, #5643, PR #5730). The row is not a collector run: <c>collector_name</c> is
-/// <see cref="CollectorName"/> and <c>status</c> is <see cref="Status"/>. It carries a real <c>server_id</c>, so
-/// the data_retention sentinel trick (server_id 0, left out of every per-server read) does not hide it. Every read of
-/// the log that counts runs, rates or streaks, or tests for any row, leaves it out through <see cref="NotCycleRowSql"/>; a
-/// "last collected" read takes <see cref="CollectionRunSql.SuccessfulCollectorRun"/> (#8464), the newest SUCCESS run, whose
-/// predicate names both rows beside <c>status = 'SUCCESS'</c>; the reads that name one collector never see it; the raw
-/// log reads show it on purpose. <c>CollectionCycleReaderCensusTests</c> holds the line for every later reader. The name
-/// is spelled once, in <see cref="CollectionRunSql.CycleRowCollectorName"/> (#8464), and no Darling file spells it as a literal.
+/// #5735: the one spelling of the <c>collection_log</c> row that records the collection slots a server's loop stepped over (Lite's twin is
+/// <c>CollectionCycleSkip</c>, #5643). It is not a collector run: <c>collector_name</c> is <see cref="CollectorName"/> and <c>status</c> is
+/// <see cref="Status"/>. It carries a real <c>server_id</c>, so the data_retention sentinel trick (server_id 0) does not hide it. Reads that count
+/// runs, rates or streaks, or test for any row, leave it out through <see cref="NotCycleRowSql"/>. A "last collected" read takes
+/// <see cref="CollectionRunSql.SuccessfulCollectorRun"/> (#8464). Raw log reads show it on purpose. <c>CollectionCycleReaderCensusTests</c> holds
+/// the line for later readers. The name is spelled once, in <see cref="CollectionRunSql.CycleRowCollectorName"/>.
 /// </summary>
 public static class CollectionCycleRow
 {
@@ -37,13 +34,11 @@ public static class CollectionCycleRow
 }
 
 /// <summary>
-/// #5824: the one spelling of the <c>collection_log</c> row each server's scheduled analysis pass writes. The pass runs inside
-/// the server's sweep body, which holds a fleet collection slot, so its length is part of what a slot costs; this row is the
-/// only record of it. It is not a collector run and is left out of every count of runs by
-/// <see cref="CollectionCycleRow.NotCycleRowSql"/>. Its status is never <c>SUCCESS</c>: a pass that finished is
-/// <see cref="Analyzed"/>, so a read that is safe only because it keeps <c>status = 'SUCCESS'</c> (which
-/// <c>CollectionCycleReaderCensusTests</c> accepts unfiltered) never counts it either. The other statuses are the collectors'
-/// own words: <c>ABANDONED</c> (a run past its deadline), <c>ERROR</c>, <c>SKIPPED</c>.
+/// #5824: the one spelling of the <c>collection_log</c> row each server's scheduled analysis pass writes. The pass runs inside the server's
+/// sweep body, which holds a fleet collection slot, so this row is the only record of what it costs. It is not a collector run and
+/// <see cref="CollectionCycleRow.NotCycleRowSql"/> leaves it out of run counts. Its status is never <c>SUCCESS</c> (a finished pass is
+/// <see cref="Analyzed"/>), so a read that keeps <c>status = 'SUCCESS'</c> never counts it. The other statuses are the collectors' own:
+/// <c>ABANDONED</c> (past its deadline), <c>ERROR</c>, <c>SKIPPED</c>.
 /// </summary>
 public static class AnalysisPassRow
 {
@@ -63,9 +58,8 @@ public static class AnalysisPassRow
     public const string Skipped = "SKIPPED";
 
     /// <summary>
-    /// Darling's <c>get_collection_log</c> status vocabulary: the shared one (<c>EnumeratedCollectorDriver.CollectionLogStatuses</c>,
-    /// passed in because this assembly does not reference it) plus <see cref="Analyzed"/>, which only Darling writes. Lite's
-    /// tool keeps the shared set, so it does not accept a word its log never carries.
+    /// Darling's <c>get_collection_log</c> status vocabulary: the shared one (<c>EnumeratedCollectorDriver.CollectionLogStatuses</c>, passed in
+    /// because this assembly does not reference it) plus <see cref="Analyzed"/>, which only Darling writes. Lite's tool keeps the shared set.
     /// </summary>
     public static IReadOnlyList<string> WithAnalysisPassStatuses(IReadOnlyList<string> shared)
     {

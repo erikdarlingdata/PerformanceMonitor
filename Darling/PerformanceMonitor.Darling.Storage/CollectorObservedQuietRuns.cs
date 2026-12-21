@@ -17,27 +17,23 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7242. The exact runs and the gaps between them after a collector's newest streak break, for every Darling surface that bands
-/// the activity quiet bar: the service's fleet card, the Viewer's Overview and both per-server reads (<c>get_collection_health</c>
-/// and the Viewer's Collection Health tab). Every run after the newest run that was not a zero-row SUCCESS is itself a zero-row
-/// SUCCESS, so these are the runs of the trailing zero-row streak.
-///
-/// <para>Why it exists: the quiet bar is measured in time the service observed, not wall time. The roll-ups used to estimate the run
-/// count as elapsed time over the cadence (<c>CollectorHealthClassifier.EstimateTrailingZeroRowSuccessRuns</c>), which hands the wall
-/// clock back, and runs times the interval reads low for a collector whose runs were spaced out. Observed time is the sum of each gap
-/// between consecutive runs of the streak (from the run that broke it to the newest run), a gap counted at most
-/// <see cref="ObservedQuietGaps.GapCapMinutes"/>, so a stretch the service was stopped adds only the cap. Asked only for the
-/// activity-sourced rows whose last productive run is older than the bar, one keyed range read per pair, so a healthy fleet runs
-/// nothing.</para>
+/// #7242. The exact runs and gaps after a collector's newest streak break, for every Darling surface that bands the activity quiet bar: the
+/// service's fleet card, the Viewer's Overview and both per-server reads. Every run after the newest run that was not a zero-row SUCCESS is itself
+/// a zero-row SUCCESS, so these are the runs of the trailing zero-row streak.
+/// <para>The quiet bar is measured in time the service observed, not wall time. Estimating the run count as elapsed time over the cadence
+/// (<c>CollectorHealthClassifier.EstimateTrailingZeroRowSuccessRuns</c>) hands the wall clock back and reads low for spaced-out runs. Observed time
+/// is the sum of each gap between consecutive streak runs, a gap counted at most <see cref="ObservedQuietGaps.GapCapMinutes"/>, so a stretch the
+/// service was stopped adds only the cap. It is asked only for activity-sourced rows whose last productive run is older than the bar, one keyed
+/// range read per pair, so a healthy fleet runs nothing.</para>
 /// </summary>
 public static class CollectorObservedQuietRuns
 {
     /// <summary>
     /// One row per requested (server, collector) pair: the run count after the streak break, the sum of the gaps of
-    /// <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, and each longer gap. $1 server ids, $2 collector names and $3
-    /// the streak break times (parallel arrays, a NULL break is found here the way every health read defines it), $4 the window start
-    /// (naive UTC, the roll-up's own), $5 the gap floor in minutes. One LATERAL per pair reads the runs strictly after the break
-    /// through the (server, collector, collection_time) index. The first run's gap starts at the break itself.
+    /// <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, and each longer gap. $1 server ids, $2 collector names and $3 the streak
+    /// break times (parallel arrays, a NULL break is found as every health read defines it), $4 the window start (naive UTC), $5 the gap floor in
+    /// minutes. One LATERAL per pair reads the runs strictly after the break through the (server, collector, collection_time) index. The first
+    /// run's gap starts at the break itself.
     /// </summary>
     public static readonly string FleetRunsSql = $@"
 SELECT p.server_id,

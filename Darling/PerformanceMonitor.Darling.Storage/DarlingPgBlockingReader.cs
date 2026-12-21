@@ -16,12 +16,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads blocking chains from the stored edge list (<c>pg_blocking_edges</c>), assembled into one row per
-/// captured chain with its root blocker attributed.
-/// <para>This is where storing edges rather than a rendered tree pays for itself: the collector wrote
-/// (blocked, blocking) pairs and knew nothing about chains, and the questions that actually matter — who is
-/// at the root, how deep does it go, how many sessions are behind it, has this same backend been the root
-/// all afternoon — are all answered here in SQL over those pairs.</para>
+/// Reads blocking chains from the stored edge list (<c>pg_blocking_edges</c>), assembled into one row per captured chain
+/// with its root blocker attributed.
 /// </summary>
 public static class DarlingPgBlockingReader
 {
@@ -50,44 +46,26 @@ public static class DarlingPgBlockingReader
         bool ChainMayBeTruncated);
 
     /// <summary>
-    /// One row per (capture, root blocker), with the chain behind it measured and the root's own state
-    /// attached.
+    /// One row per (capture, root blocker), with the chain behind it measured and the root's own state attached.
     ///
-    /// <para><b>Roots are found by absence.</b> A backend is a root when it blocks something and is not
-    /// itself blocked in the same capture. That definition is why the collector had to store the whole edge
-    /// set per capture rather than only the pairs someone asked about — a root cannot be recognised from one
-    /// edge in isolation.</para>
+    /// <para>A root is a backend that blocks something and is not itself blocked in the same capture, which needs the whole edge
+    /// set per capture.</para>
     ///
-    /// <para><b>The recursion is depth-capped at 32, and that guard is not decoration.</b> A cycle in the
-    /// edge set would make an uncapped recursive CTE run until it exhausted memory. Cycles are rare but
-    /// genuinely possible: PostgreSQL's deadlock detector resolves them, but only after
-    /// <c>deadlock_timeout</c> (1s by default), so a capture can land inside that window and record a true
-    /// cycle. No real chain approaches 32, so the cap costs nothing and removes the failure mode.</para>
+    /// <para>The recursion is depth-capped at 32: a cycle in the edge set would run an uncapped recursive CTE out of memory, and a
+    /// capture can land inside <c>deadlock_timeout</c> (1s by default) and record a true cycle.</para>
     ///
-    /// <para><b><c>samples_as_root</c> is keyed on the synthetic backend id, not the pid</b>, which is the
-    /// whole reason that column exists. It answers "has this been the same stuck backend all along, or a
-    /// succession of different ones that happened to reuse a pid" — and those two have different remedies.
-    /// A pid-keyed count cannot tell them apart and would silently merge them on a busy instance.</para>
+    /// <para><c>samples_as_root</c> is keyed on the synthetic backend id, not the pid, so a succession of different backends that
+    /// reused a pid is not merged into one stuck backend.</para>
     ///
-    /// <para><b>Ordered worst-first, not newest-first</b> (widest chain, then deepest, then most recent).
-    /// The question this read serves is "what was the worst blocking in this window", and a newest-first
-    /// ordering under a row limit would answer a different one — it would return the most recent captures
-    /// and could omit the incident entirely.</para>
+    /// <para>Ordered worst-first (widest chain, then deepest, then most recent), so a row limit cannot omit the incident the way a
+    /// newest-first order could.</para>
     ///
-    /// <para><b><c>WITH RECURSIVE</c>, and the keyword goes on the FIRST CTE.</b> PostgreSQL scopes
-    /// <c>RECURSIVE</c> to the whole <c>WITH</c> clause, not to the one CTE that needs it, so writing
-    /// <c>WITH edges AS ... chain AS (... UNION ALL ... FROM chain ...)</c> fails outright with
-    /// <c>relation "chain" does not exist</c> — a forward reference it will not resolve. It is a runtime
-    /// error on the first call, not a compile-time one, which is why this was found by running the text
-    /// against a real instance rather than by reading it.</para>
+    /// <para><c>WITH RECURSIVE</c> goes on the first CTE: PostgreSQL scopes <c>RECURSIVE</c> to the whole <c>WITH</c> clause, and a
+    /// later recursive CTE fails at runtime with <c>relation "chain" does not exist</c>.</para>
     ///
-    /// <para>#2714: this is a complete SELECT statement (its own nested <c>WITH RECURSIVE</c>), factored out
-    /// so <see cref="PgBlockingChainsSql"/> (raw severity-ordered top-N — the MCP tool and the Viewer grid
-    /// both want to see an ongoing situation's repeated samples, not one row per root) and
-    /// <see cref="PgBlockingChainsDedupedByRootSql"/> (the alert-only variant that dedupes by root BEFORE the
-    /// row-count LIMIT) share ONE canonical copy of the CTE chain rather than two texts that can drift the
-    /// way the ladder-generator's fresh-store/upgrade pair once did. Embedded elsewhere by wrapping it in one
-    /// more set of parens as the body of an outer CTE.</para>
+    /// <para>#2714: a complete SELECT, shared by <see cref="PgBlockingChainsSql"/> (raw severity-ordered top-N) and
+    /// <see cref="PgBlockingChainsDedupedByRootSql"/> (the alert variant that dedupes by root before the LIMIT) so there is one
+    /// copy of the CTE chain. Embed it by wrapping it in parens as the body of an outer CTE.</para>
     /// </summary>
     private const string PgBlockingChainCandidatesSql = """
         WITH RECURSIVE edges AS (
@@ -285,30 +263,17 @@ public static class DarlingPgBlockingReader
         "\nORDER BY s.total_victims DESC, s.max_depth DESC, d.collection_time DESC\nLIMIT $4";
 
     /// <summary>
-    /// #2714: the same candidate rows as <see cref="PgBlockingChainsSql"/>, but deduped to ONE row per
-    /// distinct root — the same sentinel-aware identity <c>DarlingWorker.WorstPgBlockingChainPerRoot</c>
-    /// already applies in C# (a vanished root's own pid, since its backend id fell back to the shared
-    /// sentinel 0; the real backend id otherwise) — BEFORE the row-count LIMIT is applied, not after.
+    /// #2714: the same candidate rows as <see cref="PgBlockingChainsSql"/>, deduped to one row per distinct root before the row
+    /// LIMIT, using the same sentinel-aware identity as <c>DarlingWorker.WorstPgBlockingChainPerRoot</c> (a vanished root's own
+    /// pid, since its backend id fell back to sentinel 0, else the real backend id).
     ///
-    /// <para><b>Why this needs to exist at all.</b> <see cref="PgBlockingChainsSql"/> orders candidate rows
-    /// by severity (<c>total_victims DESC, max_depth DESC, collection_time DESC</c>) and applies LIMIT
-    /// across the whole window BEFORE any caller dedupes by root. A single severe, persistent blocker
-    /// sampled on most cycles of a rolling hour can occupy the entire LIMIT budget with repeat samples of
-    /// itself, pushing every sample of a second, genuinely distinct — merely less severe — root out of the
-    /// top N and out of the alert entirely. Raising the LIMIT only narrows the window this can happen in; it
-    /// does not fix the "ordered by severity before dedup" shape. Deduping in SQL, before LIMIT, is the only
-    /// way the row budget is actually spent on root diversity rather than repeat samples of one root.</para>
+    /// <para>The raw query orders by severity and limits across the window before any caller dedupes, so one persistent severe
+    /// blocker sampled on most cycles can fill the whole LIMIT and push a second, less severe root out of the alert. Raising the
+    /// LIMIT only narrows that window. Each root keeps its own worst sample (<c>DISTINCT ON</c>, ordered worst-first), which makes
+    /// the alert's per-root dedup in C# a safety net.</para>
     ///
-    /// <para>Kept as a query, not just a bigger raw LIMIT: dedupes by keeping each root's OWN worst sample
-    /// (<c>DISTINCT ON</c> ordered the same worst-first way as <see cref="PgBlockingChainsSql"/>), so the
-    /// alert's downstream per-root dedup in C# becomes a no-op safety net rather than the only thing standing
-    /// between a real distinct root and an undercount.</para>
-    ///
-    /// <para>This is deliberately a SEPARATE query from <see cref="PgBlockingChainsSql"/> rather than a
-    /// parameter that changes its shape — the MCP tool and the Viewer's blocking grid both call the raw
-    /// severity-ordered form and want to see an ongoing situation's repeated samples across the window, not
-    /// collapse them to one row per root. Changing the shared query's contract would have silently changed
-    /// what those two already-shipped call sites display.</para>
+    /// <para>A separate query, not a parameter on the raw one: the MCP tool and the Viewer's blocking grid want the repeated
+    /// samples across the window.</para>
     /// </summary>
     public const string PgBlockingChainsDedupedByRootSql =
         "WITH candidates AS (\n" +
@@ -394,19 +359,10 @@ public static class DarlingPgBlockingReader
     }
 
     /// <summary>
-    /// Maps one chain row by ORDINAL, extracted so it can be tested against a fake reader.
-    ///
-    /// <para>Everything else about this read is pinned by asserting on the SQL TEXT, which cannot see the one
-    /// defect that matters here: the projection's column order and this method's ordinals are two lists that
-    /// must agree, and nothing makes them. Reordering <c>root_username</c> and <c>root_application_name</c> —
-    /// both <c>string?</c>, adjacent, and semantically confusable — would silently transpose them and every
-    /// text assertion would still pass. The same hazard on the probe/mapper pair got its own pin
-    /// (<c>StoreSchemaProbe_ColumnCount_MatchesTheMapArity</c>) and on the collector side too
-    /// (<c>WritesEveryDeclaredPayloadColumn</c>); the reader side had none, which review caught.</para>
-    ///
-    /// <para>The projection was edited three times while this PR was open — <c>databases</c> replaced a
-    /// scalar, <c>samples_as_root</c> became nullable, <c>chain_may_be_truncated</c> was appended — so the
-    /// risk was live rather than hypothetical.</para>
+    /// Maps one chain row by ordinal, extracted so a fake reader can test it. SQL text assertions cannot see a projection order
+    /// that disagrees with these ordinals: swapping the adjacent <c>string?</c> columns <c>root_username</c> and
+    /// <c>root_application_name</c> would pass every text assertion. See also
+    /// <c>StoreSchemaProbe_ColumnCount_MatchesTheMapArity</c> and <c>WritesEveryDeclaredPayloadColumn</c>.
     /// </summary>
     internal static PgBlockingChainRow MapChainRow(DbDataReader reader)
     {
@@ -444,33 +400,21 @@ public static class DarlingPgBlockingReader
         int[] BlockedBehindPids);
 
     /// <summary>
-    /// Backends caught in a lock CYCLE — each one reachable from itself through the edge list.
+    /// Backends caught in a lock cycle, each reachable from itself through the edge list.
     ///
-    /// <para><b>This exists because the chain read cannot report them, and finding that out was the point of
-    /// probing it.</b> <c>chains</c> identifies a root by absence: a backend that blocks something and is not
-    /// itself blocked. In a cycle every participant is blocked, so there is no root, so the entire cyclic
-    /// component is silently dropped — 0 rows from a capture that recorded real blocking. For a collector
-    /// whose whole design is about never letting an empty answer mean "nothing happened", that was the one
-    /// place the read did exactly that.</para>
+    /// <para>The chain read cannot report them: it identifies a root by absence (blocks something, is not blocked), and in a
+    /// cycle every participant is blocked, so the whole component is dropped and a capture with real blocking returns 0 rows.
+    /// PostgreSQL's deadlock detector resolves cycles only after <c>deadlock_timeout</c> (1s by default), so a capture can land
+    /// inside it, and the stored edges are then the only evidence.</para>
     ///
-    /// <para>Rare but genuinely reachable: PostgreSQL's deadlock detector resolves cycles, but only after
-    /// <c>deadlock_timeout</c> (1s by default), and a capture can land inside that window. When it does, this
-    /// is the only evidence that will ever exist — the edges are stored, and the engine kills one of the
-    /// participants a moment later.</para>
+    /// <para>Detected by reachability, not "the collection has no root", which would miss a cycle sharing a capture with an
+    /// ordinary chain. Recursion stops when a walk returns to its start (<c>at_pid &lt;&gt; start_pid</c>), refuses to enter a
+    /// foreign cycle, and is depth-capped.</para>
     ///
-    /// <para>Detected by reachability rather than by "the collection has no root", which would miss a cycle
-    /// sharing a capture with an ordinary chain. Recursion stops as soon as a walk returns to where it
-    /// started (<c>at_pid &lt;&gt; start_pid</c>), refuses to wander into a foreign cycle, and is
-    /// depth-capped besides.</para>
-    ///
-    /// <para><b>One row per CYCLE, not per capture, and the attributed names come from the cycle's own
-    /// edges.</b> Both of those were wrong first time and both failed the same way — silently, with a
-    /// plausible number. Grouping on <c>collection_id</c> alone merged two independent deadlocks that landed
-    /// in one sample into a single bogus component; joining the edge rows on <c>collection_id</c> alone
-    /// aggregated <c>database_name</c> over every edge in the capture, so a cycle sharing a sample with an
-    /// unrelated chain reported whichever database sorted first. Each walk's <c>members</c> array is carried
-    /// specifically so the component can be canonicalised (sorted, then DISTINCT collapses the rotations one
-    /// per participant) and used to scope the join.</para>
+    /// <para>One row per cycle, not per capture, with names from the cycle's own edges: grouping on <c>collection_id</c> alone
+    /// merges two deadlocks in one sample, and joining edges on <c>collection_id</c> alone aggregates <c>database_name</c> over
+    /// unrelated edges. Each walk carries its <c>members</c> array so the component can be canonicalised (sorted, then DISTINCT
+    /// collapses the rotations) and scope the join.</para>
     ///
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
@@ -646,13 +590,10 @@ public static class DarlingPgBlockingReader
     }
 
     /// <summary>
-    /// How many captures in the window recorded any blocking at all, and how many recorded none.
-    /// <para>Reported alongside the chains because the denominator is the honest part of a sampled signal.
-    /// "Three chains" means something different in a window of 60 captures than in a window of 4, and the
-    /// stored table cannot say which on its own — an absent capture and a capture that found nothing look
-    /// identical in a table that only holds edges. The blocking-free count comes from
-    /// <c>collection_log</c>, which records a SUCCESS with zero rows, so the two really are
-    /// distinguishable — but only by looking there.</para>
+    /// How many captures in the window recorded any blocking, and how many recorded none.
+    /// <para>The denominator matters for a sampled signal: three chains mean something different in 60 captures than in 4, and
+    /// the edge table cannot tell an absent capture from one that found nothing. <c>collection_log</c> records a SUCCESS with zero
+    /// rows for the latter.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgBlockingCaptureCountsSql =
@@ -772,10 +713,9 @@ public static class DarlingPgBlockingReader
 
     /// <summary>
     /// #12276: the blocking trees of the capture nearest at or before <paramref name="asOfUtc"/>, within <see cref="TreeStalenessBar"/>.
-    /// <para><c>tree</c>: the newest edge capture is the answer. <c>empty</c>: the collector ran at that time and stored no edge, which
-    /// is the case when the newest successful run stored zero rows. <c>unavailable</c>: no edge and no run inside the bar, or a run
-    /// that stored rows whose edges are gone (retention or a purge), so nothing is known about that time, which is not the same as nobody
-    /// being blocked (#12309).</para>
+    /// <para><c>tree</c>: the newest edge capture. <c>empty</c>: the collector ran at that time and stored no edge. <c>unavailable</c>:
+    /// no edge and no run inside the bar, or a run that stored rows whose edges are gone (retention or a purge), which is not the
+    /// same as nobody being blocked (#12309).</para>
     /// </summary>
     public static async Task<PgBlockingTreeResult> GetPgBlockingTreeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default)

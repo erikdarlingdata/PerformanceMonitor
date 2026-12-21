@@ -17,21 +17,18 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The store's compression backlog per hypertable, read live (#9428). The hourly store tick already counts the chunks past their
-/// compression delay that are still uncompressed and logs the count when it is not zero. This is the same count, from the same
-/// statement (<see cref="TimescaleSupport.CompressionActivitySql"/>), on the read surface, with what a reader needs to judge it:
+/// compression delay that are still uncompressed. This is the same count, from the same statement
+/// (<see cref="TimescaleSupport.CompressionActivitySql"/>), on the read surface, with what a reader needs to judge it:
 /// the oldest waiting chunk's range end, the policy's <c>compress_after</c>, the range end of the newest compressed chunk (the
 /// horizon a reader that must not touch compressed chunks stays after), and the job's own last run, last success, next start and
-/// last error.
+/// last error. Nothing is stored: the statement reads the TimescaleDB catalog and job stats when asked.
 ///
-/// <para><b>It adds no table and no collector.</b> Nothing is stored: the statement reads the TimescaleDB catalog and job stats
-/// the moment it is asked.</para>
-///
-/// <para><b>The last error is the one fact the role may not see.</b> <c>timescaledb_information.job_errors</c> shows a row only to
+/// <para>The last error is the one fact the role may not see. <c>timescaledb_information.job_errors</c> shows a row only to
 /// a member of the database owner's role or of the job's owner, and the store's <c>mcp</c> and <c>viewer</c> roles are neither
-/// (see the note on <c>DarlingStoreMetricsReader.JobHistoryEvidenceSql</c>). So the read asks the same question the view asks,
-/// per job (<see cref="CompressionActivity.ErrorsVisible"/>), and reports a job's error as unreadable for such a role rather than as
-/// absent. <c>last_run_status</c> comes from <c>job_stats</c>, which every role can read, so a failing job still shows as
-/// <c>Failed</c> there.</para>
+/// (see <c>DarlingStoreMetricsReader.JobHistoryEvidenceSql</c>). So the read asks per job
+/// (<see cref="CompressionActivity.ErrorsVisible"/>) and reports an error as unreadable rather than absent.
+/// <c>last_run_status</c> comes from <c>job_stats</c>, which every role can read, so a failing job still shows as
+/// <c>Failed</c>.</para>
 /// </summary>
 public static class DarlingStoreCompressionHealthReader
 {
@@ -62,7 +59,7 @@ ORDER BY e.job_id, e.start_time DESC";
     /// <param name="TimescaleInstalled">False when the database has no TimescaleDB extension, which has no compression policies to read.</param>
     /// <param name="Hypertables">One row per compression policy, the most waiting chunks first. Empty when there is no policy.</param>
     /// <param name="Errors">The newest error of each job that has one the role can read, by job id.</param>
-    /// <param name="TimescaleVersion">The extension's version, or null when it could not be read, which reads as a version below 2.26.4.</param>
+    /// <param name="TimescaleVersion">The extension's version, or null when it could not be read (read as below 2.26.4).</param>
     /// <param name="ErrorsReadFailure">One sentence when the error read itself failed, so the missing errors are not read as none. Null otherwise.</param>
     public sealed record CompressionHealth(
         bool TimescaleInstalled,
@@ -88,9 +85,8 @@ ORDER BY e.job_id, e.start_time DESC";
     public const string NextStartCrashBackoff = "crash_backoff";
 
     /// <summary>
-    /// What a job's null <c>next_start</c> means (#9428). <c>infinity</c> is a parked job, <c>-infinity</c> a crash backoff, and a job
-    /// that is running right now also holds <c>-infinity</c> while it runs, so that is not a backoff. A finite start is
-    /// <c>scheduled</c>, unless the job's status says <c>Paused</c>.
+    /// What a job's null <c>next_start</c> means (#9428). <c>infinity</c> is a parked job, <c>-infinity</c> a crash backoff, except that
+    /// a job running right now also holds <c>-infinity</c>. A finite start is <c>scheduled</c>, unless the job's status says <c>Paused</c>.
     /// </summary>
     public static string NextStartStateFor(string? jobStatus, string? nextStartSentinel)
     {

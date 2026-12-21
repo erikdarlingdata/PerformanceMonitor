@@ -17,8 +17,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// Spaces a batch's WAL out (the retention purge's rule, #4823) without the Storage project knowing the Service's pacer.
-/// <see cref="AttentionLegacyCopy"/> reads the WAL position on the batch's own connection before the batch and reports it
-/// after the commit. Neither call throws, except for a cancellation.
+/// Neither call throws, except for a cancellation.
 /// </summary>
 public interface IBatchWalPacer
 {
@@ -30,27 +29,16 @@ public interface IBatchWalPacer
 }
 
 /// <summary>
-/// #8967: the background copy that moves the older <c>collect.attention_events_legacy</c> rows into <c>collect.attention_events</c>.
-/// The rung that made the attention table a hypertable (V277) swapped a populated plain table to <c>_legacy</c> with a rename, so it
-/// held no lock longer than a catalog change. The new table starts empty and the collector writes to it at once. This copy then
-/// fills in the older history, in short transactions that never lock the new table against a writer, and drops the legacy table at
-/// the end.
-///
-/// <para><b>Progress.</b> One row in <c>collect.attention_events_legacy_copy</c>: <c>next_page</c> (the first heap page not yet
-/// copied), <c>last_page</c> (the legacy table's page count when the copy began, and the legacy table never changes after the
-/// swap) and <c>cutoff</c> (now less the attention retention, naive UTC like the column). The row is the only state. Each batch
-/// copies one TID range of legacy pages and advances <c>next_page</c> in the SAME transaction, so a restart, a failure or a
-/// cancellation resumes at the last committed batch and no row is copied twice. Rows older than the cutoff are skipped: the
-/// retention sweep would drop them anyway.</para>
-///
-/// <para><b>The end.</b> When <c>next_page</c> reaches <c>last_page</c> one transaction deletes the progress row and drops the
-/// legacy table, under a 5 s <c>lock_timeout</c>. A reader that holds the legacy table makes the drop time out: both stay in
-/// place, and the next pass retries the drop alone (every batch is already done). The progress table itself is never dropped,
-/// because the schema probe reads it.</para>
-///
-/// <para><b>Pace.</b> A batch is <see cref="DefaultBatchPages"/> heap pages. After each commit the WAL it wrote goes to
-/// <see cref="IBatchWalPacer"/>, which is the retention purge's pacer, so the copy holds the same share of the checkpoint budget
-/// the purge does. It runs whatever the TimescaleDB mode: the new table may be a hypertable or a plain table.</para>
+/// #8967: the background copy of <c>collect.attention_events_legacy</c> rows into <c>collect.attention_events</c>, after V277 made the
+/// attention table a hypertable by renaming the populated table to <c>_legacy</c>. It runs in short transactions that never lock the new
+/// table against a writer, and drops the legacy table at the end.
+/// <para>State is one row in <c>collect.attention_events_legacy_copy</c>: <c>next_page</c>, <c>last_page</c> (the legacy table never changes)
+/// and <c>cutoff</c> (now less the attention retention, naive UTC). Each batch copies one TID range and advances <c>next_page</c> in the SAME
+/// transaction, so a restart resumes at the last committed batch and copies no row twice. Rows older than the cutoff are skipped.</para>
+/// <para>When <c>next_page</c> reaches <c>last_page</c> one transaction deletes the progress row and drops the legacy table under a
+/// <c>lock_timeout</c>. A reader holding the table makes the drop time out, and the next pass retries the drop alone. The progress table is never
+/// dropped, because the schema probe reads it.</para>
+/// <para>After each commit the WAL written goes to <see cref="IBatchWalPacer"/>, the retention purge's pacer. It runs in any TimescaleDB mode.</para>
 /// </summary>
 public static class AttentionLegacyCopy
 {
@@ -95,9 +83,8 @@ public static class AttentionLegacyCopy
     }
 
     /// <summary>
-    /// The background loop: waits <paramref name="delay"/> (off the post-restart IO burst, as the Query Store background steps do), then runs
-    /// <see cref="RunPassAsync"/> until a pass finds nothing left or finishes. A pass that leaves work waits <see cref="RetryInterval"/>.
-    /// Never throws: every failure is logged inside the pass, and cancellation ends it quietly.
+    /// The background loop: waits <paramref name="delay"/> (off the post-restart IO burst), then runs <see cref="RunPassAsync"/> until a pass
+    /// finds nothing left or finishes. A pass that leaves work waits <see cref="RetryInterval"/>. Never throws: failures are logged in the pass.
     /// </summary>
     /// <param name="retentionDays">The retention the retention sweep applies to this table, read when the copy first starts.</param>
     /// <param name="pacerFactory">Builds the WAL pacer on the first batch of a pass. Null runs unpaced.</param>
@@ -127,9 +114,8 @@ public static class AttentionLegacyCopy
     }
 
     /// <summary>
-    /// One pass: start the copy if it has not started, copy every remaining batch, then drop the legacy table. A failure is logged and
-    /// returns <see cref="PassOutcome.RetryLater"/>. A cancellation returns <see cref="PassOutcome.Cancelled"/> with the progress row at the
-    /// last committed batch.
+    /// One pass: start the copy if needed, copy every remaining batch, then drop the legacy table. A failure is logged and returns
+    /// <see cref="PassOutcome.RetryLater"/>. A cancellation returns <see cref="PassOutcome.Cancelled"/> at the last committed batch.
     /// </summary>
     public static async Task<PassOutcome> RunPassAsync(
         NpgsqlDataSource postgres, ILogger logger, Func<int> retentionDays,

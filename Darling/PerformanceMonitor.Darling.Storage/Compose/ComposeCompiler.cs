@@ -22,57 +22,38 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>The server scope + window + variable bindings a <see cref="PanelPlan"/> compiles against. The
-/// window is naive UTC (Kind=Unspecified is stamped when bound, matching every other Darling read).
-/// <see cref="NowUtc"/> is the actual wall-clock now, DECOUPLED from <see cref="EndUtc"/> (#1606): the
-/// window binds $1/$2 and the bucket ceiling, but retention-tier routing and the partial-window notice
-/// measure AGE from now — an absolute (zoomed/historical) window can end long before now.
-/// <see cref="Servers"/> is the resolved <c>$server</c> scope (Erik's Decision 1 fleet axis): null/empty =
-/// the WHOLE FLEET (no server predicate); one or many server names = a bound name list ($n) that the read turns into
-/// <c>server_id = ANY(ARRAY(SELECT ... FROM collect.servers WHERE server_name = ANY($n)))</c> (#5525), never interpolated (the compile-run endpoint resolves the $server variable to this). Group-by-server
-/// and a per-panel server filter are separate and flow through the normal dimension path.</summary>
-/// <see cref="Coverage"/> is the #1759 companion to <see cref="Rollups"/>: existence is not enough, because a
-/// rollup created over pre-existing history serves only what it materialized, so the router also needs each
-/// tier's measured floor to avoid answering an old window with silence.
-/// <see cref="HourlyEdges"/> is an optional count-guard verdict for the hourly-raw-edges route: the compiler takes
-/// that route only when the verdict equals <see cref="ComposeSourceRouter.HourlyRawEdgesCandidate"/> for this run;
-/// null (the default) leaves every compile on its existing route.
-/// <see cref="ModuleMapThrough"/> is the module map's watermark (naive UTC, <see cref="DateTimeKind.Unspecified"/>): the
-/// largest procedure_stats <c>collection_time</c> the last map refresh read. The runner supplies it for every panel that
-/// joins modules (#5811, ruling C); on a raw or hourly-raw-edges route the module CTE then reads procedure_stats only from
-/// the watermark less the refresh slack (or each server's last collection, when that is older) and takes every older handle
-/// from the map. Null (the default), or a watermark older than the window start, reads the whole window's procedure_stats.
-/// <see cref="ModuleMapMissing"/> (#5811) is the runner's finding that <c>collect.module_map</c> does not exist in this store (its
-/// startup ensure failed). Then a raw-route module join ranks the whole window of procedure_stats, as it did before #5811, because
-/// the map-first CTE would fail on the missing relation. False (the default) compiles the map-first CTE.
-/// <see cref="UnregisteredServers"/> (#5525) is the part of <see cref="Servers"/> that names no <c>collect.servers</c> row, found by
-/// the runner (<c>ComposeServerScope.FindUnregisteredAsync</c>) before it compiles. The compiler scopes a read by
-/// <c>server_id</c>, resolved from the registry by name; a name with no registry row resolves to no id, so those names alone are
-/// also matched on the row's stored <c>server_name</c>, exactly as the old scope matched them. Null or empty (the default, and
-/// every run whose names are all registered) adds nothing to the SQL or to the parameters.
-/// <see cref="QueryStoreGroupMembers"/> (#5582) is the runner's count of the members of a Query Store RankedTimeSeries panel's group
-/// dimension(s), the product when there are several: the servers in scope for <c>server</c>, and <c>pg_stats.n_distinct</c> of the
-/// wide parent for <c>database_name</c> and <c>module_name</c>, each times <see cref="QueryStoreGroupMembers.NDistinctSafetyFactor"/>
-/// (a sampled estimate runs low for a long-tailed column). Null (the default, and
-/// every run that could not count) means unknown, and unknown compiles the two-scan text: the single-scan base CTE holds buckets x
-/// members rows, which only a known count can bound by <see cref="ComposeLimits.MaxSingleScanBaseRows"/>.
-/// <see cref="QueryStoreStampThrough"/> (#5582, part 3) is the instant below which the Query Store compose rollup answers a wide-route read
-/// (naive UTC, <see cref="DateTimeKind.Unspecified"/>); the runner sets it from the rollup's build state. When it is later than the wide read's
-/// start, and every partial the panel needs has a rollup column, the compile reads the rollup for <c>[start, StampThrough)</c> and the
-/// wide table from <c>StampThrough</c>; otherwise (null, the default, or earlier) it compiles the wide-table text unchanged.
-/// <see cref="QueryStoreRawServerIds"/> (#6115) is the split: the <c>server_id</c>s the runner's gate refused, which a Query Store
-/// panel on the wide route reads from raw <c>collect.query_store_stats</c> while every other server in scope reads the interval table.
-/// Each server reads from exactly one source. Null or empty (the default, and every run whose servers all passed) compiles the
-/// all-wide text unchanged, with no new parameter.
-/// <see cref="ScopeByResolvedIds"/> (#10279) is the runner's statement that it resolves <see cref="Servers"/> to registry ids on the
-/// read's own connection, in the read's own transaction and before the fact statement, and binds them to
-/// <see cref="ComposeCompiled.ServerIdsParameter"/>. The compile then scopes every fact read as <c>server_id = ANY($ids)</c> (an
-/// <c>int[]</c> parameter, so the planner knows the ids when it plans the fact scan) where the default scopes it with a sub-select on
-/// the registry, whose ids come from an InitPlan the planner cannot see. False (the default) compiles the sub-select text and binds no
-/// ids parameter. It binds nothing when <see cref="Servers"/> is empty (a fleet run, or one scoped by <see cref="AuthorizedServerIds"/> alone).
-/// <see cref="ProcedureNameCatalogReady"/> (#11583) is the runner's statement that the store has the procedure name index and both catalog
-/// tables. A raw-route <c>procedure_stats</c> panel with an <c>object_name</c> eq or like filter then compiles its fact relation as the
-/// three-arm union (<see cref="ComposeCompiler.ProcedureNameCatalogRelation"/>). False (the default) compiles the statement dev compiles.
+/// <summary>
+/// The server scope, window and variable bindings a <see cref="PanelPlan"/> compiles against. The window is naive UTC.
+/// <para><see cref="NowUtc"/> is the wall-clock now, decoupled from <see cref="EndUtc"/> (#1606). Retention-tier routing and the
+/// partial-window notice measure age from now, since a historical window can end long before it.</para>
+/// <para><see cref="Servers"/> is the <c>$server</c> scope. Null or empty is the whole fleet. Names are a bound list (#5525), never interpolated.</para>
+/// <para><see cref="Coverage"/> (#1759) is the measured floor of each rollup tier. A rollup created over existing history serves only
+/// what it materialized, so existence alone would answer an old window with silence.</para>
+/// <para><see cref="HourlyEdges"/> is an optional count-guard verdict. The hourly-raw-edges route is taken only when it equals
+/// <see cref="ComposeSourceRouter.HourlyRawEdgesCandidate"/> for this run.</para>
+/// <para><see cref="ModuleMapThrough"/> (#5811) is the module map's watermark (naive UTC): the largest procedure_stats <c>collection_time</c>
+/// the last refresh read. Null, or older than the window start, reads the whole window.</para>
+/// <para><see cref="ModuleMapMissing"/> (#5811): <c>collect.module_map</c> does not exist in this store, so a raw-route module join
+/// ranks the whole window.</para>
+/// <para><see cref="UnregisteredServers"/> (#5525) is the part of <see cref="Servers"/> naming no <c>collect.servers</c> row
+/// (<c>ComposeServerScope.FindUnregisteredAsync</c>). Those names also match the row's stored <c>server_name</c>. Null or empty adds nothing.</para>
+/// <para><see cref="QueryStoreGroupMembers"/> (#5582) is the runner's count of the group-dimension members of a Query Store RankedTimeSeries
+/// panel (the product when several), times <see cref="QueryStoreGroupMembers.NDistinctSafetyFactor"/> because a sampled <c>n_distinct</c> runs
+/// low for a long-tailed column. Null means unknown and compiles the two-scan text, since only a known count can bound the single-scan
+/// base CTE by <see cref="ComposeLimits.MaxSingleScanBaseRows"/>.</para>
+/// <para><see cref="QueryStoreStampThrough"/> (#5582) is the instant below which the Query Store compose rollup answers a wide-route read
+/// (naive UTC). When it is later than the read's start and every partial the panel needs has a rollup column, the compile reads the rollup
+/// for <c>[start, StampThrough)</c> and the wide table from <c>StampThrough</c>. Otherwise it compiles the wide-table text.</para>
+/// <para><see cref="QueryStoreRawServerIds"/> (#6115) are the <c>server_id</c>s the runner's gate refused. A wide-route Query Store panel reads
+/// them from raw <c>collect.query_store_stats</c> and every other server from the interval table, each from exactly one source.</para>
+/// <para><see cref="ScopeByResolvedIds"/> (#10279): the runner resolves <see cref="Servers"/> to registry ids on the read's own connection,
+/// binds them to <see cref="ComposeCompiled.ServerIdsParameter"/>, and each fact read scopes as <c>server_id = ANY($ids)</c>. The planner
+/// knows an <c>int[]</c> when it plans the fact scan, where the default registry sub-select hides its ids in an InitPlan. Nothing is bound
+/// when <see cref="Servers"/> is empty.</para>
+/// <para><see cref="ProcedureNameCatalogReady"/> (#11583) says the store has the procedure name index and both catalog tables. A raw-route
+/// <c>procedure_stats</c> panel with an <c>object_name</c> eq or like filter then compiles its fact relation as
+/// <see cref="ComposeCompiler.ProcedureNameCatalogRelation"/>.</para>
+/// </summary>
 public sealed record ComposeRunContext(
     IReadOnlyList<string>? Servers,
     DateTime StartUtc,
@@ -121,27 +102,13 @@ public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> 
 }
 
 /// <summary>
-/// Compiles a validated <see cref="PanelPlan"/> into a parameterized Postgres query. IRON RULES, all
-/// upheld by construction because every identifier comes from <see cref="MeasureCatalog"/> (never the
-/// caller):
-/// <list type="bullet">
-/// <item>Table/column/aggregate/time-column identifiers are catalog constants, emitted schema-qualified
-/// <c>collect.&lt;table&gt;</c> — the composed query can NEVER name a <c>config</c> table or an
-/// off-catalog column, and never relies on search_path.</item>
-/// <item>Every VALUE is a bound parameter: <c>$1</c>/<c>$2</c> the naive-UTC window, then (when the run is
-/// scoped to specific servers) a bound server-name list ($n, resolved to <c>server_id</c> in the SQL, #5525), then filter values as <c>= ANY($n)</c>
-/// (with the array bound), <c>LIKE $n</c>, threshold <c>$n</c>, and <c>LIMIT $n</c> for topN.</item>
-/// <item>Aggregation is archetype-gated (SUM on the delta of a cumulative, on the column of a delta; AVG/
-/// MIN/MAX on the gauge/per-event column; <c>percentile_cont</c> only on per-event); a ratio is
-/// <c>SUM(a)::float / NULLIF(SUM(b), 0)</c>.</item>
-/// <item>The #1568 <c>object_name</c> module join is bounded by the same window (the DoS fix over the
-/// viewer's currently-unbounded stitch), and its NULL misses are folded at <see cref="ColumnRef"/>
-/// (#2737) so ad-hoc rows are labeled and filterable rather than a null-named blob that
-/// <c>&lt;&gt; ALL</c> silently drops.</item>
-/// </list>
-/// The compiler assumes its input is a <see cref="PanelPlan"/> that <see cref="ComposeSpec.TryParsePanel"/>
-/// already validated; the only failure it can still surface is the window×resolution ceiling (which needs
-/// the run window, so it cannot be checked at write time).
+/// Compiles a validated <see cref="PanelPlan"/> into a parameterized Postgres query. Every identifier comes from <see cref="MeasureCatalog"/>,
+/// never the caller, so a query cannot name a <c>config</c> table or an off-catalog column or rely on search_path. Every value is a bound
+/// parameter: the naive-UTC window as <c>$1</c>/<c>$2</c>, the server-name list (#5525), filter values, thresholds and the topN limit.
+/// Aggregation is archetype-gated: SUM on the delta of a cumulative or the column of a delta, AVG/MIN/MAX on the gauge or per-event column,
+/// <c>percentile_cont</c> only on per-event. The #1568 <c>object_name</c> module join is bounded by the same window, and its NULL misses
+/// fold at <see cref="ColumnRef"/> (#2737) so ad-hoc rows are labeled and filterable instead of a null-named blob that <c>&lt;&gt; ALL</c> drops.
+/// The one failure left after <see cref="ComposeSpec.TryParsePanel"/> is the window x resolution ceiling, which needs the run window.
 /// </summary>
 public static class ComposeCompiler
 {
@@ -167,14 +134,10 @@ public static class ComposeCompiler
     /// <summary>The source table whose raw rows are combined to one row per (server, collection_time) before aggregation (#5710).</summary>
     internal const string CpuSchedulerTable = "cpu_scheduler_stats";
 
-    /// <summary>The residual series label a <see cref="PanelMode.RankedTimeSeries"/> panel emits when the
-    /// spec sets <c>includeOther</c> (#2734). Parenthesized-lowercase matches the product's sentinel family
-    /// (<see cref="MeasureCatalog.AdHocLabel"/>, "(unknown)", "(none)") — distinct from every member of it —
-    /// and is a value no engine-constant dimension (wait types, clerk types, lock modes, event names, hex
-    /// hashes) can ever carry. An identifier dimension COULD in principle hold a database/object literally
-    /// named "(other)" — that member's own series would then merge with the residual, a visible labeling
-    /// ambiguity whose per-bucket arithmetic still sums to the window total — accepted over inventing an
-    /// escaping scheme for one pathological name.</summary>
+    /// <summary>The residual series label a <see cref="PanelMode.RankedTimeSeries"/> panel emits when the spec sets <c>includeOther</c> (#2734).
+    /// It matches the product's sentinel family (<see cref="MeasureCatalog.AdHocLabel"/>, "(unknown)", "(none)") and no engine-constant dimension
+    /// can carry it. An identifier dimension named literally "(other)" would merge with the residual, a visible labeling ambiguity whose per-bucket
+    /// arithmetic still sums to the window total.</summary>
     public const string OtherSeriesLabel = "(other)";
 
     /// <summary>The rank CTE's name in a <see cref="PanelMode.RankedTimeSeries"/> statement (#2734).</summary>
@@ -187,37 +150,17 @@ public static class ComposeCompiler
     private const char RankBaseAlias = 'b';
 
     /// <summary>
-    /// The hourly-raw-edges FROM item (#4605): the successor rollup for the whole-hour middle <c>[edgeStart, edgeEnd)</c> and raw for the
-    /// edges outside it, one SELECT list for every arm. The window, scope, filters and module join stay outside, on the caller's alias.
-    ///
-    /// <para><c>query_stats</c> has a third arm: the raw restart rows (<c>sample_interval_seconds = 0</c>) the rollup excludes, so a group
-    /// or bucket holding only restart rows stays in the result with a NULL value, as the raw read gives it.</para>
-    ///
-    /// <para><c>procedure_stats</c> has no restart arm (#9357). The route accepts only a Cumulative delta measure
-    /// (<see cref="ComposeSourceRouter"/>'s IsHourlyEdgesMeasure) under SUM, MAX or MIN (HourlyRawEdgesCandidate's aggregate check), and
-    /// every one of them compiles with <c>FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0)</c> (MeasuredDeltaFilter, because
-    /// procedure_stats is in CollectorDeltaCalculator.DeltaFamilyCollectors). A restart row therefore never adds a value to an
-    /// aggregate. It can only add a group or a bucket whose value is NULL, and the arm-less read leaves that group or bucket out. The arm
-    /// was measured to dominate the cold read of this source: its restart rows sit on scattered heap pages, one random read each, so
-    /// dropping it is the point of the route here. A line panel drops NULL points before it draws (charts.js), so a missing bucket and a NULL
-    /// bucket draw the same line.</para>
-    ///
-    /// <para><b>The raw arms cast each SUM measure to numeric (#9960).</b> The rollup's <c>&lt;base&gt;_sum</c> is numeric (the sum of a
-    /// bigint), so UNION ALL coerces the raw arms' bigint deltas to numeric anyway. An implicit coercion inside a UNION arm stops the planner
-    /// from building a Partial Aggregate over the Append, and the panel's aggregate then runs serially in one HashAggregate. The same cast
-    /// written out in the arm leaves the union's column types as they were and lets the planner choose Partial HashAggregate under Gather
-    /// Merge. MAX and MIN of a bigint are bigint in the rollup, so those arms already match and carry no cast. The other way round, casting
-    /// the mid arm to bigint, also goes parallel but measured slower and adds an overflow path for a sum past the bigint range.
-    /// A panel whose pre-join aggregate keys on the module CTE (the object_name group) stays serial, because a CTE scan is
-    /// parallel-restricted.</para>
-    ///
-    /// <para><b>The middle can be read by time, not by the hash covering index (#11932).</b> A fleet panel that groups by query hash reads
-    /// every hour of the window from the rollup, and the rollup's <c>(query_hash, bucket DESC)</c> covering indexes hold every column that
-    /// panel references. The planner then answers the arm with an Index Only Scan that walks every leaf in hash order, a random read on a
-    /// cold store, where a read by time (a sequential scan of the chunk, or the bucket index) is sequential. With
-    /// <paramref name="readMiddleByTime"/> the arm also names <c>sample_count</c>, a column of the rollup that no index carries, so an
-    /// index-only scan is not possible and the planner costs the by-time reads against the index walk with a heap fetch per row. The
-    /// predicate keeps every row: <c>sample_count</c> is a <c>count(*)</c> and is never NULL. The raw arms and the restart arm are untouched.</para>
+    /// The hourly-raw-edges FROM item (#4605): the successor rollup for the whole-hour middle <c>[edgeStart, edgeEnd)</c> and raw for the edges
+    /// outside it, one SELECT list for every arm. The window, scope, filters and module join stay outside, on the caller's alias.
+    /// <para><c>query_stats</c> has a third arm of raw restart rows (<c>sample_interval_seconds = 0</c>) the rollup excludes, so a group or bucket
+    /// holding only restart rows stays in the result with a NULL value, as the raw read gives it. <c>procedure_stats</c> has none (#9357): its
+    /// measures compile with <c>FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0)</c>, a restart row could only add a NULL point that a
+    /// line panel drops, and the arm dominated the cold read because those rows sit on scattered heap pages.</para>
+    /// <para>The raw arms cast each SUM measure to numeric (#9960). Without the cast UNION ALL coerces the raw bigint to the rollup's numeric,
+    /// and an implicit coercion inside an arm stops the planner building a Partial Aggregate over the Append. MAX and MIN need no cast.
+    /// A panel whose pre-join aggregate keys on the module CTE stays serial, because a CTE scan is parallel-restricted.</para>
+    /// <para>With <paramref name="readMiddleByTime"/> (#11932) the arm also names <c>sample_count</c>, a never-NULL rollup column no index carries.
+    /// Without it a fleet panel grouping by query hash gets an Index Only Scan walking every leaf in hash order, a random read on a cold store.</para>
     /// </summary>
     internal static string HourlyRawEdgesRelation(
         string sourceTable, string successorRelation, ComposeAggregate aggregate,
@@ -252,70 +195,28 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// The relation the panel aggregates: the routed CAGG, or the raw source table — except
-    /// <c>query_store_stats</c> on the RAW route, which is wrapped in a per-interval dedup first (#1841).
-    ///
-    /// <para>Its rows are CUMULATIVE per-Query-Store-interval snapshots and the collector re-fetches the OPEN
-    /// interval every cycle, so <c>qs_executions</c> (SUM) and the weighted <c>qs_avg_*</c> ratios would count
-    /// one interval's work once per collection. The dedup keeps the LATEST snapshot per interval — the same
-    /// ROW_NUMBER convention the analysis collectors and both apps' Query Store readers use. When the panel
-    /// filters on a dimension of this table, the dedupe ranks only the partitions that hold a matching row
-    /// (<see cref="QueryStorePartitionRestriction"/>); the filter itself stays outside, so a mid-window rename
-    /// cannot change which snapshot survives.</para>
-    ///
-    /// <para><c>server_id</c> is in the partition because a composed panel spans the fleet, not one server —
-    /// and <c>server_name</c> is there too, which is NOT redundant: Postgres can push a qual through a
-    /// subquery containing a window function only when the qual's columns appear in EVERY window's
-    /// PARTITION BY, and the panel's server scope is expressed as <c>server_id = ANY(...)</c> in the outer
-    /// WHERE. Without it a fleet store would rank every server's rows before narrowing to the panel's. It is
-    /// 1:1 with <c>server_id</c>, so it only ever makes the partition finer, never over-collapses. The
-    /// grouped/filtered dimensions (<c>database_name</c>) push down for the same reason.</para>
-    ///
-    /// <para>The window is pushed INSIDE so "latest" means latest within the panel's window (the outer WHERE
-    /// re-applies it harmlessly). <c>SELECT *</c> keeps every dimension and filter column available, which a
-    /// compiler that may reference any catalog column needs; the extra <c>qs_rn</c> column is never selected
-    /// or grouped. The cost is that unreferenced columns ride through the window sort — acceptable here
-    /// because the raw route only ever covers the raw retention tier and the result is row-capped, and the
-    /// alternative is hardcoding a column list a new measure would silently outgrow. Composed SQL still names
-    /// only catalog identifiers, and every value is one of the two already-bound window parameters.</para>
-    ///
-    /// <para><b>The CAGG route is repaired since #1849, but only where the corrected rollups reach.</b> The
-    /// original <c>query_store_stats_hourly</c>/<c>_daily</c> materialized their sums from UN-DEDUPED raw
-    /// rows, and no read-side edit can undo that — the duplicates are gone once materialized and the CAGG
-    /// output carries no interval identity to key on. #1849 therefore added a corrected family
-    /// (<c>query_store_stats_interval_hourly</c> dedups at interval grain;
-    /// <c>query_store_stats_corrected_hourly</c>/<c>_daily</c> collapse it to these composer dims) and
-    /// <see cref="ComposeSourceRouter"/> prefers it. The old pair is KEPT — a CAGG cannot be reshaped in
-    /// place, and rebuilding would destroy the entire retained hourly tier and all daily history (#1759/#1793) — so a
-    /// window older than the corrected rollups have materialized still reads INFLATED numbers, with a
-    /// visible step at that boundary. <c>--backfill-rollups</c> is what moves the boundary; retention aging
-    /// out the old rows is what eventually removes it.</para>
-    ///
-    /// <para><b>A SECOND, permanent understatement sits underneath all of that, from before #1907.</b> Query
-    /// Store returns the flushed and the still-in-memory slice of one interval as two ADDITIVE rows, and
-    /// builds before #1907 stored both; every rollup materialized from them therefore carries ONE SLICE of
-    /// each split interval rather than the sum. On the live evidence that was 8 executions where 94 was true.
-    /// <c>--collapse-legacy-slices</c> (#1912) repairs the stored rows and re-materializes what they fed, but
-    /// only as far back as RAW still reaches — a few days — because a rollup cannot be rebuilt from raw that
-    /// retention has already dropped, and re-materializing a range raw no longer covers DESTROYS the rollup
-    /// there rather than correcting it. So Query Store numbers older than the raw window at the moment that
-    /// verb was run are understated PERMANENTLY, and the daily tiers keep them indefinitely. That is a
-    /// disclosure, not a to-do: no ordering of these operations reaches it, which is why the release notes say
-    /// so plainly and why the verb is worth running promptly after upgrading, while raw still covers the
-    /// period the collector was getting wrong. Nothing about it is visible in a panel — the numbers are simply
-    /// low — which is precisely why it is written down here beside the boundary it shares.</para>
-    ///
-    /// <para><b>At the DAILY tier there is one more rung since #1869.</b> The corrected daily dedups each
-    /// interval within a collection HOUR, so an interval straddling an hour boundary lands in it about twice
-    /// (measured 1.97x); <c>query_store_stats_daygrain_daily</c> dedups across the whole DAY and counts it
-    /// once. It is a newer, shallower aggregate, so the router prefers it only where it has materialized the
-    /// window — three dailies, best-first, each rung the same comparative rule. The hourly tier has no such
-    /// rung because the residual is irreducible there.</para>
-    ///
-    /// <para>The dedup partition below is the SAME key the corrected L1 groups on, and it has to stay that
-    /// way — raw and rollup answering one panel with different notions of "an interval" is the class of
-    /// defect #1784 records. L1 additionally groups <c>module_name</c>/<c>query_hash</c> because it projects
-    /// them; both are functionally dependent on <c>query_id</c>, so they add no groups.</para>
+    /// The relation the panel aggregates: the routed CAGG, or the raw source table, except <c>query_store_stats</c> on the RAW route, which is
+    /// wrapped in a per-interval dedup (#1841).
+    /// <para>Its rows are cumulative per-interval snapshots and the collector re-fetches the open interval every cycle, so SUM and the weighted
+    /// <c>qs_avg_*</c> ratios would count one interval's work once per collection. The dedup keeps the latest snapshot per interval (the ROW_NUMBER
+    /// convention of the analysis collectors and both apps). A dimension filter ranks only the partitions holding a matching row
+    /// (<see cref="QueryStorePartitionRestriction"/>) and stays outside, so a mid-window rename cannot change which snapshot survives.</para>
+    /// <para><c>server_name</c> is in the partition beside <c>server_id</c> because Postgres pushes a qual through a window subquery only when its
+    /// columns are in every PARTITION BY, and the server scope is <c>server_id = ANY(...)</c> in the outer WHERE. It is 1:1 with <c>server_id</c>,
+    /// so it never over-collapses. Grouped or filtered dimensions (<c>database_name</c>) push down the same way.</para>
+    /// <para>The window is pushed inside so "latest" means latest within the window. <c>SELECT *</c> keeps every dimension and filter column
+    /// available, and <c>qs_rn</c> is never selected or grouped.</para>
+    /// <para>The CAGG route is repaired since #1849 only where the corrected rollups reach. The original <c>query_store_stats_hourly</c>/<c>_daily</c>
+    /// summed un-deduped raw rows, and a CAGG cannot be reshaped in place (#1759, #1793), so a window older than the corrected family
+    /// (<c>query_store_stats_interval_hourly</c>, <c>query_store_stats_corrected_hourly</c>/<c>_daily</c>, preferred by
+    /// <see cref="ComposeSourceRouter"/>) still reads inflated numbers with a step at that boundary. <c>--backfill-rollups</c> moves it.</para>
+    /// <para>Rollups built before #1907 carry one slice per split interval, because Query Store returns the flushed and in-memory slices as two
+    /// additive rows. <c>--collapse-legacy-slices</c> (#1912) repairs stored rows and re-materializes only as far back as raw reaches, because
+    /// re-materializing a range raw does not cover destroys the rollup there. Older numbers stay understated.</para>
+    /// <para>At the daily tier (#1869) the corrected daily dedups within a collection hour, so an interval straddling an hour boundary lands
+    /// about twice (1.97x measured). The router prefers <c>query_store_stats_daygrain_daily</c> (dedup across the day) where it has
+    /// materialized the window.</para>
+    /// <para>The dedup partition is the same key the corrected L1 groups on, so raw and rollup agree on "an interval" (#1784).</para>
     /// </summary>
     private static string BuildFactRelation(
         string sourceTable, ComposeRoute route, string timeColumn, string startParam, string endParam, ComposeRunContext context, string? wideStartParam = null,
@@ -459,10 +360,9 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// The Query Store raw dedupe (one row per interval identity, the newest snapshot): the all-raw relation, and (#6115) the raw half
-    /// of a split panel. With <paramref name="rawServersParam"/> it reads only those servers, by a <c>server_id = ANY(..)</c> predicate
-    /// inside the window (and inside the partition restriction), so the index on (server_id, collection_time) bounds the read to the
-    /// refused servers and its cost follows them alone. Null is the text every all-raw panel compiled before #6115, byte for byte.
+    /// The Query Store raw dedupe (one row per interval identity, the newest snapshot): the all-raw relation and (#6115) the raw half of a split
+    /// panel. With <paramref name="rawServersParam"/> it reads only those servers by a <c>server_id = ANY(..)</c> predicate inside the window and the
+    /// partition restriction, so the (server_id, collection_time) index bounds the cost to the refused servers. Null is the all-raw text.
     /// </summary>
     private static string QueryStoreRawDedupe(
         string timeColumn, string startParam, string endParam, IReadOnlyList<string>? dimensionFilters, string? serverScopeSql, bool restrictDedupe,
@@ -510,27 +410,15 @@ public static class ComposeCompiler
     };
 
     /// <summary>
-    /// The raw dedupe's input restriction when the panel carries dimension filters (#4605): only the partitions
-    /// holding at least one in-window row that matches those filters are ranked. Every kept partition keeps ALL
-    /// of its window rows, so <c>qs_rn = 1</c> picks the same survivor as the unrestricted dedupe, and the outer
-    /// filter still decides which survivors count. A partition with no matching row cannot yield a matching
-    /// survivor. Moving the predicate itself inside the dedupe would NOT be exact: a module renamed mid-window
-    /// leaves one partition with rows under two names, and the filter would change which row survives.
-    ///
-    /// <para>The restriction is a hashable NULL-safe semi-join: <c>EXISTS</c> over a <c>DISTINCT</c> key subquery,
-    /// joined on <c>coalesce(col, sentinel)</c> equality for every key column (the hash keys) plus an
-    /// <c>IS NOT DISTINCT FROM</c> residual. <c>PARTITION BY</c> groups NULLs together and a plain <c>IN</c> does
-    /// not match them, but <c>IS NOT DISTINCT FROM</c> alone cannot be hashed. <c>replica_role</c> is NULL on every
-    /// standalone server, so on such a store the NULL-safe comparison covers every row and must stay hashable (a
-    /// first shape, <c>IN … OR (null AND correlated EXISTS)</c>, timed out there). The residual keeps the result
-    /// exact even when a real value equals a sentinel (<c>''</c>, <c>-1</c>, <c>-infinity</c>).</para>
-    ///
-    /// <para>Only filters on the fact's own columns reach here; a module-joined dimension is not a column of this
-    /// table. The restriction is added only when at least one filter is on a NON-partition column
-    /// (<c>module_name</c>, <c>query_hash</c>): a filter on <c>server_name</c> or <c>database_name</c> is a
-    /// partition column and Postgres already pushes it through the window subquery, so restricting on it would add
-    /// a second scan, a DISTINCT and a semi-join for no change in the ranked rows. With no such filter the text is
-    /// empty and the dedupe is unchanged. When it is added, the inner WHERE still carries every pushable filter.</para>
+    /// The raw dedupe's input restriction when the panel has dimension filters (#4605): only partitions holding an in-window row that matches are
+    /// ranked, and a kept partition keeps all its rows, so <c>qs_rn = 1</c> picks the same survivor as the unrestricted dedupe. Filtering inside
+    /// the dedupe would not be exact: a module renamed mid-window leaves one partition with rows under two names.
+    /// <para>The restriction is a hashable NULL-safe semi-join: <c>EXISTS</c> over a <c>DISTINCT</c> key subquery, joined on
+    /// <c>coalesce(col, sentinel)</c> equality (the hash keys) plus an <c>IS NOT DISTINCT FROM</c> residual, which alone cannot be hashed.
+    /// <c>replica_role</c> is NULL on every standalone server, and an <c>IN ... OR (null AND correlated EXISTS)</c> shape timed out. The residual
+    /// keeps the result exact when a real value equals a sentinel (<c>''</c>, <c>-1</c>, <c>-infinity</c>).</para>
+    /// <para>It is added only for a filter on a non-partition column (<c>module_name</c>, <c>query_hash</c>). Postgres already pushes a
+    /// <c>server_name</c> or <c>database_name</c> filter through the window subquery.</para>
     /// </summary>
     private static string QueryStorePartitionRestriction(
         string timeColumn, string startParam, string endParam, IReadOnlyList<string>? dimensionFilters, string? serverScopeSql, bool restrictDedupe,
@@ -572,20 +460,13 @@ public static class ComposeCompiler
         .ToArray();
 
     /// <summary>
-    /// The shared dedupe CTE of an all-raw Query Store RankedTimeSeries panel (#9151). The rank CTE and the series query each read the
-    /// deduped rows, and each used to build them (the window ranked twice, plus the partition restriction's scan twice: four heap passes
-    /// of the window). This is the same dedupe, built once as a MATERIALIZED CTE of the columns the panel reads, which both read. Same
-    /// window, same key, same ORDER BY, same partition restriction as <see cref="QueryStoreRawDedupe"/>.
-    ///
-    /// <para>The outer query's server scope and the filters on a partition column (server, database) are repeated inside, because
-    /// Postgres pushed them through the old subquery's window function and cannot push them into a MATERIALIZED CTE. That is exact: every
-    /// row of a partition has one value of its partition columns, so keeping or dropping a partition before the ranking picks the same
-    /// survivors. A filter on a non-partition column (module_name, query_hash) stays outside, and the restriction decides which partitions
-    /// are ranked, exactly as before. The outer query repeats the scope and every filter, as it always did.</para>
-    ///
-    /// <para>The table is aliased <c>f</c> here (as the restriction's own scan is) so the scope and filter text, which is spelled
-    /// <c>f.column</c>, applies unchanged; the restriction's inner <c>f</c> hides it inside its derived table, and the correlation
-    /// to this scan is its <c>outerRef</c>.</para>
+    /// The shared dedupe CTE of an all-raw Query Store RankedTimeSeries panel (#9151). The rank CTE and the series query both read it, so a
+    /// MATERIALIZED CTE builds it once instead of four heap passes of the window. Same window, key, ORDER BY and restriction as
+    /// <see cref="QueryStoreRawDedupe"/>.
+    /// <para>The server scope and the partition-column filters (server, database) are repeated inside because Postgres cannot push them into a
+    /// MATERIALIZED CTE. That is exact, since every row of a partition has one value of its partition columns. A non-partition filter stays outside.</para>
+    /// <para>The table is aliased <c>f</c> so the scope and filter text applies unchanged. The restriction's inner <c>f</c> hides it, and its
+    /// <c>outerRef</c> correlates to this scan.</para>
     /// </summary>
     private static string QueryStoreSharedDedupeCte(
         string timeColumn, string startParam, string endParam, IReadOnlyList<string> dimensionFilters, IReadOnlyList<string> partitionFilters,
@@ -612,15 +493,10 @@ public static class ComposeCompiler
     private static readonly HashSet<string> s_noTimeOnlyIndexSources = new(StringComparer.Ordinal) { "procedure_stats", "query_stats" };
 
     /// <summary>
-    /// Every server_id the raw table holds a row for inside the panel's window, read with one index probe per server (a loose index scan
-    /// over (server_id, collection_time)). An unscoped panel adds <c>server_id = ANY(this)</c> so the planner has a server list to drive
-    /// the (server_id, collection_time) index with and reads only the window, as a scoped panel always did. Both arms of the walk carry the
-    /// window, so TimescaleDB leaves only the chunks the window touches: unbounded, the walk probed every chunk of the table, which a cold
-    /// store with many chunks paid for on every panel run (#9151). A server with no row in the window adds nothing to the panel, and
-    /// the panel's own predicate follows the list, so the answer is the same; a server missing from the registry (a removed server's
-    /// history, #5525) is still in the list when it has rows in the window. server_id is NOT NULL. The bounds are the panel's exact
-    /// bounds (<paramref name="startParam"/> inclusive, <paramref name="endParam"/> inclusive, as the WHERE below it).
-    /// The table and column names are compile-time catalog constants, never caller strings.
+    /// Every server_id the raw table holds a row for inside the panel's window, read with one index probe per server (a loose index scan over
+    /// (server_id, collection_time)). An unscoped panel adds <c>server_id = ANY(this)</c> so the planner has a server list to drive the index.
+    /// Both arms of the walk carry the window, or the walk probes every chunk, which a cold store with many chunks paid for on every panel
+    /// run (#9151). A server missing from the registry (a removed server's history, #5525) is listed when it has rows. Both bounds are inclusive.
     /// </summary>
     private static string DistinctServerIdsSql(string sourceTable, string timeColumn, string startParam, string endParam, string? unprefixedScope = null)
     {
@@ -645,27 +521,21 @@ public static class ComposeCompiler
         string.Equals(plan.Measure.SourceTable, ProcedureStatsTable, StringComparison.Ordinal) && plan.Filters.Any(IsCatalogFilter);
 
     /// <summary>
-    /// #11583: the fact relation of a raw-route <c>procedure_stats</c> panel with an <c>object_name</c> filter, on a store with the procedure
-    /// name catalog. A UNION ALL of three arms that partition the rows of the window by server, so the rows are dev's rows:
+    /// #11583: the fact relation of a raw-route <c>procedure_stats</c> panel with an <c>object_name</c> filter, on a store with the procedure name
+    /// catalog. A UNION ALL of three arms that partition the window's rows by server, so the rows are the plain read's rows:
     /// <list type="bullet">
-    /// <item>(a) a server whose coverage holds from the window start (<c>covered_from &lt;= start</c>), collection times from the start through
-    /// the lesser of the end and <c>covered_through</c>: the server's catalog keys whose name matches the filter and whose <c>[first_seen, last_seen + 1 hour]</c>
-    /// reaches the window are folded into two arrays (their databases and their full names), and the server's rows are read in ONE LATERAL probe on
-    /// <see cref="ProcedureStatsNameIndex"/> (<c>server_id = cv.server_id AND database_name = ANY(dbs) AND full name = ANY(names)</c>, with OFFSET 0 so the
-    /// planner keeps a nested loop of probes and never flattens the probe into a join it may hash). One probe per server and not one per key (#11583
-    /// round 2): a compressed chunk has no name index and is segmented by server_id alone, so each probe decompresses every batch of its server, and a probe
-    /// per key did that once per key. A server with no matching key has no group, so it reads nothing. Every row of a covered server has its key in the
-    /// catalog, so no matching row is missed. The database x name cross product can name a pair that is no key: a row read through it still carries the
-    /// panel's object_name filters (the fact clauses below), is a row of the server in the window, and so is a row dev returns, and each row is read once.</item>
-    /// <item>(b) the same servers, collection times after <c>covered_through</c> up to the end: the plain predicate, a short tail on
-    /// (server_id, collection_time).</item>
-    /// <item>(c) every other server id with a row in the window, a server the registry no longer lists included: the plain predicate, on the
-    /// walk's server list less the covered servers, so an index probe is never spent on a covered server's rows. A one-time gate skips the arm when that list is empty.</item>
+    /// <item>(a) a server whose coverage holds from the window start (<c>covered_from &lt;= start</c>), times from the start through the
+    /// lesser of the end and <c>covered_through</c>. The server's catalog keys matching the filter whose <c>[first_seen, last_seen + 1
+    /// hour]</c> reaches the window fold into two arrays (databases and full names), read in ONE LATERAL probe on
+    /// <see cref="ProcedureStatsNameIndex"/> with OFFSET 0 so the planner keeps nested-loop probes. One probe per server, not per key: a
+    /// compressed chunk is segmented by server_id alone, so each probe decompresses every batch of its server. The databases x names cross
+    /// product can name a pair that is no key, but the fact clauses still filter each row.</item>
+    /// <item>(b) the same servers, times after <c>covered_through</c> up to the end: the plain predicate, a short tail.</item>
+    /// <item>(c) every other server id with a row in the window, an unregistered one included: the plain predicate on the walk's server
+    /// list less the covered servers. A one-time gate skips the arm when that list is empty.</item>
     /// </list>
-    /// A row is in exactly one arm: arm (c) takes the servers arms (a) and (b) do not (<c>covered_from &gt; start</c> or no coverage row), and
-    /// the two coverage arms split the window at <c>covered_through</c>. Every arm re-applies the object_name filters and the server scope, and
-    /// the statement's own predicates follow the relation unchanged, so a catalog that over-names a key adds no row. Two keys that spell one qualified
-    /// name fold into one name in the array, so their rows are read once.
+    /// A row is in exactly one arm. Every arm re-applies the object_name filters and the server scope, so a catalog that over-names a key
+    /// adds no row.
     /// </summary>
     internal static string ProcedureNameCatalogRelation(
         string startParam, string endParam, string timeColumn, string? factScope, string? unprefixedScope, string? coverageScope,
@@ -758,13 +628,10 @@ public static class ComposeCompiler
         CompileCore(plan, context, singleScanRankedTimeSeries: true);
 
     /// <summary>
-    /// <see cref="Compile"/> with the #5582 single-scan RankedTimeSeries shape switchable. <c>false</c> compiles exactly the
-    /// text every route emitted before that change (the rank CTE and the outer query each scan the fact rows). It is the
-    /// live exactness oracle in <c>ComposeQueryStoreRankedSingleScanLiveTests</c> and the plan test's two-scan baseline;
-    /// no product path passes <c>false</c>. <paramref name="sharedQueryStoreDedupe"/> is the same kind of switch for #9151: <c>false</c>
-    /// compiles the all-raw Query Store RankedTimeSeries statement that builds the deduped rows twice, the live oracle's baseline.
-    /// <paramref name="moduleJoinPreAggregate"/> is the switch for #9960: <c>false</c> compiles the module-join statement that joins
-    /// every fact row to the module rows before it aggregates, the live oracle's baseline in <c>ComposeModulePreAggregateLiveTests</c>.
+    /// <see cref="Compile"/> with test switches. <c>false</c> for <paramref name="singleScanRankedTimeSeries"/> compiles the two-scan text
+    /// (#5582), the exactness oracle in <c>ComposeQueryStoreRankedSingleScanLiveTests</c>. <paramref name="sharedQueryStoreDedupe"/>
+    /// <c>false</c> builds the all-raw Query Store deduped rows twice (#9151). <paramref name="moduleJoinPreAggregate"/> <c>false</c> joins
+    /// every fact row to the module rows before aggregating (#9960). No product path passes <c>false</c>.
     /// </summary>
     internal static (ComposeCompiled? Compiled, string? Error) CompileCore(
         PanelPlan plan, ComposeRunContext context, bool singleScanRankedTimeSeries, Func<string, string?>? stampColumns = null,
@@ -1450,18 +1317,13 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// Compiles the panel's event-annotation overlays (design D5) into one bounded parameterized query per
-    /// requested source — the SAME discipline as <see cref="Compile"/>: identifiers come ONLY from the annotation
-    /// catalog (schema-qualified <c>collect.&lt;table&gt;</c>, never a caller string); the window and the (optional)
-    /// server scope are the SAME bound parameters the measure query uses (never interpolated); and each query is
-    /// capped at <see cref="ComposeLimits.MaxAnnotationEvents"/> and ordered by event time. Returns one
-    /// <c>(sourceKey, compiled)</c> pair per requested source (empty when the panel requests none). Annotations
-    /// never change the measure query — the endpoint runs these separately and returns their events alongside it.
-    ///
-    /// <para><paramref name="serverClocks"/> is what <see cref="ReadServerClocksAsync"/> returned for
-    /// <see cref="CompileServerClockRead"/>, keyed by server name. Only a
-    /// <see cref="AnnotationClockFrame.ServerLocal"/> source uses it; pass <see cref="NoServerClocks"/> when the
-    /// panel has none. A server missing from it reads as UTC.</para>
+    /// Compiles the panel's event-annotation overlays into one bounded parameterized query per requested source, with the same discipline as
+    /// <see cref="Compile"/>: identifiers only from the annotation catalog, the same bound window and server scope, and a cap of
+    /// <see cref="ComposeLimits.MaxAnnotationEvents"/> rows ordered by event time. Returns one <c>(sourceKey, compiled)</c> pair per requested
+    /// source (empty when none). The endpoint runs these apart from the measure query.
+    /// <para><paramref name="serverClocks"/> is what <see cref="ReadServerClocksAsync"/> returned for <see cref="CompileServerClockRead"/>,
+    /// keyed by server name. Only an <see cref="AnnotationClockFrame.ServerLocal"/> source uses it. Pass <see cref="NoServerClocks"/> when
+    /// the panel has none. A server missing from it reads as UTC.</para>
     /// </summary>
     public static IReadOnlyList<(string Source, ComposeCompiled Compiled)> CompileAnnotations(
         PanelPlan plan, ComposeRunContext context, IReadOnlyDictionary<string, ServerClock> serverClocks)
@@ -1501,32 +1363,21 @@ public static class ComposeCompiler
         new Dictionary<string, ServerClock>(StringComparer.Ordinal);
 
     /// <summary>
-    /// The #5811 module CTE of a raw-route <c>object_name</c> join (the raw and hourly-raw-edges routes, ruling C): an overlay of each
-    /// server's procedure_stats rows from <c>LEAST(its last collection in the window, the overlay floor)</c> to the window end, and
-    /// <c>collect.module_map</c> for every other handle. The floor is the later of the window start and the map's watermark less
-    /// <see cref="DarlingModuleMap.WatermarkSlack"/>; with no usable watermark the caller compiles the window ranking instead. Before #5811 the CTE ranked
-    /// every procedure_stats row of the window per (server, handle) with <c>ROW_NUMBER</c>, a sort of the whole wide table before the
-    /// fact scan started (on a 10-server plant of 2.88 million rows: an external merge of about 120 MB, 2.5 to 5.6 s of a 6.8 to 15.5 s
-    /// panel).
-    ///
-    /// <para>With a fresh map the overlay is the rows since the map's last refresh, less the slack (about an hour of rows at most), or
-    /// the server's last collection when that is older, so a server that stopped collecting still reads the names it last had.
-    /// The overlay is deduplicated per (server_name, sql_handle), newest row first, the map's primary key is that pair, and the NOT
-    /// EXISTS drops a map row the overlay already carries, so each pair appears once and the outer LEFT JOIN and the group references are
-    /// unchanged. A map row with <c>last_seen</c> more than <see cref="DarlingModuleMap.LastSeenWidth"/> before the window start is skipped, so a handle
-    /// with no procedure_stats row in the window still reads '(ad hoc)'. The refresh stamps <c>last_seen</c> only when it is more than that width
-    /// behind the newest time seen for the handle, so a handle seen inside the window carries a stamp no earlier than the window start less that
-    /// width, and the bound keeps every such handle. A handle whose newest row is inside that width before the window start is kept too and reads
-    /// its module name where the window-wide ranking reads '(ad hoc)'.</para>
-    ///
-    /// <para>What can read differently from the window-wide ranking with a fresh map: a handle older than the overlay reads the map's
-    /// name, its newest, which can be newer than the window's end (a rename the map has seen). The overlay is read per registered server,
-    /// by id. A removed or disabled server keeps its registry row (removal flips <c>is_enabled</c> and never deletes the row, see
-    /// <c>DarlingObservability.DisableOrphanedServersSql</c>), so its history reads the overlay like any other server's. A scoped name
-    /// with no registry row (a renamed server's old name, or a name never registered) reads <c>m_unreg</c>: its stored rows over the
-    /// whole window by name, as before #5811, because the map (never purged) still lacks whatever arrived after its last refresh. A
-    /// scope over a renamed server's current name reads its old-name handles from the overlay, but from the map only when the map row
-    /// carries a scoped name.</para>
+    /// The #5811 module CTE of a raw-route <c>object_name</c> join: an overlay of each server's procedure_stats rows from
+    /// <c>LEAST(its last collection in the window, the overlay floor)</c> to the window end, and <c>collect.module_map</c> for every other
+    /// handle. The floor is the later of the window start and the map's watermark less <see cref="DarlingModuleMap.WatermarkSlack"/>. With no
+    /// usable watermark the caller compiles the window ranking instead, a sort of the whole wide table before the fact scan (2.5 to 5.6 s of a
+    /// 6.8 to 15.5 s panel on a 2.88 million row plant).
+    /// <para>The overlay is deduplicated per (server_name, sql_handle), newest first, and the NOT EXISTS drops a map row the overlay carries. A
+    /// server that stopped collecting still reads its last names. A map row with <c>last_seen</c> more than
+    /// <see cref="DarlingModuleMap.LastSeenWidth"/> before the window start is skipped, so a handle with no row in the window reads '(ad hoc)'.
+    /// The refresh stamps <c>last_seen</c> only when more than that width behind the newest time seen, so the bound keeps every handle seen in
+    /// the window. One just inside the width is kept too and reads its module name where the window-wide ranking reads '(ad hoc)'.</para>
+    /// <para>Other differences from the window-wide ranking: a handle older than the overlay reads the map's newest name, which can be newer than
+    /// the window's end (a rename). The overlay is read per registered server by id, and a removed or disabled server keeps its registry row
+    /// (<c>DarlingObservability.DisableOrphanedServersSql</c>). A scoped name with no registry row reads <c>m_unreg</c>: its stored rows over the
+    /// whole window by name, because the never-purged map lacks what arrived after its last refresh. A scope over a renamed server's current
+    /// name reads old-name handles from the overlay, but from the map only when the map row carries a scoped name.</para>
     /// </summary>
     internal static void AppendMapFirstModuleCte(StringBuilder sql, string startParam, string endParam, string overlayFloorParam, string? serverScopeParam,
         string? unregisteredParam, string? serverIdsParam = null)
@@ -1629,35 +1480,23 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// The server scope predicate every fact read shares (#5525): <c>&lt;prefix&gt;server_id = ANY(ARRAY(SELECT reg.server_id FROM
-    /// collect.servers AS reg WHERE reg.server_name = ANY($names))))</c>. Every collector hypertable and every rollup compresses
-    /// segmented by <c>server_id</c>, which also leads the time index, and <c>server_name</c> is neither, so the old
-    /// <c>server_name = ANY($n)</c> read every compressed chunk in full and discarded most of it. The uncorrelated sub-select
-    /// is an InitPlan: Postgres evaluates it once, pushes the id list into each compressed chunk's segment filter (and through
-    /// the Query Store dedupe window, whose PARTITION BY carries <c>server_id</c>), and keeps this compiler free of a connection
-    /// and the parameter list unchanged. The text is <see cref="ServerScopeSql.Predicate"/>, shared with the hourly-edges count guard.
-    ///
-    /// <para><b>Resolved ids (#10279).</b> A run whose runner resolves the names itself (<see cref="ComposeRunContext.ScopeByResolvedIds"/>)
-    /// passes <paramref name="resolvedIdsParam"/>, an <c>int[]</c> parameter holding the registry ids of the scoped names, and the scope is
-    /// <see cref="ServerScopeSql.ResolvedPredicate"/>: <c>&lt;prefix&gt;server_id = ANY($ids)</c>. The InitPlan above keeps the ids from the
-    /// planner when it plans the fact scan, and a bound array does not. The rows are the same ones, and the unregistered arm is unchanged.
-    /// That scope cites no names, so <paramref name="namesParam"/> is null for it, and a statement binds the names only where it reads
-    /// the name-keyed module map.</para>
-    ///
-    /// <para><b>Stamp arms (#11777).</b> The stamp relation scopes its arms on the fact row (<c>f.</c>) and its ledger probe on the ledger row
-    /// (<c>b.</c>), never on the registry row it joins for the name. A server predicate on the registry row, bound or through an InitPlan, lets
-    /// the planner start from the registry and walk the stamp index once per ledger hour. The arms pass no <paramref name="unregisteredParam"/>:
-    /// each joins the registry, so a name with no registry row has no rows there.</para>
-    ///
-    /// <para><b>Semantics.</b> A scoped name means the server or servers the registry (<c>collect.servers</c>) holds under that name
-    /// NOW, with all of their rows. The registry holds one current <c>server_name</c> per <c>server_id</c> (a re-connect rewrites it),
-    /// and its only key is <c>server_id</c>, so a name can be held by two rows. Fact rows keep the name they were written under, so:
-    /// a renamed server's whole history is in the scope of its current name, where the old filter matched only the rows written under
-    /// that exact spelling; a name that a NEW server took over after a rename means the new server, and the old server's rows stored
-    /// under that name are no longer in that name's scope (they are in the scope of the old server's current name); a name held by
-    /// two registry rows means both servers, with every row of each, under every name it was written under. A scoped name with NO
-    /// registry row resolves to no id (the runner finds those, <see cref="ComposeRunContext.UnregisteredServers"/>), so those
-    /// names alone also match on the row's stored <c>server_name</c> through <paramref name="unregisteredParam"/>.</para>
+    /// The server scope predicate every fact read shares (#5525): <c>&lt;prefix&gt;server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS
+    /// reg WHERE reg.server_name = ANY($names))))</c>. Collector hypertables and rollups compress segmented by <c>server_id</c>, which also leads
+    /// the time index, so <c>server_name = ANY($n)</c> read every compressed chunk in full. The uncorrelated sub-select is an InitPlan evaluated
+    /// once, which pushes the id list into each compressed chunk's segment filter (and through the Query Store dedupe window, whose PARTITION BY
+    /// carries <c>server_id</c>) and keeps the compiler free of a connection. The text is <see cref="ServerScopeSql.Predicate"/>, shared with
+    /// the hourly-edges count guard.
+    /// <para>Resolved ids (#10279): when the runner resolves the names itself (<see cref="ComposeRunContext.ScopeByResolvedIds"/>) it passes
+    /// <paramref name="resolvedIdsParam"/>, an <c>int[]</c> of registry ids, and the scope is <see cref="ServerScopeSql.ResolvedPredicate"/>
+    /// (<c>&lt;prefix&gt;server_id = ANY($ids)</c>), because an InitPlan hides the ids from the planner and a bound array does not. The rows are
+    /// the same. <paramref name="namesParam"/> is null then, and a statement binds names only where it reads the name-keyed module map.</para>
+    /// <para>Stamp arms (#11777) scope on the fact row (<c>f.</c>) and the ledger probe on the ledger row (<c>b.</c>), never the registry row they
+    /// join for the name, or the planner starts from the registry and walks the stamp index once per ledger hour. They pass no
+    /// <paramref name="unregisteredParam"/>, since a name with no registry row has no rows there.</para>
+    /// <para>A scoped name means the servers the registry holds under that name now, with all their rows. Fact rows keep the name they were
+    /// written under, so a renamed server's history is in the scope of its current name. A name held by two registry rows means both servers.
+    /// A scoped name with no registry row resolves to no id (<see cref="ComposeRunContext.UnregisteredServers"/>), so it also matches the stored
+    /// <c>server_name</c> through <paramref name="unregisteredParam"/>.</para>
     /// </summary>
     internal static string ServerScope(
         string prefix, string? namesParam, string? unregisteredParam, string? authorizedParam = null, string? resolvedIdsParam = null)
@@ -1678,16 +1517,11 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// The read that runs before a panel's <see cref="AnnotationClockFrame.ServerLocal"/> annotation query
-    /// (#4821): each server's newest <c>server_properties</c> row that has an offset, with the
-    /// <c>time_zone_id</c> from that SAME row, the row <c>DarlingServerClockReader</c> reads for one server.
-    ///
-    /// <para><c>server_properties</c> is indexed <c>(server_id, collection_time)</c> and NOT on
-    /// <c>server_name</c>, so the <c>DISTINCT ON</c> sort has no index to ride. When the panel names its
-    /// servers, the same list the annotation query filters on bounds it (by <c>server_id</c> since #5525, see
-    /// <see cref="ServerScope"/>; a renamed server then also yields its old-name rows), so the sort covers the requested
-    /// servers instead of the whole fleet's retained history. A fleet-wide panel names none and reads every
-    /// server, as the old in-query join did.</para>
+    /// The read that runs before a panel's <see cref="AnnotationClockFrame.ServerLocal"/> annotation query (#4821): each server's newest
+    /// <c>server_properties</c> row that has an offset, with the <c>time_zone_id</c> from that SAME row, as <c>DarlingServerClockReader</c> reads it.
+    /// <para><c>server_properties</c> is indexed <c>(server_id, collection_time)</c>, not on <c>server_name</c>, so the <c>DISTINCT ON</c> sort has no
+    /// index. When the panel names servers, the same list bounds it (by <c>server_id</c>, see <see cref="ServerScope"/>), so the sort covers the
+    /// requested servers and not the fleet's retained history. A fleet-wide panel reads every server.</para>
     /// </summary>
     public static ComposeCompiled CompileServerClockRead(ComposeRunContext context)
     {
@@ -1721,10 +1555,9 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// One <see cref="ServerClock"/> per server from the rows of <see cref="CompileServerClockRead"/>, through
-    /// <see cref="ServerClock.Resolve"/>: the zone where the server reports one (SQL Server 2022 and later) and
-    /// it resolves on this machine, else the fixed offset. Servers with the same zone and offset share one
-    /// clock, so <see cref="ServerLocalRanges"/> works each distinct clock out once.
+    /// One <see cref="ServerClock"/> per server from the rows of <see cref="CompileServerClockRead"/>, through <see cref="ServerClock.Resolve"/>:
+    /// the zone where the server reports one (SQL Server 2022 and later) and it resolves on this machine, else the fixed offset. Servers with the
+    /// same zone and offset share one clock, so <see cref="ServerLocalRanges"/> works each out once.
     /// </summary>
     public static async Task<IReadOnlyDictionary<string, ServerClock>> ReadServerClocksAsync(
         DbDataReader reader, CancellationToken cancellationToken)
@@ -1761,18 +1594,12 @@ public static class ComposeCompiler
     internal readonly record struct ServerLocalRange(string ServerName, DateTime LocalFrom, DateTime LocalTo, int UtcOffsetMinutes);
 
     /// <summary>
-    /// Every server's clock as stretches of its local time, each with the ONE offset
-    /// <see cref="ServerClock.ToUtc"/> subtracts across it (#4821), in server-name order. A zone gets a new
-    /// stretch at each daylight saving change; a fixed offset gets one stretch.
-    ///
-    /// <para>Each stretch boundary is where <see cref="ServerClock.ToUtc"/> itself changes offset, found by
-    /// stepping a day at a time and halving to the tick, so the stretches reproduce it exactly, including the
-    /// repeated hour (first occurrence) and the skipped hour (read forward by the gap). Stepping a day at a
-    /// time would miss two changes less than a day apart; no zone has them.</para>
-    ///
-    /// <para>The stretches cover <c>[start - 1 day, end + 1 day)</c> of local time. No zone is more than 14
-    /// hours from UTC, so that holds every local time that can land in the window; a row outside it matches
-    /// no stretch and falls back to UTC, which leaves it outside the window as well.</para>
+    /// Every server's clock as stretches of its local time, each with the one offset <see cref="ServerClock.ToUtc"/> subtracts across it (#4821),
+    /// in server-name order. A zone gets a new stretch at each daylight saving change, a fixed offset one stretch.
+    /// <para>Each boundary is found by stepping a day at a time and halving to the tick, so the stretches reproduce the repeated hour (first
+    /// occurrence) and the skipped hour (read forward by the gap). No zone has two changes less than a day apart.</para>
+    /// <para>The stretches cover <c>[start - 1 day, end + 1 day)</c> of local time, since no zone is more than 14 hours from UTC. A row outside
+    /// them matches no stretch and falls back to UTC, which leaves it outside the window too.</para>
     /// </summary>
     internal static IReadOnlyList<ServerLocalRange> ServerLocalRanges(
         IReadOnlyDictionary<string, ServerClock> serverClocks, DateTime startUtc, DateTime endUtc)
@@ -1869,21 +1696,13 @@ public static class ComposeCompiler
             + "        AND " + FactAlias + "." + timeColumn + " < o.local_to\n";
     }
 
-    /// <summary>Compiles one annotation source into its bounded, catalog-only, schema-qualified event query:
-    /// <c>SELECT &lt;ts&gt; AS ts, f.&lt;labelCol&gt; AS label FROM collect.&lt;table&gt; AS f WHERE
-    /// &lt;ts&gt; BETWEEN $1 AND $2 [AND f.server_id = ANY(ARRAY(SELECT ... WHERE server_name = ANY($3)))] ORDER BY ts LIMIT
-    /// &lt;MaxAnnotationEvents&gt;</c>. Every identifier is a catalog constant; every value is bound.
-    ///
-    /// <para><c>&lt;ts&gt;</c> is the bare <c>f.&lt;timeCol&gt;</c> for a UTC source and the de-skewed
-    /// <c>f.&lt;timeCol&gt; - make_interval(mins =&gt; COALESCE(o.utc_offset_minutes, 0))</c> for a
-    /// <see cref="AnnotationClockFrame.ServerLocal"/> one, and the SAME expression both returns and bounds —
-    /// the measure query it decorates buckets on naive-UTC <c>collection_time</c>, so a server-local marker
-    /// would be selected from the wrong slice and drawn at the wrong x-position. <c>o</c> is
-    /// <see cref="ServerLocalRangeJoin"/>: the offset in force at the row's own local time (#4821), where it
-    /// used to be the server's one newest offset, which put a marker from before the last daylight saving
-    /// change an hour off. <c>LEFT JOIN</c> with <c>COALESCE(..., 0)</c> keeps a server whose
-    /// <c>server_properties</c> has not been collected yet: treating its clock as UTC is the same fallback the
-    /// reader-side de-skews take, and it beats dropping the server's markers with no explanation.</para></summary>
+    /// <summary>Compiles one annotation source into its bounded, catalog-only, schema-qualified event query. Every identifier is a catalog
+    /// constant and every value is bound.
+    /// <para><c>&lt;ts&gt;</c> is the bare <c>f.&lt;timeCol&gt;</c> for a UTC source and <c>f.&lt;timeCol&gt; - make_interval(mins =&gt;
+    /// COALESCE(o.utc_offset_minutes, 0))</c> for a <see cref="AnnotationClockFrame.ServerLocal"/> one, in both the returned and the bounded
+    /// expression, because the measure query buckets on naive-UTC <c>collection_time</c>. <c>o</c> is <see cref="ServerLocalRangeJoin"/>, the
+    /// offset in force at the row's own local time (#4821). The <c>LEFT JOIN</c> with <c>COALESCE(..., 0)</c> keeps a server whose
+    /// <c>server_properties</c> is not collected yet and treats its clock as UTC.</para></summary>
     private static ComposeCompiled CompileAnnotation(
         ComposeAnnotationSource source, ComposeRunContext context, IReadOnlyDictionary<string, ServerClock> serverClocks)
     {
@@ -1930,21 +1749,13 @@ public static class ComposeCompiler
         };
     }
 
-    /// <summary>The qualified reference for a dimension column: <c>f.</c> for a fact column; for a
-    /// module-join dimension, the <c>m.</c> column with its NULL misses FOLDED (#2737) — never the bare
-    /// joined column.
-    ///
-    /// <para>The module LEFT JOIN misses every ad-hoc statement, and a bare <c>m.object_name</c> made
-    /// those NULLs the dimension's value: <c>GROUP BY</c> collapsed all ad-hoc SQL into one null-named
-    /// row, <c>neq</c> (<c>&lt;&gt; ALL</c>) silently excluded the whole ad-hoc population, and nothing
-    /// could filter TO it. Folding here — the ONE place both the grouped expression and every filter
-    /// compile through — gives the dimension a never-NULL value with ordinary text semantics for every
-    /// operator: <c>neq 'X'</c> now INCLUDES ad-hoc rows ("everything except X" means the rest of the
-    /// workload, not "every other procedure"), <c>eq/neq AdHocLabel</c> select/exclude the bucket
-    /// explicitly, and LIKE patterns match the label like any other value. The fallback is the
-    /// dimension's own <c>FallbackColumn</c> when declared (<c>statement</c> → per-hash identity), else
-    /// the AdHocLabel sentinel — a compile-time catalog constant emitted as a literal, never a caller
-    /// string.</para></summary>
+    /// <summary>The qualified reference for a dimension column: <c>f.</c> for a fact column, and for a module-join dimension the <c>m.</c> column
+    /// with its NULL misses folded (#2737), never the bare joined column.
+    /// <para>The module LEFT JOIN misses every ad-hoc statement. A bare <c>m.object_name</c> would make those NULLs the dimension's value, so
+    /// <c>GROUP BY</c> collapses ad-hoc SQL into one null-named row, <c>neq</c> (<c>&lt;&gt; ALL</c>) drops the whole ad-hoc population, and
+    /// nothing can filter to it. The fold gives a never-NULL value with ordinary text semantics, so <c>neq 'X'</c> includes ad-hoc rows. The
+    /// fallback is the dimension's <c>FallbackColumn</c> when declared (<c>statement</c> is the per-hash identity), else the AdHocLabel
+    /// sentinel emitted as a literal.</para></summary>
     private static string ColumnRef(ComposeDimension dimension)
     {
         if (!dimension.ViaModuleJoin)
@@ -1970,11 +1781,9 @@ public static class ComposeCompiler
     private static ComposeTimeBucket CoarserBucket(ComposeTimeBucket a, ComposeTimeBucket b) =>
         (ComposeTimeBucket)Math.Max((int)a, (int)b);
 
-    /// <summary>Builds the <c>value</c> expression: the archetype/kind-gated aggregate, cast to double, then
-    /// scaled by the requested unit's conversion factor (a compile-time family constant). Parameterized on
-    /// (measure, aggregate, unit) rather than the whole plan (#1606) so the overlay's <c>value2</c> compiles
-    /// through the SAME expression builder — the two can never drift. Binds ZERO parameters (the percentile
-    /// and unit factors are literals), so a second call cannot shift the $n order.</summary>
+    /// <summary>Builds the <c>value</c> expression: the archetype/kind-gated aggregate, cast to double, scaled by the unit's conversion factor.
+    /// It takes (measure, aggregate, unit) rather than the plan (#1606) so the overlay's <c>value2</c> compiles through the SAME builder. It binds
+    /// ZERO parameters (the percentile and unit factors are literals), so a second call cannot shift the $n order.</summary>
     private static string BuildValueExpr(ComposeMeasure measure, ComposeAggregate aggregate, string unit, ComposeRoute route)
     {
         /* A CAGG route reads the pre-aggregated rollup columns instead of the raw delta (the route gate guarantees
@@ -2046,54 +1855,28 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// The predicate every row's <c>sample_interval_seconds</c> must pass before its delta joins an aggregate
-    /// (#3653, the Compose Cumulative-archetype item; #2234 / #3540 for the contract it enforces). Emitted as
-    /// the aggregate's own <c>FILTER (WHERE …)</c> clause — parameter-free, so it cannot shift the $n order the
-    /// filter clauses bind in.
+    /// The predicate every row's <c>sample_interval_seconds</c> must pass before its delta joins an aggregate (#3653, #2234, #3540). Emitted as the
+    /// aggregate's own <c>FILTER (WHERE ...)</c> clause, parameter-free so it cannot shift the $n order of the filter clauses.
     /// </summary>
     private const string MeasuredDeltaPredicate = "sample_interval_seconds IS DISTINCT FROM 0";
 
     /// <summary>
-    /// The <c>FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0)</c> clause a raw-tier aggregate over a
-    /// per-interval DELTA column carries, or the empty string when the measure is not one.
-    ///
-    /// <para><b>Why a row filter at all.</b> A delta-family collector stores, beside every row's <c>delta_*</c>
-    /// columns, the interval those deltas were measured over — and stores <c>0</c> for a row it could NOT
-    /// difference (first sighting, counter reset, a gap past the delta policy; in practice a service restart),
-    /// with a <c>0</c> delta beside it. That pair is a marker meaning "nothing knowable", not a measurement of
-    /// nothing (the #2234 contract: 0 is the unknowable marker, NULL a pre-upgrade row, <c>n</c> measured).
-    /// <c>SUM(delta)</c> is indifferent to it (adding 0), but <c>AVG(delta)</c> averaged the marker in as a
-    /// measured zero — a per-sample mean dragged toward 0 by every restart in the window — and <c>MIN(delta)</c>
-    /// read 0 at exactly the sample that measured nothing, every time a restart sat inside the window. The
-    /// rest of the read layer already excludes the marker (<c>NULLIF(sample_interval_seconds, 0)</c> in the
-    /// rate reads, <c>IS DISTINCT FROM 0</c> in the file-IO and PG trend aggregates); since V128 all ten
-    /// delta families carry the column, so the Compose compiler can say it once for every delta aggregate.</para>
-    ///
-    /// <para><b>Which measures.</b> Any scalar measure whose aggregated column is a per-interval delta on a
-    /// source that stores the interval: the <see cref="MeasureArchetype.Cumulative"/> measures (their
-    /// <c>DeltaColumn</c> is the delta) and the <see cref="MeasureArchetype.Delta"/> measures that read a
-    /// <c>delta_*</c> column as a first-class measure on the SAME tables (<c>wait_time_delta_ms</c> compiles to
-    /// the very column <c>wait_time_ms</c> does — filtering one and not the other would have two names for one
-    /// column disagree about one row). "Stores the interval" is <see cref="CollectorDeltaCalculator.IsDeltaFamily"/>
-    /// — the collector set the delta calculator stamps, which <c>DeltaFamilyIntervalColumnTests</c> pins carries
-    /// <c>sample_interval_seconds</c> in both directions — rather than a second list here that could drift from
-    /// it. Query Store's <c>qs_executions</c> is a Delta measure on a table OUTSIDE that set (a per-interval
-    /// snapshot with no interval column), so it compiles unfiltered, as it must: naming an absent column fails
-    /// at parse time. Gauges, PerEvent columns, ratios and <c>COUNT(*)</c> are untouched — a gauge read at a
-    /// restart pass is a real reading, and a row is a row.</para>
-    ///
-    /// <para><b>Why the aggregate's FILTER and not the statement's WHERE.</b> One compiled statement aggregates
-    /// its primary measure and its overlay (#1606) over the SAME fact rows, and a Cumulative primary can sit
-    /// beside a Gauge overlay on one table (<c>memory_grant_stats</c>: <c>grant_timeouts</c> beside
-    /// <c>grant_waiters</c>). A WHERE would drop the restart row from BOTH — the gauge's valid reading with the
-    /// delta's marker — and a Gauge primary beside a Cumulative overlay would filter neither. The FILTER clause
-    /// is scoped to the one aggregate whose column the marker poisons, and the RankedTimeSeries rank CTE
-    /// inherits it through the same expression builder, so membership is ranked over measured rows only.</para>
-    ///
-    /// <para><b>Raw tier only.</b> A CAGG route reads pre-aggregated <c>_sum</c>/<c>_min</c>/<c>_max</c> columns
-    /// through <see cref="ComposeCaggValueMapper"/>; the row is gone by then, and excluding the marker from a
-    /// continuous aggregate is the aggregate definition's job (#3653's A6 item: a new aggregate with the
-    /// predicate baked in, because a CAGG cannot be altered in place).</para>
+    /// The <c>FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0)</c> clause a raw-tier aggregate over a per-interval DELTA column carries,
+    /// or the empty string when the measure is not one.
+    /// <para>A delta-family collector stores <c>0</c> as the interval for a row it could not difference (first sighting, counter reset, a gap past
+    /// the delta policy, in practice a restart), with a <c>0</c> delta beside it. That pair means "nothing knowable", not a measured zero (#2234).
+    /// <c>SUM(delta)</c> is indifferent, but <c>AVG</c> would average the marker in as a measured zero and <c>MIN</c> would read 0 at the sample
+    /// that measured nothing. The rate reads and the file-IO and PG trend aggregates already exclude it.</para>
+    /// <para>It applies to the <see cref="MeasureArchetype.Cumulative"/> measures and the <see cref="MeasureArchetype.Delta"/> measures reading a
+    /// <c>delta_*</c> column on the same tables (<c>wait_time_delta_ms</c> compiles to the column <c>wait_time_ms</c> does, so one must not be
+    /// filtered without the other). "Stores the interval" is <see cref="CollectorDeltaCalculator.IsDeltaFamily"/>, pinned by
+    /// <c>DeltaFamilyIntervalColumnTests</c>. Query Store's <c>qs_executions</c> is a Delta measure on a table outside that set, so it compiles
+    /// unfiltered: naming an absent column fails at parse time. Gauges, PerEvent columns, ratios and <c>COUNT(*)</c> are untouched.</para>
+    /// <para>It is the aggregate's FILTER and not the statement's WHERE because one statement aggregates its primary measure and overlay (#1606)
+    /// over the same rows, and a Cumulative primary can sit beside a Gauge overlay on one table (<c>memory_grant_stats</c>). A WHERE would drop
+    /// the restart row from both.</para>
+    /// <para>Raw tier only. A CAGG cannot be altered in place, so its aggregate definition excludes the marker (#3653), read through
+    /// <see cref="ComposeCaggValueMapper"/>.</para>
     /// </summary>
     private static string MeasuredDeltaFilter(ComposeMeasure measure)
     {
@@ -2135,12 +1918,11 @@ public static class ComposeCompiler
     private sealed record StampRelation(IReadOnlyList<StampPartial> Partials, string ThroughParam, string? ScopeSql, string? LedgerScopeSql, bool Fleet = false);
 
     /// <summary>
-    /// Whether this compile reads the Query Store rollup (#5582 part 3), and the combine-form values it reads it with. Null (the
-    /// wide-table text, unchanged) unless ALL of these hold: the run is the Query Store wide route (not a rollup tier, not the
-    /// hourly-raw-edges route, no module join); the runner supplied a <see cref="ComposeRunContext.QueryStoreStampThrough"/> later
-    /// than the wide read's start (the later of the window start and <see cref="ComposeRunContext.QueryStoreWideStart"/>); every
-    /// group and filter column is one the rollup keeps; and every partial the primary measure (and the overlay, if any) needs
-    /// has a rollup column (<paramref name="stampColumns"/>), which also rules out an aggregate that does not decompose.
+    /// Whether this compile reads the Query Store rollup (#5582), and the combine-form values it reads it with. Null (the wide-table text) unless ALL
+    /// hold: the run is the Query Store wide route (not a rollup tier, not hourly-raw-edges, no module join), the runner supplied a
+    /// <see cref="ComposeRunContext.QueryStoreStampThrough"/> later than the wide read's start (the later of the window start and
+    /// <see cref="ComposeRunContext.QueryStoreWideStart"/>), every group and filter column is one the rollup keeps, and every partial the measure
+    /// (and overlay) needs has a rollup column (<paramref name="stampColumns"/>), which rules out an aggregate that does not decompose.
     /// </summary>
     private static StampPlan? TryPlanStamp(PanelPlan plan, ComposeRoute route, ComposeRunContext context, Func<string, string?> stampColumns)
     {
@@ -2196,9 +1978,8 @@ public static class ComposeCompiler
 
     /// <summary>
     /// The route <see cref="Compile"/> reads a panel's fact rows from, before the hourly-raw-edges swap: the router's answer
-    /// (<see cref="ComposeSourceRouter.Resolve"/>), dropped to raw when either value expression cannot be remapped to the rollup's
-    /// columns. One route serves BOTH value expressions: if either cannot remap, the whole panel reads raw (#1606: the overlay AND-gate).
-    /// The runner asks this before it decides how to size a Query Store read (#6807), so it never sizes a table the compile will not read.
+    /// (<see cref="ComposeSourceRouter.Resolve"/>), dropped to raw when either value expression cannot be remapped to the rollup's columns,
+    /// since one route serves both (#1606). The runner asks this before sizing a Query Store read (#6807).
     /// </summary>
     internal static ComposeRoute ResolveFactRoute(
         PanelPlan plan, DateTime nowUtc, DateTime windowStartUtc, RollupAvailability rollups, RollupCoverage coverage)
@@ -2216,12 +1997,10 @@ public static class ComposeCompiler
 
     /// <summary>
     /// Whether arm 1 of a stamp-mode compile reads the fleet rollup (<see cref="QueryStoreComposeStamp.FleetTable"/>, V239, #7146) in place of
-    /// the stamp (the caller has already established that the compile is a stamp plan, so every measure is read from the stamp's partials).
-    /// All of these hold: the store has the table (<see cref="ComposeRunContext.QueryStoreFleetReady"/>); no server scope; no server on the
-    /// raw route; no filter of any kind (server, database, module, tag, hash); and the only grouping column is <c>query_hash</c> or none,
-    /// because the fleet table keeps no server, database or module. The per-hour validity check is in the statement itself
-    /// (<see cref="BuildStampRelation"/>), so it is decided for the hours the read really takes. The two-argument overload (#7285) asks
-    /// the same of the runner's context, so the size guard counts the fleet hours only for a panel whose text really reads the table.
+    /// the stamp (the caller has established a stamp plan). All hold: the store has the table (<see cref="ComposeRunContext.QueryStoreFleetReady"/>),
+    /// no server scope, no server on the raw route, no filter, and at most <c>query_hash</c> as the grouping column, because the fleet table
+    /// keeps no server, database or module. The statement checks each hour's validity (<see cref="BuildStampRelation"/>). The two-argument
+    /// overload (#7285) asks the same of the runner's context, so the size guard counts fleet hours only for a panel that reads the table.
     /// </summary>
     internal static bool ReadsFleetRollup(PanelPlan plan, ComposeRunContext context) =>
         ReadsFleetRollup(plan, context, context.Servers is { Count: > 0 },
@@ -2237,9 +2016,9 @@ public static class ComposeCompiler
         && plan.GroupBy.All(d => string.Equals(d.Column, "query_hash", StringComparison.Ordinal));
 
     /// <summary>
-    /// The second sort of a top-N rank (#7146): the group key columns, ascending, after <c>value DESC NULLS LAST</c>. Without it, several groups that
-    /// tie at the Nth value left the choice of members to the plan, so the fleet path, the stamp path and two runs of the same path could keep
-    /// different members. The names are the select list's own aliases, so the tie-break is the same on every route. Empty when there is no grouping.
+    /// The second sort of a top-N rank (#7146): the group key columns ascending after <c>value DESC NULLS LAST</c>. Without it, groups tied at the Nth
+    /// value left member choice to the plan, so two paths or two runs could keep different members. The names are the select list's own aliases.
+    /// Empty when there is no grouping.
     /// </summary>
     private static string RankTieBreak(PanelPlan plan) =>
         plan.GroupBy.Count == 0 ? string.Empty : ", " + string.Join(", ", plan.GroupBy.Select(d => d.Name));
@@ -2262,21 +2041,18 @@ public static class ComposeCompiler
     };
 
     /// <summary>
-    /// The stamp-mode fact relation (#5582 part 3): ONE FROM item of partial rows with one column list (server_id, the three
-    /// dimensions, collection_time, server_name, then the partial columns), in three <c>UNION ALL</c> arms that together cover
-    /// <c>[wideStart, end]</c> exactly once:
+    /// The stamp-mode fact relation (#5582): one FROM item of partial rows with one column list (server_id, the three dimensions, collection_time,
+    /// server_name, then the partial columns), in three <c>UNION ALL</c> arms that cover <c>[wideStart, end]</c> exactly once:
     /// <list type="number">
-    /// <item><b>rollup</b>: the rollup's rows in <c>[wideStart, $stampThrough)</c> of hours whose (server, hour) was built and has had no
-    /// late write since (<c>built_seq = late_seq</c>, a semi-join on the build ledger);</item>
-    /// <item><b>stale</b>: for each hour of <c>[date_trunc('hour', wideStart), $stampThrough)</c> that has a ledger pair whose build is behind its
-    /// late writes (<c>built_seq IS DISTINCT FROM late_seq</c>), the wide rows of those servers in that hour inside the same bounds, each as
-    /// the partials of the one row (<c>CROSS JOIN LATERAL</c> over the stale hours, with <c>server_id = ANY(...)</c>: the wide table is probed once
-    /// per stale HOUR, not once per pair, #7762). A stale pair no longer ends the rollup at its hour: the rollup arm leaves exactly the stale pairs
-    /// out and this arm reads exactly them, so every row is read once whatever <c>$stampThrough</c> is;</item>
+    /// <item><b>rollup</b>: rollup rows in <c>[wideStart, $stampThrough)</c> for hours whose (server, hour) was built with no late write
+    /// (<c>built_seq = late_seq</c>, a semi-join on the build ledger).</item>
+    /// <item><b>stale</b>: the wide rows, as partials, of each ledger pair in <c>[date_trunc('hour', wideStart), $stampThrough)</c> whose build
+    /// is behind its late writes (<c>built_seq IS DISTINCT FROM late_seq</c>). A <c>CROSS JOIN LATERAL</c> over the stale hours with
+    /// <c>server_id = ANY(...)</c> probes the wide table once per stale hour, not per pair (#7762). The rollup arm leaves out exactly the pairs
+    /// this arm reads, so every row is read once whatever <c>$stampThrough</c> is.</item>
     /// <item><b>tail</b>: the wide rows from <c>$stampThrough</c> (never the window start) through the window end, as partials.</item>
     /// </list>
-    /// Every arm applies the server scope and the pushable dimension filters, over the registry join <c>s</c> and the fact-row alias
-    /// <c>f</c>, so the outer query's own WHERE finds nothing left to remove. The outer query keeps its window predicate as before.
+    /// Every arm applies the server scope and the pushable dimension filters over the registry join <c>s</c> and the fact-row alias <c>f</c>.
     /// </summary>
     private static string BuildStampRelation(
         StampRelation stamp, string wideStartParam, string endParam, IReadOnlyList<string>? dimensionFilters,
@@ -2374,14 +2150,12 @@ public static class ComposeCompiler
     /// (<c>w.execution_count</c>), which the wide arms spell as one row's partial.</summary>
     private sealed record StampPartial(string Column, PartialKind Kind, Func<char, string>? Operand);
 
-    /// <summary>The partial aggregates a single-scan RankedTimeSeries base CTE computes (#5582): each is an aggregate
-    /// over fact columns (<c>SUM(f.execution_count)</c>) under a generated name (<c>p0</c>, <c>p1</c>, ...) the rank and the
-    /// series re-combine with <c>SUM</c>, <c>MIN</c> or <c>MAX</c>. An expression asked for twice is computed once.
-    ///
-    /// <para>In stamp mode (#5582 part 3) the fact rows are already partials, so each is read from its rollup column instead
-    /// (<paramref name="stampColumns"/> names it): the single-scan base CTE combines that column
-    /// (<c>SUM(f.ec_sum)</c>), and the direct form (<paramref name="direct"/>) is referenced as <c>f.ec_sum</c> by the value
-    /// expression itself. A partial with no rollup column sets <see cref="Unmapped"/>.</para></summary>
+    /// <summary>The partial aggregates a single-scan RankedTimeSeries base CTE computes (#5582): each is an aggregate over fact columns
+    /// (<c>SUM(f.execution_count)</c>) under a generated name (<c>p0</c>, <c>p1</c>, ...) the rank and series re-combine with <c>SUM</c>, <c>MIN</c>
+    /// or <c>MAX</c>. An expression asked for twice is computed once.
+    /// <para>In stamp mode the fact rows are already partials, so each is read from its rollup column (<paramref name="stampColumns"/>): the base
+    /// CTE combines it (<c>SUM(f.ec_sum)</c>) and the direct form (<paramref name="direct"/>) is <c>f.ec_sum</c> in the value expression. A partial
+    /// with no rollup column sets <see cref="Unmapped"/>.</para></summary>
     private sealed class PartialColumns
     {
         private readonly Dictionary<string, string> _nameByExpression = new(StringComparer.Ordinal);
@@ -2469,10 +2243,9 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// Whether this RankedTimeSeries compile may use the single-scan shape (#5582): the Query Store WIDE route, a plain
-    /// raw-tier FROM item (no CAGG, no hourly-raw-edges arms), every group a plain fact column (no module join, no trimmed
-    /// history spelling), and no overlay (a RankedTimeSeries panel never carries one; this is a guard, not a feature).
-    /// Everything else compiles today's two-scan text. The plan-level half of the test is <see cref="PlanTakesSingleScan"/>.
+    /// Whether this RankedTimeSeries compile may use the single-scan shape (#5582): the Query Store WIDE route, a plain raw-tier FROM item, every
+    /// group a plain fact column (no module join, no trimmed history spelling), and no overlay (a guard, since such a panel never carries one).
+    /// Everything else compiles the two-scan text. The plan-level half is <see cref="PlanTakesSingleScan"/>.
     /// </summary>
     private static bool CanSingleScan(PanelPlan plan, ComposeRoute route, ComposeRunContext context, double windowBuckets) =>
         context.QueryStoreWideEligible
@@ -2481,24 +2254,15 @@ public static class ComposeCompiler
         && PlanTakesSingleScan(plan, windowBuckets, context.QueryStoreGroupMembers);
 
     /// <summary>
-    /// The plan-level half of <see cref="CanSingleScan"/>, and the half the Query Store read guard asks before any context
-    /// exists (<see cref="RankedTimeSeriesScansFactRowsTwice"/>): a Query Store RankedTimeSeries plan whose single-scan base
-    /// CTE is BOUNDED and whose aggregate decomposes.
-    ///
-    /// <para><b>Why a bound at all (#5582).</b> The base CTE holds one row per (bucket, group). A large production store measured
-    /// 436 bytes of temp file per base row with every fact row its own group (the materialized CTE, the sort or hash spill that
-    /// builds it, and the rank's re-aggregation over it), against the compose session's 1 GB <c>temp_file_limit</c>, where the
-    /// two-scan text writes only what its rank aggregate over the groups spills. So the single scan is taken only when the number of rows is bounded by the plan:
-    /// buckets x groups, with at most <see cref="ComposeLimits.MaxSingleScanBuckets"/> buckets and no group dimension that is
-    /// as large as the fact rows. <c>query_hash</c> is that dimension (one member per statement), and it is the one the
-    /// "top N queries over time" panel groups by, so that panel keeps the two-scan text and the guard counts its second
-    /// scan. <c>database_name</c>, <c>module_name</c> and <c>server</c> are bounded by the fleet's databases, modules and
-    /// servers, and the runner counts them: <paramref name="groupMembers"/> is that count (null: unknown, so two scans).</para>
-    ///
-    /// <para><b>The bound is buckets x members (#5582).</b> A large production store measured 436 bytes of temp file per base row
-    /// (the rig's 150 to 180 was wrong), so 100 buckets x 30,000 module names, 3 million rows, would write about 1.3 GB against the
-    /// 1 GB limit. The single scan is taken only when <c>buckets x members</c> is at most
-    /// <see cref="ComposeLimits.MaxSingleScanBaseRows"/> (about 436 MB), and the bucket cap stays as the series-length bound.</para>
+    /// The plan-level half of <see cref="CanSingleScan"/>, and the half the Query Store read guard asks before any context exists
+    /// (<see cref="RankedTimeSeriesScansFactRowsTwice"/>): a Query Store RankedTimeSeries plan whose single-scan base CTE is bounded and whose
+    /// aggregate decomposes.
+    /// <para>The base CTE holds one row per (bucket, group). A large production store measured 436 bytes of temp file per base row when every
+    /// fact row was its own group, against the compose session's 1 GB <c>temp_file_limit</c>. The single scan is taken only when
+    /// <c>buckets x members</c> is at most <see cref="ComposeLimits.MaxSingleScanBaseRows"/> with at most
+    /// <see cref="ComposeLimits.MaxSingleScanBuckets"/> buckets, and no group dimension is as large as the fact rows (100 buckets x 30,000
+    /// module names would write about 1.3 GB). <c>query_hash</c> is that dimension, so a panel grouping by it keeps the two-scan text and the
+    /// guard counts its second scan. The runner counts the fleet-bounded dimensions: <paramref name="groupMembers"/> (null: unknown, so two scans).</para>
     /// </summary>
     private static bool PlanTakesSingleScan(PanelPlan plan, double windowBuckets, long? groupMembers) =>
         plan.Mode == PanelMode.RankedTimeSeries
@@ -2518,12 +2282,10 @@ public static class ComposeCompiler
     private static readonly string[] s_unboundedGroupColumns = { "query_hash" };
 
     /// <summary>
-    /// Whether a Query Store RankedTimeSeries panel read through the wide table scans the fact rows twice (#5582): the rank and
-    /// the series each read them. The Query Store read guard counts that second scan against the statement timeout, so it asks
-    /// before the context exists, from the plan and the window alone. Any panel that is not a RankedTimeSeries reads them once.
-    /// Exact for a run on the wide route, the only route the guard checks; <see cref="CompileCore"/> takes the same decision.
-    /// <paramref name="groupMembers"/> is the same count the compile reads from <see cref="ComposeRunContext.QueryStoreGroupMembers"/>
-    /// (null: unknown, so two scans), so the guard's limit matches what compiles.
+    /// Whether a Query Store RankedTimeSeries panel read through the wide table scans the fact rows twice (#5582), which the read guard counts
+    /// against the statement timeout. It asks before the context exists, from the plan and the window alone, and is exact for the wide route,
+    /// the only route the guard checks (<see cref="CompileCore"/> takes the same decision). <paramref name="groupMembers"/> is the count the
+    /// compile reads from <see cref="ComposeRunContext.QueryStoreGroupMembers"/> (null: unknown, so two scans).
     /// </summary>
     internal static bool RankedTimeSeriesScansFactRowsTwice(PanelPlan plan, DateTime startUtc, DateTime endUtc, long? groupMembers)
     {
@@ -2546,21 +2308,18 @@ public static class ComposeCompiler
     }
 
     /// <summary>
-    /// <see cref="BuildValueExpr"/> over the base CTE's partial columns (#5582): the same <c>value</c>, built from partials
-    /// that combine exactly, or null when the aggregate does not decompose (the caller then compiles today's two-scan text).
-    /// The partials are computed over the fact rows of one (bucket, group); this expression re-combines them over any
-    /// set of those rows, so the rank (all buckets of a group) and the series (the rows of a bucket) read the same numbers
-    /// the fact-row aggregates did. Exactness, aggregate by aggregate:
+    /// <see cref="BuildValueExpr"/> over the base CTE's partial columns (#5582): the same <c>value</c>, built from partials that combine exactly,
+    /// or null when the aggregate does not decompose (the caller then compiles the two-scan text). The partials are computed over the fact rows
+    /// of one (bucket, group), and this expression re-combines them over any set of those rows, so the rank and the series read the same numbers
+    /// the fact-row aggregates did. Aggregate by aggregate:
     /// <list type="bullet">
     /// <item><c>SUM(bigint)</c> is numeric: a sum of numeric partial sums is the same numeric.</item>
-    /// <item><c>AVG(bigint)</c> is numeric division of the numeric sum by the non-null count. The partials are that sum and
-    /// <c>COUNT(col)</c> (not <c>COUNT(*)</c>: a NULL is not averaged); the combination divides the summed partials in numeric,
-    /// by the same division, and casts to double only at the end. A slice whose column is all NULL has a NULL sum and a zero
-    /// count and drops out; a group with no non-null value is NULL, as <c>AVG</c> is (the <c>NULLIF</c> keeps the zero
-    /// count from dividing).</item>
-    /// <item><c>MIN</c> and <c>MAX</c> of the partial minima and maxima; a NULL partial (every value NULL) is ignored.</item>
-    /// <item>The execution-weighted ratio and total: the per-row product <c>avg * execution_count</c> is summed (numeric) in
-    /// the partial exactly as the fact-row aggregate sums it, then summed again; the cast to double is at the same place.</item>
+    /// <item><c>AVG(bigint)</c> is the numeric sum divided by the non-null count. The partials are that sum and <c>COUNT(col)</c> (not
+    /// <c>COUNT(*)</c>: a NULL is not averaged), divided in numeric and cast to double only at the end. An all-NULL slice drops out, and the
+    /// <c>NULLIF</c> keeps a group with no non-null value NULL, as <c>AVG</c> is.</item>
+    /// <item><c>MIN</c> and <c>MAX</c> of the partial minima and maxima, ignoring a NULL partial.</item>
+    /// <item>The execution-weighted ratio and total: the per-row product <c>avg * execution_count</c> is summed in the partial as the fact-row
+    /// aggregate sums it, then summed again.</item>
     /// <item><c>COUNT(*)</c> is summed. <c>percentile_cont</c> has no partial: null.</item>
     /// </list>
     /// </summary>

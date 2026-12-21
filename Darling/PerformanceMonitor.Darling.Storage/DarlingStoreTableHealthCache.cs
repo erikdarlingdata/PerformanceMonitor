@@ -61,9 +61,9 @@ public enum StoreHealthPart
 }
 
 /// <summary>
-/// #11714: the one wait a call shares across the parts it asks for. The deadline starts when the window is first armed or first waited on, and
-/// every part past <see cref="DarlingStoreTableHealthCache.StaleCap"/> waits for its refresh only until that one deadline, so a call on four parts
-/// waits at most one budget, not four. Made by <see cref="DarlingStoreTableHealthCache.NewStaleWaitWindow"/>.
+/// #11714: the one wait a call shares across the parts it asks for. The deadline starts when the window is first armed or first
+/// waited on, and every part past <see cref="DarlingStoreTableHealthCache.StaleCap"/> waits for its refresh only until that deadline,
+/// so a call on four parts waits one budget, not four. Made by <see cref="DarlingStoreTableHealthCache.NewStaleWaitWindow"/>.
 /// </summary>
 public sealed class StaleWaitWindow
 {
@@ -87,43 +87,35 @@ public sealed class StaleWaitWindow
 }
 
 /// <summary>
-/// #8924: the last answer of each <see cref="DarlingStoreTableHealthReader"/> read, held in process for
-/// <see cref="Lifetime"/>. The table statement and the index statement call a size function for every relation and every
-/// index of the store, chunks included, so each takes 3 to 8 s on a store with a few thousand indexes however few rows
-/// the caller asks for. The catalogs they read move slowly (sizes, statistics, autovacuum counters), so a repeat inside
-/// the lifetime answers from the held rows, and a caller cuts them (top, offset, candidates only, section) afterwards.
+/// #8924: the last answer of each <see cref="DarlingStoreTableHealthReader"/> read, held in process for <see cref="Lifetime"/>.
+/// The table and index statements call a size function for every relation and index, chunks included, so each is slow on a store
+/// with thousands of indexes however few rows the caller asks for. The catalogs move slowly, so a repeat inside the lifetime answers
+/// from the held rows and a caller cuts them (top, offset, candidates only, section) afterwards.
 ///
-/// <para><b>Key.</b> One cache per <see cref="NpgsqlDataSource"/> (<see cref="For"/>): a data source is one store read as
-/// one role, and what a role may see in the catalogs is part of the answer. The MCP tool and the web route each use their
-/// host's data source, and the Viewer holds a cache on its data service.</para>
+/// <para>Key: one cache per <see cref="NpgsqlDataSource"/> (<see cref="For"/>), because what a role may see in the catalogs is part of
+/// the answer. The MCP tool and the web route use their host's data source, and the Viewer holds a cache on its data service.</para>
 ///
-/// <para><b>Single flight (#9224).</b> A part is never read twice at once: a call that arrives while a read of that part is
-/// running waits for that read instead of starting another, the read runs under no caller's token (each statement is still
-/// bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/>), and a caller's own token ends only its wait. A part
-/// that has never been read, or whose first read failed or ran past its limit, holds nothing, so the call reads the store
-/// inline, and the next call after a failure reads it again.</para>
+/// <para>Single flight (#9224): a call that arrives while a read of a part is running waits for it instead of starting another. The
+/// read runs under no caller's token (each statement is bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/>), and a caller's
+/// token ends only its wait. A part never read, or whose first read failed or ran past its limit, holds nothing, so the call reads
+/// inline and the next call after a failure reads again.</para>
 ///
-/// <para><b>Lifetime.</b> Five minutes, the lifetime of the other held reads whose figures move slowly
-/// (<c>ReadAdmission.FleetCachedRoutes</c>, <c>ReadAdmission.ServerHeldRoutes</c>, the Viewer's store size). It is counted
-/// from the moment the read finished, not from a wall-clock bucket, so a read of several seconds is held for the full
-/// five minutes after it.</para>
+/// <para>Lifetime: five minutes, as the other held reads whose figures move slowly (<c>ReadAdmission.FleetCachedRoutes</c>,
+/// <c>ReadAdmission.ServerHeldRoutes</c>, the Viewer's store size), counted from when the read finished.</para>
 ///
-/// <para><b>Held first, refreshed behind (#9224).</b> A cold pass takes 8 to 13 s on a store with thousands of chunks (the
-/// size work is per relation), more than a caller should wait however it is trimmed. So a part already held is never waited
-/// for: past <see cref="Lifetime"/> the call gets the held part at once, with its own <see cref="StoreHealthRead{T}.ReadAtUtc"/>,
-/// and starts ONE read behind it. At most one refresh starts per part per <see cref="Lifetime"/>, counted from the last
-/// attempt, so a refresh that failed (the held part is kept and <see cref="OnReadFailed"/> says so once) is tried again by the first
-/// call a <see cref="Lifetime"/> after it. <see cref="WarmAsync"/> takes the first pass of every part when the service starts, so a
-/// part is normally held before anyone asks. <c>fresh</c> still drops the held part and waits for a new read.</para>
+/// <para>Held first, refreshed behind (#9224): a cold pass takes seconds on a store with thousands of chunks, more than a caller should
+/// wait. So a held part is never waited for: past <see cref="Lifetime"/> the call gets it at once, with its own
+/// <see cref="StoreHealthRead{T}.ReadAtUtc"/>, and starts ONE read behind it. At most one refresh starts per part per
+/// <see cref="Lifetime"/>, counted from the last attempt, so a failed refresh (the held part is kept and <see cref="OnReadFailed"/> says so
+/// once) is retried by the first call a <see cref="Lifetime"/> after it. <see cref="WarmAsync"/> takes the first pass of every part at
+/// service start. <c>fresh</c> drops the held part and waits for a new read.</para>
 ///
-/// <para><b>Cap on a held part (#11714).</b> With no call for a long time the held part is as old as the quiet spell, and the first call
-/// after it would answer with that. A caller that passes <c>waitWhenOverCap</c> (the MCP tool and the web route) is held to
-/// <see cref="StaleCap"/> instead: a part older than that is not answered at once. The call starts the one refresh (or joins the one
-/// running) and waits for it. The wait is ONE <see cref="DefaultStaleWaitBudget"/> for the whole call (a <see cref="StaleWaitWindow"/>), however
-/// many parts it asks for: the tool starts every part's refresh (<see cref="StartStaleRefresh"/>) before it waits on any, so four parts past
-/// the cap wait together, not one after another. A refresh that finishes inside the window answers its part. A refresh that runs past it, or
-/// fails, or is not started because one failed less than a <see cref="Lifetime"/> ago, leaves the part held, with <see cref="StoreHealthRead{T}.StaleWait"/>
-/// saying which, and the caller sees its age past the cap. A part within the cap behaves exactly as above.</para>
+/// <para>Cap on a held part (#11714): after a long quiet spell the held part is as old as the spell. A caller that passes
+/// <c>waitWhenOverCap</c> (the MCP tool and the web route) is held to <see cref="StaleCap"/>: an older part is not answered at once. The
+/// call starts the one refresh (or joins the one running) and waits for it, for ONE <see cref="DefaultStaleWaitBudget"/> for the whole
+/// call (a <see cref="StaleWaitWindow"/>), because the tool starts every part's refresh (<see cref="StartStaleRefresh"/>) before it waits
+/// on any. A refresh that runs past the window, fails, or is not started because one failed less than a <see cref="Lifetime"/> ago
+/// leaves the part held, with <see cref="StoreHealthRead{T}.StaleWait"/> saying which.</para>
 /// </summary>
 public sealed class DarlingStoreTableHealthCache
 {
@@ -170,10 +162,10 @@ public sealed class DarlingStoreTableHealthCache
     }
 
     /// <summary>
-    /// #11714: starts the refresh of <paramref name="part"/> when it is held and past <see cref="StaleCap"/> (under the same once-per-<see cref="Lifetime"/>
-    /// rule as a call that waits, and joining the one running), and starts <paramref name="window"/>'s deadline. It waits for nothing and starts
-    /// nothing for a part that is held within the cap or not held. A call on several parts runs this for each before it waits on any, so their
-    /// refreshes run together and share the one deadline.
+    /// #11714: starts the refresh of <paramref name="part"/> when it is held and past <see cref="StaleCap"/> (under the same
+    /// once-per-<see cref="Lifetime"/> rule as a call that waits, joining the one running), and starts <paramref name="window"/>'s deadline.
+    /// Starts nothing for a part held within the cap or not held. A call on several parts runs this for each before it waits on any, so
+    /// the refreshes run together and share the one deadline.
     /// </summary>
     public void StartStaleRefresh(StoreHealthPart part, NpgsqlDataSource postgres, StaleWaitWindow window)
     {
@@ -200,10 +192,10 @@ public sealed class DarlingStoreTableHealthCache
     public Action<string, Exception>? OnReadFailed { get; set; }
 
     /// <summary>
-    /// #9374: told once for each size pass that finished under a tables or indexes read of this cache (a warm, a refresh or a fresh read), with the
-    /// data source it ran on and the pass. The service writes the pass to the store here (<see cref="StoreRelationSizesStore.WriteAsync"/>), so the
-    /// store sees no size pass of its own. Writes run one at a time in the background and never delay or fail the read that took the pass: a failed
-    /// write is reported to <see cref="OnReadFailed"/> as "relation sizes write". A pass shared by the tables read and the indexes read is told once.
+    /// #9374: told once for each size pass that finished under a tables or indexes read of this cache (a warm, a refresh or a fresh read),
+    /// with the data source and the pass. The service writes the pass to the store here (<see cref="StoreRelationSizesStore.WriteAsync"/>).
+    /// Writes run one at a time in the background and never delay or fail the read: a failed write is reported to
+    /// <see cref="OnReadFailed"/> as "relation sizes write". A pass shared by the tables and indexes reads is told once.
     /// </summary>
     public Func<NpgsqlDataSource, MeasuredSizePass, CancellationToken, Task>? OnSizesMeasured { get; set; }
 
@@ -289,9 +281,9 @@ public sealed class DarlingStoreTableHealthCache
     }
 
     /// <summary>
-    /// #9374: takes one pass through this cache when it holds no tables read newer than <paramref name="cadence"/>, so the pass stays in the one
-    /// place a pass happens and <see cref="OnSizesMeasured"/> writes it. A held read inside the cadence is reused and no pass runs. Returns whether it
-    /// ran a pass. The pass is the tables read, dropped first (<c>fresh</c>) so it is new whatever <see cref="Lifetime"/> says.
+    /// #9374: takes one pass through this cache when it holds no tables read newer than <paramref name="cadence"/>, so the pass stays in
+    /// one place and <see cref="OnSizesMeasured"/> writes it. Returns whether it ran a pass. The pass is the tables read, dropped first
+    /// (<c>fresh</c>) so it is new whatever <see cref="Lifetime"/> says.
     /// </summary>
     public async Task<bool> RunDueSizePassAsync(NpgsqlDataSource postgres, TimeSpan cadence, CancellationToken cancellationToken = default)
     {

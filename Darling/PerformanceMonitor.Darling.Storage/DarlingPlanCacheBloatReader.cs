@@ -20,17 +20,14 @@ public sealed record PlanCacheGroupRow(
     int SingleUsePlans, int SingleUseSizeMb, int MultiUsePlans, int MultiUseSizeMb, decimal AvgUseCount);
 
 /// <summary>
-/// The plan-cache composition read the web's <c>get_plan_cache_bloat</c> endpoint (the MCP tool) and the Viewer's
-/// Plan Cache by Type grid share (#6388), moved here from the Service project's <c>DarlingPlanCacheSchedulerReader</c>
-/// unchanged except that the command deadline is passed in.
+/// The plan-cache composition read shared by the web's <c>get_plan_cache_bloat</c> endpoint (the MCP tool) and the Viewer's Plan Cache by
+/// Type grid (#6388).
 /// </summary>
 public static class DarlingPlanCacheBloatReader
 {
     /// <summary>
-    /// Every (cacheobjtype, objtype) group at the latest collection in the window — the Dashboard's
-    /// <c>get_plan_cache_bloat</c> composition, ordered by cache size. The group cardinality is small
-    /// (cacheobjtype × objtype), so the read is uncapped and the tool sums it for the exact summary strip.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// Every (cacheobjtype, objtype) group at the latest collection in the window, ordered by cache size. The group cardinality is small, so
+    /// the read is uncapped and the tool sums it for the exact summary strip. $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public const string Sql = """
         WITH latest AS

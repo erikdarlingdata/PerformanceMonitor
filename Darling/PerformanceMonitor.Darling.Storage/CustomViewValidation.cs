@@ -18,12 +18,11 @@ namespace PerformanceMonitor.Darling.Storage;
 public sealed record ReadPanelParam(string Name, bool Required);
 
 /// <summary>
-/// Custom Views definition validation (#1563, #2733): the authority a stored view or notebook definition passes before any
-/// write. In Storage so the web, the MCP tools and the Viewer share one copy (#6390 S2b-B); the Service's
-/// <c>DarlingWebEndpoints</c> keeps forwarders. A v1 read panel names a read, checked against <see cref="KnownReadNames"/>
-/// (a test pins it equal to the Service's read dispatch keys, so a new read cannot be missed); its parameters are checked
-/// against whatever the caller's <c>readParams</c> returns for that read (the Service passes its hand-authored catalog; the Viewer,
-/// which has no catalog, uses <see cref="KnownReadParams"/> through the one-argument <see cref="ValidateDefinition(string?)"/>, #6390 S5).
+/// Custom Views definition validation (#1563, #2733): the authority a stored view or notebook definition passes before any write. In
+/// Storage so the web, the MCP tools and the Viewer share one copy (#6390 S2b-B). A v1 read panel names a read, checked against
+/// <see cref="KnownReadNames"/> (a test pins it equal to the Service's read dispatch keys). Its parameters are checked against what the
+/// caller's <c>readParams</c> returns (the Service passes its catalog, the Viewer <see cref="KnownReadParams"/> through
+/// <see cref="ValidateDefinition(string?)"/>, #6390 S5).
 /// </summary>
 public static partial class CustomViewValidation
 {
@@ -331,11 +330,9 @@ public static partial class CustomViewValidation
     /// <summary>The two keys that decide a panel's mode, for the near-miss suggestion when both are absent.</summary>
     private static readonly string[] s_panelModeKeys = { "read", "source" };
 
-    /// <summary>Strict-key check (#2733) for the root objects BOTH view kinds share — each declared variable
-    /// (against <see cref="ComposeSpec.VariableKeys"/>) and the <c>range</c> (against
-    /// <see cref="ComposeSpec.RangeKeys"/>). Runs AFTER the ComposeSpec parsers accepted them, so structural
-    /// errors keep their existing messages and this only ever names a genuinely stray key. Returns the first
-    /// stray-key error, or null.</summary>
+    /// <summary>Strict-key check (#2733) for the root objects both view kinds share: each declared variable
+    /// (<see cref="ComposeSpec.VariableKeys"/>) and the <c>range</c> (<see cref="ComposeSpec.RangeKeys"/>). Runs after the ComposeSpec
+    /// parsers accepted them, so structural errors keep their messages. Returns the first stray-key error, or null.</summary>
     private static string? UnknownSharedRootKeyError(JsonObject rootObject)
     {
         if (rootObject["variables"] is JsonArray variableArray)
@@ -373,32 +370,19 @@ public static partial class CustomViewValidation
     }
 
     /// <summary>
-    /// PURE structural validation of a stored view definition — the authority the POST/PUT routes run before any
-    /// write (400 on failure, naming the offending panel/cell). After the shared preamble (size cap, JSON parse,
-    /// object check) it dispatches on the view <b>kind</b>: a <c>"kind":"notebook"</c> definition routes to
-    /// <see cref="ValidateNotebookDefinition"/> (design D7); everything else (no <c>kind</c>, or
-    /// <c>"kind":"dashboard"</c>) is a DASHBOARD, validated below unchanged.
-    ///
-    /// <para><b>Dashboard.</b> Requires a JSON object with a non-empty <c>panels</c> array (size- and
-    /// count-capped) and validates the view-level <c>variables</c> (§2b) + <c>range</c>. Each panel is EITHER a v2
-    /// COMPOSED panel (names a <c>source</c>) — cross-checked against the measure catalog + the declared variables
-    /// by <see cref="ComposeSpec.TryParsePanel"/>, the same authority the compile-run path uses, so a stored
-    /// composed panel can always compile — or a v1 READ panel (names a <c>read</c> on the
-    /// <c>BuildReadDispatch</c> allowlist with a <c>viz</c> in <see cref="KnownViz"/>); the two coexist and
-    /// are dispatched per panel. A <c>span</c> of 1 or 2 and any series <c>color</c> (a <c>#rrggbb</c> hex) are
-    /// validated for both modes. Raw <c>path</c>-mode is REJECTED — a definition must stay on the allowlists,
-    /// never name an arbitrary endpoint path.</para>
-    ///
-    /// <para><b>Unknown keys are errors (#2733), on the WRITE path only.</b> The compose parser positive-reads
-    /// known keys and defaults every optional one on absence, so before this a typo'd key ("filter", "Filters")
-    /// validated <c>{valid:true}</c> and stored a syntactically-valid DIFFERENT panel — a dropped filter
-    /// silently widening the query. This validator (the authority behind validate/create/update on both the
-    /// web and MCP surfaces) now rejects any key outside the known sets at every level it owns — the
-    /// definition root, each composed panel (+ its filters/overlay/viz object), each notebook cell — naming
-    /// the stray key and suggesting the near-miss. The READ/RUN path is deliberately untouched: a definition
-    /// stored before the strictness existed keeps loading, rendering, and running; it meets the strict check
-    /// only when someone next edits it. v1 READ panels keep their open presentation vocabulary — see the note
-    /// on the key sets above.</para>
+    /// Structural validation of a stored view definition, the authority the POST/PUT routes run before any write (400 on failure, naming
+    /// the offending panel or cell). After the shared preamble (size cap, JSON parse, object check) it dispatches on <b>kind</b>:
+    /// <c>"kind":"notebook"</c> goes to <see cref="ValidateNotebookDefinition"/>, anything else is a dashboard.
+    /// <para>A dashboard needs a non-empty, size- and count-capped <c>panels</c> array and valid <c>variables</c> and <c>range</c>. Each
+    /// panel is a v2 composed panel (names a <c>source</c>, cross-checked by <see cref="ComposeSpec.TryParsePanel"/>, the compile-run
+    /// authority, so a stored panel can always compile) or a v1 read panel (a <c>read</c> on the <c>BuildReadDispatch</c> allowlist with a
+    /// <c>viz</c> in <see cref="KnownViz"/>). A <c>span</c> of 1 or 2 and any series <c>color</c> (a <c>#rrggbb</c> hex) are validated for
+    /// both. Raw <c>path</c>-mode is rejected: a definition must stay on the allowlists.</para>
+    /// <para>Unknown keys are errors (#2733), on the WRITE path only. The compose parser defaults every optional key on absence, so a
+    /// typo'd key ("filter") would validate and store a different panel, a dropped filter silently widening the query. Any key outside
+    /// the known sets at the definition root, each composed panel (and its filters, overlay, viz) and each notebook cell is rejected, naming
+    /// the key and the near-miss. The READ/RUN path is untouched: a definition stored before the strictness keeps loading and running, and
+    /// meets the strict check only when next edited. v1 read panels keep their open presentation vocabulary.</para>
     /// </summary>
     public static DefinitionValidation ValidateDefinition(string? definitionJson) =>
         ValidateDefinition(definitionJson, ReadParams);
@@ -600,13 +584,10 @@ public static partial class CustomViewValidation
 
     /// <summary>
     /// #7565: a composed panel that charts <c>perfmon_value</c> for a cumulative counter draws a line that only climbs.
-    /// <c>perfmon_stats.cntr_value</c> is SQL Server's own number, which for a counter whose name ends in <c>/sec</c> is
-    /// the running total since startup, so an average of it is not a rate. The panel saves and runs, so this is a
-    /// warning, not an error, and it names the measure that charts the rate (<c>perfmon_value_per_second</c>, SUM of the
-    /// stored delta over SUM of the stored interval seconds). Fires when the panel (or its overlay) uses
-    /// <c>perfmon_value</c> and either names a counter ending in <c>/sec</c> (an exact name, or a LIKE pattern for one) or
-    /// filters on no counter at all, so every counter is in play. A counter filter bound to a view variable cannot be
-    /// read here and stays quiet.
+    /// <c>perfmon_stats.cntr_value</c> for a counter ending in <c>/sec</c> is the running total since startup, so an average of it is not a
+    /// rate. The panel saves and runs, so this is a warning that names the rate measure (<c>perfmon_value_per_second</c>). Fires when the
+    /// panel (or its overlay) uses <c>perfmon_value</c> and either names a counter ending in <c>/sec</c> (exact or LIKE) or filters on no
+    /// counter. A counter filter bound to a view variable cannot be read here and stays quiet.
     /// </summary>
     internal static void AddCumulativePerfmonWarnings(List<string> warnings, PanelPlan plan, string where)
     {
@@ -702,14 +683,10 @@ public static partial class CustomViewValidation
     };
 
     /// <summary>
-    /// PURE structural validation of a v1 READ panel spec (<c>{read, params, viz}</c>) — the SAME rules a
-    /// dashboard read panel is checked against, shared here so a notebook <c>read</c> cell (design D7, #4222)
-    /// runs through one authority instead of a second copy that would decay. Checks, in order: <c>read</c> names
-    /// an entry on the <see cref="KnownReadNames"/> allowlist (<c>BuildReadDispatch</c>); <c>viz</c> is present
-    /// and in <see cref="KnownViz"/>; every key inside <c>params</c> is a declared <see cref="ReadPanelParam"/> for
-    /// that read; every REQUIRED param for that read is present in <c>params</c> with a non-null, non-empty value.
-    /// Returns the first caller-facing error (already prefixed with <paramref name="label"/>, e.g. "panel 0" or
-    /// "cell 2 (read)"), or null when the spec is valid.
+    /// Structural validation of a v1 READ panel spec (<c>{read, params, viz}</c>), shared so a notebook <c>read</c> cell (#4222) runs
+    /// through one authority. Checks, in order: <c>read</c> is on the <see cref="KnownReadNames"/> allowlist, <c>viz</c> is in
+    /// <see cref="KnownViz"/>, every key in <c>params</c> is a declared <see cref="ReadPanelParam"/> for that read, and every required
+    /// param is present and non-empty. Returns the first error (prefixed with <paramref name="label"/>, e.g. "panel 0"), or null.
     /// </summary>
     private static string? ValidateReadPanelSpec(JsonObject spec, string read, Func<string, IReadOnlyList<ReadPanelParam>?> readParams, string label)
     {
@@ -777,26 +754,18 @@ public static partial class CustomViewValidation
     }
 
     /// <summary>
-    /// PURE structural validation of a NOTEBOOK definition (design D7) — the <c>"kind":"notebook"</c> arm of
-    /// <see cref="ValidateDefinition"/> (the shared preamble — size cap, JSON parse, object check — already ran).
-    /// A notebook is a view kind stored in the SAME <c>config.custom_views</c> table as a dashboard, distinguished
-    /// by its top-level <c>"kind":"notebook"</c> and a <c>cells</c> array in place of <c>panels</c>. Requires a
-    /// non-empty <c>cells</c> array (count-capped at <see cref="MaxNotebookCells"/>) and validates the view-level
-    /// <c>variables</c> (§2b) + <c>range</c> through the SAME <see cref="ComposeSpec"/> authorities a dashboard
-    /// routes through. Each cell is validated by its <c>type</c>:
+    /// Structural validation of a NOTEBOOK definition, the <c>"kind":"notebook"</c> arm of <see cref="ValidateDefinition"/> (the shared
+    /// preamble already ran). A notebook is stored in the same <c>config.custom_views</c> table, with a <c>cells</c> array in place of
+    /// <c>panels</c>. Requires a non-empty <c>cells</c> array (capped at <see cref="MaxNotebookCells"/>) and validates <c>variables</c> and
+    /// <c>range</c> through the same <see cref="ComposeSpec"/> authorities. Each cell is validated by its <c>type</c>:
     /// <list type="bullet">
-    /// <item><c>markdown</c> — must carry a string <c>text</c> within <see cref="MaxMarkdownCellBytes"/> (UTF-8).</item>
-    /// <item><c>panel</c> — a v2 COMPOSED panel validated by <see cref="ComposeSpec.TryParsePanel"/> against the
-    /// notebook's declared variables (the EXACT authority a dashboard's composed panel routes through), so a
-    /// notebook panel cell carries all the v2 safety — catalog-resolved identifiers, bound values, caps — and can
-    /// always compile. It may also carry its own <c>range</c> (#2735) — relative <c>{hours}</c> or absolute
-    /// <c>{windowStart, windowEnd}</c> — pinning that cell's window over the view scope (absent = inherit),
-    /// validated by <see cref="ComposeSpec.ParseRange"/> so a stored pin is always a runnable window.</item>
+    /// <item><c>markdown</c>: a string <c>text</c> within <see cref="MaxMarkdownCellBytes"/> (UTF-8).</item>
+    /// <item><c>panel</c>: a v2 composed panel validated by <see cref="ComposeSpec.TryParsePanel"/> against the notebook's variables, so it
+    /// can always compile. It may carry its own <c>range</c> (#2735), relative <c>{hours}</c> or absolute <c>{windowStart, windowEnd}</c>,
+    /// validated by <see cref="ComposeSpec.ParseRange"/> (absent inherits the view scope).</item>
     /// </list>
-    /// An unknown cell <c>type</c>, a missing/oversize markdown <c>text</c>, an invalid panel cell, or an over-cap
-    /// cell count is rejected (400), naming the offending cell by index. Unknown KEYS are errors too (#2733) —
-    /// at the notebook root, on every cell, and inside a panel cell's filters/overlay — with a did-you-mean;
-    /// see the strict-keys paragraph on <see cref="ValidateDefinition"/> for the write/read split.
+    /// An unknown cell <c>type</c>, a bad markdown <c>text</c>, an invalid panel cell or an over-cap cell count is rejected (400), naming
+    /// the cell by index. Unknown keys are errors too (#2733), see <see cref="ValidateDefinition"/> for the write/read split.
     /// </summary>
     public static DefinitionValidation ValidateNotebookDefinition(JsonObject rootObject, Func<string, IReadOnlyList<ReadPanelParam>?> readParams)
     {
@@ -982,11 +951,9 @@ public static partial class CustomViewValidation
         return DefinitionValidation.ValidWith(warnings);
     }
 
-    /// <summary>PURE: whether a series color is a <c>#rrggbb</c> hex literal (case-insensitive) — the ONLY form a
-    /// stored color may take (mirrors the renderer's <c>normalizeColor</c> and the composer's <c>&lt;input
-    /// type=color&gt;</c>). A named color, a short <c>#abc</c>, a CSS <c>url(...)</c> function, or a non-string
-    /// value are all rejected; a color that is ABSENT (or JSON null) is never passed here — the caller leaves it
-    /// as-is (the renderer falls back to the palette).</summary>
+    /// <summary>Whether a series color is a <c>#rrggbb</c> hex literal (case-insensitive), the only form a stored color may take (mirrors
+    /// the renderer's <c>normalizeColor</c>). A named color, a short <c>#abc</c>, a CSS <c>url(...)</c> or a non-string value is rejected.
+    /// An absent (or JSON null) color is never passed here.</summary>
     public static bool IsHexColor(string? color)
     {
         if (color is null || color.Length != 7 || color[0] != '#')
