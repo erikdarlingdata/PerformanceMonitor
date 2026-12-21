@@ -15,10 +15,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12277: the ranking and overlap decisions behind <c>get_pg_index_candidates</c>, over rows already read from the store (no SQL here). A candidate is a table and the
-/// key columns an index could lead with. Two sources feed it, the sampled single-column predicates of <c>pg_qualstats</c> and the foreign keys that have no supporting index.
-/// The same table and columns from both sources are one candidate that names both. Each candidate is compared with the stored btree indexes of its table, and carries the
-/// table's write rate. A figure the store does not have is null, never 0, and the statement is a suggestion that is never run.
+/// #12277: the ranking and overlap decisions behind <c>get_pg_index_candidates</c>, over rows already read from the store (no SQL here). A
+/// candidate is a table and the key columns an index could lead with, from the sampled single-column predicates of <c>pg_qualstats</c> and the
+/// foreign keys with no supporting index. The same table and columns from both sources are one candidate naming both. Each is compared with the
+/// stored btree indexes of its table and carries the table's write rate. A figure the store does not have is null, never 0, and the statement is a
+/// suggestion that is never run.
 /// </summary>
 public static class PgIndexCandidates
 {
@@ -178,9 +179,10 @@ public static class PgIndexCandidates
     }
 
     /// <summary>
-    /// How the candidate's key columns relate to the stored indexes of its table. <c>same</c>: an index with exactly these key columns. <c>covered_by</c>: the candidate is a leading prefix
-    /// of a wider index. <c>covers</c>: an existing index is a leading prefix of the candidate. Only valid, non-partial, non-expression btree indexes count. A table with no stored index
-    /// row is <c>unknown</c>, since an index under 64 kB is not stored.
+    /// How the candidate's key columns relate to the stored indexes of its table. <c>same</c>: an index with exactly these key columns.
+    /// <c>covered_by</c>: the candidate is a leading prefix of a wider index. <c>covers</c>: an existing index is a leading prefix of the
+    /// candidate. Only valid, non-partial, non-expression btree indexes count. A table with no stored index row is <c>unknown</c>, since an
+    /// index under 64 kB is not stored.
     /// </summary>
     internal static Overlap OverlapOf(IReadOnlyList<string> columns, List<DarlingPgIndexCandidateReader.ExistingIndexRow>? indexes)
     {

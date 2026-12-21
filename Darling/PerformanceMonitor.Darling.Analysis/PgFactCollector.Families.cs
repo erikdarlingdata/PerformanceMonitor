@@ -18,32 +18,25 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgFactCollector
 {
     /// <summary>
-    /// The most family reads one pass runs at once (#9149), and the slots of the gate they run under. Each read opens
-    /// its own pooled connection. #9879: the anomaly read an on-demand pass runs beside the families, and every detector
-    /// it runs at once, holds one of the same slots and one connection, and the I/O detector holds a second connection
-    /// while it computes its write-latency baseline on a cache miss. So one pass holds at most this many connections
-    /// and one more at once, which is 7 at this width.
+    /// The most family reads one pass runs at once (#9149), and the gate's slots. Each read opens its own pooled connection.
+    /// #9879: the anomaly read and its detectors hold slots of the same gate, and the I/O detector holds a second connection
+    /// for its write-latency baseline on a cache miss, so a pass holds one connection more than this at once.
     ///
-    /// <para>#10446: the width is 6 so the families that queue late finish inside the per-pass budget. The MCP host
-    /// reads through its own pool of 24 (the collectors use another), so 3 one-window passes (<c>analyze_server</c> and
-    /// <c>get_analysis_facts</c>) fit in it at once. A comparison reads two windows at once and runs each at
-    /// <see cref="ComparisonFamilyParallelism"/>. A pass that asks for more than this gets this.</para>
+    /// <para>#10446: the MCP host reads through its own pool of 24 (the collectors use another), so 3 one-window passes fit.
+    /// A comparison runs each window at <see cref="ComparisonFamilyParallelism"/>. A pass that asks for more gets this.</para>
     /// </summary>
     internal const int MaxFamilyParallelism = 6;
 
     /// <summary>
-    /// #10446: the most family reads each window of a period comparison runs at once. A comparison reads both windows at
-    /// once from the MCP host's pool of 24, so one comparison holds 8 family connections for the two windows, plus one
-    /// baseline lookup per baselined metric beside them (<see cref="ComparisonBanding.BaselinedMetricsFor"/>): 12 in
-    /// all on a SQL Server target and 15 on a PostgreSQL target. It sits under <see cref="MaxFamilyParallelism"/>,
-    /// which the family gate clamps to.
+    /// #10446: the most family reads each window of a period comparison runs at once. A comparison reads both windows from the MCP
+    /// host's pool of 24, plus one baseline lookup per baselined metric (<see cref="ComparisonBanding.BaselinedMetricsFor"/>).
+    /// It sits under <see cref="MaxFamilyParallelism"/>, which the family gate clamps to.
     /// </summary>
     internal const int ComparisonFamilyParallelism = 4;
 
     /// <summary>
     /// #11356: the order an on-demand pass queues its families for the gate under a family deadline. A lower tier takes
-    /// the gate's slots before a higher one, each tier in list order. Only the start order moves: the reply keeps list
-    /// order, because the merge is by index.
+    /// the gate's slots first, each tier in list order. Only the start order moves: the reply keeps list order (the merge is by index).
     /// </summary>
     internal enum FamilyStartTier
     {
@@ -71,13 +64,9 @@ public sealed partial class PgFactCollector
     }
 
     /// <summary>
-    /// #11356 (and #9879 before it): the start tier of every family <see cref="CollectFactsAsync"/> runs, by collect method
-    /// name. #9879 queued seven history-heavy families after the cheap ones with a flag. The busiest stores then showed that
-    /// the flag left the families the scorer needs most (procedure statistics sat behind the performance counters and the plan
-    /// cache) without a slot, because the anomaly read holds one of the gate's slots and five slots are left for the families,
-    /// and the plan regression read held one to the deadline. A family listed here is in exactly one tier. One missing from
-    /// the table starts with the cheap ones, and <c>AnalyzeServerFamilyStartTierTests</c> fails for it, so a new family gets
-    /// a tier when it is added.
+    /// #11356 (and #9879): the start tier of every family <see cref="CollectFactsAsync"/> runs, by collect method name. A family
+    /// is in exactly one tier. One missing from the table starts with the cheap ones, and <c>AnalyzeServerFamilyStartTierTests</c>
+    /// fails for it, so a new family gets a tier when it is added.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, FamilyStartTier> FamilyStartTiers = new Dictionary<string, FamilyStartTier>
     {
@@ -125,52 +114,34 @@ public sealed partial class PgFactCollector
         FamilyStartTiers.TryGetValue(family.Method.Name, out var tier) ? tier : FamilyStartTier.Cheap;
 
     /// <summary>
-    /// Runs the family reads after the coverage stamp, and appends their facts to <paramref name="facts"/> in the order
-    /// the families are listed, whatever order they finish in (#9149). <c>analyze_server</c> with an anchor ran about 146
-    /// statements one after another, none of them slow alone, so against a store a network away the wait was the sum of
-    /// the round trips. The families do not read each other's facts: each only adds its own, and the context state they
-    /// write that a later step reads (the PLAN_REGRESSION candidates, the plan-advisory plans) is read by the drill-down
-    /// after collection ends.
+    /// Runs the family reads after the coverage stamp and appends their facts to <paramref name="facts"/> in list order, whatever
+    /// order they finish in (#9149). The families do not read each other's facts, and the context state they write that a later
+    /// step reads (the PLAN_REGRESSION candidates, the plan-advisory plans) is read by the drill-down after collection ends.
     ///
-    /// <para>With <see cref="AnalysisContext.FamilyParallelism"/> at 1 this is the loop it replaced, byte for byte: each
-    /// family runs against the shared list in turn. Above 1, each family gets its own list and its own failure buffer,
-    /// which are merged in family order. If a family throws (only a stop from the pass's own token gets out of one), the
-    /// pass waits for the families already running, then rethrows the failure of the earliest family in the list, as the
-    /// serial loop would have, and starts no family it has not started yet.</para>
+    /// <para>With <see cref="AnalysisContext.FamilyParallelism"/> at 1 each family runs against the shared list in turn. Above 1,
+    /// each gets its own list and failure buffer, merged in family order. If a family throws (only a stop from the pass's own token
+    /// gets out of one), the pass waits for the running families, rethrows the earliest failure in list order, and starts no more.</para>
     ///
-    /// <para>#9879: when the context carries a <see cref="AnalysisContext.FamilyDeadline"/>, a family
-    /// <paramref name="underDeadline"/> names (by default every family) reads through a token that also ends at the
-    /// deadline, so the stage ends at its instant however many of its reads the store is slow to answer. One the deadline
-    /// stops, or one not yet started when it fires, adds no fact and no failure and is named in
-    /// <see cref="AnalysisContext.FamiliesLeftOutForTime"/>, in family order. A family the predicate does not name runs to
-    /// its end. A stop from the pass's own token is still rethrown.</para>
+    /// <para>#9879: with a <see cref="AnalysisContext.FamilyDeadline"/>, a family <paramref name="underDeadline"/> names (default
+    /// every family) reads through a token that also ends at the deadline. One the deadline stops, or one not yet started when it
+    /// fires, adds no fact and no failure and is named in <see cref="AnalysisContext.FamiliesLeftOutForTime"/>, in family order.
+    /// A stop from the pass's own token is still rethrown.</para>
     ///
-    /// <para>#9879, #11356: under a family deadline with parallelism above 1, the families queue for the gate by
-    /// <see cref="FamilyStartTier"/> (<paramref name="startTier"/>, by default <see cref="StartTier"/>), each tier in list
-    /// order. The gate's async waiters release in the order they queued (<c>SemaphoreSlim.WaitAsync</c> appends a waiter to its
-    /// queue and <c>Release</c> completes the head), and a slot that is free is taken at the call, so the core families take the
-    /// slots first and a slow one in a later tier cannot keep them from starting. Without a deadline every family queues in list
-    /// order. The merge below is by index, so the reply's facts, failures and left-out names keep list order. A failure still
-    /// rethrows the earliest failed family in list order, and a family the start order had not yet released when one
-    /// failed adds nothing, because the pass rethrows and builds no reply from it.</para>
+    /// <para>#9879, #11356: under a deadline with parallelism above 1, families queue for the gate by <see cref="FamilyStartTier"/>
+    /// (<paramref name="startTier"/>, default <see cref="StartTier"/>), each tier in list order. The gate's waiters release in
+    /// queue order (<c>SemaphoreSlim.WaitAsync</c>), so the core families take slots first. Without a deadline every family queues in
+    /// list order. A family the start order had not released when another failed adds nothing.</para>
     ///
-    /// <para>#11977: one of the gate's slots is kept for the cheap families under a deadline. It queues right behind the core
-    /// families (so none of them waits for it, at any width) and runs the cheap families one after another, snapshot reads
-    /// first, until none is left to start. It then goes back to the gate's queue for the long and heavy families. Any other
-    /// slot that frees up still follows the tier order, and a family runs once, on whichever slot takes it first. The kept
-    /// slot is one of the gate's slots, so the connection counts above hold.</para>
+    /// <para>#11977: under a deadline one slot is kept for the cheap families. It queues right behind the core families and runs
+    /// the cheap ones one after another, snapshot reads first, then returns to the gate's queue. A family runs once, on whichever
+    /// slot takes it first.</para>
     ///
-    /// <para>#9879: when the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/>, the families
-    /// overlap and the coverage stamp found observed time in the window, the anomaly read runs beside the families. It
-    /// starts ahead of the first family, so it holds one of the gate's slots from the start. The stage hands it the gate
-    /// (<see cref="AnomalyReadBesideFamilies.FamilyGate"/>) for as long as it runs: the detector runs its first read on
-    /// the slot the anomaly read holds and takes a slot from the same gate, behind the families already waiting, for
-    /// each further read it runs at once (<c>PgAnomalyDetector.RunDetectorsAsync</c>). So the families and the detector's
-    /// reads together never hold more than the gate's slots, and no family waits on a detector. It reads through the
-    /// pass's token, never the deadline's, and records its
-    /// failures to a list of its own. The stage waits for it to settle and leaves its facts, its failures and any
-    /// exception with the pass, which places them after the families' as it does when the detector runs after
-    /// collection. An unobserved window never starts it: the pass returns before the detector on one.</para>
+    /// <para>#9879: an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/> runs beside the families when they overlap and the
+    /// window has observed time. It starts ahead of the first family and holds one gate slot. The stage hands it the gate
+    /// (<see cref="AnomalyReadBesideFamilies.FamilyGate"/>): the detector runs its first read on that slot and takes a slot behind the
+    /// waiting families for each further read (<c>PgAnomalyDetector.RunDetectorsAsync</c>), so no family waits on a detector. It reads
+    /// through the pass's token, never the deadline's, and records failures to its own list. The stage waits for it and leaves its
+    /// facts, failures and any exception with the pass, which places them after the families'.</para>
     /// </summary>
     internal static async Task RunFamiliesAsync(
         AnalysisContext context,

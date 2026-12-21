@@ -19,11 +19,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #5558, Darling's half of Lite's <c>SecondaryReplicaScope</c>: resolves
-/// <see cref="AnalysisContext.SecondaryReplicaDatabases"/> from the store's own <c>ag_replica_states</c> and
-/// <c>ag_database_replica_states</c> snapshots at or before the pass's window end, and builds the predicate the
-/// replicated facts add. The decision is <see cref="AgReplicaScope"/>'s; this class only reads rows. Every failure
-/// is "skip nothing".
+/// #5558, Darling's half of Lite's <c>SecondaryReplicaScope</c>: resolves <see cref="AnalysisContext.SecondaryReplicaDatabases"/> from the
+/// store's own <c>ag_replica_states</c> and <c>ag_database_replica_states</c> snapshots at or before the pass's window end, and builds the
+/// predicate the replicated facts add. The decision is <see cref="AgReplicaScope"/>'s, and every failure is "skip nothing".
 /// </summary>
 public static class PgSecondaryReplicaScope
 {
@@ -128,11 +126,10 @@ public static class PgSecondaryReplicaScope
     }
 
     /// <summary>
-    /// Replaces <see cref="Marker"/> in the command's text with the predicate that drops the skipped databases of
-    /// <paramref name="factKey"/> (<see cref="FactReplicaScope"/>), binding the names (exact casing) as one text[]
-    /// parameter numbered after the parameters already added. <paramref name="keyword"/> is AND for a clause that
-    /// extends a WHERE and WHERE for one that opens it. With nothing to skip the marker just disappears: the SQL is
-    /// the same as before and no parameter is added. Call it after every other parameter is bound.
+    /// Replaces <see cref="Marker"/> in the command's text with the predicate that drops the skipped databases of <paramref name="factKey"/>
+    /// (<see cref="FactReplicaScope"/>), binding the names (exact casing) as one text[] parameter numbered after the parameters already added.
+    /// <paramref name="keyword"/> is AND for a clause that extends a WHERE and WHERE for one that opens it. With nothing to skip the marker
+    /// disappears and no parameter is added. Call it after every other parameter is bound.
     /// </summary>
     public static void Apply(NpgsqlCommand cmd, AnalysisContext context, string factKey, string column, string keyword = "AND")
     {
