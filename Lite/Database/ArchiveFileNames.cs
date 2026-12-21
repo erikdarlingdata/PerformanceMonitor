@@ -19,21 +19,25 @@ namespace PerformanceMonitorLite.Database;
 /// An archive file is <c>{period}_{table}.parquet</c> or, for the part files compaction writes, <c>{period}_{table}_ptNNN.parquet</c>.
 /// A glob of <c>*_{table}.parquet</c> also matches the files of every table whose name ENDS WITH <c>_{table}</c>
 /// (<c>20261220_dag_link_database_states.parquet</c> matches <c>*_database_states.parquet</c>), so each archive view of the shorter
-/// name read the longer table's rows as its own. The period is one of the five shapes the writer, the compaction and the importer use:
+/// name read the longer table's rows as its own. The period is one of the five shapes the writer and the compaction use, each also with the <c>imported_</c> prefix the importer adds:
 /// <c>YYYYMMDD_HHMM</c> (per cycle), <c>YYYYMMDD</c> (a day), <c>YYYYMM</c> (a month), <c>YYYY-MM</c> (the legacy month) and
 /// <c>all</c> (a manual consolidation). Every reader that lists or globs a table's archive files goes through here, so the shapes live in one place.
 /// </summary>
 internal static class ArchiveFileNames
 {
     /* The DuckDB glob of each period shape beside the regex of the same shape. DuckDB's glob has no alternation, so one glob is built per shape. */
-    private static readonly (string Glob, string Pattern)[] Periods =
+    private static readonly (string Glob, string Pattern)[] Periods = WithImported(new (string Glob, string Pattern)[]
     {
         ("[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9]", @"\d{8}_\d{4}"),
         ("[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]", @"\d{8}"),
         ("[0-9][0-9][0-9][0-9][0-9][0-9]", @"\d{6}"),
         ("[0-9][0-9][0-9][0-9]-[0-9][0-9]", @"\d{4}-\d{2}"),
         ("all", "all"),
-    };
+    });
+
+    /* DataImportService copies an old install's files in as imported_{name} (the prefix stays on a re-import), so each shape also has an imported_ form. */
+    private static (string Glob, string Pattern)[] WithImported((string Glob, string Pattern)[] periods) =>
+        periods.Concat(periods.Select(p => ("imported_" + p.Glob, "imported_" + p.Pattern))).ToArray();
 
     private const string PartGlob = "_pt[0-9][0-9][0-9]";
 
