@@ -23,11 +23,8 @@ public partial class ViewerServerTab
     private void PageScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     /// <summary>
-    /// #8307: the page's least height follows the grid: the chart's floor over the rows the grid takes
-    /// (<see cref="PageScroll.ChartOverGridMinHeight"/>), so the page scrolls only when the two do not fit. The handler writes layout from
-    /// a layout event, so it acts only on a change in the grid's height (a width change alone, such as the page's scroll bar
-    /// appearing, changes nothing it reads) and only when the value it would set differs from the one the page has, so the page's
-    /// minimum cannot feed back into the grid's size without end.
+    /// #8307: sets the page's least height to the chart's floor over the grid's rows (<see cref="PageScroll.ChartOverGridMinHeight"/>).
+    /// Acts only on a height change and only when the value differs, so the page minimum cannot feed back into the grid size.
     /// </summary>
     private void CpuSchedulerGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -45,17 +42,8 @@ public partial class ViewerServerTab
 }
 
 /// <summary>
-/// The CPU Scheduler sub-tab (under the CPU tab, alongside CPU Utilization) — the Darling-viewer surface
-/// for the cpu_scheduler_stats collector (scheduler / worker-thread / runnable-task / NUMA / OS-memory
-/// pressure), mirroring the Dashboard's CPU-pressure reporting. A point-in-time collector, so the trend
-/// chart plots the runnable / blocked / queued task counts directly over the settable window and the
-/// latest snapshot renders as a metric/value grid whose warning rows highlight (the collector's own
-/// CASE-computed pressure flags). Loaded from <c>LoadCpuAsync</c> alongside CPU Utilization (the CPU
-/// tab's full-refresh branch), so the CPU sub-TabControl needs no SelectionChanged handler. Chart chrome
-/// flows through the shared <see cref="ChartStyle"/> / <see cref="ChartPalette"/> and the ChartHelpers
-/// bridge, so the Y-floor-at-0 fix applies. The metric/value projection + pressure classification are the
-/// shared <see cref="CpuSchedulerMetrics"/> (Common); this file keeps only the per-app data read and the
-/// chart render.
+/// The CPU Scheduler sub-tab: trend chart of runnable / blocked / queued task counts plus the latest snapshot as a
+/// metric/value grid. Projection and pressure classification are the shared <see cref="CpuSchedulerMetrics"/>.
 /// </summary>
 public partial class ViewerServerTab
 {

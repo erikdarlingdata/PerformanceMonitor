@@ -14,31 +14,23 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Decides whether the viewer's server list needs reloading because a server was added or removed outside
-/// this window — another viewer, the web viewer, the MCP add and remove tools — and runs the reload when it
-/// does. The fleet refresh tick calls <see cref="ApplyAsync"/>; nothing else does.
+/// Reloads the viewer's server list when a server was added or removed outside this window (another viewer, the web
+/// viewer, the MCP add and remove tools). Only the fleet refresh tick calls <see cref="ApplyAsync"/>.
 ///
-/// <para><b>Compared by server id, and only the set.</b> The registry side is the config list only
-/// (<c>GetConfigManagedServersAsync</c>), which on a seeded store is the list the loaded side came from, so
-/// an id that differs is a real add or remove and never two sources disagreeing. That is what keeps an
-/// unchanged registry from reloading on every tick. Order, favorites and the observed facts each row
-/// carries are not compared: they are not what this is for, and comparing them would rebuild the sidebar
-/// after every collection.</para>
+/// <para>Compared by server id, and only the set. The registry side is the config list
+/// (<c>GetConfigManagedServersAsync</c>), so a differing id is a real add or remove. Order, favorites and observed facts
+/// are not compared, or the sidebar would rebuild after every collection.</para>
 ///
-/// <para><b>No config list, no change.</b> When the store is not seeded, or the seeded check failed this
-/// tick (a dead pooled connection after a store restart, say), the read reports null and the pass does
-/// nothing. The load falls back to the observed list in that case, but the observed list is a display
-/// fallback, not the registry: it lacks every configured server that has never collected, and comparing it
-/// would forget each of them.</para>
+/// <para>No config list, no change. When the store is not seeded or the seeded check failed this tick (a dead pooled
+/// connection after a store restart), the read reports null and the pass does nothing. The observed-list fallback lacks
+/// configured servers that never collected, so comparing it would forget them.</para>
 ///
-/// <para><b>A server removed elsewhere gets what a local remove gives it.</b> The caller hands in the
-/// cleanup the context-menu remove runs, and this runs it for each removed server before the reload. A
-/// local remove leaves that server's open tab where it is, showing the history already collected, so this
-/// leaves it too.</para>
+/// <para>A server removed elsewhere gets what a local remove gives it: the caller's cleanup runs for it before the reload,
+/// and its open tab stays, showing the history already collected.</para>
 ///
-/// <para><b>A rebuild keeps what each picker shows.</b> <see cref="PickerSelectionAfterReload"/> picks the server
-/// that the Recommendations picker shows after its list is rebuilt. The FinOps picker follows the same keep-or-sidebar
-/// rule through <see cref="FinOpsServerChoice.Selection"/>, which also skips PostgreSQL targets when it must choose.</para>
+/// <para><see cref="PickerSelectionAfterReload"/> picks the Recommendations picker's server after a rebuild. The FinOps
+/// picker follows the same rule through <see cref="FinOpsServerChoice.Selection"/>, which also skips PostgreSQL targets
+/// when it must choose.</para>
 /// </summary>
 internal static class ViewerServerSetSync
 {
@@ -61,10 +53,9 @@ internal static class ViewerServerSetSync
     }
 
     /// <summary>
-    /// The loaded servers that an open tab shows under an out-of-date display name (#7212): the loaded server for each open
-    /// tab's server id, kept only when its display name differs from the one the tab holds. A tab whose server is not in
-    /// <paramref name="loaded"/> is left alone (a removed server's tab stays open on purpose, see the class summary), and a
-    /// tab whose name still matches needs no change. Matched by server id, so a rename never makes a second tab.
+    /// The loaded servers an open tab shows under an out-of-date display name (#7212): the loaded server for each open tab's
+    /// server id, kept when its name differs from the tab's. A tab whose server is not in <paramref name="loaded"/> is
+    /// left alone (a removed server's tab stays open). Matched by id, so a rename never makes a second tab.
     /// </summary>
     internal static IReadOnlyList<DarlingServer> RenamedForOpenTabs(
         IEnumerable<DarlingServer> openTabServers,
@@ -83,9 +74,8 @@ internal static class ViewerServerSetSync
     }
 
     /// <summary>
-    /// One pass. A null <paramref name="registered"/> is a read with no config list to report: nothing
-    /// happens and this returns false. When the id sets match, nothing happens either. When they differ, runs
-    /// <paramref name="forgetRemoved"/> for each loaded server the registry no longer has, then
+    /// One pass. A null <paramref name="registered"/> (no config list) or matching id sets do nothing and return false.
+    /// Otherwise runs <paramref name="forgetRemoved"/> for each loaded server the registry lacks, then
     /// <paramref name="reload"/> once, and returns true.
     /// </summary>
     internal static async Task<bool> ApplyAsync(
@@ -119,10 +109,9 @@ internal static class ViewerServerSetSync
     }
 
     /// <summary>
-    /// The server a picker shows after the server list is rebuilt: the server it showed before, while that one is
-    /// still in <paramref name="servers"/>; otherwise the sidebar's server; otherwise the first server. Null when
-    /// the list is empty. A rebuild is not the user choosing a server, so only a picker whose server is gone
-    /// moves. The initial load passes no previous server, so its pickers start on the sidebar's server.
+    /// The server a picker shows after the list is rebuilt: the one it showed before while still in
+    /// <paramref name="servers"/>, else the sidebar's, else the first, null for an empty list. A rebuild is not the user
+    /// choosing, so only a picker whose server is gone moves. The initial load passes no previous server.
     /// </summary>
     internal static DarlingServer? PickerSelectionAfterReload(
         IReadOnlyList<DarlingServer> servers,

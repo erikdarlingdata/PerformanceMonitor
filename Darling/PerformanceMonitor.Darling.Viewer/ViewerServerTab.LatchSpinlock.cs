@@ -14,20 +14,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Latches &amp; Spinlocks inner tab — the Dashboard-parity port of ResourceMetricsContent's Latch
-/// Stats / Spinlock Stats into the Darling viewer, consolidated into ONE tab: the latch and spinlock
-/// per-second trend charts for the TOP 5 contenders (latch classes by delta wait time, spinlocks by delta
-/// collisions) stack vertically, each above a collapsed Expander holding its latest-snapshot grid of the
-/// most recent collection in the settable window. Both tables carry a stored <c>sample_interval_seconds</c>
-/// since V127 (#3595; the per-contender <c>LAG</c> interval is the fallback for pre-V127 rows only), so the
-/// ms/sec and collisions/sec rates are computed in SQL from the row's own interval — the same idiom the Wait
-/// Stats trend uses — and the snapshot grids render a restart's (0, 0) as "—" with an Interval (sec) column
-/// saying why, never as a delta of 0 (#3653 A7; the rule is <c>DeltaSeriesShaping.ReadableDelta</c>, shared
-/// with Lite). Both charts and grids (re)load together on the parent tab's activation (mirroring the Memory tab's
-/// full-refresh branch), so the tab needs no SelectionChanged handler. Chart chrome / legend / line polish
-/// flow through the shared <see cref="ChartStyle"/> / <see cref="ChartPalette"/> and the
-/// <c>ViewerServerTab.ChartHelpers.cs</c> bridge, so the Y-floor-at-0 fix applies; series ride the cycling
-/// <c>SeriesColors</c> (declared in ViewerServerTab.Charts.cs).
+/// The Latches &amp; Spinlocks inner tab: per-second trend charts for the top 5 latch classes (by delta wait time) and
+/// spinlocks (by delta collisions), each above a collapsed Expander with its latest-snapshot grid. Rates are computed in
+/// SQL from the row's stored <c>sample_interval_seconds</c> (V127, #3595, the <c>LAG</c> interval is the fallback for older rows).
+/// The snapshot grids show a restart's (0, 0) as "—" with an Interval (sec) column, never a delta of 0
+/// (#3653 A7, <c>DeltaSeriesShaping.ReadableDelta</c>, shared with Lite).
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -54,9 +45,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads the consolidated tab (latch trend + snapshot, spinlock trend + snapshot) over the toolbar's
-    /// settable window: the four reads (two trends, two snapshots) fire concurrently — NpgsqlDataSource
-    /// pools a connection each — then the two charts and their two Expander grids render.
+    /// Loads the consolidated tab (latch and spinlock trends and snapshots) over the toolbar's window, with the four reads
+    /// concurrent, then renders the two charts and their Expander grids.
     /// </summary>
     private async Task LoadLatchSpinlockAsync(ViewerLoadTimer? timer = null)
     {
@@ -126,9 +116,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A snapshot grid inside an expander on the page that scrolls as one: a wheel over a grid that cannot scroll further in the wheel's
-    /// direction moves the page instead (<see cref="PageScroll.ForwardWheel"/>). The page keeps the wheel over its plots for their zoom, so
-    /// the forwarding is wired on the grids alone.
+    /// A snapshot grid inside an expander on the page that scrolls as one: a wheel over a grid that cannot scroll further
+    /// in the wheel's direction moves the page instead (<see cref="PageScroll.ForwardWheel"/>). The page keeps the wheel over its
+    /// plots for their zoom, so the forwarding is wired on the grids alone.
     /// </summary>
     private void SnapshotGrid_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
     {

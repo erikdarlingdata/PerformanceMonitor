@@ -15,15 +15,8 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Configuration Changes inner tab — the Dashboard's dedicated <c>ConfigChangesContent</c> ported as its
-/// own per-server tab (three grids: server-config, database-config, trace-flag DRIFT over the window). The
-/// read + C# snapshot-diff lives in <see cref="ViewerDataService"/> (ViewerDataService.ConfigChanges.cs,
-/// mirroring the service's DarlingConfigHistoryReader / #1421); this loader just windows on the per-server
-/// toolbar's settable range (so "Apply to All" flows through unchanged) and hands each result to its column
-/// filter manager (registered in ViewerServerTab.Filters.cs) so active filters survive a refresh. Each grid's
-/// EmptyHint overlay shows the honest "needs &gt;= 2 captures" state when the diff yields nothing (config is
-/// captured on connect/restart, not on a timer, so change history is inherently sparse). LoadInnerTabAsync
-/// owns the try/catch that surfaces failures on the status bar.
+/// The Configuration Changes inner tab: server-config, database-config and trace-flag drift grids over the window.
+/// Config is captured on connect/restart, not on a timer, so the grids' EmptyHint shows the "needs >= 2 captures" state.
 /// </summary>
 public partial class ViewerServerTab : UserControl
 {
