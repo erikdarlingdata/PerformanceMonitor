@@ -16,9 +16,8 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Memory grant statistics from sys.dm_exec_query_resource_semaphores (same DMV as Dashboard,
-/// for parity). Extracted verbatim from Lite's RemoteCollectorService.MemoryGrants.cs — the
-/// composite "{pool}_{semaphore}" delta key and the two delta groups are the parity contract.
+/// Memory grant statistics from sys.dm_exec_query_resource_semaphores (same DMV as Dashboard). The composite
+/// "{pool}_{semaphore}" delta key and the two delta groups are the parity contract with Lite.
 /// </summary>
 public sealed class MemoryGrantsCollector : CollectorDefinitionBase<MemoryGrantsCollector.Row>
 {

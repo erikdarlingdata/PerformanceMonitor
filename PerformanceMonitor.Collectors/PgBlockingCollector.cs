@@ -14,42 +14,32 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Who is blocked, by whom, on what — the condition people actually call about.
+/// Who is blocked, by whom, on what.
 ///
-/// <para><b>This is a SAMPLE, and that has to be said out loud.</b> SQL Server has a blocked-process report:
-/// the engine itself materialises a record when blocking exceeds a threshold, so a 6-second block leaves
-/// evidence in a ring buffer whether or not anyone was looking. PostgreSQL has no equivalent — nothing is
-/// recorded unless something asks. So this captures the state at the moment it runs, and
-/// <b>blocking shorter than the cadence is invisible</b>. A reader who mistakes this for a
-/// blocked-process-report equivalent will conclude "no blocking happened" from "no blocking was sampled".</para>
+/// <para>This is a SAMPLE. SQL Server's blocked-process report records blocking above a threshold in a ring buffer whether or
+/// not anyone was looking. PostgreSQL has no equivalent, so this captures the state when it runs, and
+/// <b>blocking shorter than the cadence is invisible</b>. "No blocking was sampled" is not "no blocking happened".</para>
 ///
-/// <para><b>Cost control: <c>pg_blocking_pids()</c> is not free.</b> It takes ShareLock on the lock manager
-/// partitions per call, so calling it for every row on a 5,000-connection instance is exactly the monitoring
-/// query that becomes the incident. It is evaluated only where <c>wait_event_type = 'Lock'</c> — the only
-/// population that can have blockers — as a CASE in the select list rather than a WHERE filter, so one query
-/// returns the whole picture and the expensive call is still bounded to the actually-blocked set.</para>
+/// <para><c>pg_blocking_pids()</c> takes ShareLock on the lock manager partitions per call, so calling it for every row on a
+/// 5,000-connection instance would be the incident. It is evaluated only where <c>wait_event_type = 'Lock'</c>, as a CASE in
+/// the select list rather than a WHERE filter, so one query returns the whole picture and the call is bounded to the blocked
+/// set.</para>
 ///
-/// <para><b>An edge list, not a rendered tree.</b> <c>pg_blocking_pids()</c> returns an array; it is unnested
-/// to one row per (blocked, blocker) pair. Rendering a chain here would bake in one view of it, and every
-/// interesting question — root blocker, chain depth, fan-out — is cheap over edges and expensive to recover
-/// from a string. The reader assembles the tree, the same division of labour as the other PostgreSQL reads
-/// computing ratios this layer deliberately does not.</para>
+/// <para>The output is an edge list: the <c>pg_blocking_pids()</c> array is unnested to one row per (blocked, blocker) pair.
+/// Root blocker, chain depth and fan-out are cheap over edges and expensive to recover from a rendered string, so the reader
+/// assembles the tree.</para>
 ///
-/// <para><b>Both sides of every edge carry their own state.</b> A chain rooted in <c>idle in transaction</c> is
-/// a different problem from one rooted in a long-running query, and the pid alone does not say which — the
-/// remedy is "fix the application" versus "tune the query". Capturing only pids is the most common gap in
-/// homegrown PostgreSQL blocking monitoring: you get a number, go looking, and by then it is gone.</para>
+/// <para>Both sides of every edge carry their own state, because a chain rooted in <c>idle in transaction</c> (fix the
+/// application) is a different problem from one rooted in a long-running query (tune the query), and the pid alone does not
+/// say which.</para>
 ///
-/// <para>Runs on ANY PostgreSQL target INCLUDING standbys, deliberately unlike
-/// <see cref="PgAutovacuumStatsCollector"/>. That collector gates off replicas because
-/// <c>pg_stat_user_tables</c> reports zeros there; <c>pg_stat_activity</c> reports the standby's own backends,
-/// and recovery conflicts are real blocking that only happens on a standby.</para>
+/// <para>Runs on ANY PostgreSQL target INCLUDING standbys, unlike <see cref="PgAutovacuumStatsCollector"/>:
+/// <c>pg_stat_activity</c> reports the standby's own backends, and recovery conflicts are real blocking that only happens on a
+/// standby.</para>
 ///
-/// <para><b>Permissions degrade quietly.</b> <c>pg_monitor</c> is required to see other backends'
-/// <c>query</c> text; without it PostgreSQL substitutes <c>&lt;insufficient privilege&gt;</c> for backends the
-/// login does not own. That is not an error and will not fail the collection — it produces a capture with
-/// pids and no queries, which is nearly useless. The text is stored as returned so the condition is visible
-/// in the data rather than hidden.</para>
+/// <para>Without <c>pg_monitor</c>, PostgreSQL substitutes <c>&lt;insufficient privilege&gt;</c> for the <c>query</c> text of
+/// backends the login does not own. That is not an error, so it produces a capture with pids and no queries. The text is
+/// stored as returned so the condition is visible in the data.</para>
 /// </summary>
 public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBlockingCollector.Row>
 {
@@ -107,11 +97,9 @@ public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBloc
        Durations are computed server-side in milliseconds rather than shipping timestamps, which sidesteps the
        timestamptz-render trap entirely — there is no timestamp column here to get wrong. */
     /// <summary>
-    /// The same shared filter <c>PgStatementText</c> applies to a monitored target's statement text (#4348):
-    /// <see cref="PgSensitiveStatementFilter.SensitiveStatementPattern"/> withholds a statement whose text can
-    /// carry a credential, replacing it with <see cref="PgSensitiveStatementFilter.PlaceholderText"/> before it
-    /// ever leaves the target, via <see cref="PgSensitiveStatementFilter.SqlPredicate"/>. Every other column
-    /// (pid, state, durations) is unaffected.
+    /// The shared filter <c>PgStatementText</c> applies to a monitored target's statement text (#4348):
+    /// <see cref="PgSensitiveStatementFilter.SqlPredicate"/> withholds a statement whose text can carry a credential, replacing
+    /// it with <see cref="PgSensitiveStatementFilter.PlaceholderText"/> before it leaves the target. Other columns are unaffected.
     /// </summary>
     private static string SensitiveTextCase(string column) => PgSensitiveStatementFilter.SqlPredicate(column);
 
