@@ -22,6 +22,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Header: counts + refresh -->
@@ -202,5 +203,103 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
         </ItemsControl>
+
+        <!-- #12342: distributed availability groups, under the group cards. One row per (reporting server, DAG): the link as that
+             server sees it, its health and its worst database lag, with each database's state under it. The section is collapsed
+             when no server reports a DAG, the common case, so a fleet without one sees no new surface. -->
+        <StackPanel x:Name="DagSection" Grid.Row="2" Margin="0,6,0,0" Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                <TextBlock Text="Distributed availability groups" FontSize="14" FontWeight="SemiBold"
+                           Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="DagSummaryText" Margin="14,0,0,0" VerticalAlignment="Center"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+            </StackPanel>
+            <DataGrid x:Name="DagGrid" AutomationProperties.Name="Distributed availability groups"
+                      AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                      RowDetailsVisibilityMode="Visible" MaxHeight="340">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Health" Binding="{Binding SeverityLabel}" Width="Auto">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource SeverityBrush}}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="Distributed AG" Binding="{Binding DagNameDisplay}" Width="Auto"/>
+                    <DataGridTextColumn Header="Reported by" Binding="{Binding ServerName}" Width="Auto"/>
+                    <DataGridTextColumn Header="Local group" Binding="{Binding LocalGroupDisplay}" Width="Auto"/>
+                    <DataGridTextColumn Header="Remote group" Binding="{Binding RemoteGroupDisplay}" Width="Auto"/>
+                    <DataGridTextColumn Header="Connected" Binding="{Binding ConnectedDisplay}" Width="Auto">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{Binding ConnectedSeverity, Converter={StaticResource SeverityBrush}}"/>
+                                <Setter Property="ToolTip" Value="{Binding ErrorDisplay}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="Sync health" Binding="{Binding SynchronizationHealthDisplay}" Width="Auto">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{Binding SynchronizationHealthSeverity, Converter={StaticResource SeverityBrush}}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="Databases" Binding="{Binding DatabasesDisplay}" SortMemberPath="DatabaseCount" Width="Auto"/>
+                    <DataGridTextColumn Header="Worst lag" Binding="{Binding WorstLagDisplay}" SortMemberPath="WorstLagSeconds" Width="Auto"/>
+                    <DataGridTextColumn Header="Last commit" Binding="{Binding LastCommitDisplay}" SortMemberPath="LastCommitTime" Width="*"/>
+                </DataGrid.Columns>
+                <DataGrid.RowDetailsTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="18,2,0,6">
+                            <DataGrid ItemsSource="{Binding Databases}" AutoGenerateColumns="False" IsReadOnly="True"
+                                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                                      CanUserAddRows="False" MaxHeight="220"
+                                      AutomationProperties.Name="Distributed availability group databases">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Database" Binding="{Binding DatabaseDisplay}" Width="Auto"/>
+                                    <DataGridTextColumn Header="Group" Binding="{Binding GroupDisplay}" Width="Auto"/>
+                                    <DataGridTextColumn Header="Sync state" Binding="{Binding SyncStateDisplay}" Width="Auto">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{Binding Severity, Converter={StaticResource SeverityBrush}}"/>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
+                                    <DataGridTextColumn Header="Sync health" Binding="{Binding SyncHealthDisplay}" Width="Auto"/>
+                                    <DataGridTextColumn Header="Send queue (KB)" Binding="{Binding SendQueueDisplay}" SortMemberPath="LogSendQueueKb" Width="Auto"/>
+                                    <DataGridTextColumn Header="Send rate (KB/s)" Binding="{Binding SendRateDisplay}" SortMemberPath="LogSendRateKbPerSec" Width="Auto"/>
+                                    <DataGridTextColumn Header="Redo queue (KB)" Binding="{Binding RedoQueueDisplay}" SortMemberPath="RedoQueueKb" Width="Auto"/>
+                                    <DataGridTextColumn Header="Redo rate (KB/s)" Binding="{Binding RedoRateDisplay}" SortMemberPath="RedoRateKbPerSec" Width="Auto"/>
+                                    <DataGridTextColumn Header="Lag" Binding="{Binding LagDisplay}" SortMemberPath="SecondaryLagSeconds" Width="Auto"/>
+                                    <DataGridTextColumn Header="Last commit" Binding="{Binding LastCommitDisplay}" SortMemberPath="LastCommitTime" Width="Auto"/>
+                                    <DataGridTextColumn Header="Last hardened" Binding="{Binding LastHardenedDisplay}" SortMemberPath="LastHardenedTime" Width="Auto"/>
+                                    <DataGridTextColumn Header="Data movement" Binding="{Binding DataMovementDisplay}" Width="*">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{Binding DataMovementSeverity, Converter={StaticResource SeverityBrush}}"/>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock Margin="0,4,0,0" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"
+                                       Text="No database-level state collected for this link yet.">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding DatabaseCount}" Value="0">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </DataTemplate>
+                </DataGrid.RowDetailsTemplate>
+            </DataGrid>
+        </StackPanel>
     </Grid>
 </UserControl>
