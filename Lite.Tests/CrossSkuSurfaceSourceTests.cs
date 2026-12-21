@@ -189,10 +189,10 @@ public sealed class CrossSkuSurfaceSourceTests
         })
         {
             var src = File.ReadAllText(Path.Combine(root, relative));
-            if (relative.EndsWith("DarlingWorker.cs", StringComparison.Ordinal))
+            if (relative.EndsWith("DarlingWorker.cs", StringComparison.Ordinal) || relative.EndsWith("AlertEngine.cs", StringComparison.Ordinal))
             {
-                /* DarlingWorker is split into DarlingWorker.<Area>.cs partials (#7024): read them as one. */
-                foreach (var part in Directory.GetFiles(Path.GetDirectoryName(Path.Combine(root, relative))!, "DarlingWorker.*.cs"))
+                /* DarlingWorker and AlertEngine are split into <Type>.<Area>.cs partials (#7024, #12489): read them as one. */
+                foreach (var part in Directory.GetFiles(Path.GetDirectoryName(Path.Combine(root, relative))!, Path.GetFileNameWithoutExtension(relative) + ".*.cs"))
                 {
                     src += "\n" + File.ReadAllText(part);
                 }

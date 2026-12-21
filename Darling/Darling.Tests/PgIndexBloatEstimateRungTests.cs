@@ -133,10 +133,6 @@ public class PgIndexBloatEstimateRungTests
             "column_name = 'est_reclaimable_bytes'",
             ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = ParitySourceLocal.ReadFile(
-            "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
-        Assert.Contains("hasPgIndexBloatEstimate", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)

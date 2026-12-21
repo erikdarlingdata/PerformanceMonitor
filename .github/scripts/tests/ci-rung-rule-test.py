@@ -54,7 +54,7 @@ def storage(expr):
 
 
 def viewer(sentinels, args, params, arms, comment="/* top */", other='"keep"', arm_cond="hasA"):
-    """ViewerDataService.cs: the probe SQL (sentinels after the first), the call, the signature and the arm ladder (newest first)."""
+    """ViewerDataService.StoreSchema.cs: the probe SQL (sentinels after the first), the call, the signature and the arm ladder (newest first)."""
     # The real probe is several literals joined by `+ X.ProbeSentinelSql +`, and a rung's text goes at the end of the last one (#11437).
     sql = ('SELECT\n    to_regclass(\'a\') IS NOT NULL" + Mid.ProbeSentinelSql + @",\n    to_regclass(\'m\') IS NOT NULL'
            + "".join(",\n    " + s for s in sentinels))

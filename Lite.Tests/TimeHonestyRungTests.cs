@@ -158,7 +158,7 @@ public sealed class TimeHonestyRungTests
         Assert.Contains("#3744", window, StringComparison.Ordinal);
 
         /* And the shared gate's side of the contract, in the words both hosts rely on: identity by EQUALITY. */
-        var engine = Lite.Tests.ParitySource.ReadFile("PerformanceMonitor.Alerting/AlertEngine.cs");
+        var engine = Lite.Tests.SplitRepoFile.ReadAllText(Path.Combine(Lite.Tests.ParitySource.RepoRoot(), "PerformanceMonitor.Alerting", "AlertEngine.cs"));
         Assert.Contains("|| sampleUtc.Value != priorRecord.LastObservedSampleUtc.Value;", engine, StringComparison.Ordinal);
         Assert.DoesNotContain("|| sampleUtc.Value > priorRecord.LastObservedSampleUtc.Value;", engine, StringComparison.Ordinal);
     }
