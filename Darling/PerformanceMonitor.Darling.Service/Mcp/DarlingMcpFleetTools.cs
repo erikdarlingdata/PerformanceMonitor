@@ -43,8 +43,8 @@ public sealed class DarlingMcpFleetTools
         "fleet rollup (band counts, cross-server totals, worst-first ranking). Blocking/deadlock counts window " +
         "hours_back (default 1) ending now; collector-health fields use a separate scan, not hours_back. " +
         "cpu_source explains a missing total_cpu_percent: NotCollected is a real gap (get_collection_health); " +
-        "HostStats (self-hosted PostgreSQL, system_stats) fills it; NoSourceForEngine is structural. PostgreSQL " +
-        "buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
+        "PerformanceInsightsOff is a setup state; HostStats (self-hosted PostgreSQL, system_stats) fills it; " +
+        "NoSourceForEngine is structural. PostgreSQL buffer_pool_mb and threads are always null. <<GUIDE>> " +
         "Gets the whole fleet's health at a glance: one pre-banded card per monitored server (CPU, memory, " +
         "blocking, deadlocks, worker threads, and collector health, each with a Healthy/Warning/Critical band), " +
         "plus a rollup, counts by band, cross-server blocking and deadlock totals, and a worst-first 'needs " +
@@ -60,16 +60,18 @@ public sealed class DarlingMcpFleetTools
         "cpu_source names which collector produced each card's total_cpu_percent, so a missing number is never " +
         "ambiguous: RingBuffer (SQL Server, and the only arm that also fills cpu_percent / " +
         "other_process_cpu_percent with the per-process split), PerformanceInsights (an Aurora PostgreSQL " +
-        "target's instance CPU from the AWS API, total only, no per-process breakdown exists), NotCollected " +
+        "target's instance CPU, or a plain RDS target's, from the AWS API, total only, no per-process breakdown exists), NotCollected " +
         "(a source that applies here produced no current reading, check get_collection_health), or " +
         "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), " +
         "AzureMonitor (an Azure flexible server's cpu_percent from Azure Monitor, read by the stored Azure resource id), " +
-        "PreconditionAzureResourceId (an Azure flexible server with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), or " +
-        "NoSourceForEngine (a PostgreSQL target not known to be Aurora with no host reading, INCLUDING plain RDS for PostgreSQL: " +
-        "PostgreSQL exposes no instance-CPU counter, the Performance Insights ingest is gated to Aurora, and RDS cannot install " +
+        "PreconditionAzureResourceId (an Azure flexible server with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), " +
+        "PerformanceInsightsOff (an Aurora or RDS PostgreSQL target whose Performance Insights is off, so its pg_cpu_utilization collector reads EXTENSION_MISSING: " +
+        "turn Performance Insights on, it is a setting on the target and not a collection gap), or " +
+        "NoSourceForEngine (a self-hosted PostgreSQL target with no host reading, or a plain RDS target whose CPU collector has recorded no run yet: " +
+        "PostgreSQL exposes no instance-CPU counter and RDS cannot install " +
         "system_stats; on a self-hosted target get_pg_host_stats names the CREATE EXTENSION or GRANT that is missing). A PostgreSQL target's " +
-        "buffer_pool_mb and the whole threads block are null for " +
-        "the same structural reason and no band is claimed for them: those metrics are SQL Server DMV " +
+        "buffer_pool_mb and the whole threads block are null (no DMV equivalent), not a gap, and no band is claimed for them: " +
+        "those metrics are SQL Server DMV " +
         "readings with no PostgreSQL equivalent collected; get_pg_buffer_usage, get_pg_kernel_stats and " +
         "get_pg_session_states are the reads that answer the nearest PostgreSQL questions. A PostgreSQL " +
         "card instead carries pg_connections (backends attached to a database at the newest pg_database_stats " +
@@ -100,7 +102,7 @@ public sealed class DarlingMcpFleetTools
         "fleet's servers_with_collection_failures and deadlock_coverage, come from one 7-day scan of the collection " +
         "log that does not depend on hours_back and is shared by every overview call of the same minute on this " +
         "host, 0 means this call ran it, anything up to 59 means a scan that many seconds before generated_at " +
-        "did. Everything else on the payload was read for this call. Racing several calls with different " +
+        "did. Everything else on the payload was read for this call, except that cpu_source takes the CPU collector's band from that scan too: a target that had CPU readings reads NotCollected until its last success passes the stale cutoff. Racing several calls with different " +
         "hours_back values buys nothing on that half and costs the window-bound reads N times over: call once " +
         "with the widest window and derive, or sequence the calls. " +
         "detail defaults to \"summary\": the rollup, band counts and worst_servers, WITHOUT the " +
