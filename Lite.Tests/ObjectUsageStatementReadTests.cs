@@ -24,6 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// snapshots without their text. These tests run it on a store whose snapshots sit in the hot table (some with the text inline, some through the
 /// text dimension) and in a parquet archive file, which is every place the text can be.
 /// </summary>
+[Collection("CollectionResetGate")] /* #12556: an archive pass that finds the process-wide archive lock taken exports nothing */
 public sealed class ObjectUsageStatementReadTests : IDisposable
 {
     private const int ServerId = 4244;
