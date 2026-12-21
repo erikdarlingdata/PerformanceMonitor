@@ -14,10 +14,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7571: the Current Waits tab's Waiting Tasks and Blocked Sessions charts read one row per collection time and
-/// key (wait type, database). Drawn as one line per key, the line joined moments hours apart into a ramp that never
-/// happened. A bar at each collection time says "at this moment" and joins nothing; the keys at one moment stack in
-/// one column. Both apps draw both charts through this one body.
+/// #7571: the Current Waits tab's Waiting Tasks and Blocked Sessions charts read one row per collection time and key.
+/// A line per key joins moments hours apart into a ramp that never happened, so a bar at each collection time is drawn
+/// and the keys at one moment stack.
 /// </summary>
 internal static class StackedBarTrend
 {
@@ -33,12 +32,11 @@ internal static class StackedBarTrend
     private const double GapFill = 0.8;
 
     /// <summary>
-    /// Adds one <see cref="ScottPlot.Plottables.BarPlot"/> per key, ordered by key and coloured from the palette in that
-    /// order, with a bar at each collection time stacked on the keys before it. A key's bars are named in the legend and
-    /// the hover. Zero and negative values draw nothing. Returns the tallest stack, for the Y limit.
+    /// Adds one <see cref="ScottPlot.Plottables.BarPlot"/> per key, ordered by key and coloured in that order, stacked at
+    /// each collection time. Zero and negative values draw nothing. Returns the tallest stack, for the Y limit.
     /// </summary>
-    /// <param name="time">The plotted X of a row: the UTC instant, as these charts' bottom axis prints it in the display zone.</param>
-    /// <param name="windowStartOa">The plotted window's left edge, as an OADate; with <paramref name="windowEndOa"/> it sets the bar width.</param>
+    /// <param name="time">The plotted X of a row: the UTC instant, as the bottom axis prints it in the display zone.</param>
+    /// <param name="windowStartOa">The plotted window's left edge, as an OADate. With <paramref name="windowEndOa"/> it sets the bar width.</param>
     internal static double Add<T>(
         ScottPlot.Plot plot,
         ChartHoverHelper? hover,
@@ -85,9 +83,7 @@ internal static class StackedBarTrend
     }
 
     /// <summary>
-    /// A bar's width in days: 80 percent of the usual gap between collection times, never wider than 1/120th of the
-    /// window (a window with a few moments hours apart still shows a bar a reader can see) and never narrower than
-    /// 1/1000th of it (a dense window still draws).
+    /// A bar's width in days: 80 percent of the usual gap between collection times, clamped to 1/120th and 1/1000th of the window.
     /// </summary>
     internal static double BarSize(IReadOnlyList<double> sortedTimes, double windowSpanDays)
     {
