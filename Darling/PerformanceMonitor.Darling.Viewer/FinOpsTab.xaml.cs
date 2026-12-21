@@ -20,18 +20,10 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The FinOps top-level aggregate surface for the Darling viewer's shell (a 4th <c>MainTabs</c> tab beside
-/// Overview / Recommendations / Alerts). This restores Lite's original cross-server FinOps shape: a top-level
-/// tab with its OWN server selector (independent of the sidebar, mirroring the Recommendations tab) rather than
-/// the earlier per-server inner tab that duplicated the fleet-wide Server Inventory inside every server's tab.
-/// The per-server sub-tabs scope to the selector's selected <see cref="DarlingServer"/> (which carries
-/// <c>MonthlyCostUsd</c>, so cost attribution is preserved); Server Inventory stays cross-server and now lives
-/// ONCE here. This partial owns the shell — the data service, the server selector, the overlap-guarded
-/// active-sub-tab refresh, the column-filter popup plumbing, and the copy/export handlers — mirroring the
-/// self-contained <see cref="AlertsHistoryTab"/>. The sub-tab loaders live in <c>FinOpsTab.Loaders.cs</c>,
-/// Locking in <c>FinOpsTab.Locking.cs</c>, the Storage Growth drill in <c>FinOpsTab.ObjectHeatmap.cs</c>,
-/// Index Analysis in <c>FinOpsTab.IndexAnalysis.cs</c>, and Recommendations in
-/// <c>FinOpsTab.Recommendations.cs</c>.
+/// The FinOps top-level aggregate surface (a <c>MainTabs</c> tab) with its own server selector, independent of the sidebar.
+/// The per-server sub-tabs scope to the selected <see cref="DarlingServer"/> (which carries <c>MonthlyCostUsd</c>) and
+/// Server Inventory stays cross-server. This partial owns the shell: the data service, the server selector, the
+/// overlap-guarded active-sub-tab refresh, the filter popup plumbing and the copy/export handlers.
 /// </summary>
 public partial class FinOpsTab : UserControl
 {
@@ -59,11 +51,9 @@ public partial class FinOpsTab : UserControl
     /// <summary>The Server Inventory grid's filters, for the tests that drive a column filter the way the funnel does.</summary>
     internal DataGridFilterManager<ServerPropertyRow>? ServerInventoryFilters => _finopsServerInventoryFilterMgr;
 
-    /// <summary>#8474: the Hardware Note column is on screen only while a bound inventory row carries a note (a server whose hardware
-    /// read was denied), so a column blank on every server takes no width from the text columns beside it. The rows are re-read on every
-    /// reload and filter, because each one binds the grid again. It reads the unfiltered rows, not the grid's filtered items, and keeps the
-    /// column while a filter is set on it: a filter on the column itself (IsEmpty hides every noted row) must not collapse the column and
-    /// with it the funnel that clears the filter. Before the first load the grid's own items are all there is.</summary>
+    /// <summary>#8474: the Hardware Note column shows only while a bound inventory row carries a note (hardware read denied).
+    /// It reads the unfiltered rows and keeps the column while a filter is set on it, so a filter on the column itself
+    /// (IsEmpty hides every noted row) cannot collapse the funnel that clears it. Before the first load it reads the grid's items.</summary>
     private void ShowHardwareNoteColumnWhenAnyRowHasANote()
     {
         var rows = _finopsServerInventoryFilterMgr?.UnfilteredRows ?? FinOpsServerInventoryDataGrid.Items.OfType<ServerPropertyRow>().ToList();
@@ -118,9 +108,8 @@ public partial class FinOpsTab : UserControl
     private ViewerServerStore? _serverStore;
 
     /// <summary>
-    /// #5312: the selected server's saved database filter, read from the same store the server tab's database picker writes, so the two cannot
-    /// disagree. Null when nothing is chosen: every read then keeps its unfiltered SQL and rows. Read per load, so a change made in the server
-    /// tab shows on the next refresh here.
+    /// #5312: the selected server's saved database filter, read from the store the server tab's database picker writes so
+    /// the two agree. Null when nothing is chosen. Read per load.
     /// </summary>
     private IReadOnlyList<string>? SelectedDatabaseFilter
     {
@@ -132,12 +121,10 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// Populates the server selector from the shell's server list (mirrors the Recommendations tab's own
-    /// selector). Suppresses SelectionChanged during population. With <paramref name="keepSelection"/>, the
-    /// selector keeps its server while that server is in the list; otherwise, or once it is gone, it takes
-    /// <paramref name="sidebarServerId"/>, the shell's sidebar server, as the initial load does
-    /// (<see cref="FinOpsServerChoice.Selection"/>: the same keep-or-sidebar rule as the other pickers, but it never falls to a PostgreSQL target while a SQL Server target is listed). The shell drives the first load once the
-    /// tab becomes visible.
+    /// Populates the server selector from the shell's server list, suppressing SelectionChanged. With
+    /// <paramref name="keepSelection"/> the selector keeps its server while it is listed, otherwise it takes
+    /// <paramref name="sidebarServerId"/> (<see cref="FinOpsServerChoice.Selection"/>, which never falls to a PostgreSQL
+    /// target while a SQL Server target is listed).
     /// </summary>
     public void SetServers(IReadOnlyList<DarlingServer> servers, int? sidebarServerId, bool keepSelection = true)
     {
@@ -166,11 +153,8 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// Syncs the server selector to the shell's sidebar selection WITHOUT triggering a load — it suppresses
-    /// SelectionChanged like <see cref="SetServers"/>, so the tab reloads with the synced server on its next
-    /// activation / refresh rather than loading FinOps data while it isn't the visible tab. Keeps this tab's
-    /// picker in step with the sidebar (the selector remains independently changeable while FinOps is open).
-    /// No-op when the id isn't in the list or is already selected.
+    /// Syncs the selector to the shell's sidebar selection without triggering a load (SelectionChanged is suppressed), so
+    /// the tab reloads on its next activation or refresh. No-op when the id is not listed or is already selected.
     /// </summary>
     public void SelectServer(int serverId)
     {
@@ -193,9 +177,8 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// A PostgreSQL target answers none of the single-server FinOps panels (they read SQL Server data), so its sub-tabs
-    /// collapse and the tab says <see cref="FinOpsServerChoice.PostgresNotCollected"/> once, where the grids would have sat
-    /// empty or still holding the previous server's rows. Server Inventory lists the whole fleet and stays. Called wherever
-    /// the selected server or the active sub-tab changes; the loaders ask the same helper before they read.
+    /// collapse and the tab says <see cref="FinOpsServerChoice.PostgresNotCollected"/> once. Server Inventory lists the
+    /// whole fleet and stays. Called wherever the selected server or active sub-tab changes.
     /// </summary>
     private void ApplyServerGate()
     {
@@ -250,11 +233,8 @@ public partial class FinOpsTab : UserControl
     private async void FinOpsRefresh_Click(object sender, RoutedEventArgs e) => await RefreshActiveSubTabAsync();
 
     /// <summary>
-    /// Loads the ACTIVE FinOps sub-tab, with the overlap guard mirroring the per-server tab's
-    /// <c>RefreshActiveInnerTabAsync</c>. The shell calls this on tab activation and on its fleet-refresh timer;
-    /// the sub-tab switch handler and the server selector call it too. If the sub-tab (or server) switches
-    /// mid-load, the triggering event bounces off the guard and the running loop reloads once more, leaving no
-    /// sub-tab stranded.
+    /// Loads the active FinOps sub-tab with an overlap guard mirroring the per-server tab's <c>RefreshActiveInnerTabAsync</c>.
+    /// A switch mid-load bounces off the guard and the running loop reloads once more, so no sub-tab is left stale.
     /// </summary>
     public async Task RefreshActiveSubTabAsync()
     {

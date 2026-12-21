@@ -41,9 +41,8 @@ public sealed record FleetSweepWatchRow(
 }
 
 /// <summary>
-/// Turns the JSON nodes <see cref="ViewerDataService"/> returns (the web's own wire shape, built by
-/// <c>FleetSweepPresentation</c>) into the rows the Fleet Sweeps tab shows, with the wording of the web's
-/// <c>sweeps.js</c>. A pure mapping, so a test can run it without a window.
+/// Turns the JSON nodes <see cref="ViewerDataService"/> returns (the web's wire shape, built by <c>FleetSweepPresentation</c>)
+/// into Fleet Sweeps tab rows, worded as the web's <c>sweeps.js</c>. A pure mapping.
 /// </summary>
 internal static class FleetSweepsRows
 {

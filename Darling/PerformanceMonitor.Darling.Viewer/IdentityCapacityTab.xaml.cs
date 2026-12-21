@@ -18,10 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Identity Capacity (#6875): one server's identity columns above 10 percent used, how long until each runs out, and each database's scan
-/// state, read only, the Viewer twin of the web's Identity Capacity panels. The read is
-/// <see cref="ViewerDataService.ReadIdentityCapacityAsync"/> and the words are <see cref="ViewerIdentityCapacityText"/>. A server with no
-/// scan shows the read's own sentence in place of the lists. Load failures surface on the host status bar via <see cref="StatusChanged"/>.
+/// Identity Capacity (#6875): one server's identity columns above 10 percent used, time until each runs out, and each
+/// database's scan state. Read only, the Viewer twin of the web's panels (<see cref="ViewerDataService.ReadIdentityCapacityAsync"/>,
+/// <see cref="ViewerIdentityCapacityText"/>). A server with no scan shows the read's own sentence. Failures surface via <see cref="StatusChanged"/>.
 /// </summary>
 public partial class IdentityCapacityTab : UserControl
 {
