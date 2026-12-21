@@ -19,9 +19,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// A tool as the front door serves it (#6840): the same name, description and parameters the store's tool has, plus an optional
-/// <c>store</c> argument, and a call that goes to a store's MCP endpoint through <see cref="DarlingFrontDoorRouter"/>. The inner tool
-/// is what the host registered, kept only so the tool's schema is the build's own. It never runs.
+/// A tool as the front door serves it (#6840): the store tool's name, description and parameters plus an optional <c>store</c>
+/// argument, with the call routed through <see cref="DarlingFrontDoorRouter"/>. The inner tool supplies the schema and never runs.
 /// </summary>
 internal sealed class DarlingFrontDoorTool : DelegatingMcpServerTool
 {

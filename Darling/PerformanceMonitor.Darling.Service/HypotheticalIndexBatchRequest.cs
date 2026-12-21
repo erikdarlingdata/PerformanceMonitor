@@ -17,15 +17,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #12277 part B: the subject of <c>test_hypothetical_indexes</c>, the batch form of <see cref="HypotheticalIndexRequest"/>. One
-/// request names a database and up to <see cref="MaxCandidates"/> candidates, each the <c>CREATE INDEX</c> text of an index
-/// candidate (the <c>create_statement</c> of <c>get_pg_index_candidates</c>) and the queryids it serves.
+/// #12277 part B: the subject of <c>test_hypothetical_indexes</c>, the batch form of <see cref="HypotheticalIndexRequest"/>. One request names a
+/// database and up to <see cref="MaxCandidates"/> candidates, each the <c>CREATE INDEX</c> text of an index candidate (the <c>create_statement</c>
+/// of <c>get_pg_index_candidates</c>) and the queryids it serves.
 ///
-/// <para>The candidate text is never sent to the server as it arrived. It is parsed here as exactly
-/// <c>CREATE INDEX [CONCURRENTLY] ON schema.table (column, ...)</c> with plain or double-quoted identifiers, and the statement
-/// hypopg is given is composed again from the unquoted names by <see cref="PgIdentifier.Quote"/>. Anything else (a method, an
-/// expression, a WHERE clause, a second statement) is refused for that candidate, which is the same narrow door the single check
-/// keeps for caller text.</para>
+/// <para>The candidate text is never sent as it arrived. It is parsed as exactly <c>CREATE INDEX [CONCURRENTLY] ON schema.table (column, ...)</c>
+/// with plain or double-quoted identifiers, and the hypopg statement is composed from the unquoted names by <see cref="PgIdentifier.Quote"/>.
+/// Anything else is refused for that candidate, the same narrow door the single check keeps for caller text.</para>
 /// </summary>
 public sealed record HypotheticalIndexBatchRequest(
     [property: JsonPropertyName("databaseName")] string? DatabaseName,
@@ -109,8 +107,8 @@ public sealed record HypotheticalIndexBatchRequest(
 
     /// <summary>
     /// The hypothetical index statement for one candidate's text, or false with the reason. Accepts
-    /// <c>CREATE INDEX [CONCURRENTLY] ON schema.table (column, ...)</c> where each name is a plain identifier or a double-quoted one
-    /// (a doubled quote inside is one quote), one to <see cref="HypotheticalIndexRequest.MaxColumns"/> columns, no other clause.
+    /// <c>CREATE INDEX [CONCURRENTLY] ON schema.table (column, ...)</c> with plain or double-quoted names (a doubled quote inside is one quote),
+    /// one to <see cref="HypotheticalIndexRequest.MaxColumns"/> columns, and no other clause.
     /// </summary>
     public static bool TryComposeStatement(string? createIndex, out string statement, out string? schema, out string? table, out string reason)
     {

@@ -21,9 +21,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// What one statistic says about a column or a column list: numbers and where they came from, never a value. <c>stats_updated_at</c> is
-/// UTC: exact where the server reports its time zone (SQL Server 2022 and later, Azure SQL Database and Managed Instance), otherwise moved
-/// by the server's current offset from UTC, so an hour off for a statistic updated on the other side of a daylight saving change.
+/// What one statistic says about a column or column list: numbers and where they came from, never a value.
+/// <c>stats_updated_at</c> is UTC: exact where the server reports its time zone (SQL Server 2022 and later, Azure SQL
+/// Database and Managed Instance), otherwise shifted by the current offset, so an hour off across a daylight saving change.
 /// </summary>
 internal sealed record SelectivityItem(
     [property: JsonPropertyName("selectivity")] double? Selectivity,
@@ -68,20 +68,19 @@ internal sealed record SelectivityFacts(
 internal sealed record SelectivityStatus(string Status, string Note, DateTime? CheckedAt);
 
 /// <summary>
-/// #8798: what <c>get_object_definition</c> shows beside a definition: per-column and per-combination selectivity, and the status that says
-/// why it is or is not there. <paramref name="OptedIn"/> is false when the column_stats collector is off for the server: the answer then
-/// adds only <c>selectivity_status</c>, so a server that never turned it on gets the definition it got before the collector existed.
+/// #8798: what <c>get_object_definition</c> shows beside a definition: selectivity per column and combination, and the
+/// status saying why it is or is not there. <paramref name="OptedIn"/> is false when the column_stats collector is off
+/// for the server, and the answer then adds only <c>selectivity_status</c>.
 /// </summary>
 internal sealed record SelectivityResult(SelectivityStatus Status, ColumnSelectivityView? View, bool OptedIn = true);
 
 /// <summary>
-/// #8798: column selectivity in <c>get_object_definition</c>. The shape (<see cref="Shape"/>) and the status (<see cref="Decide"/>) are pure;
-/// <see cref="ReadAsync"/> gathers the facts from the store by history key, so a secondary replica's name answers from the primary's rows.
-///
-/// <para>Numbers come from <see cref="ColumnStatsModel"/>. Several statistics on one column list are reduced to the best one
-/// (<see cref="ColumnStatsModel.PickBest"/>). The <c>unique</c> label comes only from the definition: an enabled, unfiltered unique index,
-/// primary key or unique constraint whose key columns are the same set as the column list (order does not matter, uniqueness does not
-/// depend on key order). A density never says it.</para>
+/// #8798: column selectivity in <c>get_object_definition</c>. The shape (<see cref="Shape"/>) and status
+/// (<see cref="Decide"/>) are pure. <see cref="ReadAsync"/> reads by history key, so a secondary replica's name answers
+/// from the primary's rows.
+/// <para>Several statistics on one column list reduce to the best (<see cref="ColumnStatsModel.PickBest"/>). The
+/// <c>unique</c> label comes only from the definition: an enabled, unfiltered unique index, primary key or unique
+/// constraint with the same key column set, in any order. A density never says it.</para>
 /// </summary>
 internal static class ColumnSelectivity
 {
@@ -293,9 +292,9 @@ LIMIT 1";
         DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// Reads the facts and shapes the answer for one table. <paramref name="askedDatabase"/> is the name the caller gave (this server's own
-    /// scope lists name it); <paramref name="database"/> is the name the history spells and <paramref name="keys"/> the history keys, so the
-    /// current rows, the run rows and the state are all looked up by key and a secondary's name reads the primary's.
+    /// Reads the facts and shapes the answer for one table. <paramref name="askedDatabase"/> is the caller's name,
+    /// <paramref name="database"/> the name the history spells and <paramref name="keys"/> the history keys, so a secondary's
+    /// name reads the primary's rows.
     /// </summary>
     internal static async Task<SelectivityResult> ReadAsync(
         NpgsqlDataSource postgres, NpgsqlConnection connection, int serverId, string askedDatabase, string database, IReadOnlyList<SchemaHistoryKey> keys,

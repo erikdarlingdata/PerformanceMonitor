@@ -12,26 +12,22 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The pure gate <see cref="Classify"/> reads once per start, before <see cref="DarlingManagedPostgres.EnsureConfAppended"/>
-/// runs (#4336): what state this data directory's conf is in, so the caller can
-/// decide whether the legacy v1-v15 appenders may run at all, whether Step A's write step runs, and which
-/// migration action (if any) belongs after this start.
+/// runs (#4336): the state of this data directory's conf, which decides whether the legacy appenders may run, whether
+/// Step A's write runs, and which migration action follows.
 /// </summary>
 internal static class ManagedConfMigrationState
 {
     /// <summary>
     /// <list type="bullet">
-    /// <item><see cref="Legacy"/> — a v-marker is present in <c>postgresql.conf</c>, OR the managed
-    /// <c>include</c> is missing. Only this state may run the legacy appenders
-    /// (<see cref="DarlingManagedPostgres.EnsureConfAppended"/>); migration happens post-start.</item>
-    /// <item><see cref="PendingVerify"/> — the conf carries the managed include (no v-marker), and
-    /// <see cref="ManagedConfMigrationSteps.PendingFileName"/> exists: a crash landed between
+    /// <item><see cref="Legacy"/>: a v-marker is present in <c>postgresql.conf</c>, or the managed <c>include</c> is
+    /// missing. Only this state may run the legacy appenders (<see cref="DarlingManagedPostgres.EnsureConfAppended"/>).</item>
+    /// <item><see cref="PendingVerify"/>: the include is present, no v-marker, and
+    /// <see cref="ManagedConfMigrationSteps.PendingFileName"/> exists, so a crash landed between
     /// <see cref="ManagedConfMigrationSteps.WriteTwoSteps"/> and the stamp. Resume, never re-append.</item>
-    /// <item><see cref="Verified"/> — the conf carries the include, no v-marker, no pending file, and
-    /// <see cref="ManagedConfMigrationSteps.IsVerified"/> is true. Step A is done; Step B (#4336) is
-    /// what runs from here on.</item>
-    /// <item><see cref="MigratedUnstamped"/> — the conf carries the include, no v-marker, no pending file,
-    /// but the stamp is missing or stale (a hand edit of <c>darling-managed.conf</c>, or a crash inside Step
-    /// B). Re-verify against the file on disk; never re-append.</item>
+    /// <item><see cref="Verified"/>: include, no v-marker, no pending file, and
+    /// <see cref="ManagedConfMigrationSteps.IsVerified"/> is true. Step B (#4336) runs from here.</item>
+    /// <item><see cref="MigratedUnstamped"/>: include, no v-marker, no pending file, but the stamp is missing or stale
+    /// (a hand edit of <c>darling-managed.conf</c>, or a crash inside Step B). Re-verify, never re-append.</item>
     /// </list>
     /// </summary>
     internal enum Kind
@@ -43,10 +39,9 @@ internal static class ManagedConfMigrationState
     }
 
     /// <summary>
-    /// Classifies <paramref name="dataDir"/>'s <c>postgresql.conf</c>: a
-    /// v-marker present, or the managed include missing, is <see cref="Kind.Legacy"/> — checked FIRST and
-    /// unconditionally, because a re-appended v-marker on an otherwise-migrated conf must never be read as
-    /// migrated. Only once that is excluded does the pending file, then the stamp, decide the rest.
+    /// Classifies <paramref name="dataDir"/>'s <c>postgresql.conf</c>. A v-marker or a missing managed include is
+    /// <see cref="Kind.Legacy"/>, checked first so a re-appended v-marker is never read as migrated. Then the pending
+    /// file, then the stamp, decide the rest.
     /// </summary>
     internal static Kind Classify(string dataDir)
     {
