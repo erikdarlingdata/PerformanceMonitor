@@ -102,6 +102,7 @@ ORDER BY s.name, s.server_id";
         ArgumentNullException.ThrowIfNull(store);
 
         await using var command = store.CreateCommand("SELECT enabled FROM config.config_server_actions WHERE server_id = $1 AND action = $2");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(NpgsqlDbType.Text, action);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
