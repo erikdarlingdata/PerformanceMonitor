@@ -12,9 +12,9 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// What a trend read is allowed to hand back: the total points it aims for when the caller leaves the width to
-/// it (<see cref="AutoPoints"/>), and the most it will serve when the caller names a width (<see cref="MaxPoints"/>).
-/// Points are counted across every series, because a payload's size is what the budget protects.
+/// What a trend read may hand back: the total points it aims for when the caller leaves the width to it (<see cref="AutoPoints"/>),
+/// and the most it serves when the caller names a width (<see cref="MaxPoints"/>). Points count across every series, because payload
+/// size is what the budget protects.
 /// </summary>
 internal readonly record struct TrendBudget(int AutoPoints, int MaxPoints, bool PerSeries = false)
 {
@@ -32,11 +32,10 @@ internal readonly record struct TrendBudget(int AutoPoints, int MaxPoints, bool 
     public static readonly TrendBudget Chart = new(TrendBuckets.ChartPointBudget, TrendBuckets.ChartPointBudget);
 
     /// <summary>
-    /// The web chart sized to its plot (#7661): the page asks for about one point per 2 px of the plot, so a narrow
-    /// window gets fewer points and a wide one more, instead of every chart getting <see cref="TrendBuckets.ChartPointBudget"/>
-    /// whatever its width and drawing a solid wall. <paramref name="points"/> is one series' share, clamped between
-    /// <see cref="TrendBuckets.ChartFloorPoints"/> and the chart budget, so a bad or absent ask never draws finer than
-    /// <see cref="Chart"/> does today. The explicit-width cap stays the chart budget. Null is <see cref="Chart"/> itself.
+    /// The web chart sized to its plot (#7661): about one point per 2 px of the plot, so a narrow window gets fewer points.
+    /// <paramref name="points"/> is one series' share, clamped between <see cref="TrendBuckets.ChartFloorPoints"/> and the chart budget,
+    /// so a bad or absent ask never draws finer than <see cref="Chart"/>. The explicit-width cap stays the chart budget. Null is
+    /// <see cref="Chart"/>.
     /// </summary>
     public static TrendBudget ChartFor(int? points) =>
         points is int asked
@@ -51,28 +50,20 @@ internal readonly record struct TrendBudget(int AutoPoints, int MaxPoints, bool 
 }
 
 /// <summary>
-/// How the windowed trend reads size their points (#3897), shared by both SKUs so the same request buckets the same
-/// way on Lite and Darling.
+/// How the windowed trend reads size their points (#3897), shared by both SKUs so the same request buckets the same way on Lite and
+/// Darling. Each point summarizes one fixed-width bucket. The width is chosen so the answer lands near <see cref="McpPointBudget"/>
+/// points, and the caller can name a width (<c>bucket_minutes</c>) up to the read's own cap.
 ///
-/// <para><b>Why a trend buckets at all.</b> These reads used to return every collection: a point per minute per
-/// series, so a day of <c>get_file_io_trend</c> was 12,500 rows and 1.4 MB, and a week was 9.8 MB — more than a
-/// model's whole context for one call, with the store answering in under a quarter of a second. The size was the
-/// window times the collection cadence, which nobody chose. Now each point summarizes one fixed-width bucket, the
-/// width is chosen so the whole answer lands near <see cref="McpPointBudget"/> points, and the caller can name a
-/// width (<c>bucket_minutes</c>) up to the read's own cap.</para>
+/// <para>The width comes from a ladder (<see cref="LadderMinutes"/>) rather than a division, so a window gets a width a person would
+/// pick and every width divides a day, so no bucket straddles UTC midnight. Both SKUs bucket from <see cref="OriginSql"/>, so a width
+/// that does not divide a day bins the same rows the same way on both.</para>
 ///
-/// <para><b>The width comes from a ladder</b> (<see cref="LadderMinutes"/>) rather than from a division, so a
-/// window gets a width a person would pick — 10 minutes for a day, an hour for a week — and every width divides a
-/// day, so no bucket straddles UTC midnight. Both SKUs bucket from the same origin (<see cref="OriginSql"/>), so
-/// a width that does NOT divide a day, which a caller may still ask for, bins the same rows the same way on both.</para>
+/// <para>Points are counted with the edge bucket (<see cref="PointsFor"/>): a window that does not start on a bucket boundary touches
+/// one more bucket than its length divided by the width, so the count that decides the width and the count that enforces the cap match
+/// what the payload holds.</para>
 ///
-/// <para><b>Points are counted with the edge bucket</b> (<see cref="PointsFor"/>): a window that does not start on
-/// a bucket boundary touches one more bucket than its length divided by the width, so the count that decides the
-/// width and the count that enforces the cap are the one the payload will actually hold.</para>
-///
-/// <para>Refuses rather than clamps (#3541's "refuse what you cannot honor"): a width out of range, or one that
-/// would put more points on the wire than the read's cap, is answered with <see cref="McpHelpers.Refusal"/> naming
-/// the width that would fit — never quietly served at a different width.</para>
+/// <para>It refuses rather than clamps (#3541): a width out of range, or one that would put more points on the wire than the read's
+/// cap, is answered with <see cref="McpHelpers.Refusal"/> naming the width that would fit.</para>
 /// </summary>
 internal static class TrendBuckets
 {
@@ -101,12 +92,9 @@ internal static class TrendBuckets
     /// <summary><c>get_file_io_trend</c>: about 220 bytes a point.</summary>
     public const int FileIoMaxPoints = 1000;
 
-    /// <summary><c>get_file_io_trend</c>'s own MCP auto-sizing target (#8568), narrower than the shared
-    /// <see cref="McpPointBudget"/> for the same reason as <see cref="PgIoMcpAutoPoints"/>: a point measured about
-    /// 240 bytes with its envelope on a production store, so a day across six databases at the shared target's
-    /// hourly points (150) answered 35.7 KB, over <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). 120 keeps
-    /// the answer under about 29 KB at any window: a day across six databases is two-hour points, across one
-    /// database 15-minute ones, and an hour or less still auto-sizes to one-minute points for a single database.</summary>
+    /// <summary><c>get_file_io_trend</c>'s own MCP auto-sizing target (#8568), narrower than the shared <see cref="McpPointBudget"/> for the
+    /// same reason as <see cref="PgIoMcpAutoPoints"/>: with its envelope a point is wide enough that the shared target over several
+    /// databases passes <see cref="McpResponseBudget.DefaultBytes"/>. An hour or less still auto-sizes to one-minute points for one database.</summary>
     public const int FileIoMcpAutoPoints = 120;
 
     /// <summary><c>get_lock_wait_trend</c>: about 120 bytes a point.</summary>
@@ -118,25 +106,18 @@ internal static class TrendBuckets
     /// <summary><c>get_pg_io_trend</c>: about 400 bytes a point, the widest of the five.</summary>
     public const int PgIoMaxPoints = 650;
 
-    /// <summary><c>get_pg_io_trend</c>'s own MCP auto-sizing target (#4198), narrower than the shared
-    /// <see cref="McpPointBudget"/> every other trend tool leaves its default to. Its point's ~400 bytes
-    /// (measured 397-401 marginal on <c>Darling.Tests.PgIoTrendDefaultBudgetLiveTests</c>' fixture) means the
-    /// shared 200-point target put a default 24-hour call's 10-minute bucketing at 145 points and 56-59 KB,
-    /// over <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). 70 keeps every window this family's own
-    /// census (<c>TrendPayloadBudgetLiveTests</c>) exercises - 1h/4h/24h/72h/168h - on the ladder rung at or
-    /// below 30 minutes, measured 22.3 KB at the 24-hour default (49 points), comfortably under budget while
-    /// still auto-sizing to one-minute points on windows an hour or shorter, where that already fits.</summary>
+    /// <summary><c>get_pg_io_trend</c>'s own MCP auto-sizing target (#4198), narrower than the shared <see cref="McpPointBudget"/> because
+    /// its point is the widest of the trend family (<c>Darling.Tests.PgIoTrendDefaultBudgetLiveTests</c> holds the measurement), so the
+    /// shared target put a default 24-hour call over <see cref="McpResponseBudget.DefaultBytes"/>. <c>TrendPayloadBudgetLiveTests</c>
+    /// covers 1h to 168h. Windows of an hour or less still auto-size to one-minute points.</summary>
     public const int PgIoMcpAutoPoints = 70;
 
     /// <summary><c>get_pg_database_trend</c>: about 270 bytes a point.</summary>
     public const int PgDatabaseMaxPoints = 1000;
 
-    /// <summary><c>get_pg_database_trend</c>'s own MCP auto-sizing target (#8568), narrower than the shared
-    /// <see cref="McpPointBudget"/> for the same reason as <see cref="PgIoMcpAutoPoints"/>: a point measured about
-    /// 280 bytes with its envelope on a production store, so a day at the shared target's 10-minute points (145)
-    /// answered 41 KB, over <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). 90 keeps the answer under about
-    /// 26 KB at any window: a day is 30-minute points, four hours 5-minute ones, and an hour or less still
-    /// auto-sizes to one-minute points.</summary>
+    /// <summary><c>get_pg_database_trend</c>'s own MCP auto-sizing target (#8568), narrower than the shared <see cref="McpPointBudget"/> for
+    /// the same reason as <see cref="PgIoMcpAutoPoints"/>: a day at the shared target's points passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/>. An hour or less still auto-sizes to one-minute points.</summary>
     public const int PgDatabaseMcpAutoPoints = 90;
 
     /// <summary><c>get_pg_database_trend</c> with <c>include_sessions</c> true (#12053): the eight session fields take a point
@@ -160,12 +141,9 @@ internal static class TrendBuckets
     /// <summary><c>get_tempdb_trend</c>: about 300 bytes a point.</summary>
     public const int TempDbMaxPoints = 800;
 
-    /// <summary><c>get_tempdb_trend</c>'s own MCP auto-sizing target (#8568), narrower than the shared
-    /// <see cref="McpPointBudget"/> for the same reason as <see cref="PgIoMcpAutoPoints"/>: a point measured about
-    /// 305 bytes with its envelope on a production store, so a day at the shared target's 10-minute points (144)
-    /// answered 44 KB, over <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). 90 keeps the answer under about
-    /// 28 KB at any window: a day is 30-minute points, four hours 5-minute ones, and an hour or less still
-    /// auto-sizes to one-minute points.</summary>
+    /// <summary><c>get_tempdb_trend</c>'s own MCP auto-sizing target (#8568), narrower than the shared <see cref="McpPointBudget"/> for the
+    /// same reason as <see cref="PgIoMcpAutoPoints"/>: a day at the shared target's points passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/>. An hour or less still auto-sizes to one-minute points.</summary>
     public const int TempDbMcpAutoPoints = 90;
 
     /// <summary><c>get_memory_trend</c>: about 200 bytes a point.</summary>
@@ -184,11 +162,10 @@ internal static class TrendBuckets
     /// backend count and a flag), so a day at one-minute points stays under 256 KB.</summary>
     public const int PgWaitTrendMaxPoints = 1500;
 
-    /// <summary><c>get_pg_wait_trend</c>'s own MCP auto-sizing target (#8319), narrower than the shared <see cref="McpPointBudget"/>
-    /// for the same reason as <see cref="PgIoMcpAutoPoints"/>: with its envelope (the two instrument notes run to about 3 KB) a
-    /// window whose ladder rung lands near 200 points (33 hours at 10-minute buckets is 199) would pass
-    /// <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). 120 keeps every window under about 24 KB: a day is 15-minute points
-    /// (at most 97), four hours 5-minute ones, a week 2-hour ones, and an hour or less still auto-sizes to one-minute points.</summary>
+    /// <summary><c>get_pg_wait_trend</c>'s own MCP auto-sizing target (#8319), narrower than the shared <see cref="McpPointBudget"/> for the
+    /// same reason as <see cref="PgIoMcpAutoPoints"/>: with its envelope (the two instrument notes run to about 3 KB) a window whose ladder
+    /// rung lands near 200 points (33 hours at 10-minute buckets is 199) would pass <see cref="McpResponseBudget.DefaultBytes"/>.
+    /// An hour or less still auto-sizes to one-minute points.</summary>
     public const int PgWaitTrendMcpAutoPoints = 120;
 
     /// <summary><c>get_pg_wait_load_trend</c> (#12276): about 450 bytes a point (a stamp, the interval count and up to five wait classes with
@@ -204,11 +181,9 @@ internal static class TrendBuckets
     /// CPU/ACU pair (each with its own peak), the capacity trio and the six V136 host-memory columns.</summary>
     public const int PgCpuMaxPoints = 500;
 
-    /// <summary><c>get_pg_cpu_utilization</c>'s own MCP auto-sizing target (#8568), narrower than the shared
-    /// <see cref="McpPointBudget"/> for the same reason as <see cref="PgIoMcpAutoPoints"/>: at about 500 bytes a
-    /// point the read's default four hours at the shared target's two-minute points (121) answered 60 KB, over
-    /// <see cref="McpResponseBudget.DefaultBytes"/> (32 KB). 55 keeps the answer under about 28 KB at any window:
-    /// four hours are 5-minute points, a day 30-minute ones, and an hour 2-minute ones.</summary>
+    /// <summary><c>get_pg_cpu_utilization</c>'s own MCP auto-sizing target (#8568), narrower than the shared <see cref="McpPointBudget"/> for
+    /// the same reason as <see cref="PgIoMcpAutoPoints"/>: its default four hours at the shared target's two-minute points passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/>.</summary>
     public const int PgCpuMcpAutoPoints = 55;
 
     /// <summary>Lite's <c>get_query_trend</c> (#7907): about 330 bytes a point, sixteen fields of one query's summed
@@ -233,11 +208,10 @@ internal static class TrendBuckets
         OriginSql, @"'TIMESTAMP '\'yyyy-MM-dd HH:mm:ss\'", CultureInfo.InvariantCulture, DateTimeStyles.None);
 
     /// <summary>
-    /// The bucket <paramref name="at"/> falls in, as the SQL statements compute it: <c>time_bucket</c> /
-    /// <c>date_bin</c> of a <paramref name="bucketMinutes"/>-wide grid from <see cref="Origin"/>, then clamped to
-    /// <paramref name="windowStart"/> so the first bucket is stamped where the window starts (#7907). Kinds are
-    /// ignored in the arithmetic; the result carries <paramref name="at"/>'s kind, or <paramref name="windowStart"/>'s
-    /// when the clamp applies.
+    /// The bucket <paramref name="at"/> falls in, as the SQL statements compute it: <c>time_bucket</c> / <c>date_bin</c> of a
+    /// <paramref name="bucketMinutes"/>-wide grid from <see cref="Origin"/>, clamped to <paramref name="windowStart"/> so the first bucket is
+    /// stamped where the window starts (#7907). Kinds are ignored in the arithmetic. The result carries <paramref name="at"/>'s kind, or
+    /// <paramref name="windowStart"/>'s when the clamp applies.
     /// </summary>
     public static DateTime BucketStart(DateTime at, int bucketMinutes, DateTime windowStart)
     {
@@ -254,9 +228,8 @@ internal static class TrendBuckets
     public const string BucketMinutesDescription = "Minutes per point (1-1440). Omit to size to the window.";
 
     /// <summary>
-    /// The most points a window can put on the wire at <paramref name="bucketMinutes"/> across
-    /// <paramref name="seriesCount"/> series: the window's length in buckets plus the one its unaligned start
-    /// cuts into, per series.
+    /// The most points a window can put on the wire at <paramref name="bucketMinutes"/> across <paramref name="seriesCount"/> series: the
+    /// window's length in buckets plus the one its unaligned start cuts into, per series.
     /// </summary>
     public static int PointsFor(int windowMinutes, int bucketMinutes, int seriesCount)
     {
@@ -295,9 +268,9 @@ internal static class TrendBuckets
     }
 
     /// <summary>
-    /// Resolves the bucket width for one read: the caller's <paramref name="requested"/> width when it is in range
-    /// and fits <paramref name="budget"/>'s cap, the ladder's pick for the budget's auto target when the caller sent
-    /// none. Returns null when <paramref name="bucketMinutes"/> is usable, the refusal envelope when it is not.
+    /// Resolves the bucket width for one read: the caller's <paramref name="requested"/> width when it is in range and fits
+    /// <paramref name="budget"/>'s cap, the ladder's pick for the auto target when none was sent. Returns null when
+    /// <paramref name="bucketMinutes"/> is usable, the refusal envelope when it is not.
     /// </summary>
     /// <param name="hoursBack">The window's length (already validated by <see cref="McpHelpers.ValidateWindow"/>).</param>
     /// <param name="requested">The caller's <c>bucket_minutes</c>; null to size automatically.</param>
@@ -369,11 +342,10 @@ internal static class TrendBuckets
     }
 
     /// <summary>
-    /// The range half of <see cref="Resolve"/>: the refusal for a width outside one minute to one day, null for one
-    /// inside it or none. A read that learns its series count from the data (<c>get_file_io_trend</c>) calls this
-    /// before reading anything, because an unusable width is a fault in the request whatever the window holds, and
-    /// then <see cref="Resolve"/> once it knows how many lines it will draw — so a cap refusal names the width that
-    /// fits THOSE lines, not a guess.
+    /// The range half of <see cref="Resolve"/>: the refusal for a width outside one minute to one day, null for one inside it or none. A
+    /// read that learns its series count from the data (<c>get_file_io_trend</c>) calls this before reading, because an unusable width is a
+    /// fault in the request whatever the window holds, then <see cref="Resolve"/> once it knows how many lines it will draw, so a cap
+    /// refusal names the width that fits those lines.
     /// </summary>
     public static string? ValidateWidth(int? requested) =>
         requested is int width && (width < 1 || width > MaxBucketMinutes)
@@ -383,9 +355,9 @@ internal static class TrendBuckets
             : null;
 
     /// <summary>
-    /// The refusal for a width the hourly rollup cannot serve: that tier's points are whole hours, so a width finer
-    /// than an hour, or one that is not a whole number of hours, would be a different series than the one asked
-    /// for. Null when <paramref name="bucketMinutes"/> is a whole number of hours or was not requested.
+    /// The refusal for a width the hourly rollup cannot serve: that tier's points are whole hours, so a finer or fractional-hour width
+    /// would be a different series than the one asked for. Null when <paramref name="bucketMinutes"/> is a whole number of hours or was
+    /// not requested.
     /// </summary>
     public static string? RequireWholeHours(int? requested, int rawRetentionDays)
     {
@@ -400,17 +372,16 @@ internal static class TrendBuckets
     }
 
     /// <summary>
-    /// The width an hourly-tier read serves: the caller's own (already refused by <see cref="RequireWholeHours"/>
-    /// unless it is a whole number of hours), or the automatic width raised to the rollup's hour — a finer
-    /// automatic width would ask the rollup for points it does not hold.
+    /// The width an hourly-tier read serves: the caller's own (already refused by <see cref="RequireWholeHours"/> unless a whole number of
+    /// hours), or the automatic width raised to the rollup's hour, because a finer one would ask the rollup for points it does not hold.
     /// </summary>
     public static int OnHourlyTier(int? requested, int resolved) => requested ?? Math.Max(60, resolved);
 
     /// <summary>
-    /// The sentence a trend read ends its budget cut note with (#8812): the first point the reply starts at (the oldest points are the ones left
-    /// off, so the newest are kept), then the bucket width whose points fit in <paramref name="keptPoints"/> over a window of <paramref name="hoursBack"/>
-    /// hours, at least <paramref name="floorMinutes"/> (the hourly rollup's hour), or the way to a shorter window when even the widest bucket holds
-    /// more points than that. <c>as_of</c> is the window's END, so setting it to <paramref name="firstKept"/> ends the next read where this one begins.
+    /// The sentence a trend read ends its budget cut note with (#8812): the first point the reply starts at (the oldest points are left off),
+    /// then the bucket width whose points fit in <paramref name="keptPoints"/> over <paramref name="hoursBack"/> hours, at least
+    /// <paramref name="floorMinutes"/> (the hourly rollup's hour), or the way to a shorter window when even the widest bucket holds more.
+    /// <c>as_of</c> is the window's END, so setting it to <paramref name="firstKept"/> ends the next read where this one begins.
     /// </summary>
     public static string BudgetCutRemedy(int hoursBack, int keptPoints, int floorMinutes, DateTime firstKept)
     {
@@ -424,9 +395,8 @@ internal static class TrendBuckets
     }
 
     /// <summary>
-    /// <see cref="BudgetCutRemedy"/> for a trend that has no <c>bucket_minutes</c> (#11223, get_query_store_duration_trend: one point per Query Store
-    /// interval, or per hour on the rollup, whatever the window): the first point the reply starts at, then the two ways to the points left off, an
-    /// earlier <c>as_of</c> or a shorter <c>hours_back</c>. It never offers a wider bucket, which the read does not take.
+    /// <see cref="BudgetCutRemedy"/> for a trend with no <c>bucket_minutes</c> (#11223, get_query_store_duration_trend): the first point the
+    /// reply starts at, then an earlier <c>as_of</c> or a shorter <c>hours_back</c>. It never offers a wider bucket.
     /// </summary>
     public static string BudgetCutRemedyWithoutBucket(DateTime firstKept)
     {
@@ -455,13 +425,10 @@ internal static class TrendBuckets
     };
 
     /// <summary>
-    /// The sentence every bucketed trend of counts and rates owes its reader about what a point IS, shared by both
-    /// SKUs and every such read so the words cannot drift. Leads with the grain, because a rolled-up series read as
-    /// raw is the one misreading this whole change must not introduce; then how each kind of figure was rolled up
-    /// (counts summed, rates and ratios recomputed from those sums — never an average of averages, which would
-    /// weight a quiet collection the same as a busy one); then what survives the rollup (the extreme single
-    /// collection, so a spike is not averaged away); then how to get finer points. A read of levels says
-    /// <see cref="LevelNote"/> instead.
+    /// The sentence every bucketed trend of counts and rates owes its reader about what a point is, shared by both SKUs so the words cannot
+    /// drift. It leads with the grain, so a rolled-up series is not read as raw, then how figures were rolled up (counts summed, rates and
+    /// ratios recomputed from the sums, never an average of averages), what survives (the extreme single collection), and how to get finer
+    /// points. A read of levels says <see cref="LevelNote"/> instead.
     /// </summary>
     public static string AggregateNote(int bucketMinutes, bool requested, int budgetPoints) =>
         $"Each point summarizes the collections in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start). "
@@ -470,10 +437,9 @@ internal static class TrendBuckets
         + Sizing(requested, budgetPoints);
 
     /// <summary>
-    /// <see cref="AggregateNote"/>'s twin for a read of LEVELS — memory, tempdb space, CPU percentages, a gauge
-    /// counter (#3960) — where summing would be meaningless: each level is averaged over the bucket's samples and the
-    /// highest single sample kept as the peak. CPU says the same first-bucket sentence as the rest (#11218): its
-    /// first point is stamped at the window's start too.
+    /// <see cref="AggregateNote"/>'s twin for a read of levels (memory, tempdb space, CPU percentages, a gauge counter, #3960), where
+    /// summing is meaningless: each level is averaged over the bucket's samples and the highest sample kept as the peak. CPU's first point is
+    /// stamped at the window's start too (#11218).
     /// </summary>
     public static string LevelNote(int bucketMinutes, bool requested, int budgetPoints) =>
         $"Each point averages the samples in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start). "
@@ -481,10 +447,9 @@ internal static class TrendBuckets
         + Sizing(requested, budgetPoints);
 
     /// <summary>
-    /// What a point of <c>get_query_trend</c> is, on both SKUs (#7907, #8063): the collections of one bucket, their counts
-    /// summed and their averages weighted by executions, the DOP pair and the plan facts from the plans that ran. Its own
-    /// sentence rather than <see cref="AggregateNote"/>, because this read's figures are sums and execution-weighted
-    /// averages, not rates over seconds, and it has no peak fields.
+    /// What a point of <c>get_query_trend</c> is, on both SKUs (#7907, #8063): the collections of one bucket, counts summed, averages
+    /// weighted by executions, the DOP pair and the plan facts from the plans that ran. Its own sentence, because its figures are sums and
+    /// execution-weighted averages, not rates over seconds, and it has no peak fields.
     /// </summary>
     public static string QueryTrendNote(int bucketMinutes, bool requested, int budgetPoints) =>
         $"Each point holds the collections in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start); collection_count says how many. "

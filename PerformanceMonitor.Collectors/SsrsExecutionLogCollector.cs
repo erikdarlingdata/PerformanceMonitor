@@ -18,41 +18,34 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The report executions of SQL Server Reporting Services and Power BI Report Server (#1119), read from the documented view
-/// <c>dbo.ExecutionLog3</c> in each report server catalog database on the monitored instance. One row per execution, written by the report
-/// server when the execution ends. The status is a code (<c>rsSuccess</c>, <c>rsProcessingAborted</c>, ...); the error text is only in the
+/// <c>dbo.ExecutionLog3</c> in each report server catalog database on the monitored instance. One row per execution, written when
+/// the execution ends. The status is a code (<c>rsSuccess</c>, <c>rsProcessingAborted</c>, ...). The error text is only in the
 /// report server's trace log files and is not collected.
 ///
-/// <para><b>Which databases.</b> The collector's database list when the operator set one, otherwise every online database whose
-/// name starts with <c>ReportServer</c> and does not end in <c>TempDB</c> (a named instance's catalog carries a suffix, and an install can
-/// name it freely, which is what the list is for). A candidate without <c>dbo.ExecutionLog3</c> returns no result set and writes nothing,
-/// so a database that only looks like a catalog costs one metadata lookup. A catalog the login cannot enter is named in the run's note.
-/// A server with no catalog collects nothing and succeeds.</para>
+/// <para>Databases: the operator's list, else every online database whose name starts with <c>ReportServer</c> and does not end in
+/// <c>TempDB</c>. A candidate without <c>dbo.ExecutionLog3</c> writes nothing. A catalog the login cannot enter is named in the
+/// run's note. A server with no catalog collects nothing and succeeds.</para>
 ///
-/// <para><b>Incremental on <c>TimeEnd</c>.</b> The report server writes the row when the execution ends, so a cursor on <c>TimeStart</c>
-/// would lose every report that started before the watermark and finished after it (the #10162 lesson of the failed-job read). The read
-/// takes rows that ended after the watermark, bounded below on <c>TimeStart</c> by <see cref="LongestExecutionHours"/> so the storage
-/// table's <c>(TimeStart, LogEntryId)</c> index seeks, and above by <see cref="CommitLagSeconds"/> so a row still committing is read on
-/// the next pass instead of being passed by the watermark.</para>
+/// <para>Incremental on <c>TimeEnd</c>, because the row is written when the execution ends and a <c>TimeStart</c> cursor would lose
+/// every report that started before the watermark and finished after it (#10162). The read is bounded below on <c>TimeStart</c> by
+/// <see cref="LongestExecutionHours"/> so the storage table's <c>(TimeStart, LogEntryId)</c> index seeks, and above by
+/// <see cref="CommitLagSeconds"/> so a row still committing is read on the next pass.</para>
 ///
-/// <para><b>One watermark per catalog.</b> Each catalog is read on its own, with its own clock, its own row cap and its own failure, so
-/// each keeps its own watermark (<see cref="PerDatabaseWatermarkColumn"/>): the newest stored <c>time_end</c> of that catalog. One
-/// value for the server would pass a catalog's rows whenever another catalog's newest row is later (a catalog cut by the cap, a catalog
-/// whose read failed, a row that ended between the two reads' clocks). The host hands it over unclamped: the catch-up clamp is Query
-/// Store's and compares against the UTC collection time, the wrong frame for these local stamps.</para>
+/// <para>One watermark per catalog (<see cref="PerDatabaseWatermarkColumn"/>): each has its own clock, row cap and failure, and one
+/// server-wide value would pass a catalog's rows whenever another catalog's newest row is later. The host hands it over unclamped
+/// because the catch-up clamp compares against UTC collection time, the wrong frame for these local stamps.</para>
 ///
-/// <para><b>Time frame.</b> <c>TimeStart</c> and <c>TimeEnd</c> are the report server machine's local time, stored as read, with the
-/// instance's UTC offset at collection beside them in <c>utc_offset_minutes</c> (the failed-job convention). Daylight saving is not
-/// handled: when the clock goes back, an execution that ends in the repeated hour is below the watermark and is not collected (so not
-/// alerted on); when it goes forward, a failure from the minutes before the change can read as older than the alert's lookback. The
-/// offset is the one of the SQL Server host the catalog lives on, which is the report server's only when the two share a time zone. An
-/// execution that started more than <see cref="LongestExecutionHours"/> before the watermark is not read, so a report that ran longer than that is not collected.</para>
+/// <para>Time frame: <c>TimeStart</c> and <c>TimeEnd</c> are the report server machine's local time, stored as read, with the
+/// instance's UTC offset beside them in <c>utc_offset_minutes</c>. Daylight saving is not handled: when the clock goes back, an
+/// execution ending in the repeated hour is below the watermark and not collected, and going forward, a failure from the minutes
+/// before the change can read as older than the alert's lookback. The offset is the SQL Server host's, the report server's only when
+/// they share a time zone. A report that ran longer than <see cref="LongestExecutionHours"/> is not collected.</para>
 ///
-/// <para><b>Parameters.</b> <c>parameters</c> and <c>additional_info</c> are stored only for executions that did not succeed: they are the
-/// two wide columns, and only a failure is alerted on. Each parameter pair is judged by the statement filter on its own, and a pair it
-/// names keeps its name with its value replaced by <see cref="WithheldValue"/>, so one credential-like value does not hide the others. A parameter whose
-/// name says credential (<see cref="IsSensitiveParameterName"/>) has its value withheld without asking the filter, which reads SQL text.
-/// <c>additional_info</c> is judged whole (it can carry a data source's connection details); a document the filter names is stored as
-/// <see cref="WithheldValue"/>.</para>
+/// <para>Parameters: <c>parameters</c> and <c>additional_info</c> are the two wide columns and are stored only for executions that
+/// did not succeed. Each parameter pair is judged by the statement filter on its own, and a named pair keeps its name with its value
+/// replaced by <see cref="WithheldValue"/>. A parameter whose name says credential (<see cref="IsSensitiveParameterName"/>) is
+/// withheld without asking the filter, which reads SQL text. <c>additional_info</c> is judged whole because it can carry a data
+/// source's connection details.</para>
 /// </summary>
 public sealed class SsrsExecutionLogCollector : CollectorDefinitionBase<SsrsExecutionLogCollector.Row>
 {
@@ -69,9 +62,8 @@ public sealed class SsrsExecutionLogCollector : CollectorDefinitionBase<SsrsExec
     internal const int FirstRunHours = 24;
 
     /// <summary>
-    /// Rows that ended in the last half minute wait for the next pass: the report server inserts a row after its execution ends, so a row
-    /// whose <c>TimeEnd</c> is below the newest one read may not be in the log yet, and the watermark would pass it. It assumes the report
-    /// server's clock is not further than this behind the SQL Server's.
+    /// Rows that ended in the last half minute wait for the next pass: the report server inserts a row after its execution ends, so
+    /// a row below the newest one read may not be in the log yet. Assumes the report server's clock is not further behind than this.
     /// </summary>
     internal const int CommitLagSeconds = 30;
 
@@ -171,9 +163,9 @@ public sealed class SsrsExecutionLogCollector : CollectorDefinitionBase<SsrsExec
     };
 
     /// <summary>
-    /// The catalog list. The candidate filter is replaced by the name prefix when the operator set no database list, and by nothing when
-    /// one is set (the list's own clause is then in the exclusion slot). A readable Availability Group secondary is left out like every
-    /// per-database list: it would store the primary's rows a second time.
+    /// The catalog list. The candidate filter is the name prefix when the operator set no database list, and nothing when one is set
+    /// (the list's own clause is then in the exclusion slot). A readable Availability Group secondary is left out like every
+    /// per-database list, because it would store the primary's rows a second time.
     /// </summary>
     internal const string CatalogListQueryText = @"
 SET NOCOUNT ON;
@@ -202,11 +194,10 @@ OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
 AND   d.name NOT LIKE N'%TempDB'";
 
     /// <summary>
-    /// The read of one catalog, run inside it through <c>[catalog].sys.sp_executesql</c>. Nothing in it depends on the catalog's
-    /// compatibility level (a catalog can sit at an old one). Every column is cast to a fixed type, so a report server version that widens
-    /// one changes nothing here. Read uncommitted with a lock timeout, like the other per-database catalog reads: the report server writes
-    /// the log while it runs, and a schema lock (an upgrade) fails this catalog's read instead of queueing it. The offset is one expression,
-    /// so the two clocks it compares are read together.
+    /// The read of one catalog, run inside it through <c>[catalog].sys.sp_executesql</c>. Nothing depends on the catalog's
+    /// compatibility level, and every column is cast to a fixed type so a widened report server column changes nothing. Read
+    /// uncommitted with a lock timeout, so a schema lock (an upgrade) fails this catalog's read instead of queueing it. The offset
+    /// is one expression so the two clocks it compares are read together.
     /// </summary>
     internal static readonly string CatalogReadBody = $@"
 SET NOCOUNT ON;
@@ -368,12 +359,10 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
     }
 
     /// <summary>
-    /// The execution's parameters with every pair the statement filter names withheld (#1119). The log keeps them as a URL-encoded query
-    /// string (<c>Region=North&amp;DateFrom:isnull=true</c>). Each <c>name=value</c> pair is decoded and judged on its own, so a credential in
-    /// one value withholds that value and leaves the other parameters readable; the pair keeps its name and its value becomes
-    /// <see cref="WithheldValue"/> (a named pair with no <c>=</c> becomes <see cref="WithheldValue"/> as a whole). Pairs are kept in order
-    /// and in their encoded form, so the stored text is still the log's own shape. A pair that cannot be decoded is judged as it stands.
-    /// Null and empty stay as they are.
+    /// The execution's parameters with every pair the statement filter names withheld (#1119). The log keeps them as a URL-encoded
+    /// query string (<c>Region=North&amp;DateFrom:isnull=true</c>). Each pair is decoded and judged on its own: a named pair keeps
+    /// its name and its value becomes <see cref="WithheldValue"/> (a pair with no <c>=</c> becomes it as a whole). Pairs stay in
+    /// order and encoded form. A pair that cannot be decoded is judged as it stands. Null and empty stay as they are.
     /// </summary>
     /// <param name="judge">The filter: returns its input when the text is clean, anything else when it names it.</param>
     public static string? ScrubParameters(string? raw, Func<string?, string?> judge)
@@ -433,12 +422,10 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
     /// <summary>
     /// Whether a report parameter's name says its value is a credential (#1119): the name, ignoring case and the separators
     /// <c>_</c>, <c>-</c>, <c>.</c> and space, contains <c>pass</c>, <c>pwd</c>, <c>secret</c>, <c>token</c>, <c>credential</c>,
-    /// <c>connectionstring</c>, <c>connstr</c>, <c>apikey</c>, <c>accesskey</c>, <c>privatekey</c>, <c>signingkey</c> or <c>encryptionkey</c>,
-    /// or is exactly <c>key</c>. A bare <c>key</c> is matched whole and never as a substring, so <c>ProductKey</c>, <c>KeyDate</c> and
-    /// <c>Monkey</c> stay visible. The statement filter
-    /// reads SQL text and does not know <c>UserPassword=x</c> or <c>ApiKey=x</c> as a credential, so the name decides. A name that matches
-    /// by accident (<c>Bypass</c>) has its value withheld, the safe side of the mistake. The <c>:isnull</c> flag of a parameter is a state, not a value,
-    /// and is never withheld.
+    /// <c>connectionstring</c>, <c>connstr</c>, <c>apikey</c>, <c>accesskey</c>, <c>privatekey</c>, <c>signingkey</c> or
+    /// <c>encryptionkey</c>, or is exactly <c>key</c> (matched whole, so <c>ProductKey</c> and <c>Monkey</c> stay visible). The
+    /// statement filter does not know <c>UserPassword=x</c> as a credential, so the name decides. An accidental match
+    /// (<c>Bypass</c>) withholds the value, the safe side. The <c>:isnull</c> flag is a state and is never withheld.
     /// </summary>
     public static bool IsSensitiveParameterName(string? name)
     {
@@ -481,9 +468,8 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
     };
 
     /// <summary>
-    /// The execution's <c>AdditionalInfo</c> document as stored (#1119): judged whole by the statement filter, because a data source's
-    /// connection details can be in it, and <see cref="WithheldValue"/> when the filter names it. The card reads datasets out of the
-    /// document, and reads nothing out of the withheld value. Null and empty stay as they are.
+    /// The execution's <c>AdditionalInfo</c> document (#1119), judged whole by the statement filter because a data source's
+    /// connection details can be in it. <see cref="WithheldValue"/> when the filter names it. Null and empty stay as they are.
     /// </summary>
     /// <param name="judge">The filter: returns its input when the text is clean, anything else when it names it.</param>
     public static string? ScrubAdditionalInfo(string? raw, Func<string?, string?> judge)

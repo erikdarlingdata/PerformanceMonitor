@@ -11,14 +11,11 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The kind of Windows Web Account Manager (WAM) broker failure behind a failed
-/// <c>Authentication=ActiveDirectoryInteractive</c> connection, or <see cref="None"/> when the
-/// failure is not a broker failure at all.
+/// The kind of Windows Web Account Manager (WAM) broker failure behind a failed <c>Authentication=ActiveDirectoryInteractive</c>
+/// connection, or <see cref="None"/> when it is not a broker failure.
 ///
-/// <para>The three broker arms are kept apart because they point at different things and are fixed
-/// by different people. Collapsing them into one "Entra auth failed" bucket is what makes a report
-/// unactionable: the reporter of #3196 sent an error whose text alone settles which arm it is, and
-/// the answer changed what there was to do about it.</para>
+/// <para>The three broker arms are kept apart because different people fix them. The reporter of #3196 sent an error whose
+/// text alone settles the arm.</para>
 /// </summary>
 public enum EntraBrokerFailureKind
 {
@@ -26,10 +23,9 @@ public enum EntraBrokerFailureKind
     None,
 
     /// <summary>
-    /// MSAL was handed no parent window handle (<c>window_handle_required</c>). The application's
-    /// own wiring is at fault: <see cref="System.IntPtr.Zero"/> reached
-    /// <c>WithParentActivityOrWindow</c>, and MSAL rejects the request before the broker is asked
-    /// anything.
+    /// MSAL was handed no parent window handle (<c>window_handle_required</c>). The application's wiring is at fault:
+    /// <see cref="System.IntPtr.Zero"/> reached <c>WithParentActivityOrWindow</c> and MSAL rejects the request before the broker
+    /// is asked anything.
     /// </summary>
     WindowHandleMissing,
 
@@ -40,39 +36,28 @@ public enum EntraBrokerFailureKind
     BrokerUnavailable,
 
     /// <summary>
-    /// The broker loaded, was given a window, ran, and refused the sign-in
-    /// (<c>unknown_broker_error</c>, <c>WAM_provider_error_*</c>). The failure is on the Windows
-    /// account side, past everything the application controls.
+    /// The broker loaded, was given a window, ran, and refused the sign-in (<c>unknown_broker_error</c>,
+    /// <c>WAM_provider_error_*</c>). The failure is on the Windows account side.
     /// </summary>
     BrokerRejected,
 }
 
 /// <summary>
-/// Classifies a failed interactive-Entra connection by which stage of the WAM broker handshake it
-/// died at, and states in plain language what that stage means.
+/// Classifies a failed interactive-Entra connection by which stage of the WAM broker handshake it died at, and states in
+/// plain language what that stage means.
 ///
-/// <para><b>Why a classifier rather than a fix.</b> <c>Microsoft.Data.SqlClient</c> routes
-/// <c>Authentication=ActiveDirectoryInteractive</c> through the Windows WAM broker and offers no way
-/// out of it for an application that uses the driver's own Entra application id.
-/// <c>ActiveDirectoryAuthenticationProviderOptions.UseWamBroker</c> looks like an opt-out and is not
-/// one: the provider computes <c>useWamBroker = (applicationClientId == driverOwnId) ||
-/// options.UseWamBroker</c>, so leaving the id unset pins the broker on and the flag is inert. MSAL
-/// falls back to a browser only when the broker is <i>unavailable</i> — an invoked broker that
-/// returns an error is propagated, not retried another way. So a broker refusal has no in-process
-/// remedy, and naming the stage is the whole of what this code can honestly do.</para>
+/// <para>It classifies rather than fixes. <c>Microsoft.Data.SqlClient</c> routes <c>ActiveDirectoryInteractive</c> through the
+/// WAM broker and offers no way out for an application using the driver's own Entra application id.
+/// <c>ActiveDirectoryAuthenticationProviderOptions.UseWamBroker</c> is inert: the provider computes
+/// <c>useWamBroker = (applicationClientId == driverOwnId) || options.UseWamBroker</c>. MSAL falls back to a browser only when
+/// the broker is unavailable, not when an invoked broker returns an error, so a refusal has no in-process remedy.</para>
 ///
-/// <para><b>Why the stage is worth naming.</b> The broker's own explanation of <i>why</i> it refused
-/// is unreachable from here. MSAL only un-redacts it when its logger has PII enabled, and SqlClient
-/// never configures an MSAL logger, so the reason arrives as the literal text <c>Context: (pii)</c>.
-/// What is left is the stage, and the stage alone separates "the application forgot the window
-/// handle" from "Windows refused" — which is the difference between a bug here and a condition on
-/// the user's machine.</para>
+/// <para>The broker's reason for refusing is unreachable: MSAL un-redacts it only when its logger has PII enabled, and SqlClient
+/// configures no MSAL logger, so it arrives as <c>Context: (pii)</c>. The stage alone separates "the application forgot the
+/// window handle" from "Windows refused".</para>
 ///
-/// <para><b>Verification status.</b> The classification above is read off the driver and MSAL
-/// sources and off the error text a reporter sent. None of it is verified against a live Entra-MFA
-/// tenant, because reproducing an interactive Entra failure needs a real tenant and a Windows host.
-/// The string matching and the stage boundaries are pinned by tests; that the strings are the ones a
-/// live tenant produces rests on the reported error and on the driver source, not on a run.</para>
+/// <para>Unverified against a live Entra-MFA tenant. The classification is read off the driver and MSAL sources and a reporter's
+/// error text, and tests pin the string matching and stage boundaries.</para>
 /// </summary>
 public static class EntraBrokerFailure
 {
@@ -95,13 +80,10 @@ public static class EntraBrokerFailure
 
     private const string ProviderErrorMarker = "wam_provider_error";
 
-    /// <summary>
-    /// Classifies <paramref name="ex"/> and every exception nested inside it.
-    /// </summary>
+    /// <summary>Classifies <paramref name="ex"/> and every exception nested inside it.</summary>
     /// <param name="ex">The failure from the connection attempt. Null classifies as
     /// <see cref="EntraBrokerFailureKind.None"/>.</param>
-    /// <returns>The stage the broker handshake died at, or
-    /// <see cref="EntraBrokerFailureKind.None"/> when this is not a broker failure.</returns>
+    /// <returns>The stage the broker handshake died at, or <see cref="EntraBrokerFailureKind.None"/> when this is not a broker failure.</returns>
     public static EntraBrokerFailureKind Classify(Exception? ex)
     {
         /* Ordered by specificity, not by likelihood. The handle and runtime-init arms name a
@@ -127,12 +109,8 @@ public static class EntraBrokerFailure
     }
 
     /// <summary>
-    /// The user-facing explanation for a broker failure stage, or null for
-    /// <see cref="EntraBrokerFailureKind.None"/>.
-    ///
-    /// <para>Each arm says which side the failure is on and stops there. None of them offers a retry
-    /// that would work, because for a broker refusal there is not one: the driver has no browser
-    /// fallback to reach for.</para>
+    /// The user-facing explanation for a broker failure stage, or null for <see cref="EntraBrokerFailureKind.None"/>.
+    /// None of the explanations offers a retry, because a broker refusal has no browser fallback.
     /// </summary>
     /// <param name="kind">The stage from <see cref="Classify"/>.</param>
     /// <returns>Text to show beneath the driver's own error, or null when there is nothing to add.</returns>

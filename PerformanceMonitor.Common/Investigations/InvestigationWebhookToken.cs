@@ -15,11 +15,10 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// The generic webhook's <c>{{investigation_json}}</c> value (#5821): the investigation request an alert opened or joined,
 /// as one JSON object a POST runner can act on. Its request fields are <c>list_investigation_requests</c>' own, with the
-/// same names; <c>brief</c> is the stored brief as <c>get_investigation_reports</c> serves it, masked at
-/// <c>mcp.dataDetail</c> before it leaves the service (null until a claim composes it); <c>outcome</c> says whether this
-/// alert opened the request or joined it; <c>held</c> (#9485) is true when the request opened inside a planned change window, with the
-/// window's reason in <c>held_reason</c>, and false otherwise; <c>claim_tool</c> and <c>report_tool</c> name the MCP tools the runner calls
-/// next, since the claim and the report still go through MCP.
+/// same names. <c>brief</c> is the stored brief as <c>get_investigation_reports</c> serves it, masked at <c>mcp.dataDetail</c>
+/// before it leaves the service (null until a claim composes it). <c>outcome</c> says whether this alert opened the request or
+/// joined it. <c>held</c> (#9485) is true when the request opened inside a planned change window, with the window's reason in
+/// <c>held_reason</c>. <c>claim_tool</c> and <c>report_tool</c> name the MCP tools the runner calls next.
 /// </summary>
 public static class InvestigationWebhookToken
 {

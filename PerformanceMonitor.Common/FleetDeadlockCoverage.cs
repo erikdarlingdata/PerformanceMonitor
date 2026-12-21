@@ -13,17 +13,13 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Whether one server's deadlock count read a deadlock source at all, and when it did not, which cause
-/// (#3017). Serialized as its STRING name (the fleet DTOs' <c>JsonStringEnumConverter</c>), so a consumer
-/// switches on a word rather than on an ordinal that a reordering would move underneath it.
+/// Whether one server's deadlock count read a deadlock source at all, and when it did not, which cause (#3017). Serialized as
+/// its string name (the fleet DTOs' <c>JsonStringEnumConverter</c>), so a reordering never moves an ordinal under a consumer.
 ///
-/// <para>Two covered arms and two uncovered ones. The covered pair is split because the two engines count
-/// with DIFFERENT INSTRUMENTS (#3539): a SQL Server's count is deadlock GRAPHS captured by an extended
-/// event, a PostgreSQL target's is the server's own <c>pg_stat_database.deadlocks</c> counter differenced
-/// over the window. Both are the server's deadlocks; a reader comparing counts across the fleet is owed
-/// the fact that they were taken two ways. The two uncovered arms exist as two rather than as one flag
-/// because they take OPPOSITE actions, which is the whole reason a bare tally would not have been
-/// enough.</para>
+/// <para>Two covered arms and two uncovered ones. The covered pair is split because the engines count with different
+/// instruments (#3539): a SQL Server's count is deadlock graphs captured by an extended event, a PostgreSQL target's is
+/// <c>pg_stat_database.deadlocks</c> differenced over the window. The uncovered pair is split because they take opposite
+/// actions.</para>
 /// </summary>
 public enum FleetDeadlockSource
 {
@@ -32,22 +28,17 @@ public enum FleetDeadlockSource
     /// STALE or WARNING: those collectors succeeded on some cycles, and their rows are in the total.</summary>
     Read,
 
-    /// <summary>A PostgreSQL target whose deadlocks ARE in the total, counted from the server's own
-    /// <c>pg_stat_database.deadlocks</c> counter (#3539): the <c>pg_database_stats</c> collector's per-database
-    /// series, differenced between consecutive samples, clamped at zero across a statistics reset, and
-    /// summed across the cluster's databases over the window. COVERED, and bucketed apart from
-    /// <see cref="Read"/> only because the instrument differs: a graph capture can miss an event the
-    /// server still counted (the ring buffer cycled between polls), and a counter difference has no graph
-    /// to show — <c>get_pg_deadlocks</c> is the read that has those, from the server log. Before #3539 this
-    /// arm meant "cannot be counted at all"; the total now includes these servers, and
-    /// <see cref="FleetDeadlockCoverage.ServersRead"/> counts them.</summary>
+    /// <summary>A PostgreSQL target whose deadlocks are in the total, counted from <c>pg_stat_database.deadlocks</c> (#3539): the
+    /// <c>pg_database_stats</c> per-database series, differenced between samples, clamped at zero across a statistics reset and
+    /// summed across the cluster's databases. Covered, and bucketed apart from <see cref="Read"/> only because the instrument
+    /// differs: a graph capture can miss an event the server still counted, and a counter difference has no graph to show
+    /// (<c>get_pg_deadlocks</c> has those, from the server log). <see cref="FleetDeadlockCoverage.ServersRead"/> counts them.</summary>
     PostgresTarget,
 
-    /// <summary>The engine's deadlock-source collector is not being invoked — STOPPED, NEVER_RUN, or no row
-    /// in the health window at all. Silence, not failure: a collector still running and erroring every cycle
-    /// bands FAILING and counts as covered. Check the collector (<c>get_collection_health</c>). The
-    /// collector is <c>deadlocks</c> on SQL Server and <c>pg_database_stats</c> on PostgreSQL (#3539); the
-    /// action is the same.</summary>
+    /// <summary>The engine's deadlock-source collector is not being invoked: STOPPED, NEVER_RUN, or no row in the health window.
+    /// Silence, not failure, since a collector that runs and errors every cycle bands FAILING and counts as covered. Check
+    /// <c>get_collection_health</c>. The collector is <c>deadlocks</c> on SQL Server and <c>pg_database_stats</c> on PostgreSQL
+    /// (#3539).</summary>
     CollectorSilent,
 
     /// <summary>Every one of the engine's deadlock-source collector's attempts was refused for permissions
@@ -57,46 +48,25 @@ public enum FleetDeadlockSource
 }
 
 /// <summary>
-/// The denominator beside <c>total_deadlocks</c> (#3017): how many of the fleet's
-/// servers that total actually read a deadlock source for, how many of those were read from the PostgreSQL
-/// server counter rather than from deadlock graphs (#3539), and for the rest, which of the two uncovered
-/// causes it was.
+/// The denominator beside <c>total_deadlocks</c> (#3017): how many of the fleet's servers the total read a deadlock source for,
+/// how many of those came from the PostgreSQL server counter rather than deadlock graphs (#3539), and for the rest, which of
+/// the two uncovered causes it was.
 ///
-/// <para><b>Why a total needs one at all.</b> A server whose deadlock-source collector is stopped or
-/// permission-denied contributes zero, and zero is also exactly what a genuinely quiet server reports. The
-/// reading that needs no action and the reading that does not cover the fleet are the same character, and
-/// that is what makes the bare number unusable. Until #3539 the PostgreSQL arm was the largest such gap —
-/// <c>v_deadlocks</c> is the SQL Server extended-event capture and only that, so a PostgreSQL target's
-/// count was structurally zero whatever its clusters did. Those servers are now counted from
-/// <c>pg_stat_database.deadlocks</c> (see <see cref="FleetDeadlockSource.PostgresTarget"/>), and the bucket
-/// that used to name the gap now names the instrument.</para>
+/// <para>A server whose collector is stopped or permission-denied contributes zero, the same as a genuinely quiet server, so the
+/// bare number cannot say whether the fleet is covered. This follows <c>get_pg_blocking</c>'s <c>captures_total</c> beside
+/// <c>captures_with_blocking</c> and #1852's <c>target_has_user_databases</c>: a count, a denominator, named causes and a
+/// note, and deliberately not a new band, since a quiet fully covered SQL Server fleet is healthy.</para>
 ///
-/// <para><b>The convention this follows.</b> <c>get_pg_blocking</c> already reports <c>captures_total</c>
-/// beside <c>captures_with_blocking</c> and a sentence saying what an empty answer does and does not mean,
-/// because the denominator is the honest part of a sampled signal; <c>target_has_user_databases</c> (#1852)
-/// already states a fact about the TARGET beside a persistently empty result rather than banding it, so
-/// "nothing to collect" stops looking like "collecting nothing". This is the same move on a fleet total: a
-/// count, a denominator, named causes, and a note — and deliberately not a new band, for #1852's reason. A
-/// quiet SQL Server fleet with full coverage is healthy and must keep reading that way.</para>
-///
-/// <para><b>Why this sits in Common rather than beside either reader.</b> TWO surfaces compute this same
-/// fleet total from the same two sources (<c>v_deadlocks</c> and <c>pg_database_stats</c>), out of two
-/// assemblies that do not reference each other —
-/// the service's <c>get_fleet_overview</c> / <c>/api/fleet</c> reader and the WPF viewer's Overview
-/// roll-up (#3029). The buckets, the enum they reduce from and
-/// <see cref="ClassifyDeadlockSource"/> therefore live once, here: a cause added to
-/// <see cref="FleetDeadlockSource"/> gets ONE decision instead of one per surface, and the surface that
-/// was not updated would have mis-bucketed silently. What each surface keeps for itself is the PROSE: the
-/// <see cref="Note"/> below names JSON fields and MCP tools because its reader is an API consumer, and a
-/// desktop tile naming <c>window_start</c> would be describing a payload nobody there can see.</para>
+/// <para>It sits in Common because two assemblies that do not reference each other compute the same fleet total from
+/// <c>v_deadlocks</c> and <c>pg_database_stats</c>: the service's <c>get_fleet_overview</c> / <c>/api/fleet</c> reader and the
+/// WPF viewer's Overview roll-up (#3029). The buckets, the enum and <see cref="ClassifyDeadlockSource"/> live once so a new
+/// cause gets one decision. Each surface keeps its own prose: the <see cref="Note"/> below names JSON fields and MCP tools for
+/// an API consumer, which a desktop tile cannot use.</para>
 /// </summary>
 public sealed class FleetDeadlockCoverage
 {
-    /// <summary>Servers the total read a deadlock source for — the numerator of the coverage this object
-    /// reports, and NOT a count of servers that had deadlocks (that is
-    /// <c>total_deadlocks</c>'s job). Both covered arms count here: a SQL Server read through its
-    /// <c>deadlocks</c> collector AND a PostgreSQL target read through its <c>pg_database_stats</c> counters
-    /// (#3539), so <see cref="PostgresServers"/> is a SUBSET of this figure, not a bucket beside it.</summary>
+    /// <summary>Servers the total read a deadlock source for: the numerator of the coverage, not a count of servers that had
+    /// deadlocks. Both covered arms count, so <see cref="PostgresServers"/> is a subset of this figure (#3539).</summary>
     [JsonPropertyName("servers_read")] public int ServersRead { get; init; }
 
     /// <summary>Enabled servers in the fleet — the same population as
@@ -104,12 +74,9 @@ public sealed class FleetDeadlockCoverage
     /// numerator and a consumer reading only this object is never one field short of the ratio.</summary>
     [JsonPropertyName("servers_total")] public int ServersTotal { get; init; }
 
-    /// <summary>Of <see cref="ServersRead"/>, how many are PostgreSQL targets counted from the server's own
-    /// <c>pg_stat_database.deadlocks</c> counter rather than from captured deadlock graphs (#3539). A
-    /// sub-count of the covered figure, kept because the two instruments differ (see
-    /// <see cref="FleetDeadlockSource.PostgresTarget"/>); <c>get_pg_deadlocks</c> is the read that has the
-    /// graphs for these. Before #3539 this was an UNCOVERED bucket — a consumer summing the four counts to
-    /// the total must now sum three (read, silent, denied) instead.</summary>
+    /// <summary>Of <see cref="ServersRead"/>, how many are PostgreSQL targets counted from <c>pg_stat_database.deadlocks</c> rather
+    /// than captured graphs (#3539), kept because the instruments differ (see <see cref="FleetDeadlockSource.PostgresTarget"/>).
+    /// A consumer summing the counts to the total sums three: read, silent, denied.</summary>
     [JsonPropertyName("postgres_servers")] public int PostgresServers { get; init; }
 
     /// <summary>Uncovered because the engine's deadlock-source collector (<c>deadlocks</c> or
@@ -124,15 +91,10 @@ public sealed class FleetDeadlockCoverage
     /// <summary>
     /// The sentence that keeps the two figures from being read as one measurement.
     ///
-    /// <para><b>The windows genuinely diverge and this is the whole point of the field.</b>
-    /// <c>total_deadlocks</c> is counted between the caller's
-    /// <c>window_start</c> and <c>window_end</c> (one hour by default); coverage is banded over the FIXED
-    /// trailing seven days of collection health. That divergence is correct — whether a reader works is a
-    /// durable fact, and the banding thresholds are themselves defined in DAYS, so an hour-wide health
-    /// window could not produce a band at all — but a note claiming both were "read in this window" would be
-    /// the same defect one level up: a surface asserting a scope it did not measure. So the sentence names
-    /// each window against the figure it belongs to, and says outright that coverage makes no claim about
-    /// the caller's window.</para>
+    /// <para><c>total_deadlocks</c> is counted between the caller's <c>window_start</c> and <c>window_end</c> (one hour by
+    /// default). Coverage is banded over the fixed trailing seven days of collection health, because whether a reader works is a
+    /// durable fact and the banding thresholds are defined in days. The note names each window against its figure and says
+    /// coverage makes no claim about the caller's window.</para>
     /// </summary>
     public const string WindowNote =
         "Coverage bands each server's deadlock reader over the fixed trailing seven days of collection "
@@ -159,11 +121,8 @@ public sealed class FleetDeadlockCoverage
         "had every deadlock-collector attempt refused for permissions - those need a grant.";
 
     /// <summary>
-    /// The coverage in a sentence, with <see cref="WindowNote"/> and only the causes that actually apply.
-    ///
-    /// <para>DERIVED rather than assigned, for the reason each surface's own per-server <c>deadlock_source</c> is:
-    /// a settable note is a note that can be omitted, or can drift from the counts it describes. Computed,
-    /// the numbers and the sentence cannot disagree.</para>
+    /// The coverage in a sentence, with <see cref="WindowNote"/> and only the causes that apply. Derived, not assigned, so the
+    /// numbers and the sentence cannot disagree.
     /// </summary>
     [JsonPropertyName("note")]
     public string Note
@@ -199,36 +158,23 @@ public sealed class FleetDeadlockCoverage
     }
 
     /// <summary>
-    /// Whether one server's deadlock count — and so the fleet total it sums into — actually read a deadlock
-    /// source, through which instrument, and when it did not, which of the two causes it was (#3017,
-    /// #3539). The two uncovered causes take OPPOSITE actions, which is why one uncovered tally would not
-    /// have been enough: a collector to look at for one that is not being invoked, a grant for one that was
-    /// refused.
+    /// Whether one server's deadlock count, and so the fleet total, read a deadlock source, through which instrument, and when it
+    /// did not, which of the two causes (#3017, #3539). They take opposite actions: a collector to look at for one not being
+    /// invoked, a grant for one that was refused.
     ///
-    /// <para><b>The band is the ENGINE'S deadlock-source collector's</b> (#3539): <c>deadlocks</c> for a SQL
-    /// Server, <c>pg_database_stats</c> for a PostgreSQL target, chosen by the caller, which is the one place
-    /// that knows both the engine and both bands. The silent and denied arms then mean the same thing on
-    /// both engines and take the same action; only the covered arm splits, into <see cref="FleetDeadlockSource.Read"/>
-    /// and <see cref="FleetDeadlockSource.PostgresTarget"/>, because the instrument differs. Before #3539 a
-    /// PostgreSQL target answered <c>PostgresTarget</c> on the engine alone, whatever its collectors did,
-    /// because nothing read its deadlocks; now that something does, its collector state matters exactly as a
-    /// SQL Server's does.</para>
+    /// <para>The band is the engine's deadlock-source collector's (#3539): <c>deadlocks</c> for SQL Server,
+    /// <c>pg_database_stats</c> for a PostgreSQL target, chosen by the caller. Silent and denied mean the same on both engines. Only
+    /// the covered arm splits, into <see cref="FleetDeadlockSource.Read"/> and <see cref="FleetDeadlockSource.PostgresTarget"/>.</para>
     ///
-    /// <para><b>A null band is uncovered, not covered.</b> Null means the collector left no row in the
-    /// health window — nothing was read for this server, whatever else is true of it — and defaulting an
-    /// absent band to "read" is precisely how a coverage figure becomes another number nobody can trust. It
-    /// is folded in with STOPPED and NEVER_RUN because all three take the same action.</para>
+    /// <para>A null band is uncovered: the collector left no row in the health window, and defaulting an absent band to "read" would
+    /// make the coverage figure untrustworthy. It is folded in with STOPPED and NEVER_RUN because all three take the same action.</para>
     ///
-    /// <para><b>FAILING, STALE and WARNING count as READ, deliberately.</b> Those collectors succeeded on
-    /// some cycles, so their rows really are in the total and a denominator excluding them would understate
-    /// the fleet — a new wrong number in place of the old one. They are not hidden by being counted here:
-    /// <c>servers_with_collection_failures</c> and each card's
-    /// <c>failed_collector_count</c> are where a degraded collector shows, and the
-    /// card's own <c>deadlock_collector_band</c> carries the band verbatim.</para>
+    /// <para>FAILING, STALE and WARNING count as read. Those collectors succeeded on some cycles, so their rows are in the total.
+    /// <c>servers_with_collection_failures</c>, each card's <c>failed_collector_count</c> and its <c>deadlock_collector_band</c>
+    /// show a degraded collector.</para>
     /// </summary>
-    /// <param name="isPostgres">Whether the store says this target is PostgreSQL — selects which covered arm
-    /// a read collector lands on.</param>
-    /// <param name="deadlockCollectorBand">The 7-day band of the ENGINE'S deadlock-source collector
+    /// <param name="isPostgres">Whether the store says this target is PostgreSQL, which selects the covered arm.</param>
+    /// <param name="deadlockCollectorBand">The 7-day band of the engine's deadlock-source collector
     /// (<c>deadlocks</c> or <c>pg_database_stats</c>), or null when it left no row in the health window.</param>
     public static FleetDeadlockSource ClassifyDeadlockSource(bool isPostgres, string? deadlockCollectorBand)
     {
@@ -247,11 +193,9 @@ public sealed class FleetDeadlockCoverage
         return isPostgres ? FleetDeadlockSource.PostgresTarget : FleetDeadlockSource.Read;
     }
 
-    /// <summary>Whether a source arm means the server's deadlocks are IN the total (#3539) — the one
-    /// predicate both roll-ups reduce <see cref="ServersRead"/> with, so the service's and the viewer's
-    /// denominators cannot disagree about which arms count. Only the two named arms are covered: an enum
-    /// value a later build adds and this switch has never heard of is NOT covered, which is the default
-    /// that cannot inflate the figure.</summary>
+    /// <summary>Whether a source arm means the server's deadlocks are in the total (#3539), the one predicate both roll-ups reduce
+    /// <see cref="ServersRead"/> with. An enum value a later build adds is not covered, the default that cannot inflate the
+    /// figure.</summary>
     public static bool IsCovered(FleetDeadlockSource source) =>
         source is FleetDeadlockSource.Read or FleetDeadlockSource.PostgresTarget;
 }

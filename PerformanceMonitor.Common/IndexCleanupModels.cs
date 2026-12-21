@@ -12,18 +12,13 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// One captured per-index row consumed by <see cref="IndexCleanupAnalyzer"/> — the analysis-relevant
-    /// subset of the Stage-1 <c>index_object_stats</c> snapshot (the shared
-    /// <c>IndexObjectStatsCollector.Row</c>). Kept as a Common-local contract (like
-    /// <see cref="SystemHealthParser"/>'s tuple input) so the analyzer has NO dependency on the collector
-    /// assembly; the caller maps its read-layer rows into this shape.
+    /// One captured per-index row consumed by <see cref="IndexCleanupAnalyzer"/>: the analysis-relevant subset of the
+    /// <c>index_object_stats</c> snapshot. It is a Common-local contract so the analyzer does not depend on the collector
+    /// assembly.
     ///
-    /// <para><see cref="KeyColumns"/> / <see cref="IncludedColumns"/> arrive in sp_IndexCleanup's EXACT
-    /// delimited <c>QUOTENAME</c> form — keys are <c>[a], [b] DESC</c> in key-ordinal order (with a
-    /// <c> DESC</c> suffix on descending columns), includes are <c>[c], [d]</c> in column-name order — so
-    /// the string-comparison dedupe (Exact/Reverse/Equal-Except-Filter, Key Duplicate, Key
-    /// Subset/Superset) ports byte-for-byte and the reconstructed CREATE/MERGE scripts can drop the strings
-    /// in verbatim.</para>
+    /// <para><see cref="KeyColumns"/> and <see cref="IncludedColumns"/> arrive in sp_IndexCleanup's delimited <c>QUOTENAME</c>
+    /// form (keys <c>[a], [b] DESC</c> in key-ordinal order, includes in column-name order), so the string-comparison dedupe
+    /// ports byte-for-byte and generated scripts take the strings verbatim.</para>
     /// </summary>
     public sealed record IndexCleanupIndexInput
     {
@@ -170,10 +165,9 @@ namespace PerformanceMonitor.Common
         public long MinRows { get; init; }
 
         /// <summary>
-        /// Server uptime in days. Drives the "usage data may be incomplete" caveat on unused indexes
-        /// (&lt; 14 days) and sp_IndexCleanup's auto-enable of dedupe-only (&lt;= 7 days). When null, the
-        /// analyzer derives it from the max <see cref="IndexCleanupIndexInput.SqlServerStartTime"/> and
-        /// <see cref="ReferenceTimeUtc"/>; if that is also indeterminable, no caveat is applied.
+        /// Server uptime in days. Drives the "usage data may be incomplete" caveat on unused indexes (&lt; 14 days) and
+        /// sp_IndexCleanup's auto-enable of dedupe-only (&lt;= 7 days). When null it is derived from the max
+        /// <see cref="IndexCleanupIndexInput.SqlServerStartTime"/> and <see cref="ReferenceTimeUtc"/>, and with neither, no caveat applies.
         /// </summary>
         public double? ServerUptimeDays { get; init; }
 
@@ -205,16 +199,15 @@ namespace PerformanceMonitor.Common
         public decimal HeapMinSizeGb { get; init; } = 1m;
 
         /// <summary>
-        /// #8880: a heap needs at least this many reads (scans + RID lookups) since the server started to be a finding. Heaps nobody
-        /// reads, such as staging and load tables, are left alone. A short uptime can only keep a heap under this floor, never put one
-        /// over it, so the heap rule carries no uptime caveat and dedupe-only mode does not turn it off.
+        /// #8880: a heap needs at least this many reads (scans + RID lookups) since the server started to be a finding. A short
+        /// uptime can only keep a heap under the floor, so the heap rule carries no uptime caveat and dedupe-only mode does not
+        /// turn it off.
         /// </summary>
         public long HeapMinReads { get; init; } = 1_000;
 
         /// <summary>
         /// The server start time <see cref="ServerUptimeDays"/> was measured from, when the caller measured it. The heap finding's
-        /// note dates its counters from it, so the date and the uptime caveat never disagree. When null and
-        /// <see cref="ServerUptimeDays"/> is null too, both fall back to the newest <see cref="IndexCleanupIndexInput.SqlServerStartTime"/>.
+        /// note dates its counters from it. When both are null, the newest <see cref="IndexCleanupIndexInput.SqlServerStartTime"/> is used.
         /// </summary>
         public DateTime? ServerStartTime { get; init; }
     }
@@ -237,10 +230,9 @@ namespace PerformanceMonitor.Common
         MergeIncludes = 3,
 
         /// <summary>
-        /// Rebuild this nonclustered index as UNIQUE so it can replace a redundant unique constraint
-        /// (sp_IndexCleanup's <c>MAKE UNIQUE</c>, Rule 7 / 7.5). The matching constraint is dropped
-        /// (a companion <see cref="Disable"/> row). The generated script is a
-        /// <c>CREATE UNIQUE INDEX … WITH (DROP_EXISTING = ON …)</c> rebuild.
+        /// Rebuild this nonclustered index as UNIQUE to replace a redundant unique constraint (sp_IndexCleanup's
+        /// <c>MAKE UNIQUE</c>, Rule 7 / 7.5). A companion <see cref="Disable"/> row drops the constraint. The script is a
+        /// <c>CREATE UNIQUE INDEX ... WITH (DROP_EXISTING = ON ...)</c> rebuild.
         /// </summary>
         MakeUnique = 4,
     }
@@ -258,19 +250,15 @@ namespace PerformanceMonitor.Common
         Compress = 2,
 
         /// <summary>
-        /// An informational "review these related indexes" row that carries NO destructive script — the
-        /// analyzer recognized a Reverse Duplicate or Equal Except For Filter relationship but, exactly like
-        /// sp_IndexCleanup, deliberately does NOT auto-consolidate it (the indexes serve different access
-        /// patterns / row coverage).
+        /// An informational "review these related indexes" row with no destructive script: a Reverse Duplicate or Equal Except
+        /// For Filter relationship that, like sp_IndexCleanup, is not auto-consolidated.
         /// </summary>
         Review = 3,
 
         /// <summary>
-        /// An <c>ALTER TABLE … DROP CONSTRAINT</c> row: a redundant unique constraint being replaced by a
-        /// nonclustered index made unique in its place, or (Rule 7.5b) a duplicate unique constraint dropped
-        /// in favor of an identical surviving one. Mirrors sp_IndexCleanup's <c>CONSTRAINT</c> result bucket
-        /// (its <c>DISABLE CONSTRAINT SCRIPT</c>) — distinct from <see cref="Disable"/>'s
-        /// <c>ALTER INDEX … DISABLE</c>.
+        /// An <c>ALTER TABLE ... DROP CONSTRAINT</c> row for a unique constraint replaced by a unique nonclustered index, or
+        /// (Rule 7.5b) a duplicate constraint dropped for an identical survivor. Distinct from <see cref="Disable"/>'s
+        /// <c>ALTER INDEX ... DISABLE</c>.
         /// </summary>
         DisableConstraint = 4,
     }
@@ -288,17 +276,14 @@ namespace PerformanceMonitor.Common
         public const string ExactDuplicate = "Exact Duplicate";
 
         /// <summary>
-        /// Same key column SET but a different arrangement (reversed/reordered order or changed sort
-        /// directions), with the same includes and filter. Recognized and surfaced for REVIEW but never
-        /// auto-disabled — a different leading column serves different query patterns (sp_IndexCleanup's
-        /// adversarial test 9a asserts these are not consolidated).
+        /// Same key column SET in a different order or with changed sort directions, same includes and filter. Surfaced for
+        /// REVIEW and never auto-disabled, because a different leading column serves different queries (sp_IndexCleanup test 9a).
         /// </summary>
         public const string ReverseDuplicate = "Reverse Duplicate";
 
         /// <summary>
-        /// Identical keys (with direction) and includes but a DIFFERENT filter predicate. Recognized and
-        /// surfaced for REVIEW but never auto-disabled — the filters index different row sets
-        /// (sp_IndexCleanup's adversarial test 10a asserts these are not consolidated).
+        /// Identical keys and includes but a different filter predicate. Surfaced for REVIEW and never auto-disabled, because the
+        /// filters index different rows (sp_IndexCleanup test 10a).
         /// </summary>
         public const string EqualExceptForFilter = "Equal Except For Filter";
 
@@ -312,12 +297,10 @@ namespace PerformanceMonitor.Common
         public const string KeySuperset = "Key Superset";
 
         /// <summary>
-        /// A nonclustered index whose key columns match a unique constraint's (Rule 7 / 7.5 / 7.5b). The index
-        /// is made unique (<see cref="IndexCleanupAction.MakeUnique"/>) to take over the constraint's
-        /// uniqueness enforcement and the now-redundant constraint is dropped
-        /// (<see cref="IndexCleanupAction.Disable"/> → <see cref="IndexCleanupResultKind.DisableConstraint"/>);
-        /// a constraint that backs an inbound foreign-key reference is never dropped. Rule 7.5b additionally
-        /// collapses two or more identical unique constraints down to a single survivor.
+        /// A nonclustered index whose key columns match a unique constraint's (Rule 7 / 7.5 / 7.5b). The index is made unique
+        /// (<see cref="IndexCleanupAction.MakeUnique"/>) and the redundant constraint is dropped
+        /// (<see cref="IndexCleanupAction.Disable"/> with <see cref="IndexCleanupResultKind.DisableConstraint"/>). A constraint
+        /// backing an inbound foreign-key reference is never dropped. Rule 7.5b collapses identical constraints to one survivor.
         /// </summary>
         public const string UniqueConstraintReplacement = "Unique Constraint Replacement";
 
@@ -329,9 +312,7 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// One actionable finding for a single index — the C# analog of a row in sp_IndexCleanup's script result
-    /// set. Carries the matched rule, the action, the target/superseded linkage, the reconstructed T-SQL, and
-    /// the size/usage figures the rollup sums.
+    /// One actionable finding for a single index, the C# analog of a row in sp_IndexCleanup's script result set.
     /// </summary>
     public sealed record IndexCleanupRecommendation
     {
@@ -511,10 +492,9 @@ namespace PerformanceMonitor.Common
         public bool DedupeOnlyApplied { get; init; }
 
         /// <summary>
-        /// Whether the "uptime under 14 days" caveat is worth showing (#6653). It warns that usage data may be incomplete and some "Unused
-        /// Index" findings premature, but dedupe-only mode (uptime of 7 days or less, or requested) flags no unused index at all, so beside
-        /// the dedupe notice the caveat describes findings that are not there and contradicts it. Both the Viewer's banners and the
-        /// get_finops notes (which the web page shows) read this one rule; <see cref="UptimeWarning"/> itself stays the raw fact.
+        /// Whether the "uptime under 14 days" caveat is worth showing (#6653). Dedupe-only mode (uptime of 7 days or less, or
+        /// requested) flags no unused index, so beside the dedupe notice the caveat would describe findings that are not there.
+        /// The Viewer's banners and the get_finops notes read this rule. <see cref="UptimeWarning"/> stays the raw fact.
         /// </summary>
         public bool ShowUptimeCaveat => UptimeWarning && !DedupeOnlyApplied;
 
