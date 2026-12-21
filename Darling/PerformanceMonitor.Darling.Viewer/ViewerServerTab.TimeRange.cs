@@ -18,17 +18,12 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-server toolbar's time-window + auto-refresh + time-display state (the header row added above
-/// the inner tab strip), mirroring Lite's <c>ServerTab.TimeRange.cs</c>. The window is the shared
-/// <see cref="TimeRangePicker"/> (#5562): rolling presets from 5 minutes, calendar periods, or a typed or
-/// calendar-picked range, held as a <see cref="TimeRangeSpec"/> that the picker draws in this tab's display zone
-/// (Server/Local/UTC, <see cref="ViewerTimeHelper.DisplayZoneFor"/> on this tab's own server clock). A fixed range
-/// holds its two naive-UTC instants, so a display-mode switch only redraws the text (#4766) and a range that
-/// crosses a daylight saving change keeps the instants it names. Every inner-tab load reads <see cref="GetWindowUtc"/>
-/// (<see cref="ViewerTimeRangeWindow"/> does the arithmetic), the auto-refresh cadence comes from the toolbar instead
-/// of MainWindow's fleet-refresh timer, and the display-mode picker re-renders the visible tab so every timestamp
-/// honors the chosen mode. There is no reach limit on the desktop (#5562): a long period reads what the data holds,
-/// through the retention routers the long-window reads already use.
+/// The per-server toolbar's time window, auto-refresh and time-display state. The window is the shared
+/// <see cref="TimeRangePicker"/> (#5562), held as a <see cref="TimeRangeSpec"/> and drawn in this tab's display zone
+/// (<see cref="ViewerTimeHelper.DisplayZoneFor"/> on this tab's own server clock). A fixed range holds two naive-UTC
+/// instants, so a display-mode switch only redraws the text (#4766). Every inner-tab load reads
+/// <see cref="GetWindowUtc"/> (<see cref="ViewerTimeRangeWindow"/> does the arithmetic). There is no reach limit
+/// on the desktop (#5562): a long period goes through the retention routers.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -42,25 +37,21 @@ public partial class ViewerServerTab
     private Window? _hostWindow;
 
     /// <summary>
-    /// Raised when the user clicks "Apply to All": MainWindow broadcasts the held range to every other open server
-    /// tab (<see cref="TimeRangePresets.ForBroadcast"/>: a calendar period goes as the instants it names). The
-    /// source tab is carried so the broadcast can skip it (it already holds the range).
+    /// Raised on "Apply to All": MainWindow broadcasts the range to every other open tab
+    /// (<see cref="TimeRangePresets.ForBroadcast"/>). The source tab is carried so the broadcast skips it.
     /// </summary>
     public event Action<ViewerServerTab, TimeRangeSpec>? ApplyTimeRangeRequested;
 
     /// <summary>
-    /// Raised when the user changes the toolbar's Server/Local/UTC display picker. MainWindow persists the
-    /// new global mode to <see cref="ViewerAppSettings.TimeDisplayMode"/> and syncs every other open tab's
-    /// picker (the mode is process-wide). The raising tab has already updated
-    /// <see cref="ViewerTimeHelper.CurrentDisplayMode"/> and reloaded itself.
+    /// Raised when the user changes the display picker. MainWindow persists the mode to
+    /// <see cref="ViewerAppSettings.TimeDisplayMode"/> and syncs the other tabs. The raising tab has already updated
+    /// <see cref="ViewerTimeHelper.CurrentDisplayMode"/> and reloaded.
     /// </summary>
     public event Action<TimeDisplayMode>? DisplayModeChanged;
 
-    /// <summary>This server's clock (from <c>server_properties</c>: its time zone id where SQL Server 2022 or
-    /// later reports one, else <c>utc_offset_minutes</c>), applied to <see cref="ViewerTimeHelper.ActiveServerClock"/>
-    /// before this tab renders so Server-time mode shows the monitored server's own wall clock, on both sides
-    /// of a daylight-saving change. Seeds to the viewer machine's offset until the per-server value is loaded
-    /// (so Server mode degrades gracefully to ~Local meanwhile), and is read again on every refresh (#4766).</summary>
+    /// <summary>This server's clock (from <c>server_properties</c>: its time zone id on SQL Server 2022 or later, else
+    /// <c>utc_offset_minutes</c>), applied to <see cref="ViewerTimeHelper.ActiveServerClock"/> before this tab renders.
+    /// Seeds to the viewer machine's offset until the first read, and is read again on every refresh (#4766).</summary>
     private ServerClock _serverClock =
         ServerClock.FixedOffset((int)TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).TotalMinutes);
 
@@ -135,10 +126,8 @@ public partial class ViewerServerTab
     private async void OnAutoRefreshTick(object? sender, EventArgs e) => await AutoRefreshTickAsync();
 
     /// <summary>
-    /// The auto-refresh tick (#8810). It is a poll: a load already running is refreshing the tab right now, so the tick starts
-    /// nothing and queues nothing, and the next tick refreshes as usual. Queueing it, as a user's range pick or sub-tab switch is,
-    /// ran the whole load again the moment the first one ended, so a slow store answered the same reads twice in a row and the status
-    /// stamp came after both. Lite's tick does the same through <c>RefreshCoordinator.PollAsync</c> (#5371).
+    /// The auto-refresh tick (#8810). A poll: while a load is running it starts and queues nothing, because a queued
+    /// tick would rerun the whole load the moment the first ended. Lite does the same in <c>RefreshCoordinator.PollAsync</c> (#5371).
     /// </summary>
     internal Task AutoRefreshTickAsync()
     {
@@ -156,10 +145,8 @@ public partial class ViewerServerTab
     // ── Window computation ───────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The current window as store-native naive-UTC bounds, driving every inner-tab load (it replaces the
-    /// old fixed 24-hour <c>s_dataWindow</c>). A live range ends "now" and slides on every call; a fixed range or a
-    /// finished calendar period keeps its instants. A sub-hour span (5, 15, 30 minutes) flows through unchanged: the
-    /// reads take two instants and size their buckets in minutes.
+    /// The current window as naive-UTC bounds for every inner-tab load. A live range ends now and slides on each call. A
+    /// sub-hour span passes through unchanged: the reads take two instants and size buckets in minutes.
     /// </summary>
     private (DateTime startUtc, DateTime endUtc) GetWindowUtc()
     {
@@ -241,9 +228,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Sets the picker's "collected every N minutes" note (#5562 R3) from the main collector of the inner tab on screen and
-    /// that collector's ACTUAL interval on this server (the schedule overrides, else the shipped default). A read that
-    /// fails leaves the shipped default; a tab with no main collector shows no note.
+    /// Sets the picker's "collected every N minutes" note (#5562) from the on-screen tab's main collector and its actual
+    /// interval on this server. A failed read leaves the shipped default. A tab with no main collector shows no note.
     /// </summary>
     private async Task UpdateSampleIntervalAsync()
     {
@@ -336,11 +322,9 @@ public partial class ViewerServerTab
     };
 
     /// <summary>
-    /// Reads this server's clock (from <c>server_properties</c>) again. Awaited before each render (see
-    /// <c>RefreshActiveInnerTabAsync</c>) so the visible tab's timestamps use ITS server's clock, and read
-    /// every time rather than cached for the tab's life: a server that moves to a new zone, or upgrades to a
-    /// version that reports a zone id, is picked up on the next refresh (#4766). A failure, or nothing
-    /// collected yet, keeps the clock the tab already has (the machine-local seed until the first read).
+    /// Reads this server's clock from <c>server_properties</c> before each render, so the visible tab uses its own
+    /// server's clock. Read every time so a zone change or an upgrade that reports a zone id is picked up (#4766).
+    /// A failure or an empty read keeps the current clock.
     /// </summary>
     internal async Task RefreshServerClockAsync()
     {
@@ -446,10 +430,9 @@ public partial class ViewerServerTab
     internal void ApplyServerClockToHelper() => ViewerTimeHelper.ActiveServerClock = _serverClock;
 
     /// <summary>
-    /// The Server/Local/UTC picker changed: apply this tab's clock, set the new global mode and draw the held
-    /// custom range in the new mode's zone (same instants, only the text changes), then persist (via
-    /// <see cref="DisplayModeChanged"/>) and reload the visible tab so every timestamp and chart re-renders
-    /// in the new mode. No-op while loading/suppressed or when the mode is unchanged.
+    /// The display picker changed: applies this tab's clock, sets the global mode, redraws the custom range in the new
+    /// zone (same instants), raises <see cref="DisplayModeChanged"/> and reloads the visible tab. No-op while
+    /// loading, suppressed or unchanged.
     /// </summary>
     private async void TimeDisplayMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -494,10 +477,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Sets the toolbar's display-mode picker WITHOUT raising a change — used by MainWindow to keep every
-    /// open tab's picker in sync when the global mode changes elsewhere (another tab's picker, or the
-    /// Settings window). Suppressed so it drives no reload/persist. Also used to seed the picker on
-    /// construction from the persisted mode.
+    /// Sets the display-mode picker without raising a change, so MainWindow can sync every open tab and seed the
+    /// persisted mode on construction. Drives no reload or persist.
     /// </summary>
     public void SetDisplayModeSelection(TimeDisplayMode mode)
     {
@@ -531,13 +512,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Applies a range chosen on another server tab (the "Apply to All" broadcast). The range arrives as a spec whose
-    /// instants are already fixed where they must be (<see cref="TimeRangePresets.ForBroadcast"/>): this tab holds
-    /// it and draws it in ITS zone, so every tab windows on the same period whatever its server's clock (#4766). Sets
-    /// the picker under the suppress guard so the copy doesn't cascade multiple reloads, then, when this is the
-    /// visible tab, drives exactly one reload of its active inner tab. A hidden tab holds the range and reloads when it
-    /// is selected, so it never puts its own server's clock on the shared <see cref="ViewerTimeHelper"/> while another
-    /// tab is on screen.
+    /// Applies a range chosen on another tab ("Apply to All"). The spec already holds fixed instants where it must
+    /// (<see cref="TimeRangePresets.ForBroadcast"/>), and this tab draws it in its own zone (#4766). The picker is set under
+    /// the suppress guard so the copy cascades no reloads. The visible tab reloads once. A hidden tab holds the range
+    /// until selected, so it never sets its server's clock on <see cref="ViewerTimeHelper"/> while another tab is on screen.
     /// </summary>
     public void ApplyExternalTimeRange(TimeRangeSpec range)
     {
@@ -564,11 +542,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Scopes the toolbar to an explicit naive-UTC <c>[from, to)</c> window — the Performance Calendar day
-    /// drill's "set the time window to that day" step. Holds the bounds as a fixed range and draws them in the active
-    /// display mode's zone, so <see cref="GetWindowUtc"/> returns exactly the window given. Runs under
-    /// <see cref="_suppressRangeEvents"/> so it drives no reload of its own — the caller (the day drill) loads the target
-    /// inner tab itself. Mirrors <see cref="ApplyExternalTimeRange"/>, without the reload.
+    /// Scopes the toolbar to an explicit naive-UTC <c>[from, to)</c> window for the Performance Calendar day drill. Holds
+    /// it as a fixed range drawn in the display zone, so <see cref="GetWindowUtc"/> returns exactly that window.
+    /// Runs under <see cref="_suppressRangeEvents"/>: no reload, the caller loads the target tab. Like
+    /// <see cref="ApplyExternalTimeRange"/> without the reload.
     /// </summary>
     internal void SetToolbarWindowUtc(DateTime fromUtc, DateTime toUtc)
     {

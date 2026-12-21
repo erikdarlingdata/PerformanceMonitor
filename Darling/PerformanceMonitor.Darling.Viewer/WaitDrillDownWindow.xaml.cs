@@ -22,15 +22,12 @@ using static PerformanceMonitor.Ui.WaitDrillDownHelper;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Wait Stats "Show Queries With &lt;wait&gt;" drill-down window — ported from Lite's
-/// <c>Windows/WaitDrillDownWindow.xaml.cs</c>. It classifies the wait via the shared
-/// <see cref="WaitDrillDownHelper.Classify"/> into one of: a correlated / uncapturable view (all queries
-/// active in the window, sorted by the most correlated metric), a lock-chain view (head blockers, via the
-/// shared <see cref="WaitDrillDownHelper.WalkBlockingChains"/>), or a direct wait-type filter. The rows are
-/// correlated query snapshots read from Postgres (<see cref="ViewerDataService.GetQuerySnapshotsByWaitTypeAsync"/>
-/// / <see cref="ViewerDataService.GetLatestQuerySnapshotsAsync"/>). The only Lite affordance dropped is the
-/// live "Get Actual Plan" (the viewer never opens a SqlClient); "View Plan" shows the stored plan in a shared
-/// <see cref="PlanViewerControl"/> floated above this window.
+/// The Wait Stats "Show Queries With &lt;wait&gt;" drill-down window, from Lite's <c>Windows/WaitDrillDownWindow.xaml.cs</c>.
+/// <see cref="WaitDrillDownHelper.Classify"/> picks a correlated or uncapturable view (all queries active in the window, by the most
+/// correlated metric), a lock-chain view (head blockers via <see cref="WaitDrillDownHelper.WalkBlockingChains"/>) or a direct
+/// wait-type filter. Rows are correlated query snapshots from Postgres (<see cref="ViewerDataService.GetQuerySnapshotsByWaitTypeAsync"/>
+/// and <see cref="ViewerDataService.GetLatestQuerySnapshotsAsync"/>). "View Plan" shows the stored plan in a shared
+/// <see cref="PlanViewerControl"/>. The live "Get Actual Plan" is not offered because the viewer never opens a SqlClient.
 /// </summary>
 public partial class WaitDrillDownWindow : Window
 {
@@ -358,9 +355,8 @@ public partial class WaitDrillDownWindow : Window
         DataGridExport.ExportToCsv(sender, "wait_drill_down", ViewerExportSettings.CsvSeparator);
 
     /// <summary>
-    /// "View Plan" — shows the row's stored estimated/live plan in a shared <see cref="PlanViewerControl"/>
-    /// floated above this window (Lite showed a PlanViewerWindow; Darling reuses the shared
-    /// <see cref="GraphViewerWindow"/> host). No live "Get Actual Plan" — the viewer never re-executes.
+    /// "View Plan": shows the row's stored estimated or live plan in a shared <see cref="PlanViewerControl"/> floated above this
+    /// window (via <see cref="GraphViewerWindow"/>).
     /// </summary>
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -412,11 +408,9 @@ public partial class WaitDrillDownWindow : Window
     }
 
     /// <summary>
-    /// Fetches this row's plan by its natural key, preferring the stored ACTUAL (live) plan and falling back
-    /// to the estimated plan — mirrors the original in-row preference (<c>row.LiveQueryPlan ?? row.QueryPlan</c>).
-    /// WaitDrillDownWindow's rows only ever come from the two store reads (<c>GetQuerySnapshotsByWaitTypeAsync</c>
-    /// / <c>GetLatestQuerySnapshotsAsync</c>), never the live DMV path, so — unlike the Active Queries grid's
-    /// live "Current Active Queries" sub-tab — there is no in-row plan to check first (#4239).
+    /// Fetches this row's plan by its natural key, preferring the stored actual (live) plan and falling back to the estimated one.
+    /// The rows come only from the two store reads (<c>GetQuerySnapshotsByWaitTypeAsync</c>, <c>GetLatestQuerySnapshotsAsync</c>),
+    /// never the live DMV path, so there is no in-row plan to check first (#4239).
     /// </summary>
     private async Task<(string? PlanXml, bool IsActual)> FetchSnapshotPlanAsync(ViewerQuerySnapshotRow row)
     {
@@ -433,11 +427,10 @@ public partial class WaitDrillDownWindow : Window
         return (null, false);
     }
 
-    /// <summary>"Get Actual Plan" — asks the SERVICE to RE-EXECUTE the RIGHT-CLICKED snapshot's captured query
-    /// (SET STATISTICS XML) and floats the captured actual plan. Identifier-only: the service resolves the text
-    /// from query_snapshots by (collection_time, session_id). Shared consent + flag + read-only guard via
-    /// <see cref="ViewerActualPlanFlow"/>. Re-executing a snapshot's mid-flight statement carries the usual
-    /// side-effect risk — the consent gate owns it.</summary>
+    /// <summary>"Get Actual Plan": asks the service to re-execute the right-clicked snapshot's captured query (SET STATISTICS XML)
+    /// and floats the actual plan. Identifier-only: the service resolves the text from query_snapshots by (collection_time,
+    /// session_id). Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
+    /// re-executing a mid-flight statement.</summary>
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
     {
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;
