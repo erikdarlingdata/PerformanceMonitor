@@ -136,15 +136,9 @@ cut AS (
 """;
 
     /// <summary>
-    /// The raw arm's read of <c>collect.pg_statement_stats</c>, written as a lateral subquery per <c>cut</c> row so each server's rows are read from its own <c>raw_from</c> (#12409). As a plain join the only constant bound that
-    /// reached the index was <c>tail_from</c>, so the planner read the whole 4 hour tail of every server through one bitmap scan and dropped the rows below each server's <c>raw_from</c> afterwards:
-    /// the statement read the fleet's tail every call although a built server needs only its open hour.
-    ///
-    /// <para>The rows are summed per (server, queryid, database, user, hour) inside the lateral, before any text join, as <see cref="BuildHourSql"/> does (#12121). The text arms below then probe
-    /// <c>collect.pg_statement_text</c> once per summed row by its key (<see cref="TextProbeStartSql"/>). Joined as a plain join, the planner read every text row of the candidate fingerprints through
-    /// the fingerprint index and hash-joined them to the tail, about 5,900 queryids per fingerprint across a fleet: blocks read grew with the text table, not with the window (#12409).
-    /// The sum is exact (bigint), <c>delta_calls &gt; 0</c> is applied to the rows before it as it was, and the outer arms keep their own sums, so the rows returned are the same.
-    /// An aggregate subquery is not pulled into the join, so no <c>OFFSET 0</c> is needed. The columns are the ones the arms read.</para>
+    /// A lateral per <c>cut</c> row, so the stats index is bounded by each server's own <c>raw_from</c>. Rows are summed per
+    /// (server, queryid, database, user, hour) before the text probe (#12121), so <c>collect.pg_statement_text</c> is read once
+    /// per summed key by its primary key (<see cref="TextProbeStartSql"/>, #12409).
     /// </summary>
     internal const string RawTailJoinSql = $"""
 CROSS JOIN LATERAL (
