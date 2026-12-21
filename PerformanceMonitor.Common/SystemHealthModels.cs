@@ -30,10 +30,8 @@ namespace PerformanceMonitor.Common
     /// <summary>
     /// One scheduler-monitor utilization sample, shredded from a
     /// <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event. Mirrors sp_HealthParser's
-    /// current "Parsing scheduler monitor data" section: this event is a periodic CPU/memory
-    /// utilization sample, not a per-scheduler status record — it carries no scheduler_id, status,
-    /// online/runnable/running flags, or non-yielding/thread-quantum timers (an earlier version of
-    /// this record read those fields, which this event has never carried; every row came back null).
+    /// "Parsing scheduler monitor data" section. It is a periodic CPU/memory sample and carries no scheduler_id,
+    /// status, or per-scheduler flags and timers.
     /// </summary>
     public sealed record SchedulerIssueRecord
     {
@@ -61,12 +59,9 @@ namespace PerformanceMonitor.Common
 
     /// <summary>
     /// One severe-error row, shredded from an <c>error_reported</c> event. Mirrors sp_HealthParser's
-    /// <c>*_SevereErrors</c> table. sp_HealthParser's own base population always drops severity &lt; 16 and
-    /// the two benign connection-reset numbers (17830/18056) — <c>SystemHealthParser.ParseSevereError</c>
-    /// applies that same always-on floor before a record is ever created, so a <see cref="SevereErrorRecord"/>
-    /// never carries a row the proc's unfiltered mode would drop. The warnings_only-specific raise to severity
-    /// &gt;= 19 is still a Stage 2b (<see cref="Severity"/>-based) concern, applied by
-    /// <c>SystemHealthSignificance.IsSignificant</c>.
+    /// <c>*_SevereErrors</c> table. <c>SystemHealthParser.ParseSevereError</c> applies the proc's always-on floor
+    /// (severity &lt; 16 and 17830/18056 dropped) before a record exists. The warnings_only raise to severity
+    /// &gt;= 19 is applied by <c>SystemHealthSignificance.IsSignificant</c>.
     /// </summary>
     public sealed record SevereErrorRecord
     {
@@ -86,10 +81,8 @@ namespace PerformanceMonitor.Common
         public string? Message { get; init; }
 
         /// <summary>
-        /// The database name for <see cref="DatabaseId"/>. sp_HealthParser resolves this server-side via
-        /// <c>DB_NAME(database_id)</c>; a DB-free parse-on-read shred cannot resolve a dbid to a name (the raw
-        /// event carries only the id), so this is always null from the pure parser and is left for a later,
-        /// connection-bearing stage to fill. Preserved (not cut) so the column set matches sp_HealthParser.
+        /// The database name for <see cref="DatabaseId"/>. Always null from the pure parser, because the raw event
+        /// carries only the id and sp_HealthParser resolves it server-side with <c>DB_NAME</c>.
         /// </summary>
         public string? DatabaseName { get; init; }
 
@@ -100,9 +93,8 @@ namespace PerformanceMonitor.Common
     /// <summary>
     /// One memory-conditions snapshot, shredded from the RESOURCE component of an
     /// <c>sp_server_diagnostics_component_result</c> event (the <c>&lt;resource&gt;</c> node's attributes plus
-    /// its <c>memoryReport</c> entries). Mirrors sp_HealthParser's <c>*_MemoryConditions</c> table. The
-    /// <c>*_gb</c> fields are integer-divided exactly as sp_HealthParser does: byte-valued entries by
-    /// 1024^3, KB-valued Memory-Manager entries by 1024^2.
+    /// its <c>memoryReport</c> entries). Mirrors sp_HealthParser's <c>*_MemoryConditions</c> table.
+    /// The <c>*_gb</c> fields are integer-divided as sp_HealthParser does: bytes by 1024^3, KB by 1024^2.
     /// </summary>
     public sealed record MemoryConditionsRecord
     {
@@ -205,8 +197,7 @@ namespace PerformanceMonitor.Common
 
     /// <summary>
     /// One memory-broker ratio-change row, shredded from a <c>memory_broker_ring_buffer_recorded</c> event.
-    /// Mirrors sp_HealthParser's <c>*_MemoryBroker</c> table. <see cref="BrokerId"/> is xpath
-    /// <c>data[@name="id"]</c> (the event names it just "id").
+    /// Mirrors sp_HealthParser's <c>*_MemoryBroker</c> table. <see cref="BrokerId"/> is the event's <c>id</c>.
     /// </summary>
     public sealed record MemoryBrokerRecord
     {
@@ -252,9 +243,8 @@ namespace PerformanceMonitor.Common
 
     /// <summary>
     /// One memory-node out-of-memory row, shredded from a <c>memory_node_oom_ring_buffer_recorded</c> event.
-    /// Mirrors sp_HealthParser's <c>*_MemoryNodeOOM</c> table. <see cref="NodeId"/> is xpath
-    /// <c>data[@name="id"]</c>. The <c>is_*</c> flags are kept as their raw text ("true"/"false") exactly as
-    /// sp_HealthParser stores them (nvarchar(10)), not coerced to bool.
+    /// Mirrors sp_HealthParser's <c>*_MemoryNodeOOM</c> table. <see cref="NodeId"/> is the event's <c>id</c>.
+    /// The <c>is_*</c> flags stay raw text ("true"/"false"), as sp_HealthParser stores them.
     /// </summary>
     public sealed record MemoryNodeOomRecord
     {
@@ -345,9 +335,8 @@ namespace PerformanceMonitor.Common
 
     /// <summary>
     /// One significant-wait row, shredded from a <c>wait_info</c> event. Mirrors sp_HealthParser's
-    /// <c>*_SignificantWaits</c> table. sp_HealthParser filters these hard (session_id &lt;&gt; 0, sql_text
-    /// present and not a BACKUP, duration &gt;= @wait_duration_ms, wait_type not in its ignore list); NONE of
-    /// that filtering is applied here — every field needed to re-apply it downstream is preserved.
+    /// <c>*_SignificantWaits</c> table. None of the proc's filtering (session_id, sql_text, duration, ignore list)
+    /// is applied here. Every field needed to apply it downstream is kept.
     /// </summary>
     public sealed record SignificantWaitRecord
     {
@@ -378,10 +367,9 @@ namespace PerformanceMonitor.Common
 
     /// <summary>
     /// One CPU-task-details snapshot, shredded from the QUERY_PROCESSING component of an
-    /// <c>sp_server_diagnostics_component_result</c> event (the <c>&lt;queryProcessing&gt;</c> node's
-    /// attributes). Mirrors sp_HealthParser's <c>*_CPUTasks</c> table. The worker/task counters come
-    /// straight off the queryProcessing attributes; <see cref="DidBlockingOccur"/> is sp_HealthParser's
-    /// <c>.exist()</c> over the event's <c>blockingTasks/blocked-process-report</c> nodes.
+    /// <c>sp_server_diagnostics_component_result</c> event (the <c>&lt;queryProcessing&gt;</c> node's attributes).
+    /// Mirrors sp_HealthParser's <c>*_CPUTasks</c> table. <see cref="DidBlockingOccur"/> is the proc's
+    /// <c>.exist()</c> over <c>blockingTasks/blocked-process-report</c>.
     /// </summary>
     public sealed record CpuTasksRecord
     {
@@ -424,11 +412,9 @@ namespace PerformanceMonitor.Common
 
     /// <summary>
     /// One potential-IO-issue row, shredded from the IO_SUBSYSTEM component of an
-    /// <c>sp_server_diagnostics_component_result</c> event (the <c>&lt;ioSubsystem&gt;</c> node's attributes
-    /// plus its <c>longestPendingRequests</c> children). Mirrors sp_HealthParser's <c>*_IOIssues</c> table.
-    /// sp_HealthParser fans an event out to one row per <c>pendingRequest</c>, then collapses by file path
-    /// with the durations summed (its <c>#io</c> → <c>#i</c> shred); this record is one such per-(event,
-    /// file) row, so a single event with two distinct pending files yields two records.
+    /// <c>sp_server_diagnostics_component_result</c> event. Mirrors sp_HealthParser's <c>*_IOIssues</c> table.
+    /// The proc fans an event out per <c>pendingRequest</c> and collapses by file path with durations summed.
+    /// This record is one (event, file) row, so an event with two pending files yields two records.
     /// </summary>
     public sealed record IoIssuesRecord
     {
@@ -448,9 +434,8 @@ namespace PerformanceMonitor.Common
         public long? TotalLongIos { get; init; }
 
         /// <summary>
-        /// SUM of the <c>pendingRequest/@duration</c> values for this file within the event (sp_HealthParser
-        /// stores the already-bigint value as nvarchar(30) only to strip trailing decimals at render; kept
-        /// long here for full numeric fidelity).
+        /// SUM of <c>pendingRequest/@duration</c> for this file within the event. Kept long where sp_HealthParser
+        /// stores nvarchar(30) to strip decimals at render.
         /// </summary>
         public long? LongestPendingRequestsDurationMs { get; init; }
 
@@ -461,13 +446,8 @@ namespace PerformanceMonitor.Common
     /// <summary>
     /// One system-component health snapshot, shredded from the SYSTEM component of an
     /// <c>sp_server_diagnostics_component_result</c> event (the <c>&lt;system&gt;</c> node's attributes).
-    /// Mirrors sp_HealthParser's <c>*_SystemHealth</c> table — the counter set that carries BOTH the
-    /// corruption signals (bad pages, dump requests, access violations) and the contention signals
-    /// (non-yielding tasks, latch warnings, sick spinlocks, SQL-vs-system CPU). The sibling Dashboard
-    /// splits these same columns across its "Corruption Events" and "Contention Events" sub-tabs; here
-    /// they stay one record (one SYSTEM snapshot) and the viewer picks the columns per chart. Every
-    /// counter is a raw <c>bigint</c> off the <c>&lt;system&gt;</c> node (no unit conversion), and the two
-    /// spinlock-type strings are kept verbatim, exactly as sp_HealthParser logs them.
+    /// Mirrors sp_HealthParser's <c>*_SystemHealth</c> table, which carries both corruption and contention counters.
+    /// Counters are raw <c>bigint</c> with no unit conversion, and the spinlock-type strings are verbatim.
     /// </summary>
     public sealed record SystemHealthRecord
     {
@@ -521,13 +501,9 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// The result of shredding a batch of raw system_health events: one list per unique warning category.
-    /// Populated by <see cref="SystemHealthParser.ParseEvents"/>. Each event contributes to exactly one
-    /// category — at most one record for every category except <see cref="IoIssues"/> (an IO_SUBSYSTEM
-    /// event contributes one record per distinct pending-request file). An
-    /// <c>sp_server_diagnostics_component_result</c> event routes to the category matching its component
-    /// (SYSTEM → system health, RESOURCE → memory conditions, QUERY_PROCESSING → CPU tasks, IO_SUBSYSTEM →
-    /// IO issues); the other components contribute nothing.
+    /// The result of shredding a batch of raw system_health events, one list per warning category, filled by
+    /// <see cref="SystemHealthParser.ParseEvents"/>. Each event contributes to one category. At most one record,
+    /// except <see cref="IoIssues"/> (one record per distinct pending-request file).
     /// </summary>
     public sealed class SystemHealthParseResult
     {

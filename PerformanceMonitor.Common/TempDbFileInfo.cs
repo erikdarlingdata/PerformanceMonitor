@@ -11,9 +11,8 @@ using System;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One tempdb file from the newest <c>database_size_stats</c> collection, with the volume it sits on and the settings that decide its next
-/// growth (#8882). The TempDB Growth Won't Fit alert reads these and nothing else: the growth settings and the volume's free space are in
-/// the same row, so one read answers whether the next autogrowth fits.
+/// One tempdb file from the newest <c>database_size_stats</c> collection, with its volume and the settings that decide
+/// its next growth (#8882). The TempDB Growth Won't Fit alert reads only this.
 /// </summary>
 public class TempDbFileInfo
 {

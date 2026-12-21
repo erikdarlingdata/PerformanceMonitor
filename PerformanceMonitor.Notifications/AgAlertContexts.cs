@@ -12,12 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The discrete facts for a database-scoped AG alert (#2109): Database, Availability Group, and
-/// Replica as fields a webhook consumer can read by name — the same names the prose detail already
-/// speaks, now structured. Shared by both SKUs' AG evaluators for the same reason
-/// <c>AgAlertPolicy</c> is: the fact NAMES are a wire contract downstream automation keys on, and
-/// two hand-rolled copies would drift. Takes plain strings rather than <c>AgDatabaseReading</c>
-/// because this project cannot see Common — the caller passes the reading's members.
+/// The discrete facts for a database-scoped AG alert (#2109): Database, Availability Group and Replica as fields a webhook
+/// consumer reads by name. Shared by both SKUs' AG evaluators like <c>AgAlertPolicy</c>, because the fact names are a wire
+/// contract that automation keys on. Takes plain strings because this project cannot see Common.
 /// </summary>
 public static class AgAlertContexts
 {
@@ -54,9 +51,8 @@ public static class AgAlertContexts
         && text.Contains($"database {database} in AG {agName} on replica {replica} has caught up with the primary", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The incident identity for the AG disconnect/reconnect pair: one replica within one group. A single
-    /// "AG:replica" member (not two), so it can't be set half-way. Only this pair carries it — every other
-    /// grain's incidents answer through fingerprints already.
+    /// The incident identity for the AG disconnect/reconnect pair: one replica within one group, as a single "AG:replica"
+    /// member so it cannot be set half-way. Only this pair carries it. Every other grain's incidents answer through fingerprints.
     /// </summary>
     public static AlertContext ForReplica(string agName, string replicaServerName) =>
         new() { AgReplicaIdentity = $"{agName}:{replicaServerName}" };

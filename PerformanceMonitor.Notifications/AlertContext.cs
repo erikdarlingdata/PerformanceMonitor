@@ -33,12 +33,10 @@ public class AlertContext
     public List<AlertDetailItem> Details { get; set; } = new();
 
     /// <summary>
-    /// #10433: the alert's current-value text when only some of its items are delivered. The builder of a card whose
-    /// headline counts per-fingerprint items (the Long-Running Query card counts its sessions) sets this to a function of
-    /// the detail items the delivery filter keeps. <see cref="IncidentDeliveryFilter"/> calls it only when it holds
-    /// incidents back, so a card with nothing held back keeps the full count the engine wrote. Live-render data like
-    /// <see cref="EmailHtmlBody"/>: never persisted, and the filter's copies do not carry it, so the alert-history row
-    /// and every non-display reader keep the full count.
+    /// The alert's current-value text when only some of its items are delivered (#10433). A card whose headline counts
+    /// per-fingerprint items (Long-Running Query counts its sessions) sets this from the detail items the delivery filter
+    /// keeps. <see cref="IncidentDeliveryFilter"/> calls it only when it holds incidents back. Live-render data like
+    /// <see cref="EmailHtmlBody"/>: never persisted and not copied by the filter, so history keeps the full count.
     /// </summary>
     public Func<IReadOnlyCollection<AlertDetailItem>, string?>? CurrentValueForDelivery { get; set; }
 
@@ -46,10 +44,9 @@ public class AlertContext
     public string? AttachmentFileName { get; set; }
 
     /// <summary>
-    /// #7041: a finished HTML email body, for a scheduled report that renders its own page (the Daily Health Report).
-    /// <see cref="EmailSendCore"/> sends it as the HTML view in place of the shared alert template when it is set; the
-    /// plain view stays the alert's own detail text. Unpersisted like <see cref="AttachmentXml"/>: live-render data,
-    /// not row data, so the alert-history context JSON never carries a page.
+    /// A finished HTML email body for a scheduled report that renders its own page (the Daily Health Report) (#7041).
+    /// <see cref="EmailSendCore"/> sends it as the HTML view in place of the shared alert template, and the plain view stays
+    /// the alert's detail text. Unpersisted like <see cref="AttachmentXml"/>, so alert-history context JSON never carries a page.
     /// </summary>
     public string? EmailHtmlBody { get; set; }
 
@@ -60,135 +57,105 @@ public class AlertContext
     public string? EmailSubject { get; set; }
 
     /// <summary>
-    /// Forces the rendered severity tier (email badge/color, Teams/Slack accent) regardless of
-    /// metric name, for metrics graded at runtime — low-disk fires WARNING normally and CRITICAL
-    /// when critically low (#1136). <c>null</c> = use the per-metric <see cref="AlertSeverity"/>
-    /// map.
-    ///
-    /// <para><b>Persisted since #3539 A8e</b>, as the trailing <c>Severity</c> member of the JSON projection
-    /// (<see cref="AlertContextSerializer"/>), so the alert-history row carries the tier the alert actually
-    /// FIRED at. It was deliberately not persisted before, on the argument that it drove the live
-    /// email/webhook render only and the alert-history UI did not re-derive severity — which was true, and
-    /// was the defect: the history grids styled a row by its metric NAME
-    /// (<c>AlertMetricClassifier.IsCritical</c>), so once Poison Wait became graded (#2711 on
-    /// PostgreSQL, #3539 A4 on SQL Server) a WARNING-graded fire rendered red in every grid, and a
-    /// CRITICAL-graded low-disk fire rendered amber. <c>AlertHistoryRowSeverity</c> (Alerting) is the read side:
-    /// the row's own tier where one was persisted, the by-name classifier for rows that predate the member.
-    /// <see cref="AttachmentXml"/> stays unpersisted for its own reason (no dialog surface, and size).</para>
+    /// Forces the rendered severity tier (email badge and colour, Teams and Slack accent) for metrics graded at runtime,
+    /// such as low-disk, which fires WARNING normally and CRITICAL when critically low (#1136). <c>null</c> uses the
+    /// per-metric <see cref="AlertSeverity"/> map.
+    /// <para>Persisted as the trailing <c>Severity</c> member of the JSON projection (<see cref="AlertContextSerializer"/>)
+    /// so the history row carries the tier the alert fired at (#3539). Without it a history grid styles a row by metric
+    /// name (<c>AlertMetricClassifier.IsCritical</c>), which is wrong for graded metrics such as Poison Wait (#2711).
+    /// <c>AlertHistoryRowSeverity</c> reads it, and falls back to the by-name classifier for rows without the member.
+    /// <see cref="AttachmentXml"/> stays unpersisted (no dialog surface, and size).</para>
     /// </summary>
     public AlertSeverityLevel? SeverityOverride { get; set; }
 
     /// <summary>
-    /// #8525: the tier a notification route's severity filter reads for this alert when it is not the alert's own. A recovery
-    /// delivered as an alert of its own ("Server Restored", "AG Replica Reconnected") carries the tier the firing it closes was
-    /// delivered at, so it takes the firing's route. Read only by <see cref="AlertSeverity.RouteTierOf"/>; the badge still comes
-    /// from <see cref="SeverityOverride"/>, so the recovery renders RESOLVED. Transient: never persisted (the serializer's
-    /// projection does not carry it) and never rendered.
+    /// The tier a notification route's severity filter reads when it is not the alert's own (#8525). A recovery delivered
+    /// as its own alert ("Server Restored", "AG Replica Reconnected") carries the tier of the firing it closes, so it takes
+    /// that firing's route. Read only by <see cref="AlertSeverity.RouteTierOf"/>. The badge still comes from
+    /// <see cref="SeverityOverride"/>, so the recovery renders RESOLVED. Never persisted or rendered.
     /// </summary>
     public AlertSeverityLevel? RouteSeverity { get; set; }
 
     /// <summary>
-    /// True when this firing is a tier ESCALATION the engine wants delivered at once (#5641): an open incident that
-    /// was delivered at Warning has just been graded Critical. The email and webhook cooldowns
-    /// (<see cref="IncidentCooldown"/>) and the repeat ceiling (<see cref="RepeatDeliveryBudget"/>) read it and let
-    /// the firing through inside the window; a successful send still stamps the cooldown, so it restarts the
-    /// clock. Set by the engine's <c>TierEscalation</c> helper, for the alerts that opt in (Runnable Queue, Client
-    /// Timeouts, High CPU, Deadlocks Detected, Poison Wait and Volume Free Space). Transient: never persisted (the serializer's projection does not carry it) and never rendered.
+    /// True when this firing is a tier escalation the engine wants delivered at once (#5641): an open incident delivered at
+    /// Warning has just been graded Critical. The email and webhook cooldowns (<see cref="IncidentCooldown"/>) and the repeat
+    /// ceiling (<see cref="RepeatDeliveryBudget"/>) let it through inside the window, and a successful send still stamps the
+    /// cooldown. Set by the engine's <c>TierEscalation</c> helper for the alerts that opt in. Never persisted or rendered.
     /// </summary>
     public bool EscalationBypassesCooldown { get; set; }
 
     /// <summary>
-    /// One entry per distinct grouped incident this alert covers (#1140). Carries the stable
-    /// dedup fingerprint + human-readable involved objects that downstream automation uses to
-    /// collapse recurrences of the same incident. <c>null</c>/empty = no fingerprintable incident
-    /// (alert type not wired, or no objects resolvable). Persisted in the alert-history context JSON.
+    /// One entry per distinct grouped incident this alert covers (#1140): a stable dedup fingerprint and the involved
+    /// objects, which downstream automation uses to collapse recurrences. <c>null</c> or empty means no fingerprintable
+    /// incident. Persisted in the alert-history context JSON.
     /// </summary>
     public List<AlertIncident>? Incidents { get; set; }
 
     /// <summary>
-    /// Where this firing's posts went (#3598, design point 3): the alert's family, the route that matched
-    /// it, and each delivered channel with the route that supplied its destination. Set by the deliverer
-    /// from the send result AFTER the channels ran — the fan-out resolves it once per firing, post-cooldown
-    /// — and persisted as the trailing <c>Route</c> member of the JSON projection so the alert-history row
-    /// can answer "which destination matched" when a routing mistake is being reconstructed. Null on a row
-    /// that never reached resolution (throttled, folded, muted, no channel configured) and on every row
-    /// written before the member existed; never rendered to a channel.
+    /// Where this firing's posts went (#3598): the alert's family, the matched route, and each delivered channel with the
+    /// route that supplied its destination. Set by the deliverer after the channels ran and persisted as the trailing
+    /// <c>Route</c> member, so history can answer "which destination matched". Null on a row that never reached resolution
+    /// (throttled, folded, muted, no channel configured) and on rows without the member. Never rendered to a channel.
     /// </summary>
     public AlertRouteDto? Route { get; set; }
 
     /// <summary>
-    /// The corroboration gate's decision for an analysis finding (#3712): <c>page</c> or <c>digest</c>, with
-    /// the reason naming the corroboration components it read. Set by <c>AnalysisNotificationService</c> on
-    /// every finding it routes — the paged ones too, so "why DID this page" is as answerable as "why didn't
-    /// it" — and persisted as the trailing <c>Routing</c> member of the JSON projection, the way
-    /// <see cref="SeverityOverride"/> is persisted so <c>severity_source</c> can be read off the row. Null
-    /// on every engine alert (the gate does not apply to them) and on every row written before the member
-    /// existed. Never rendered to a channel: a paged finding's card is unchanged, and a digest-routed finding
-    /// reaches no card.
-    /// <para>Distinct from <see cref="Route"/>, which records WHERE the posts went after the fan-out ran;
-    /// this records whether the fan-out was allowed to run at all, one decision upstream of it.</para>
+    /// The corroboration gate's decision for an analysis finding (#3712): <c>page</c> or <c>digest</c>, with the reason naming
+    /// the corroboration components it read. Set by <c>AnalysisNotificationService</c> on every finding it routes, paged ones
+    /// too, and persisted as the trailing <c>Routing</c> member like <see cref="SeverityOverride"/>. Null on every engine
+    /// alert and on rows without the member. Never rendered to a channel.
+    /// <para>Unlike <see cref="Route"/>, which records where the posts went, this records whether the fan-out was allowed
+    /// to run at all.</para>
     /// </summary>
     public AlertRoutingDto? Routing { get; set; }
 
     /// <summary>
-    /// The open engine alert an analysis finding was attached to instead of paging (#7084 part 4), or null: every other
-    /// row, and every row written before the member existed. An alert-history row has no id, so the reference is the
-    /// server (the finding's own row), the engine alert's metric and its fire time. Persisted as the trailing
-    /// <c>AttachedTo</c> member of the JSON projection.
+    /// The open engine alert an analysis finding was attached to instead of paging (#7084), or null. An alert-history row has
+    /// no id, so the reference is the server (the finding's own row), the engine alert's metric and its fire time.
+    /// Persisted as the trailing <c>AttachedTo</c> member of the JSON projection.
     /// </summary>
     public AlertAttachedToDto? AttachedTo { get; set; }
 
     /// <summary>
-    /// The wait type this firing is ABOUT (#4223 Poison Wait notebook), as structured data rather than
-    /// something a reader has to regex out of <see cref="Details"/>'s prose heading or <c>DetailText</c>.
-    /// Set by the Poison Wait fire sites on both engines — the SQL Server evaluator's worst-graded
-    /// <c>WaitType</c>, the PostgreSQL evaluator's <c>Subject</c> (its own <c>type:event</c> display string,
-    /// e.g. <c>"IPC:BtreePage"</c>) — the same value each engine's mute context already keys on
-    /// (<c>AlertMuteContext.WaitType</c>). Null on every other alert and on any row written before this
-    /// member existed.
+    /// The wait type this firing is about (#4223 Poison Wait notebook), as data a reader need not regex out of
+    /// <see cref="Details"/>. Set by the Poison Wait fire sites on both engines: the SQL Server evaluator's worst-graded
+    /// <c>WaitType</c> and the PostgreSQL evaluator's <c>Subject</c> (<c>"IPC:BtreePage"</c>), the value each engine's mute
+    /// context keys on (<c>AlertMuteContext.WaitType</c>). Null on every other alert.
     /// </summary>
     public string? WaitType { get; set; }
 
     /// <summary>
-    /// The collector this firing is ABOUT (#4223 self-monitor notebook), as structured data rather than
-    /// something a reader has to regex out of <see cref="Details"/>'s prose. Set by the Collector Cost
-    /// Regression fire site (<c>DarlingSelfAlertEvaluator</c>'s <c>regression.CollectorName</c>, the same
-    /// value the row's cooldown key (<c>cost:{serverId}:{collector}</c>) already carries). Null on every
-    /// other alert and on any row written before this member existed.
+    /// The collector this firing is about (#4223 self-monitor notebook), as data a reader need not regex out of
+    /// <see cref="Details"/>. Set by the Collector Cost Regression fire site (<c>DarlingSelfAlertEvaluator</c>), the value
+    /// the row's cooldown key (<c>cost:{serverId}:{collector}</c>) carries. Null on every other alert.
     /// </summary>
     public string? CollectorName { get; set; }
 
     /// <summary>
-    /// The availability group and replica this firing is ABOUT, for edge alerts that need a per-replica
-    /// incident identity (the AG disconnect/reconnect pair — one server can host many replicas of many
-    /// groups). Set by both engines' AG fire sites to the replica grain the row itself is keyed on, so
-    /// <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/> can scope that pair's dedup key per
-    /// replica instead of per server: with auto-resolve on, one replica's reconnect must close only ITS
-    /// incident, not the one a still-disconnected sibling is still holding open. Read only through
-    /// <see cref="WebhookAlertService.PairedReplicaScope"/>, only for that pair: the dedup key and the
-    /// webhook cooldown key (#5469) both take it from there, under the same auto-resolve gate. No renderer,
-    /// budget or email cooldown reads it. Null on every other alert and on any
-    /// row written before this member existed. Unpersisted: like <see cref="AttachmentXml"/> this is
-    /// live-render data, not row data. The pairing name is the literal "AG:replica", because that is
-    /// exactly the shape consumers can reason about — see the helper for why.
+    /// The availability group and replica this firing is about, for the AG disconnect/reconnect pair (one server can host
+    /// many replicas of many groups). Both engines' AG fire sites set it so <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/>
+    /// scopes that pair's dedup key per replica: with auto-resolve on, one replica's reconnect must close only its own incident.
+    /// Read only through <see cref="WebhookAlertService.PairedReplicaScope"/>, for that pair: the dedup key and the webhook
+    /// cooldown key (#5469) take it from there. No renderer, budget or email cooldown reads it. Null on every other alert.
+    /// Unpersisted live-render data like <see cref="AttachmentXml"/>. The pairing name is the literal "AG:replica", see the helper.
     /// </summary>
     public string? AgReplicaIdentity { get; set; }
 
     /// <summary>
-    /// Every file this Database File Growth firing is about (#7068), as (database, file) pairs, where the card lists only
-    /// the first five breached files in <see cref="Details"/>. It is stored with the context so the standing-state seed after a
-    /// restart can tell that a sixth or eighth file of a tempdb layout was already announced. Read only through
-    /// <see cref="AlertContextSerializer.ContextJsonNamesFile"/>. No renderer shows it. Null on every other alert and on any
-    /// row written before this member existed, which the seed answers from <see cref="Details"/>.
+    /// Every file this Database File Growth firing is about (#7068), as (database, file) pairs, where the card lists only the
+    /// first five breached files in <see cref="Details"/>. Stored with the context so the standing-state seed after a restart
+    /// knows a sixth or eighth file of a tempdb layout was already announced. Read only through
+    /// <see cref="AlertContextSerializer.ContextJsonNamesFile"/>. No renderer shows it. Null on every other alert and on rows
+    /// without the member, which the seed answers from <see cref="Details"/>.
     /// </summary>
     public List<AlertFileIdentity>? FileGrowthFiles { get; set; }
 
     /// <summary>
     /// The step a TimescaleDB policy job alert announced (#7076): <see cref="AlertContextSerializer.PolicyJobStepReArmed"/> for the
-    /// first-detection page after the automatic re-arm, <see cref="AlertContextSerializer.PolicyJobStepEscalated"/> for the escalation
-    /// and every repeat after it. The restart seed reads it to tell a job that is owed its "re-hung" page from one already escalated.
-    /// Read only through <see cref="AlertContextSerializer.TryReadPolicyJobStep"/>. No renderer shows it. Null on every other alert
-    /// and on any row written before this member existed, which the seed treats as escalated.
+    /// first-detection page after the automatic re-arm, <see cref="AlertContextSerializer.PolicyJobStepEscalated"/> for the
+    /// escalation and every repeat. The restart seed reads it to tell a job owed its "re-hung" page from one already escalated.
+    /// Read only through <see cref="AlertContextSerializer.TryReadPolicyJobStep"/>. No renderer shows it. Null on every other
+    /// alert and on rows without the member, which the seed treats as escalated.
     /// </summary>
     public string? PolicyJobStep { get; set; }
 
@@ -204,37 +171,31 @@ public class AlertContext
     public AlertExternalOrigin? External { get; set; }
 
     /// <summary>
-    /// A copy of this context that shares its member objects (#5320): the alert statement filter replaces the
-    /// members it rewrites and leaves the rest, so a member added to this class later is carried without the
-    /// filter being edited. A field-by-field copy would silently drop it.
+    /// A copy of this context that shares its member objects (#5320). The alert statement filter replaces the members it
+    /// rewrites, so a member added later is carried without editing the filter. A field-by-field copy would drop it.
     /// </summary>
     public AlertContext ShallowCopy() => (AlertContext)MemberwiseClone();
 }
 
 /// <summary>
-/// A single dedup-able incident within an alert (#1140): a stable fingerprint, the fully-qualified
-/// objects it involves (human-readable, for the ticket body), the grouped occurrence count, and an
-/// optional display-only wait range. Volatile per-sample fields (wait time, durations, SPIDs) are
-/// never part of <see cref="DedupKey"/> — only the identity members hashed by
+/// A dedup-able incident within an alert (#1140): a stable fingerprint, the fully-qualified objects it involves (for the
+/// ticket body), the grouped occurrence count, and an optional display-only wait range. Volatile per-sample fields (wait
+/// time, durations, SPIDs) are never part of <see cref="DedupKey"/>, only the identity members hashed by
 /// <see cref="AlertFingerprint"/>.
 /// </summary>
 /// <param name="OccurrenceCount">
-/// How many events with this fingerprint are in the CURRENT read window (the rolling hour the
-/// groupers counted). A gauge, not a total: it rises as events arrive and falls as they age out.
+/// How many events with this fingerprint are in the current read window (the rolling hour). A gauge that rises as events
+/// arrive and falls as they age out.
 /// </param>
 /// <param name="TotalOccurrences">
-/// #2216: occurrences of this fingerprint accumulated across the whole incident — monotonic for as
-/// long as the incident lasts, so a consumer that only sees throttled deliveries can still recover
-/// how many events actually happened between two of them. <c>null</c> on any path with no
-/// accumulator behind it (a host that does not persist occurrence state, or an alert whose incidents
-/// are built outside the engine), which reads as "no total available" rather than a false zero.
-/// Accumulated by <c>IncidentOccurrenceAccumulator</c>; see its remarks for the exactness bound.
+/// Occurrences of this fingerprint across the whole incident (#2216), monotonic while it lasts, so a consumer that sees only
+/// throttled deliveries can recover how many events happened between two. <c>null</c> where no accumulator backs it (a host
+/// that does not persist occurrence state, or incidents built outside the engine), meaning "no total", not zero.
+/// Accumulated by <c>IncidentOccurrenceAccumulator</c>, see its remarks for the exactness bound.
 /// </param>
 /// <param name="IncidentStartedUtc">
-/// #2216: when this fingerprint's current incident was first observed. The incident identity that
-/// makes <paramref name="TotalOccurrences"/> interpretable — a consumer seeing the total go
-/// backwards can tell a genuine new incident (this moved) from a service restart or a dropped
-/// store (this did not).
+/// When this fingerprint's current incident was first observed (#2216). It identifies the incident, so a consumer seeing the
+/// total go backwards can tell a new incident (this moved) from a service restart or dropped store (this did not).
 /// </param>
 public sealed record AlertIncident(
     string DedupKey,
@@ -271,12 +232,11 @@ public sealed record AlertIncident(
     AlertIncidentAttachment? Attachment = null);
 
 /// <summary>
-/// An incident's forensic XML file (#3330) — the deadlock graph or blocked-process report an email attaches.
-/// <para>One value carrying both halves rather than two members, because
-/// <see cref="AlertContext.AttachmentXml"/> and <see cref="AlertContext.AttachmentFileName"/> are read by
-/// two consumers with different rules — <c>EmailSendCore</c> attaches only when BOTH are non-empty, while
-/// <c>EmailTemplateBuilder</c> prints "Attached: &lt;name&gt;" on the FILENAME alone — so a half-populated
-/// pair is an email that advertises a file it does not carry. A record cannot be half-assigned.</para>
+/// An incident's forensic XML file (#3330): the deadlock graph or blocked-process report an email attaches.
+/// <para>One value carries both halves because <see cref="AlertContext.AttachmentXml"/> and
+/// <see cref="AlertContext.AttachmentFileName"/> are read with different rules: <c>EmailSendCore</c> attaches only when both
+/// are non-empty, while <c>EmailTemplateBuilder</c> prints "Attached: &lt;name&gt;" on the file name alone. A half-populated
+/// pair would advertise a file the email does not carry.</para>
 /// </summary>
 /// <param name="Xml">The file's contents, as captured.</param>
 /// <param name="FileName">The attachment name, one of the two constants below.</param>
@@ -289,25 +249,20 @@ public sealed record AlertIncidentAttachment(string Xml, string FileName)
     public const string BlockedProcessReportFileName = "blocked_process_report.xml";
 
     /// <summary>
-    /// True when both halves are present, which is the condition <c>EmailSendCore</c> actually attaches on.
-    /// An incomplete pair is treated as absent everywhere rather than carried: with only a filename the
-    /// email prints "Attached: &lt;name&gt;" and carries nothing, and with only XML it carries nothing and
-    /// says nothing. A record cannot be half-ASSIGNED, but it can be constructed with an empty string, so
-    /// the producers' "did this row have one" test lives here rather than at each of them.
+    /// True when both halves are present, the condition <c>EmailSendCore</c> attaches on. An incomplete pair is treated as
+    /// absent: a file name alone prints "Attached: &lt;name&gt;" and carries nothing. A record can still be constructed with an
+    /// empty string, so the producers' "did this row have one" test lives here.
     /// </summary>
     public bool IsComplete => !string.IsNullOrEmpty(Xml) && !string.IsNullOrEmpty(FileName);
 
     /// <summary>
-    /// The attachment a card rendering <paramref name="incidents"/> should carry: the first one of them that
-    /// has an attachment of its own, or <c>null</c> when none does.
-    /// <para>The one selection rule, shared by <see cref="PerEventNotification"/>'s splitter and
-    /// <see cref="IncidentDeliveryFilter"/>'s copy so the two cannot disagree about which graph belongs to a
-    /// card. It deliberately has NO fallback to the alert-level attachment: falling back is how every
-    /// per-event card came to carry the first graph in the window, and a card that describes one fingerprint
-    /// while attaching another's evidence misleads harder than one that attaches nothing.</para>
-    /// <para>Selects from the incident objects themselves, not by re-matching dedup keys against a key list —
-    /// an incident with a blank <see cref="AlertIncident.DedupKey"/> (legal; it simply never enters a
-    /// cooldown) would be unaddressable by key.</para>
+    /// The attachment a card rendering <paramref name="incidents"/> should carry: the first incident's own attachment, or
+    /// <c>null</c> when none has one.
+    /// <para>Shared by <see cref="PerEventNotification"/>'s splitter and <see cref="IncidentDeliveryFilter"/>'s copy so they
+    /// agree on which graph belongs to a card. There is no fallback to the alert-level attachment, because a card that
+    /// describes one fingerprint while attaching another's evidence misleads more than one that attaches nothing.</para>
+    /// <para>It selects from the incident objects, not by matching dedup keys, because an incident with a blank
+    /// <see cref="AlertIncident.DedupKey"/> (legal, it never enters a cooldown) is unaddressable by key.</para>
     /// </summary>
     public static AlertIncidentAttachment? ForIncidents(IReadOnlyList<AlertIncident>? incidents)
     {
@@ -329,12 +284,10 @@ public sealed record AlertIncidentAttachment(string Xml, string FileName)
 }
 
 /// <summary>
-/// A forensic label/value pair carried on an <see cref="AlertIncident"/> for #1141 Per-event delivery
-/// (e.g. Victim SQL / Processes for a deadlock; Database / Blocked Query / Blocking Query / Lock Mode
-/// for a blocking chain). Transient: populated by the incident groupers, rendered into the per-event
-/// card by <see cref="PerEventNotification"/>, and deliberately NOT persisted (the Summary card already
-/// lists the per-incident detail via the builders, and the per-event card's rendered Details are what
-/// get saved). Summary rendering ignores it, so that path is unchanged.
+/// A forensic label/value pair on an <see cref="AlertIncident"/> for per-event delivery (#1141), such as Victim SQL for a
+/// deadlock or Blocked Query and Lock Mode for a blocking chain. Populated by the incident groupers and rendered into the
+/// per-event card by <see cref="PerEventNotification"/>. Not persisted, because the Summary card already lists the
+/// per-incident detail and the per-event card's rendered Details are what get saved. Summary rendering ignores it.
 /// </summary>
 public sealed record AlertIncidentField(string Label, string Value);
 
@@ -347,74 +300,53 @@ public class AlertDetailItem
     public List<(string Label, string Value)> Fields { get; set; } = new();
 
     /// <summary>
-    /// #10433: the Dedup Key of the incident this item is per-fingerprint data of (a Long-Running Query session, a
-    /// blocking chain, a failed job), or null for an item that describes the whole alert. <see cref="IncidentDeliveryFilter"/>
-    /// drops an owned item with its incident when that incident is held back by its cooldown, so a card shows the
-    /// session block only of a query the reader has not been told about. Not rendered and not persisted: it is a link for
+    /// The Dedup Key of the incident this item is per-fingerprint data of (a Long-Running Query session, a blocking chain,
+    /// a failed job), or null for an item describing the whole alert (#10433). <see cref="IncidentDeliveryFilter"/> drops an
+    /// owned item with its incident when the cooldown holds that incident back. Not rendered or persisted: it is a link for
     /// the filter, and the incident's own item still carries the Dedup Key fact.
     /// </summary>
     public string? OwnerDedupKey { get; set; }
 
     /// <summary>
-    /// #10433: how long the session this item describes has been running, in seconds, or null for an item that is not a
-    /// Long-Running Query session block. The card's delivered headline counts the delivered items that carry it and takes
-    /// the longest of them. It travels on the item itself, so <see cref="ShallowCopy"/> keeps it when the statement filter
-    /// rewrites the item's text (a copy is not the builder's original object, so a reference match would miss it). Not
-    /// rendered and not persisted, like <see cref="OwnerDedupKey"/>.
+    /// How long the session this item describes has been running, in seconds, or null for an item that is not a Long-Running
+    /// Query session block (#10433). The card's delivered headline takes the longest of the delivered items that carry it.
+    /// It travels on the item so <see cref="ShallowCopy"/> keeps it when the statement filter rewrites the item's text (a copy
+    /// is not the builder's original object, so a reference match would miss it). Not rendered or persisted.
     /// </summary>
     public long? ElapsedSeconds { get; set; }
 
     /// <summary>
-    /// The same content as <see cref="Fields"/>, regrouped by the record it came from (#3644) — populated
-    /// ONLY when the item was flattened from an array of objects (a drill-down's top-N rows: the High CPU
-    /// card's Top Cpu Queries, Queries At Spike, Top Spilling Queries, Parameter Sensitive Queries,
-    /// Regressed Queries, Tempdb Breakdown). Empty for every other item.
-    /// <para><b>Why a second projection of the same pairs, rather than a replacement.</b> The flat pairs are
-    /// correct on every surface that lays them out in ONE column: the persisted <c>context_json</c> and the
-    /// in-app Alert Details grid that reads it, <see cref="AlertDetailText.Flatten"/> (the persisted
-    /// <c>detail_text</c> and the redundancy oracle behind <c>ProseForDelivery</c>), the email table, the
-    /// Teams fact list, PagerDuty's <c>custom_details</c> dictionary, the generic webhook's parts, and the
-    /// incident-roster match in <c>IncidentDeliveryFilter</c>. Every one of those reads <c>#1 Database</c>,
-    /// <c>#1 Query Hash</c>, … <c>#2 Database</c> top to bottom and the record stays together. The one
-    /// surface that does NOT is a Slack section's <c>fields</c> array, which Slack lays out in a two-across
-    /// grid filled left to right in submission order: seven attributes per query means query #1's text
-    /// lands beside query #2's hash, #3's database floats beside #2's SQL, and a multi-line text inflates
-    /// its grid row so the label/value adjacency below it breaks. Read live on a production High CPU page
-    /// (#3644), the card a person reads while production is on fire. Fields are Slack's tool for short,
-    /// genuinely PAIRED scalars — the card's own <c>Current Value / Threshold</c> pair renders fine — and
-    /// the wrong tool for a repeating record.</para>
-    /// <para>So a record-shaped item carries both: <see cref="Fields"/> for the flat surfaces, unchanged to
-    /// the byte, and this list for the renderers that can keep a record together as one visual unit (Slack
-    /// renders each as a bold summary line over the record's text in a code block; email and Teams render
-    /// the same compact list). A renderer that knows this list prefers it and skips the fields; one that
-    /// does not sees exactly what it saw before. Not persisted: it is derivable from the same drill-down
-    /// rows the fields already persist, nothing re-renders a rehydrated context to Slack, and doubling the
-    /// drill-down payload of every analysis row for a reader that renders the fields would buy nothing.
-    /// Producers that build items by hand (the engine alerts, the incident renderer) never populate it.</para>
+    /// The same content as <see cref="Fields"/>, regrouped by the record it came from (#3644). Populated only when the item was
+    /// flattened from an array of objects (a drill-down's top-N rows such as the High CPU card's Top Cpu Queries). Empty otherwise.
+    /// <para>The flat pairs stay correct on every one-column surface (the persisted <c>context_json</c>, the Alert Details grid,
+    /// <see cref="AlertDetailText.Flatten"/>, the email table, Teams facts, PagerDuty <c>custom_details</c>, generic webhook
+    /// parts, the incident-roster match in <c>IncidentDeliveryFilter</c>). A Slack section's <c>fields</c> array lays out
+    /// two-across in submission order, so with seven attributes per query, query #1's text lands beside query #2's hash and a
+    /// multi-line text breaks the grid. Fields suit short paired scalars, not a repeating record.</para>
+    /// <para>So a record-shaped item carries both: <see cref="Fields"/> for the flat surfaces, and this list for renderers that
+    /// keep a record together (Slack renders a bold summary line over the text in a code block, email and Teams a compact
+    /// list). A renderer that knows this list prefers it. Not persisted, because it is derivable from the drill-down rows the
+    /// fields persist and nothing re-renders a rehydrated context to Slack. Hand-built items never populate it.</para>
     /// </summary>
     public List<AlertDetailRecord> Records { get; set; } = new();
 
     /// <summary>
-    /// Multi-paragraph prose for this item (advice Investigation / Remediation).
-    /// When non-null, renderers emit this as flowing paragraph text rather than
-    /// label/value rows.
+    /// Multi-paragraph prose for this item (advice Investigation or Remediation). When non-null, renderers emit flowing
+    /// paragraph text instead of label/value rows.
     /// </summary>
     public string? Body { get; set; }
 
     /// <summary>
-    /// Marks this item as a copy-paste code block. Renderers emit a monospace
-    /// &lt;pre&gt; (HTML) / fenced (plain text) / Consolas TextBox with a copy
-    /// button (dialog). Webhooks render only the heading + a "see email or in-app
-    /// dialog for the copy-paste T-SQL" hint when this flag is true.
+    /// Marks this item as a copy-paste code block. Renderers emit a monospace &lt;pre&gt; (HTML), fenced text (plain), or a
+    /// Consolas TextBox with a copy button (dialog). Webhooks emit only the heading and a "see email or in-app dialog for the
+    /// copy-paste T-SQL" hint.
     /// </summary>
     public bool IsCodeBlock { get; set; }
 
     /// <summary>
-    /// Structured, typed remediation payload that lets the in-app dialog drive a
-    /// parameterised Apply from this code block (PLAN_REGRESSION force-plan in
-    /// v1). Null for every item that is not an applicable remediation T-SQL block
-    /// — and null for legacy persisted contexts written before this field existed,
-    /// which is the no-Apply-button case.
+    /// Structured remediation payload that lets the in-app dialog drive a parameterised Apply from this code block
+    /// (PLAN_REGRESSION force-plan). Null for any item that is not an applicable remediation T-SQL block, and for legacy
+    /// persisted contexts, which get no Apply button.
     /// </summary>
     public RemediationAction? Remediation { get; set; }
 
@@ -423,21 +355,15 @@ public class AlertDetailItem
 }
 
 /// <summary>
-/// One record of a record-shaped detail item (#3644): the row's scalar attributes packed into ONE
-/// summary line, and its long text(s) — the query text, a blocked/blocking SQL pair, a CREATE or ALTER
-/// statement — carried separately so a renderer can set them in a code block under the summary rather
-/// than beside it.
-/// <para><see cref="Ordinal"/> is the row's 1-based position (<c>#1</c>, <c>#2</c>, …), the same number
-/// the flat fields prefix their labels with, so a reader moving between Slack and the email finds the same
-/// row under the same number. <see cref="Summary"/> is the non-empty scalar properties in the record's OWN
-/// order — the collectors write identity first (database, hash, id) and measures after — as
-/// <c>Label: value</c> pairs joined by <c>·</c>, numbers with group separators; it never carries the
-/// ordinal, which each renderer sets in its own idiom. <see cref="Texts"/> is every string property whose
-/// name says it is SQL (<c>query_text</c>, <c>blocked_sql</c>, <c>blocking_sql</c>, <c>victim_sql</c>,
-/// <c>create_statement</c>, <c>alter_statement</c>), labelled the way the flat field is, in property
-/// order; empty texts are not carried. The text is the row's full value as the collector bounded it (500
-/// characters on the query-store drill-downs), NOT the 300-character cut the flat field applies — the
-/// renderer that has a ceiling states its own cut.</para>
+/// One record of a record-shaped detail item (#3644): the row's scalar attributes packed into one summary line, and its long
+/// text(s) (query text, a blocked/blocking SQL pair, a CREATE or ALTER statement) carried separately so a renderer can set
+/// them in a code block under the summary.
+/// <para><see cref="Ordinal"/> is the row's 1-based position, the number the flat fields prefix their labels with.
+/// <see cref="Summary"/> is the non-empty scalar properties in the record's own order (identity first, measures after) as
+/// <c>Label: value</c> pairs joined by <c>·</c>, never carrying the ordinal, which each renderer sets in its own idiom.
+/// <see cref="Texts"/> is every string property whose name says it is SQL (<c>query_text</c>, <c>blocked_sql</c>,
+/// <c>blocking_sql</c>, <c>victim_sql</c>, <c>create_statement</c>, <c>alter_statement</c>), labelled like the flat field.
+/// Empty texts are not carried. The text is the collector's full value, not the 300-character cut the flat field applies.</para>
 /// </summary>
 public sealed record AlertDetailRecord(int Ordinal, string Summary, List<(string Label, string Text)> Texts);
 
@@ -445,20 +371,14 @@ public sealed record AlertDetailRecord(int Ordinal, string Summary, List<(string
 public record AlertFileIdentity(string Database, string File);
 
 /// <summary>
-/// Serialization DTO for persisting <see cref="AlertContext"/> as JSON.
-/// <see cref="AlertDetailItem.Fields"/> is a <c>List&lt;(string,string)&gt;</c>
-/// ValueTuple, which System.Text.Json will not round-trip (tuple elements are
-/// fields, not properties); these DTOs name every member explicitly so the
-/// persisted context survives the round-trip into the in-app dialog.
-/// <see cref="AlertContext.AttachmentXml"/>/<see cref="AlertContext.AttachmentFileName"/>
-/// are deliberately not persisted (the dialog has no attachment surface).
-/// <para>
-/// <c>Severity</c> (#3539 A8e) is the tier the alert fired at — <see cref="AlertContext.SeverityOverride"/>
-/// — trailing and nullable like <c>Incidents</c>, so a row written before it existed rehydrates to null,
-/// which reads as "this row carries no tier" and sends the grids to the by-name fallback. Serialized as the
-/// enum's NAME rather than its ordinal: the column outlives any build, and a persisted <c>1</c> would change
-/// meaning the day a member is inserted ahead of it, where <c>"Critical"</c> cannot.
-/// </para>
+/// Serialization DTO for persisting <see cref="AlertContext"/> as JSON. <see cref="AlertDetailItem.Fields"/> is a
+/// <c>List&lt;(string,string)&gt;</c> ValueTuple, which System.Text.Json will not round-trip (tuple elements are fields), so
+/// these DTOs name every member. <see cref="AlertContext.AttachmentXml"/> and <see cref="AlertContext.AttachmentFileName"/>
+/// are not persisted (the dialog has no attachment surface).
+/// <para><c>Severity</c> is the tier the alert fired at (<see cref="AlertContext.SeverityOverride"/>, #3539), trailing and
+/// nullable like <c>Incidents</c>, so a row without it rehydrates to null and the grids use the by-name fallback. It is
+/// serialized as the enum's name, because the column outlives any build and a persisted <c>1</c> would change meaning if a
+/// member were inserted ahead of it.</para>
 /// </summary>
 public record AlertContextDto(
     List<AlertDetailItemDto> Details,
@@ -490,9 +410,9 @@ public record AlertContextDto(
     AlertAttachedToDto? AttachedTo = null);
 
 /// <summary>
-/// The engine alert a held analysis finding was attached to (#7084 part 4): the metric of the delivered row (High CPU,
-/// Blocking Detected, Blocking Wait Time or Deadlocks Detected) and its fire time, UTC at the store's microsecond
-/// precision. With the server id of the finding's own row it names the engine alert, since the log has no row id.
+/// The engine alert a held analysis finding was attached to (#7084): the metric of the delivered row (High CPU, Blocking
+/// Detected, Blocking Wait Time or Deadlocks Detected) and its fire time, UTC at the store's microsecond precision. With the
+/// server id of the finding's own row it names the engine alert, since the log has no row id.
 /// </summary>
 public record AlertAttachedToDto(string Metric, DateTime AlertTimeUtc);
 

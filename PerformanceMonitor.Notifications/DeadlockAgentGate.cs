@@ -11,9 +11,9 @@ using System;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// #6005 (D13): the open gate for an AGENT request about a deadlock. A request opens for a new signature, or when the last
-/// 24 hours hold more than <see cref="SpikeFactor"/> times the daily average of the 7 days before today. The rest go to the
-/// <c>deadlock_digest</c> event. A pure function of counts read from the daily rollup; the human page never asks it.
+/// #6005 (D13): the open gate for an AGENT request about a deadlock. A request opens for a new signature, or
+/// when the last 24 hours hold more than <see cref="SpikeFactor"/> times the daily average of the 7 days before
+/// today. The rest go to the <c>deadlock_digest</c> event. A pure function of counts read from the daily rollup.
 /// </summary>
 public static class DeadlockAgentGate
 {
