@@ -70,6 +70,10 @@ internal static class RepoFile
     /// name here, and to the matching set in <c>Lite.Tests/SplitRepoFile.cs</c>.</summary>
     private static readonly string[] SplitTypes = ["DarlingCollectorRunner", "DarlingWebEndpoints", "DarlingWorker", "DarlingMcpDataTools"];
 
+    /// <summary>Whether <paramref name="type"/> is in <see cref="SplitTypes"/>, for a scan that walks a folder and
+    /// reads such a type once, through its <c>&lt;Type&gt;.cs</c> file.</summary>
+    internal static bool IsSplitType(string type) => Array.IndexOf(SplitTypes, type) >= 0;
+
     /// <summary>The page modules split into one file per server-page tab (#7027): <c>pages/server-tabs.js</c> keeps the
     /// registry and the files in <c>pages/server-tabs/</c> hold the rest. A read of the main file comes back with
     /// every file in that folder joined after it, one newline apart, in ordinal file-name order, so a pin reads the
