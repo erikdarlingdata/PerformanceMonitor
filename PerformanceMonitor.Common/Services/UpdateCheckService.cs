@@ -100,13 +100,8 @@ public static class UpdateCheckService
 
     private static Version? GetCurrentVersion()
     {
-        // Use the entry assembly (the app .exe) rather than the executing assembly.
-        // The comparison is against the latest release tag, so the version that answers
-        // it is the one the user is RUNNING - the host app's. This service lives in
-        // PerformanceMonitor.Common.dll, which inherits the same <Version> from
-        // Directory.Build.props (#3222) and so agrees today; it agrees by inheritance
-        // rather than by definition, and a library whose version diverged would make
-        // every real release look like an available update forever.
+        // The entry assembly, not this library: the latest release tag is compared against the running app.
+        // Both inherit <Version> from Directory.Build.props (#3222), but only the app's is authoritative.
         return Assembly.GetEntryAssembly()?.GetName().Version;
     }
 

@@ -15,12 +15,14 @@ using System.Text;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One tempdb collection in a chart window, as far as the tempdb log is concerned (#8881): who holds the oldest open
-/// tempdb transaction and why the log cannot clear. It is the window's newest collection for the chart caption, and for
-/// <c>get_tempdb_trend</c> either the newest collection or the window's peak log-pressure sample (#10350). Lite, the Darling viewer and the web page's read each fill one from their own
-/// store and word it through <see cref="TempDbLogHolderLine.Build"/>. The Lite and Viewer captions pass <c>includeLogin: true</c>, while the web page draws <c>log_holder_note</c>, which leaves the login out (#10369). <see cref="SessionId"/> is null
-/// when the collector captured no holder, which it does below <see cref="MinLogUsedPercent"/> percent of the log used and on an engine that cannot report one.
-/// <see cref="LogTotalMb"/> and <see cref="LogReuseWaitDesc"/> are read only by <c>get_tempdb_trend</c>, which states them once for the window instead of on every point.
+/// One tempdb collection in a chart window, for the tempdb log (#8881): who holds the oldest open tempdb transaction and
+/// why the log cannot clear. It is the window's newest collection for the chart caption, and for <c>get_tempdb_trend</c>
+/// either the newest collection or the window's peak log-pressure sample (#10350). Lite, the Darling viewer and the web
+/// page fill one from their own store and word it through <see cref="TempDbLogHolderLine.Build"/>. The Lite and Viewer
+/// captions pass <c>includeLogin: true</c>, and the web page's <c>log_holder_note</c> leaves the login out (#10369).
+/// <see cref="SessionId"/> is null when the collector captured no holder, which it does below
+/// <see cref="MinLogUsedPercent"/> percent of the log used and on an engine that cannot report one.
+/// <see cref="LogTotalMb"/> and <see cref="LogReuseWaitDesc"/> are read only by <c>get_tempdb_trend</c>.
 /// </summary>
 internal sealed record TempDbLogHolder(
     DateTime AsOfUtc,
@@ -51,12 +53,12 @@ internal static class TempDbLogHolderLine
         holder is not null && (holder.SessionId is not null || holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null);
 
     /// <summary>
-    /// "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used." followed by the
-    /// holdup reason when it is anything but NOTHING. Null when there is no holder, so the screen shows no line. The transaction's age
-    /// is measured to the collection's own time, not the clock now, so a window ending in the past reads the same as it did then.
-    /// The login is named only when <paramref name="includeLogin"/> is true (the Lite and Viewer chart captions, which are not an MCP
-    /// answer). An MCP note leaves it out (#10369): the login is its own field in the answer, where <c>mcp.dataDetail</c> masks it,
-    /// and the note is free text that is kept at every detail level.
+    /// "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used."
+    /// followed by the holdup reason unless it is NOTHING. Null when there is no holder. The age is measured to the
+    /// collection's own time, so a window ending in the past reads the same as it did then.
+    /// The login is named only when <paramref name="includeLogin"/> is true (the chart captions). An MCP note leaves it
+    /// out (#10369), because the login is its own field there, where <c>mcp.dataDetail</c> masks it, and the note is
+    /// free text kept at every detail level.
     /// </summary>
     public static string? Build(TempDbLogHolder? holder, bool includeLogin = false)
     {
@@ -109,10 +111,10 @@ internal static class TempDbLogHolderLine
     }
 
     /// <summary>
-    /// Past-tense, timestamped wording for a historical <c>peak_in_window</c> holder (#10350) when pressure has already
-    /// cleared by the newest collection, so neither MCP callers nor the web UI's caption contradicts a current
-    /// <c>log_reuse_wait_desc = NOTHING</c>. The login is left out for the reason <see cref="Build"/> gives (#10369). <paramref name="openingWord"/> is "Peak" for
-    /// the window's highest sample and "Worst" for the worst sample that has a holder when a fuller sample with none is the peak (#10369).
+    /// Past-tense, timestamped wording for a historical <c>peak_in_window</c> holder (#10350) when pressure has cleared by
+    /// the newest collection, so it does not contradict a current <c>log_reuse_wait_desc = NOTHING</c>. The login is left
+    /// out as in <see cref="Build"/> (#10369). <paramref name="openingWord"/> is "Peak" for the window's highest sample and
+    /// "Worst" for the worst sample with a holder when a fuller sample with none is the peak.
     /// </summary>
     public static string? BuildHistorical(TempDbLogHolder? holder, bool includeLogin = false, string openingWord = "Peak")
     {
@@ -202,9 +204,8 @@ internal static class TempDbLogHolderLine
 internal static class TempDbLogSeries
 {
     /// <summary>
-    /// The values to plot, one per chart point, or null when no point has a reading so the chart draws no "Log Used" series and no empty
-    /// legend entry. A point with no reading is NaN, which the plot leaves as a gap. It is never 0: a zero would read as an empty log on a
-    /// server whose collector could not read the log, or whose rows were stored before the log columns.
+    /// The values to plot, one per chart point, or null when no point has a reading so the chart draws no "Log Used" series.
+    /// A point with no reading is NaN, a gap in the plot, never 0, which would read as an empty log.
     /// </summary>
     public static double[]? Values(IReadOnlyList<double?> logUsedMb)
     {

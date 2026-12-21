@@ -18,32 +18,15 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Shreds the raw <c>system_health</c> Extended Event XML captured by
-    /// <c>SystemHealthEventsCollector</c> (Stage 1) into the eight unique warning-category record types — the
-    /// monitor-side C# port of Erik's <c>sp_HealthParser</c> per-category xpath extraction. Pure and
-    /// app-agnostic (Common), the same home and shape as <see cref="DeadlockGraphParser"/>: static, driven by
-    /// <see cref="System.Xml.Linq"/>, and robust to malformed input (a bad event yields null / no record
-    /// rather than throwing).
-    ///
-    /// <para>This is a <b>parse-on-read</b> shred: it reads stored raw event XML and produces typed records
-    /// with NO target proc, NO persisted category tables, and NO viewer coupling — so events can be
-    /// reprocessed without re-collecting. It faithfully extracts every column sp_HealthParser defines but
-    /// deliberately does NOT apply sp_HealthParser's warnings_only-specific severity/duration/status WHERE
-    /// predicates: those are an analysis/display concern (Stage 2b) and every field needed to re-apply them is
-    /// preserved on the records. The ONE exception is <see cref="ParseSevereError"/>'s base filter (severity
-    /// &lt; 16, and the two benign connection-reset error numbers) — sp_HealthParser applies that floor
-    /// unconditionally, even in its unfiltered mode, so it is applied here too rather than duplicated in
-    /// every consumer.</para>
-    ///
-    /// <para>Dispatch is by XE event name (<c>event_type</c>): the ring-buffer / error / wait feeders each map
-    /// to exactly one category, while an <c>sp_server_diagnostics_component_result</c> event routes on its
-    /// component — SYSTEM → system health (corruption + contention counters), RESOURCE → memory conditions,
-    /// QUERY_PROCESSING → CPU tasks, IO_SUBSYSTEM → IO issues. Each component parser gates on the presence of
-    /// its own node (<c>&lt;system&gt;</c> / <c>&lt;resource&gt;</c> / <c>&lt;queryProcessing&gt;</c> /
-    /// <c>&lt;ioSubsystem&gt;</c>), so a single event yields a record for its component alone and nothing for
-    /// the others (sp_HealthParser's remaining EVENTS component is out of scope). IO issues is the one
-    /// many-per-event category: sp_HealthParser fans an IO_SUBSYSTEM event out to one row per pending-request
-    /// file, so its parser returns a list.</para>
+    /// Shreds the raw <c>system_health</c> Extended Event XML into the eight warning-category record types, a C# port
+    /// of <c>sp_HealthParser</c>'s per-category xpath extraction. Pure and static like <see cref="DeadlockGraphParser"/>,
+    /// and a malformed event yields no record instead of throwing.
+    /// <para>It does not apply sp_HealthParser's warnings_only WHERE predicates, so events can be reprocessed and every
+    /// field needed to re-apply them is kept. The exception is <see cref="ParseSevereError"/>'s base floor (severity
+    /// &lt; 16 and the two connection-reset numbers), which the proc applies unconditionally.</para>
+    /// <para>Dispatch is by XE event name. An <c>sp_server_diagnostics_component_result</c> event routes on its component
+    /// node (system, resource, queryProcessing, ioSubsystem) and yields a record for that component alone.
+    /// IO issues is the only many-per-event category, so its parser returns a list.</para>
     /// </summary>
     public static class SystemHealthParser
     {
@@ -56,9 +39,9 @@ namespace PerformanceMonitor.Common
         public const string WaitInfoEvent = "wait_info";
 
         /// <summary>
-        /// Shreds a batch of captured events into the six per-category lists. <paramref name="events"/> is the
-        /// (<c>event_type</c>, <c>event_xml</c>) pair per stored <c>system_health_events</c> row; a null/blank
-        /// or unrecognized entry is skipped. Never throws.
+        /// Shreds a batch of captured events into the per-category lists. <paramref name="events"/> is the
+        /// (<c>event_type</c>, <c>event_xml</c>) pair per stored row. A null, blank or unrecognized entry is skipped.
+        /// Never throws.
         /// </summary>
         public static SystemHealthParseResult ParseEvents(IEnumerable<(string? EventType, string? EventXml)> events)
         {
@@ -73,9 +56,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Dispatches one event on its <paramref name="eventType"/> and appends the shredded record (if any)
-        /// to the matching list on <paramref name="result"/>. When <paramref name="eventType"/> is null/blank
-        /// it falls back to the event XML's own <c>@name</c> attribute. Never throws.
+        /// Dispatches one event on <paramref name="eventType"/> (falling back to the XML's own <c>@name</c> when blank)
+        /// and appends the shredded record, if any, to <paramref name="result"/>. Never throws.
         /// </summary>
         public static void ParseInto(string? eventType, string? eventXml, SystemHealthParseResult result)
         {
@@ -151,15 +133,12 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Shreds an <c>error_reported</c> event into a <see cref="SevereErrorRecord"/>. Returns null for
-        /// null/blank or unparseable XML, and also null (dropped) for the two rows sp_HealthParser's own base
-        /// filter never surfaces even under its unfiltered (<c>@warnings_only = 0</c>) mode: severity below 16,
-        /// and the two benign connection-reset error numbers (17830, 18056) — sp_HealthParser.sql's
-        /// <c>WHERE ... [. &gt;= 16]</c> plus its <c>#ignore_errors</c> anti-join. Applying that floor here, once,
-        /// means every consumer (unfiltered or significant-only) already agrees with the proc's base population;
-        /// <see cref="SystemHealthSignificance.IsSignificant(SevereErrorRecord)"/> only adds the warnings_only
-        /// severity-19 raise on top. <see cref="SevereErrorRecord.DatabaseName"/> is intentionally left null
-        /// (server-side <c>DB_NAME(database_id)</c> resolution is not available to a DB-free shred).
+        /// Shreds an <c>error_reported</c> event into a <see cref="SevereErrorRecord"/>. Returns null for blank or
+        /// unparseable XML, and for the rows sp_HealthParser never surfaces even with <c>@warnings_only = 0</c>:
+        /// severity below 16 and error numbers 17830 and 18056. Applying that floor once here keeps every consumer on
+        /// the proc's base population. <see cref="SystemHealthSignificance.IsSignificant(SevereErrorRecord)"/> adds the
+        /// severity-19 raise. <see cref="SevereErrorRecord.DatabaseName"/> stays null because a DB-free shred cannot
+        /// run <c>DB_NAME</c>.
         /// </summary>
         public static SevereErrorRecord? ParseSevereError(string? eventXml)
         {
@@ -194,11 +173,9 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// Shreds the SYSTEM component of an <c>sp_server_diagnostics_component_result</c> event into a
-        /// <see cref="SystemHealthRecord"/> — the corruption + contention counter set carried on the
-        /// <c>&lt;system&gt;</c> node's attributes. Returns null for null/blank or unparseable XML, or when the
-        /// event carries no <c>&lt;system&gt;</c> node (i.e. it is a non-SYSTEM component). Every counter is a
-        /// raw bigint off the node; the two spinlock-type strings are kept verbatim (sp_HealthParser's
-        /// <c>*_SystemHealth</c> column set).
+        /// <see cref="SystemHealthRecord"/> from the <c>&lt;system&gt;</c> node's attributes. Returns null for blank or
+        /// unparseable XML or when there is no <c>&lt;system&gt;</c> node. Counters are raw bigint and the spinlock-type
+        /// strings are verbatim.
         /// </summary>
         public static SystemHealthRecord? ParseSystemHealth(string? eventXml)
         {
@@ -230,9 +207,8 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// Shreds the RESOURCE component of an <c>sp_server_diagnostics_component_result</c> event into a
-        /// <see cref="MemoryConditionsRecord"/>. Returns null for null/blank or unparseable XML, or when the
-        /// event carries no <c>&lt;resource&gt;</c> node (i.e. it is a non-RESOURCE component — no memory
-        /// conditions to report).
+        /// <see cref="MemoryConditionsRecord"/>. Returns null for blank or unparseable XML or when there is no
+        /// <c>&lt;resource&gt;</c> node.
         /// </summary>
         public static MemoryConditionsRecord? ParseMemoryConditions(string? eventXml)
         {
@@ -279,9 +255,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Shreds the QUERY_PROCESSING component of an <c>sp_server_diagnostics_component_result</c> event into
-        /// a <see cref="CpuTasksRecord"/>. Returns null for null/blank or unparseable XML, or when the event
-        /// carries no <c>&lt;queryProcessing&gt;</c> node (i.e. it is a non-QUERY_PROCESSING component).
+        /// Shreds the QUERY_PROCESSING component of an <c>sp_server_diagnostics_component_result</c> event into a
+        /// <see cref="CpuTasksRecord"/>. Returns null for blank or unparseable XML or when there is no
+        /// <c>&lt;queryProcessing&gt;</c> node.
         /// </summary>
         public static CpuTasksRecord? ParseCpuTasks(string? eventXml)
         {
@@ -309,11 +285,9 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// Shreds the IO_SUBSYSTEM component of an <c>sp_server_diagnostics_component_result</c> event into
-        /// zero or more <see cref="IoIssuesRecord"/> — one per distinct pending-request file, with that file's
-        /// <c>@duration</c> values summed (sp_HealthParser's <c>#io</c> → <c>#i</c> per-event shred). Returns an
-        /// empty list for null/blank or unparseable XML, a non-IO_SUBSYSTEM component (no
-        /// <c>&lt;ioSubsystem&gt;</c> node), or an IO_SUBSYSTEM event with no pending request carrying a
-        /// duration (sp_HealthParser's <c>WHERE longestPendingRequests_duration_ms IS NOT NULL</c>). Never throws.
+        /// <see cref="IoIssuesRecord"/> rows, one per distinct pending-request file with <c>@duration</c> summed.
+        /// Returns an empty list for blank or unparseable XML, no <c>&lt;ioSubsystem&gt;</c> node, or no pending request
+        /// carrying a duration (the proc's <c>longestPendingRequests_duration_ms IS NOT NULL</c>). Never throws.
         /// </summary>
         public static List<IoIssuesRecord> ParseIoIssues(string? eventXml)
         {
@@ -453,9 +427,8 @@ namespace PerformanceMonitor.Common
         // ── XML navigation helpers ──
 
         /// <summary>
-        /// Parses <paramref name="xml"/> and returns its <c>&lt;event&gt;</c> element (the root itself when it
-        /// is the event, else the first event descendant). Null for null/blank or unparseable XML, mirroring
-        /// <see cref="DeadlockGraphParser"/>'s never-throw contract.
+        /// Parses <paramref name="xml"/> and returns its <c>&lt;event&gt;</c> element (the root itself or the first
+        /// event descendant). Null for blank or unparseable XML, like <see cref="DeadlockGraphParser"/>.
         /// </summary>
         private static XElement? EventRoot(string? xml)
         {
@@ -465,11 +438,9 @@ namespace PerformanceMonitor.Common
             XElement root;
             try
             {
-                // CheckCharacters=false: real wait_info sql_text carries control characters (the very reason
-                // sp_HealthParser strips them). SQL Server serializes those as &#x01;-style references that a
-                // default (XML 1.0) reader rejects — so tolerate them here and let CleanSqlText do the strip,
-                // exactly as sp_HealthParser extracts-then-cleans. Ignorable whitespace stays significant so
-                // element text round-trips faithfully.
+                // CheckCharacters=false: wait_info sql_text carries control characters that SQL Server serializes as
+                // &#x01;-style references, which a default XML 1.0 reader rejects. CleanSqlText strips them after.
+                // Ignorable whitespace stays significant so element text round-trips.
                 using var reader = XmlReader.Create(
                     new StringReader(xml.TrimStart()),
                     new XmlReaderSettings { CheckCharacters = false });
@@ -503,9 +474,8 @@ namespace PerformanceMonitor.Common
               ?.Element("value")?.Value;
 
         /// <summary>
-        /// The <c>@value</c> of the first <c>memoryReport/entry</c> whose <c>@description</c> matches, searched
-        /// across all memoryReport groups under the resource — the C# form of sp_HealthParser's
-        /// <c>(//memoryReport/entry[@description[.="X"]]/@value)[1]</c>.
+        /// The <c>@value</c> of the first <c>memoryReport/entry</c> whose <c>@description</c> matches, across all
+        /// memoryReport groups, like sp_HealthParser's <c>(//memoryReport/entry[@description[.="X"]]/@value)[1]</c>.
         /// </summary>
         private static string? EntryValue(XElement resource, string description) =>
             (string?)resource.Descendants("entry")

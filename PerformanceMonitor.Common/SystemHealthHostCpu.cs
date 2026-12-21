@@ -13,15 +13,12 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Whether the system_health SYSTEM component's <c>systemCpuUtilization</c> can be believed for a server (#7416 item 1).
-/// On SQL Server on Linux the scheduler monitor's <c>SystemIdle</c> reports 0 on some builds, so the host figure derived
-/// from it reads 100 on every row while the CPU tab on the same server reads 0 to 1 percent. The CPU collector already
-/// stores NULL for the host share in that case. This is the same rule for the system_health read, and it decides from
-/// what the server IS, not from the value, so a real 100 percent on a Windows host still draws.
-/// <para>The only stored host platform is <c>server_properties.host_os_version</c>: <c>host_distribution</c> from
-/// <c>sys.dm_os_host_info</c> ("Windows" on Windows, the distribution name on Linux), or the <c>@@VERSION</c> suffix on
-/// a build without that view ("Windows Server ..." or "Linux (...)"). A blank value says nothing about the platform, so
-/// the figure is kept.</para>
+/// Whether the system_health SYSTEM component's <c>systemCpuUtilization</c> can be believed for a server (#7416).
+/// On SQL Server on Linux the scheduler monitor's <c>SystemIdle</c> reports 0 on some builds, so the host figure reads
+/// 100 on every row. The CPU collector already stores NULL there. This decides from the platform, not the value, so a
+/// real 100 percent on Windows still draws.
+/// <para>The platform comes from <c>server_properties.host_os_version</c> (<c>host_distribution</c>, or the
+/// <c>@@VERSION</c> suffix on builds without <c>sys.dm_os_host_info</c>). A blank value keeps the figure.</para>
 /// </summary>
 public static class SystemHealthHostCpu
 {
@@ -63,11 +60,10 @@ public static class SystemHealthHostCpu
         return rows.Select(r => r with { SystemCpuUtilization = null }).ToList();
     }
 
-    /// <summary>#7688: the scheduler-monitor sample with the two figures derived from the host's idle CPU cleared when
-    /// <paramref name="hostOsVersion"/> says that idle reads 0 whatever the host is doing. <c>OtherProcessCpu</c> is
-    /// <c>100 - SQL CPU - idle</c>, so with idle stuck at 0 it reads 100 minus the SQL figure on every minute and the
-    /// significance gate (<c>OtherProcessCpu &gt;= 50</c>) passes every sample. A null fails that test, so a sample then
-    /// qualifies only on SQL CPU or memory. The record is returned unchanged for a platform that can report it.</summary>
+    /// <summary>The scheduler-monitor sample with the figures derived from the host's idle CPU cleared when
+    /// <paramref name="hostOsVersion"/> says idle reads 0 (#7688). With idle stuck at 0, <c>OtherProcessCpu</c>
+    /// (<c>100 - SQL CPU - idle</c>) would pass the significance gate (<c>&gt;= 50</c>) on every sample.
+    /// The record is returned unchanged for a platform that can report it.</summary>
     public static SchedulerIssueRecord Apply(SchedulerIssueRecord record, string? hostOsVersion)
     {
         if (!IsHostCpuUnreported(hostOsVersion))
