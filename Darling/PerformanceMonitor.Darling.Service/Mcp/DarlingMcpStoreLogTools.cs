@@ -19,14 +19,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read over the store's OWN server-log census (#3021) — the second self-monitoring surface beside
-/// <c>get_store_metrics</c>, and the one that answers what the store COMPLAINED about rather than how big it
-/// got.
-///
-/// <para>A NEW tool rather than a facet of <c>get_collection_health</c>, deliberately: collection health is
-/// about the monitored servers' collectors, and the store's own runtime is a different subject with a
-/// different denominator. Folding it in would put a store-side fact under a per-server heading, which is the
-/// shape that makes a reader mis-attribute it.</para>
+/// The read over the store's OWN server-log census (#3021): what the store complained about, beside <c>get_store_metrics</c>.
+/// It is not a facet of <c>get_collection_health</c>, which is about the monitored servers' collectors and a different denominator.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreLogTools
@@ -65,10 +59,9 @@ public sealed class DarlingMcpStoreLogTools
     internal const int SampleLinePreviewLength = 400;
 
     /// <summary>
-    /// get_store_log under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest retained rows that fit it, the web viewer's
-    /// <c>/api/read</c> mirror and the diagnostics bundle pass null with <paramref name="full_text"/> and no offset,
-    /// and keep every row whole.
+    /// get_store_log under an explicit <paramref name="responseByteBudget"/> (#8568). The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest retained rows that fit. The web mirror and the diagnostics
+    /// bundle pass null with <paramref name="full_text"/> and no offset, and keep every row whole.
     /// </summary>
     internal static async Task<string> GetStoreLog(
         NpgsqlDataSource postgres, int hours_back, int limit, string? as_of, bool full_text, int offset, string? query_id, int? responseByteBudget,

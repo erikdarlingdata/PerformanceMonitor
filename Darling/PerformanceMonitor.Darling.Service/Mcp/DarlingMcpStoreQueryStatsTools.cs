@@ -24,16 +24,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store's OWN per-statement timings as an MCP read (#3899): which statements the monitoring store spends
-/// its time on, attributed to the role that ran them. It exists for one question the product could not answer
-/// before, "the web viewer / MCP tools are slow — which query?", and its role split is what answers it on a
-/// managed or compose store, where each surface has its own login (<see cref="RoleIdentities"/> says which is
-/// which). A bring-your-own store runs a web or MCP host with no login of its own (#3914:
-/// <c>postgres.webConnectionString</c> / <c>postgres.mcpConnectionString</c>) as the owner, so the answer says so
-/// rather than filing its statements under the service. Reads the two SECURITY DEFINER functions
-/// <see cref="StoreStatementStats"/> creates; a store without them, or without the library loaded, answers
-/// <c>precondition</c> with the remedy, decided from the catalog before the read rather than from an error
-/// after it.
+/// The store's OWN per-statement timings (#3899): which statements the monitoring store spends its time on, by the role that ran
+/// them, for "the web viewer / MCP tools are slow, which query?". On a managed or compose store each surface has its own login
+/// (<see cref="RoleIdentities"/>). A bring-your-own store runs a web or MCP host with no login of its own (#3914) as the owner, and
+/// the answer says so. Reads the two SECURITY DEFINER functions <see cref="StoreStatementStats"/> creates. A store without them, or
+/// without the library loaded, answers <c>precondition</c> with the remedy, decided from the catalog before the read.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreQueryStatsTools
@@ -79,14 +74,12 @@ public sealed class DarlingMcpStoreQueryStatsTools
         "CASE WHEN f.role_name = (SELECT pg_catalog.pg_get_userbyid(d.datdba) FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database()) THEN 'owner' ELSE f.role_name END";
 
     /// <summary>
-    /// What the tool needs to know before it reads, from the catalog alone, so every state a store can be in is
-    /// named rather than raised: whether the reader exists and this role may run it, the installed extension
-    /// version (none when it is not installed, or was dropped after the reader was built), whether the library
-    /// is loaded, whether utility statements are tracked, and whether this connection IS the store owner (a web
-    /// or MCP host on the owner login, #3914). Loaded is read from <c>pg_settings</c>, where the
-    /// module's own settings appear only once it is loaded, readable by any role (see
-    /// <see cref="StoreStatementStats.ProbeSql"/>). <c>has_function_privilege</c> over a missing function is
-    /// null, not an error, because <c>to_regprocedure</c> answers null and the function is strict.
+    /// What the tool needs to know before it reads, from the catalog alone, so every state a store can be in is named rather than
+    /// raised: whether the reader exists and this role may run it, the installed extension version, whether the library is loaded,
+    /// whether utility statements are tracked, and whether this connection IS the store owner (#3914). Loaded is read from
+    /// <c>pg_settings</c>, where the module's settings appear only once loaded (see <see cref="StoreStatementStats.ProbeSql"/>).
+    /// <c>has_function_privilege</c> over a missing function is null, not an error, because <c>to_regprocedure</c> answers null and the
+    /// function is strict.
     /// </summary>
     public static readonly string StateSql = $@"
 SELECT
@@ -136,12 +129,9 @@ GROUP BY 1
 ORDER BY 4 DESC NULLS LAST";
 
     /// <summary>The ranked statements. <c>$1</c> the role key or null for every role, <c>$2</c> the fetch size
-    /// (the caller's cap plus one, so truncation is observed rather than inferred). <paramref name="orderColumn"/>
-    /// comes from <see cref="OrderColumns"/> and nowhere else. The text is wrapped in the shared sensitive-statement
-    /// predicate (#4348), a second layer on top of the reader function's own filter for a store whose function body is
-    /// older than the pattern; <see cref="ShownText"/> reads what it withholds as <see cref="StoreStatementStats.WithheldText"/>.
-    /// The diagnostics bundle lists these statements whole (#5097), next to the ones <c>get_store_query_history</c> reads
-    /// through the same layer.</summary>
+    /// (the caller's cap plus one, so truncation is observed). <paramref name="orderColumn"/> comes from <see cref="OrderColumns"/> only.
+    /// The text is wrapped in the shared sensitive-statement predicate (#4348), a second layer for a store whose reader function is older
+    /// than the pattern. <see cref="ShownText"/> reads what it withholds as <see cref="StoreStatementStats.WithheldText"/>.</summary>
     public static string BuildStatementsSql(string orderColumn) => $@"
 SELECT
     ranked.role_key,
@@ -349,9 +339,8 @@ LIMIT $2";
         bool ConnectedAsOwner);
 
     /// <summary>
-    /// The remedy for each way a store can lack statement statistics, in the order they have to be fixed in, or
-    /// null when the read can go ahead. Pure, so every branch is pinned without a server. The setup runs at every
-    /// service start and again hourly (#3913: on every store shape), and each remedy says so.
+    /// The remedy for each way a store can lack statement statistics, in the order they have to be fixed, or null when the read can
+    /// go ahead. Pure. The setup runs at every service start and hourly (#3913), and each remedy says so.
     /// </summary>
     internal static string? PreconditionReason(StatsState state)
     {
@@ -426,22 +415,16 @@ LIMIT $2";
     private static double Round(double value) => Math.Round(value, 2);
 
     /// <summary>
-    /// The text shown for a reader row (#3920's fourth review): the two sentinels as they are, and every other
-    /// text masked by the SQL lexer (<see cref="PgLogTextRedactor.RedactStoredStatement"/>), withheld when it
-    /// cannot be read to its end. pg_stat_statements normally keeps a normalized text ($1 for every constant),
-    /// which comes through as it was, bar a bare number (<c>ORDER BY 1</c>) and collapsed whitespace. But it keeps
-    /// the RAW text, literals and all, when a statement's entry is gone at executor end: evicted during a long
-    /// execution on a busy store, or reset between a protocol Parse and its Execute (<c>pgss_store</c> with no
-    /// jumble state, PostgreSQL 18's pg_stat_statements.c). Such a text passes the reader's allowlist like any
-    /// SELECT. A caller of the reader function in SQL still reads it unmasked.
+    /// The text shown for a reader row: the two sentinels as they are, and every other text masked by the SQL lexer
+    /// (<see cref="PgLogTextRedactor.RedactStoredStatement"/>), withheld when it cannot be read to its end. pg_stat_statements keeps the
+    /// RAW text, literals and all, when a statement's entry is gone at executor end (evicted during a long execution, or reset between
+    /// a protocol Parse and its Execute: <c>pgss_store</c> with no jumble state, PostgreSQL 18). Such a text passes the reader's
+    /// allowlist like any SELECT. A caller of the reader function in SQL still reads it unmasked.
     ///
-    /// <para>A text the shared sensitive-statement filter withheld in SQL arrives as
-    /// <see cref="PgSensitiveStatementFilter.PlaceholderText"/>. Both text reads wrap the reader function's text in
-    /// <see cref="PgSensitiveStatementFilter.SqlPredicate"/> (<see cref="BuildStatementsSql"/> and
-    /// <see cref="DarlingMcpStoreQueryHistoryTools.TextSql"/>), a second layer for a store whose reader function is older
-    /// than the pattern. The placeholder is a SQL line comment, which the lexer strips, so left to it the statement
-    /// would read as an empty string: neither its text nor a withheld marker. It reads as
-    /// <see cref="StoreStatementStats.WithheldText"/> instead, before the lexer runs.</para>
+    /// <para>A text the shared sensitive-statement filter withheld in SQL arrives as <see cref="PgSensitiveStatementFilter.PlaceholderText"/>
+    /// (applied in <see cref="BuildStatementsSql"/> and <see cref="DarlingMcpStoreQueryHistoryTools.TextSql"/>). The placeholder is a SQL
+    /// line comment the lexer strips, which would leave an empty string, so it reads as <see cref="StoreStatementStats.WithheldText"/>
+    /// before the lexer runs.</para>
     /// </summary>
     internal static string ShownText(string text)
     {

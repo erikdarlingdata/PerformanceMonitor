@@ -23,24 +23,13 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store self-metrics MCP surface (#2068) — "how fast is the monitoring store growing and what's
-/// driving it" as a query instead of an expedition. Reads the series the hourly <c>StoreSelfMetrics</c>
-/// sweep persists: the latest size/compression snapshot per object (each hypertable, each continuous
-/// aggregate, each payload dimension table, each named plain table, the two catch-all rows, the whole
-/// store) plus the daily series for the window, with the whole-store daily growth and the derived
-/// per-server ingest rate — the number onboarding N servers multiplies. Since #3582 it also states its own
-/// coverage: how much of <c>pg_database_size</c> the named rows account for, how much sits in relations
-/// nobody named, and whether the whole reconciles — because on the largest production store the previous
-/// inventory answered "here is the store" for 38% of it and a growth investigation trusted it. Store-level
-/// by nature, so unlike almost every other read tool it takes no <c>server_name</c>: the store is the
-/// server.
+/// The store self-metrics MCP surface (#2068): how fast the monitoring store grows and what drives it, from the series the hourly
+/// <c>StoreSelfMetrics</c> sweep persists. It states its own coverage (#3582): how much of <c>pg_database_size</c> the named rows
+/// account for and whether the whole reconciles. Store-level, so it takes no <c>server_name</c>.
 ///
-/// <para><b>Summary first (#3903).</b> It used to return every object's latest row AND its daily series on
-/// every call. The object count is fixed by the schema (about 250: 72 hypertables, 25 aggregates, 146 jobs),
-/// not by the fleet, so that was 1.9 MB on every production store, 91% of it the per-object series, and more
-/// than any MCP client's context holds. The default is now the store-level blocks plus four ranked lists bounded
-/// by <c>limit</c>, each row carrying its change over the window in place of its series; <c>object_kind</c>
-/// lists one kind and an exact <c>object_name</c> returns one object's series.</para>
+/// <para>The default (#3903) is the store-level blocks plus four ranked lists bounded by <c>limit</c>, each row carrying its change over
+/// the window in place of its series. The full per-object answer was over 1 MB, more than an MCP client's context holds.
+/// <c>object_kind</c> lists one kind and an exact <c>object_name</c> returns one object's series.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreMetricsTools
@@ -50,9 +39,8 @@ public sealed class DarlingMcpStoreMetricsTools
     public const int MaxDaysBack = StoreSelfMetrics.RetentionDays;
 
     /// <summary>
-    /// The default size of every object list (#3903): the issue's "top N ≈ 10". Small on purpose, because the
-    /// lists are the summary's pointers into the store and not its inventory: bytes_by_kind already accounts
-    /// for every byte, and a caller who wants a kind whole asks for it by <c>object_kind</c>.
+    /// The default size of every object list (#3903). The lists are pointers into the store, not its inventory: bytes_by_kind
+    /// already accounts for every byte, and a caller who wants a kind whole asks by <c>object_kind</c>.
     /// </summary>
     public const int DefaultLimit = 10;
 
@@ -66,10 +54,8 @@ public sealed class DarlingMcpStoreMetricsTools
     internal const string JobOrder = "failures_in_window_desc_then_duration_vs_cadence_percent_desc";
 
     /// <summary>
-    /// How many of the inventory's dropped objects the response names (#4619), newest last row first;
-    /// <c>dropped_object_rows</c> carries the exact count. Each retirement leaves a row that stays newest
-    /// for <see cref="StoreSelfMetrics.RetentionDays"/> days, so the list only grows with product upgrades
-    /// (14 to 20 on the stores the issue measured) — bounded anyway, like every list here.
+    /// How many dropped objects the response names (#4619), newest first. <c>dropped_object_rows</c> carries the exact count.
+    /// Each retirement leaves a row for <see cref="StoreSelfMetrics.RetentionDays"/> days, so the list grows with product upgrades.
     /// </summary>
     internal const int DroppedObjectsListLimit = 25;
 
@@ -106,8 +92,8 @@ public sealed class DarlingMcpStoreMetricsTools
 
     /// <summary>
     /// The read with its response budget (#10086). The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>, which holds the
-    /// summary and a one-section <paramref name="summary_section"/> to it through <see cref="FitToBudget"/>. The web route passes null and no view:
-    /// its pages draw every row they asked for, so that reply carries every section whole and no budget fields.
+    /// summary and a one-section <paramref name="summary_section"/> to it through <see cref="FitToBudget"/>. The web route passes null
+    /// and no view, so its reply carries every section whole and no budget fields.
     /// </summary>
     internal static async Task<string> GetStoreMetrics(
         NpgsqlDataSource postgres, int days_back, string? object_kind, string? object_name, int limit, int wal_hours_back, bool table_activity,
@@ -731,23 +717,20 @@ public sealed class DarlingMcpStoreMetricsTools
 
     /// <summary>
     /// One row section of the summary (#10086): the part <see cref="FitToBudget"/> can leave rows off, and what <c>view</c> returns alone.
-    /// <c>ArrayPath</c> leads from the reply to the section's rows. <c>ReturnedKey</c> is the count beside those rows, in the same
-    /// object, which is rewritten with its <c>truncated</c> when rows are left off (null for a series, which carries no count).
-    /// <c>KeepNewest</c> is true for a series, whose rows are oldest first, so the rows kept are the last ones. <c>ReplyKeys</c> are
-    /// the top-level keys a one-section view keeps. <c>NarrowerCall</c> finishes the summary's sentence about the section, after the
-    /// view that returns it, and <c>OwnNarrowerCall</c> is the whole advice when the section was asked for alone. <c>CutSentence</c>,
-    /// when set, writes the section's whole sentence in <c>budget_note</c> from the rows read, the rows kept and the oldest row kept
-    /// (null when none are kept).
+    /// <c>ArrayPath</c> leads from the reply to the rows. <c>ReturnedKey</c> is the count beside them, rewritten with <c>truncated</c> when
+    /// rows are left off (null for a series). <c>KeepNewest</c> is true for a series, whose rows are oldest first. <c>ReplyKeys</c> are
+    /// the top-level keys a one-section view keeps. <c>NarrowerCall</c> finishes the summary's sentence about the section, and
+    /// <c>OwnNarrowerCall</c> is the whole advice when it was asked for alone. <c>CutSentence</c>, when set, writes the section's
+    /// whole <c>budget_note</c> sentence from the rows read, the rows kept and the oldest row kept (null when none are kept).
     /// </summary>
     internal sealed record SummarySection(
         string Name, string[] ArrayPath, string? ReturnedKey, bool KeepNewest, string Noun, string[] ReplyKeys, string NarrowerCall, string OwnNarrowerCall,
         Func<int, int, System.Text.Json.Nodes.JsonNode?, string>? CutSentence = null);
 
     /// <summary>
-    /// The summary's row sections in priority order (#10086), the most important first: the budget cut works from the END of this list.
-    /// The cut takes the hourly and daily series first because a smaller window returns them, then the build markers that annotate
-    /// them, then the ranked lists, and the failing compose hours last because they are findings. The store blocks (inventory, retention, job_history,
-    /// checkpointer, the index states) are verdicts and are not on the list, so they are never cut.
+    /// The summary's row sections in priority order (#10086), most important first: the budget cut works from the END of this list.
+    /// Series are cut first because a smaller window returns them, then build markers, then ranked lists, and the failing compose
+    /// hours last because they are findings. The store blocks are verdicts and are never cut.
     /// </summary>
     internal static readonly IReadOnlyList<SummarySection> SummarySections = new SummarySection[]
     {
@@ -836,12 +819,10 @@ public sealed class DarlingMcpStoreMetricsTools
 
     /// <summary>
     /// Holds a size answer to <paramref name="budgetBytes"/> by leaving whole rows off its row sections (#10086), and writes
-    /// <c>budget_truncated</c> and <c>budget_note</c> either way. The sections are cut from the END of <paramref name="sections"/>:
-    /// the last one loses rows until the answer fits, and only when it is empty and the answer is still over does the one before it
-    /// lose any. So at most one section is partly cut, every section after it is empty and every section before it is whole. A
-    /// ranked list keeps its leading rows and a series its newest points, and a list's own count and <c>truncated</c> are rewritten
-    /// for the rows kept. The answer is measured as it is written, note included, so the size is exact. When every section is empty
-    /// and the blocks alone are over the budget, that answer is returned: the blocks are never cut. A null budget cuts nothing.
+    /// <c>budget_truncated</c> and <c>budget_note</c> either way. Sections are cut from the END of <paramref name="sections"/>: the last
+    /// loses rows until the answer fits, and only when it is empty does the one before it lose any, so at most one section is partly cut.
+    /// A list's own count and <c>truncated</c> are rewritten for the rows kept. When every section is empty and the blocks alone are
+    /// over the budget, that answer is returned. A null budget cuts nothing.
     /// </summary>
     internal static string FitToBudget(
         System.Text.Json.Nodes.JsonObject payload, IReadOnlyList<SummarySection> sections, bool wholeSummary, int? budgetBytes)
@@ -974,11 +955,9 @@ public sealed class DarlingMcpStoreMetricsTools
             : null;
 
     /// <summary>
-    /// One listed object as a row (#3903), in one of two shapes by kind, because the two kinds carry disjoint
-    /// facts: a byte-bearing row carries sizes, aggregate state and TOAST facts, and a background_job row carries
-    /// run telemetry. One shape for both was twenty null fields on every job row, and the jobs are more than half
-    /// the rows. Each shape ends with its change over the window: growth_bytes, or runs_in_window and
-    /// failures_in_window, measured from delta_since (null with fewer than two daily points in the window).
+    /// One listed object as a row (#3903), in one of two shapes by kind: a byte-bearing row carries sizes, aggregate state and TOAST
+    /// facts, and a background_job row carries run telemetry. Each shape ends with its change over the window: growth_bytes, or
+    /// runs_in_window and failures_in_window, measured from delta_since (null with fewer than two daily points in the window).
     /// </summary>
     private static object ObjectRow(
         DarlingStoreMetricsReader.StoreMetricRow r,
@@ -1088,13 +1067,10 @@ public sealed class DarlingMcpStoreMetricsTools
     }
 
     /// <summary>
-    /// One point of the whole-store daily growth (#4734). <c>day</c> is the UTC date the delta is credited to and
-    /// <c>metric_time</c> the snapshot it was read at (null when none was recorded); <c>span_days</c> is the whole
-    /// days the delta covers, which is 1 on every point because a pair is left out of the list unless its days are
-    /// consecutive and, when both snapshot times are known, those times are between 12 and 36 hours apart (today's
-    /// <c>partial</c> point skips the 12-hour floor, being short by nature, but not the 36-hour ceiling), so a
-    /// hole in <c>day</c> is missing snapshots and not a day of zero growth; <c>partial</c> is true for the day
-    /// still in progress, whose delta covers part of a day.
+    /// One point of the whole-store daily growth (#4734). <c>day</c> is the UTC date the delta is credited to and <c>metric_time</c>
+    /// the snapshot it was read at (null when none was recorded). <c>span_days</c> is 1 on every point, because a pair is left out unless
+    /// its days are consecutive and, when both snapshot times are known, 12 to 36 hours apart (today's <c>partial</c> point skips the
+    /// 12-hour floor). So a hole in <c>day</c> is missing snapshots, not zero growth. <c>partial</c> is true for the day in progress.
     /// </summary>
     internal static object DailyGrowthEntry(DarlingStoreMetricsReader.DailyGrowthPoint g) => new
     {
@@ -1166,10 +1142,8 @@ public sealed class DarlingMcpStoreMetricsTools
     }
 
     /// <summary>
-    /// What the lists on this response are and how to get the rest (#3903). The summary's arm says in so many
-    /// words that the per-object series is NOT here and which parameter brings it back, because a caller who
-    /// knew this tool before #3903 learned to find it in <c>daily</c> and must not read its absence as a store
-    /// with no history.
+    /// What the lists on this response are and how to get the rest (#3903). The summary says the per-object series is NOT here and
+    /// which parameter brings it back, so a caller who used to find it in <c>daily</c> does not read its absence as no history.
     /// </summary>
     internal static string ViewNote(
         DarlingStoreMetricsReader.StoreMetricsView view, string? kind, string? name, int matched, int returned, bool truncated, int limit,
@@ -1318,9 +1292,8 @@ public sealed class DarlingMcpStoreMetricsTools
     }
 
     /// <summary>
-    /// The answer for an object_name that is an un-enumerated relation (#8817): what the tool knows about it, which is its size now, and
-    /// the plain statement that the series keeps no history for it. Named in the form <c>largest_unenumerated</c> gives, so a name taken from
-    /// the inventory block can be put straight into the next call.
+    /// The answer for an object_name that is an un-enumerated relation (#8817): its size now, and a statement that the series keeps no
+    /// history for it. Named as <c>largest_unenumerated</c> gives it, so an inventory name can go straight into the next call.
     /// </summary>
     internal static string UnenumeratedRelationAnswer(
         DateTime asOf, DateTime sizeReadAt, int daysBack, string? kind, string name, DarlingStoreMetricsReader.UnenumeratedMatches found, int limit) =>
@@ -1380,12 +1353,9 @@ public sealed class DarlingMcpStoreMetricsTools
         => DarlingStoreMetricsReader.ToastFacts.For(row);
 
     /// <summary>
-    /// What the checkpointer block's numbers mean, or why there are none (#3783) — one sentence per status, and
-    /// the statuses deliberately do not share one: an absent row, a first row, a reset pair, a pair across a
-    /// postmaster restart (#3955) and a measured hour call for five different readings of a null <c>sync_ms</c>.
-    /// On an Observed interval the sentence states the two figures, the bar each is judged against, and — when
-    /// either is over its line — the two levers by issue number, in the same words the self-alert uses, so a
-    /// reader who saw the alert and a reader who saw this block were told one thing.
+    /// What the checkpointer block's numbers mean, or why there are none (#3783), one sentence per status, because an absent row,
+    /// a first row, a reset pair, a pair across a postmaster restart (#3955) and a measured hour need five different readings of a
+    /// null <c>sync_ms</c>. An Observed sentence uses the same words as the self-alert, so both tell a reader one thing.
     /// </summary>
     internal static string CheckpointerNote(DarlingStoreMetricsReader.CheckpointerReading reading)
     {
@@ -1486,16 +1456,11 @@ public sealed class DarlingMcpStoreMetricsTools
     }
 
     /// <summary>
-    /// The coverage statement (#3582), in the issue's own words: "inventory covers N% of the database; X in
-    /// K un-enumerated relations" — then what the reconciliation found. One sentence per fact, and the
-    /// facts that are FINDINGS say so: a residual over the bar, catch-all rows missing from the newest
-    /// sweep, rows for objects that still exist that the newest sweep never reached, aggregates holding bytes
-    /// with compression off. Since #4619 two look-alikes are stated as what they are and NOT as findings:
-    /// rows for objects that no longer exist (retired, their last row kept by the append-only series), and
-    /// the one aggregate uncompressed by design. <paramref name="existenceRead"/> is false when the live
-    /// existence check did not complete, which is the only way the note can tell that apart from a kind
-    /// with no check. Bytes are stated in GiB to one decimal for a reader, beside the exact fields; counts
-    /// invariant.
+    /// The coverage statement (#3582): "inventory covers N% of the database; X in K un-enumerated relations", then what the
+    /// reconciliation found. Findings say so: a residual over the bar, catch-all rows missing from the newest sweep, existing objects
+    /// the sweep never reached, aggregates holding bytes with compression off. Since #4619 two look-alikes are not findings: rows for
+    /// objects that no longer exist, and the one aggregate uncompressed by design. <paramref name="existenceRead"/> is false when the
+    /// live existence check did not complete. Bytes are GiB to one decimal beside the exact fields, counts invariant.
     /// </summary>
     internal static string InventoryNote(
         DarlingStoreMetricsReader.InventoryReconciliation inventory,
@@ -1673,17 +1638,11 @@ public sealed class DarlingMcpStoreMetricsTools
     private static string Invariant(double value) => value.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// What an empty <c>timescaledb_information.job_history</c> means on THIS store (#3175), and for WHOM
-    /// (#3574). Two halves, concatenated. The first is the GUC's: one sentence per state, and the states
-    /// deliberately do not share one — the whole defect is that "off" and "nothing happened" produce the
-    /// same empty result, so a note that hedged across both would reproduce it in prose; <c>Off</c> splits
-    /// again on whether anything SET it off, because the two need different actions (one heals itself, the
-    /// other needs an override removed). The second half is the evidence's, from
-    /// <see cref="JobHistoryVisibilityNote"/>: the ownership rule the view enforces, which role this block
-    /// read as, what that role is allowed to see, what it saw, and whether the four conditions of the
-    /// contradiction hold. It is appended to every arm on which the view exists — including the GUC-off
-    /// arms, because a reader who heals the GUC and then checks as the wrong role walks into the same trap
-    /// one step later — and omitted only where there is no view to be filtered.
+    /// What an empty <c>timescaledb_information.job_history</c> means on THIS store (#3175), and for WHOM (#3574). The first half is
+    /// the GUC's, one sentence per state, because "off" and "nothing happened" produce the same empty result and a hedged note would
+    /// reproduce that. <c>Off</c> splits on whether anything SET it off, since the two need different actions. The second half is
+    /// <see cref="JobHistoryVisibilityNote"/>: which role this block read as, what it may see, and what it saw. It is appended to every
+    /// arm where the view exists, and omitted where there is no view to be filtered.
     /// </summary>
     internal static string JobHistoryNote(
         DarlingStoreMetricsReader.JobExecutionLoggingReading reading,
@@ -1691,11 +1650,9 @@ public sealed class DarlingMcpStoreMetricsTools
         => JobHistoryNote(reading, evidence, DarlingStoreMetricsReader.OwnerJobHistoryEvidence.Absent);
 
     /// <summary>
-    /// The full note (#3175 + #3574 + the managed-mode self-proof): the GUC's half, the connection's own
-    /// visibility half, then — wherever this connection is NOT itself an admitted reader — the OWNER's
-    /// half from <see cref="OwnerEvidenceNote"/>. Omitted where the view does not exist
-    /// (<c>NotApplicable</c>) and where this connection already has <c>All</c> standing, because there the
-    /// connection's own count IS the census and a second census would be noise beside it.
+    /// The full note (#3175, #3574): the GUC's half, the connection's own visibility half, then, where this connection is not itself an
+    /// admitted reader, the OWNER's half from <see cref="OwnerEvidenceNote"/>. Omitted where the view does not exist
+    /// (<c>NotApplicable</c>) and where this connection has <c>All</c> standing, because its own count is already the census.
     /// </summary>
     internal static string JobHistoryNote(
         DarlingStoreMetricsReader.JobExecutionLoggingReading reading,
@@ -1771,28 +1728,18 @@ public sealed class DarlingMcpStoreMetricsTools
         };
 
     /// <summary>
-    /// The visibility rule, stated with a measurement (#3574). The rule itself is one sentence and it is the
-    /// same on every arm: history rows are visible only to members of the job's owner role or of the database
-    /// owner, and the <c>jobs</c> / <c>job_stats</c> views a reader checks first are NOT filtered, which is
-    /// the trap. What follows it depends on what the evidence read established about THIS reader:
+    /// The visibility rule, stated with a measurement (#3574): history rows are visible only to members of the job's owner role or of
+    /// the database owner, and the <c>jobs</c> / <c>job_stats</c> views a reader checks first are NOT filtered. The rest depends on
+    /// what the evidence read established about this reader:
     /// <list type="bullet">
-    /// <item><b>None</b> — the managed-mode <c>mcp</c> role's reading on every store: the view shows this
-    /// connection nothing by construction, so its zero is the filter and not the table, and the note names
-    /// the role that can see and says what the unfiltered <c>job_stats</c> saw in the meantime.</item>
-    /// <item><b>All</b> — the count is a census, and the flag is self-proving: rows seen means recording is
-    /// a measurement; zero rows with runs in the window and the GUC on is the CONTRADICTION, named as such,
-    /// with the one benign cause and how to settle it; zero rows with no runs proves nothing either way and
-    /// the note says so rather than calling it clean.</item>
-    /// <item><b>Partial</b> — a census of the jobs this reader owns, stated as a fraction, no verdict.</item>
-    /// <item><b>Unknown</b> after an <c>Observed</c> read — no jobs exist, so there is no owner to be a
-    /// member of; after an <c>Unreadable</c> one — the flag stays a GUC echo and the note says so.</item>
+    /// <item><b>None</b>: the managed-mode <c>mcp</c> role sees nothing by construction, so its zero is the filter and not the table.</item>
+    /// <item><b>All</b>: the count is a census. Zero rows with runs in the window and the GUC on is the CONTRADICTION. Zero rows with
+    /// no runs proves nothing.</item>
+    /// <item><b>Partial</b>: a census of the jobs this reader owns, as a fraction, no verdict.</item>
+    /// <item><b>Unknown</b>: after an <c>Observed</c> read no jobs exist, and after an <c>Unreadable</c> one the flag stays a GUC echo.</item>
     /// </list>
-    /// Empty for <see cref="DarlingStoreMetricsReader.JobHistoryEvidenceStatus.NotApplicable"/>: the view
-    /// does not exist on that connection, and a rule about who may read a view that is not there would be
-    /// noise on the one arm whose existing text already says everything true.
-    ///
-    /// <para>Counts are formatted invariant and timestamps as ISO 8601 UTC so the sentence a caller reads
-    /// agrees byte-for-byte with the fields beside it.</para>
+    /// Empty for <see cref="DarlingStoreMetricsReader.JobHistoryEvidenceStatus.NotApplicable"/>, where the view does not exist.
+    /// Counts are invariant and timestamps ISO 8601 UTC, matching the fields beside the sentence.
     /// </summary>
     internal static string JobHistoryVisibilityNote(
         DarlingStoreMetricsReader.JobExecutionLoggingReading reading,
@@ -1915,21 +1862,16 @@ public sealed class DarlingMcpStoreMetricsTools
     }
 
     /// <summary>
-    /// The OWNER's half of the note (#3574, managed-mode self-proof) — appended only where this connection
-    /// is not itself an admitted reader, which in managed mode is every response. It says where the number
-    /// came from in so many words: the service's hourly self-metrics sweep, running as the owner role, not
-    /// this connection. Then, per what the series holds:
+    /// The OWNER's half of the note (#3574), appended only where this connection is not itself an admitted reader, which in managed
+    /// mode is every response. The count comes from the service's hourly self-metrics sweep, running as the owner role. Per what the
+    /// series holds:
     /// <list type="bullet">
-    /// <item><b>Observed</b> — the owner's count, its instant, and the population beside it; rows seen with
-    /// the GUC on is <c>recording</c> proven by the owner's measurement; zero rows with runs and the GUC on
-    /// is the CONTRADICTION, from the owner's numbers, with the same benign cause and the same way to
-    /// settle it; zero rows with nothing run proves nothing; GUC off classifies any rows as failures.</item>
-    /// <item><b>Stale</b> — the count and its age, and that it is not read as current: the sweep is hourly
-    /// and this row is past <see cref="DarlingStoreMetricsReader.OwnerEvidenceFreshHours"/>, which means
-    /// the sweep itself is not landing.</item>
-    /// <item><b>Filtered</b> — the sweep's role was not admitted either, named, so the reader knows the
-    /// connection string to look at; no count was recorded.</item>
-    /// <item><b>Absent</b> — the series holds no owner row yet, so nothing on this block is a measurement.</item>
+    /// <item><b>Observed</b>: the owner's count and its instant. Rows with the GUC on prove <c>recording</c>. Zero rows with runs and
+    /// the GUC on is the CONTRADICTION. Zero rows with nothing run proves nothing. GUC off classifies any rows as failures.</item>
+    /// <item><b>Stale</b>: the count and its age, past <see cref="DarlingStoreMetricsReader.OwnerEvidenceFreshHours"/>, so the sweep is not
+    /// landing. It is not read as current.</item>
+    /// <item><b>Filtered</b>: the sweep's role was not admitted either, so no count was recorded.</item>
+    /// <item><b>Absent</b>: the series holds no owner row yet, so nothing on this block is a measurement.</item>
     /// </list>
     /// </summary>
     internal static string OwnerEvidenceNote(

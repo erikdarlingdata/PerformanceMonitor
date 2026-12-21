@@ -19,10 +19,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP tool classes this service registers: every class in this assembly that carries <see cref="McpServerToolTypeAttribute"/>, in
-/// ordinal order of the full type name. The host registers them all (<see cref="WithDarlingTools"/>), so a new tool class is served by
-/// carrying the attribute and needs no line in the host. Which tools a caller is served is the write policy's decision
-/// (<see cref="DarlingMcpWritePolicy"/>), made by tool name after registration.
+/// The MCP tool classes this service registers: every class in this assembly carrying <see cref="McpServerToolTypeAttribute"/>, in
+/// ordinal order of the full type name. The host registers them all (<see cref="WithDarlingTools"/>), so a new tool class needs no line
+/// in the host. Which tools a caller is served is the write policy's decision (<see cref="DarlingMcpWritePolicy"/>), by tool name.
 /// </summary>
 internal static class DarlingMcpToolTypes
 {

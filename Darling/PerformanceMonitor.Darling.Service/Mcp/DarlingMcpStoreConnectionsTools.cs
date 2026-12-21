@@ -22,10 +22,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_connections</c> (#9437): the monitoring STORE's own connection pressure, a minute at a time. Darling-only and served by the
-/// central store host with the rest of the <c>get_store_*</c> family: Lite keeps its data in DuckDB and has no PostgreSQL store to sample.
-/// A new tool rather than a block of <c>get_store_metrics</c> because that read is hourly and size-shaped, and this one is per minute and
-/// answers a different question: who held the slots when a client could not get one.
+/// <c>get_store_connections</c> (#9437): the monitoring store's own connection pressure, a minute at a time, answering who held
+/// the slots when a client could not get one. Darling-only: Lite has no PostgreSQL store to sample.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreConnectionsTools
@@ -74,10 +72,10 @@ public sealed class DarlingMcpStoreConnectionsTools
         + "and reads no CPU percent or disk queue for any store, so a bring-your-own or compose store has none of the three.";
 
     /// <summary>
-    /// #11927: the <c>host_load</c> verdict and its note for the minutes a reply shows. <c>available</c> means all three counters carry a number on
-    /// every shown minute, <c>not_available</c> that none does on any, and <c>partial</c> everything between: the note then names each counter that
-    /// is missing and why, so a null on a minute row never reads as an idle host. The service reads no CPU percent and no disk queue for any store
-    /// (<c>DarlingWorker.ReadStoreHostLoad</c>), so a reply today is <c>partial</c> at best.
+    /// #11927: the <c>host_load</c> verdict and its note for the minutes a reply shows. <c>available</c> means all three counters carry a
+    /// number on every shown minute, <c>not_available</c> that none does on any, and <c>partial</c> everything between. The note names each
+    /// missing counter, so a null never reads as an idle host. The service reads no CPU percent and no disk queue for any store
+    /// (<c>DarlingWorker.ReadStoreHostLoad</c>), so a reply is <c>partial</c> at best.
     /// </summary>
     internal static (string Status, string? Note) HostLoad(IReadOnlyList<DarlingStoreConnectionsReader.Minute> shown)
     {
@@ -155,9 +153,8 @@ public sealed class DarlingMcpStoreConnectionsTools
         GetStoreConnections(postgres, hours_back, limit, role, application, group_by, as_of, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_store_connections under an explicit <paramref name="responseByteBudget"/> (#10085): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole minutes that fit it, the web viewer's <c>/api/read</c> mirror
-    /// passes null and keeps every minute of the page.
+    /// get_store_connections under an explicit <paramref name="responseByteBudget"/> (#10085). The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole minutes that fit. The web mirror passes null and keeps every minute.
     /// </summary>
     internal static async Task<string> GetStoreConnections(
         NpgsqlDataSource postgres, int hours_back, int limit, string? role, string? application, string group_by, string? as_of, int? responseByteBudget,
