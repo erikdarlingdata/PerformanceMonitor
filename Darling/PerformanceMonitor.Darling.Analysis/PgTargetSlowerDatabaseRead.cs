@@ -18,14 +18,15 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12050: <c>PG_SLOWER_DATABASE</c>. Reads, through <see cref="DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync"/>, the databases of
-    /// this server that <c>get_query_fleet_summary</c>'s PostgreSQL arm flags (<c>slower_than_median_x</c>): the same entries and the same
-    /// <see cref="PgFingerprintSignal"/>, so the tool and the analysis agree on what is flagged. #12213: only a flagged database whose extra statement time,
-    /// <c>(mean - median mean) x calls</c>, reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour read is kept: the hours read run from the later of the hour the
-    /// window starts in (the reader reads that first partial hour whole) and the server's first hour with a row (the read leaves out unbuilt hours) to the end of the window, at least 1.
-    /// The fact is made from the kept database with the most extra time (ties: the higher multiple, then fingerprint, then database name): its multiple of the median is the value, its
-    /// fingerprint the object and its database the database name. The statement and database counts cover the kept databases only, and the databases the floor left out are counted beside them.
-    /// A server with no kept database emits nothing. Transaction control and session housekeeping (COMMIT, SET, SELECT $1) are not candidates, and the read is one statement per server.
+    /// #12050: <c>PG_SLOWER_DATABASE</c>. Reads through <see cref="DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync"/> the
+    /// databases <c>get_query_fleet_summary</c>'s PostgreSQL arm flags (<c>slower_than_median_x</c>), with the same
+    /// <see cref="PgFingerprintSignal"/>. #12213: a flagged database is kept only if its extra statement time,
+    /// <c>(mean - median mean) x calls</c>, reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour read.
+    /// Hours read run from the later of the hour the window starts in (the reader reads that partial hour whole) and the server's
+    /// first hour with a row, to the window end, at least 1. The fact comes from the kept database with the most extra time (ties:
+    /// higher multiple, fingerprint, database name): its multiple of the median is the value, its fingerprint the object. Counts
+    /// cover kept databases, with the floor's exclusions counted beside. No kept database emits nothing. Transaction control and
+    /// session housekeeping (COMMIT, SET, SELECT $1) are not candidates.
     /// </summary>
     private async Task ReadSlowerDatabaseFactAsync(AnalysisContext context, List<Fact> facts)
     {

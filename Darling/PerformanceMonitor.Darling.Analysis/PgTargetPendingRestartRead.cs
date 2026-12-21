@@ -30,10 +30,9 @@ public static class PgPendingRestartFinding
     public sealed record Pending(string Name, string? Running, string? Unit);
 
     /// <summary>
-    /// The running value as a reader sizes it. <c>pg_settings.unit</c> is the unit <c>setting</c> is counted in and can carry a multiplier
-    /// (<c>shared_buffers</c> is <c>16384</c> in <c>8kB</c>), so the pair goes through <see cref="PgSettingValue"/> like the other config facts
-    /// and reads <c>128 MB</c> (or <c>5 min</c> for a time setting). A unitless setting reads as its value alone, and a pair that does not
-    /// normalise keeps the catalog's own two columns apart.
+    /// The running value as a reader sizes it. <c>pg_settings.unit</c> can carry a multiplier (<c>shared_buffers</c> is
+    /// <c>16384</c> in <c>8kB</c>), so the pair goes through <see cref="PgSettingValue"/> like the other config facts. A unitless
+    /// setting reads as its value alone, and a pair that does not normalise keeps the two columns apart.
     /// </summary>
     internal static string RunningText(Pending p)
     {
@@ -131,9 +130,9 @@ public sealed partial class PgTargetFactCollector
     }
 
     /// <summary>
-    /// #12094: the settings marked pending a restart in the newest server-wide snapshot at or before $2, bounded below by $3 as
-    /// <see cref="PgTargetConfigSnapshotSql"/> is (#3928). It returns one all-NULL row when the snapshot has no pending setting, so the caller
-    /// can tell "a snapshot with nothing pending" from "no snapshot in the bound" and skip the unbounded fallback only for the first.
+    /// #12094: the settings pending a restart in the newest server-wide snapshot at or before $2, bounded below by $3 as
+    /// <see cref="PgTargetConfigSnapshotSql"/> is (#3928). One all-NULL row when the snapshot has none pending, so the caller can
+    /// tell that from "no snapshot in the bound" and skip the unbounded fallback only for the first.
     /// </summary>
     public const string PgTargetPendingRestartSql = @"
 WITH snap AS (

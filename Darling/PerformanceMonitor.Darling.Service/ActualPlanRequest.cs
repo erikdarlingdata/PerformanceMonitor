@@ -28,24 +28,19 @@ public enum ActualPlanSource
 }
 
 /// <summary>
-/// The parsed <c>execute_actual_plan</c> command payload (the viewer builds it, the service parses it). It
-/// carries an IDENTIFIER ONLY — a stored-row key — and deliberately NO SQL text. Exactly one identifier kind is
-/// populated (see <see cref="Source"/>), because "Get Actual Plan" lives on several viewer surfaces whose rows
-/// are keyed differently: Top Queries / Query-Stats history / FinOps High Impact by <see cref="QueryHash"/>;
-/// Query Store history by <see cref="QueryId"/>; Wait drill-down by <see cref="SnapshotCollectionTime"/> +
-/// <see cref="SnapshotSessionId"/>. The service resolves the query text and estimated plan from its OWN store by
-/// the identifier before re-executing.
+/// The parsed <c>execute_actual_plan</c> command payload (the viewer builds it, the service parses it). It carries an identifier
+/// only, a stored-row key, and no SQL text. Exactly one identifier kind is populated (see <see cref="Source"/>): Top Queries,
+/// Query-Stats history and FinOps High Impact use <see cref="QueryHash"/>, Query Store history <see cref="QueryId"/>, Wait
+/// drill-down <see cref="SnapshotCollectionTime"/> + <see cref="SnapshotSessionId"/>. The service resolves the query text and
+/// estimated plan from its own store before re-executing.
 ///
-/// <para><b>Why identifier-only is a hard security requirement:</b> the target server id rides on the command
-/// row and the query is RE-EXECUTED as the service's stored monitoring credential. If this payload could carry
-/// SQL text, any writer of <c>config.config_command</c> could make the service run arbitrary SQL against every
-/// monitored target — a privilege escalation through the command plane. Carrying only a key means the worst a
-/// command writer can do is ask the service to re-run a query the collector ALREADY captured (and only a
-/// read-write seat can enqueue at all). A <c>query_stats</c> request (the one source where the service picks the
-/// LATEST stored text for a hash + database) also carries <see cref="ConfirmedSha256"/>, the SHA-256 digest of the
-/// full text the operator confirmed. It is a digest, not SQL, and the service refuses to run text that does not
-/// match it (#5639). Property names are camelCase to match the viewer's serialization
-/// (parsed case-insensitively). Pure args model + validation (<see cref="TryParse"/>); never throws.</para>
+/// <para>Identifier-only is a security requirement: the query is re-executed as the service's stored monitoring credential, so a
+/// payload that carried SQL text would let any writer of <c>config.config_command</c> run arbitrary SQL on every monitored target.
+/// With a key, the worst a writer can do is re-run a query the collector already captured (and only a read-write seat can enqueue).
+/// A <c>query_stats</c> request, where the service picks the latest stored text for a hash + database, also carries
+/// <see cref="ConfirmedSha256"/>, the digest of the text the operator confirmed, and the service refuses text that does not match
+/// (#5639). Property names are camelCase, parsed case-insensitively. Pure args model and validation (<see cref="TryParse"/>), never
+/// throws.</para>
 /// </summary>
 public sealed record ActualPlanRequest(
     string? QueryHash,

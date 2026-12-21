@@ -17,10 +17,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12188: decides whether recovery conflicts cancelled queries on a PostgreSQL standby inside the analysis window, from the cumulative <c>confl_*</c> counters
-/// <c>pg_standby_stats</c> stores. <see cref="DarlingPgStandbyStatsReader"/> differences each neighbouring pair of samples and drops a step that fell (a stats
-/// reset, a restart that cleared the counters, or a dropped database lowering the sum), so a counter that was reset inside the window never reads as cancels and the
-/// steps on either side of the reset still count.
+/// #12188: decides whether recovery conflicts cancelled queries on a standby inside the window, from the cumulative
+/// <c>confl_*</c> counters <c>pg_standby_stats</c> stores. <see cref="DarlingPgStandbyStatsReader"/> differences neighbouring
+/// samples and drops a step that fell (a stats reset, a restart, or a dropped database lowering the sum), so the steps either
+/// side of a reset still count.
 /// </summary>
 public static class StandbyConflictsFinding
 {
@@ -29,9 +29,9 @@ public static class StandbyConflictsFinding
     public const long MinCancels = 1;
 
     /// <summary>
-    /// The fact for the window's cancels, or <c>null</c> when none were counted (or no step could be measured: a NULL kind is not zero, but it adds nothing here).
-    /// <paramref name="hotStandbyFeedback"/> is 1 or 0, the delays are in milliseconds (-1 waits forever), and each is <c>null</c> when the standby's config snapshot does
-    /// not hold the setting, in which case the advice states no value for it.
+    /// The fact for the window's cancels, or <c>null</c> when none were counted. <paramref name="hotStandbyFeedback"/> is 1 or 0,
+    /// the delays are in milliseconds (-1 waits forever), and each is <c>null</c> when the config snapshot lacks the setting, in
+    /// which case the advice states no value.
     /// </summary>
     public static Fact? ToFact(
         DarlingPgStandbyStatsReader.PgStandbyRow row, int serverId, double windowHours,
@@ -78,9 +78,9 @@ public static class StandbyConflictsFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12188: <c>PG_STANDBY_CONFLICTS</c>. Reads the standby's cancels across the analysis window through <see cref="DarlingPgStandbyStatsReader"/>, the read
-    /// <c>get_pg_standby_stats</c> serves, and the three settings its advice names from the newest config snapshot. A primary, an Aurora target and a standby with no cancels
-    /// have no row or no count, so the fact is absent there.
+    /// #12188: <c>PG_STANDBY_CONFLICTS</c>. Reads the standby's cancels through <see cref="DarlingPgStandbyStatsReader"/>
+    /// (<c>get_pg_standby_stats</c>) and the three settings its advice names from the newest config snapshot. A primary, an Aurora
+    /// target and a standby with no cancels emit nothing.
     /// </summary>
     private async Task ReadStandbyConflictsFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -111,9 +111,10 @@ public sealed partial class PgTargetFactCollector
     }
 
     /// <summary>
-    /// The named settings from the newest server-wide <c>pg_server_config</c> snapshot at or before the window's end, bounded below as the other config reads are (#3928), with the
-    /// unbounded fallback only when the bound found no snapshot. <c>AnySnapshot</c> is false when no snapshot was found at all, so a caller can tell "no snapshot stored" from
-    /// "a snapshot without the setting". A setting's value is its raw <c>setting</c> text, which is the empty string for an unset one.
+    /// The named settings from the newest server-wide <c>pg_server_config</c> snapshot at or before the window end, bounded below as
+    /// the other config reads are (#3928), with the unbounded fallback only when the bound found no snapshot.
+    /// <c>AnySnapshot</c> is false when none was found, so "no snapshot stored" differs from "a snapshot without the setting". An
+    /// unset setting's value is the empty string.
     /// </summary>
     private async Task<(bool AnySnapshot, Dictionary<string, string?> Settings)> ReadNamedSettingsAsync(
         NpgsqlConnection connection, AnalysisContext context, string[] names)
@@ -146,9 +147,10 @@ public sealed partial class PgTargetFactCollector
     }
 
     /// <summary>
-    /// #12188: the named settings of the newest server-wide <c>pg_server_config</c> snapshot for server $1 at or before $2, bounded below by $3 as
-    /// <see cref="PgTargetCapacityLimitSql"/> is (#3928), for the names in $4. One row with NULL name and setting when the snapshot holds none of them. Column 2 is the snapshot's time, NULL when the bound
-    /// found no snapshot at all, so the caller can tell "a snapshot without them" from "no snapshot in the bound".
+    /// #12188: the named settings in $4 from the newest server-wide <c>pg_server_config</c> snapshot for server $1 at or before $2,
+    /// bounded below by $3 as <see cref="PgTargetCapacityLimitSql"/> is (#3928). One row with NULL name and setting when the
+    /// snapshot holds none of them. Column 2 is the snapshot time, NULL when the bound found no snapshot, so "a snapshot without
+    /// them" differs from "no snapshot in the bound".
     /// </summary>
     public const string PgTargetNamedSettingsSql = @"
 WITH snap AS (
