@@ -19,9 +19,9 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// One statement of a cached batch as the store last saw it (#5632, step 10): the before image an eviction journals, and the shape
-/// <c>get_compiles_after_evict</c> reads back. <c>creation_time</c> and <c>last_execution_time</c> are on the monitored server's own clock;
-/// <c>collection_time</c> is the store's (UTC). The two clocks are never compared with each other.
+/// One statement of a cached batch as the store last saw it (#5632): the before image an eviction journals, read back by
+/// <c>get_compiles_after_evict</c>. <c>creation_time</c> and <c>last_execution_time</c> are on the monitored server's clock and
+/// <c>collection_time</c> is the store's (UTC), so the two are never compared.
 /// </summary>
 internal sealed record PlanEvictStatementImage(
     [property: JsonPropertyName("query_hash")] string? QueryHash,

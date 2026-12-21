@@ -23,9 +23,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12052: <c>get_pg_sequence_capacity</c>, how close each PostgreSQL sequence and the key column it feeds are to the end of their range, the twin of
-/// <c>get_identity_capacity</c>. A STORED read of the daily <c>pg_sequence_capacity</c> collector through <see cref="DarlingPgSequenceCapacityReader"/>. The
-/// figures are <see cref="PgSequenceHeadroom.Evaluate"/>, computed here and never stored.
+/// #12052: <c>get_pg_sequence_capacity</c>, the twin of <c>get_identity_capacity</c>: how close each sequence and its key column are to the
+/// end of their range. The figures are <see cref="PgSequenceHeadroom.Evaluate"/>, computed here and never stored.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgSequenceCapacityTools

@@ -123,7 +123,7 @@ public sealed class DarlingMcpChangeWindowTools
             {
                 status = empty ? "empty" : "ok",
                 message = empty
-                    ? windowId is null ? $"No change window ended within the last {hoursBack} hours or is still to come." : $"No change window {windowId} is on record."
+                    ? windowId is null ? $"No change window ended within the last {CountText.Plural(hoursBack, "hour")} or is still to come." : $"No change window {windowId} is on record."
                     : null,
                 windows_returned = windows.Count,
                 truncated = read.Truncated,

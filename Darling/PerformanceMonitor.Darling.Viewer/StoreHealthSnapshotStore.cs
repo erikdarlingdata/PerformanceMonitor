@@ -31,12 +31,10 @@ internal sealed record StoreHealthSnapshot(
     DateTime? IndexesReadAtUtc);
 
 /// <summary>
-/// #9364: the small per-user file holding one store's last Store Health rows. A first open in a new process sizes every relation of
-/// the store, which takes 5 to 11 seconds on a large one, while the in-process cache (#8963) helps only the second open. After
-/// every live read the tab saves its rows here and the next process shows them at once, with their age, while the live read runs.
-/// The file is keyed by the store's host, port and database (never the password) and written to a temporary file then moved, so a
-/// crash mid-write leaves the old file. An absent, other-version or unreadable file is the same as no file. A failed write is a log
-/// line, never an error shown to the user.
+/// #9364: the small per-user file holding one store's last Store Health rows, so the next process shows them at once, with their
+/// age, while the live read runs (the in-process cache, #8963, helps only the second open). Keyed by the store's host, port and
+/// database (never the password) and written to a temporary file then moved, so a crash mid-write leaves the old file. An absent,
+/// other-version or unreadable file is the same as no file. A failed write is a log line, never an error shown to the user.
 /// </summary>
 internal sealed class StoreHealthSnapshotStore
 {

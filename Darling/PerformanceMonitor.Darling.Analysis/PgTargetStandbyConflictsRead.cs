@@ -17,10 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12188: decides whether recovery conflicts cancelled queries on a standby inside the window, from the cumulative
-/// <c>confl_*</c> counters <c>pg_standby_stats</c> stores. <see cref="DarlingPgStandbyStatsReader"/> differences neighbouring
-/// samples and drops a step that fell (a stats reset, a restart, or a dropped database lowering the sum), so the steps either
-/// side of a reset still count.
+/// #12188: decides whether recovery conflicts cancelled queries on a standby inside the window, from the cumulative <c>confl_*</c> counters
+/// <c>pg_standby_stats</c> stores. <see cref="DarlingPgStandbyStatsReader"/> differences neighbouring samples and drops a step that fell
+/// (a stats reset, a restart, or a dropped database lowering the sum), so the steps either side of a reset still count.
 /// </summary>
 public static class StandbyConflictsFinding
 {
@@ -111,10 +110,9 @@ public sealed partial class PgTargetFactCollector
     }
 
     /// <summary>
-    /// The named settings from the newest server-wide <c>pg_server_config</c> snapshot at or before the window end, bounded below as
-    /// the other config reads are (#3928), with the unbounded fallback only when the bound found no snapshot.
-    /// <c>AnySnapshot</c> is false when none was found, so "no snapshot stored" differs from "a snapshot without the setting". An
-    /// unset setting's value is the empty string.
+    /// The named settings from the newest server-wide <c>pg_server_config</c> snapshot at or before the window end, bounded below as the
+    /// other config reads are (#3928). <c>AnySnapshot</c> is false when none was found, so "no snapshot stored" differs from "a snapshot
+    /// without the setting". An unset setting's value is the empty string.
     /// </summary>
     private async Task<(bool AnySnapshot, Dictionary<string, string?> Settings)> ReadNamedSettingsAsync(
         NpgsqlConnection connection, AnalysisContext context, string[] names)
@@ -147,10 +145,9 @@ public sealed partial class PgTargetFactCollector
     }
 
     /// <summary>
-    /// #12188: the named settings in $4 from the newest server-wide <c>pg_server_config</c> snapshot for server $1 at or before $2,
-    /// bounded below by $3 as <see cref="PgTargetCapacityLimitSql"/> is (#3928). One row with NULL name and setting when the
-    /// snapshot holds none of them. Column 2 is the snapshot time, NULL when the bound found no snapshot, so "a snapshot without
-    /// them" differs from "no snapshot in the bound".
+    /// #12188: the named settings in $4 from the newest server-wide <c>pg_server_config</c> snapshot for server $1 at or before $2, bounded
+    /// below by $3 as <see cref="PgTargetCapacityLimitSql"/> is (#3928). One row with NULL name and setting when the snapshot holds none of
+    /// them. Column 2 is the snapshot time, NULL when the bound found no snapshot.
     /// </summary>
     public const string PgTargetNamedSettingsSql = @"
 WITH snap AS (

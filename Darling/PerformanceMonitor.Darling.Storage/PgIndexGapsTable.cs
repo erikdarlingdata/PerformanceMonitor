@@ -9,9 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V380 (#12137): <c>collect.pg_index_gaps</c>, one row per duplicate index, overlapping index or foreign key without a supporting index per
-/// database per daily run. A new empty table, so an older build never reads it. The CREATE text is what <c>PgSchemaGenerator</c> emits,
-/// which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
+/// V380 (#12137): <c>collect.pg_index_gaps</c>, one row per duplicate index, overlapping index or foreign key without a
+/// supporting index per database per daily run. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
+/// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgIndexGapsTable
 {

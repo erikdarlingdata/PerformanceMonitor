@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// What the Database Protection tab reads for one server (#6873), the same answer as <c>get_database_protection</c>.
-/// <see cref="Status"/> is <c>ok</c> or <c>overdue</c> with a capture, else <c>not_collected</c> (engine gap),
-/// <c>precondition</c> (collector refused) or <c>unavailable</c> (no capture in the window), with <see cref="Message"/>.
-/// <see cref="Databases"/> are banded by <see cref="DatabaseProtectionBands"/>, shared with the tool and the web.
+/// <see cref="Status"/> is <c>ok</c> or <c>overdue</c> with a capture, else <c>not_collected</c>, <c>precondition</c> or
+/// <c>unavailable</c>, with <see cref="Message"/>. <see cref="Databases"/> are banded by <see cref="DatabaseProtectionBands"/>.
 /// </summary>
 public sealed record ViewerDatabaseProtectionRead(
     string Status,
@@ -47,8 +46,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// One server's last full backup, log backup and CHECKDB per database, banded, for the <paramref name="hoursBack"/> hours
-    /// ending at <paramref name="windowEndUtc"/>, through the MCP tool's reader. With no capture the status order is
-    /// <c>not_collected</c>, then <c>precondition</c>, then <c>unavailable</c>.
+    /// ending at <paramref name="windowEndUtc"/>. With no capture the status order is <c>not_collected</c>, <c>precondition</c>, <c>unavailable</c>.
     /// </summary>
     public async Task<ViewerDatabaseProtectionRead> ReadDatabaseProtectionAsync(
         DarlingServer server, DateTime windowEndUtc, int hoursBack = DatabaseProtectionHoursBack, CancellationToken cancellationToken = default)

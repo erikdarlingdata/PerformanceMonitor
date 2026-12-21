@@ -16,9 +16,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Agent changes tab of the Investigations window (#5917): the calls and refusals from the journal, Undo for the
-/// selected call, and the switch. A read-only seat sees the list and none of the write controls. Every write is awaited
-/// and the list reloaded. Each command's result goes to <see cref="Status"/>.
+/// The Agent changes tab of the Investigations window (#5917): the calls and refusals from the journal, Undo for the selected
+/// call, and the switch. A read-only seat sees the list and none of the write controls. Each command's result goes to
+/// <see cref="Status"/>.
 /// </summary>
 public partial class AgentChangesTab : UserControl
 {

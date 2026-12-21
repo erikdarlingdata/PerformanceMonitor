@@ -17,8 +17,8 @@ namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
 /// <c>get_slow_mcp_calls</c> (#9423, #9424): the MCP calls Lite itself answered slowly, and the per-tool figures of every call since
-/// Lite started. Darling's get_slow_reads and get_read_latency have a different contract, and a shared tool name must carry a
-/// byte-identical description head on both editions (McpToolGuide), so Lite uses its own name. Reads no monitored server.
+/// Lite started. A shared tool name must carry a byte-identical description head on both editions (McpToolGuide) and Darling's
+/// get_slow_reads has a different contract, so Lite uses its own name. Reads no monitored server.
 /// </summary>
 [McpServerToolType]
 public sealed class McpSlowCallTools

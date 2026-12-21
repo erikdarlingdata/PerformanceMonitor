@@ -18,9 +18,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// The Store Health window (#8788): Lite's store size against its reset point, the archive folder, the housekeeping
-/// history and the rows per table. Read only. Reads run off the UI thread through <see cref="StoreHealthReader"/>, which
-/// takes only the store's read lock, so collection goes on.
+/// The Store Health window (#8788): Lite's store size against its reset point, the archive folder, the housekeeping history and
+/// the rows per table. Read only. Reads run off the UI thread through <see cref="StoreHealthReader"/>, which takes only the
+/// store's read lock, so collection goes on.
 /// </summary>
 public partial class StoreHealthWindow : Window
 {
