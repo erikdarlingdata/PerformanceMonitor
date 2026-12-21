@@ -14,10 +14,8 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// Identifies individual queries that are consistently terrible ("bad actors").
-    /// These queries don't necessarily cause server-level symptoms but waste resources
-    /// on every execution. Detection uses execution count tiers x per-execution impact.
-    /// Top 5 worst offenders become individual BAD_ACTOR facts.
+    /// Identifies queries that waste resources on every execution ("bad actors") by execution count tier x per-execution impact.
+    /// The top 5 become BAD_ACTOR facts.
     /// </summary>
     private async Task CollectBadActorFactsAsync(AnalysisContext context, List<Fact> facts)
     {

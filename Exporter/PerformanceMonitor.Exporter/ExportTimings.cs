@@ -20,10 +20,9 @@ public sealed record ExportTimingSnapshot(
     IReadOnlyDictionary<string, double>? PhaseMs = null);
 
 /// <summary>
-/// Manifest field names of the local phases an exporter times with <see cref="ExportTimings.Phase{T}(string, Func{T})"/>.
-/// Each name is written as is, as an optional key next to <c>store_read_ms</c> on the table entry. A phase's time can
-/// include the time of the others it contains (<see cref="ContentLoopMs"/> contains the content fetches, the pacing
-/// sleeps, <c>parse_ms</c> and <see cref="RowAppendMs"/>); the remainder is the loop's own local work.
+/// Manifest field names of the local phases timed with <see cref="ExportTimings.Phase{T}(string, Func{T})"/>, each written
+/// as an optional key next to <c>store_read_ms</c>. A phase's time includes the phases it contains
+/// (<see cref="ContentLoopMs"/> contains the content fetches, pacing sleeps, <c>parse_ms</c> and <see cref="RowAppendMs"/>).
 /// </summary>
 public static class ExportPhases
 {
@@ -53,10 +52,8 @@ public static class ExportPhases
 }
 
 /// <summary>
-/// Accumulates the pieces that <c>store_query_elapsed_ms</c> lumps together, for one exporter run:
-/// time inside store calls, connection open, window-cache builds, local parsing, pacing sleeps, and
-/// how much content was fetched. One instance per table export; an exporter wraps each store call
-/// and each parse step in it instead of carrying its own stopwatches.
+/// Accumulates the pieces <c>store_query_elapsed_ms</c> lumps together for one table export: store calls, connect,
+/// window-cache builds, parsing, pacing sleeps and content fetched.
 /// </summary>
 public sealed class ExportTimings
 {
@@ -202,9 +199,8 @@ public sealed class ExportTimings
     }
 
     /// <summary>
-    /// One paced content fetch: <paramref name="fetch"/> runs inside <see cref="StoreReadAsync{T}"/>
-    /// (so its time is store read time, not pacing), the result is counted as one content-fetch call,
-    /// and <paramref name="pacer"/> sleeps afterwards as for every content batch.
+    /// One paced content fetch: <paramref name="fetch"/> runs inside <see cref="StoreReadAsync{T}"/> (its time is store read
+    /// time), counts as one content-fetch call, and <paramref name="pacer"/> sleeps afterwards.
     /// </summary>
     public Task<Dictionary<string, (string?, byte[]?)>> PacedContentFetchAsync(
         ContentFetchPacer pacer, Func<Task<Dictionary<string, (string?, byte[]?)>>> fetch, CancellationToken ct) =>
@@ -223,10 +219,8 @@ public sealed class ExportTimings
     private static double ToMs(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
     /// <summary>
-    /// The fields to put on a manifest entry. <paramref name="includeParse"/> and
-    /// <paramref name="includeWindowCache"/> say whether this table has a parse step or reads a window
-    /// cache at all; when it does not, the field is null rather than 0. Content counters are included
-    /// only when <paramref name="includeContent"/> is set.
+    /// The fields for a manifest entry. <paramref name="includeParse"/> and <paramref name="includeWindowCache"/> say whether
+    /// the table has that step (null rather than 0 when not). Content counters need <paramref name="includeContent"/>.
     /// </summary>
     public ExportTimingSnapshot Snapshot(bool includeParse, bool includeWindowCache, bool includeContent = true) => new(
         StoreReadMs: ToMs(_storeReadTicks),

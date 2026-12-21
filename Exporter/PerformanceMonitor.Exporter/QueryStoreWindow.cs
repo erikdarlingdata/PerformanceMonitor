@@ -6,11 +6,9 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Loads one export window's raw `query_store_stats` rows into an on-disk DuckDB temp file
-/// and dedups them there (never in Postgres: the store is CPU-bound at peaks and must not run
-/// a sort). Shared by the `query_store_stats` table export and the Query Store side of
-/// `plan_shape` / `query_text`, all of which need the same deduped rows: the window table
-/// writes them out almost as-is, and the two dimension tables derive their keys from them.
+/// Loads one export window's raw `query_store_stats` rows into an on-disk DuckDB temp file and dedups them there, never in
+/// Postgres (the store is CPU-bound at peaks and must not run a sort). Shared by the `query_store_stats` export and the Query
+/// Store side of `plan_shape` / `query_text`, which derive their keys from the same deduped rows.
 /// </summary>
 public static class QueryStoreWindow
 {
@@ -65,15 +63,11 @@ public static class QueryStoreWindow
         RawColumnTypes.TryGetValue(column, out var t) ? t : "BIGINT"; // every other column above is an int8 counter
 
     /// <summary>
-    /// Opens a fresh on-disk DuckDB file and streams the raw window from the store into a
-    /// `query_store_raw` table -- undeduped. Runs <see cref="AssertCCollationAsync"/> first, on
-    /// the same connection, before a single row is read: the DuckDB-side Query Store key
-    /// queries (<see cref="SqlBuilder.QueryStorePlanShapeKeyDuckDbSql"/>, <see
-    /// cref="SqlBuilder.QueryStoreTextKeyDuckDbSql"/>) both depend on the store's collation
-    /// being C, and this is the one place every consumer of the raw window (query_store_stats,
-    /// plan_shape, query_text) passes through, so checking here means every consumer is
-    /// covered without repeating the check. Caller owns and must delete the returned temp file
-    /// path.
+    /// Opens a fresh on-disk DuckDB file and streams the raw window from the store into an undeduped `query_store_raw` table.
+    /// Runs <see cref="AssertCCollationAsync"/> first on the same connection, before any row is read: the DuckDB Query Store key
+    /// queries (<see cref="SqlBuilder.QueryStorePlanShapeKeyDuckDbSql"/>, <see cref="SqlBuilder.QueryStoreTextKeyDuckDbSql"/>)
+    /// need the store's collation to be C, and every consumer passes through here, so one check covers all. The caller owns and
+    /// must delete the returned temp file.
     /// </summary>
     public static Task<string> BuildRawWindowFileAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct) =>
@@ -81,12 +75,11 @@ public static class QueryStoreWindow
 
     /// <summary>
     /// <see cref="BuildRawWindowFileAsync"/> with the Query Store source choice (<see cref="ExportOptions.QueryStoreSource"/>).
-    /// <c>raw</c> is the read above and nothing else: no extra store query, <paramref name="report"/> untouched. In
-    /// <c>wide</c> mode the gate (<see cref="QueryStoreWideGate"/>) and the wide read run first, and any refusal or
-    /// validation failure falls back to the raw read, with the reason in <paramref name="report"/>. <c>compare</c>
-    /// reads both, compares them in DuckDB and keeps the raw rows in `query_store_raw`. Either way `query_store_raw`
-    /// holds the rows every consumer works from; when they came from the wide table <see
-    /// cref="QueryStoreSourceReport.Source"/> is `wide`. <paramref name="utcNow"/> is the clock the gate's 8-day rule uses.
+    /// <c>raw</c> is the read above with no extra store query and <paramref name="report"/> untouched. In <c>wide</c> mode the
+    /// gate (<see cref="QueryStoreWideGate"/>) and the wide read run first, and a refusal or validation failure falls back to raw
+    /// with the reason in <paramref name="report"/>. <c>compare</c> reads both, compares them in DuckDB and keeps the raw rows in
+    /// `query_store_raw`. Either way `query_store_raw` holds the rows every consumer uses, and <see cref="QueryStoreSourceReport.Source"/>
+    /// is `wide` when they came from the wide table. <paramref name="utcNow"/> is the clock for the gate's 8-day rule.
     /// </summary>
     public static async Task<string> BuildWindowFileAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options,
@@ -185,9 +178,9 @@ public static class QueryStoreWindow
         RawWindowAppender.AppendAllAsync(reader, duckConnection, tableName, RawColumns.Select(DuckDbTypeFor).ToArray(), ct);
 
     /// <summary>
-    /// The wide side of <c>wide</c>/<c>compare</c>: gate, read, validate. On success `query_store_wide` holds the rows
-    /// (server_name filled from the raw table's own names) and this returns true. On any refusal or failure it records the reason in
-    /// <paramref name="report"/>, leaves no wide table behind and returns false, and the caller reads raw.
+    /// The wide side of <c>wide</c>/<c>compare</c>: gate, read, validate. On success `query_store_wide` holds the rows (server_name
+    /// from the raw table's own names) and this returns true. On a refusal or failure it records the reason in
+    /// <paramref name="report"/>, leaves no wide table and returns false, and the caller reads raw.
     /// </summary>
     private static async Task<bool> TryLoadWideAsync(
         NpgsqlConnection pgConnection, DuckDBConnection duckConnection, ExportOptions options,
@@ -350,12 +343,12 @@ public static class QueryStoreWindow
     }
 
     /// <summary>
-    /// Validates `query_store_wide_stage` in DuckDB. Returns the fallback reason and server id (when one applies), or
-    /// (null, null) when the rows hold:
+    /// Validates `query_store_wide_stage` in DuckDB. Returns the fallback reason and server id (when one applies), or (null, null)
+    /// when the rows hold:
     /// <list type="bullet">
     /// <item>`interval_misaligned`: every `interval_start_time_utc` must be in `[from, to)` and no `first_execution_time` may precede it.</item>
-    /// <item>`no_coverage`: every server_id in the rows must be one the gate checked. The gate cannot see a server that has no
-    /// coverage row (the registry is not read), so a wide row from such a server refuses the window here.</item>
+    /// <item>`no_coverage`: every server_id in the rows must be one the gate checked. The gate cannot see a server with no coverage
+    /// row (the registry is not read), so a wide row from such a server refuses the window here.</item>
     /// </list>
     /// </summary>
     private static (string? Reason, int? ServerId) ValidateWide(
@@ -402,10 +395,10 @@ public static class QueryStoreWindow
     }
 
     /// <summary>
-    /// `server_name` for each wide server_id, from the raw table `collect.query_store_stats` (the value the raw read
-    /// returns): one index probe per id on `(server_id, collection_time)`. A server with no raw row in the window comes
-    /// back NULL. Read-only transaction, no `enable_indexscan = off`: this statement wants the index. The registry
-    /// (`config.config_monitored_servers`) is never read; the export login is denied it.
+    /// `server_name` for each wide server_id, from the raw table `collect.query_store_stats`: one index probe per id on
+    /// `(server_id, collection_time)`. A server with no raw row in the window comes back NULL. Read-only transaction, and no
+    /// `enable_indexscan = off` because this statement wants the index. The registry (`config.config_monitored_servers`) is not
+    /// read: the export login is denied it.
     /// </summary>
     private static async Task<Dictionary<int, string?>> ReadServerNamesAsync(
         NpgsqlConnection pgConnection, int[] serverIds, ExportOptions options, CancellationToken ct)
@@ -499,14 +492,10 @@ public static class QueryStoreWindow
     }
 
     /// <summary>
-    /// Builds the raw window file (<see cref="BuildRawWindowFileAsync"/>) and adds
-    /// `query_store_dedup` on top of it: one row per (server_name, database_name, query_id,
-    /// plan_id, runtime_stats_interval_id, execution_type_desc, replica_role), the greatest
-    /// collection_time snapshot, renamed to last_collection_time, plus snapshot_count.
-    /// Caller owns and must delete the returned temp file path. Kept for callers that only
-    /// need the deduped grain and never touch the raw-window cache (currently none in
-    /// production code -- see <see cref="QueryStoreRawWindowCache"/> -- but retained as the
-    /// single place "raw then dedup" is composed, and exercised directly by tests).
+    /// Builds the raw window file (<see cref="BuildRawWindowFileAsync"/>) and adds `query_store_dedup`: one row per (server_name,
+    /// database_name, query_id, plan_id, runtime_stats_interval_id, execution_type_desc, replica_role), the greatest
+    /// collection_time snapshot renamed last_collection_time, plus snapshot_count. The caller owns and must delete the returned
+    /// temp file. Production code does not call it (see <see cref="QueryStoreRawWindowCache"/>), and tests exercise it directly.
     /// </summary>
     public static async Task<string> BuildDedupedTempFileAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)
@@ -528,13 +517,12 @@ public static class QueryStoreWindow
     }
 
     /// <summary>
-    /// Fails loudly if the store's collation is not C/POSIX, or if `database_name` on `collect.query_store_stats`
-    /// carries a column-level collation override. Under the C collation PostgreSQL text order equals DuckDB byte
-    /// order, which is the precondition the DuckDB-side Query Store key queries (<see
-    /// cref="SqlBuilder.QueryStorePlanShapeKeyDuckDbSql"/>, <see cref="SqlBuilder.QueryStoreTextKeyDuckDbSql"/>)
-    /// depend on. Never falls back silently: a non-C store must fail plan_shape/query_text loudly, not silently
-    /// mis-order examples. The failure is a <see cref="ConfigException"/>: one line that names the remedy, which the
-    /// CLI maps to exit 2. `check-config` and `run --plan-only` run the same check through <see cref="StoreCheck"/>.
+    /// Fails loudly if the store's collation is not C/POSIX, or if `database_name` on `collect.query_store_stats` has a column-level
+    /// collation override. Under C, PostgreSQL text order equals DuckDB byte order, which the DuckDB Query Store key queries
+    /// (<see cref="SqlBuilder.QueryStorePlanShapeKeyDuckDbSql"/>, <see cref="SqlBuilder.QueryStoreTextKeyDuckDbSql"/>) depend on.
+    /// A non-C store must fail plan_shape/query_text rather than mis-order examples. The failure is a <see cref="ConfigException"/>
+    /// with one line naming the remedy, which the CLI maps to exit 2. `check-config` and `run --plan-only` run the same check
+    /// through <see cref="StoreCheck"/>.
     /// </summary>
     public static async Task AssertCCollationAsync(Npgsql.NpgsqlConnection connection, CancellationToken ct)
     {

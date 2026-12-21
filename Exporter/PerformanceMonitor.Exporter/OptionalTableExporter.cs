@@ -6,17 +6,13 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// One optional-table export request. The runner builds this from the registry and the store's own reader; this type is
-/// deliberately minimal so the exporter does not depend on the <c>OptionalTables</c> registry or
-/// <c>SqlBuilder.BuildOptionalSelect</c>, both being built in parallel.
+/// One optional-table export request, built by the runner from the registry and the store's reader. It is minimal so the
+/// exporter does not depend on the <c>OptionalTables</c> registry or <c>SqlBuilder.BuildOptionalSelect</c>.
 /// </summary>
 /// <param name="Table">The table name, used for the DuckDB temp table and the output file name.</param>
-/// <param name="TimeColumn">
-/// The column the window is filtered on, e.g. "collection_time" or "capture_time". Null for a table with no time
-/// column (there are none of those in the 7a registry, but nothing here requires one).
-/// </param>
+/// <param name="TimeColumn">The column the window is filtered on, e.g. "collection_time". Null for a table with none.</param>
 /// <param name="IsSnapshot">
-/// True for a daily-snapshot table (only <c>servers</c> today,. A snapshot row gets a <c>snapshot_time</c> column, and
+/// True for a daily-snapshot table (only <c>servers</c> today). A snapshot row gets a <c>snapshot_time</c> column, and
 /// the export runs only when <paramref name="FromUtc"/> is a UTC midnight.
 /// </param>
 /// <param name="FromUtc">The window start (inclusive), and the snapshot's stamp for a snapshot table.</param>
@@ -24,17 +20,15 @@ namespace PerformanceMonitor.Exporter;
 public sealed record OptionalExportRequest(string Table, string? TimeColumn, bool IsSnapshot, DateTime FromUtc, DateTime ToUtc)
 {
     /// <summary>
-    /// Snapshot tables only: true when a run has already produced the snapshot for <see cref="FromUtc"/>'s UTC day, so
-    /// a window other than the day's 00:00 window skips it. False (the default) lets a later window of the day produce
-    /// the part the 00:00 window did not.
+    /// Snapshot tables only: true when a run already produced the snapshot for <see cref="FromUtc"/>'s UTC day, so a window
+    /// other than the day's 00:00 window skips it. False lets a later window of the day produce the part the 00:00 window did not.
     /// </summary>
     public bool DayAlreadyExported { get; init; }
 
     /// <summary>
-    /// True when the request comes from a <see cref="OptionalTableKind.Dimension"/> registry entry. A dimension has
-    /// its own exporter (<c>PgStatementTextExporter</c>) and its own key-set logic; it never runs through <see
-    /// cref="OptionalTableExporter.ExportAsync"/>'s generic Window/Snapshot select path. Defaults to false so every
-    /// other call site (all Window/Snapshot requests) is unaffected.
+    /// True when the request comes from a <see cref="OptionalTableKind.Dimension"/> registry entry. A dimension has its own
+    /// exporter (<c>PgStatementTextExporter</c>) and never runs through <see cref="OptionalTableExporter.ExportAsync"/>'s
+    /// Window/Snapshot select path.
     /// </summary>
     public bool IsDimension { get; init; }
 }
@@ -62,50 +56,39 @@ public sealed class OptionalTableExportResult
     public DateTime? ReadTo { get; init; }
 
     /// <summary>
-    /// Set only when the export did not run at all -- today, only the snapshot rule a non-midnight window for a
-    /// snapshot table. When this is set, <see cref="RowCount"/> is 0, <see cref="Parts"/> is empty, and the reader
-    /// factory passed to <see cref="OptionalTableExporter.ExportAsync"/> was never invoked.
+    /// Set only when the export did not run at all (a snapshot table in a non-midnight window). Then <see cref="RowCount"/>
+    /// is 0, <see cref="Parts"/> is empty and the reader factory of <see cref="OptionalTableExporter.ExportAsync"/> was not called.
     /// </summary>
     public string? SkippedReason { get; init; }
 }
 
 /// <summary>
-/// Exports one optional table for one window. This is the byte-bounded writer principle 5 requires: rows stream from
-/// the store's reader into DuckDB via the appender, and every row calls <c>RowAppended(rowBytes)</c> so a wide row
-/// closes its part early, exactly as <see cref="ChunkedParquetWriter"/> already does for plan XML. It does not reuse
-/// <see cref="ChunkedParquetWriter"/> directly, because that type's <c>Complete</c> merges every chunk's part into one
-/// final file -- documented there as deliberate, because sorting a whole day of plan XML cannot fit in bounded memory
-/// and nothing reads those wide tables in key order. Optional tables are the opposite case: most are narrow, and the
-/// loader benefits from row-group pruning by server and time. So each flushed chunk here is written out, sorted, as
-/// its own final part file (never merged), reusing <see cref="ChunkedParquetWriter"/>'s constants and its "fresh
-/// DuckDB instance per chunk" memory shape, but not its type.
+/// Exports one optional table for one window. Rows stream from the store's reader into DuckDB via the appender, and every
+/// row calls <c>RowAppended(rowBytes)</c> so a wide row closes its part early, as <see cref="ChunkedParquetWriter"/> does
+/// for plan XML. It does not reuse that type because its <c>Complete</c> merges every chunk into one file, which suits wide
+/// tables that cannot be sorted in bounded memory. Optional tables are mostly narrow and the loader benefits from row-group
+/// pruning by server and time, so each flushed chunk is written sorted as its own final part, never merged.
 /// </summary>
 public static class OptionalTableExporter
 {
     /// <summary>
-    /// Most rows per part file for optional-table exporters (this class's <see cref="OptionalPartWriter"/> and <see
-    /// cref="ChangeOnlyExporter"/>'s narrow-table writer, which shares this bound). Deliberately far above <see
-    /// cref="ChunkedParquetWriter.ChunkRows"/>: that 1,000-row cap exists for Query Store plan XML at ~52 KB a row,
-    /// but most optional tables are narrow (a real large-store hour of job_history was 27,128 rows and still well
-    /// under a megabyte of appended bytes). Without a separate cap, narrow tables split into a part every 1,000 rows
-    /// regardless of size -- that hour produced 28 twelve-KB parts, about 670 tiny files a day for one table. <see
-    /// cref="ChunkedParquetWriter.ChunkBytes"/> (still 64 MB) remains the real memory bound: wide rows close a chunk
-    /// long before a million of them accumulate.
+    /// Most rows per part file for optional-table exporters (<see cref="OptionalPartWriter"/> and
+    /// <see cref="ChangeOnlyExporter"/>). Far above <see cref="ChunkedParquetWriter.ChunkRows"/>: that 1,000-row cap is for plan
+    /// XML, and with it a narrow table splits into many tiny files (about 670 a day for job_history). <see
+    /// cref="ChunkedParquetWriter.ChunkBytes"/> (64 MB) stays the memory bound.
     /// </summary>
     public const int ChunkRows = 1_000_000;
 
     /// <summary>
-    /// Row-group shape for optional-table parts: matches <c>ChunkedParquetWriter</c>'s wide-table options (that
-    /// constant is private there), because an optional table's rows are not bounded in width by anything here --
-    /// 7b's query_snapshots plans are exactly this shape.
+    /// Row-group shape for optional-table parts. Matches <c>ChunkedParquetWriter</c>'s wide-table options (private there),
+    /// because nothing bounds an optional table's row width (query_snapshots plans are wide).
     /// </summary>
     private const string PartParquetOptions = "FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1000, ROW_GROUP_SIZE_BYTES '64MB'";
 
     /// <summary>
-    /// Exports <paramref name="request"/> for <paramref name="store"/>, writing one or more sorted Parquet parts under
-    /// <paramref name="outDir"/>/<paramref name="store"/>/<paramref name="request"/>.Table/. <paramref
-    /// name="readerFactory"/> is called at most once, and only when the export actually runs (see snapshot rule): a
-    /// skipped snapshot window never touches the store.
+    /// Exports <paramref name="request"/> for <paramref name="store"/> as sorted Parquet parts under
+    /// <paramref name="outDir"/>/<paramref name="store"/>/<paramref name="request"/>.Table/. <paramref name="readerFactory"/>
+    /// is called at most once, and only when the export runs: a skipped snapshot window never touches the store.
     /// </summary>
     public static async Task<OptionalTableExportResult> ExportAsync(
         OptionalExportRequest request,
@@ -213,9 +196,8 @@ public static class OptionalTableExporter
     }
 
     /// <summary>
-    /// Appends one reader column to the appender row and returns its byte weight for
-    /// <see cref="OptionalPartWriter.RowAppended"/>: the UTF-8 length of a string, the length of a blob, or 8 for
-    /// anything else (rule 5). A DBNull contributes 0: there is no value to weigh.
+    /// Appends one reader column to the appender row and returns its byte weight for <see cref="OptionalPartWriter.RowAppended"/>:
+    /// the UTF-8 length of a string, the length of a blob, or 8 for anything else. A DBNull weighs 0.
     /// </summary>
     internal static long AppendColumnValue(IDuckDBAppenderRow row, DbDataReader reader, int ordinal, string duckDbType)
     {
@@ -278,10 +260,9 @@ public static class OptionalTableExporter
     private static string QuoteIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
 
     /// <summary>
-    /// Writes one optional table's rows as a series of sorted, byte-bounded Parquet parts. A fresh in-memory DuckDB
-    /// instance per chunk (via <see cref="DuckDbSession.OpenInMemory"/>) is what bounds memory -- the same shape
-    /// <see cref="ChunkedParquetWriter"/> uses and documents. Unlike that writer, each chunk's part IS a final
-    /// output file (sorted by server_name and the time column when both exist, then by every other column), never merged.
+    /// Writes one optional table's rows as sorted, byte-bounded Parquet parts. A fresh in-memory DuckDB instance per chunk
+    /// (<see cref="DuckDbSession.OpenInMemory"/>) bounds memory, as in <see cref="ChunkedParquetWriter"/>. Unlike that writer,
+    /// each chunk's part IS a final file (sorted by server_name and the time column when both exist, then every other column).
     /// </summary>
     private sealed class OptionalPartWriter : IDisposable
     {
@@ -347,10 +328,9 @@ public static class OptionalTableExporter
         }
 
         /// <summary>
-        /// Flushes any remaining rows and returns every part written. If no rows were ever appended, writes one
-        /// empty, schema-only part -- the same "always one file" convention <see cref="TableExporter"/> and
-        /// <see cref="ChunkedParquetWriter"/> both follow, so a downstream loader never has to special-case a table
-        /// with no rows in the window.
+        /// Flushes remaining rows and returns every part written. With no rows it writes one empty schema-only part, the
+        /// "always one file" convention of <see cref="TableExporter"/> and <see cref="ChunkedParquetWriter"/>, so a loader needs no
+        /// special case.
         /// </summary>
         public List<OptionalTablePart> Complete()
         {
