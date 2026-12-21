@@ -223,7 +223,7 @@ public sealed class InvestigationReportsBudget8983LiveTests
             Assert.True(root.GetProperty("truncated").GetBoolean());
             Assert.True(root.GetProperty("budget_truncated").GetBoolean());
             var note = root.GetProperty("budget_note").GetString()!;
-            Assert.Contains("1 were left out", note, StringComparison.Ordinal);
+            Assert.Contains("1 was left out", note, StringComparison.Ordinal);
             Assert.Contains("over the budget on its own", note, StringComparison.Ordinal);
             var report = Assert.Single(root.GetProperty("reports").EnumerateArray().ToList());
             Assert.Equal(big, report.GetProperty("request_id").GetGuid());

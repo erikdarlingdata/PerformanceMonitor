@@ -271,7 +271,10 @@ public static class McpResponseBudget
     /// </summary>
     public static string PageCutNote(int rowsInScope, int rowsReturned, string order, string noun, string remedy) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"TRUNCATED: {rowsInScope:#,0} {noun} were read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}), so {rowsInScope - rowsReturned:#,0} were left out. {remedy}");
+            $"TRUNCATED: {rowsInScope:#,0} {noun} were read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}), so {rowsInScope - rowsReturned:#,0} {WasOrWere(rowsInScope - rowsReturned)} left out. {remedy}");
+
+    /* A cut leaves at least one row out and keeps at least one, so the read count is at least two and "were read" agrees (#12519). */
+    private static string WasOrWere(int count) => count == 1 ? "was" : "were";
 
     /// <summary>
     /// A long text field cut to a preview for the response budget (#8568): the text, whether it was cut, and the whole text's

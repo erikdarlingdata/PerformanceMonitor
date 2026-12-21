@@ -787,7 +787,7 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
             /* With an older watch behind it, the default read says both: one watch fit, and the one that did lost changes. */
             var both = JsonDocument.Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ServerName)).RootElement;
             Assert.Contains($"only 1 fit", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
-            Assert.Contains("1 were left out", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("1 was left out", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
             Assert.NotEqual(older, both.GetProperty("watches")[0].GetProperty("watch_id").GetGuid());
         });
     }
