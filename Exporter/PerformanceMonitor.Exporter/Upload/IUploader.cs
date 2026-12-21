@@ -1,9 +1,8 @@
 namespace PerformanceMonitor.Exporter.Upload;
 
 /// <summary>
-/// One upload destination (a local or network folder, an S3-compatible bucket, an Azure Blob container). The run
-/// logic in <see cref="RunUpload"/> owns the order of files and the retry policy; an uploader only moves one file to
-/// one key and says which failures a retry cannot fix.
+/// One upload destination (a local or network folder, an S3-compatible bucket, an Azure Blob container).
+/// <see cref="RunUpload"/> owns file order and retries. An uploader moves one file to one key and says which failures a retry cannot fix.
 /// </summary>
 public interface IUploader : IAsyncDisposable
 {
