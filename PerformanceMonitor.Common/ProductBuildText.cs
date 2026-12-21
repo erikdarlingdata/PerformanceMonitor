@@ -13,14 +13,14 @@ using System.Reflection;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one line that names a build (#6244, #9203): the assembly's informational version, and the commit the build was made from
-/// when the version carries one as SemVer build metadata (<c>3.10.0+0993a1441...</c>). The Viewer's Help > About and the web
-/// dashboard's footer both show it, so a person comparing the two sees the same words for the same build.
+/// The one line that names a build (#6244, #9203): the assembly's informational version, and the commit when the version
+/// carries one as SemVer build metadata (<c>3.10.0+0993a1441...</c>). The Viewer's Help > About and the web dashboard's
+/// footer both show it.
 /// <para>
-/// Shipped builds keep the informational version a clean semver (#3222), so they carry the commit apart from it, as an
-/// <c>AssemblyMetadata</c> attribute named <see cref="CommitMetadataKey"/> that <c>Directory.Build.props</c> stamps from the build's
-/// source revision (#9591). <see cref="CommitForAssembly"/> reads that attribute first and the version's suffix second. A build made
-/// with no source revision, such as one outside a git checkout, carries neither and answers null.
+/// Shipped builds keep the informational version a clean semver (#3222), so the commit comes from an
+/// <c>AssemblyMetadata</c> attribute named <see cref="CommitMetadataKey"/> that <c>Directory.Build.props</c> stamps from the
+/// source revision (#9591). <see cref="CommitForAssembly"/> reads that first and the version's suffix second. A build with
+/// no source revision, such as one outside a git checkout, answers null.
 /// </para>
 /// </summary>
 public static class ProductBuildText

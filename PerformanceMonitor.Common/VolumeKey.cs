@@ -9,20 +9,15 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #7704: the one spelling of how a read names the disk volume a database file sits on, shared by Lite (DuckDB) and
-/// Darling (PostgreSQL): both engines take this text as it stands. SQL Server on Linux returns NULL for
-/// <c>volume_mount_point</c> in <c>sys.dm_os_volume_stats</c> (the total and free bytes are still reported), and the
-/// collector stores the name as it comes. The reads that group by volume (the Volume Free Space alert, the DISK_SPACE
-/// fact, the Daily Health Report, the Database Sizes <c>Volume</c> column) used to drop such rows, so a Linux server
-/// got no disk alert, no disk card and no report row however full its disk got.
-///
-/// <para>The key is the stored name when there is one. A row with no name and a volume total takes the directory of its
-/// file's <c>physical_name</c>, the part before the last <c>/</c> or <c>\</c> (<c>/var/opt/mssql/data</c>). The directory is
-/// used rather than the volume's total size because it names the disk for the alert and the card, and two disks of one
-/// size stay apart. Files in two directories on one disk then show as two volumes with the same free figure, which is
-/// accepted. A row with no name and no volume total (Azure SQL Database has no volume stats) has no key, so a read that
-/// filters on <c>volume_total_mb &gt; 0</c> or on the key being not null leaves it out as before. It reads the stored
-/// rows, so history collected before the fix works too, and the collector is unchanged.</para>
+/// How a read names the disk volume a database file sits on, shared by Lite (DuckDB) and Darling (PostgreSQL) (#7704).
+/// SQL Server on Linux returns NULL for <c>volume_mount_point</c> in <c>sys.dm_os_volume_stats</c> though total and free
+/// bytes are reported, and the collector stores it as it comes. Reads that group by volume (the Volume Free Space alert, the
+/// DISK_SPACE fact, the Daily Health Report, the Database Sizes <c>Volume</c> column) would drop such rows.
+/// <para>The key is the stored name, or for a row with no name and a volume total, the directory of the file's
+/// <c>physical_name</c> (<c>/var/opt/mssql/data</c>). The directory names the disk better than its total size does, and two
+/// disks of one size stay apart. Two directories on one disk show as two volumes with the same free figure, which is
+/// accepted. A row with no name and no volume total (Azure SQL Database) has no key, so a read filtering on
+/// <c>volume_total_mb &gt; 0</c> or a not-null key leaves it out. It reads stored rows and the collector is unchanged.</para>
 /// </summary>
 public static class VolumeKey
 {

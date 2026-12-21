@@ -45,11 +45,11 @@ internal readonly record struct ObjectUsageRun(
 internal readonly record struct ObjectUsageDeltaTotals(int ObjectId, long Reads, long Writes, DateTime? LastRead, DateTime? LastWrite);
 
 /// <summary>
-/// The window replay of the persisted object usage chain (#9349): what <see cref="ObjectUsageWindow"/> would have decided for each snapshot of the
-/// window, worked out from per-snapshot facts only, with no index rows. It runs the node layer of the shared stepper over the stored facts and, for
-/// each step after the baseline, proves that the chain's step IS the window's step (same compared snapshot, same restart decision). A step the
-/// window cannot take from the chain is a boundary step, recomputed from its raw rows. Anything the replay cannot prove sets
-/// <see cref="FallbackReason"/>: the caller then takes the full fold, so the answer never differs from it.
+/// The window replay of the persisted object usage chain (#9349): what <see cref="ObjectUsageWindow"/> would have decided
+/// for each snapshot of the window, worked out from per-snapshot facts with no index rows. After the baseline it proves each
+/// chain step IS the window's step (same compared snapshot, same restart decision). A step it cannot take from the chain is
+/// a boundary step, recomputed from raw rows. Anything it cannot prove sets <see cref="FallbackReason"/> and the caller
+/// takes the full fold, so the answer never differs from it.
 /// </summary>
 internal sealed class ObjectUsageWindowReplay
 {

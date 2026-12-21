@@ -18,10 +18,9 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// What a read of settings.json found. Telling <see cref="Absent"/> from <see cref="Unreadable"/> is the
-/// whole reason this type exists (#2425): the loaders collapsed both into one bare <c>catch</c>, so a
-/// first run with no file and a hand-edit with a trailing comma took the identical silent path to
-/// defaults. Absent is a legitimate first run, defaults are the right answer, and silence is correct.
+/// What a read of settings.json found. The reason this type exists (#2425): the loaders collapsed
+/// <see cref="Absent"/> and <see cref="Unreadable"/> into one bare <c>catch</c>, so a first run with no file and a
+/// hand-edit with a trailing comma took the same silent path to defaults. Absent is a legitimate first run.
 /// Unreadable is never correct and is always worth saying out loud.
 /// </summary>
 public enum SettingsFileState
@@ -39,9 +38,8 @@ public enum SettingsFileState
 
 /// <summary>
 /// The outcome of <see cref="SettingsFileGuard.Read"/>. <c>Root</c> and <c>Text</c> are non-null only for
-/// <see cref="SettingsFileState.Readable"/>; <c>Problem</c> is non-null only for
-/// <see cref="SettingsFileState.Unreadable"/>. <c>Text</c> is carried so a caller that wants the
-/// <c>JsonDocument</c> reader rather than the <c>JsonNode</c> one does not have to read the file twice.
+/// <see cref="SettingsFileState.Readable"/>, <c>Problem</c> only for <see cref="SettingsFileState.Unreadable"/>.
+/// <c>Text</c> lets a caller that wants the <c>JsonDocument</c> reader avoid reading the file twice.
 /// </summary>
 public readonly record struct SettingsFileRead(
     SettingsFileState State,
@@ -60,28 +58,19 @@ public readonly record struct SettingsMemberProblem(string Member, string Proble
 }
 
 /// <summary>
-/// The outcome of <see cref="SettingsFileGuard.ReadObject{T}"/>, for a store that round-trips a whole
-/// object rather than merging a document key by key.
+/// The outcome of <see cref="SettingsFileGuard.ReadObject{T}"/>, for a store that round-trips a whole object rather
+/// than merging a document key by key.
 ///
-/// <para><c>Value</c> is non-null for <see cref="SettingsFileState.Readable"/> and for a file that was read
-/// after DROPPING members the deserializer could not understand — in which case the state is still
-/// <see cref="SettingsFileState.Unreadable"/>, because the file as written is exactly that, and the next
-/// save must still copy it aside before replacing it. <c>UnreadableMembers</c> is what separates the two:
-/// empty (or null) means nothing in the file was usable, and the caller's own defaults are the whole
-/// answer.</para>
+/// <para><c>Value</c> is non-null for <see cref="SettingsFileState.Readable"/> and for a file read after DROPPING
+/// members the deserializer could not understand. That state is still <see cref="SettingsFileState.Unreadable"/>,
+/// because the next save must still copy the file aside before replacing it. <c>UnreadableMembers</c> separates the
+/// two: empty or null means nothing in the file was usable and the caller's defaults are the whole answer.</para>
 ///
-/// <para><b>The invariant, because a caller reads one field and believes the other:</b> a non-empty
-/// <c>UnreadableMembers</c> always comes with a non-null <c>Value</c>. One direction only, and stated that
-/// way deliberately — the reverse is false, because an ordinary <see cref="SettingsFileState.Readable"/>
-/// file has a value and no members at all, so an "if and only if" here would be a sentence a future
-/// <c>Debug.Assert</c> could fire on down the happy path.</para>
-///
-/// <para>Review found the combination that broke the direction that IS guaranteed: a recovery that dropped
-/// one member and then hit a fault it could not attribute returned a null value WITH a member list, and the
-/// viewer's dialog routes on the list — so it would have said "everything else in their file loaded
-/// normally" about a file where nothing loaded at all. It is enforced at the one place that can enforce it
-/// (see <see cref="SettingsFileGuard.DeserializeWithMemberRecovery{T}"/>) rather than at each caller,
-/// because every caller that has to remember a rule is a caller that can forget it.</para>
+/// <para><b>Invariant:</b> a non-empty <c>UnreadableMembers</c> always comes with a non-null <c>Value</c>. One
+/// direction only: a plain <see cref="SettingsFileState.Readable"/> file has a value and no members. It is enforced in
+/// <see cref="SettingsFileGuard.DeserializeWithMemberRecovery{T}"/> rather than at each caller. A null value WITH a
+/// member list would make the viewer's dialog say "everything else in their file loaded normally" about a file where
+/// nothing loaded.</para>
 /// </summary>
 public readonly record struct SettingsObjectRead<T>(
     SettingsFileState State,
@@ -90,10 +79,9 @@ public readonly record struct SettingsObjectRead<T>(
     IReadOnlyList<SettingsMemberProblem>? UnreadableMembers = null) where T : class;
 
 /// <summary>
-/// The outcome of <see cref="SettingsFileGuard.RootForWrite"/>. <c>Problem</c> is null on the ordinary
-/// paths (the file parsed, or there was no file). When it is set, <c>QuarantinedTo</c> says where the
-/// unreadable original was copied — and a null there means the copy could not be made, which the caller
-/// must read as "do not write", because the alternative is destroying a file nobody ever understood.
+/// The outcome of <see cref="SettingsFileGuard.RootForWrite"/>. <c>Problem</c> is null when the file parsed or was
+/// absent. When set, <c>QuarantinedTo</c> says where the unreadable original was copied, and a null there means the
+/// copy could not be made, which the caller must read as "do not write" to avoid destroying a file nobody understood.
 /// </summary>
 public readonly record struct SettingsWriteRoot(
     JsonObject Root,

@@ -20,9 +20,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The XML walk of the statement filter (#4348): plan XML, blocked-process reports, deadlock graphs and
-/// <c>system_health</c> event XML go through <see cref="XmlCore"/>. Every decision about WHAT is named is the
-/// caller's <c>isNamed</c> predicate; this file only decides which values are judged, which are exempt and what is
-/// written in place of a withheld value. Not wired to a caller yet.
+/// <c>system_health</c> event XML go through <see cref="XmlCore"/>. The caller's <c>isNamed</c> predicate decides
+/// WHAT is named. This file decides which values are judged, which are exempt and what replaces a withheld value.
 /// </summary>
 public static partial class SensitiveStatements
 {
@@ -31,10 +30,10 @@ public static partial class SensitiveStatements
     private const int XmlCutSlack = 64;
 
     /// <summary>
-    /// The H2 list: the plan attributes that hold a statement's values or text rather than its shape
-    /// (<c>ParameterCompiledValue</c>, <c>ParameterRuntimeValue</c>, <c>ScalarString</c>, <c>ConstValue</c>,
-    /// <c>ParameterizedText</c>, and the nested plan <c>EdcShowplanXml</c>). The statement filter withholds them inside
-    /// a withheld statement; the <c>mcp.dataDetail</c> masker (#5632) masks their values.
+    /// The plan attributes that hold a statement's values or text rather than its shape (<c>ParameterCompiledValue</c>,
+    /// <c>ParameterRuntimeValue</c>, <c>ScalarString</c>, <c>ConstValue</c>, <c>ParameterizedText</c>, and the nested
+    /// plan <c>EdcShowplanXml</c>). The filter withholds them inside a withheld statement, and the
+    /// <c>mcp.dataDetail</c> masker (#5632) masks them.
     /// </summary>
     internal static bool IsPlanValueAttribute(string localName) =>
         localName == "ParameterCompiledValue" || localName == "ParameterRuntimeValue"
@@ -43,30 +42,28 @@ public static partial class SensitiveStatements
 
     /// <summary>
     /// Judges every attribute value and every text or CDATA node of <paramref name="xml"/> with
-    /// <paramref name="isNamed"/> and returns the SAME instance when nothing is named. When something is named the
-    /// document is rewritten with the named values replaced by <paramref name="placeholder"/>, and a statement
-    /// element (a <c>Stmt*</c> element, or any element that carries a <c>StatementText</c> or
-    /// <c>ParameterizedText</c> attribute) whose text, or whose auto-parameter probe, is named is withheld whole: the
-    /// parameter and literal values inside it are the placeholder too (H2). Outside such a statement a
-    /// <c>ParameterCompiledValue</c> or <c>ParameterRuntimeValue</c> is not judged on its own, with two exceptions:
-    /// an auto-parameter (<c>@N</c>) value is judged inside its statement, and a value past the point where pass 1
-    /// stopped reading is withheld. All other such values are kept.
-    /// Fails closed: a document that does not parse is judged as decoded text and withheld whole when named; any
-    /// other failure, and a spent budget, withhold the whole document. A plan nested in an <c>EdcShowplanXml</c> attribute is judged one level deep; a deeper one is withheld.
+    /// <paramref name="isNamed"/> and returns the SAME instance when nothing is named. Otherwise the named values
+    /// become <paramref name="placeholder"/>, and a statement element (a <c>Stmt*</c> element, or one with a
+    /// <c>StatementText</c> or <c>ParameterizedText</c> attribute) whose text or auto-parameter probe is named is
+    /// withheld whole, parameter and literal values inside it included. Outside such a statement a
+    /// <c>ParameterCompiledValue</c> or <c>ParameterRuntimeValue</c> is not judged on its own, except an
+    /// auto-parameter (<c>@N</c>) value inside its statement and a value past where pass 1 stopped reading.
+    /// Fails closed: a document that does not parse is judged as decoded text, and any other failure or a spent
+    /// budget withholds the whole document. A plan nested in an <c>EdcShowplanXml</c> attribute is judged one level
+    /// deep, a deeper one is withheld.
     /// </summary>
     /// <param name="xml">The document or fragment.</param>
     /// <param name="isNamed">The judge for one decoded value.</param>
-    /// <param name="budgetSpent">Asked between nodes; true withholds the whole document.</param>
+    /// <param name="budgetSpent">Asked between nodes, true withholds the whole document.</param>
     /// <param name="placeholder">What a withheld value, or a withheld document, becomes.</param>
     /// <param name="chargeParse">Receives the time spent parsing and writing (everything outside
     /// <paramref name="isNamed"/>), so a budget can count it.</param>
-    /// <param name="clock">The clock the parse time is read from; the budget's own clock, so a budget on a fake clock is
-    /// charged on that clock alone and never real elapsed time (#7348). The real clock when null.</param>
-    /// <param name="maxOutputChars">The caller will cut the result at this length: work stops once nothing before
-    /// the cut can change (P3, L-I).</param>
+    /// <param name="clock">The clock the parse time is read from, the budget's own so a fake clock is charged on that
+    /// clock alone (#7348). The real clock when null.</param>
+    /// <param name="maxOutputChars">The caller will cut the result at this length, so work stops once nothing before
+    /// the cut can change.</param>
     /// <param name="depth">How deeply this document is nested in a plan held by an <c>EdcShowplanXml</c> attribute
-    /// (0 for a caller's document). Nested plans are judged one level deep; a plan held at a deeper level is
-    /// withheld without being parsed.</param>
+    /// (0 for a caller's document). A plan held at a deeper level is withheld without being parsed.</param>
     internal static string? XmlCore(
         string? xml,
         Func<string, bool> isNamed,
@@ -139,25 +136,19 @@ public static partial class SensitiveStatements
     internal static long RawCleanClears;
 
     /// <summary>
-    /// True when <paramref name="xml"/> provably holds no value the production judge would name, so the walk (two
-    /// parses and a judge call per value) can be skipped and the document returned as it is (#5477). One pass of the
-    /// linear-time pre-check over the raw text, charged to <paramref name="budget"/>.
+    /// True when <paramref name="xml"/> provably holds no value the production judge would name, so the walk can be
+    /// skipped and the document returned as it is (#5477). One pass of the linear-time pre-check over the raw text,
+    /// charged to <paramref name="budget"/>.
     ///
-    /// <para><b>Why a clear is exact.</b> The production judge starts every value with that same pre-check, a superset
-    /// of the pattern with no context-dependent part, and a value the pre-check misses is clean. A match inside a
-    /// value is therefore a match inside the raw text, provided the value is a contiguous piece of the raw text, or
-    /// differs from it only in characters the pattern cannot tell apart. Five conditions make that so, and each
-    /// one that fails sends the document to the walk, as before: no <c>&amp;</c> (a value is its raw text, nothing is
-    /// decoded, and no nested plan is held in an attribute); no carriage return (the reader turns CR LF into one
-    /// character and the pattern counts characters, so a counted part such as the type length could read a
-    /// different run in the value than in the text); no <c>--</c> (the line-comment part of the pattern reads up to a
-    /// control character, and the reader turns a tab or a line break inside an attribute into a space, so a
-    /// comment could run further in the value than in the text); no auto-parameter token and no <c>ParameterizedText</c>
-    /// element (the walk judges statements it assembles from the plan's parameter values, which no raw text
-    /// holds); and a judge that works (<see cref="s_judgeIsLive"/>) behind a budget that runs it. What is left of the
-    /// pattern sees a tab and a line break as the same space, one character for one. A text that is not well formed,
-    /// and a match that times out, are not cleared here: the first reaches the walk's own whole-text rule, and the
-    /// second the walk.</para>
+    /// <para><b>Why a clear is exact.</b> The judge starts every value with the same pre-check, a superset of the
+    /// pattern, so a match inside a value is a match inside the raw text, provided the value is a contiguous piece of
+    /// it or differs only in characters the pattern cannot tell apart. Each condition below that fails sends the
+    /// document to the walk: no <c>&amp;</c> (nothing is decoded, no nested plan in an attribute); no carriage return
+    /// (the reader turns CR LF into one character and the pattern counts characters); no <c>--</c> (the reader turns a
+    /// tab or line break inside an attribute into a space, so a line comment could run further in the value than in
+    /// the text); no auto-parameter token and no <c>ParameterizedText</c> element (the walk judges statements it
+    /// assembles from parameter values); and a judge that works (<see cref="s_judgeIsLive"/>) behind a budget that
+    /// runs it. A text that is not well formed, and a match that times out, are not cleared here.</para>
     /// </summary>
     internal static bool RawTextHoldsNothingNamed(JudgeBudget budget, string xml)
     {
@@ -492,9 +483,9 @@ public static partial class SensitiveStatements
 
         /// <summary>The statement as SQL Server would have run it ad hoc: <c>StatementText</c> with every token
         /// replaced by that statement's compiled value, else its runtime value, else <c>N'?'</c> (also a value
-        /// past the cut, which pass 1 never reached). With <paramref name="preferRuntime"/> the runtime value
-        /// comes first: an actual plan's runtime value is the literal of the run that executed (#5320).
-        /// <paramref name="used"/> collects the tokens the text holds.</summary>
+        /// past the cut). With <paramref name="preferRuntime"/> the runtime value comes first, since an actual plan's
+        /// runtime value is the literal of the run that executed (#5320). <paramref name="used"/> collects the tokens
+        /// the text holds.</summary>
         private static string ProbeOf(StmtFrame frame, bool preferRuntime, HashSet<string>? used = null)
         {
             string text = frame.Text!;
@@ -528,11 +519,10 @@ public static partial class SensitiveStatements
             return true;
         }
 
-        /// <summary>Judges one finished (or cut) statement's probe; a named one is recorded by ordinal. Three
-        /// readings, any of which names the statement (#5320): the compiled-first probe; a runtime-first probe,
-        /// built only when some value's runtime differs from its compiled one (an actual plan); and each
-        /// auto-parameter value whose token the stored text does not hold (text shorter than the statement),
-        /// judged on its own as text. Application-named parameters stay out.</summary>
+        /// <summary>Judges one finished (or cut) statement's probe, and records a named one by ordinal. Any of three
+        /// readings names the statement (#5320): the compiled-first probe, a runtime-first probe (built only when some
+        /// runtime value differs from its compiled one), and each auto-parameter value whose token the stored text
+        /// does not hold, judged alone as text. Application-named parameters stay out.</summary>
         private bool JudgeProbe(StmtFrame frame)
         {
             if (frame.Text is null && frame.Values is null)
@@ -587,11 +577,10 @@ public static partial class SensitiveStatements
             return null;
         }
 
-        /// <summary>Pass 1: read only. With no auto-parameter token (and no element-form
-        /// <c>ParameterizedText</c>) in the plan it returns at the first named value. Otherwise it keeps reading to
-        /// finish the probe set: each <c>ParameterList</c> column belongs to the innermost open statement, and a
-        /// statement's probe is judged at its end tag, or at the stop (the cut) for every statement still open. After
-        /// the first hit nothing else is judged here; pass 2 judges the rest.</summary>
+        /// <summary>Pass 1: read only. With no auto-parameter token (and no element-form <c>ParameterizedText</c>) it
+        /// returns at the first named value. Otherwise it keeps reading to finish the probe set: each
+        /// <c>ParameterList</c> column belongs to the innermost open statement, judged at its end tag, or at the stop
+        /// for every statement still open. After the first hit nothing else is judged here, and pass 2 judges the rest.</summary>
         public XmlPassOutcome PassOne(string xml, long cut)
         {
             int[]? lineStarts = cut == long.MaxValue ? null : LineStarts(xml);

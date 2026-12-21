@@ -12,18 +12,16 @@ using System.Net;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one definition of which statement text the monitor withholds (#4348). The pattern is shared by every
-/// place that keeps or shows statement text, for PostgreSQL and T-SQL alike, so two places can never drift
-/// apart on what counts as sensitive.
+/// The one definition of which statement text the monitor withholds (#4348). Every place that keeps or shows
+/// statement text, for PostgreSQL and T-SQL alike, shares this pattern, so two places cannot drift on what counts
+/// as sensitive.
 ///
-/// <para>The pattern is a POSIX ARE evaluated by PostgreSQL's own engine (the <c>~*</c> operator), so a
-/// PostgreSQL store judges text inside SQL without porting the rule. It has no backslash, so it means the same
-/// thing under either <c>standard_conforming_strings</c> setting. Further parts of this class (the .NET
-/// evaluation, XML and JSON handling) live in their own files and declare only their own members.</para>
+/// <para>The pattern is a POSIX ARE evaluated by PostgreSQL's own engine (<c>~*</c>), so a PostgreSQL store judges
+/// text inside SQL. It has no backslash, so it means the same under either <c>standard_conforming_strings</c>
+/// setting. The .NET evaluation, XML and JSON handling live in their own files.</para>
 ///
-/// <para><b>Append-only.</b> The four first alternatives (A1-A4, the PostgreSQL forms) are byte-identical to
-/// the pattern before the T-SQL forms were added, the T-SQL alternatives (T1-T10) follow them, and T11-T15 follow those. Every
-/// statement the earlier pattern named is therefore still named.</para>
+/// <para><b>Append-only.</b> A1-A4 (the PostgreSQL forms) are byte-identical to the original pattern, T1-T15 follow,
+/// so every statement an earlier pattern named is still named.</para>
 /// </summary>
 public static partial class SensitiveStatements
 {
@@ -34,51 +32,39 @@ public static partial class SensitiveStatements
     /// <summary>
     /// The statements whose text can carry a credential, as a case-insensitive POSIX regular expression.
     ///
-    /// <para>A1: any <c>CREATE</c> or <c>ALTER</c> of a role, user, group, subscription or server, withheld by
-    /// name alone, because subscription and foreign-server DDL can carry a connection string in options other
-    /// than a trailing literal. A2: a <c>PASSWORD</c> keyword followed by a literal. A3: a libpq
-    /// <c>password=</c> or <c>PGPASSWORD=</c> setting. A4: a URI's <c>user:secret@</c>.</para>
+    /// <para>A1: any <c>CREATE</c> or <c>ALTER</c> of a role, user, group, subscription or server, withheld by name
+    /// alone, since subscription and foreign-server DDL can carry a connection string in any option. A2: a
+    /// <c>PASSWORD</c> keyword followed by a literal. A3: a libpq <c>password=</c> or <c>PGPASSWORD=</c> setting.
+    /// A4: a URI's <c>user:secret@</c>.</para>
     ///
-    /// <para>T1: <c>CREATE</c>/<c>ALTER</c> of a login or credential, by name. T2: database scoped
-    /// credentials. T3: any word ending in password, passwd, pwd or secret, or <c>key_source</c>, followed by a
-    /// literal (including <c>N'</c> and <c>0x</c>). T4: an ODBC or OLE DB <c>PWD=</c> setting that is not a
-    /// parameter. T5: system procedures that take a secret positionally. T6: built-ins that take a pass phrase
-    /// or a key password. T7: <c>OPENDATASOURCE</c>. T8: <c>OPENROWSET</c>'s provider form (not
-    /// <c>OPENROWSET(BULK ...)</c>). T9: a bracketed or double-quoted name ending in password, passwd, pwd or
-    /// secret assigned a literal. T10: a typed declaration of such a name (T3's name set, <c>key_source</c>
-    /// included), so the type sits between the name and the literal (<c>DECLARE @x nvarchar(20) = N'...'</c>,
-    /// <c>x text := '...'</c>): the name, an optional <c>AS</c> or <c>CONSTANT</c>, one type name (plain, dotted
-    /// or bracketed) with an optional length of up to 20 characters in parentheses, then <c>=</c>, <c>:=</c> or <c>DEFAULT</c> and a literal.</para>
+    /// <para>T1: <c>CREATE</c>/<c>ALTER</c> of a login or credential, by name. T2: database scoped credentials.
+    /// T3: any word ending in password, passwd, pwd or secret, or <c>key_source</c>, followed by a literal (including
+    /// <c>N'</c> and <c>0x</c>). T4: an ODBC or OLE DB <c>PWD=</c> setting that is not a parameter. T5: system
+    /// procedures that take a secret positionally. T6: built-ins that take a pass phrase or a key password.
+    /// T7: <c>OPENDATASOURCE</c>. T8: <c>OPENROWSET</c>'s provider form (not <c>OPENROWSET(BULK ...)</c>). T9: a
+    /// bracketed or double-quoted name ending in password, passwd, pwd or secret assigned a literal. T10: a typed
+    /// declaration of such a name, so a type sits between the name and the literal
+    /// (<c>DECLARE @x nvarchar(20) = N'...'</c>, <c>x text := '...'</c>).</para>
     ///
-    /// <para>T11: libpq's <c>sslpassword=</c> setting in a connection string, and the <c>SQLCMDPASSWORD=</c>
-    /// setting of <c>sqlcmd</c>, with any value (a bare or quoted value; a value that starts with <c>$</c> and a digit
-    /// is a value too, since a string literal holds no parameter). T12: a pgcrypto function (<c>crypt</c>,
-    /// <c>hmac</c>, <c>encrypt</c>, <c>decrypt</c>, the <c>_iv</c> forms and the <c>pgp_sym_</c> and <c>pgp_pub_</c>
-    /// families) called with a literal among its arguments: at the call's own level, or inside one nested call
-    /// (<c>pgp_sym_decrypt(card, trim('K3y'))</c>). So <c>crypt($1, gen_salt('bf'))</c> is named too, and so is a parameter key with an inline algorithm or option
-    /// literal (<c>hmac(body, $1, 'sha256')</c>). <c>crypt($1, pw)</c> carries no literal and is not named. A
-    /// literal two calls deep is not reached by T12. T13: an armored PGP private key block, wherever it appears
-    /// (so a key passed through any depth of calls is named). T14: a <c>-U</c> switch with a value and then a
-    /// <c>-P</c> switch with a value, anywhere in the text, whatever precedes them (a login written before the tool name, as in
-    /// <c>DECLARE @creds ... = '-U etl -P secret'</c>; <c>-p 5432</c> after <c>-U x</c> is named as well). T15: a
-    /// client tool (<c>bcp</c>, <c>sqlcmd</c>, <c>osql</c>, <c>isql</c>) named earlier in the same text than a
-    /// <c>-P</c> or <c>/P</c> option with a value, as in <c>xp_cmdshell 'bcp ... -P secret'</c>.
-    /// The pattern ignores case, so <c>-p</c> counts too: a lower-case option on such a command line is named as
-    /// well, which only withholds more.</para>
+    /// <para>T11: libpq's <c>sslpassword=</c> and sqlcmd's <c>SQLCMDPASSWORD=</c> with any value. T12: a pgcrypto
+    /// function (<c>crypt</c>, <c>hmac</c>, <c>encrypt</c>, <c>decrypt</c>, the <c>_iv</c> forms, <c>pgp_sym_</c> and
+    /// <c>pgp_pub_</c>) called with a literal among its arguments, at the call's own level or inside one nested call.
+    /// <c>crypt($1, pw)</c> carries no literal and is not named, and a literal two calls deep is not reached.
+    /// T13: an armored PGP private key block anywhere. T14: a <c>-U</c> switch with a value and then a <c>-P</c>
+    /// switch with a value, whatever precedes them. T15: a client tool (<c>bcp</c>, <c>sqlcmd</c>, <c>osql</c>,
+    /// <c>isql</c>) named earlier in the text than a <c>-P</c> or <c>/P</c> option with a value. The pattern ignores
+    /// case, so <c>-p</c> counts too, which only withholds more.</para>
     ///
-    /// <para>T16 to T18 are spelled before T15, which must stay the last alternative (the .NET judge cuts it off the end).
-    /// T16: <c>SET [SESSION|LOCAL] name = '...'</c> or <c>SET name TO '...'</c> where the setting name (a dotted custom name
-    /// such as <c>app.encryption_key</c> included) contains key, secret, passphrase or token, and the value is a
-    /// literal (a name that ends in password is T3's, and <c>SET password_encryption = 'scram-sha-256'</c>, a mode name,
-    /// stays visible). T17: <c>set_config('name', '...', ...)</c> with such a name and a literal value. T18: a column whose name
-    /// contains pass or pwd compared with <c>=</c> to <c>HASHBYTES('alg', [N]'...')</c> or to <c>digest('...', 'alg')</c>.
-    /// A hash of a literal under any other name (<c>checksum = digest('abc', 'sha256')</c>) and a setting with any other
-    /// name (<c>SET search_path = 'x'</c>) are not named.</para>
+    /// <para>T16 to T18 come before T15, which must stay the last alternative (the .NET judge cuts it off the end).
+    /// T16: <c>SET [SESSION|LOCAL] name = '...'</c> or <c>SET name TO '...'</c> where the setting name (dotted custom
+    /// names included) contains key, secret, passphrase or token and the value is a literal. A name that ends in
+    /// password is T3's, and <c>SET password_encryption = 'scram-sha-256'</c> stays visible. T17:
+    /// <c>set_config('name', '...', ...)</c> with such a name. T18: a column whose name contains pass or pwd compared
+    /// with <c>=</c> to <c>HASHBYTES('alg', [N]'...')</c> or <c>digest('...', 'alg')</c>.</para>
     ///
-    /// <para><b>No backslash, on purpose.</b> <c>[[:&lt;:]]</c>, <c>[[:&gt;:]]</c>, <c>[[:space:]]</c>,
-    /// <c>[*]</c> and <c>[$]</c> spell what a first version wrote with backslash escapes. A normalized
-    /// parameter (<c>password = $1</c>) is not a hit: it carries no value. <c>]</c> and <c>"</c> outside a
-    /// bracket expression are literals.</para>
+    /// <para><b>No backslash, on purpose.</b> <c>[[:&lt;:]]</c>, <c>[[:&gt;:]]</c>, <c>[[:space:]]</c>, <c>[*]</c>
+    /// and <c>[$]</c> spell what backslash escapes would. A normalized parameter (<c>password = $1</c>) is not a hit
+    /// since it carries no value. <c>]</c> and <c>"</c> outside a bracket expression are literals.</para>
     /// </summary>
     public const string Pattern =
         "[[:<:]](create|alter)" + TokenGap + "+(role|user|group|subscription|server)[[:>:]]"                    // A1
@@ -125,22 +111,18 @@ public static partial class SensitiveStatements
     internal const string ToolPasswordTail = "[[:space:]][-/]p[[:space:]]*[^[:space:]-]";
 
     /// <summary>T15 as <see cref="Pattern"/> spells it, always the last alternative: a tool name, anything, then a
-    /// <c>-P</c> or <c>/P</c> value. The .NET judge runs it apart from the others (see
-    /// <see cref="ToolWord"/> and <see cref="ToolPasswordTail"/>): written this way a backtracking engine rescans the
-    /// rest of the text from every tool name in it, so text with thousands of them took quadratic time.
-    /// PostgreSQL reads it as it stands.</summary>
+    /// <c>-P</c> or <c>/P</c> value. The .NET judge runs it apart from the others (see <see cref="ToolWord"/> and
+    /// <see cref="ToolPasswordTail"/>) because a backtracking engine rescans the rest of the text from every tool name
+    /// in it, which is quadratic. PostgreSQL reads it as it stands.</summary>
     internal const string ToolPasswordAlternative = ToolWord + ".*" + ToolPasswordTail;
 
     /// <summary>
-    /// How many top-level alternatives at the head of <see cref="Pattern"/> (A1-A4 and T1-T9: thirteen) the .NET
-    /// judge compiles as its first regex. The alternatives after them (T10, and anything appended later) are its
-    /// second regex, and a value is named when either matches (#5320). The split is only about speed: past a size
-    /// the runtime stops optimizing the compiled matcher, and one regex for the whole alternation ran about three
-    /// times slower on a long value than the two halves together. PostgreSQL still reads the one
-    /// <see cref="Pattern"/>. The two parts are cut from that constant when the judge is built, never copied, and
-    /// a test pins that they put back together make exactly <see cref="Pattern"/>. New alternatives are appended
-    /// after T10 (the pattern is append-only), so this number stays 13; if the second part itself grows large
-    /// enough to slow down the same way, cut it again.
+    /// How many top-level alternatives at the head of <see cref="Pattern"/> (A1-A4 and T1-T9) the .NET judge compiles
+    /// as its first regex. The rest (T10 and anything appended) are its second regex, and a value is named when
+    /// either matches (#5320). The split is for speed only: past a size the runtime stops optimizing the compiled
+    /// matcher. The two parts are cut from <see cref="Pattern"/> when the judge is built, and a test pins that they
+    /// put back together make exactly <see cref="Pattern"/>. Appended alternatives go after T10, so this stays 13
+    /// unless the second part itself grows large enough to slow down.
     /// </summary>
     internal const int JudgeHeadAlternatives = 13;
 
@@ -175,15 +157,14 @@ public static partial class SensitiveStatements
     /// as <see cref="PlaceholderText"/>.
     /// </summary>
     /// <param name="xml">The document or fragment.</param>
-    /// <param name="maxOutputChars">The caller will cut the result at this length; work stops once nothing before
+    /// <param name="maxOutputChars">The caller will cut the result at this length, so work stops once nothing before
     /// the cut can change.</param>
     public static string? Xml(string? xml, int maxOutputChars = int.MaxValue) =>
         string.IsNullOrEmpty(xml) ? xml : Xml(xml, new JudgeBudget(ReadBudget), maxOutputChars);
 
     /// <summary>
-    /// Judges every string (and key) of a whole tool result (see <see cref="JsonCore"/>) and returns the SAME
-    /// instance when nothing is named. Never throws: a result it cannot read comes back as
-    /// <see cref="JsonRefusal"/>, not as the input.
+    /// Judges every string (and key) of a whole tool result (see <see cref="JsonCore"/>), returning the SAME instance
+    /// when nothing is named. Never throws: an unreadable result comes back as <see cref="JsonRefusal"/>.
     /// </summary>
     public static string Json(string output) => Json(output, new JudgeBudget(ReadBudget));
 
