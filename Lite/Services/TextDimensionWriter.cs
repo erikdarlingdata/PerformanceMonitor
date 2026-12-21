@@ -17,16 +17,13 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The write side of the query text dimension (#9241). A collector's batch of a diverted table is appended to a per-connection TEMP
-/// stage that has the table's columns without the digest columns, then published in one transaction: the texts the dimension does
-/// not hold yet go into <c>query_text_dim</c>, and the batch goes into the table with a NULL inline text and the text's digest.
+/// The write side of the query text dimension (#9241). A collector's batch of a diverted table is appended to a
+/// per-connection TEMP stage with the table's columns minus the digest columns, then published in one transaction: texts the
+/// dimension lacks go into <c>query_text_dim</c>, and the batch goes into the table with a NULL inline text and the digest.
 ///
-/// <para><b>One dimension row per digest.</b> The dimension has no key (Lite avoids ART indexes), so the anti-join in the publish
-/// statement is the only thing that keeps a digest unique, and two connections that publish the same new text at once would each
-/// find it missing and each add it. A collector's write holds no store lock (the Query Store backfill holds the shared read lock),
-/// so two servers' collectors, or query_stats and Query Store, can do exactly that. A semaphore per dimension table serialises the publish: the second writer
-/// begins its transaction after the first has committed, so it sees the text. A duplicate digest would multiply rows in every
-/// <c>vh_</c> read.</para>
+/// <para>The dimension has no key (Lite avoids ART indexes), so the anti-join in the publish statement is all that keeps a
+/// digest unique. A collector's write holds no store lock, so two connections can publish the same new text at once and each
+/// add it, which would multiply rows in every <c>vh_</c> read. A semaphore per dimension table serialises the publish.</para>
 /// </summary>
 internal static class TextDimensionWriter
 {
@@ -49,11 +46,11 @@ internal static class TextDimensionWriter
     }
 
     /// <summary>
-    /// How a batch of <paramref name="table"/> is written. A table is diverted only when its <c>vh_</c> view exists in this store: a
-    /// store where the view could not be built (a digest column whose add failed, retried at the next start) reads the table's inline
-    /// text, so a text written without it would read back NULL. A table that has its digest column can never take the positional
-    /// appender, because the column sits after the payload and the appender wants a value for every column, so even an inline batch
-    /// goes through the stage and is inserted by name.
+    /// How a batch of <paramref name="table"/> is written. A table is diverted only when its <c>vh_</c> view exists: where the
+    /// view could not be built (a digest column whose add failed, retried at the next start) reads the inline text, so a text
+    /// written without it would read back NULL. A table with a digest column never takes the positional appender, because the
+    /// column sits after the payload and the appender wants every column, so even an inline batch goes through the stage and is
+    /// inserted by name.
     /// </summary>
     internal static WritePlan PlanFor(DuckDBConnection connection, string table)
     {
@@ -196,17 +193,15 @@ WHERE NOT EXISTS (SELECT 1 FROM {d.DimTable} AS e WHERE e.digest = s.dg)");
     }
 
     /// <summary>
-    /// Deletes the dimension rows no table references any more and returns how many went (#9241). A text stays in the dimension
-    /// after its last hot row is archived or collapsed, so this is what lets the dimension shrink with the hot store.
+    /// Deletes the dimension rows no table references and returns how many went (#9241). A text stays after its last hot row
+    /// is archived or collapsed, so this lets the dimension shrink with the hot store.
     ///
-    /// <para><b>The caller holds the store's WRITE lock.</b> That is what excludes a read-lock holder (the Query Store backfill),
-    /// but a collector's write holds no store lock, so the write lock alone does not exclude it. The dimension semaphore does:
-    /// <see cref="Publish"/> takes it before its transaction begins and keeps it through the commit, and this takes it for the
-    /// DELETE, in the same sorted order. A publish that already found a digest in the dimension has then committed its fact rows
-    /// before the DELETE looks for references, and one that starts after finds the row gone and adds it again. Without it, a
-    /// batch that reuses a digest whose last row was just archived would commit a row whose text this DELETE had removed.
-    /// There is no cycle: a publisher holds the semaphore and never waits for a store lock, and this takes the semaphore under
-    /// the write lock, which waits for readers that are themselves only waiting for the semaphore.</para>
+    /// <para>The caller holds the store's write lock, which excludes a read-lock holder (the Query Store backfill) but not a
+    /// collector's write. The dimension semaphore does: <see cref="Publish"/> holds it from the start of its transaction through the
+    /// commit, and this takes it for the DELETE in the same sorted order. A publish that found a digest has committed its fact
+    /// rows before the DELETE looks for references, and a later one finds the row gone and adds it again. Without it, a batch
+    /// reusing a digest whose last row was just archived could commit a row whose text this DELETE removed. No cycle: a
+    /// publisher never waits for a store lock, and this takes the semaphore under the write lock.</para>
     ///
     /// <para>Throws on a failure, having deleted nothing: the caller decides whether that matters.</para>
     /// </summary>
@@ -238,9 +233,9 @@ WHERE NOT EXISTS (SELECT 1 FROM {d.DimTable} AS e WHERE e.digest = s.dg)");
     }
 
     /// <summary>
-    /// <see cref="RemoveUnreferenced"/> for a maintenance step that must not fail on it: logs the rows removed in one line, and a
-    /// failure as a warning, because an unused text left in the dimension costs space only and the next pass removes it. The caller
-    /// holds the store's write lock. Returns the rows removed, 0 after a failure.
+    /// <see cref="RemoveUnreferenced"/> for a maintenance step that must not fail on it: logs the rows removed, and a failure
+    /// as a warning, because an unused text costs space only and the next pass removes it. The caller holds the store's write
+    /// lock. Returns the rows removed, 0 after a failure.
     /// </summary>
     internal static long TryRemoveUnreferenced(DuckDBConnection connection, ILogger? logger, string after)
     {
