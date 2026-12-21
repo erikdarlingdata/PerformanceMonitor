@@ -322,9 +322,10 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
     private readonly record struct Watermark(long Rows, long? MaxCollectionId);
 
-    /// <summary>A server's old-days watermark at its last pass and the old days that pass found due and left unbuilt (#12516). While the watermark
-    /// holds, the due scan reads only the recent days and takes those days as due, so a backfill does not rescan from the floor.</summary>
-    private sealed record Resume(Watermark Mark, List<DateTime> UnbuiltDays);
+    /// <summary>A server's old-days watermark at its last pass, the pass's day range and archive view generation, and the old days that pass found due
+    /// and left unbuilt (#12516). While all four match the next pass, the due scan reads only the recent days and takes those days as due, so a backfill
+    /// does not rescan from the floor. A new day range (the day rolled over) or a moved generation (the archive or a reset moved rows) drops it.</summary>
+    private sealed record Resume(Watermark Mark, DateTime Floor, DateTime RecentFrom, long Generation, List<DateTime> UnbuiltDays);
 
     /// <summary>The resume point each store's builder keeps per server.</summary>
     private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, Resume>> s_marks = new();
@@ -405,6 +406,7 @@ AND   c.day < CAST($3 AS DATE)";
         var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
         var marks = s_marks.GetOrCreateValue(duckDb);
+        var generation = duckDb.ArchiveViewGeneration;
 
         var serverIds = holds.Run<List<int>?>("server list", connection =>
             Scalar(connection, TablesPresentSql) == AllTables.Length
@@ -423,7 +425,7 @@ AND   c.day < CAST($3 AS DATE)";
             cancellationToken.ThrowIfCancellationRequested();
             var mark = holds.Run("watermark", connection => ReadWatermark(connection, serverId, floor, recentFrom));
             marks.TryGetValue(serverId, out var last);
-            var resume = last is not null && last.Mark == mark ? last : null;
+            var resume = last is not null && last.Mark == mark && last.Floor == floor && last.RecentFrom == recentFrom && last.Generation == generation ? last : null;
             var found = holds.Run("due scan", connection => ReadDueDays(connection, serverId, resume is null ? floor : recentFrom, today));
             var days = resume is null ? found : found.Concat(resume.UnbuiltDays.Where(d => d >= floor)).Distinct().ToList();
             due.AddRange(days.Select(day => (serverId, day)));
@@ -469,7 +471,7 @@ AND   c.day < CAST($3 AS DATE)";
 
         foreach (var (serverId, mark) in marksRead)
         {
-            marks[serverId] = new Resume(mark, due.Where(d => d.ServerId == serverId && d.Day < recentFrom && !settled.Contains(d)).Select(d => d.Day).ToList());
+            marks[serverId] = new Resume(mark, floor, recentFrom, generation, due.Where(d => d.ServerId == serverId && d.Day < recentFrom && !settled.Contains(d)).Select(d => d.Day).ToList());
         }
 
         if (settled.Count > 0)

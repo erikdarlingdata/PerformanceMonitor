@@ -17,8 +17,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #12516: a backfill pass resumes from the days it left unbuilt instead of rescanning from the floor, and a row that lands
-/// between two passes moves the old-days watermark so the next pass rescans.
+/// #12516: a backfill pass resumes from the days it left unbuilt instead of rescanning from the floor, and rescans from the floor when the
+/// old days' watermark, the day range or the archive view generation moved since the last pass.
 /// </summary>
 public sealed class ObjectUsageDaySumsResumeTests : IDisposable
 {
@@ -100,11 +100,29 @@ public sealed class ObjectUsageDaySumsResumeTests : IDisposable
     private long DayRows(DateTime day) =>
         Count("SELECT count(*) FROM v_query_store_stats WHERE server_id = $1 AND CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) = CAST($2 AS DATE)", ServerId, day);
 
+    /// <summary>The row count of the day's catalog row, or -1 when the day has none.</summary>
     private long CatalogRowCount(DateTime day) =>
         Count("SELECT COALESCE(max(row_count), -1) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
 
-    private Task<int> BuildAsync(int maxDays) =>
-        ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays, Now, TestContext.Current.CancellationToken);
+    private void DeleteCatalogRows(DateTime? day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            if (day is { } one)
+            {
+                Run(c, "DELETE FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, one);
+            }
+            else
+            {
+                Run(c, "DELETE FROM object_usage_day_catalog WHERE server_id = $1", ServerId);
+            }
+        }
+    }
+
+    private Task<int> BuildAsync(int maxDays, DateTime? now = null) =>
+        ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays, now ?? Now, TestContext.Current.CancellationToken);
 
     /// <summary>The day the backfill tests build: older than the recent days the builder re-fingerprints every pass.</summary>
     private DateTime OldDay(int daysBack) => _today.AddDays(-daysBack);
@@ -122,26 +140,19 @@ public sealed class ObjectUsageDaySumsResumeTests : IDisposable
 
         Assert.Equal(2, await BuildAsync(maxDays: 2));
 
-        /* A value changed in place keeps the old days' watermark (row count and newest id), so only a scan from the floor would find the newest
-           day due again. The pass reads the recent days and the day it left unbuilt. */
-        using (_store!.AcquireReadLock())
-        using (var c = _store.CreateConnection())
-        {
-            c.Open();
-            Run(c, "UPDATE query_store_stats SET execution_count = execution_count + 5 WHERE CAST(interval_start_time_utc AS DATE) = CAST($1 AS DATE)", newest);
-        }
+        /* A pass that scanned from the floor would find the newest day due again once its catalog row is gone, and rebuild it. The pass reads the
+           recent days and the day it left unbuilt. */
+        DeleteCatalogRows(newest);
 
-        var second = await BuildAsync(maxDays: 10);
-
-        Assert.Equal(1, second);
-        Assert.Equal(1L, DayRows(oldest));
+        Assert.Equal(1, await BuildAsync(maxDays: 10));
         Assert.Equal(1L, CatalogRowCount(oldest));
+        Assert.Equal(-1L, CatalogRowCount(newest));
     }
 
     [Theory]
     [InlineData(4)]
-    [InlineData(6)]
-    public async Task ARowThatLandsOnAnOldDay_BetweenTwoBackfillPasses_GetsThatDayRebuiltByTheNextPass(int landsOnDay)
+    [InlineData(5)]
+    public async Task ARowThatLandsOnABuiltOldDay_BetweenTwoBackfillPasses_GetsThatDayRebuiltByTheNextPass(int landsOnDay)
     {
         await InitStoreAsync();
         for (var back = 4; back <= 6; back++)
@@ -149,11 +160,61 @@ public sealed class ObjectUsageDaySumsResumeTests : IDisposable
             SeedRow(OldDay(back), 3, queryId: back);
         }
 
-        Assert.Equal(1, await BuildAsync(maxDays: 1));
+        /* Pass 1 builds days 4 and 5 and leaves day 6, so only the watermark can send pass 2 back to a built day. */
+        Assert.Equal(2, await BuildAsync(maxDays: 2));
 
         SeedRow(OldDay(landsOnDay), 10, queryId: 20);
         await BuildAsync(maxDays: 10);
 
+        Assert.Equal(2L, DayRows(OldDay(landsOnDay)));
+        for (var back = 4; back <= 6; back++)
+        {
+            Assert.Equal(DayRows(OldDay(back)), CatalogRowCount(OldDay(back)));
+        }
+    }
+
+    [Fact]
+    public async Task ARecentDayLeftUnbuilt_TurnsOldAtTheRollover_AndTheNextPassBuildsIt_WhenTheOldDaysWatermarkIsUnchanged()
+    {
+        await InitStoreAsync();
+        var today = new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Unspecified);
+        var first = today.AddHours(12);
+        var floorDay = ObjectUsageDaySums.FirstKeptDay(first);
+        var keptOldDay = floorDay.AddDays(5);
+        var turnsOld = today.AddDays(-ObjectUsageDaySums.RecentDays);
+        var newest = turnsOld.AddDays(1);
+
+        /* Ids fall as rows are seeded. Pass 1's old days are the floor day and the kept day, pass 2's are the kept day and the day that turns old:
+           two rows and the kept day's id in both, so the watermark is the same. */
+        SeedRow(keptOldDay, 3, queryId: 1);
+        SeedRow(floorDay, 3, queryId: 2);
+        SeedRow(turnsOld, 3, queryId: 3);
+        SeedRow(newest, 3, queryId: 4);
+
+        Assert.Equal(1, await BuildAsync(maxDays: 1, first));
+        Assert.Equal(-1L, CatalogRowCount(turnsOld));
+
+        Assert.Equal(2, await BuildAsync(maxDays: 10, first.AddDays(1)));
+        Assert.Equal(DayRows(turnsOld), CatalogRowCount(turnsOld));
+        Assert.Equal(DayRows(keptOldDay), CatalogRowCount(keptOldDay));
+    }
+
+    [Fact]
+    public async Task ABackfillPass_ScansFromTheFloor_WhenTheArchiveViewGenerationMoved_AndTheWatermarkHolds()
+    {
+        await InitStoreAsync();
+        for (var back = 4; back <= 6; back++)
+        {
+            SeedRow(OldDay(back), 3, queryId: back);
+        }
+
+        Assert.Equal(3, await BuildAsync(maxDays: 10));
+
+        /* A reset leaves the catalog empty and the rows come back the same, so the old days' watermark holds. */
+        DeleteCatalogRows(day: null);
+        _store!.BumpArchiveViewGeneration();
+
+        Assert.Equal(3, await BuildAsync(maxDays: 10));
         for (var back = 4; back <= 6; back++)
         {
             Assert.Equal(DayRows(OldDay(back)), CatalogRowCount(OldDay(back)));
