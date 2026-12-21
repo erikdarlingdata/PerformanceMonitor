@@ -284,18 +284,10 @@ public class MuteRule
     public bool MatchesEveryAlert => MatchDescriptions().Count == 0;
 
     /// <summary>
-    /// True when the rule's <see cref="MetricName"/> NAMES <paramref name="metricName"/> — the operator
-    /// typed this metric into this rule, rather than the rule reaching it because the metric dimension was
-    /// left unconstrained.
-    ///
-    /// <para>The distinction matters where a caller must tell a decision ABOUT an alert from a decision
-    /// that merely covers it (#3348). It is a meaningful distinction here only because the metric dimension
-    /// is EXACT: this is the same <see cref="StringComparison.OrdinalIgnoreCase"/> full-string equality
-    /// <see cref="MatchesAt"/> applies, and <see cref="MatchesAt"/> routes its metric arm through this
-    /// method so the two cannot drift into disagreeing about what "names" means. Unlike the four
-    /// <c>*Pattern</c> dimensions there is no substring, glob or regex form of a metric constraint, so a
-    /// rule either spells the metric out or does not constrain metrics at all — there is no third shape
-    /// that could match one incidentally while looking deliberate.</para>
+    /// True when the rule's <see cref="MetricName"/> names <paramref name="metricName"/>, rather than
+    /// reaching it because the metric dimension is unconstrained (#3348). The metric dimension is exact
+    /// (<see cref="StringComparison.OrdinalIgnoreCase"/> full-string equality, no substring or glob form),
+    /// and <see cref="MatchesAt"/> routes its metric arm through here so the two cannot disagree.
     /// </summary>
     public bool NamesMetric(string? metricName) =>
         MetricName != null
@@ -471,17 +463,13 @@ public class AlertMuteContext
     /// <summary>The longest query-text pattern a mute dialog pre-fills from an alert.</summary>
     public const int SeedQueryTextMax = 200;
 
-    /// <summary>The query-text pattern a mute dialog pre-fills for this alert, or null for none. #4348: a statement
-    /// the collector withheld reads as <see cref="WithheldStatementMarker.Text"/>, and a rule on that text
-    /// would "match" every withheld statement and nothing else, so no pattern is seeded from it. #5320: the text
-    /// parsed out of a stored alert's detail may predate the statement filter (alert rows written before the
-    /// filter were never judged), so the WHOLE text goes through <paramref name="judgeStatement"/> first and the
-    /// cut to <see cref="SeedQueryTextMax"/> is taken from the judged text, never from the stored text (a cut
-    /// first could leave half of a statement the whole of it names). A statement the judge withholds seeds
-    /// nothing. This project cannot reference the project that holds the judge, so each dialog passes
-    /// <c>SensitiveStatements.Text</c>.</summary>
-    /// <param name="judgeStatement">The shared statement judge: returns the text unchanged when it is clean and
-    /// the withheld marker (or null) when it is named. Required: there is no unjudged overload.</param>
+    /// <summary>The query-text pattern a mute dialog pre-fills for this alert, or null for none. A withheld
+    /// statement (<see cref="WithheldStatementMarker.Text"/>) seeds nothing (#4348). A stored alert's text may
+    /// predate the statement filter, so the whole text goes through <paramref name="judgeStatement"/> before
+    /// the cut to <see cref="SeedQueryTextMax"/> (#5320). This project cannot reference the judge's project,
+    /// so each dialog passes <c>SensitiveStatements.Text</c>.</summary>
+    /// <param name="judgeStatement">The shared statement judge: returns the text unchanged when clean and
+    /// the withheld marker (or null) when named. Required, there is no unjudged overload.</param>
     public string? SeedQueryTextPattern(Func<string?, string?> judgeStatement)
     {
         ArgumentNullException.ThrowIfNull(judgeStatement);
@@ -507,15 +495,12 @@ public class AlertMuteContext
     }
 
     /// <summary>
-    /// Extracts context fields (Database, Query, Wait Type, Job Name) from the
-    /// structured detail_text stored with each alert. The format is label/value
-    /// pairs indented with two spaces, e.g. "  Database: MyDB".
-    /// Query values may span multiple lines and use variant labels
-    /// (Blocked Query, Blocking Query, Victim SQL).
+    /// Extracts context fields (Database, Query, Wait Type, Job Name) from the structured detail_text:
+    /// label/value pairs indented two spaces, e.g. "  Database: MyDB". Query values may span lines and
+    /// use variant labels (Blocked Query, Blocking Query, Victim SQL).
     /// </summary>
     /// <param name="metricName">The alert's metric name, when known. A custom alert rule
-    /// (<c>"Custom:&lt;id&gt;"</c>) has no Database/Wait Type/Job/Query dimension, so its detail_text is
-    /// NOT parsed for a mute-context pre-fill (#3309); omit or pass null for built-in alerts to parse as before.</param>
+    /// (<c>"Custom:&lt;id&gt;"</c>) has no such dimensions, so its detail_text is not parsed (#3309).</param>
     public void PopulateFromDetailText(string? detailText, string? metricName = null)
     {
         if (string.IsNullOrEmpty(detailText)) return;
