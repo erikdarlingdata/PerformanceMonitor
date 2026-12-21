@@ -207,20 +207,28 @@ public sealed class EscalationRestartSeedTests
     }
 
     [Fact]
-    public void EveryResolutionTitleThePinNamesIsTheOneTheEngineEmits_NotAFreshLiteral()
+    public async Task TheEngineClearsADeadlockIncident_UnderTheTitleItsSeedAsksFor()
     {
-        var source = Darling.Tests.RepoFile.ReadRepoFile(RepoFile("PerformanceMonitor.Alerting/AlertEngine.cs"));
+        /* A resolution row is stored under its title, so the seed only finds an incident's close while the engine
+           emits the same title it asks the history for. */
+        var h = new AlertEngineTests.Harness { Now = T0 };
+        h.Settings.DeadlockEnabled = true;
+        var asked = new List<EscalationSeedQuery>();
+        h.EscalationSeedReader = (query, _) =>
+        {
+            asked.Add(query);
+            return Task.FromResult<AlertSeverityLevel?>(null);
+        };
+        var engine = h.Build();
 
-        /* A resolution row is stored under its title, so a title edited at one site alone would make the seed
-           stop matching it. The engine names each through EscalationSeed; no bare literal may reappear. */
-        foreach (var title in new[]
-        {
-            "CPU Resolved", "Deadlocks Cleared", "Poison Waits Cleared", "Runnable Queue Cleared",
-            "Client Timeouts Cleared", "Volume Free Space Resolved",
-        })
-        {
-            Assert.DoesNotMatch(@"(?m)^\s*""" + System.Text.RegularExpressions.Regex.Escape(title) + @""",", source);
-        }
+        h.Adapter.Deadlocks.Add(AlertEngineTests.DeadlockRow());
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        h.Adapter.Deadlocks.Clear();
+        h.Now = T0.AddMinutes(6);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        var query = asked.First(q => q.MetricName == "Deadlocks Detected");
+        Assert.Equal(query.ResolutionTitle, Assert.Single(h.Resolutions).Title);
     }
 
     [Fact]

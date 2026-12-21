@@ -34,8 +34,9 @@ namespace Darling.Tests;
 /// key AND both runners actually load and persist it. A drift on either side would not fail a build or a
 /// query — the affected SKU would simply read nothing back, bind NULL forever, and pay the fallback on
 /// every cycle on every server, which looks exactly like "the fix did not help" rather than like a bug.
-/// Lite's DDL and both runners' wiring live in projects this one cannot all reference, so they are pinned
-/// at source, the idiom this suite already uses for cross-artifact contracts.</para>
+/// Both runners' wiring lives in projects this one cannot all reference, so it is pinned at source, the
+/// idiom this suite already uses for cross-artifact contracts. Lite's table is round-tripped by
+/// <c>CollectorStateStoreTests</c> in Lite.Tests.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class CollectorStateContractTests
@@ -64,32 +65,6 @@ public sealed class CollectorStateContractTests
 
         /* Nothing outside the collector runner reads it, so it gets no v_* passthrough. */
         Assert.DoesNotContain("v_collector_state", string.Join(",", PgSchemaGenerator.AllPassthroughViews), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void BothStoresDeclareTheSameStateContract()
-    {
-        var root = FindRepoRoot();
-        Assert.True(root is not null, RepoRootNotFound);
-
-        var liteSchema = File.ReadAllText(Path.Combine(root!, "Lite", "Database", "Schema.cs"));
-
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collector_state (", liteSchema, StringComparison.Ordinal);
-        Assert.Contains("PRIMARY KEY (server_id, collector_name, state_key)", liteSchema, StringComparison.Ordinal);
-
-        /* Same five columns in both stores, so the shared definition's key means the same thing on either.
-           Types differ by store dialect (VARCHAR/TIMESTAMP vs text/timestamp) and are pinned per store
-           above; what must not drift is the column set and the key. */
-        foreach (var column in new[] { "server_id", "collector_name", "state_key", "state_value", "updated_at" })
-        {
-            Assert.Contains(column, liteSchema, StringComparison.Ordinal);
-        }
-
-        /* Lite creates it unconditionally on every startup (GetAllTableStatements is CREATE IF NOT EXISTS),
-           which is what makes an upgraded Lite store get the table with no migration; Darling needs the
-           versioned migration because its store is created once. Both paths must exist or one SKU silently
-           has no state. */
-        Assert.Contains("yield return CreateCollectorStateTable;", liteSchema, StringComparison.Ordinal);
     }
 
     [Fact]
