@@ -19,27 +19,16 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Point-in-time snapshot of currently running queries. Extracted verbatim from Lite's
-/// RemoteCollectorService.QuerySnapshots.cs, including: the CDC-capture detection (job-id parse
-/// from the Agent program_name with the text-match fallback when msdb.dbo.cdc_jobs is
-/// unreadable), the live-query-plan gate (2016 SP1+/MI; disabled on Azure SQL DB where DB-scoped
-/// logins trip error 300 — #857), the Azure #req-staging variant that keeps the sql_text/plan
-/// DMFs away from master-scoped rows (#857), the #1286 memory-grant/tempdb/transaction triage
-/// columns, and the exclusion clause injected ahead of the ORDER BY.
-/// <see cref="BuildSnapshotQuery"/> is public because Lite's live-snapshot button builds the
-/// same SQL — the templates are the single source for both paths. The button reads its query itself, so it builds
-/// the unbounded form (the default), in which every request renders its own plans.
-///
-/// <para><b>Plans are bounded and reused (#9529).</b> The collector's form (<c>boundPlans</c>) renders at most
-/// <see cref="MaxPlansPerRun"/> distinct estimated plans and as many live plans, highest CPU first, and it does not render an estimated plan
-/// the host already holds in <see cref="CollectorContext.SnapshotPlanCache"/>: the read fills that row from the
-/// held copy, so the stored row carries the same plan XML a fetch would have returned. Requests that share one
-/// plan key in a run have it rendered once, on the first of them by CPU, and the read gives the others that
-/// same plan (<see cref="PlansSharedMeasurement"/>). The live plan is a reading of the request at that minute
-/// (its operator row counts move), so it is never reused, only capped. A row past the cap is stored with a NULL
-/// plan, and the run's note counts those rows (<see cref="PlansOverCapMeasurement"/>,
-/// <see cref="LivePlansOverCapMeasurement"/>), which is what tells a plan the cap skipped from a request that
-/// has none.</para>
+/// Point-in-time snapshot of currently running queries. <see cref="BuildSnapshotQuery"/> is public because Lite's
+/// live-snapshot button builds the same SQL, in the unbounded form (the default). The live-query-plan gate is
+/// 2016 SP1+/MI and off on Azure SQL DB, where DB-scoped logins trip error 300 (#857). The Azure #req-staging
+/// variant keeps the sql_text/plan DMFs away from master-scoped rows (#857).
+/// <para>The collector's bounded form (<c>boundPlans</c>, #9529) renders at most <see cref="MaxPlansPerRun"/>
+/// distinct estimated plans and as many live plans, highest CPU first. It skips plans held in
+/// <see cref="CollectorContext.SnapshotPlanCache"/>. Requests sharing a plan key have it rendered once
+/// (<see cref="PlansSharedMeasurement"/>). A live plan is never reused, only capped. A row past the cap is stored
+/// with a NULL plan, counted in the run's note (<see cref="PlansOverCapMeasurement"/>,
+/// <see cref="LivePlansOverCapMeasurement"/>) so a skipped plan reads differently from a request with none.</para>
 /// </summary>
 public sealed class QuerySnapshotsCollector : CollectorDefinitionBase<QuerySnapshotsCollector.Row>
 {
@@ -91,13 +80,9 @@ public sealed class QuerySnapshotsCollector : CollectorDefinitionBase<QuerySnaps
     }
 
     /// <summary>
-    /// The most estimated plans, and the most live plans, one run asks the target to render (#9529). Each plan is
-    /// rendered on the monitored server and shipped whole, and with no bound a server running many large queries
-    /// paid for every one of them every minute: in the field about three quarters of the slowest runs was the
-    /// row drain, at roughly 0.8 MB of plan XML per row. Twenty covers every request on a server that is not
-    /// saturated, and on one that is it keeps the plans of the requests using the most CPU, which are the ones a
-    /// reader opens. Estimated plans the host already holds do not count against it, so on the next run the cap
-    /// moves on to requests that have none yet.
+    /// The most estimated plans, and the most live plans, one run asks the target to render (#9529). Without a bound
+    /// the row drain of whole plan XML dominated the slowest runs. When saturated, the cap keeps the highest-CPU
+    /// requests. Plans the host already holds do not count against it.
     /// </summary>
     public const int MaxPlansPerRun = 20;
 
@@ -105,9 +90,8 @@ public sealed class QuerySnapshotsCollector : CollectorDefinitionBase<QuerySnaps
     public const string PlansReusedMeasurement = "plans_reused";
 
     /// <summary>
-    /// Rows whose estimated plan is the one another request with the same plan key fetched in this same run
-    /// (#9529). Kept apart from <see cref="PlansReusedMeasurement"/>, so the note still shows whether the host's
-    /// held copies are being used across runs.
+    /// Rows whose estimated plan another request with the same plan key fetched in this run (#9529). Apart from
+    /// <see cref="PlansReusedMeasurement"/>, so the note shows whether held copies are used across runs.
     /// </summary>
     public const string PlansSharedMeasurement = "plans_shared";
 
@@ -851,13 +835,10 @@ OUTER APPLY
     /// <summary>
     /// Builds the query snapshots SQL with or without live query plan support, the single source for both the
     /// scheduled collector and Lite's live snapshot button (#857 for the Azure #req staging).
-    ///
-    /// <para><paramref name="boundPlans"/> false, the default, is the query as the live snapshot button runs it:
-    /// every request renders its own estimated plan and its own live plan, with no cap and no sharing, and a reader
-    /// that takes the payload columns as they come (the button's own) has every plan in them. True is the
-    /// collector's form (#9529): at most <see cref="MaxPlansPerRun"/> plans of each kind, one estimated plan for all
-    /// the requests that share a plan key, and the plan_state, live_plan_over_cap and plan_key columns that
-    /// <see cref="ReadAsync"/> reads to give those requests the plan the target did not send.</para>
+    /// <para><paramref name="boundPlans"/> false (default) is the button's form: every request renders its own plans,
+    /// no cap, no sharing. True is the collector's form (#9529): at most <see cref="MaxPlansPerRun"/> plans of each
+    /// kind, one estimated plan per plan key, and the plan_state, live_plan_over_cap and plan_key columns that
+    /// <see cref="ReadAsync"/> reads to give requests the plan the target did not send.</para>
     /// </summary>
     public static string BuildSnapshotQuery(
         bool supportsLiveQueryPlan,
@@ -925,10 +906,9 @@ OUTER APPLY
            && (target.SqlMajorVersion >= 13 || target.SqlMajorVersion == 0 || target.IsAzureManagedInstance);
 
     /// <summary>
-    /// Whether <c>sys.dm_db_session_space_usage</c> carries <c>user_objects_deferred_dealloc_page_count</c> (#10349):
-    /// added in SQL Server 2012 SP2 / 2014 SP1, so gated at SQL Server 2016 (major version 13, matching the
-    /// collector's supported floor) to avoid assuming the column on unpatched 2012/2014 RTM builds; always present
-    /// on Azure SQL DB, Managed Instance, and when version is unknown.
+    /// Whether <c>sys.dm_db_session_space_usage</c> carries <c>user_objects_deferred_dealloc_page_count</c> (#10349).
+    /// Added in 2012 SP2 / 2014 SP1, so gated at 2016 (major 13, the supported floor) to avoid unpatched RTM builds.
+    /// Always present on Azure SQL DB, Managed Instance, and an unknown version.
     /// </summary>
     public static bool SupportsDeferredDealloc(CollectorTargetInfo target)
         => target.SqlMajorVersion >= 13
@@ -937,9 +917,9 @@ OUTER APPLY
            || target.IsAzureManagedInstance;
 
     /// <summary>
-    /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
-    /// (dm_exec_requests.dop and parallel_worker_count), so on a target below the supported floor the collector does not run and reads as not collected, instead of failing
-    /// every cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
+    /// Version floor (#9099): the SQL reads columns SQL Server 2014 and older lack (dm_exec_requests.dop and
+    /// parallel_worker_count), so below the floor the collector reads as not collected instead of failing every cycle.
+    /// Unknown version (0) assumes newest. Azure SQL Database and Managed Instance are never version-gated.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);
@@ -949,11 +929,9 @@ OUTER APPLY
     public override string TargetTable => "query_snapshots";
 
     /// <summary>
-    /// Both query variants open with <c>SET LOCK_TIMEOUT 1000</c>: a point-in-time snapshot sweep
-    /// must never join a blocking chain, so after 1 second it yields instead. The data cost is
-    /// near zero (the next sweep sees current state; nothing cumulative or watermarked is lost),
-    /// which is why hosts record the resulting 1222 as a <c>YIELDED</c> row rather than an error —
-    /// a 1222 here is evidence about the TARGET's lock contention, not a monitoring failure (#1805).
+    /// Both query variants open with <c>SET LOCK_TIMEOUT 1000</c>: a snapshot must never join a blocking chain.
+    /// Nothing cumulative is lost on a yield, so hosts record the 1222 as a <c>YIELDED</c> row, not an error: it is
+    /// evidence about the target's lock contention, not a monitoring failure (#1805).
     /// </summary>
     public override bool YieldsOnLockTimeout => true;
 

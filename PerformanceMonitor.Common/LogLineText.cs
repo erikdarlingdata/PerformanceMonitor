@@ -12,9 +12,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The one rule both products' file logs apply to a line before it is written (#4281, #4286, #9768): Darling's
-/// <c>DarlingFileLoggerProvider</c> and Lite's <c>AppLogger</c> call this at their one sink, so a log reader sees the same
-/// shape from either: an entry's first line starts with its timestamp in column 0, and every other line of that entry starts
-/// with <see cref="ContinuationIndent"/>.
+/// <c>DarlingFileLoggerProvider</c> and Lite's <c>AppLogger</c> call this at their one sink. An entry's first line starts with
+/// its timestamp in column 0, and every other line of that entry starts with <see cref="ContinuationIndent"/>.
 /// </summary>
 public static class LogLineText
 {
@@ -24,19 +23,15 @@ public static class LogLineText
     public const string ContinuationIndent = "    ";
 
     /// <summary>
-    /// #4281 review, finding 5 and its #4286 follow-up (Low 5): exception.Message (or ANY text a call site pastes into the
-    /// message, most commonly a logged <c>ex.Message</c>) can repeat text a server or a request supplied. A SqlException joins
-    /// every error the server returned with a line feed, a PostgreSQL cast error echoes the bad value, and a KeyNotFoundException
-    /// echoes the key. A CR or LF in it could forge a second entry. Cleaning the WHOLE assembled line at the one sink every log
-    /// call funnels through covers text baked into a message as well as an exception passed alongside it.
+    /// #4281, #4286: exception.Message, or any text a call site pastes into the message, can repeat text a server or a request
+    /// supplied (a SqlException joins every error with a line feed, a PostgreSQL cast error echoes the bad value). A CR or LF
+    /// in it could forge a second entry, so the WHOLE assembled line is cleaned at the one sink every log call funnels through.
     ///
-    /// <para>Control characters (<see cref="char.IsControl(char)"/>, plus U+2028 and U+2029) map to '.', with no length cap:
-    /// an operator needs the exception text in full. Line feed and tab are the exception: a message may embed '\n' on purpose
-    /// to print a readable multi-line block, so it stays a real multi-line block rather than turning into a run of dots. A CR
-    /// immediately before a kept LF counts as the SAME line feed (a Windows-formatted embedded string must not print a blank
-    /// line), and a bare CR with no following LF is a plain control character. Every kept line feed is followed by
-    /// <see cref="ContinuationIndent"/>, so a continuation line can never start in column 0, where a reader looks for the next
-    /// entry's timestamp, which is what would let embedded text pass for a second entry.</para>
+    /// <para>Control characters (<see cref="char.IsControl(char)"/>, plus U+2028 and U+2029) map to '.', with no length cap.
+    /// Line feed and tab are kept: a message may embed '\n' on purpose for a readable multi-line block. A CR immediately before
+    /// a kept LF counts as the SAME line feed, and a bare CR is a plain control character. Every kept line feed is followed by
+    /// <see cref="ContinuationIndent"/>, so a continuation line never starts in column 0, where a reader looks for the next
+    /// entry's timestamp.</para>
     /// </summary>
     public static string Clean(string line)
     {

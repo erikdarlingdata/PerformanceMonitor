@@ -37,22 +37,16 @@ public enum AbandonableStepOutcome
 public readonly record struct AbandonableStepResult(AbandonableStepOutcome Outcome, Exception? Exception = null);
 
 /// <summary>
-/// A sequential background-loop step that may NOT hold the loop past a deadline (#2148). Born from the
-/// field failure this class exists to make impossible: Lite's collection ladder ran its steps strictly
-/// in sequence, one step wedged on an Azure elastic pool ~12 minutes after a 3.4.0 upgrade, and ALL
-/// collection stopped — permanently, silently, with every step's exception armor intact, because the
-/// armor bounded throws and nothing bounded a HANG.
+/// A sequential background-loop step that may not hold the loop past a deadline (#2148). Lite's collection ladder ran
+/// its steps in sequence, and one step wedged on an Azure elastic pool stopped all collection, because exception
+/// handling bounds throws and nothing bounded a hang.
 ///
-/// <para>The discipline is the ladder's own scheduled-analysis idiom, extracted and made reusable:
-/// <see cref="Task.WhenAny(Task, Task)"/> against a deadline, and an in-flight guard cleared only when
-/// the underlying task TRULY finishes — so an abandoned (possibly wedged) run is never overlapped by a
-/// relaunch, and the moment it finally dies the step becomes runnable again on its own. Abandonment is
-/// deliberately not cancellation: the wedged task already ignored cooperative signals by definition,
-/// and the value here is that the LOOP keeps moving while the guard quarantines the stuck step.</para>
+/// <para>The step races <see cref="Task.WhenAny(Task, Task)"/> against a deadline, and an in-flight guard clears only
+/// when the underlying task truly finishes. An abandoned run is never overlapped by a relaunch, and the step becomes
+/// runnable again when it dies. Abandonment is not cancellation: the wedged task already ignored cooperative signals.</para>
 ///
-/// <para>Outcomes are returned, never thrown (the caller is a loop whose next steps must run; it logs
-/// each outcome at its own severity). The step delegate's synchronous throws are treated as
-/// <see cref="AbandonableStepOutcome.Faulted"/> like any other fault, with the guard released.</para>
+/// <para>Outcomes are returned, never thrown, so the loop's next steps run. A synchronous throw from the delegate is
+/// <see cref="AbandonableStepOutcome.Faulted"/> with the guard released.</para>
 /// </summary>
 public sealed class AbandonableStep
 {
@@ -63,27 +57,16 @@ public sealed class AbandonableStep
     public bool IsInFlight => Volatile.Read(ref _inFlight) == 1;
 
     /// <summary>
-    /// Runs <paramref name="step"/> unless a prior run is still wedged, waiting at most
-    /// <paramref name="timeout"/> before abandoning it and returning control to the loop.
-    /// <paramref name="onLateFault"/> (review catch on the #2148 PR) surfaces an exception thrown by a
-    /// run AFTER it was abandoned — without it that fault would be observed-but-discarded, and the one
-    /// exception that explains a wedge would never reach a log. Invoked only for faults the caller's
-    /// awaited path did NOT already receive; a fault landing in the microseconds between the deadline
-    /// decision and the abandonment flag can be missed (never doubled), which costs one log line, not
-    /// correctness — the caller already logged the abandonment itself.
-    /// <para><b><paramref name="holdUntilStepEnds"/> — the lease whose lifetime must match the guard's.</b>
-    /// Ownership transfers to this call, which disposes it EXACTLY ONCE on every path, at the moment the
-    /// in-flight guard clears: for an abandoned run that is when the wedged task truly ends, not when the
-    /// deadline hands the loop back. A caller cannot get this right on its own, because only this type knows
-    /// when the guard clears — and the shape it reaches for instead, a <c>using</c> scoped to its own loop
-    /// iteration, releases the lease while the abandoned work is still running, so the exclusion lapses
-    /// precisely in the case it was taken for (#2165). Released one step BEHIND the guard, so a caller that
-    /// finds the lease free can never then be told
+    /// Runs <paramref name="step"/> unless a prior run is still wedged, waiting at most <paramref name="timeout"/> before
+    /// abandoning it and returning control to the loop. <paramref name="onLateFault"/> surfaces an exception thrown by a run
+    /// after it was abandoned, which no other path would log. A fault landing between the deadline decision and the
+    /// abandonment flag can be missed (never doubled).
+    /// <para><paramref name="holdUntilStepEnds"/> is a lease whose lifetime must match the guard's. Ownership transfers to
+    /// this call, which disposes it exactly once when the in-flight guard clears: for an abandoned run, when the wedged task
+    /// truly ends. A <c>using</c> in the caller's loop iteration would release it while the abandoned work still runs (#2165).
+    /// It is released one step behind the guard, so a caller that finds the lease free is never told
     /// <see cref="AbandonableStepOutcome.SkippedStillRunning"/>.</para>
-    /// <para><b>Parameter order:</b> <paramref name="cancellationToken"/> is LAST, per CA1068. It was third
-    /// until #2193, which is the ordering the analyzer flags — and every call site already passed
-    /// <paramref name="onLateFault"/> by name, so the move cost nothing at the callers and the compiler
-    /// found all of them.</para>
+    /// <para><paramref name="cancellationToken"/> is last, per CA1068.</para>
     /// </summary>
     public async Task<AbandonableStepResult> RunAsync(
         Func<Task> step, TimeSpan timeout, Action<Exception>? onLateFault = null,

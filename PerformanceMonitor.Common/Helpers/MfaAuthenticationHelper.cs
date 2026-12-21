@@ -15,9 +15,7 @@ namespace PerformanceMonitor.Common;
 /// </summary>
 public static class MfaAuthenticationHelper
 {
-    /// <summary>
-    /// Checks if an exception indicates that the user cancelled MFA authentication.
-    /// </summary>
+    /// <summary>True when the exception is an explicit user cancellation of MFA.</summary>
     /// <param name="ex">The exception to check.</param>
     /// <returns>True if the exception represents user cancellation, false otherwise.</returns>
     public static bool IsMfaCancelledException(Exception ex)

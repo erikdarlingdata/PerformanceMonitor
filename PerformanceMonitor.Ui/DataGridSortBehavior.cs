@@ -14,11 +14,9 @@ using System.Windows.Data;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Attached behavior that makes the FIRST click on a DataGrid column header sort
-/// DESCENDING instead of the WPF default (ascending). When diagnosing performance you
-/// almost always want the largest values — highest CPU / duration / reads — on top
-/// first; clicking the same column again toggles to ascending as usual. Applied app-wide
-/// via the implicit DataGrid style in the theme dictionaries.
+/// Makes the FIRST click on a DataGrid column header sort DESCENDING instead of WPF's ascending, because when diagnosing
+/// performance the largest values (CPU, duration, reads) are wanted on top. A second click toggles to ascending. Applied
+/// app-wide via the implicit DataGrid style in the theme dictionaries.
 /// </summary>
 public static class DataGridSortBehavior
 {

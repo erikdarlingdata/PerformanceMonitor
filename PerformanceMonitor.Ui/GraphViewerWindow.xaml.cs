@@ -11,11 +11,8 @@ using System.Windows;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared, app-agnostic host window for a graph viewer control (block-chain today, deadlock graph next).
-/// Hosts any <see cref="FrameworkElement"/>; if it implements <see cref="IGraphViewer"/>, the window
-/// calls <see cref="IGraphViewer.Cleanup"/> on close so the control unsubscribes from theme changes.
-/// Shown owned + non-modal so it stays interactive above a modal host and closes with it — same model as
-/// the per-app PlanViewerWindow.
+/// Shared host window for a graph viewer control. If the content implements <see cref="IGraphViewer"/>, the window calls
+/// <see cref="IGraphViewer.Cleanup"/> on close. Shown owned and non-modal so it stays interactive above a modal host.
 /// </summary>
 public partial class GraphViewerWindow : Window
 {
@@ -34,10 +31,8 @@ public partial class GraphViewerWindow : Window
     }
 
     /// <summary>
-    /// Esc closes the window. Bubbling KeyDown rather than PreviewKeyDown on purpose: a hosted control that
-    /// wants Esc for itself marks the event handled and never reaches here, whereas a preview handler would
-    /// take Esc away from it. There is no close button to hang <c>IsCancel</c> on — the hosted viewer fills
-    /// the window edge to edge. Same treatment as the per-app PlanViewerWindow.
+    /// Esc closes the window. Bubbling KeyDown, not PreviewKeyDown: a hosted control that wants Esc marks the event handled
+    /// and never reaches here. There is no close button to hang <c>IsCancel</c> on.
     /// </summary>
     private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {

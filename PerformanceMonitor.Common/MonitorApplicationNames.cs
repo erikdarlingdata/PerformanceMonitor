@@ -12,9 +12,8 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The application names the Darling service and Lite connect to a monitored SQL Server with (#7086), and the
-/// test for "this session is the monitor's own". Both connection-string builders take their name from here, so
-/// the deadlock alert's own-session filter cannot drift from what the collectors actually send.
+/// The application names the Darling service and Lite connect to a monitored SQL Server with (#7086), and the test for
+/// "this session is the monitor's own". Both connection-string builders take their name from here.
 /// </summary>
 public static class MonitorApplicationNames
 {
@@ -26,27 +25,21 @@ public static class MonitorApplicationNames
     public const string Lite = "PerformanceMonitorLite";
 
     /// <summary>
-    /// The prefix every SQL Server connection the monitor opens carries: the Darling service
-    /// (<see cref="Darling"/> and its <c>-Remediation</c> and <c>-HypotheticalIndex</c> helpers) and Lite
-    /// (<see cref="Lite"/>). The desktop viewer, web host and MCP host connect to the monitoring store, never to a
-    /// monitored SQL Server, so they never appear in the monitored server's sessions. This is the ONE value the
-    /// collectors that leave the monitor's own sessions out of a read build their predicate from (#7416).
+    /// The prefix every monitored-server connection the monitor opens carries: Darling (and its helpers) and Lite. The
+    /// viewer, web host and MCP host connect only to the store. The ONE value the own-session predicates build from (#7416).
     /// </summary>
     public const string SqlProgramNamePrefix = "PerformanceMonitor";
 
     /// <summary>
-    /// The T-SQL <c>LIKE</c> pattern for <see cref="SqlProgramNamePrefix"/>: a PREFIX match, so a user's
-    /// application whose name merely contains the words (<c>MyPerformanceMonitorTool</c>) is kept, and one that
-    /// begins with them is the monitor's. Case follows the monitored server's collation, as it always did in
-    /// <c>SessionStatsCollector</c>.
+    /// The T-SQL <c>LIKE</c> pattern for <see cref="SqlProgramNamePrefix"/>: a PREFIX match, so a user's application that
+    /// merely contains the words (<c>MyPerformanceMonitorTool</c>) is kept. Case follows the monitored server's collation.
     /// </summary>
     public const string SqlProgramNameLikePattern = SqlProgramNamePrefix + "%";
 
     /// <summary>
-    /// The predicate, for a read over a STORE (PostgreSQL or DuckDB, both <c>ILIKE</c>), that keeps a row that is NOT the monitor's:
-    /// <paramref name="column"/> is NULL (an old row, or a collector that stored no program name, is never hidden) or does not match
-    /// <see cref="SqlProgramNameLikePattern"/>. The ONE copy for the Active Queries and Waiting Tasks switches (#7573), on the same
-    /// prefix <see cref="SqlProgramNameLikePattern"/> that Long Query Completions and the session counts use.
+    /// Keeps a store row (PostgreSQL or DuckDB, both <c>ILIKE</c>) that is NOT the monitor's: <paramref name="column"/> is
+    /// NULL (never hidden) or does not match <see cref="SqlProgramNameLikePattern"/>. The ONE copy for the Active Queries
+    /// and Waiting Tasks switches (#7573).
     /// </summary>
     public static string StoreNotMonitorProgramPredicate(string column)
         => StoreNotMonitorProgramNamePredicate.Replace(StoreProgramNameColumn, column);
@@ -62,11 +55,9 @@ public static class MonitorApplicationNames
         "(" + StoreProgramNameColumn + " IS NULL OR " + StoreProgramNameColumn + " NOT ILIKE '" + SqlProgramNameLikePattern + "')";
 
     /// <summary>
-    /// #9340: the predicate, for a read over the STORE's blocked-process-report columns, that drops a blocking pair when BOTH sides are the
-    /// monitor's own sessions (the monitor's collectors queued behind each other on a compile or memory problem). A pair with one user side
-    /// stays: a user's session blocked by, or blocking, the monitor is still real blocking. NULL-safe: a missing app name on either side is
-    /// not the monitor's, so the row is kept (a bare <c>NOT (a AND b)</c> would turn a NULL side into NULL and drop it). Column names are
-    /// unqualified, and the text works in PostgreSQL and DuckDB (both <c>ILIKE</c>).
+    /// #9340: for a store read over the blocked-process-report columns, drops a blocking pair only when BOTH sides are the
+    /// monitor's own sessions. A pair with one user side stays. NULL-safe: a missing app name is not the monitor's, and a
+    /// bare <c>NOT (a AND b)</c> would turn a NULL side into NULL and drop the row. Column names are unqualified.
     /// </summary>
     public const string StoreNotMonitorOnlyBlockingPairPredicate =
         "NOT (COALESCE(blocked_client_app ILIKE '" + SqlProgramNameLikePattern + "', FALSE) AND COALESCE(blocking_client_app ILIKE '" + SqlProgramNameLikePattern + "', FALSE))";
@@ -93,13 +84,10 @@ public static class MonitorApplicationNames
 
     /// <summary>
     /// True when the deadlock's VICTIM process connected with a monitor application name (the graph's
-    /// <c>process/@clientapp</c>). The collectors read DMVs and the system_health session, and the monitored
-    /// workload can pick one as the victim: that deadlock is still stored and shown, but it is not the operator's
-    /// to act on, so the alert does not count it. A deadlock where a user session was the victim counts even when
-    /// a monitor session sits in the graph, because the monitor then cost the operator real work. The victim is
-    /// the stored <paramref name="victimProcessId"/> plus any <c>victim-list/victimProcess/@id</c> in the graph
-    /// (a parallel deadlock can list several). Every victim process must be the monitor's. Unparseable or empty
-    /// XML, or a graph whose victim cannot be found, is never the monitor's.
+    /// <c>process/@clientapp</c>). Such a deadlock is still stored and shown, but the alert does not count it. A user victim
+    /// counts even when a monitor session sits in the graph. The victims are <paramref name="victimProcessId"/> plus any
+    /// <c>victim-list/victimProcess/@id</c> (a parallel deadlock can list several), and every one must be the monitor's.
+    /// Unparseable XML or an unfindable victim is never the monitor's.
     /// </summary>
     public static bool VictimIsMonitorSession(string? graphXml, string? victimProcessId)
     {

@@ -17,9 +17,7 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Builds HTML and plain-text email bodies for alert notifications.
-/// Static helper — no state. Per-app branding (edition label + optional snooze
-/// hint) is supplied by the caller via <see cref="AlertBranding"/>.
+/// Builds HTML and plain-text email bodies for alert notifications. Per-app branding is supplied via <see cref="AlertBranding"/>.
 /// </summary>
 internal static class EmailTemplateBuilder
 {
@@ -36,21 +34,16 @@ internal static class EmailTemplateBuilder
     /// Builds both HTML and plain-text bodies for an alert email.
     /// </summary>
     /// <param name="detailText">
-    /// #3297: the alert's flat prose detail — what happened, what it costs, and the operator action that
-    /// clears it. Rendered into BOTH bodies, as the lead of the Details section. Gated through
-    /// <see cref="AlertDetailText.ProseForDelivery"/> so an engine alert whose detail text is just a
-    /// flattening of <paramref name="context"/> is not printed twice; null (and a prose-free alert) renders
-    /// exactly the pre-#3297 email.
+    /// #3297: the alert's flat prose detail, rendered into both bodies as the lead of the Details section. Gated through
+    /// <see cref="AlertDetailText.ProseForDelivery"/> so a flattening of <paramref name="context"/> is not printed twice.
     /// </param>
     /// <param name="displayName">
-    /// Human-facing name to show in place of <paramref name="metricName"/> in the visible heading/subject
-    /// (a custom alert rule's name). Null or empty renders <paramref name="metricName"/> unchanged, so
-    /// built-in alerts are byte-identical. Severity/color still derive from <paramref name="metricName"/>.
+    /// Name to show in place of <paramref name="metricName"/> in the heading and subject (a custom alert rule's name). Severity and
+    /// color still derive from <paramref name="metricName"/>.
     /// </param>
     /// <param name="triageUrl">
-    /// #4220: the per-alert triage-page link (<see cref="TriageLink.Build"/>), the same URL the webhook
-    /// channels carry for this firing. Null (the pre-#4220 default) renders BOTH bodies exactly as before —
-    /// no anchor in the HTML body, no line in the plain-text body.
+    /// #4220: the per-alert triage-page link (<see cref="TriageLink.Build"/>), the same URL the webhook channels carry. Null renders
+    /// no anchor in the HTML body and no line in the plain-text body.
     /// </param>
     public static (string HtmlBody, string PlainTextBody) BuildAlertEmail(
         string metricName,
@@ -84,9 +77,7 @@ internal static class EmailTemplateBuilder
     }
 
     /// <summary>
-    /// Builds both bodies for an alert resolution email (#5825): the resolution's own name as the heading, a data table of
-    /// the server, the alert, when it fired and cleared, how long it lasted and the last value, the resolution's message,
-    /// and the triage link the fire carried. No cooldown footer: a resolution is sent once.
+    /// Builds both bodies for an alert resolution email (#5825). No cooldown footer: a resolution is sent once.
     /// </summary>
     public static (string HtmlBody, string PlainTextBody) BuildResolutionEmail(AlertResolutionFacts facts, AlertBranding branding)
     {
@@ -285,8 +276,8 @@ internal static class EmailTemplateBuilder
 
     /// <summary>
     /// Turns each leading space of a line and every space of a run of two or more into <c>&amp;nbsp;</c>, so an indented or aligned
-    /// report keeps its shape in HTML, which folds a run of spaces to one. A single space between words stays a space, so the
-    /// line still wraps there. The input is already HTML-encoded, so the entity this writes cannot be mistaken for the text's own.
+    /// report keeps its shape in HTML. A single space between words stays, so the line still wraps there. The input is already
+    /// HTML-encoded.
     /// </summary>
     private static string KeepSpaceRuns(string encoded) =>
         SpaceRun.Replace(encoded, match => string.Concat(Enumerable.Repeat("&nbsp;", match.Length)));

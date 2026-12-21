@@ -11,11 +11,8 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// How an event-count lane (the Overview's Blocking &amp; Deadlocking lane) sizes its bars and answers a hover (#6284).
-/// The reads bucket events to the minute, so one deadlock is one bucket. A bar a fixed 30 seconds wide was a
-/// sub-pixel sliver in a 24-hour window (the reporter's "tiny line"), and the hover read 0 unless the pointer sat
-/// within a minute of the bucket, which at that zoom is under a pixel. Both now follow the window the lane draws:
-/// a bar is about one 150th of the window wide (6 to 7 pixels at a usual plot width) and a hover within that width
-/// of a bar reads the bar's own count. Short windows keep the old 30-second bar and one-minute reach.
+/// Reads bucket events to the minute. A bar is about one 150th of the window wide, and a hover within that width of a bar
+/// reads the bar's own count. Short windows keep the 30-second bar and one-minute reach.
 /// </summary>
 internal static class EventLaneGeometry
 {
@@ -58,9 +55,9 @@ internal static class EventLaneGeometry
     }
 
     /// <summary>
-    /// The value of the bucket nearest <paramref name="targetX"/>, null when there is no usable bucket. An event series
-    /// whose nearest bucket is further than <paramref name="toleranceDays"/> away reads 0 (nothing happened there); a
-    /// level series (CPU, memory) always reads its nearest sample. <paramref name="times"/> is ascending.
+    /// The value of the bucket nearest <paramref name="targetX"/>, null when there is no usable bucket. An event series whose
+    /// nearest bucket is further than <paramref name="toleranceDays"/> away reads 0. A level series (CPU, memory) always reads
+    /// its nearest sample. <paramref name="times"/> is ascending.
     /// </summary>
     public static double? NearestValue(double[]? times, double[]? values, double targetX, bool isEventBased, double toleranceDays)
     {

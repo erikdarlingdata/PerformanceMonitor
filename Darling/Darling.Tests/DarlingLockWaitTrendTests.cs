@@ -26,7 +26,7 @@ namespace Darling.Tests;
 ///
 /// <para>Since #3897 the family is the SERIES — every LCK type's wait summed per collection, bucketed — and the
 /// types are a LEGEND of the ones that waited, with the ones that never did counted. It was a row per (collection,
-/// type), which grew with every lock type a server had ever waited on and was 96% zeros on DARLING01.</para>
+/// type), which grew with every lock type a server had ever waited on and was mostly zeros (#3897).</para>
 ///
 /// <para>The properties that carry the weight, none of them "the SQL runs".</para>
 ///

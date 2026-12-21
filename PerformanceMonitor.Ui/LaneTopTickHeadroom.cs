@@ -14,18 +14,14 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Keeps a timeline lane's highest Y tick label whole (#8307). A lane's plot is flush with the lane's top edge (no top axis: the
-/// lane's name is a caption over the plot), and ScottPlot centers each left-axis tick label on its tick, so a tick at the top of
-/// the Y range puts the label's upper half above the plot, where the lane's edge cuts it. The lane keeps its plot where it is and
-/// gives the range headroom instead: the top of the Y range is raised until the highest labelled tick sits at least half its
-/// label's height below the plot's top edge. A lane whose top tick already has that room is left as it is.
+/// Keeps a timeline lane's highest Y tick label whole (#8307). The lane's plot is flush with its top edge and ScottPlot
+/// centers each tick label on its tick, so a label at the top of the range is cut by the edge. The top of the Y range is
+/// raised until the highest labelled tick sits at least half its label's height below the plot's top edge.
 /// </summary>
 /// <remarks>
-/// The ticks a range gets depend on the plot's pixel height (a taller plot takes denser ticks), so the pass renders the lane in
-/// memory at its real height, reads the ticks ScottPlot chose, and sets the limits from them. Raising the top never makes the
-/// ticks denser (a wider range at the same height takes the same step or a coarser one), so the highest tick after the raise is
-/// the one measured or a lower one, and one pass settles it; the loop is a guard, not a search. The core takes plain
-/// <see cref="ScottPlot.Plot"/>s so it renders headlessly, as <see cref="LaneAxisAligner"/> does.
+/// Tick density depends on the plot's pixel height, so the pass renders the lane in memory at its real height, reads the
+/// ticks ScottPlot chose and sets the limits from them. Raising the top never makes ticks denser, so one pass settles it
+/// and the loop is a guard. The core takes plain <see cref="ScottPlot.Plot"/>s so it renders headlessly.
 /// </remarks>
 internal static class LaneTopTickHeadroom
 {
@@ -91,9 +87,9 @@ internal static class LaneTopTickHeadroom
     }
 
     /// <summary>
-    /// The pixels <paramref name="label"/> needs above its tick on the plot's left axis: half the height ScottPlot lays it out at,
-    /// plus <see cref="Margin"/>. ScottPlot lays the plot out in figure pixels divided by the plot's scale factor and measures a
-    /// label at its unscaled font size, so this and the gap read from the data rectangle are in the same units at any scale.
+    /// The pixels <paramref name="label"/> needs above its tick on the plot's left axis: half its laid-out height plus
+    /// <see cref="Margin"/>. ScottPlot lays out in figure pixels divided by the scale factor and measures labels unscaled,
+    /// so this and the data-rectangle gap are in the same units at any scale.
     /// </summary>
     internal static double NeededPixels(ScottPlot.Plot plot, string label)
     {

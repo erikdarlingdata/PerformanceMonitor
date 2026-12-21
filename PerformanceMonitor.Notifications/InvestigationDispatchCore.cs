@@ -16,31 +16,28 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The product-neutral core of the Level 1 investigation dispatch hook (#5632 Phase A, plan v2 section 4, ruling R1; shared
-/// by #5820): for an alert that is about to be sent, or whose history row was just written, it resolves the alert's agent
-/// route and hands the alert to the store's open-or-join (<see cref="IInvestigationRequestStore.OpenOrJoinAsync"/>), which
-/// opens a request, joins the alert to an open or claimed one of the same server and family opened within the last
-/// 30 minutes, or refuses at the route's limit. Each product wraps it with its own store, its own open signal and its own
-/// webhook token (Darling's wrapper is <c>InvestigationDispatcher</c>).
+/// The product-neutral core of the Level 1 investigation dispatch hook (#5632, #5820): for an alert about to be sent, or whose
+/// history row was just written, it resolves the alert's agent route and hands the alert to the store's open-or-join
+/// (<see cref="IInvestigationRequestStore.OpenOrJoinAsync"/>), which opens a request, joins the alert to an open or claimed one of
+/// the same server and family opened within the last 30 minutes, or refuses at the route's limit. Each product wraps it with its
+/// own store, open signal and webhook token (Darling's wrapper is <c>InvestigationDispatcher</c>).
 ///
-/// <para><b>What never starts one.</b> A muted alert; an alert whose metric has no family in
-/// <see cref="InvestigationFamily.Of"/> (the daily reports and the recovery alerts), read from that map and not re-derived here;
-/// and an alert no route sends to an agent (<see cref="NotificationRouter.ResolveAgent"/> answers null).</para>
+/// <para>Never started by: a muted alert, an alert whose metric has no family in <see cref="InvestigationFamily.Of"/> (the daily
+/// reports and recovery alerts), and an alert no route sends to an agent (<see cref="NotificationRouter.ResolveAgent"/> answers
+/// null).</para>
 ///
-/// <para><b>The link.</b> The request's alert row carries the history row's own <see cref="AlertHistoryRecord.AlertTimeUtc"/>
-/// (the store writes that instant into <c>config_alert_log.alert_time</c>), its server and metric, the values the history row
-/// stores (<see cref="InvestigationAlertFacts"/>, #5821), and the PagerDuty-style
-/// dedup key the send path derives (<see cref="WebhookAlertService.DerivePagerDutyDedupKeyForSend"/>) followed by every
-/// incident's own dedup key, so a request names the exact alert rows it grew from. The keys are the link only: they never
-/// decide a join (#5632 review round 1, M2), since the send path's key is the constant <c>{server}:{metric}</c> for an alert
-/// with no incidents.</para>
+/// <para>The request's alert row carries the history row's <see cref="AlertHistoryRecord.AlertTimeUtc"/> (written into
+/// <c>config_alert_log.alert_time</c>), its server and metric, the values the history row stores
+/// (<see cref="InvestigationAlertFacts"/>, #5821), and the PagerDuty-style dedup key the send path derives
+/// (<see cref="WebhookAlertService.DerivePagerDutyDedupKeyForSend"/>) followed by every incident's own dedup key. The keys are the
+/// link only and never decide a join, since the send path's key is the constant <c>{server}:{metric}</c> for an alert with no
+/// incidents.</para>
 ///
-/// <para><b>The open signal (#5822).</b> When the store answers <see cref="InvestigationOpenOutcome.Opened"/>, and only
-/// then (a join is not a new request, and a limit opens nothing), the core calls its <c>opened</c> delegate with the route
-/// id.</para>
+/// <para>The open signal (#5822): only when the store answers <see cref="InvestigationOpenOutcome.Opened"/> (a join is not a new
+/// request, a limit opens nothing) the core calls its <c>opened</c> delegate with the route id.</para>
 ///
-/// <para><b>Never throws.</b> A failure, a cancellation included, is logged and the delivery that called it goes on: a
-/// caller's catch would turn a throw into a null delivery, which would misreport a page that was sent.</para>
+/// <para>Never throws. A failure, a cancellation included, is logged and the delivery goes on: a caller's catch would turn a
+/// throw into a null delivery, which would misreport a page that was sent.</para>
 /// </summary>
 public sealed class InvestigationDispatchCore
 {
@@ -55,10 +52,10 @@ public sealed class InvestigationDispatchCore
     /// <param name="openOrJoin">The store's open-or-join (<see cref="IInvestigationRequestStore.OpenOrJoinAsync"/>).</param>
     /// <param name="settings">The live alert settings: the route list and the PagerDuty auto-resolve flag are read per call.</param>
     /// <param name="logger">Where a failure is logged.</param>
-    /// <param name="opened">Called with the route id when a request opens (#5822); null calls nothing.</param>
-    /// <param name="keys">#6066: the store's pseudonym key, read when a webhook token's brief is masked at <c>metadataOnly</c>; null numbers per answer.</param>
-    /// <param name="recurringSkipped">#6596: the store's journal write for an alert whose story is recurring at this hour, which
-    /// opens no request; null journals nothing (the skip is still logged).</param>
+    /// <param name="opened">Called with the route id when a request opens (#5822), null calls nothing.</param>
+    /// <param name="keys">#6066: the store's pseudonym key, read when a webhook token's brief is masked at <c>metadataOnly</c>, null numbers per answer.</param>
+    /// <param name="recurringSkipped">#6596: the store's journal write for an alert whose story recurs at this hour and opens no
+    /// request, null journals nothing (the skip is still logged).</param>
     public InvestigationDispatchCore(
         Func<InvestigationAlert, CancellationToken, Task<InvestigationOpenResult>> openOrJoin,
         IAlertSettings settings,
@@ -80,11 +77,9 @@ public sealed class InvestigationDispatchCore
     /// <summary>
     /// Opens or joins an investigation request for one written alert row, when its route sends it to an agent. Call it after
     /// <c>RecordAlertAsync</c> with the record that call wrote and the context the row was written from. Never throws.
-    /// The link rows carry the record's values (<see cref="InvestigationAlertFacts"/>).
-    /// A finding page passes its lead finding's full story path hash (the metric name holds only eight characters of it);
-    /// an engine alert has none and passes null.
+    /// A finding page passes its lead finding's full story path hash (the metric name holds only eight characters of it), an engine
+    /// alert passes null.
     /// </summary>
-    /// <returns>What the store did, or null when nothing was asked of it (muted, no family, no agent route) or it failed.</returns>
     public async Task<InvestigationOpenOutcome?> DispatchAsync(
         AlertHistoryRecord record, AlertContext? context, string? storyPathHash = null, bool recurringAtThisHour = false,
         CancellationToken cancellationToken = default)
@@ -137,12 +132,12 @@ public sealed class InvestigationDispatchCore
             .Generic.Destination is not null;
 
     /// <summary>
-    /// Opens or joins the request for one alert when its route sends it to an agent, and calls the open signal when the
-    /// store opened one. Never throws.
+    /// Opens or joins the request for one alert when its route sends it to an agent, and calls the open signal when the store
+    /// opened one. Never throws.
     /// </summary>
     /// <param name="recurringAtThisHour">#6596: the analysis pass labelled the story that raised this alert "recurring at this
-    /// hour" (<c>RecurrenceLabeler</c>). Such an alert opens and joins no request: the skip is journaled through the
-    /// <c>recurringSkipped</c> delegate instead. The alert itself is the caller's and is unchanged.</param>
+    /// hour" (<c>RecurrenceLabeler</c>). Such an alert opens and joins no request, and the skip is journaled through the
+    /// <c>recurringSkipped</c> delegate.</param>
     /// <returns>What the store answered, or null when nothing was asked of it (muted, no family, no agent route, recurring at
     /// this hour) or it failed.</returns>
     public async Task<InvestigationOpenResult?> OpenOrJoinAsync(
@@ -270,12 +265,11 @@ public sealed class InvestigationDispatchCore
     }
 
     /// <summary>
-    /// #6234: opens the one investigation request of a change watch whose measures moved. It is the alert path with a different
-    /// trigger: the same agent route (the metric <see cref="InvestigationTriggerKinds.ChangeWatchMetric"/> resolves like any
-    /// other, so a route that sends everything, or this metric, to an agent turns it on), the same agent gate, the same store
-    /// call and the same wake-up. Null when nothing was opened (no agent route, held by the gate, or a failure).
-    /// <paramref name="requestKey"/> is the request's dedup key, the watch's id: a unique index admits one request per key, so a replay
-    /// cannot open a second. <paramref name="failed"/> is called with the exception when the open threw, which tells a failure from "no route".
+    /// #6234: opens the one investigation request of a change watch whose measures moved. The alert path with a different trigger:
+    /// the same agent route (<see cref="InvestigationTriggerKinds.ChangeWatchMetric"/> resolves like any other metric), agent gate,
+    /// store call and wake-up. Null when nothing was opened (no agent route, held by the gate, or a failure).
+    /// <paramref name="requestKey"/> is the request's dedup key, the watch's id: a unique index admits one request per key, so a
+    /// replay cannot open a second. <paramref name="failed"/> is called with the exception when the open threw.
     /// </summary>
     public Task<InvestigationOpenResult?> OpenChangeWatchAsync(
         string serverId, string serverName, DateTime alertTimeUtc, InvestigationAlertFacts facts, CancellationToken cancellationToken,
@@ -285,12 +279,12 @@ public sealed class InvestigationDispatchCore
             heldWindowId: heldWindowId);
 
     /// <summary>
-    /// #5821, shared by #5820: opens or joins the request for an alert that is about to be sent and recorded, and returns the
-    /// generic webhook's <c>{{investigation_json}}</c> value for it (<see cref="InvestigationWebhookToken"/>), or null when no
-    /// request was opened or joined (muted, no family, no agent route, the route's limit, a failure). The request is read
-    /// back through <paramref name="readRequest"/> only when it is not null and the generic webhook this alert posts to has
-    /// the token in its body template (<see cref="GenericPostCarriesToken"/>); otherwise the value names the request id only
-    /// and no read is made. Never throws: a failed read-back, or a brief that cannot be rendered, still renders the request id.
+    /// #5821, #5820: opens or joins the request for an alert about to be sent and recorded, and returns the generic webhook's
+    /// <c>{{investigation_json}}</c> value (<see cref="InvestigationWebhookToken"/>), or null when no request was opened or joined
+    /// (muted, no family, no agent route, the route's limit, a failure). The request is read back through
+    /// <paramref name="readRequest"/> only when the generic webhook's body template has the token
+    /// (<see cref="GenericPostCarriesToken"/>), otherwise the value names the request id only. Never throws: a failed read-back or an
+    /// unrenderable brief still renders the request id.
     /// </summary>
     /// <param name="readRequest">The product's read of one request and its stored brief; null reads nothing.</param>
     /// <param name="dataDetail">The <c>mcp.dataDetail</c> level the token's brief is masked at.</param>
@@ -371,9 +365,9 @@ public sealed class InvestigationDispatchCore
     }
 
     /// <summary>
-    /// One pass of the expiry sweep (#5632 Phase A, ruling R4): <see cref="IInvestigationRequestStore.SweepAsync"/> expires
-    /// lapsed leases and old requests, and a pass that changed anything is logged. The caller's loop owns the interval, the
-    /// pause and the failure handling: this throws what the store throws.
+    /// One pass of the expiry sweep (#5632): <see cref="IInvestigationRequestStore.SweepAsync"/> expires lapsed leases and old
+    /// requests, and a pass that changed anything is logged. The caller's loop owns the interval, pause and failure handling, so this
+    /// throws what the store throws.
     /// </summary>
     public static async Task<InvestigationSweepResult> SweepOnceAsync(
         IInvestigationRequestStore store, ILogger logger, CancellationToken cancellationToken)

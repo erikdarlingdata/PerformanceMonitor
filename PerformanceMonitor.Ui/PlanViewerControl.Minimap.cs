@@ -21,12 +21,9 @@ using WpfPath = System.Windows.Shapes.Path;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The plan viewer's minimap: a scaled-down overview of the whole plan in a corner panel, with a
-/// viewport box that tracks the main scroll viewer's scroll/zoom, click-to-center, double-click to
-/// zoom and select a node, a resizable panel whose size is remembered across plans, and edges
-/// colored by the same actual/estimated accuracy ratio as the main canvas. The math (scale,
-/// node/subtree rectangles, viewport box, click-to-offset, resize clamp, zoom-to-node) lives in
-/// <see cref="MinimapLayout"/>; this file only builds and positions the WPF shapes from it.
+/// The plan viewer's minimap: a scaled-down overview of the whole plan in a corner panel, with a viewport box that tracks the
+/// main scroll viewer, click-to-center, double-click to zoom and select a node, and a remembered panel size. The math lives in
+/// <see cref="MinimapLayout"/>. This file builds and positions the WPF shapes from it.
 /// </summary>
 public partial class PlanViewerControl
 {
@@ -44,16 +41,10 @@ public partial class PlanViewerControl
     private double _minimapResizeStartWidth;
     private double _minimapResizeStartHeight;
 
-    // #4622: set while a zero-size-canvas retry is queued via RenderMinimap's DispatcherPriority.Loaded
-    // deferral, so a canvas that is still unsized when the retry runs gives up instead of re-queuing
-    // itself forever (which would starve input). Cleared ONLY inside that retry's own posted callback --
-    // CloseMinimapPanel must never clear it too (#4643): a close, then a reopen, both landing before a
-    // pending retry runs, would clear the flag here while that retry is still queued, so its callback
-    // would find the flag false and post a second retry, whose callback would find it false again and
-    // post a third, chaining forever at Loaded priority (above Input) for as long as the canvas stays
-    // unsized. A retry that finds the panel closed, or the canvas sized, by the time it runs just
-    // returns and clears the flag itself, so the next real trigger (open, resize, statement render)
-    // always gets a fresh attempt.
+    // #4622: set while a zero-size-canvas retry is queued via RenderMinimap's Loaded-priority deferral, so a still-unsized
+    // canvas gives up instead of re-queuing forever and starving input. Cleared ONLY inside that retry's own callback.
+    // CloseMinimapPanel must not clear it (#4643): a close then reopen before the retry runs would let a second and third
+    // retry chain forever at Loaded priority.
     private bool _minimapRenderDeferred;
 
     private void MinimapToggle_Click(object sender, RoutedEventArgs e)
@@ -99,13 +90,9 @@ public partial class PlanViewerControl
         var canvasH = MinimapCanvas.ActualHeight;
         if (canvasW <= 0 || canvasH <= 0)
         {
-            // First open: MinimapPanel starts Collapsed, so this first call lands before WPF has
-            // measured MinimapCanvas, and ActualWidth/ActualHeight are still 0 -- a bare return here
-            // left the panel empty until the user dragged the resize grip or closed/reopened it,
-            // because nothing else re-renders it (#4622). Re-post one retry at DispatcherPriority.Loaded,
-            // after the pending layout pass has sized the canvas, matching PerformanceStudio's Avalonia
-            // port. The flag caps it at a single retry: if the canvas is still unsized when that runs
-            // (e.g. the tab is hidden), give up instead of re-queuing forever, which would starve input.
+            // First open: MinimapPanel starts Collapsed, so MinimapCanvas is unmeasured (ActualWidth 0) and nothing else
+            // re-renders it (#4622). Retry once at Loaded priority, after layout. The flag caps it at one retry, so a canvas
+            // that is still unsized (a hidden tab) gives up instead of starving input.
             if (!_minimapRenderDeferred)
             {
                 _minimapRenderDeferred = true;
@@ -184,9 +171,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// The minimap's own edge-color lookup, so it can pass a pre-clamped divergence limit down the
-    /// recursion instead of re-clamping per edge. Matches <see cref="GetLinkColorBrush(PlanNode)"/>'s
-    /// tier-to-brush mapping.
+    /// The minimap's edge-color lookup, taking a pre-clamped divergence limit so the recursion does not re-clamp per edge.
+    /// Matches <see cref="GetLinkColorBrush(PlanNode)"/>'s tier-to-brush mapping.
     /// </summary>
     private SolidColorBrush GetLinkColorBrush(PlanNode child, double clampedDivergenceLimit)
     {
@@ -277,9 +263,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Repositions/resizes the viewport box without a full re-render. Called from the main
-    /// ScrollViewer's ScrollChanged and from SetZoom, so scrolling/zooming while the minimap is
-    /// open tracks live instead of only updating on the next statement render.
+    /// Repositions and resizes the viewport box without a full re-render. Called from the main ScrollViewer's ScrollChanged
+    /// and from SetZoom.
     /// </summary>
     private void UpdateMinimapViewportBox()
     {
@@ -338,9 +323,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Double-click-to-zoom: sets the main canvas' zoom so the node takes about a third of the
-    /// viewport, selects it (same as clicking the node directly on the main canvas), then centers
-    /// it, matching PerformanceStudio's <c>ZoomToNode</c>.
+    /// Double-click-to-zoom: sets the main canvas' zoom so the node takes about a third of the viewport, selects it as a click
+    /// on the main canvas does, then centers it.
     /// </summary>
     private void ZoomToMinimapNode(PlanNode node, double viewportWidth, double viewportHeight)
     {
@@ -348,14 +332,9 @@ public partial class PlanViewerControl
             PlanLayoutEngine.NodeWidth, PlanLayoutEngine.GetNodeHeight(node), viewportWidth, viewportHeight, MinZoom, MaxZoom);
         SetZoom(fitZoom);
 
-        // Select before centering, not after: SelectNode opens the properties panel when it wasn't
-        // already open, and that panel takes ~400px from the right of PlanScrollViewer. Centering
-        // against viewportWidth/viewportHeight (the size BEFORE that panel opens) put the node 201px
-        // right of center when the panel was closed, and left a smaller residual even when it was
-        // already open, because a zoom change alone can toggle a scrollbar and shift ViewportWidth by
-        // a few more pixels (#4622). Deferring to DispatcherPriority.Loaded and reading
-        // PlanScrollViewer.ViewportWidth/Height there, after SelectNode's layout has settled, centers
-        // on the viewport the user actually ends up looking at either way.
+        // Select before centering: SelectNode may open the properties panel, which takes ~400px from the right of
+        // PlanScrollViewer, and a zoom change alone can toggle a scrollbar (#4622). Centering is deferred to Loaded
+        // priority and reads ViewportWidth/Height after that layout settles.
         foreach (var child in PlanCanvas.Children)
         {
             if (child is Border b && b.Tag is PlanNode n && n == node)

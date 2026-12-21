@@ -14,21 +14,15 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// #5711: what a stored <c>query_hash</c> is worth as a query identity on the long-query trace.
-///
-/// <para>The trace's <c>sqlserver.query_hash</c> action is a statement-level value, and the trace's events are
-/// batch-level: measured on SQL Server 2016, 2017 and 2019 with the trace's own event and action list, EVERY
-/// <c>sql_batch_completed</c> carried <c>0</c> (normal and aborted alike), and so did every <c>attention</c>. So
-/// <c>0</c> here means "the engine did not say", never "query number zero". A reader that groups, counts, joins or
-/// labels by the raw value puts every such row into one bucket, and on this trace that is every row.</para>
-///
-/// <para>The rule: <see cref="IsUnknown"/> values (NULL, empty, <c>0</c>, <c>0x0000000000000000</c>) are unknown;
-/// <see cref="Identity"/> keys a row by its real hash, else by <see cref="StatementFingerprint"/> over the stored
-/// (already scrubbed) statement text, else by nothing (NULL), so a row with neither stays out of every group rather
-/// than joining one.</para>
-///
+/// <para>The trace's <c>sqlserver.query_hash</c> action is statement-level and its events are batch-level, so every
+/// <c>sql_batch_completed</c> and <c>attention</c> event carried <c>0</c> (SQL Server 2016 to 2019). <c>0</c> therefore means
+/// "the engine did not say", never "query number zero", and grouping, counting, joining or labeling by the raw value puts
+/// every such row into one bucket.</para>
+/// <para><see cref="IsUnknown"/> values (NULL, empty, <c>0</c>, <c>0x0000000000000000</c>) are unknown. <see cref="Identity"/>
+/// keys a row by its real hash, else by <see cref="StatementFingerprint"/> over the stored (already scrubbed) text, else by
+/// NULL, so a row with neither joins no group.</para>
 /// <para>#5758: this is the ONE definition. <c>PerformanceMonitor.Analysis.SameStatementPileupDetector.StatementIdentity</c>
-/// calls <see cref="Identity"/> (Analysis references this project), and <c>QueryHashIdentityTests</c> pins the rule's
-/// cases, so there is no second copy to drift (#3684).</para>
+/// calls <see cref="Identity"/>, and <c>QueryHashIdentityTests</c> pins the cases (#3684).</para>
 /// </summary>
 public static class QueryHashIdentity
 {
@@ -87,9 +81,8 @@ public static class QueryHashIdentity
 
     /// <summary>
     /// #6455: whether text can be the key of a NEW query-tag assignment: <c>0x</c> and 1 to 16 hex digits, or up to 20 decimal
-    /// digits that fit an unsigned 64-bit number (the shapes the DMV, Query Store and long-query trace collectors store), and not
-    /// the did-not-say hash (<see cref="IsUnknown"/>: zero in either spelling), which labels no query. Both products' assign tool
-    /// asks this one question, so a key is refused the same way on each.
+    /// digits that fit an unsigned 64-bit number (the shapes the collectors store), and not the did-not-say hash
+    /// (<see cref="IsUnknown"/>). Both products' assign tools ask this one question.
     /// </summary>
     public static bool IsAssignableHash(string? hash)
     {

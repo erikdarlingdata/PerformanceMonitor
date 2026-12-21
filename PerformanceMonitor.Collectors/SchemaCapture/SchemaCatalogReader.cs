@@ -17,9 +17,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #7643: what one catalog read of a database found. <see cref="HasViewDefinition"/> is false when the login lacks VIEW DEFINITION, so
-/// definitions are missing and the object list is only what the login can see: the read is incomplete. <see cref="OverCap"/> is true when
-/// the database holds more objects than the read returns; <see cref="Objects"/> is then the first ones in object_id order.
+/// #7643: what one catalog read of a database found. <see cref="HasViewDefinition"/> is false when the login lacks VIEW
+/// DEFINITION: definitions are missing and the object list is only what the login can see. <see cref="OverCap"/> means
+/// <see cref="Objects"/> is the first ones in object_id order.
 /// </summary>
 public sealed record SchemaCatalogSnapshot(bool HasViewDefinition, bool OverCap, IReadOnlyList<SchemaObjectDefinition> Objects);
 

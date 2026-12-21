@@ -17,28 +17,25 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The Query Store hints in place (#6581), per database, every pass: <c>sys.query_store_query_hints</c>, SQL Server 2022 and later and
-/// Azure SQL. A hint (<c>sys.sp_query_store_set_hints</c>) changes a query's plan just as a forced plan does, and nothing else Darling
+/// The Query Store hints in place (#6581), per database, every pass: <c>sys.query_store_query_hints</c>, SQL Server
+/// 2022 and later and Azure SQL. A hint changes a query's plan like a forced plan does, and nothing else Darling
 /// collects shows one being set or cleared.
 ///
-/// <para><b>One marker row per database per pass, with no hint</b> (every payload column but <c>database_name</c> NULL), written even
-/// when the database has no hint: the same shape as <see cref="QueryStoreForcedPlansCollector"/>, for the same reason. It is how a
-/// reader tells a hint that was CLEARED (gone from the newest capture of a database that was captured) from a database that was not
-/// captured.</para>
+/// <para><b>Marker row.</b> One row per database per pass with every payload column but <c>database_name</c> NULL,
+/// written even when no hint exists, so a reader tells a CLEARED hint from an uncaptured database (same shape as
+/// <see cref="QueryStoreForcedPlansCollector"/>).</para>
 ///
-/// <para><b>Which databases</b> are the forced-plans collector's: Query Store in a usable state (<c>actual_state IN (1, 2, 4)</c> and not
-/// a readable secondary), the same vendor-name screen and the same database scope. A database whose Query Store is off, in error or a
-/// readable secondary, or one that has no <c>sys.query_store_query_hints</c> (a Managed Instance on an older update policy), returns NO
-/// result set: it writes nothing, and nothing says it was captured.</para>
+/// <para><b>Databases.</b> The forced-plans collector's. A database whose Query Store is off, in error or a readable
+/// secondary, or that has no <c>sys.query_store_query_hints</c> (a Managed Instance on an older update policy),
+/// returns no result set and writes nothing.</para>
 ///
-/// <para><b>Version gate.</b> Before SQL Server 2022 (major 16) the view does not exist, so the collector does not run there
-/// (<see cref="AppliesTo"/>): no query reaches the server and no error is logged. Azure SQL Database and Managed Instance are never
-/// version-gated here; a Managed Instance without the view is caught by the per-database existence check.</para>
+/// <para><b>Version gate.</b> The view needs SQL Server 2022 (major 16), so <see cref="AppliesTo"/> skips older
+/// targets without a query or a logged error. Azure SQL Database and Managed Instance are never version-gated, and a
+/// Managed Instance without the view is caught by the per-database existence check.</para>
 ///
 /// <para><b>Load.</b> One statement per database over <c>sys.query_store_query_hints</c> alone, bounded by
-/// <see cref="MaxRowsPerDatabase"/>, never joined to another Query Store view (#6221). The hint text is the one user-written string, passed
-/// through the statement scrub like every collected statement. A plain table on every store (<see cref="StaysPlainTable"/>): the volume is
-/// a few rows per database per pass.</para>
+/// <see cref="MaxRowsPerDatabase"/>, never joined to another Query Store view (#6221). The hint text is user-written
+/// and goes through the statement scrub. Plain table on every store (<see cref="StaysPlainTable"/>).</para>
 /// </summary>
 public sealed class QueryStoreHintsCollector : CollectorDefinitionBase<QueryStoreHintsCollector.Row>
 {
@@ -113,9 +110,9 @@ public sealed class QueryStoreHintsCollector : CollectorDefinitionBase<QueryStor
     }
 
     /// <summary>
-    /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>, Azure runs it
-    /// as-is). The eligibility gate returns NO result set for a database whose Query Store is off, in error or a readable secondary, or
-    /// that has no hints view. Otherwise it returns ONE all-NULL marker row, always, then every hint.
+    /// The per-database read, one body for both paths (on-prem quote-doubles it into <c>[db].sys.sp_executesql</c>,
+    /// Azure runs it as-is). A database whose Query Store is off, in error or a readable secondary, or that has no hints
+    /// view, returns no result set. Otherwise it returns one all-NULL marker row, then every hint.
     /// </summary>
     internal static string BuildPayloadBody() => $@"
 SET NOCOUNT ON;
@@ -260,9 +257,8 @@ EXECUTE [{item.Replace("]", "]]", StringComparison.Ordinal)}].sys.sp_executesql
     }
 
     /// <summary>
-    /// #8541: the <c>source</c> of the one row the payload returns for a database whose Query Store is a readable secondary's
-    /// (<c>readonly_reason</c> bit 8). The readers count it on the context and store nothing for it, so the table holds no row for
-    /// such a database, and the run can say that every database it read was one.
+    /// #8541: the <c>source</c> of the one row the payload returns for a readable secondary (<c>readonly_reason</c>
+    /// bit 8). The readers count it and store nothing for it.
     /// </summary>
     internal const string ReadableSecondarySentinel = "PerformanceMonitor:readable_secondary";
 

@@ -21,11 +21,8 @@ public static class PlanLayoutEngine
     public const double NodeHeightMin = 90;
 
     /// <summary>
-    /// #4512 follow-up: runs on the plan viewer's WPF UI thread (1 MB), the only real caller.
-    /// Measured directly against a depth-999 tree shaped like this walk's own recursion
-    /// (<see cref="SetXPositions"/>/<see cref="SetYPositions"/>): it survives down to roughly
-    /// 100 KB of stack — well over 2x margin below that 1 MB caller — so it needs no dedicated
-    /// thread of its own.
+    /// Runs on the plan viewer's 1 MB UI thread, the only real caller (#4512). A depth-999 tree survives
+    /// down to roughly 100 KB of stack, so it needs no dedicated thread.
     /// </summary>
     public static void Layout(PlanStatement statement)
     {

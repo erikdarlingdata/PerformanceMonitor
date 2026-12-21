@@ -14,26 +14,12 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// A ScottPlot bottom-axis tick generator for a chart whose X is the UTC instant (#4766): ticks sit at whole
-/// wall-clock times of the display zone, labelled in that zone, with the date only on a tick where the date changes
-/// (#8086). It replaces <c>DateTimeAutomatic</c> on such an axis because that generator places ticks at whole
-/// multiples of the X value, which are whole UTC times, not whole local ones (a chart in India would put "10:00"
-/// at 04:30Z), and it cannot tell a repeated hour from a skipped one.
-///
-/// <para>The zone is a <see cref="Func{TResult}"/> read at every render pass, so a display-mode switch changes the
-/// next render's labels with no re-plot: X does not change, only the text drawn under it.</para>
-///
-/// <para><b>Spacing.</b> The step is the finest of 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, and 1 day that
-/// keeps the ticks no closer than <see cref="MinPixelsPerTick"/> pixels. A span beyond that many days at one day
-/// steps thins to whole multiples of days rather than crowding the axis. A wall time that never happened has no
-/// tick, and one that happened twice has a tick at each occurrence (<see cref="DisplayZone.WallTicks"/>), both
-/// labelled with the same clock text: the crosshair and hover add the offset that tells them apart.</para>
-///
-/// <para><b>Labels.</b> One line, "HH:mm" on the 24-hour clock. A tick on a different wall date from the one before it
-/// prints the month and day in front of the time, in the culture's own order (the same pattern
-/// <see cref="AxesExtensions.DateTimeTicksBottomDateChange"/> prints), so a window inside one day shows no date: the
-/// toolbar already names the range, and a second label line cost every chart a band of plot (#8086). When the step is a
-/// whole day every tick is a new date, and the label is the date alone.</para>
+/// A ScottPlot bottom-axis tick generator for a chart whose X is the UTC instant (#4766): ticks sit at whole wall-clock
+/// times of the display zone, labelled in that zone, with the date only where it changes (#8086). It replaces
+/// <c>DateTimeAutomatic</c>, which places ticks at whole UTC times and cannot tell a repeated hour from a skipped one.
+/// The zone is a <see cref="Func{TResult}"/> read at every render, so a display-mode switch relabels with no re-plot.
+/// The step is the finest of 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, and 1 day that keeps ticks at least
+/// <see cref="MinPixelsPerTick"/> pixels apart. Repeated-hour ticks share a label (the crosshair adds the offset).
 /// </summary>
 public sealed class DisplayZoneTickGenerator : ScottPlot.TickGenerators.IDateTimeTickGenerator
 {

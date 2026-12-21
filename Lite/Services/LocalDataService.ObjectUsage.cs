@@ -210,7 +210,8 @@ JOIN wanted AS w
         ArgumentNullException.ThrowIfNull(executions);
         using var own = open is null ? await OpenConnectionAsync() : null;
         var connection = open ?? own!;
-        dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection);
+        /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans and reads in one transaction, so a build between a plan and a read cannot drop a day. */
+        dayPlan ??= ObjectUsageDayPlan.None;
 
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -308,7 +309,8 @@ JOIN wanted AS w
             var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
             using var own = open is null ? await OpenConnectionAsync() : null;
             var connection = open ?? own!;
-            dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection);
+            /* #12459: no plan reads the rows, see GetObjectReferencesAsync. */
+            dayPlan ??= ObjectUsageDayPlan.None;
 
             DateTime? from = null;
             DateTime? to = null;

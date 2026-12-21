@@ -19,8 +19,8 @@ namespace PerformanceMonitor.Notifications;
 
 /// <summary>
 /// #6979: the report notice. An agent's report on an investigation request, posted to a Slack or Teams destination with the
-/// changes the agent made and links to the request and to the Admin agent-changes tab. Its own payloads, not the alert card:
-/// the card carries a title, a server, one value and one detail, and a report needs more rows than that.
+/// changes the agent made and links to the request and to the Admin agent-changes tab. It has its own payloads because a
+/// report needs more rows than the alert card's title, server, one value and one detail.
 /// </summary>
 public partial class WebhookAlertService : IReportNoticeSends
 {
@@ -95,10 +95,10 @@ public partial class WebhookAlertService : IReportNoticeSends
     }
 
     /// <summary>
-    /// #6979: a failed notice counts toward its destination's health as a failed alert send does (the consecutive-failure count
-    /// and the last error of every entry that names the destination, which <see cref="GetChannelFailureCounts"/> serves and the
-    /// "Notification Channel Failing" self-alert reads). A destination that no channel names has no entry, so nothing is counted
-    /// for it. It logs nothing: the caller logs a failed notice once, with the request id, the channel and the error.
+    /// #6979: a failed notice counts toward its destination's health as a failed alert send does (the failure count and
+    /// last error of every entry that names the destination, which <see cref="GetChannelFailureCounts"/> serves and the
+    /// "Notification Channel Failing" self-alert reads). A destination no channel names has no entry, so nothing is
+    /// counted. It logs nothing: the caller logs a failed notice once, with the request id, channel and error.
     /// </summary>
     private void RecordReportNoticeFailure(string channel, List<int?> entries, string error)
     {
@@ -112,8 +112,8 @@ public partial class WebhookAlertService : IReportNoticeSends
 
     /// <summary>
     /// PURE: the request link and the agent-changes link for a base URL, each null when the base is empty or not an absolute
-    /// http or https URL, as <see cref="TriageLink.Build"/> decides. The changes link is null as well when the notice lists no
-    /// change, because the tab then has nothing of this request to show.
+    /// http or https URL, as <see cref="TriageLink.Build"/> decides. The changes link is also null when the notice lists no
+    /// change, because the tab has nothing of this request to show.
     /// </summary>
     internal static (string? Request, string? Changes) ReportNoticeLinks(ReportNoticeContent content)
     {
@@ -191,11 +191,11 @@ public partial class WebhookAlertService : IReportNoticeSends
     }
 
     /// <summary>
-    /// The body of a report notice as Slack blocks: the root cause's first line in a section of its own, bounded after escaping to
-    /// <see cref="ReportNoticeRootCauseLimit"/>, and the changes in a second section, each part of a change line bounded after escaping
-    /// (at most <see cref="ReportNoticeChangeLimit"/> lines, then a count of the rest). Each section stays inside
-    /// <see cref="SlackTextObjectLimit"/>. Empty when the content carries neither. The webhook notice and the bot's thread post both
-    /// build their body from here, so one bound holds for both.
+    /// The body of a report notice as Slack blocks: the root cause's first line in its own section, bounded after escaping
+    /// to <see cref="ReportNoticeRootCauseLimit"/>, and the changes in a second section, each part of a line bounded after
+    /// escaping (at most <see cref="ReportNoticeChangeLimit"/> lines, then a count of the rest). Each section stays inside
+    /// <see cref="SlackTextObjectLimit"/>. Empty when the content carries neither. The webhook notice and the bot's thread
+    /// post both build from here, so one bound holds for both.
     /// </summary>
     internal static List<object> ReportNoticeSlackBodyBlocks(ReportNoticeContent content)
     {

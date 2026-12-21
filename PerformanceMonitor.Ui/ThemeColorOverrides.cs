@@ -19,50 +19,29 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// One user-adjustable palette color (#3577): the theme dictionary key it overrides, the group the Settings
-/// window files it under, the words the row shows, and the color it is measured against.
+/// One user-adjustable palette color (#3577): the theme dictionary key it overrides, its Settings group, its row text, and
+/// the color it is measured against.
 /// </summary>
 /// <param name="Key">The <c>&lt;Color x:Key="…"&gt;</c> in every theme dictionary, spelled exactly.</param>
 /// <param name="Group">The Settings-window group header: Backgrounds, Text, Accent, Rows or Status.</param>
 /// <param name="Label">The short row label.</param>
 /// <param name="Meaning">One line on what the color paints, for the row's tooltip and the README.</param>
-/// <param name="ContrastAgainst">The key this color is measured against in the readout — the surface it
-/// most often renders on (a background's text, a text tone's page, an accent's ink, a status color's
-/// page). Every slot has one; the readout is the point of the row.</param>
+/// <param name="ContrastAgainst">The key this color is measured against in the readout, the surface it most often renders on.</param>
 public sealed record ThemeColorSlot(string Key, string Group, string Label, string Meaning, string ContrastAgainst);
 
 /// <summary>
-/// The per-user color overrides for the three themes — the closed list of what may be overridden, the
-/// on-disk file that holds the overrides, and the parse rules for both (#3577, arm B).
+/// The per-user color overrides for the three themes: the closed list of what may be overridden, the on-disk file, and the
+/// parse rules for both (#3577).
 ///
-/// <para><b>Why a closed list.</b> Each theme dictionary declares 18 <c>Color</c>s and derives 51–59
-/// <c>SolidColorBrush</c>es and every control style from them. Twelve of the eighteen are exposed here:
-/// the three page surfaces, the two text tones, the accent and its ink, the alternating-row tint, and the
-/// four status colors. That is the PALETTE level, and it is deliberately where the scope stops. The other
-/// six — <c>AccentHoverColor</c>, <c>AccentPressedColor</c>, <c>BackgroundLighterColor</c>,
-/// <c>ForegroundMutedColor</c>, <c>BorderColor</c>, <c>BorderLightColor</c> — are secondary tones each
-/// theme derives from a primary one (a hover is the accent lightened a step, a border is the background
-/// lifted a step, muted text is dim text quieted a step), and exposing them invites the operator to pull a
-/// derived tone away from the tone it derives from, which is how a hover state ends up darker than the
-/// rest state. They follow their primaries as the theme author tuned them.</para>
+/// <para>Closed list: 12 of each theme dictionary's colors are exposed, the palette level. The rest are secondary tones a theme
+/// derives from a primary (a hover is the accent lightened a step), and overriding one would pull it away from its primary.
+/// Style-layer knobs, such as the selected tab alone, are not offered: the accent and its ink key (PR #3589) drive every accent surface.</para>
 ///
-/// <para>The list is also the answer to the request that will come next: "can I change just the selected
-/// tab?" That is the STYLE layer — a setter inside one control template — and it is not on offer. A palette
-/// key is a color with a name that every surface in the app agrees on; a style-layer knob is a per-control
-/// exception that the next theme change has to remember. Arm (A) of this issue (PR #3589) fixed the selected
-/// tab by giving the accent an INK key that every accent surface shares, not by special-casing the tab, and
-/// the same discipline holds here: the operator adjusts the accent and its ink, and every accent surface
-/// follows.</para>
+/// <para>Per theme, not global: the base palettes differ. The file is keyed by theme name, then color key.</para>
 ///
-/// <para><b>Per theme, not global.</b> The base palettes differ — Dark's accent is a sky blue on
-/// near-black, Cool Breeze's a steel blue on white — so one override set cannot suit all three. The file is
-/// keyed by theme name first, then by color key, and a Dark override never touches Light.</para>
-///
-/// <para><b>The file never takes the app down.</b> It is read at startup before the first window exists.
-/// A missing file is a first run and is silent. A malformed one, an unknown theme name, an unknown color
-/// key or an unparseable value is reported through <see cref="ThemeManager.LogWarning"/> and skipped, and
-/// everything else in the file still applies — the same absent/unreadable discipline
-/// <see cref="SettingsFileGuard"/> gives settings.json (#2425), reused here rather than re-invented.</para>
+/// <para>The file never takes the app down. It is read before the first window exists. A missing file is silent. A malformed
+/// one, an unknown theme or color key, or an unparseable value is reported through <see cref="ThemeManager.LogWarning"/> and
+/// skipped, and the rest applies, as <see cref="SettingsFileGuard"/> does for settings.json (#2425).</para>
 /// </summary>
 public static class ThemeColorOverrides
 {
@@ -73,9 +52,8 @@ public static class ThemeColorOverrides
     public static readonly IReadOnlyList<string> ThemeNames = new[] { "Dark", "Light", "CoolBreeze" };
 
     /// <summary>
-    /// The twelve palette colors an operator may override, in the order the Settings window lists them,
-    /// with the group, the words and the contrast partner for each. This is THE list: the loader, the
-    /// Settings window, the README and the tests all read it from here.
+    /// The palette colors an operator may override, in Settings order, with group, words and contrast partner.
+    /// The loader, the Settings window, the README and the tests all read this list.
     /// </summary>
     public static readonly IReadOnlyList<ThemeColorSlot> Slots = new[]
     {
@@ -113,9 +91,8 @@ public static class ThemeColorOverrides
     public static readonly IReadOnlyList<string> ExposedKeys = Slots.Select(s => s.Key).ToArray();
 
     /// <summary>
-    /// The six palette colors that exist in every theme and are deliberately NOT exposed — derived tones
-    /// that follow a primary (see the class remarks). Named here so a test can prove the exclusion is a
-    /// choice: all eighteen exist in every theme file, twelve are offered, these six are withheld.
+    /// The palette colors present in every theme and deliberately not exposed: derived tones that follow a primary (see the class
+    /// remarks). A test uses this to prove the exclusion is a choice.
     /// </summary>
     public static readonly IReadOnlyList<string> WithheldKeys = new[]
     {
@@ -142,10 +119,8 @@ public static class ThemeColorOverrides
     public static bool IsKnownTheme(string theme) => s_themes.Contains(theme);
 
     /// <summary>
-    /// Parses the hex forms the file accepts: <c>#RRGGBB</c> and <c>#AARRGGBB</c>, case-insensitive, the
-    /// hash optional. Nothing else — no named colors, no <c>#RGB</c> shorthand — because the file is
-    /// written back in <c>#RRGGBB</c> and a value that round-trips into a different spelling is a value the
-    /// operator will not recognise as theirs.
+    /// Parses <c>#RRGGBB</c> and <c>#AARRGGBB</c>, case-insensitive, the hash optional. No named colors or <c>#RGB</c>, because the
+    /// file is written back as <c>#RRGGBB</c> and a different spelling would not read as the operator's own.
     /// </summary>
     public static bool TryParseHex(string? text, out Color color)
     {
@@ -195,15 +170,12 @@ public static class ThemeColorOverrides
     }
 
     /// <summary>
-    /// Reads the overrides file into a per-theme map. Never throws.
-    ///
-    /// <para>An absent file returns an empty set in silence. Anything else that is wrong is said once
-    /// through <paramref name="warn"/> and skipped at the smallest grain that makes sense: a malformed
-    /// document costs the whole file, an unknown theme block costs that block, an unknown key or a bad value
-    /// costs that one entry. The operator gets every override the file managed to say.</para>
+    /// Reads the overrides file into a per-theme map. Never throws. An absent file returns an empty set silently. Anything
+    /// else wrong is reported once through <paramref name="warn"/> and skipped at the smallest grain: a malformed document
+    /// costs the file, an unknown theme block costs that block, an unknown key or bad value costs that entry.
     /// </summary>
     /// <param name="path">The file to read.</param>
-    /// <param name="warn">Where problems are reported; null discards them (tests).</param>
+    /// <param name="warn">Where problems are reported, null discards them (tests).</param>
     public static ThemeColorOverrideSet Load(string path, Action<string>? warn)
     {
         var read = SettingsFileGuard.Read(path);
@@ -224,12 +196,12 @@ public static class ThemeColorOverrides
         return FromJson(read.Root, path, warn, read.Text);
     }
 
-    /// <summary>The parse behind <see cref="Load"/>, over an already-parsed document (tests feed it text).</summary>
+    /// <summary>The parse behind <see cref="Load"/>, over an already-parsed document.</summary>
     /// <param name="root">The document.</param>
     /// <param name="path">The file it came from, for the warnings.</param>
-    /// <param name="warn">Where problems are reported; null discards them.</param>
-    /// <param name="sourceText">The raw text the document was parsed from, carried on the set so the file
-    /// watcher can tell a real change from a write that reproduced what is already loaded.</param>
+    /// <param name="warn">Where problems are reported, null discards them.</param>
+    /// <param name="sourceText">The raw text the document came from, carried on the set so the file watcher can tell a real change
+    /// from a write that reproduced what is loaded.</param>
     public static ThemeColorOverrideSet FromJson(JsonObject root, string path, Action<string>? warn, string? sourceText = null)
     {
         ArgumentNullException.ThrowIfNull(root);
@@ -282,15 +254,12 @@ public static class ThemeColorOverrides
     }
 
     /// <summary>
-    /// Writes <paramref name="colors"/> as the <paramref name="theme"/> block of the file, replacing that
-    /// block and leaving every other block exactly as it was. An empty <paramref name="colors"/> REMOVES the
-    /// block — that is Reset to default. Returns the text written, or null when nothing reached disk (the
-    /// failure has already been reported through <paramref name="warn"/>).
+    /// Writes <paramref name="colors"/> as the <paramref name="theme"/> block, replacing that block and leaving every other
+    /// block as it was. Empty <paramref name="colors"/> removes the block (Reset to default). Returns the text written, or null
+    /// when nothing reached disk (already reported through <paramref name="warn"/>).
     ///
-    /// <para>Read-modify-write over the document rather than a serialize of the in-memory set, so a block
-    /// the loader skipped with a warning (an unknown theme name, say) survives a save it had nothing to do
-    /// with. An unreadable file is copied aside before it is replaced, through
-    /// <see cref="SettingsFileGuard.RootForWrite"/> — the same rule settings.json follows (#2425).</para>
+    /// <para>Read-modify-write over the document, so a block the loader skipped (an unknown theme name) survives. An unreadable
+    /// file is copied aside first through <see cref="SettingsFileGuard.RootForWrite"/> (#2425).</para>
     /// </summary>
     public static string? SaveTheme(string path, string theme, IReadOnlyDictionary<string, Color> colors, Action<string>? warn)
     {
@@ -375,9 +344,8 @@ public sealed class ThemeColorOverrideSet
     }
 
     /// <summary>
-    /// The raw file text this set was read from; null for an absent file. The file watcher compares the
-    /// text on disk against this, so the app's own save (which reloads and so refreshes it) and an edit
-    /// that changed nothing are both recognised as "already applied" rather than re-applied.
+    /// The raw file text this set was read from, null for an absent file. The file watcher compares disk against it, so the
+    /// app's own save and an edit that changed nothing both count as already applied.
     /// </summary>
     public string? SourceText { get; }
 

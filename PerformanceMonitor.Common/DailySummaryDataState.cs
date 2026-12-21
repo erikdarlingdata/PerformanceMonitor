@@ -40,20 +40,14 @@ namespace PerformanceMonitor.Common
         /// gone, so its zeros are absences and its band is <see cref="DailyHealthBand.NoData"/>.</summary>
         Purged = 1,
 
-        /// <summary>The day is inside retention but has NO collector run recorded for it: the spine has the
-        /// day from a signal row or an alert alone. Inside retention every zero is a measurement (the tables
-        /// hold whatever the day had), so the band STANDS — an alert-only day is Warning, as it always was —
-        /// and the state is a disclosure: the collection-error share has no denominator (the band's own arm
-        /// then fails away from Healthy on a non-zero error count), and nothing records that the day was
-        /// fully collected. Named for the fact, not for a claim: a deadlock row on such a day IS evidence of
-        /// collection — what is missing is the record.</summary>
+        /// <summary>Inside retention but no collector run is recorded for the day: the spine has it from a signal row or
+        /// an alert alone. Zeros are still measurements, so the band stands. The state discloses that the
+        /// collection-error share has no denominator.</summary>
         NoRunRecord = 2,
 
-        /// <summary>The day is before the retention horizon yet SOME signal source still holds rows for it —
-        /// the purge has not reached it (held by the rollup-coverage gate, paused, or the boundary day), or
-        /// the sources' retentions differ so one aged out ahead of the others. The rows that are there are
-        /// real; the zeros beside them may be absences; the band cannot tell which, so it is
-        /// <see cref="DailyHealthBand.NoData"/> and the row says how many sources still answer.</summary>
+        /// <summary>Before the retention horizon, yet some signal source still holds rows for the day (the purge has not
+        /// reached it, or the sources age out unevenly). The rows are real and the zeros may be absences, so the band is
+        /// <see cref="DailyHealthBand.NoData"/>.</summary>
         PastHorizon = 3,
     }
 
@@ -63,37 +57,26 @@ namespace PerformanceMonitor.Common
     /// </summary>
     public static class DailySummaryRetention
     {
-        /// <summary>
-        /// The number of per-signal sources the daily aggregate reads: waits, queries, deadlocks, blocked-process
-        /// reports, DMV blocking snapshots, CPU samples, memory-pressure events. The collection log and the alert
-        /// log are the spine's other two members and are NOT signals — they are the longer-lived sources whose
-        /// survival is what lets a day outlive its signals.
-        /// </summary>
+        /// <summary>The per-signal sources the daily aggregate reads. The collection log and alert log are spine
+        /// members, not signals.</summary>
         public const int SignalSourceCount = 7;
 
         /// <summary>
-        /// The state of one returned day from the three facts that decide it. Only the two past-horizon states
-        /// withhold the band: inside retention a zero is a measurement, and a day the alert log alone names is
-        /// still a day an alert fired on.
+        /// The state of one returned day. Only the two past-horizon states withhold the band.
         ///
-        /// <para>The horizon test comes FIRST, so a purged day with a surviving run record (the collection
-        /// log outlives the signals by design — its horizon is twice theirs so a failure's evidence outlives
-        /// the metric rows it explains) reads as purged rather than as collected-and-quiet. That ordering IS
-        /// the fix: <c>runs &gt; 0</c> alone would have called every day in the second month collected.</para>
+        /// <para>The horizon test comes first: the collection log outlives the signals, so <c>runs &gt; 0</c> alone
+        /// would call every purged day with a surviving run record collected.</para>
         ///
-        /// <para>Presence is what keeps the horizon honest. The horizon is ARITHMETIC — now minus the shortest
-        /// retention — while a purge is an EVENT that may not have happened yet: the sweep runs daily, the
-        /// TimescaleDB path drops whole chunks, and the rollup-coverage gate can hold a table's purge for
-        /// weeks. A day before the horizon that still has signal rows is therefore not called purged, because
-        /// "the tables no longer hold it" would be false; it is <see cref="DailySummaryDataState.PastHorizon"/>,
-        /// which keeps the rows and withholds the verdict.</para>
+        /// <para>A day before the horizon that still has signal rows is <see cref="DailySummaryDataState.PastHorizon"/>,
+        /// not purged. The horizon is arithmetic and a purge is an event that may not have happened (daily sweep,
+        /// TimescaleDB chunk drops, the rollup-coverage gate holding a table's purge).</para>
         /// </summary>
         /// <param name="summaryDate">The day the row describes (UTC date).</param>
         /// <param name="collectionRuns">Collector runs of every status the collection log holds for the day.</param>
         /// <param name="signalSourcesPresent">How many of the <see cref="SignalSourceCount"/> signal sources hold
-        /// at least one row for the day — the aggregate's <c>signal_sources_present</c> column.</param>
-        /// <param name="retentionHorizon">The oldest UTC day the shortest-lived signal source still holds —
-        /// see <see cref="HorizonFor"/>.</param>
+        /// at least one row for the day, the aggregate's <c>signal_sources_present</c> column.</param>
+        /// <param name="retentionHorizon">The oldest UTC day the shortest-lived signal source still holds, see
+        /// <see cref="HorizonFor"/>.</param>
         public static DailySummaryDataState StateFor(DateTime summaryDate, long collectionRuns, int signalSourcesPresent, DateTime retentionHorizon)
         {
             if (summaryDate.Date < retentionHorizon.Date)
@@ -103,22 +86,14 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The retention horizon: the oldest UTC day on which EVERY signal the band reads is still present,
-        /// from the SHORTEST retention among the sources.
+        /// The oldest UTC day on which every signal the band reads is still present, from the shortest retention.
         ///
-        /// <para>The purge cutoff is <c>now − retention</c>, an instant; the day containing it is the first
-        /// day the shortest-lived source still holds rows for. On the TimescaleDB path that whole day is
-        /// present until its chunk's END passes the cutoff (drop_chunks removes only chunks entirely older
-        /// than the cutoff, and raw chunks are one day wide), so the cutoff's own day is complete there; on
-        /// the DELETE path the cutoff's day may hold only the hours after the cutoff. The horizon is the
-        /// cutoff's DATE, which is exact on the production path and at most one partial day generous on the
-        /// other — the direction that never calls a day with real rows purged.</para>
+        /// <para>It is the DATE of the purge cutoff. Exact on the TimescaleDB path (a day's chunk drops only when its
+        /// end passes the cutoff), at most one partial day generous on the DELETE path, so a day with real rows is
+        /// never called purged.</para>
         ///
-        /// <para>The clock is the READER's wall clock, never the caller's <c>as_of</c>: a purge is a
-        /// wall-clock event, and a backdated anchor cannot un-purge a table. Anchoring the horizon to
-        /// <c>as_of</c> would let "as_of 25 days ago, days_back 30" paint the purged stretch green again —
-        /// the exact defect. The tools' own no-<c>DateTime.UtcNow</c> rule is about the WINDOW (which must
-        /// follow the anchor); the horizon is a property of the store, and it belongs in the reader.</para>
+        /// <para>The clock is the reader's wall clock, never the caller's <c>as_of</c>: a purge is a wall-clock event,
+        /// and a backdated anchor must not un-purge a table.</para>
         /// </summary>
         public static DateTime HorizonFor(DateTime utcNow, int shortestRetentionDays)
         {
@@ -137,12 +112,9 @@ namespace PerformanceMonitor.Common
             _ => "no_run_record",
         };
 
-        /// <summary>
-        /// The one-sentence reason a non-collected day carries on its row; <c>null</c> for a collected day so
-        /// the common case pays nothing. Says what the zeros ARE, because a reader that sees
-        /// <c>deadlock_count: 0</c> beside <c>health_band: NoData</c> otherwise has to guess which of the two
-        /// to believe.
-        /// </summary>
+        /// <summary>The one-sentence reason a non-collected day carries on its row, <c>null</c> for a collected day.
+        /// It says what the zeros are, so a reader seeing <c>deadlock_count: 0</c> beside <c>health_band: NoData</c>
+        /// need not guess which to believe.</summary>
         public static string? Note(DailySummaryDataState state, DateTime retentionHorizon, int signalSourcesPresent = 0) => state switch
         {
             DailySummaryDataState.Purged =>

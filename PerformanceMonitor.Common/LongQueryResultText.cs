@@ -11,9 +11,9 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The Result cell of the long query completions grids (#7699 item 1). The XE <c>result</c> field is a map: 0 OK, 1 Error,
-/// 2 Abort, 3 Skipped. The collector now stores the map's own text, but rows stored before that hold the number, so every
-/// read passes the stored value through <see cref="Word"/> and both kinds print as words. Any other value prints as stored.
+/// The Result cell of the long query completions grids (#7699). The XE <c>result</c> field is a map: 0 OK, 1 Error, 2 Abort,
+/// 3 Skipped. Rows stored before the collector kept the map's text hold the number, so every read passes the stored value
+/// through <see cref="Word"/>. Any other value prints as stored.
 /// </summary>
 public static class LongQueryResultText
 {

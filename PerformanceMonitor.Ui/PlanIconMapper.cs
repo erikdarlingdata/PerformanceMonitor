@@ -13,9 +13,8 @@ using System.Windows.Media.Imaging;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Maps plan-operator icon names to their PNG resources, shared by Lite and Dashboard.
-/// The PlanIcons PNGs now live in (and are compiled as Resource into) this assembly, so the
-/// pack URI is component-qualified to PerformanceMonitor.Ui rather than the host application.
+/// Maps plan-operator icon names to their PNG resources, shared by Lite and Dashboard. The pack URI is qualified to
+/// PerformanceMonitor.Ui, which compiles the PlanIcons PNGs as Resource.
 /// </summary>
 public static class PlanIconMapper
 {

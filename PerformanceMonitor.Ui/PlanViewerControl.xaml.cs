@@ -22,11 +22,8 @@ namespace PerformanceMonitor.Ui;
 public partial class PlanViewerControl : UserControl
 {
     /// <summary>
-    /// #4535: the plan analyzer's per-rule config, set by the host (the Darling Viewer from its
-    /// darling.json "analyzer" section, Lite from settings.json's "analyzer" key) before
-    /// <see cref="LoadPlan"/> runs. Null (the default — no host has set it, or the section is
-    /// omitted) behaves as <see cref="AnalyzerConfig.Default"/>: no rule disabled, no severity
-    /// overridden, exactly today's behavior.
+    /// #4535: the plan analyzer's per-rule config, set by the host (the Viewer from darling.json "analyzer", Lite from
+    /// settings.json "analyzer") before <see cref="LoadPlan"/>. Null behaves as <see cref="AnalyzerConfig.Default"/>.
     /// </summary>
     public AnalyzerConfig? AnalyzerConfig { get; set; }
 
@@ -81,9 +78,9 @@ public partial class PlanViewerControl : UserControl
     }
 
     /// <summary>
-    /// Opens or collapses the insights panel by the viewer's height (<see cref="PlanInsightsLayout.StartsExpanded"/>) as a plan shows it: in a
-    /// small window the plan graph keeps most of the height and the panel starts collapsed. A panel the person has opened or closed
-    /// themselves stays as they left it. Before the first layout pass the fit waits for the first real height.
+    /// Opens or collapses the insights panel by the viewer's height (<see cref="PlanInsightsLayout.StartsExpanded"/>) as a
+    /// plan shows it. A panel the person opened or closed stays as they left it. Before the first layout pass the fit waits
+    /// for a real height.
     /// </summary>
     private void FitInsightsToHeight()
     {
@@ -104,10 +101,9 @@ public partial class PlanViewerControl : UserControl
     }
 
     /// <summary>
-    /// How far a child operator's actual row count may diverge from its estimate before the edge feeding
-    /// it is colored; matches PerformanceStudio's <c>AccuracyRatioDivergenceLimit</c> setting (default 10,
-    /// floored at <see cref="PlanEdgeColour.MinDivergenceLimit"/> when applied). Hosts set this from their
-    /// own settings store before rendering.
+    /// How far a child operator's actual row count may diverge from its estimate before the edge feeding it is colored.
+    /// Matches PerformanceStudio's <c>AccuracyRatioDivergenceLimit</c> (floored at <see cref="PlanEdgeColour.MinDivergenceLimit"/>
+    /// when applied). Hosts set it from their settings store before rendering.
     /// </summary>
     public double AccuracyRatioDivergenceLimit { get; set; } = PlanEdgeColour.DefaultDivergenceLimit;
 
@@ -145,23 +141,17 @@ public partial class PlanViewerControl : UserControl
         (TryFindResource("AccentBrush") as SolidColorBrush) ?? new SolidColorBrush(Color.FromRgb(0x2E, 0xAE, 0xF1));
 
     /// <summary>
-    /// #4629: the "critical" tier of plan-viewer text that used to be the fixed <c>Brushes.OrangeRed</c>
-    /// (cost &gt;= 50%, elapsed/CPU &gt;= 1s, row estimate off by 10x+) — 3.44:1 on the Light theme's
-    /// white node background, under WCAG AA's 4.5:1 floor for text (and 4.46:1 on Dark's node
-    /// background, just under it too). <c>CriticalTextBrush</c> is a theme resource so Light and
-    /// Dark each get their own AA-passing shade while keeping the same red-orange, more-severe-than-
-    /// <see cref="WarningBrush"/> meaning.
+    /// #4629: the "critical" tier of plan-viewer text (cost &gt;= 50%, elapsed/CPU &gt;= 1s, row estimate off by 10x+).
+    /// The fixed <c>Brushes.OrangeRed</c> was under WCAG AA's 4.5:1 on the Light and Dark node backgrounds, so
+    /// <c>CriticalTextBrush</c> is a theme resource with an AA-passing shade per theme, still more severe than <see cref="WarningBrush"/>.
     /// </summary>
     private SolidColorBrush CriticalOrangeBrush =>
         // #4632: the deprecated Dashboard's themes carry no CriticalTextBrush, so fall back to the pre-#4629 OrangeRed (3.44:1) there, not #FF7043 (~2.7:1 on white, worse).
         (TryFindResource("CriticalTextBrush") as SolidColorBrush) ?? Brushes.OrangeRed;
 
     /// <summary>
-    /// Flips one Plan Insights card between its normal and its quiet state. A card with nothing to
-    /// report drops its header to the muted foreground and dims its accent edge, so an empty panel
-    /// reads as empty instead of shouting in the panel's accent colour. Ported from
-    /// PerformanceStudio's SetInsightQuiet (erikdarlingdata/PerformanceStudio@87bad14); the
-    /// quiet/non-quiet values come from PerformanceMonitor.PlanAnalysis.InsightCardStyle.
+    /// Flips one Plan Insights card between its normal and quiet state. A card with nothing to report drops its header to the
+    /// muted foreground and dims its accent edge. The values come from PerformanceMonitor.PlanAnalysis.InsightCardStyle.
     /// </summary>
     /// <param name="header">The card's header TextBlock.</param>
     /// <param name="accentBrush">The card's own accent brush (its normal, non-empty header colour).</param>
@@ -246,12 +236,10 @@ public partial class PlanViewerControl : UserControl
     }
 
     /// <summary>
-    /// The zoom, Fit and Minimap buttons act on the operators on the canvas, and Save writes the plan behind them, so they are
-    /// enabled only while a statement is drawn: not before a plan loads, and not after text that does not parse or a plan with no
-    /// statement to draw. Save is also enabled for a withheld plan, where its click is what says why that plan is not saved, and
-    /// for a plan the viewer holds but does not draw: one over the parser's size limit, one the parser refused for its depth or
-    /// failed on, or one with no statement to draw. Saving is what takes such a plan to a tool that can open it. Text that is
-    /// not XML, and XML that is not a ShowPlan document, is not a plan, and is not saved as one.
+    /// The zoom, Fit and Minimap buttons act on drawn operators, so they are enabled only while a statement is drawn. Save
+    /// also stays enabled for a withheld plan (its click says why it is not saved) and for a plan the viewer holds but does
+    /// not draw (over the parser's size limit, refused for depth, failed, or with no statement), so it can be taken to a
+    /// tool that opens it. Text that is not a ShowPlan document is not saved as a plan.
     /// </summary>
     private void UpdateToolbarState()
     {
@@ -277,13 +265,11 @@ public partial class PlanViewerControl : UserControl
 
     /// <summary>
     /// Gives the open side panels the widths <see cref="PlanPanelLayout.Fit"/> works out for the viewer's width, and the canvas
-    /// column the minimum that goes with them, so neither a panel opening nor a splitter move leaves the canvas less than that.
-    /// The width the Statements panel asks for is read from its column first: a column that is not as wide as the last fit left
-    /// it was moved by its splitter, by a drag or by the arrow keys, and that width is the one asked for from then on. A click
-    /// on the splitter, a drag against the canvas minimum and a cancelled drag leave the column as it was, so they change
-    /// nothing. A viewer too narrow for both panels at their minimums shows one, the one opened last, and closes the other;
-    /// the panel closed that way comes back when the viewer is wide enough for both again, or when the other panel closes.
-    /// Before the first layout pass there is no width to fit to; the pass that gives one fits the panels.
+    /// column its minimum. The Statements panel's asked-for width is read from its column first: a column narrower than the
+    /// last fit left it was moved by its splitter (a drag or arrow keys), and that width is asked for from then on. A click, a
+    /// drag against the canvas minimum and a cancelled drag change nothing. A viewer too narrow for both panels shows the one
+    /// opened last and closes the other, which returns when both fit again or the other closes. Before the first layout pass
+    /// there is no width to fit to.
     /// </summary>
     private void FitSidePanels()
     {
@@ -357,10 +343,9 @@ public partial class PlanViewerControl : UserControl
     }
 
     /// <summary>
-    /// Bounds the insights grid's width: the strip's width, so in a wide window the Wait Stats column fills what the four
-    /// content-sized columns leave and its rows ellipsize as that width allows; or, when the strip is narrower than that, the four
-    /// content-sized columns (each capped at 360 px) plus the Wait Stats column's minimum, so the grid keeps its minimums and the
-    /// strip scrolls to the rest. Ported from PerformanceStudio (erikdarlingdata/PerformanceStudio#688).
+    /// Bounds the insights grid's width: the strip's width in a wide window, so the Wait Stats column fills what the four
+    /// content-sized columns (each capped at 360 px) leave. When the strip is narrower, the four columns plus the Wait Stats
+    /// minimum, and the strip scrolls to the rest (erikdarlingdata/PerformanceStudio#688).
     /// </summary>
     private void BoundInsightsGridToStrip()
     {
@@ -411,12 +396,9 @@ public partial class PlanViewerControl : UserControl
     }
 
     /// <summary>
-    /// #4530: the server's edition/MAXDOP for rule 38, set by the caller from a store read (this app has no
-    /// live connection to the monitored server at plan-view time — see <see cref="LoadPlan"/>). <c>null</c>
-    /// when the caller has no metadata; the analyzer then falls back to rule 38's Info branch. Also feeds
-    /// the Server Context card (#4597): setting this after a statement is already showing refreshes that
-    /// card in place, matching PerformanceStudio's <c>Metadata</c> setter
-    /// (erikdarlingdata/PerformanceStudio@85492a1).
+    /// #4530: the server's edition/MAXDOP for rule 38, set by the caller from a store read (no live connection at plan-view
+    /// time, see <see cref="LoadPlan"/>). <c>null</c> makes the analyzer fall back to rule 38's Info branch. It also feeds the
+    /// Server Context card (#4597), refreshing it in place when set while a statement is showing.
     /// </summary>
     private PerformanceMonitor.PlanAnalysis.ServerMetadata? _serverMetadata;
     public PerformanceMonitor.PlanAnalysis.ServerMetadata? ServerMetadata
@@ -431,10 +413,8 @@ public partial class PlanViewerControl : UserControl
     }
 
     /// <summary>
-    /// The full query text the host passed <see cref="LoadPlan"/>, held for "Copy Query Text"'s
-    /// truncated-single-statement fallback (#4582, PerformanceStudio's <c>_queryText</c>): the same
-    /// text shown in <see cref="QueryTextExpander"/>, not re-derived from it, so the fallback still
-    /// works even if that panel's own text is edited or hidden later.
+    /// The full query text the host passed <see cref="LoadPlan"/>, held for "Copy Query Text"'s truncated-single-statement
+    /// fallback (#4582). It is not re-derived from <see cref="QueryTextExpander"/>, whose text can be edited or hidden.
     /// </summary>
     public string? CapturedQueryText { get; private set; }
 

@@ -14,10 +14,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Overview says when one of its lane reads fails. The ten reads run as one batch and each lane is drawn from its own
-/// read, so one failure costs one lane and the others draw as usual. The failed lane is marked as failed, and the tab's status line
-/// names the reads that failed instead of saying the tab refreshed. The four baseline reads are optional: a failed baseline read
-/// alone leaves its lane drawn without its band, so it is logged and is not a failed refresh.
+/// What the Overview says when one of its lane reads fails. Each lane is drawn from its own read, so one failure costs one
+/// lane, which is marked failed, and the status line names the failed reads. A failed optional baseline read only loses
+/// its band, so it is logged and is not a failed refresh.
 /// </summary>
 public static class OverviewLaneReadFailures
 {
@@ -43,9 +42,8 @@ public static class OverviewLaneReadFailures
     }
 
     /// <summary>
-    /// The tab's status line when a lane read failed: every read that did not complete, lanes then baselines, in the order given,
-    /// with the first failure's message. Null when every lane read, even if a baseline read did not: the lanes drew and only a
-    /// band is missing, so the host logs that failure (<see cref="Summary"/> over the baseline reads) and calls the tab refreshed.
+    /// The tab's status line when a lane read failed: every read that did not complete, in the order given, with the first
+    /// failure's message. Null when every lane read, even if a baseline read did not (the host logs that via <see cref="Summary"/>).
     /// </summary>
     public static string? Status(IReadOnlyList<(string Read, Task Task)> laneReads, IReadOnlyList<(string Read, Task Task)> baselineReads)
     {

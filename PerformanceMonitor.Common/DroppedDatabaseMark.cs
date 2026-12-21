@@ -15,10 +15,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #7725: the mark and the envelope names of a top-N read that fills from the databases the server no longer lists. The databases it
-/// still lists rank first; what the limit leaves is filled from the left-out (dropped) databases, ranked the same way. Each row from a
-/// left-out database carries <see cref="Key"/> = true (the key is left off every other row), and the envelope's
-/// <c>databases_left_out</c> names only the databases that have no row in the reply. Shared by the Darling service and Lite.
+/// #7725: the mark and envelope names of a top-N read that fills from databases missing from the server's list. Rows from a
+/// left-out database carry <see cref="Key"/> = true (the key is left off every other row), and the envelope's
+/// <c>databases_left_out</c> names only the databases with no row in the reply. Shared by the Darling service and Lite.
 /// </summary>
 public static class DroppedDatabaseMark
 {
@@ -32,9 +31,8 @@ public static class DroppedDatabaseMark
     public static string Display(string databaseName, bool dropped) => dropped ? databaseName + Suffix : databaseName;
 
     /// <summary>
-    /// The grid-side fill (the Lite desktop grids): <paramref name="listed"/> (the ranking over the databases the server still lists)
-    /// followed by the fill. When it is short of <paramref name="top"/> and databases were left out, <paramref name="readLeftOut"/> reads the
-    /// left-out databases for the rest and <paramref name="mark"/> flags each of those rows.
+    /// The grid-side fill for the Lite desktop grids: <paramref name="listed"/> followed by rows from the left-out databases
+    /// (<paramref name="readLeftOut"/>) up to <paramref name="top"/>, each flagged by <paramref name="mark"/>.
     /// </summary>
     public static async Task<List<T>> FillAsync<T>(
         List<T> listed, int top, IReadOnlyList<string>? leftOut, Func<IReadOnlyList<string>, int, Task<List<T>>> readLeftOut, Action<T> mark)

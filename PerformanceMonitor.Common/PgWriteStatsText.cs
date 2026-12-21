@@ -15,9 +15,9 @@ namespace PerformanceMonitor.Common;
 public static class PgWriteStatsText
 {
     /// <summary>
-    /// What an Aurora target's checkpointer counters mean: Aurora storage does not checkpoint the way stock PostgreSQL does, so the view
-    /// counts time, not write work. The <c>get_pg_write_stats</c> reply carries it as <c>checkpoint_note</c> (#12148) and the Viewer's write
-    /// stats panel shows it in place of the max_wal_size sentence (#12169).
+    /// What an Aurora target's checkpointer counters mean: Aurora storage does not checkpoint like stock PostgreSQL, so the
+    /// view counts time, not write work. <c>get_pg_write_stats</c> carries it as <c>checkpoint_note</c> (#12148) and the
+    /// Viewer's write stats panel shows it in place of the max_wal_size sentence (#12169).
     /// </summary>
     public const string AuroraCheckpointNote =
         "On Aurora the checkpointer counters tick about once a minute whatever the load and carry no buffers, so no checkpoint figure in this reply "

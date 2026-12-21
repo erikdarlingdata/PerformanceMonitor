@@ -11,21 +11,14 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one definition of "has this standing condition gone unannounced long enough to say it again" — the
-/// #1659 / #1674 re-fire window, shared by <see cref="ConnectionAlertPolicy"/> and
-/// <see cref="AgAlertPolicy"/>.
+/// The one definition of "has this standing condition gone unannounced long enough to say it again", the #1659 / #1674
+/// re-fire window shared by <see cref="ConnectionAlertPolicy"/> and <see cref="AgAlertPolicy"/> (#2426).
 ///
-/// <para>Three lines, and extracted anyway because it had already been written twice and #2426 was about to
-/// write it a third time. The two rules worth having in one place are the ones that are easy to get subtly
-/// wrong from memory: a non-positive interval means OFF rather than "every sweep", and a NULL last-alert
-/// stamp means DUE NOW rather than "never announced, so stay quiet". The second is the one that carries a
-/// standing outage across a restart — an app that re-baselines its edge state on launch has no stamp for a
-/// condition that was already true, and treating that as not-due would silence exactly the week-long outage
-/// re-firing exists to keep announcing.</para>
+/// <para>A non-positive interval means off, not "every sweep". A NULL last-alert stamp means due now. That carries a
+/// standing outage across a restart, because an app that re-baselines on launch has no stamp for a condition already true.</para>
 ///
-/// <para>Pure: the caller passes its own clock and owns the stamp. The stamp belongs on DELIVERY, never on
-/// the decision — an alert a master switch or an acknowledgement suppressed must not consume the window it
-/// was never announced in.</para>
+/// <para>Pure: the caller passes its clock and owns the stamp. The stamp belongs on delivery, never on the decision,
+/// so an alert a master switch or acknowledgement suppressed does not consume the window.</para>
 /// </summary>
 public static class AlertRefireWindow
 {

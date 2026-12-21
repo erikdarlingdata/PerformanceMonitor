@@ -12,9 +12,8 @@ namespace PerformanceMonitor.Ui;
 public static class FinOpsEmptyText
 {
     /// <summary>
-    /// The "Top Databases by Avg CPU / Execution" card when the "Top Databases by Total CPU" card beside it has rows and it has none. Both
-    /// cards read the same trailing 24 hours of query and file statistics, whatever the time picker says; a database earns a Total row from
-    /// CPU or file I/O alone, and an Avg row only when it recorded at least one execution, so the Avg card is empty exactly when no database did.
+    /// Shown when the "Top Databases by Total CPU" card has rows and the Avg card has none. A database earns a Total row
+    /// from CPU or file I/O alone, but an Avg row only with at least one execution. Both cards read the trailing 24 hours.
     /// </summary>
     public const string TopAvgCpuPerExecution = "No database recorded an execution in the last 24 hours, so there is no CPU per execution to rank.";
 }

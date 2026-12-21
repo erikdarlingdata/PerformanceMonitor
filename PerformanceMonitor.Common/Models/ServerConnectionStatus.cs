@@ -11,13 +11,9 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Represents the runtime connection status of a server.
-/// This is transient state that is not persisted to disk.
-///
-/// Shared by Lite and Dashboard. A few fields are only populated by one app (Dashboard sets
-/// <see cref="InstalledMonitorVersion"/>; Lite sets <see cref="SqlServerVersion"/>,
-/// <see cref="SqlMajorVersion"/>, and <see cref="HasMsdbAccess"/>) — the other app simply leaves
-/// them at their defaults.
+/// The runtime connection status of a server. Transient, not persisted. Shared by Lite and Dashboard: Dashboard sets
+/// <see cref="InstalledMonitorVersion"/>, Lite sets <see cref="SqlServerVersion"/>, <see cref="SqlMajorVersion"/> and
+/// <see cref="HasMsdbAccess"/>, and the other app leaves them at their defaults.
 /// </summary>
 public class ServerConnectionStatus
 {
@@ -56,11 +52,9 @@ public class ServerConnectionStatus
     public string? ErrorMessage { get; set; }
 
     /// <summary>
-    /// When the in-process connection check says the server is down, the sentence every surface shows for it (#7590):
-    /// <c>Server unreachable since 2026-11-04 11:56 UTC: &lt;last connect error&gt;</c>, the wording
+    /// The sentence every surface shows when the in-process connection check says the server is down (#7590), the wording
     /// <see cref="ServerHealthClassifier.UnreachableReason"/> gives Darling's stored state. The time is when the status last
-    /// changed to offline (the first failed check of this outage), or the last check when that was never stamped. Null when
-    /// the server is online or has not been checked, and when no time was ever recorded.
+    /// changed to offline, or the last check when that was never stamped. Null when online, unchecked, or no time recorded.
     /// </summary>
     public string? UnreachableReason =>
         IsOnline == false && (StatusChangedAt ?? LastChecked) is { } since
@@ -85,9 +79,8 @@ public class ServerConnectionStatus
     public int SqlMajorVersion { get; set; }
 
     /// <summary>
-    /// SQL Server engine edition from SERVERPROPERTY('EngineEdition').
-    /// 1=Personal, 2=Standard, 3=Enterprise, 4=Express, 5=Azure SQL DB, 8=Azure MI.
-    /// Used for gating collectors that are incompatible with Azure platforms.
+    /// SERVERPROPERTY('EngineEdition'): 1=Personal, 2=Standard, 3=Enterprise, 4=Express, 5=Azure SQL DB, 8=Azure MI.
+    /// Gates collectors that are incompatible with Azure platforms.
     /// </summary>
     public int SqlEngineEdition { get; set; }
 
@@ -98,9 +91,8 @@ public class ServerConnectionStatus
     public bool IsAwsRds { get; set; }
 
     /// <summary>
-    /// Whether this server is an AWS RDS instance on the Web or Express edition (#6893), where RDS refuses every Extended Events
-    /// session create. Set by the connection check from <c>SERVERPROPERTY('Edition')</c> together with <see cref="IsAwsRds"/>,
-    /// because EngineEdition is 2 for both Web and Standard.
+    /// Whether this server is an AWS RDS instance on the Web or Express edition (#6893), where RDS refuses every Extended
+    /// Events session create. Set from <c>SERVERPROPERTY('Edition')</c> because EngineEdition is 2 for both Web and Standard.
     /// </summary>
     public bool IsAwsRdsWebOrExpress { get; set; }
 
@@ -184,11 +176,6 @@ public class ServerConnectionStatus
         }
     }
 
-    /// <summary>
-    /// Gets the status duration display.
-    /// For online: "Online since [server start time]"
-    /// For offline: Just "Offline"
-    /// </summary>
     public string StatusDurationDisplay
     {
         get

@@ -10,10 +10,8 @@ namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
 /// Server-level facts an analyzer rule can use alongside a parsed plan (#4530/#4535/#4597). Ported from
-/// erikdarlingdata/PerformanceStudio dev (85492a1) <c>src/PlanViewer.Core/Models/ServerMetadata.cs:5-37</c>.
-/// <see cref="Database"/> is PS's <c>DatabaseMetadata</c> shape verbatim; PM's readers (#4597) fill the
-/// members the store already carries for a database (name, compat level, collation, RCSI, stats options,
-/// parameterization) and leave the rest at PS's defaults — see <see cref="DatabaseMetadata"/>.
+/// erikdarlingdata/PerformanceStudio dev (85492a1). PM's readers fill the <see cref="Database"/> members
+/// the store carries and leave the rest at PS's defaults (see <see cref="DatabaseMetadata"/>).
 /// </summary>
 public class ServerMetadata
 {
@@ -63,15 +61,10 @@ public class ServerMetadata
 }
 
 /// <summary>
-/// The plan's database. Ported from PS's <c>DatabaseMetadata</c> verbatim (names, members, defaults).
-/// PM's readers (#4597) fill <c>Name</c>, <c>CompatibilityLevel</c>, <c>CollationName</c>,
-/// <c>IsReadCommittedSnapshotOn</c>, <c>IsAutoCreateStatsOn</c>, <c>IsAutoUpdateStatsOn</c>,
-/// <c>IsAutoUpdateStatsAsyncOn</c> and <c>IsParameterizationForced</c> from <c>database_config</c>, which
-/// carries all of them with matching types. <c>SnapshotIsolationState</c> stays at PS's default 0: PS reads
-/// it as the raw <c>sys.databases</c> tinyint, but PM's collector stores it as the engine's text
-/// description (<c>OFF</c>/<c>ON</c>/<c>SNAPSHOT</c>), so filling it needs a name-to-code mapping this port
-/// doesn't add. <c>NonDefaultScopedConfigs</c> stays empty: PM has no per-database
-/// <c>database_scoped_configurations</c> store table today.
+/// The plan's database, ported from PS's <c>DatabaseMetadata</c>. PM's readers (#4597) fill the members
+/// <c>database_config</c> carries. <c>SnapshotIsolationState</c> stays 0: PS reads the raw tinyint but
+/// PM stores the engine's text (<c>OFF</c>/<c>ON</c>/<c>SNAPSHOT</c>). <c>NonDefaultScopedConfigs</c> stays
+/// empty because the store has no per-database scoped configuration table.
 /// </summary>
 public class DatabaseMetadata
 {
@@ -98,9 +91,8 @@ public class DatabaseMetadata
 }
 
 /// <summary>
-/// One non-default <c>sys.database_scoped_configurations</c> row. Ported from PS verbatim; PM has no
-/// store reader that fills this today (#4597), so <see cref="DatabaseMetadata.NonDefaultScopedConfigs"/>
-/// is always empty.
+/// One non-default <c>sys.database_scoped_configurations</c> row, ported from PS. Nothing fills it
+/// (#4597), so <see cref="DatabaseMetadata.NonDefaultScopedConfigs"/> is always empty.
 /// </summary>
 public class ScopedConfigItem
 {
