@@ -408,7 +408,7 @@ public sealed class DarlingMcpPgAutovacuumTools
                 kind = i.Kind,
                 scope = i.Scope,
                 database_name = i.Database,
-                @object = i.Object,
+                target = i.Target,
                 summary = i.Summary,
                 sql = i.Sql,
                 basis = i.Basis,

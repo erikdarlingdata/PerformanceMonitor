@@ -91,7 +91,7 @@ public static class PgVacuumRecommendations
     /// <param name="Basis">Where the numbers came from.</param>
     /// <param name="Numbers">The figures the recommendation used.</param>
     public sealed record Recommendation(
-        string Kind, string Scope, string? Database, string? Object, string Summary, string? Sql, string Basis,
+        string Kind, string Scope, string? Database, string? Target, string Summary, string? Sql, string Basis,
         IReadOnlyDictionary<string, double> Numbers);
 
     /// <param name="ProgressCollected">False when the worker progress samples are not stored: the index phase flag is then left out.</param>
@@ -116,7 +116,7 @@ public static class PgVacuumRecommendations
         foreach (var w in wraparound)
         {
             var item = ForWraparound(w);
-            if (item is not null && frozen.Add(item.Database + "|" + item.Object))
+            if (item is not null && frozen.Add(item.Database + "|" + item.Target))
                 items.Add(item);
         }
 

@@ -152,7 +152,7 @@ public sealed class PgVacuumRecommendationsTests
         var result = Build(indexPhase: [dominated, balanced, tooFew]);
         var item = Assert.Single(result.Items);
         Assert.Equal("index_phase", item.Kind);
-        Assert.Equal("public.orders", item.Object);
+        Assert.Equal("public.orders", item.Target);
         Assert.Contains("get_pg_index_usage", item.Summary, StringComparison.Ordinal);
         Assert.True(result.ProgressCollected);
 
