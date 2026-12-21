@@ -993,6 +993,36 @@ public sealed class ViewerPostgresTabsTests
     }
 
     /// <summary>
+    /// #12469: the Full Page Images row drops its checkpoint_timeout reading when its value is blank (#12451), so the stock caption leaves out the
+    /// full-page images sentence for that row as well. A row that carries a value keeps the sentence, and an Aurora caption never has it.
+    /// </summary>
+    [Fact]
+    public void TheWriteStatsCaption_OfAStockServerBelow14_WithNoWalValues_LeavesOutTheFullPageImagesSentence()
+    {
+        var noWal = WriteStats(restarted: false) with
+        {
+            WalRecords = null, WalFpi = null, WalBytes = null, WalBuffersFull = null, WalWrite = null, WalSync = null, WalWriteTimeMs = null, WalSyncTimeMs = null,
+        };
+        var withWal = WriteStats(restarted: false);
+
+        var blankRow = Assert.Single(PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.Postgres, postgresMajor: 12), r => r.Group == "WAL" && r.Metric == "Full Page Images");
+        Assert.Equal(PgDisplay.NotApplicableText, blankRow.Value);
+
+        var blank = PgDisplay.WriteStatsCaption(MonitoredEngineKind.Postgres, noWal.WalFpi is null);
+        var stated = PgDisplay.WriteStatsCaption(MonitoredEngineKind.Postgres, withWal.WalFpi is null);
+
+        Assert.DoesNotContain("full-page images", blank, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("full-page images", stated, StringComparison.OrdinalIgnoreCase);
+
+        /* The rest of the caption stays: the max_wal_size signal and the sentence about a blank value. */
+        Assert.Contains("max_wal_size", blank, StringComparison.Ordinal);
+        Assert.Contains("not zero", blank, StringComparison.Ordinal);
+
+        Assert.Equal(PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres, fullPageImagesBlank: false), PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres, fullPageImagesBlank: true));
+        Assert.DoesNotContain("full-page images", PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// #12169: on Aurora the Timed, Requested and Sync Time rows make no write, volume or storage claim, and every WAL row
     /// says that Aurora has no pg_stat_wal, so each says something other than the stock row does. Every other row reads
     /// the same on both engines. A stock server, an unrecognised engine kind and a call that names no engine all get the stock rows.

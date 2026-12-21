@@ -1778,7 +1778,7 @@ public partial class ViewerServerTab
               + "which would show zeroes."
             : (row.ResetDuringWindow
                 ? PgDisplay.WriteStatsResetCaption(_server.EngineKind)
-                : PgDisplay.WriteStatsCaption(_server.EngineKind))
+                : PgDisplay.WriteStatsCaption(_server.EngineKind, row.WalFpi is null))
               + (row.PostmasterRestartedDuringWindow
                   /* #3955: a restart leaves the reset stamps alone, so it needs its own sentence. */
                   ? " " + PgDisplay.WriteStatsRestartCaption(_server.EngineKind)

@@ -165,9 +165,11 @@ public sealed class PgWriteStatsWalAvailabilityTests
         var replies = await ReadWithRestartAsync(
             new Target("stock16", MonitoredEngineKind.Postgres, 16),
             new Target("stock16reset", MonitoredEngineKind.Postgres, 16, CheckpointerReset: true),
-            new Target("stock16walreset", MonitoredEngineKind.Postgres, 16, WithWal: true, CheckpointerReset: true));
+            new Target("stock16walreset", MonitoredEngineKind.Postgres, 16, WithWal: true, CheckpointerReset: true),
+            new Target("aurora16", MonitoredEngineKind.AuroraPostgres, 16),
+            new Target("aurora16reset", MonitoredEngineKind.AuroraPostgres, 16, CheckpointerReset: true));
 
-        foreach (var name in new[] { "stock16", "stock16reset", "stock16walreset" })
+        foreach (var name in new[] { "stock16", "stock16reset", "stock16walreset", "aurora16", "aurora16reset" })
         {
             Assert.True(replies[name].GetProperty("postmaster_restarted").GetBoolean(), name);
         }
@@ -175,14 +177,48 @@ public sealed class PgWriteStatsWalAvailabilityTests
         Assert.NotEqual(JsonValueKind.Null, replies["stock16"].GetProperty("checkpoints_timed").ValueKind);
         Assert.Equal(JsonValueKind.Null, replies["stock16reset"].GetProperty("checkpoints_timed").ValueKind);
         Assert.Equal(JsonValueKind.Null, replies["stock16walreset"].GetProperty("checkpoints_timed").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, replies["aurora16"].GetProperty("checkpoints_timed").ValueKind);
+        Assert.Equal(JsonValueKind.Null, replies["aurora16reset"].GetProperty("checkpoints_timed").ValueKind);
 
         /* The sentence that states the timed count is the last one of the note of the target that carries it. */
         var timedStated = LastSentenceOf(NoteOf(replies["stock16"]));
         Assert.DoesNotContain(timedStated, NoteOf(replies["stock16reset"]), StringComparison.Ordinal);
         Assert.DoesNotContain(timedStated, NoteOf(replies["stock16walreset"]), StringComparison.Ordinal);
 
+        /* An Aurora target states the timed count while its row carries it, and not once a checkpointer reset has blanked it. */
+        Assert.Contains(timedStated, NoteOf(replies["aurora16"]), StringComparison.Ordinal);
+        Assert.DoesNotContain(timedStated, NoteOf(replies["aurora16reset"]), StringComparison.Ordinal);
+
         /* The WAL figures are still stated for the target that carries them, so its note ends on a sentence the one without them does not. */
         Assert.NotEqual(LastSentenceOf(NoteOf(replies["stock16reset"])), LastSentenceOf(NoteOf(replies["stock16walreset"])));
+    }
+
+    [Fact]
+    public async Task ARestartNote_WithWalFiguresAndABlankTimedCount_StatesTheWalFiguresAndNoTimedCount_AgainstDevPostgres()
+    {
+        var replies = await ReadWithRestartAsync(
+            new Target("stock16walreset", MonitoredEngineKind.Postgres, 16, WithWal: true, CheckpointerReset: true),
+            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true),
+            new Target("stock16reset", MonitoredEngineKind.Postgres, 16, CheckpointerReset: true));
+
+        foreach (var name in new[] { "stock16walreset", "stock16wal", "stock16reset" })
+        {
+            Assert.True(replies[name].GetProperty("postmaster_restarted").GetBoolean(), name);
+        }
+
+        Assert.Equal(JsonValueKind.Null, replies["stock16walreset"].GetProperty("checkpoints_timed").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, replies["stock16walreset"].GetProperty("wal_bytes").ValueKind);
+
+        /* The row carries WAL figures and no timed count, so the note states the first and not the second. */
+        var note = NoteOf(replies["stock16walreset"]);
+        Assert.Contains("WAL figures", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("timed count", note, StringComparison.Ordinal);
+
+        /* The same phrases follow the figures on the other rows: both carried, and neither carried. */
+        Assert.Contains("WAL figures", NoteOf(replies["stock16wal"]), StringComparison.Ordinal);
+        Assert.Contains("timed count", NoteOf(replies["stock16wal"]), StringComparison.Ordinal);
+        Assert.DoesNotContain("WAL figures", NoteOf(replies["stock16reset"]), StringComparison.Ordinal);
+        Assert.DoesNotContain("timed count", NoteOf(replies["stock16reset"]), StringComparison.Ordinal);
     }
 
     [Fact]

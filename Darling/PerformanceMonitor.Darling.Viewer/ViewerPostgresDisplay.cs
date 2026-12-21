@@ -1611,15 +1611,16 @@ internal static class PgDisplay
     /// The write stats panel's caption when nothing was reset (#12169). A stock PostgreSQL server reads requested against timed checkpoints
     /// as the max_wal_size signal. An Aurora server's checkpointer counters tick on a clock and carry no buffers, so its caption says that
     /// (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, the sentence the MCP tool also serves) and drops the two checkpoint-tuning sentences.
-    /// An unknown engine kind reads as stock.
+    /// An unknown engine kind reads as stock. <paramref name="fullPageImagesBlank"/> (the Full Page Images row has no value, #12469) leaves out the
+    /// full-page images sentence, which is a claim about a value the row does not carry.
     /// </summary>
-    internal static string WriteStatsCaption(string? engineKind) =>
+    internal static string WriteStatsCaption(string? engineKind, bool fullPageImagesBlank = false) =>
         "Change across the window, not the counters' cumulative levels. "
         + (MonitoredEngineKind.IsAurora(engineKind)
             ? PgWriteStatsText.AuroraCheckpointNote
               + " A blank value is a metric this server does not expose, which is not zero: Aurora does not implement pg_stat_wal, so every WAL figure is blank."
-            : "Requested checkpoints climbing against timed ones is the max_wal_size-too-small signal; full-page images "
-              + "spiking right after each checkpoint points at checkpoint_timeout instead."
+            : "Requested checkpoints climbing against timed ones is the max_wal_size-too-small signal"
+              + (fullPageImagesBlank ? "." : "; full-page images spiking right after each checkpoint points at checkpoint_timeout instead.")
               + " A blank value is a metric this PostgreSQL version does not expose, which is not zero.");
 
     /// <summary>

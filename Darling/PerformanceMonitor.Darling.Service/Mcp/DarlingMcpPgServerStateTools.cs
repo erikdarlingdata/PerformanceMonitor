@@ -57,9 +57,6 @@ public sealed class DarlingMcpPgServerStateTools
     /// </summary>
     private const int BuffersBackendRemovedInMajor = 17;
 
-    /// <summary>The major that added <c>pg_stat_wal</c>; a server below it has no WAL view, so every <c>wal_*</c> column is NULL (#12416).</summary>
-    private const int WalViewFirstMajor = PgWriteStatsText.WalViewFirstMajor;
-
     [ReadsLatestSnapshot(LatestSnapshotShape.SearchBound)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_buffer_usage"), Description("Gets what is actually resident in the PostgreSQL shared buffer pool, per relation, from the pg_buffercache extension: how many buffers each table or index occupies, how many of those are dirty, and the average usage count that PostgreSQL's clock-sweep eviction reads. This answers which objects the cache is actually spent on, which is a different question from which objects are read most - a small hot table and a large one scanned once can produce similar read counts and completely different residency. High dirty counts concentrated in one relation point at write pressure. Note that scanning pg_buffercache takes a lock on the buffer mapping, so the collector runs it sparingly. LATEST IS A TIME: this is the newest buffer pool snapshot in the search span, captured_at is when it was taken and age_seconds is how old it is at the window end. Not a window of snapshots. Each relation carries buffer_bytes (buffers x 8192, exact) beside the rounded buffer_mb.")]
@@ -912,14 +909,14 @@ public sealed class DarlingMcpPgServerStateTools
                            + "which statement is generating WAL is still answerable. The "
                            + "background-writer figures above are collected, and checkpoint_note says what the checkpoint figures mean."
                          : walAbsentBelowView
-                             ? $" The wal_* columns are NULL because pg_stat_wal was added in PostgreSQL {WalViewFirstMajor} and this server runs {postgresMajor}, "
+                             ? " The wal_* columns are NULL because " + PgWriteStatsText.WalBelowViewClause(postgresMajor) + ", "
                                + "not because no WAL was written. wal_availability says so."
                              : walCarried
                                  ? " wal_fpi counts full-page images, which is why WAL volume spikes just after "
                                    + "each checkpoint."
                                  : string.Empty)
                      + (row.ResetDuringWindow
-                         ? " A statistics family was RESET inside this window, so its figures are NULL rather than "
+                         ? " At least one statistics family was RESET inside this window, so its figures are NULL rather than "
                            + "differenced across the reset. The figures this row carries cover the whole window."
                          : string.Empty)
                      + (row.PostmasterRestartedDuringWindow
