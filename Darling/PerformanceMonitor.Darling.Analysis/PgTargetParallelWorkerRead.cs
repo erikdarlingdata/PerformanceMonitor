@@ -19,15 +19,14 @@ public sealed partial class PgTargetFactCollector
 {
     /// <summary>
     /// #12134: the increase of <c>pg_database_stats.parallel_workers_to_launch</c> and <c>parallel_workers_launched</c> per database
-    /// over the window. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). The differencing is <see cref="PgTargetChecksumFailuresSql"/>'s:
-    /// per-series <c>LAG</c> over the filled rows only (<c>tup_returned IS NOT NULL</c>, because the collector fills the V367 and V386 counters on one
-    /// capture in fifteen and writes NULL on the rest) and the explicit reset as <c>ROW_NUMBER() &gt; 1 AND stats_reset IS DISTINCT FROM
-    /// LAG(stats_reset)</c>. An interval counts only when it is not a reset and both differences are present and not negative: a reset (which is
-    /// also what a crash restart looks like, because the discarded counters come back with a fresh <c>stats_reset</c>) and a counter that fell
-    /// are left out whole, never clamped, because a pair that restarted from zero and climbed past its old value would otherwise read as that
-    /// many workers. <c>pg_database_stats</c> carries no <c>postmaster_start_time</c>, and on PostgreSQL 18 a clean restart keeps the counters,
-    /// so those two guards are the whole of it. A pair that is NULL (PostgreSQL older than 18, or a row stored before V386) makes its
-    /// difference NULL and the interval is not counted, so <c>intervals</c> is 0 for it and nothing fires.
+    /// over the window. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). Differencing is
+    /// <see cref="PgTargetChecksumFailuresSql"/>'s: per-series <c>LAG</c> over filled rows only (<c>tup_returned IS NOT NULL</c>,
+    /// because the collector fills the V367 and V386 counters on one capture in fifteen) and the reset as
+    /// <c>ROW_NUMBER() &gt; 1 AND stats_reset IS DISTINCT FROM LAG(stats_reset)</c>. An interval counts only when it is not a reset
+    /// and both differences are present and not negative. A reset (also what a crash restart looks like) or a fallen counter is left
+    /// out whole, never clamped, because a pair that restarted from zero and climbed past its old value would read as that many
+    /// workers. <c>pg_database_stats</c> has no <c>postmaster_start_time</c> and PostgreSQL 18 keeps counters over a clean restart,
+    /// so those two guards are all there is. A NULL pair (below PostgreSQL 18, or rows stored before V386) is not counted.
     /// </summary>
     public const string PgTargetParallelWorkersSql = @"
 WITH differenced AS (
@@ -93,14 +92,12 @@ AND   c.role_name IS NULL
 AND   c.name IN ('max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather')";
 
     /// <summary>
-    /// #12134: <c>PG_PARALLEL_WORKER_STARVATION</c>, one fact for the server: <c>Value</c> the window's unlaunched share (planned minus launched, over planned,
-    /// summed over every database's usable intervals), <see cref="Fact.DatabaseName"/> the database with the most unlaunched workers (NULL when none, or
-    /// when that is the shared catalogs), and <c>workers_planned</c>, <c>workers_launched</c>, <c>workers_unlaunched</c>, <c>intervals</c>, <c>stats_reset_count</c>
-    /// (the intervals left out) and <c>window_hours</c> beside it. The current <c>max_parallel_workers</c>, <c>max_worker_processes</c> and
-    /// <c>max_parallel_workers_per_gather</c> ride along when the config snapshot has them, so the advice can name its own numbers. No fact when no usable interval
-    /// exists (no sample yet, PostgreSQL below 18, or every pair left out), when nothing was planned, or when every planned worker launched: a measured
-    /// zero share is not emitted, and an unmeasured one is never turned into a zero. Runs before the rate families' early returns because it needs two
-    /// samples, not observed seconds.
+    /// #12134: <c>PG_PARALLEL_WORKER_STARVATION</c>, one fact for the server: <c>Value</c> is the window's unlaunched share
+    /// (planned minus launched, over planned, over every database's usable intervals) and <see cref="Fact.DatabaseName"/> the
+    /// database with the most unlaunched workers (NULL when none, or the shared catalogs). The current <c>max_parallel_workers</c>,
+    /// <c>max_worker_processes</c> and <c>max_parallel_workers_per_gather</c> ride along so the advice can name its numbers. No fact
+    /// with no usable interval, nothing planned, or every planned worker launched: an unmeasured share is never a zero. Runs before
+    /// the rate families' early returns because it needs two samples, not observed seconds.
     /// </summary>
     private async Task AddParallelWorkerStarvationFactAsync(AnalysisContext context, List<Fact> facts)
     {
