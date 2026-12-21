@@ -65,14 +65,15 @@ internal sealed class PgPlanTreeCell
 /// </summary>
 internal sealed class PgPlanTreeWindow : Window
 {
-    internal PgPlanTreeWindow(string planJson)
+    internal PgPlanTreeWindow(string planJson, bool estimated = false)
     {
         /* DarkGrid and DarkGridRow live in ViewerDarkTheme.xaml, which a code-built window never merges on its own: without this, FindResource
            throws when the window builds its grid, and the Viewer goes down with it (#12326). PgQueryDetailWindow does the same in XAML. */
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/ViewerDarkTheme.xaml") });
         Resources.Add("NumericCell", new Style(typeof(TextBlock)) { Setters = { new Setter(TextBlock.TextAlignmentProperty, TextAlignment.Right) } });
 
-        Title = "PostgreSQL plan";
+        /* #12361: an estimated plan says so in the title, where the tree's missing actual figures would otherwise read as a plan that never ran. */
+        Title = PlanTitle(estimated);
         Width = 1250;
         Height = 650;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -177,10 +178,14 @@ internal sealed class PgPlanTreeWindow : Window
     private static DataGridTextColumn Column(string header, string path, DataGridLength width, Style? style) =>
         new() { Header = header, Binding = new Binding(path), Width = width, MinWidth = 60, ElementStyle = style };
 
+    /// <summary>#12361: the window title, with "Estimated" beside a plan from EXPLAIN (GENERIC_PLAN).</summary>
+    internal static string PlanTitle(bool estimated) =>
+        estimated ? "PostgreSQL plan - Estimated (EXPLAIN GENERIC_PLAN: no actual rows, timings or buffers)" : "PostgreSQL plan";
+
     /// <summary>The window for a captured plan row, owned by the window that holds the grid.</summary>
-    internal static void Open(Window? owner, string planJson)
+    internal static void Open(Window? owner, string planJson, bool estimated = false)
     {
-        var window = new PgPlanTreeWindow(planJson);
+        var window = new PgPlanTreeWindow(planJson, estimated);
         if (owner != null)
             window.Owner = owner;
         window.Show();

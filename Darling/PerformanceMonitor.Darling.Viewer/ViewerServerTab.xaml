@@ -5338,6 +5338,8 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="170"/>
                                     <DataGridTextColumn Header="Top Node" Binding="{Binding TopNodeType}" Width="150"/>
+                                    <!-- #12361: Estimated is a plan from EXPLAIN (GENERIC_PLAN): no actual rows, timings or buffers, no duration. -->
+                                    <DataGridTextColumn Header="Source" Binding="{Binding PlanSourceText}" Width="85"/>
                                     <DataGridTextColumn Header="Nodes" Binding="{Binding NodeCount}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                                     <!-- Ranked by total: a plan that takes 40ms constantly costs more than
                                          one that took 900ms once, which is usually a cold cache. -->

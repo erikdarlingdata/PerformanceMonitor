@@ -172,6 +172,8 @@ export function buildPgQueryBody(d, deps) {
           [
             { label: "Plan hash", mono: true, cell: (r) => document.createTextNode(text(r.plan_hash)) },
             { label: "Top node", cell: (r) => document.createTextNode(text(r.top_node_type)) },
+            /* #12361: Estimated is a plan from EXPLAIN (GENERIC_PLAN), with no actual rows or timings. */
+            { label: "Source", cell: (r) => document.createTextNode(r.plan_source === "generic" ? "Estimated" : "Actual") },
             { label: "Nodes", cell: (r) => document.createTextNode(num(r.node_count, fmtInt)) },
             { label: "Captures", cell: (r) => document.createTextNode(num(r.captures, fmtInt)) },
             { label: "Avg", cell: (r) => document.createTextNode(num(r.avg_duration_ms, fmtMs)) },

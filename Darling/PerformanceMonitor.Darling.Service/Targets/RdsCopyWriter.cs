@@ -40,7 +40,9 @@ internal static class RdsCopyWriter
         string storedFrom,
         CancellationToken cancellationToken,
         string? trailingDoubleColumn = null,
-        Func<TRow, double?>? trailingDouble = null)
+        Func<TRow, double?>? trailingDouble = null,
+        string? trailingTextColumn = null,
+        Func<TRow, string>? trailingText = null)
     {
         /* Naive UTC, the store's convention for every collector timestamp: the columns are `timestamp`
            without a zone, and letting Kind=Utc through makes Npgsql infer timestamptz and shift the value
@@ -71,7 +73,7 @@ internal static class RdsCopyWriter
         try
         {
             using (var importer = await connection.BeginBinaryImportAsync(
-                CopyCommand(definition, trailingDoubleColumn), startDeadline.Token))
+                CopyCommand(definition, trailingDoubleColumn ?? trailingTextColumn), startDeadline.Token))
             {
                 copyPhase = StoreCopyPhase.Data;
 
@@ -112,6 +114,12 @@ internal static class RdsCopyWriter
                         {
                             await importer.WriteNullAsync(cancellationToken);
                         }
+                    }
+
+                    /* #12361: the estimated plans name plan_source here, so the payload (and every auto_explain row) keeps the column's default. */
+                    if (trailingTextColumn is not null)
+                    {
+                        await importer.WriteAsync(trailingText!(row), NpgsqlTypes.NpgsqlDbType.Text, cancellationToken);
                     }
 
                     written++;

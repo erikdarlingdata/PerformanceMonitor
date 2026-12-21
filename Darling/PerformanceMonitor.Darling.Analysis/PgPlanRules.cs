@@ -84,9 +84,14 @@ internal static class PgPlanRules
 
     private const string NeedsActuals = "Actual Rows and Actual Loops (auto_explain.log_analyze = on)";
 
+    /// <summary>#12361: why a rule that reads measured values is skipped on an estimated plan.</summary>
+    private const string NeedsExecutedPlan = "an executed plan: this one is an estimate (EXPLAIN GENERIC_PLAN), with no actual rows, timings or buffers";
+
     /// <param name="plan">One parsed plan.</param>
     /// <param name="captureDurationMs">The capture's <c>duration_ms</c>: auto_explain JSON has no <c>Execution Time</c>, so the JIT share divides by this. Null for a plan the caller supplied.</param>
-    public static PgPlanAnalysis Analyze(PgPlan plan, double? captureDurationMs)
+    /// <param name="estimated">#12361: the plan is an estimate (<c>plan_source</c> generic, from <c>EXPLAIN (GENERIC_PLAN)</c>). Every rule that reads actual rows, loops,
+    /// timings, buffers or the statement duration (PGP01 to PGP06) is listed in <see cref="PgPlanAnalysis.Skipped"/> instead of running, and PGP07 runs on cost and estimated rows alone.</param>
+    public static PgPlanAnalysis Analyze(PgPlan plan, double? captureDurationMs, bool estimated = false)
     {
         ArgumentNullException.ThrowIfNull(plan);
 
@@ -94,14 +99,24 @@ internal static class PgPlanRules
         var findings = new List<PgPlanFinding>();
         var skipped = new List<PgPlanRuleSkip>();
 
-        MisestimateIntoNestedLoop(nodes, findings, skipped);
-        Spill(nodes, findings, skipped);
-        LossyBitmap(nodes, findings, skipped);
-        FilteredOutIndexScan(nodes, findings, skipped);
-        WorkersShort(nodes, findings, skipped);
+        if (estimated)
+        {
+            foreach (var rule in new[] { RuleMisestimateIntoNestedLoop, RuleSpill, RuleLossyBitmap, RuleFilteredOutIndexScan, RuleWorkersShort, RuleJitShare })
+                skipped.Add(new PgPlanRuleSkip(rule, NeedsExecutedPlan));
+        }
+        else
+        {
+            MisestimateIntoNestedLoop(nodes, findings, skipped);
+            Spill(nodes, findings, skipped);
+            LossyBitmap(nodes, findings, skipped);
+            FilteredOutIndexScan(nodes, findings, skipped);
+            WorkersShort(nodes, findings, skipped);
+        }
+
         var duration = captureDurationMs is > 0 ? captureDurationMs : plan.ExecutionTimeMs is > 0 ? plan.ExecutionTimeMs + (plan.PlanningTimeMs ?? 0) : null;
-        JitShare(plan, duration, findings, skipped);
-        InnerSeqScan(nodes, findings);
+        if (!estimated)
+            JitShare(plan, duration, findings, skipped);
+        InnerSeqScan(nodes, findings, estimated);
 
         var share = plan.Jit?.TotalTimeMs is { } jitMs && duration is { } d ? jitMs / d : (double?)null;
         var evidence = new PgPlanEvidence(
@@ -323,7 +338,7 @@ internal static class PgPlanRules
     }
 
     /* PGP07: a Seq Scan the Nested Loop runs once per outer row. Cost-only, so it also runs on a plan that was never analyzed. */
-    private static void InnerSeqScan(List<PgPlanNode> nodes, List<PgPlanFinding> findings)
+    private static void InnerSeqScan(List<PgPlanNode> nodes, List<PgPlanFinding> findings, bool estimatedPlan)
     {
         foreach (var node in nodes)
         {
@@ -334,7 +349,7 @@ internal static class PgPlanRules
 
             double loops;
             string basis;
-            if (node.ActualLoops is { } measured)
+            if (!estimatedPlan && node.ActualLoops is { } measured)
             {
                 loops = measured;
                 basis = "measured";
@@ -351,7 +366,7 @@ internal static class PgPlanRules
             if (loops < InnerSeqScanMinLoops)
                 continue;
 
-            var time = node.TotalTimeMs;
+            var time = estimatedPlan ? null : node.TotalTimeMs;
             var severity = time is { } t && t >= InnerSeqScanCriticalMs ? PlanWarningSeverity.Critical : PlanWarningSeverity.Warning;
             var timing = time is { } total ? $" for {N(total)} ms over every loop" : "";
             findings.Add(Finding(

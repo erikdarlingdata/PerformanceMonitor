@@ -246,7 +246,10 @@ public sealed class DarlingMcpPgPlanTools
                     new { reason = "plan_not_json" });
             }
 
-            return BuildAnalysisJson(resolved.DisplayName, capture.QueryId, capture.PlanHash, capture.CollectionTime, captured, PgPlanRules.Analyze(captured, capture.DurationMs), "captured");
+            var estimatedCapture = capture.PlanSource == PgPlanCaptureSource.Generic;
+            return BuildAnalysisJson(
+                resolved.DisplayName, capture.QueryId, capture.PlanHash, capture.CollectionTime, captured,
+                PgPlanRules.Analyze(captured, capture.DurationMs, estimatedCapture), "captured", capture.PlanSource);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -263,7 +266,8 @@ public sealed class DarlingMcpPgPlanTools
 
     /// <summary>The wire shape of one analysis, split out so it is asserted without a store (the <c>BuildPlansJson</c> pattern).</summary>
     internal static string BuildAnalysisJson(
-        string serverName, long? queryId, string? planHash, DateTime? capturedAt, PgPlan plan, PgPlanAnalysis analysis, string source)
+        string serverName, long? queryId, string? planHash, DateTime? capturedAt, PgPlan plan, PgPlanAnalysis analysis, string source,
+        string planSource = PgPlanCaptureSource.AutoExplain)
     {
         static double? R(double? v) => McpHelpers.RoundTo(v, 6);
 
@@ -294,6 +298,9 @@ public sealed class DarlingMcpPgPlanTools
             query_id = queryId?.ToString(CultureInfo.InvariantCulture),
             plan_hash = planHash,
             captured_at = capturedAt is { } at ? McpHelpers.FormatUtcInstant(at) : null,
+            /* #12361: generic is an estimated plan, so its measured rules are in rules_skipped and its evidence holds no actuals. */
+            plan_source = planSource,
+            plan_note = PlanSourceNote(planSource),
             evidence = new
             {
                 actuals = new { present = evidence.NodesWithActuals > 0, nodes = evidence.Nodes, nodes_with_actuals = evidence.NodesWithActuals },
@@ -416,7 +423,9 @@ public sealed class DarlingMcpPgPlanTools
                 captures.Add(capture);
             }
 
-            var comparison = PgPlanCompare.Compare(captures[0].PlanJson, captures[1].PlanJson, captures[0].DurationMs, captures[1].DurationMs);
+            var comparison = PgPlanCompare.Compare(
+                captures[0].PlanJson, captures[1].PlanJson, captures[0].DurationMs, captures[1].DurationMs,
+                captures[0].PlanSource == PgPlanCaptureSource.Generic, captures[1].PlanSource == PgPlanCaptureSource.Generic);
             if (comparison == null)
             {
                 return McpHelpers.Status(
@@ -501,6 +510,10 @@ public sealed class DarlingMcpPgPlanTools
             plan_hash_b = captureB.PlanHash,
             captured_at_a = McpHelpers.FormatUtcInstant(captureA.CollectionTime),
             captured_at_b = McpHelpers.FormatUtcInstant(captureB.CollectionTime),
+            /* #12361: an estimated side has no actual rows, timings or buffers, so a compare of estimated against actual says which side is which. */
+            plan_source_a = captureA.PlanSource,
+            plan_source_b = captureB.PlanSource,
+            plan_note = comparison.EstimateNote,
             counts = new { same = comparison.Same, changed = comparison.Changed, added = comparison.Added, removed = comparison.Removed },
             planning_ms = Figure(comparison.PlanningMs),
             execution_ms = Figure(comparison.ExecutionMs),
@@ -572,7 +585,11 @@ public sealed class DarlingMcpPgPlanTools
                 captured_at = McpHelpers.FormatUtcInstant(newestReading),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(newestReading, windowEnd),
             };
-            return BuildReadinessJson(resolved.DisplayName, hours_back, rows, limit, stamp.captured_at, stamp.age_seconds);
+            var (postgresMajor, _) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
+            var lastGeneric = await DarlingPgPlanCaptureReadinessReader.GetLastGenericPlanTimeAsync(postgres, resolved.ServerId, cancellationToken);
+            var estimatedEnabled = await DarlingPgPlanCaptureReadinessReader.GetEstimatedPlansEnabledAsync(postgres, resolved.ServerId, cancellationToken);
+            return BuildReadinessJson(
+                resolved.DisplayName, hours_back, rows, limit, stamp.captured_at, stamp.age_seconds, EstimatedPlansStatus(postgresMajor, lastGeneric, estimatedEnabled));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -637,7 +654,8 @@ public sealed class DarlingMcpPgPlanTools
         IReadOnlyList<DarlingPgPlanCaptureReadinessReader.PgPlanCaptureReadinessRow> fetched,
         int limit,
         string? capturedAt = null,
-        long? ageSeconds = null)
+        long? ageSeconds = null,
+        object? estimatedPlans = null)
     {
         /* #2629's lesson, applied to a read whose row count is small enough to make it look unnecessary: a
            summary taken over a CAPPED result describes the page and reads as a fact about the server. The
@@ -686,6 +704,8 @@ public sealed class DarlingMcpPgPlanTools
                to avoid. The unsatisfied facets are NAMED instead. */
             unsatisfied_facets = truncated ? null : unsatisfied,
             engine_limited_facets = truncated ? null : engineLimited,
+            /* #12361: whether the service plans the top statements with EXPLAIN (GENERIC_PLAN) beside the log, and when it last stored one. Null for a caller that has none. */
+            estimated_plans = estimatedPlans,
             note = "Every facet is reported, satisfied or not, in CAUSAL order rather than alphabetically: "
                  + "fix them in the order they are listed. detail carries the remedy for the state that "
                  + "facet is actually in, including, on Aurora/RDS, whether the change needs a custom "
@@ -693,13 +713,37 @@ public sealed class DarlingMcpPgPlanTools
                  + "and never a claim that a plan was captured; get_pg_plans is that read. A facet with engine_limit true is a limit "
                  + "of the engine (plan_attribution on Aurora before PostgreSQL 14, where log_line_prefix cannot carry %Q and the csvlog has no query id), "
                  + "not a setting to change: it is listed in engine_limited_facets and left out of unsatisfied_facets. On Aurora PostgreSQL 14 or later "
-                 + "it is an ordinary unmet facet and its detail says to set log_destination to csvlog."
+                 + "it is an ordinary unmet facet and its detail says to set log_destination to csvlog. estimated_plans says whether the service also "
+                 + "stores estimated plans (EXPLAIN GENERIC_PLAN, PostgreSQL 16 or later) for the top statements that have no captured plan: offered, the "
+                 + "reason when not, and last_planned_at."
                  + (truncated
                      ? " TRUNCATED at the row limit, so unsatisfied_facets is WITHHELD: naming them from a "
                        + "capped result would describe this page rather than the server. Raise the limit."
                      : string.Empty),
             facets,
         }, McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// #12361: the <c>estimated_plans</c> object of the readiness read. Estimated plans need EXPLAIN (GENERIC_PLAN), which PostgreSQL 16 added, so
+    /// below 16 they are not offered and the reason says why. On 16 or later they are offered only where the server's <c>estimated_plans</c> switch is on
+    /// (off by default, and the reason names the set_server_action switch). <c>last_planned_at</c> is the newest stored estimated plan, null when none was stored.
+    /// A server whose version is not stored is not claimed to offer them.
+    /// </summary>
+    internal static object EstimatedPlansStatus(int? postgresMajorVersion, DateTime? lastPlannedAtUtc, bool enabled)
+    {
+        var major = postgresMajorVersion ?? 0;
+        var offered = major >= 16 && enabled;
+        return new
+        {
+            offered,
+            reason = major >= 16
+                ? (enabled ? null : "off (opt-in per server: set_server_action estimated_plans)")
+                : major > 0
+                    ? "estimated plans need PostgreSQL 16 (EXPLAIN GENERIC_PLAN)"
+                    : "the server's PostgreSQL version is not known yet",
+            last_planned_at = lastPlannedAtUtc is { } at ? McpHelpers.FormatUtcInstant(at) : null,
+        };
     }
 
     /// <summary>
@@ -932,15 +976,19 @@ public sealed class DarlingMcpPgPlanTools
             query_text = fullText ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, DarlingMcpPgStatementTools.QueryTextPreviewLength),
             query_text_truncated = !fullText && r.QueryText != null && r.QueryText.Length > DarlingMcpPgStatementTools.QueryTextPreviewLength,
             plan_hash = r.PlanHash,
+            /* #12361: auto_explain is a plan the server ran, generic an estimate from EXPLAIN (GENERIC_PLAN). */
+            plan_source = r.PlanSource,
+            plan_note = PlanSourceNote(r.PlanSource),
             top_node_type = r.TopNodeType,
             node_count = r.NodeCount,
             /* CAPTURES, not executions. The collector reads an overlapping tail of the server log, so one
                execution can be seen twice; get_pg_top_queries.calls is the authority on how often a
                statement actually ran. Named so the difference is visible on the wire. */
             captures = r.Captures,
-            total_duration_ms = Math.Round(r.TotalDurationMs, 3),
-            max_duration_ms = Math.Round(r.MaxDurationMs, 3),
-            avg_duration_ms = Math.Round(r.AvgDurationMs, 3),
+            /* #12361: a generic row has no duration, so it shows none rather than 0 ms. */
+            total_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic || r.TotalDurationMs is not { } total ? (double?)null : Math.Round(total, 3),
+            max_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic || r.MaxDurationMs is not { } max ? (double?)null : Math.Round(max, 3),
+            avg_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic || r.AvgDurationMs is not { } avg ? (double?)null : Math.Round(avg, 3),
             last_seen = r.LastSeen,
             /* The plan itself, already redacted at collection. Emitted as parsed JSON rather than as a
                string so a consumer can walk the tree without a second parse. */
@@ -972,6 +1020,10 @@ public sealed class DarlingMcpPgPlanTools
             plans = result,
         }, McpHelpers.JsonOptions), notice);
     }
+
+    /// <summary>#12361: the note on a plan from <c>EXPLAIN (GENERIC_PLAN)</c>, or null for one the server ran.</summary>
+    internal static string? PlanSourceNote(string planSource) =>
+        planSource == PgPlanCaptureSource.Generic ? "estimated plan (EXPLAIN GENERIC_PLAN): no actual rows or timings" : null;
 
     /// <summary>
     /// Emits the stored plan as JSON when it parses and as a raw string when it does not, rather than

@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -104,6 +105,18 @@ public sealed class PgQueryPageBehaviourTests
         Assert.Equal(1, ok.GetProperty("plans").GetInt32());
         Assert.Equal(0, ok.GetProperty("strips").GetInt32());
         Assert.All(ok.GetProperty("tables").EnumerateArray().Skip(1), t => Assert.Equal(1, t.GetInt32()));
+    }
+
+    [Fact]
+    public void AnEstimatedShapeWithNoDurations_ShowsNoZeroMilliseconds()
+    {
+        var cells = Run("estimatedShape").GetProperty("rows").EnumerateArray()
+            .SelectMany(r => r.EnumerateArray().Select(c => c.GetString() ?? "")).ToList();
+
+        Assert.Contains("Estimated", cells);
+        Assert.Contains("G1", cells);
+        Assert.DoesNotContain(cells, c => c.Contains("0 ms", StringComparison.Ordinal) || c == "0");
+        Assert.Equal(2, cells.Count(c => c == "—"));
     }
 
     [Fact]

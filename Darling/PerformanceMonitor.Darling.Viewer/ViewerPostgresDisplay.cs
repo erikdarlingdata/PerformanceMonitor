@@ -3002,9 +3002,10 @@ internal static class PgDisplay
         public string StatementText { get; init; } = "";
         public string TopNodeType { get; init; } = "";
         public int NodeCount { get; init; }
-        public double TotalDurationMs { get; init; }
-        public double MaxDurationMs { get; init; }
-        public double AvgDurationMs { get; init; }
+        /// <summary>The three durations are null for a shape no execution measured (an estimated plan, #12364): the grid shows an empty cell, not 0.</summary>
+        public double? TotalDurationMs { get; init; }
+        public double? MaxDurationMs { get; init; }
+        public double? AvgDurationMs { get; init; }
         public long Captures { get; init; }
         public string PlanJson { get; init; } = "";
         /// <summary>#12275 part 3: the plan hash, which tells two plan shapes of one query id apart for the compare menu. Empty when the row has none.</summary>
@@ -3014,6 +3015,12 @@ internal static class PgDisplay
         public DateTime LastSeen { get; init; }
         /// <summary>#12352: the duration_ms of the capture <see cref="PlanJson"/> comes from, null when it stored none. The compare window passes it on, because auto_explain JSON has no Execution Time for the JIT share rule to divide by.</summary>
         public double? LatestDurationMs { get; init; }
+        /// <summary>#12361: <c>auto_explain</c> or <c>generic</c>, as the store holds it.</summary>
+        public string PlanSource { get; init; } = PgPlanCaptureSource.AutoExplain;
+        /// <summary>#12361: the plan is an estimate from EXPLAIN (GENERIC_PLAN): no actual rows, timings or buffers, and no duration. The grid, the plan tree and the compare label it.</summary>
+        public bool IsEstimated => PlanSource == PgPlanCaptureSource.Generic;
+        /// <summary>#12361: the grid's Source column, "Estimated" beside a generic plan and "Actual" beside one the server ran.</summary>
+        public string PlanSourceText => IsEstimated ? "Estimated" : "Actual";
     }
 
     internal static CapturedPlanRow CapturedPlan(DarlingPgPlanCaptureReader.PgPlanCaptureRow row) => new()
@@ -3023,14 +3030,15 @@ internal static class PgDisplay
         StatementText = row.QueryId == 0 ? "" : row.QueryText ?? "(statement text not captured yet)",
         TopNodeType = row.TopNodeType ?? "",
         NodeCount = row.NodeCount,
-        TotalDurationMs = Math.Round(row.TotalDurationMs, 1),
-        MaxDurationMs = Math.Round(row.MaxDurationMs, 1),
-        AvgDurationMs = Math.Round(row.AvgDurationMs, 1),
+        TotalDurationMs = row.TotalDurationMs is { } total ? Math.Round(total, 1) : null,
+        MaxDurationMs = row.MaxDurationMs is { } max ? Math.Round(max, 1) : null,
+        AvgDurationMs = row.AvgDurationMs is { } avg ? Math.Round(avg, 1) : null,
         Captures = row.Captures,
         PlanJson = row.PlanJson ?? "",
         PlanHash = row.PlanHash ?? "",
         FirstSeen = row.FirstSeen,
         LastSeen = row.LastSeen,
         LatestDurationMs = row.LatestDurationMs,
+        PlanSource = row.PlanSource,
     };
 }

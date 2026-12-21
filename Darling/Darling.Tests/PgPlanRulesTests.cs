@@ -331,6 +331,46 @@ public sealed class PgPlanRulesTests
     }
 
     [Fact]
+    public void AnEstimatedPlan_SkipsEveryRuleThatNeedsMeasuredValues_AndKeepsTheRuleThatRunsOnEstimates()
+    {
+        /* #12361: the same plan trips PGP01 with its actual rows. As an estimated (generic) plan the rule is skipped, never run on values the plan does not have. */
+        var plan = PgPlanParser.Parse(MisestimateIntoLoop)!;
+        Assert.Single(Fired(PgPlanRules.Analyze(plan, null), PgPlanRules.RuleMisestimateIntoNestedLoop));
+
+        var estimated = PgPlanRules.Analyze(plan, null, estimated: true);
+        Assert.Empty(Fired(estimated, PgPlanRules.RuleMisestimateIntoNestedLoop));
+        foreach (var rule in new[]
+        {
+            PgPlanRules.RuleMisestimateIntoNestedLoop, PgPlanRules.RuleSpill, PgPlanRules.RuleLossyBitmap,
+            PgPlanRules.RuleFilteredOutIndexScan, PgPlanRules.RuleWorkersShort, PgPlanRules.RuleJitShare,
+        })
+            Assert.True(Skipped(estimated, rule), rule);
+
+        /* PGP07 reads cost and estimated rows alone, so it still fires on an estimated plan, from the estimate and with no measured time. */
+        const string innerSeqScan = """
+            {"Plan":{"Node Type":"Nested Loop","Join Type":"Inner","Total Cost":9000.0,"Plan Rows":500,"Actual Rows":500,"Actual Loops":1,"Plans":[
+              {"Node Type":"Index Scan","Parent Relationship":"Outer","Relation Name":"orders","Total Cost":50.0,"Plan Rows":500},
+              {"Node Type":"Seq Scan","Parent Relationship":"Inner","Relation Name":"customers","Total Cost":1500.0,"Plan Rows":1,"Actual Loops":2,"Actual Total Time":5000.0}]}}
+            """;
+        var inner = PgPlanRules.Analyze(PgPlanParser.Parse(innerSeqScan)!, null, estimated: true);
+        var finding = Assert.Single(Fired(inner, PgPlanRules.RuleInnerSeqScan));
+        Assert.Contains("500 time(s) (estimated from the outer side)", finding.Message);
+        Assert.DoesNotContain("ms over every loop", finding.Message);
+    }
+
+    [Fact]
+    public void ACompareWithAnEstimatedSide_SaysSo()
+    {
+        var comparison = PgPlanCompare.Compare(MisestimateIntoLoop, MisestimateIntoLoop, null, null, estimatedA: true, estimatedB: false);
+
+        Assert.NotNull(comparison);
+        Assert.Contains("Plan A is an estimated plan", comparison.EstimateNote);
+        Assert.Empty(Fired(comparison.FindingsA, PgPlanRules.RuleMisestimateIntoNestedLoop));
+        Assert.Single(Fired(comparison.FindingsB, PgPlanRules.RuleMisestimateIntoNestedLoop));
+        Assert.Null(PgPlanCompare.Compare(MisestimateIntoLoop, MisestimateIntoLoop)!.EstimateNote);
+    }
+
+    [Fact]
     public void NotAPlan_ParsesToNull()
     {
         Assert.Null(PgPlanParser.Parse("Seq Scan on orders"));

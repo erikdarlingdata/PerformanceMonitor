@@ -344,6 +344,8 @@ export const PG_LOCK_STATS_COLUMNS = [
 export const PG_PLAN_COLUMNS = [
   { key: "queryid", label: "Query ID", mono: true, display: pgQueryIdText() },
   { key: "top_node_type", label: "Top Node" },
+  /* #12361: Estimated is a plan from EXPLAIN (GENERIC_PLAN): no actual rows, timings or buffers, and no duration. */
+  { key: "plan_source", label: "Source", render: (row) => document.createTextNode(row.plan_source === "generic" ? "Estimated" : "Actual") },
   { key: "node_count", label: "Nodes", format: "int" },
   { key: "total_duration_ms", label: "Total", format: "ms" },
   { key: "max_duration_ms", label: "Max", format: "ms" },

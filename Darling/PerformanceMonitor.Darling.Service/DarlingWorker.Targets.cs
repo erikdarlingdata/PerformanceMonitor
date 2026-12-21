@@ -4792,9 +4792,12 @@ LIMIT 1";
            branch they would simply never capture a plan - and would look like they had nothing to say
            rather than like they were on a different road. */
         ["pg_plan_capture"] = (r, s, ct) =>
-            s.Target.IsAurora || s.Target.IsAwsRds
-                ? r.IngestRdsPlansAsync(s, ct)
-                : r.RunAsync(PgPlanCaptureCollector.Instance, s, ct),
+            r.RunPlanCaptureWithEstimatedPlansAsync(
+                s,
+                () => s.Target.IsAurora || s.Target.IsAwsRds
+                    ? r.IngestRdsPlansAsync(s, ct)
+                    : r.RunAsync(PgPlanCaptureCollector.Instance, s, ct),
+                ct),
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),
         ["pg_replication_stats"] = (r, s, ct) => r.RunAsync(PgReplicationStatsCollector.Instance, s, ct),
         ["pg_standby_stats"] = (r, s, ct) => r.RunAsync(PgStandbyStatsCollector.Instance, s, ct),

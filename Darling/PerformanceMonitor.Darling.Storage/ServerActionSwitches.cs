@@ -96,6 +96,18 @@ LEFT JOIN collect.servers AS c ON c.server_id = s.server_id
 LEFT JOIN config.config_server_actions AS a ON a.server_id = s.server_id
 ORDER BY s.name, s.server_id";
 
+    /// <summary>#12361: whether one server's switch for one action is on. No row is off, as the gate reads it. One indexed read of the table's key.</summary>
+    public static async Task<bool> IsOnAsync(NpgsqlDataSource store, int serverId, string action, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+
+        await using var command = store.CreateCommand("SELECT enabled FROM config.config_server_actions WHERE server_id = $1 AND action = $2");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, action);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /* The registry holds the raw darling.json spelling ("pg", "aurora"), so the engine is read through the one parser the collectors use (#6269). */
     private static bool IsPostgres(string? engine) =>
         MonitoredEngineKind.ParseConfiguredEngine(engine) == CollectorTargetEngine.PostgreSql;
@@ -120,9 +132,9 @@ ORDER BY s.name, s.server_id";
             throw new ArgumentException("A switch change needs the name of who made it.", nameof(actor));
 
         var name = (action ?? string.Empty).Trim();
-        if (!ServerActionNames.All.Contains(name, StringComparer.Ordinal))
+        if (!ServerActionNames.Switchable.Contains(name, StringComparer.Ordinal))
         {
-            return Refused("unknown_action", $"'{Clip(name)}' is not a server action. The actions are {string.Join(", ", ServerActionNames.All)}.", null, null, null);
+            return Refused("unknown_action", $"'{Clip(name)}' is not a server action. The actions are {string.Join(", ", ServerActionNames.Switchable)}.", null, null, null);
         }
 
         await using var connection = await owner.OpenConnectionAsync(cancellationToken);

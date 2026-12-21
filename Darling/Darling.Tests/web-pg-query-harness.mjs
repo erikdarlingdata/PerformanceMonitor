@@ -131,6 +131,14 @@ const scenarios = {
       out.byStatus[status] = { rows, charts: calls.charts, plans: calls.plans };
     }
   },
+  /* #12364: a shape no execution measured (an estimated plan) has null durations, and its Avg and Max cells read as no value, never 0 ms. */
+  estimatedShape() {
+    const { deps } = spies();
+    const generic = { plan_hash: "G1", plan_source: "generic", top_node_type: "Seq Scan", node_count: 1, captures: 1, total_duration_ms: null, max_duration_ms: null, avg_duration_ms: null, first_seen: "2026-12-19T01:00:00Z", last_seen: "2026-12-19T02:00:00Z" };
+    const body = parts.buildPgQueryBody({ ...ok, plans: { status: "ok", message: null, shapes: [generic] } }, deps);
+    const plans = sectionsOf(body).find((s) => s.attrs["data-part"] === "Plans");
+    out.rows = plans.all((n) => n.tag === "tr").map((r) => r.all((c) => c.tag === "td").map((c) => c.textContent));
+  },
   /* The same page with every part ok draws them, so the check above is not vacuous. */
   allOk() {
     const { calls, deps } = spies();

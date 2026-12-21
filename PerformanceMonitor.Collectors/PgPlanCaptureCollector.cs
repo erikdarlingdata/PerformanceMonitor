@@ -67,13 +67,17 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
     /// <param name="PlanHash">Of the REDACTED plan, so the same shape recurs to the same hash regardless of
     /// the values it ran with — which is what makes dedup work at all.</param>
     /// <param name="PlanJson">Redacted. See the type header.</param>
+    /// <param name="Estimated">#12361: an estimated plan from <c>EXPLAIN (GENERIC_PLAN)</c>, which never ran the statement. It has no duration, so
+    /// <see cref="WritePayload"/> stores <c>duration_ms</c> as NULL and ignores <paramref name="DurationMs"/>. The store's <c>plan_source</c> column is
+    /// named by the writer that stores estimated plans, never by this payload, so every auto_explain row keeps the column's default.</param>
     public readonly record struct Row(
         long QueryId,
         string PlanHash,
         double DurationMs,
         int NodeCount,
         string? TopNodeType,
-        string PlanJson);
+        string PlanJson,
+        bool Estimated = false);
 
     /* What the shared tail size means for this collector (PgServerLogTail.TailBytes and TailBytesLiteral, spliced into the query
        text as a literal so QueryText stays a compile-time constant, in ONE place):
@@ -717,7 +721,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
         writer
             .Value(row.QueryId)
             .Value(row.PlanHash)
-            .Value(row.DurationMs)
+            .Value(row.Estimated ? null : (double?)row.DurationMs)
             .Value(row.NodeCount)
             .Value(row.TopNodeType)
             .Value(row.PlanJson);

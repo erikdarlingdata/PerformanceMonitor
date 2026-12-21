@@ -1305,6 +1305,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V392 (#12342): the distributed availability group link tables, no probe sentinel (a rung after V385 adds none). The rewind drops both tables, so a re-run of V392 creates them again, empty.
         new(392, null,
             @"DROP TABLE IF EXISTS collect.dag_link_states; DROP TABLE IF EXISTS collect.dag_link_db_states;"),
+        // V393 (#12361): where a stored plan came from, no probe sentinel (a rung after V385 adds none). The rewind drops the column and puts the action CHECK back without estimated_plans, so a re-run of V393 adds it again with every row auto_explain.
+        new(393, null,
+            @"ALTER TABLE IF EXISTS collect.pg_plan_capture DROP COLUMN IF EXISTS plan_source; DELETE FROM config.config_server_actions WHERE action = 'estimated_plans'; ALTER TABLE config.config_server_actions DROP CONSTRAINT IF EXISTS ck_config_server_actions_action; ALTER TABLE config.config_server_actions ADD CONSTRAINT ck_config_server_actions_action CHECK (action IN ('force_plan', 'evict_plan', 'kill_session', 'recompile_module', 'create_plan_guide', 'drop_plan_guide'));"),
     ];
 
     /// <summary>

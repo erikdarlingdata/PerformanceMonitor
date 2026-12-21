@@ -4388,6 +4388,8 @@ END $$;";
         new Migration(PgBlockingEdgeLocks.Version, "pg-blocking-edge-locks", PgBlockingEdgeLocks.MigrationSql),
         /* V392 (#12342): collect.dag_link_states and collect.dag_link_db_states, two new empty tables with their (server, time) indexes for the distributed availability group link. Nothing is scanned and no existing table is altered. An older build never reads or writes them, so a rollback reads nothing differently. */
         new Migration(PgDagLinkTables.Version, "dag-link-tables", PgDagLinkTables.MigrationSql),
+        /* V393 (#12361): collect.pg_plan_capture.plan_source, auto_explain or generic, one NOT NULL column with a constant default and a CHECK, no backfill. An older build never names the column, so a rollback keeps working but shows a generic row as if auto_explain captured it. */
+        new Migration(PgPlanCaptureSource.Version, "pg-plan-capture-source", PgPlanCaptureSource.MigrationSql),
     };
 
     /// <summary>

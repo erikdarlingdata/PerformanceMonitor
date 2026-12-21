@@ -813,6 +813,8 @@ public sealed class DarlingMcpPgStatementTools
                 shapes = d.Plans.Value.Select(s => new
                 {
                     plan_hash = s.PlanHash,
+                    plan_source = s.PlanSource,
+                    plan_note = DarlingMcpPgPlanTools.PlanSourceNote(s.PlanSource),
                     top_node_type = s.TopNodeType,
                     node_count = s.NodeCount,
                     captures = s.Captures,

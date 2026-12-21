@@ -75,11 +75,13 @@ export function buildPgPlanCompare(route, answer) {
 
   const sideA = compareSideTree(answer, "a");
   const sideB = compareSideTree(answer, "b");
-  const titleA = "Plan A " + String(answer.plan_hash_a || route.plan) + (answer.captured_at_a ? ", captured " + localTime(answer.captured_at_a) : "");
-  const titleB = "Plan B " + String(answer.plan_hash_b || route.vs) + (answer.captured_at_b ? ", captured " + localTime(answer.captured_at_b) : "");
+  const titleA = "Plan A " + (answer.plan_source_a === "generic" ? "(Estimated) " : "") + String(answer.plan_hash_a || route.plan) + (answer.captured_at_a ? ", captured " + localTime(answer.captured_at_a) : "");
+  const titleB = "Plan B " + (answer.plan_source_b === "generic" ? "(Estimated) " : "") + String(answer.plan_hash_b || route.vs) + (answer.captured_at_b ? ", captured " + localTime(answer.captured_at_b) : "");
   return el("div", { class: "card pg-plan-compare plan-panel" }, [
     el("h3", { text: "Plan compare" }),
     sentence.kind === "same_shape" ? el("div", { class: "strip empty", "data-compare-status": "same_shape", text: sentence.text }) : null,
+    /* #12361: a compare with an estimated side says so in its header. */
+    answer.plan_note ? el("div", { class: "strip notice", "data-compare-status": "estimated", text: answer.plan_note }) : null,
     el("div", { class: "muted", text: compareCountsLine(answer) }),
     el("div", { class: "muted", text: figureLine("Planning", answer.planning_ms) + ". " + figureLine("Execution", answer.execution_ms) + "." }),
     el("div", { class: "pg-plan-compare-sides" }, [
