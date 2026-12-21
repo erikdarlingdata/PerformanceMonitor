@@ -21,11 +21,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One Recommendations-tab list row: a persisted <see cref="AnalysisFinding"/> banded and
-/// titled the way Lite's recommendations reader maps it (same severity cutoffs, same
-/// headline-or-root-fact-key title, same display sort), carrying the underlying finding for
-/// the detail pane. Advise-only — the viewer renders the stored remediation action as
-/// read-only JSON; there is no Apply here.
+/// One Recommendations-tab list row: a persisted <see cref="AnalysisFinding"/> banded, titled and sorted as Lite's recommendations
+/// reader does, carrying the finding for the detail pane. Advise-only: the stored remediation action shows as read-only JSON.
 /// </summary>
 public sealed class ViewerFindingRow
 {
@@ -42,10 +39,8 @@ public sealed class ViewerFindingRow
     public required AnalysisFinding Finding { get; init; }
 
     /// <summary>
-    /// True when this finding's story pattern is in <c>analysis_muted</c> for the server (the
-    /// engine will drop it on the next analysis run; it stays in this already-persisted batch,
-    /// shown muted). Set after the mapping from the muted-story registry, so <see cref="MapFindings"/>
-    /// stays pure.
+    /// True when this finding's story pattern is in <c>analysis_muted</c> for the server (the engine drops it on the next analysis run,
+    /// and it shows muted in this persisted batch). Set after the mapping so <see cref="MapFindings"/> stays pure.
     /// </summary>
     public bool IsMuted { get; set; }
 
@@ -57,24 +52,17 @@ public sealed class ViewerFindingRow
 }
 
 /// <summary>
-/// The per-server analysis-state marker (V19) the Darling service writes after each analysis pass:
-/// whether the pass hit the 24h data-span gate (<see cref="InsufficientData"/> true, with the engine's
-/// <see cref="Message"/>) or completed on enough data (false). The Recommendations tab reads it so a
-/// zero-finding young deployment shows "still collecting" instead of a false all-clear. A read yields
-/// <c>null</c> when no pass has run for the server yet (no row), which the tab treats as "not
-/// insufficient" — an explicit marker is required to show the collecting state.
+/// The per-server analysis-state marker (V19) the Darling service writes after each analysis pass: whether the pass hit the 24h
+/// data-span gate (<see cref="InsufficientData"/> true, with the engine's <see cref="Message"/>) or completed (false). A zero-finding
+/// young deployment shows "still collecting" from it instead of a false all-clear. A read yields <c>null</c> when no pass has run,
+/// which the tab treats as "not insufficient".
 /// </summary>
 public sealed record AnalysisStateMarker(bool InsufficientData, string? Message, DateTime AnalysisTimeUtc)
 {
     /// <summary>
-    /// True when the marker records a WINDOW-EMPTY pass (#3524/#3551): the pass cleared the 24h
-    /// data-span gate (<see cref="InsufficientData"/> false) but the analysis window itself collected
-    /// zero facts — a dead collector or an unreachable target, not a healthy server. Encoded as
-    /// false-with-a-message, a shape only the worker's window-empty arm writes (a completed pass on
-    /// enough data writes false + null; the two gate misses write true + message), so no schema change
-    /// was needed and a pre-#3551 marker can never satisfy it. The Recommendations tab renders the
-    /// "collection appears broken" notice instead of the all-clear for a zero-finding read while this
-    /// is set.
+    /// True when the marker records a WINDOW-EMPTY pass (#3524, #3551): the pass cleared the 24h gate (<see cref="InsufficientData"/> false)
+    /// but collected zero facts, so a collector is dead or a target unreachable. Encoded as false-with-a-message, a shape only the worker's
+    /// window-empty arm writes. The Recommendations tab then shows the "collection appears broken" notice instead of the all-clear.
     /// </summary>
     public bool WindowEmpty => !InsufficientData && !string.IsNullOrEmpty(Message);
 }
@@ -86,9 +74,7 @@ public sealed partial class ViewerDataService
     private static readonly JsonSerializerOptions s_indentedJson = new() { WriteIndented = true };
 
     /// <summary>
-    /// The per-server analysis-state marker (V19). Bare <c>analysis_state</c> resolves through the
-    /// database-default search path to <c>collect.analysis_state</c> (the same schema the viewer reads
-    /// <c>analysis_findings</c> from).
+    /// The per-server analysis-state marker (V19). Bare <c>analysis_state</c> resolves through the search path to <c>collect.analysis_state</c>.
     /// </summary>
     public const string GetAnalysisStateSql = @"
 SELECT insufficient_data, message, analysis_time
@@ -96,11 +82,9 @@ FROM analysis_state
 WHERE server_id = $1";
 
     /// <summary>
-    /// Reads the per-server analysis-state marker the Darling service writes after each analysis pass
-    /// (<c>DarlingObservability.WriteAnalysisStateAsync</c>). Returns <c>null</c> when no pass has run for
-    /// the server yet (no row) — the tab then treats a zero-finding read as a genuine all-clear. Degrades
-    /// to <c>null</c> on any read error (a store not yet migrated to V19, a transient failure), never
-    /// throwing, matching the finding read's read-degrades discipline so the tab never crashes on it.
+    /// Reads the per-server analysis-state marker written after each analysis pass (<c>DarlingObservability.WriteAnalysisStateAsync</c>).
+    /// Returns <c>null</c> when no pass has run (the tab then treats a zero-finding read as an all-clear) and on any read error,
+    /// such as a store not yet migrated to V19, so the tab never crashes on it.
     /// </summary>
     public async Task<AnalysisStateMarker?> GetAnalysisStateAsync(int serverId)
     {
@@ -129,19 +113,16 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// #5558: the shared one-sentence note when the monitored node holds only a secondary copy of any database in an
-    /// availability group right now (their per-database findings are the primary's), else null. Read from the store's own
-    /// AG snapshots; any read failure is "no note", never an error on the tab.
+    /// #5558: the shared note when the monitored node holds only a secondary copy of any AG database right now (their findings are the
+    /// primary's), else null. Read from the store's AG snapshots, and any read failure is "no note".
     /// </summary>
     public Task<string?> GetSecondaryReplicaNoteAsync(int serverId, CancellationToken cancellationToken = default) =>
         PgSecondaryReplicaScope.NoteAsync(_dataSource, serverId, logger: null, cancellationToken);
 
     /// <summary>
-    /// The store's forcing and automatic-plan-correction state for every force-plan target the findings in
-    /// <paramref name="rows"/> carry, read through the shared <see cref="DarlingForcePlanTargetStateReader"/>, so a
-    /// Recommendations card gives no force statement for a plan the store blocks. A failed read is null states plus the
-    /// reason, never an error on the tab: the cards then keep every statement and open with that reason. Rows with no
-    /// force-plan target cost no statement.
+    /// The store's forcing and automatic-plan-correction state for every force-plan target in the findings of <paramref name="rows"/>,
+    /// through <see cref="DarlingForcePlanTargetStateReader"/>, so a card gives no force statement for a plan the store blocks.
+    /// A failed read is null states plus the reason, and the cards keep every statement and open with that reason.
     /// </summary>
     public Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> GetForcePlanTargetStatesAsync(
         int serverId, IReadOnlyList<ViewerFindingRow> rows, CancellationToken cancellationToken = default) =>
@@ -151,12 +132,9 @@ WHERE server_id = $1";
             logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken);
 
     /// <summary>
-    /// The latest analysis run's findings for one server, mapped to display rows. Reads
-    /// through the shared <see cref="PgFindingStore"/> (its <c>GetLatestFindingsSql</c> —
-    /// the MAX(analysis_time) batch, severity descending, including each row's persisted
-    /// <c>remediation_action_json</c>), so the viewer binds the exact store contract the
-    /// analysis pipeline writes. Note the store's read degrades to an empty list on error
-    /// (its twins' discipline); the tab then shows the analysis-cadence empty state.
+    /// The latest analysis run's findings for one server, mapped to display rows, read through <see cref="PgFindingStore"/>
+    /// (<c>GetLatestFindingsSql</c>, the MAX(analysis_time) batch, severity descending, with <c>remediation_action_json</c>).
+    /// The store's read degrades to an empty list on error, and the tab then shows the analysis-cadence empty state.
     /// </summary>
     public async Task<List<ViewerFindingRow>> GetLatestFindingsAsync(int serverId)
     {
@@ -214,18 +192,11 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// Mutes a finding's story pattern for the selected server so the engine drops it on the next
-    /// analysis run — the viewer's user-initiated write, straight to Postgres through the SAME
-    /// <see cref="PgFindingStore.MuteStoryAsync"/> the MCP <c>mute_analysis_finding</c> tool uses.
-    /// The viewer always mutes per-selected-server (a real non-zero server_id), so it never takes the
-    /// MCP "all servers" path (which now persists a NULL server_id — see
-    /// <see cref="PgFindingStore.GetMutedStoriesAsync"/>).
-    ///
-    /// <para>Under a read-only (<c>viewer</c>-role) connection this write degrades gracefully already:
-    /// <see cref="PgFindingStore.MuteStoryAsync"/> logs and swallows the permission error (its shared
-    /// read-and-write no-op discipline, also relied on by the service/MCP), so there is no crash. The
-    /// viewer has no finding-mute affordance today; a future one should gate on
-    /// <see cref="IsReadOnly"/> like the mute-rule and alert-dismiss surfaces.</para>
+    /// Mutes a finding's story pattern for the selected server so the engine drops it on the next analysis run, through the same
+    /// <see cref="PgFindingStore.MuteStoryAsync"/> the MCP <c>mute_analysis_finding</c> tool uses. The viewer always mutes per server
+    /// (a non-zero server_id), never the MCP "all servers" path (<see cref="PgFindingStore.GetMutedStoriesAsync"/>).
+    /// <see cref="PgFindingStore.MuteStoryAsync"/> logs and swallows a read-only (<c>viewer</c>-role) permission error. A UI for this
+    /// should gate on <see cref="IsReadOnly"/>.
     /// </summary>
     public async Task MuteFindingAsync(int serverId, AnalysisFinding finding)
     {
@@ -253,9 +224,8 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// Maps stored findings to display rows and applies Lite's deterministic display order:
-    /// severity band descending, then raw severity descending, then database
-    /// (case-insensitive), then title. Pure over the input — unit-testable without a store.
+    /// Maps stored findings to display rows in Lite's display order: severity band descending, raw severity descending,
+    /// database (case-insensitive), then title. Pure, so it is testable without a store.
     /// </summary>
     public static List<ViewerFindingRow> MapFindings(IReadOnlyList<AnalysisFinding> findings)
     {
@@ -288,10 +258,8 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// The engine's double severity (0–~2.0) mapped onto the canonical three bands with the
-    /// SAME cutoffs both apps' recommendation readers use: &gt;= 1.5 CRITICAL,
-    /// &gt;= 0.75 WARNING, else INFO. Uppercase so <see cref="StatusToBrushConverter"/> bands the
-    /// Recommendations grid (its case-insensitive CRITICAL/WARNING/INFO mapping).
+    /// The engine's double severity (0 to about 2.0) mapped onto the three bands with the cutoffs both apps' readers use:
+    /// &gt;= 1.5 CRITICAL, &gt;= 0.75 WARNING, else INFO. Uppercase so <see cref="StatusToBrushConverter"/> bands the grid.
     /// </summary>
     public static string SeverityBand(double severity)
     {
@@ -309,9 +277,8 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// The list title: the composed advice headline (value-stated advice frozen into
-    /// StoryText at analysis time, static block fallback), falling back to the root fact key —
-    /// Lite's reader's title mapping.
+    /// The list title: the composed advice headline (frozen into StoryText at analysis time, static block fallback), else the root
+    /// fact key, as Lite's reader does.
     /// </summary>
     public static string FindingTitle(AnalysisFinding finding)
     {
@@ -325,10 +292,9 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// The detail pane's text for one finding: the composed story (headline, investigation,
-    /// remediation via <see cref="FactAdvice.GetForFinding"/>, which also derives any
-    /// copy-paste T-SQL the stored row supports), then the persisted remediation action
-    /// pretty-printed as read-only JSON. No Apply in the viewer — the action is disclosure.
+    /// The detail pane's text for one finding: the composed story (headline, investigation, remediation via
+    /// <see cref="FactAdvice.GetForFinding"/>, which also derives copy-paste T-SQL), then the persisted remediation action as
+    /// read-only JSON. The viewer has no Apply.
     /// </summary>
     public static string ComposeFindingDetailText(AnalysisFinding finding)
     {
@@ -383,10 +349,8 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// Pretty-prints a finding's persisted remediation action through the SAME serializer
-    /// that wrote the <c>remediation_action_json</c> column
-    /// (<see cref="AlertContextSerializer.SerializeAction"/>), re-indented for reading.
-    /// Null when the finding carries no action.
+    /// Pretty-prints a finding's persisted remediation action through the serializer that wrote <c>remediation_action_json</c>
+    /// (<see cref="AlertContextSerializer.SerializeAction"/>). Null when the finding carries no action.
     /// </summary>
     public static string? PrettyPrintRemediation(RemediationAction? action)
     {
@@ -401,9 +365,7 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// Lite's recommendations display order: band descending, raw severity descending,
-    /// database (ordinal, case-insensitive), then title — deterministic regardless of
-    /// input order.
+    /// Lite's recommendations display order: band descending, raw severity descending, database (ordinal, case-insensitive), then title.
     /// </summary>
     private static int CompareForDisplay(ViewerFindingRow x, ViewerFindingRow y)
     {

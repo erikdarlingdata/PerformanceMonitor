@@ -15,16 +15,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Per-item execution-timeline reads backing the slicer overlay-on-select (#683): selecting a Top Queries /
-/// Top Procedures / Query Store row overlays THAT item's activity curve on its sub-tab's slicer. Ports Lite's
-/// <c>ServerTab.Grids.cs</c> overlay feed to Postgres. Lite fed the Query Store overlay from its history-grid
-/// read until #1921, when it gained a dedicated <c>GetQueryStoreItemTimelineAsync</c> for the same reason this
-/// file exists — a series drawn over the bars needs the bars' axis and dedup, which a raw per-collection grid
-/// read does not have. The two apps now carry the same structure for it. One deviation from Lite: Darling's
-/// <c>delta_*</c> columns are already per-collection-cycle deltas (Lite's history rows carry the same
-/// per-collection deltas, and since #5449 its overlay plots them as they are), so the per-interval magnitude is read directly — no C# differencing. Query
-/// Store keeps its per-execution averages, scaled by <c>execution_count</c> to a per-interval total the way
-/// the Query Store slicer aggregate does.
+/// Per-item execution-timeline reads behind the slicer overlay-on-select (#683): selecting a Top Queries, Top Procedures or Query Store row
+/// overlays that item's activity curve on its sub-tab's slicer. Ports Lite's <c>ServerTab.Grids.cs</c> overlay feed. A series drawn over the
+/// bars needs the bars' axis and dedup, which a raw per-collection grid read lacks (#1921). The <c>delta_*</c> columns are already
+/// per-cycle deltas, so the magnitude is read directly. Query Store keeps per-execution averages, scaled by <c>execution_count</c> to a
+/// per-interval total as the Query Store slicer aggregate does.
 /// </summary>
 public sealed partial class ViewerDataService
 {
