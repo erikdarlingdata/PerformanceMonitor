@@ -260,8 +260,8 @@ FROM generate_series(1, 20) AS g",
     }
 
     /// <summary>
-    /// #12485: autovacuum log runs are stored and no table is behind its trigger. The basis says no table is behind, and names neither a log that
-    /// is not read nor a logging threshold no run reached.
+    /// #12485: autovacuum log runs are stored and no table meets the bar for table advice. The page carries the runs, and the basis names the bar
+    /// and names neither a log that is not read nor a logging threshold no run reached.
     /// </summary>
     [Fact]
     public async Task NoTableBehind_WithStoredLogRuns_TheBasisBlamesNeitherTheLogNorItsThreshold()
@@ -289,12 +289,17 @@ FROM generate_series(1, 20) AS g",
 
             await SeedLogRunsAsync(connection, ct, "OrderLines", isAnalyze: false, fromMinute: 1, toMinute: 20);
 
-            var section = JsonDocument.Parse(
-                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+            var payload = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement;
+            var section = payload.GetProperty("recommendations");
             var basis = section.GetProperty("basis").GetString()!;
 
+            /* The page shows the log is read: the table carries its stored runs. */
+            var page = payload.GetProperty("tables").EnumerateArray().Single(t => t.GetProperty("table_name").GetString() == "public.OrderLines");
+            Assert.NotEqual(JsonValueKind.Null, page.GetProperty("recent_runs").ValueKind);
+
             Assert.DoesNotContain(section.GetProperty("items").EnumerateArray(), i => i.GetProperty("scope").GetString() == "table");
-            Assert.Contains("is behind its autovacuum trigger", basis, StringComparison.Ordinal);
+            Assert.Contains(PgVacuumRecommendations.NoBehindTablesNote, basis, StringComparison.Ordinal);
             Assert.DoesNotContain(PgVacuumRecommendations.NoLogRunsReason, basis, StringComparison.Ordinal);
             Assert.DoesNotContain("log_autovacuum_min_duration", basis, StringComparison.Ordinal);
 

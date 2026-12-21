@@ -80,12 +80,13 @@ public static class PgVacuumRecommendations
     /// <summary>The vacuum runs kept per table, newest first. The read asks for one more: a table with more than this ran at least this often in the window (#12362).</summary>
     public const int LogRunsReadPerTable = 100;
 
-    /// <summary>Why the advice has no log runs behind it. One reason: the store cannot tell a log that is not read from a logging threshold that no run reached.</summary>
+    /// <summary>Why the advice has no log runs behind it when at least one table meets the bar for table advice. One reason: the store cannot tell a log that is not read from a logging threshold that no run reached.</summary>
     public const string NoLogRunsReason =
         "No automatic vacuum log run is stored for the tables read in this window: the server log is not being read, log_autovacuum_min_duration is off or higher than every run, or none of them was vacuumed";
 
-    /// <summary>#12485: the basis sentence when no table is behind its trigger. The log is read for the behind tables only, so an empty list says nothing about the log.</summary>
-    public const string NoBehindTablesNote = "No table is behind its autovacuum trigger in this window, so no vacuum log runs were read for advice";
+    /// <summary>#12485: the basis sentence when no table meets the bar for table advice (<see cref="MinBehindSamples"/> samples over the trigger, <see cref="MinLiveTuples"/> live rows). The log is read for those tables only, so an empty list says nothing about the log.</summary>
+    public static readonly string NoBehindTablesNote = string.Create(CultureInfo.InvariantCulture,
+        $"No table was over its dead-tuple trigger in {MinBehindSamples} or more samples with {MinLiveTuples:N0} or more live rows, the bar for table advice, so no vacuum log runs were read for advice");
 
     /// <summary>The server settings the advice names (worker count, cost limit) are read from the newest stored snapshot, also on a read of an earlier window (<c>as_of</c>).</summary>
     public const string ConfigNote = "The server settings named here are the current ones, not the ones in force at the time of the window";
