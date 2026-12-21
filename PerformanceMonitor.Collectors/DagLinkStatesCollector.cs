@@ -20,6 +20,10 @@ namespace PerformanceMonitor.Collectors;
 /// <c>sys.availability_replicas</c> the <c>replica_server_name</c> is the MEMBER AG's name, not a server's. The global primary
 /// carries a row for the forwarder (and itself), and the forwarder carries its own side of the link, each with the connected
 /// state, the synchronization health and the last connection error from <c>sys.dm_hadr_availability_replica_states</c>.
+/// Against a real DAG (#12342) the global primary's row for the forwarder's group has a NULL operational state, and the forwarder reads
+/// ONE row, its own side, fully populated: the other member's catalog row has no DMV row on the forwarder, so the inner join drops it.
+/// A forwarder whose own mirroring endpoint is stopped reads its own row DISCONNECTED with the health still HEALTHY and a last
+/// connection error number of 0 (not NULL).
 ///
 /// <para>This is a separate collector and table from <see cref="AgReplicaStatesCollector"/> on purpose: that one filters
 /// <c>COALESCE(ag.is_distributed, 0) = 0</c> so every ordinary-group reader, view and alert keeps its answer, and this one is

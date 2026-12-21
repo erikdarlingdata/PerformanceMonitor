@@ -225,7 +225,8 @@ public sealed class DagLinkCollectorsLiveTests
             Assert.False(string.IsNullOrEmpty(link.LastConnectErrorDescription));
             Assert.NotNull(link.LastConnectErrorTime);
 
-            /* The database row of the broken link: not synchronizing, nothing queued to send is measurable, and the lag figure reads a frozen value. */
+            /* The database row of the broken link: not synchronizing and not healthy, with no log send queue to read. The lag figure is not
+               asserted: it reads 0 on an idle link and grows as staleness once writes are pending. */
             var brokenDatabase = Assert.Single(await DatabasesAsync(rig.A, ct));
             Assert.Equal("NOT SYNCHRONIZING", brokenDatabase.SynchronizationStateDesc);
             Assert.Equal("NOT_HEALTHY", brokenDatabase.SynchronizationHealthDesc);
