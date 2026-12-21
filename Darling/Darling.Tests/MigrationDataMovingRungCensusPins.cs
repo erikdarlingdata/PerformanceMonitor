@@ -637,6 +637,14 @@ public sealed class MigrationDataMovingRungCensusPins
             + "but the table is the server registry, one row per monitored server, so the scan is over a few dozen rows and the new azure_resource_id column is NULL on "
             + "every one of them. The two ADD COLUMNs (that one and collect.pg_cpu_utilization.memory_percent) are nullable with no default, so each is catalog-only and "
             + "rewrites no row. Milliseconds, so it does not set the floor and does not move the MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            393,
+            SetsTheFloor: false,
+            "#12361: DROP then ADD CONSTRAINT ... CHECK on config.config_server_actions (created by V196) to add estimated_plans to the allowed action words. The ADD validates "
+            + "every existing row, but the table is a tiny config table with at most a few rows per server, so the scan is milliseconds. The plan_source ADD COLUMN on "
+            + "collect.pg_plan_capture is NOT NULL with a constant default and a CHECK in the column clause, which PostgreSQL 11 and later add without rewriting the table "
+            + "and checks against the default only, so it reads no existing row. It does not set the floor and does not move the "
+            + "MigrationLockWaitTimeoutSeconds multiple."),
     ];
 
     /// <summary>
