@@ -941,7 +941,7 @@ export const DARK_PAST_WINDOW = "last collected more than 2 days ago";
  *  card's band draws, hidden: the engine's standard tiles in metricBands' order, each with the three text lines a real tile has (non-breaking spaces,
  *  so each line takes its real height) in the same grid, so the column and row count follow the page's width exactly as the real tiles do. `engine` is
  *  "sqlserver" (six standard tiles), "postgres" (those six with Uptime after them), or anything else for a server whose engine the page does not know
- *  yet, which holds the tallest standard band (the PostgreSQL one). `holdReason` adds the reason sentence's line above the tiles: only a server that
+ *  yet, which holds the tallest standard band (the PostgreSQL one). `usualExtra` adds what a server with no remembered height holds past them. `holdReason` adds the reason sentence's line above the tiles: only a server that
  *  needs attention has one, so it is true only when this browser remembers the server's last card drawing one. A tile a card adds only when its server
  *  needs it (a capacity, backup, Agent alert, database state or restart pending chip) and a Collectors detail that wraps are the things the card can
  *  still add, and a band that turns out shorter shrinks. */

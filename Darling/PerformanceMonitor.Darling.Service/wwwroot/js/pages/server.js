@@ -357,7 +357,7 @@ export function renderServer(main, server, tabId, opts) {
   /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
      no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
   /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
-     named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band.
+     named it PostgreSQL, or left an id for a server that is not (SQL Server). The sidebar's fleet read names the PostgreSQL ones (noteFleetEngines).
      The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
   /* #12527: with no remembered height the placeholder holds the engine's usual extra chip too, and an engine nothing has named holds SQL Server's. */
