@@ -65,17 +65,23 @@ public sealed class WebTileTruthsTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Fact]
-    public void TheServerPageHeaderPlaceholder_HoldsAsManyTilesAsTheEnginesRealBand()
+    public void TheServerPageHeaderPlaceholder_HoldsWhatTheEnginesRealBandDraws()
     {
         // #12394: the placeholder drew six tiles, and a PostgreSQL band has seven standard ones (Uptime too), so the panel grid moved down when the card arrived.
-        // The placeholder is the reason line and the engine's tiles, the Collectors detail on two lines, and a server of unknown engine holds the tallest band.
+        // It then held a reason line for every server, but only a card that needs attention draws one, so a Healthy server's page moved up. Each case compares the
+        // held head with the head fillServerHead draws for a card: the tile count of the engine's band, and a reason line only where the card has a reason.
         var p = Run().GetProperty("pending");
-        Assert.Equal(p.GetProperty("realSqlTiles").GetInt32(), p.GetProperty("sqlserver").GetProperty("tiles").GetInt32());
-        Assert.Equal(p.GetProperty("realPgTiles").GetInt32(), p.GetProperty("postgres").GetProperty("tiles").GetInt32());
-        Assert.Equal(p.GetProperty("realPgTiles").GetInt32(), p.GetProperty("unknown").GetProperty("tiles").GetInt32());
-        Assert.Equal(2, p.GetProperty("sqlserver").GetProperty("collectorsDetailLines").GetInt32());
-        Assert.Equal(1, p.GetProperty("reasonLines").GetInt32());
         Assert.True(p.GetProperty("held").GetBoolean());
+        foreach (var name in new[] { "sqlserverHealthy", "sqlserverRanked", "postgresHealthy", "postgresRanked", "unknownHealthy" })
+        {
+            var c = p.GetProperty(name);
+            Assert.Equal(c.GetProperty("real").GetProperty("tiles").GetInt32(), c.GetProperty("held").GetProperty("tiles").GetInt32());
+            Assert.Equal(c.GetProperty("real").GetProperty("reasonLines").GetInt32(), c.GetProperty("held").GetProperty("reasonLines").GetInt32());
+        }
+        Assert.Equal(0, p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("reasonLines").GetInt32());
+        Assert.Equal(1, p.GetProperty("sqlserverRanked").GetProperty("held").GetProperty("reasonLines").GetInt32());
+        Assert.Equal(0, p.GetProperty("sqlserverDefault").GetProperty("reasonLines").GetInt32());
+        Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
     }
 
     [Fact]

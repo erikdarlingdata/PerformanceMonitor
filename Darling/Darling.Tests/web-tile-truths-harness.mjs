@@ -337,20 +337,38 @@ try {
     someSamples: overheadHeaders([waitRow("QDS_A", 0), waitRow("QDS_B", 2)]),
   };
 
-  /* #12394: the server page's header before the card arrives holds the height of the band the card draws: the reason line, then as many tiles as the
-     engine's standard band has, the Collectors tile's detail on two lines. Compared against the real bands of a standard card of each engine. */
-  const bandShape = (root) => {
-    const tilesOf = findAll(root, (n) => hasClass(n, "metric-chip"));
-    return { tiles: tilesOf.length, collectorsDetailLines: findAll(findAll(tilesOf[5], (n) => hasClass(n, "detail"))[0], (n) => n.tag === "span").length };
+  /* #12394: the server page's header before the card arrives holds the height of the band the card draws. Both sides come from the shipped code: the
+     real head is what fillServerHead draws into the slot for a card (a Healthy card has no reason sentence, a ranked one has one), the held head is
+     metricBandsPending. The reason line is held only when the server's last card drew one. fillServerHead is loaded from a copy of the scripts that
+     keeps the real charts.js, which the stub above replaces. */
+  const realScripts = fs.mkdtempSync(path.join(os.tmpdir(), "tile-truths-real-"));
+  let serverPage;
+  try {
+    fs.cpSync(jsDir, realScripts, { recursive: true });
+    fs.writeFileSync(path.join(realScripts, "package.json"), '{ "type": "module" }');
+    serverPage = await import(pathToFileURL(path.join(realScripts, "pages", "server.js")).href);
+  } finally {
+    process.on("exit", () => fs.rmSync(realScripts, { recursive: true, force: true }));
+  }
+  const shape = (root) => ({
+    tiles: findAll(root, (n) => hasClass(n, "metric-chip")).length,
+    reasonLines: findAll(root, (n) => hasClass(n, "server-reason")).length,
+  });
+  const realHead = (isPostgres, reason) => {
+    const why = new FakeNode("div");
+    const card = { server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: reason ? "yellow" : "green", status: reason ? "Warning" : "Healthy", ...(isPostgres ? { is_postgres: true } : {}) };
+    serverPage.fillServerHead(new FakeNode("h1"), new FakeNode("span"), new FakeNode("span"), new FakeNode("span"), why, card, reason);
+    return shape(why);
   };
+  const reasonText = "Memory is above its warning level.";
   const pending = {
-    sqlserver: bandShape(fleet.metricBandsPending("sqlserver")),
-    postgres: bandShape(fleet.metricBandsPending("postgres")),
-    unknown: bandShape(fleet.metricBandsPending(null)),
-    reasonLines: findAll(fleet.metricBandsPending("sqlserver"), (n) => hasClass(n, "server-reason")).length,
-    held: hasClass(fleet.metricBandsPending("sqlserver"), "pending"),
-    realSqlTiles: findAll(fleet.metricBands({ server_name: "s", display_name: "s", is_online: true, collector_count: 4 }, null), (n) => hasClass(n, "metric-chip")).length,
-    realPgTiles: findAll(fleet.metricBands({ server_name: "p", display_name: "p", is_online: true, is_postgres: true, collector_count: 4 }, null), (n) => hasClass(n, "metric-chip")).length,
+    held: hasClass(fleet.metricBandsPending("sqlserver", false), "pending"),
+    sqlserverHealthy: { real: realHead(false, null), held: shape(fleet.metricBandsPending("sqlserver", false)) },
+    sqlserverRanked: { real: realHead(false, reasonText), held: shape(fleet.metricBandsPending("sqlserver", true)) },
+    postgresHealthy: { real: realHead(true, null), held: shape(fleet.metricBandsPending("postgres", false)) },
+    postgresRanked: { real: realHead(true, reasonText), held: shape(fleet.metricBandsPending("postgres", true)) },
+    unknownHealthy: { real: realHead(true, null), held: shape(fleet.metricBandsPending(null, false)) },
+    sqlserverDefault: shape(fleet.metricBandsPending("sqlserver")),
   };
 
   let protectionRead = null;
