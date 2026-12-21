@@ -20,45 +20,28 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5582: refuses, before it runs, a composed Query Store panel that would read more of
-/// <c>collect.query_store_interval_wide</c> than the compose statement timeout allows. A one-day read across 43 servers
-/// read 8,457,483 rows (9.2 GB) in 48 to 55 s cold against a 60 s timeout, so a fleet-wide panel over a longer window (or a
-/// RankedTimeSeries panel that read the rows twice) ran to the timeout and failed after a minute of wasted work.
-/// A refusal in milliseconds, with a message that says what to change, is the better answer.
-///
-/// <para>The estimate is a per-server daily row count from the #5094 daily summary's built table
-/// (<c>collect.query_store_top_daily_built.source_rows</c>, a few hundred rows in all): for each server in scope its most
-/// recent built day's rows, times the length of the range the read will count, in days. A server with no built day is counted from the
-/// collection log instead (#6115, see <see cref="PerServerRowsSql"/>); one with neither adds nothing: with no data the guard never refuses
-/// (it fails open), and so does any fault in the lookup.</para>
-///
-/// <para>The counted range is an INPUT of <see cref="EstimateAsync"/> and <see cref="Refusal"/>, not the window: a later
-/// change that leaves only the newest hours on the wide table passes the hours the wide table will still be read for.</para>
-///
-/// <para>#5811 adds the raw route's twin: a <c>query_stats</c> or <c>procedure_stats</c> panel read raw for its whole window is estimated
-/// from the collection log (<see cref="RawCollectorRowsSql"/>) as a <see cref="RawEstimate"/> of the rows the window itself holds, and
-/// refused by <see cref="RawRefusal"/> over the per-collector limit.</para>
+/// #5582: refuses, before it runs, a composed Query Store panel that would read more of <c>collect.query_store_interval_wide</c>
+/// than the compose statement timeout allows. A refusal in milliseconds that says what to change beats a read that runs to the timeout.
+/// <para>The estimate is each server's most recent built day's <c>source_rows</c> (<c>collect.query_store_top_daily_built</c>, #5094)
+/// times the days in the counted range. A server with no built day is counted from the collection log (#6115,
+/// <see cref="PerServerRowsSql"/>). With no data, or a fault in the lookup, the guard fails open.</para>
+/// <para>The counted range is an input of <see cref="EstimateAsync"/> and <see cref="Refusal"/>, not the window.</para>
+/// <para>#5811: a <c>query_stats</c> or <c>procedure_stats</c> panel read raw for its whole window is estimated from the collection log
+/// (<see cref="RawCollectorRowsSql"/>, <see cref="RawEstimate"/>) and refused by <see cref="RawRefusal"/>.</para>
 /// </summary>
 internal static class QueryStoreWideReadGuard
 {
     /// <summary>
     /// The servers in scope ($1 the scoped names, or NULL for the fleet), each with one day's rows on the wide table. A server with a built
     /// day contributes its most recent built day's <c>source_rows</c>. Returns the sum and the number of servers that contributed. No
-    /// <c>is_enabled</c> predicate: the compiled wide read (ComposeCompiler.BuildFactRelation) joins <c>collect.servers</c> on <c>server_id</c> with none, so it
-    /// reads a disabled server's retained rows too, and the estimate counts the servers the read takes.
-    ///
-    /// <para>#6115: a server with NO built day (the copies enrolled most recently: the daily builder plans only days after a server's
-    /// coverage <c>filled_since</c>, so it has built nothing yet) used to add 0, so the estimate at 210 servers was about the estimate at 126
-    /// (85 of the 211 servers on the load-test store had no built day) and the guard let a panel through that then timed out at 60 s. It is
-    /// now counted from the collection log, the way <see cref="RawCollectorRowsSql"/> counts the raw half: the rows the Query Store collector
-    /// (<c>query_store</c>) stored over the day that ends at the server's newest log row. <c>rows_collected</c> counts stored snapshots, so
-    /// it over-counts the interval table a little and leans toward refusing. A server with neither a built day nor a log row adds 0, and
-    /// a fault in the lookup fails open (<see cref="EstimateAsync"/> returns null). $2 are the servers a split panel reads raw (NULL for none).</para>
-    ///
-    /// <para>The log's rows are counted only INSIDE the panel's window, $3 to $4 (the wide counted range): the rows the server collected there,
-    /// spread over the window's days so <see cref="Estimate.RowsOver(DateTime, DateTime)"/> gives back exactly those rows. A server that stopped
-    /// collecting before the window (a disabled one, whose built rows the daily builder's GC deletes, or one whose built days expired) adds 0, as
-    /// it did before #6115; a newly enrolled one counts what it really collected. With no window ($3 and $4 NULL) the figure is the day that ends
+    /// <c>is_enabled</c> predicate: the compiled wide read (ComposeCompiler.BuildFactRelation) joins <c>collect.servers</c> with none, so it
+    /// reads a disabled server's retained rows too.
+    /// <para>#6115: a server with no built day (the daily builder plans only days after its coverage <c>filled_since</c>) is counted from
+    /// the collection log like <see cref="RawCollectorRowsSql"/>: the <c>query_store</c> collector's rows over the day ending at the
+    /// server's newest log row. <c>rows_collected</c> over-counts the interval table a little, which leans toward refusing. $2 are the
+    /// servers a split panel reads raw (NULL for none).</para>
+    /// <para>The log's rows count only inside the panel's window, $3 to $4, spread over its days so
+    /// <see cref="Estimate.RowsOver(DateTime, DateTime)"/> gives back exactly those rows. With no window the figure is the day ending
     /// at the server's newest log row.</para>
     /// </summary>
     internal const string PerServerRowsSql = @"
@@ -118,24 +101,19 @@ FROM
         public long RowsOver(DateTime countedStart, DateTime countedEnd) => RowsOver(countedStart, countedEnd, null);
 
         /// <summary>
-        /// The wide-table rows a read over the counted range is expected to take, in equivalent rows (#5582). The hours in
+        /// The wide-table rows a read over the counted range is expected to take, in equivalent rows (#5582). Hours in
         /// <c>[countedStart, stampThrough)</c> are served from the compose stamp's rollup and count at
-        /// <see cref="ComposeLimits.StampRowWeight"/> per wide row; the rest, the tail the stamp has not reached, counts at 1.0.
-        /// With no <paramref name="stampThrough"/> every hour counts at 1.0, which is the figure before the stamp existed.
+        /// <see cref="ComposeLimits.StampRowWeight"/> per wide row, the tail at 1.0. With no <paramref name="stampThrough"/> every hour counts at 1.0.
         /// </summary>
         public long RowsOver(DateTime countedStart, DateTime countedEnd, DateTime? stampThrough) =>
             RowsOver(countedStart, countedEnd, stampThrough, null);
 
         /// <summary>
         /// #7285: <see cref="RowsOver(DateTime, DateTime, DateTime?)"/> for a panel that reads the fleet rollup. The hours the fleet table
-        /// serves (<see cref="FleetServing.Hours"/>) leave the stamp-weighted part, and their rows count from the fleet table's own row
-        /// count at <see cref="ComposeLimits.FleetRowWeight"/> each, because the fleet table's size does not follow the servers' wide
-        /// rows. The stamp hours the fleet table does not serve (an hour whose fleet build is behind) stay at the stamp weight. The
-        /// tail after <paramref name="stampThrough"/> counts at <see cref="ComposeLimits.FleetTailRowWeight"/> per wide row (#7353) only
-        /// when <see cref="FleetServing.TailAnalyzed"/>: the newest hours are mostly in shared buffers and cost less than the cold
-        /// wide-row rate the limit is built on, but only while the current partition has statistics. Without them the same read was
-        /// measured at about four times that weight, so the tail stays at 1.0. With no <paramref name="fleet"/> the tail stays at 1.0
-        /// and this is exactly the figure above.
+        /// serves (<see cref="FleetServing.Hours"/>) count from its own row count at <see cref="ComposeLimits.FleetRowWeight"/> each.
+        /// Stamp hours it does not serve stay at the stamp weight. The tail after <paramref name="stampThrough"/> counts at
+        /// <see cref="ComposeLimits.FleetTailRowWeight"/> (#7353) only when <see cref="FleetServing.TailAnalyzed"/>: without statistics the
+        /// same read measured about four times that weight. With no <paramref name="fleet"/> the tail stays at 1.0.
         /// </summary>
         public long RowsOver(DateTime countedStart, DateTime countedEnd, DateTime? stampThrough, FleetServing? fleet)
         {
@@ -155,21 +133,17 @@ FROM
     }
 
     /// <summary>
-    /// #7285: the part of a stamp-served range the fleet rollup serves, from the fleet table itself. <c>Hours</c> are the hours of the
-    /// range in which no pair of the build ledger is unfit for the fleet table (the test the compiled statement applies per hour, so
-    /// the hours counted here are the ones its fleet arm reads), and <c>Rows</c> are the fleet table's rows in those hours and the range.
-    /// <c>TailAnalyzed</c> (#7353) is whether the wide table's current day partition, which holds the raw tail, was analyzed within
-    /// <see cref="QueryStoreIntervalPartitions.FreshStatisticsSeconds"/>: only then does the tail count at
-    /// <see cref="ComposeLimits.FleetTailRowWeight"/>.
+    /// #7285: the part of a stamp-served range the fleet rollup serves. <c>Hours</c> are the hours in which no pair of the build ledger is
+    /// unfit for the fleet table, and <c>Rows</c> are the fleet table's rows in them. <c>TailAnalyzed</c> (#7353) is whether the wide
+    /// table's current day partition was analyzed within <see cref="QueryStoreIntervalPartitions.FreshStatisticsSeconds"/>.
     /// </summary>
     internal readonly record struct FleetServing(int Hours, long Rows, bool TailAnalyzed);
 
     /// <summary>
     /// #7285: the fleet-served hours of <c>[$1, $2)</c> (counted start, stamp-through) and the fleet table's rows in them. An hour is
-    /// fleet-served when the ledger has a row for it and none of its pairs is behind its late writes or its fleet build
-    /// (<c>built_seq</c> and <c>fleet_built_seq</c> both equal <c>late_seq</c>), the per-hour test <c>ComposeCompiler.BuildStampRelation</c>
-    /// puts in the fleet arm. One pass over the ledger finds the hours, then one range count per hour on the fleet table's
-    /// <c>(collection_time)</c> index, bounded to the range so the first hour is counted from the start only.
+    /// fleet-served when the ledger has a row for it and none of its pairs is behind (<c>built_seq</c> and <c>fleet_built_seq</c> both
+    /// equal <c>late_seq</c>), the test <c>ComposeCompiler.BuildStampRelation</c> puts in the fleet arm. One range count per hour on the
+    /// fleet table's <c>(collection_time)</c> index, bounded to the range.
     /// </summary>
     internal const string FleetServingSql = @"
 WITH fit AS
@@ -193,12 +167,9 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// #7285: reads <see cref="FleetServing"/> for the counted range up to <paramref name="stampThrough"/>. Null on any fault other than
-    /// cancellation: the estimate then counts every stamped hour at the stamp weight and the tail at 1.0, which is the figure before the
-    /// fleet table. #7353: on the same connection, one more catalog read says whether the wide table's current day partition holds
-    /// fresh statistics (<see cref="QueryStoreIntervalPartitions.CurrentPartitionHasFreshStatisticsAsync"/>, the partition the hourly
-    /// ANALYZE picks) at <paramref name="utcNow"/>, which tests pass so the clock is read once. A fault in that read alone is caught
-    /// apart from the fleet read: the fleet hours and rows stay and <c>TailAnalyzed</c> is false. <paramref name="freshStatistics"/>
-    /// is the test seam for that read.
+    /// cancellation: the estimate then counts every stamped hour at the stamp weight and the tail at 1.0. #7353: one more catalog read says
+    /// whether the current day partition holds fresh statistics at <paramref name="utcNow"/> (tests pass it so the clock is read once). A
+    /// fault in that read alone leaves <c>TailAnalyzed</c> false. <paramref name="freshStatistics"/> is the test seam for it.
     /// </summary>
     internal static async Task<FleetServing?> FleetServingAsync(
         NpgsqlDataSource postgres, DateTime countedStart, DateTime stampThrough, ILogger? logger,
@@ -250,8 +221,8 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// Reads the estimate for the servers in <paramref name="serverScope"/> (null or empty: the fleet), leaving out
-    /// <paramref name="excludedServerIds"/> (#6115: the servers a split panel reads raw, whose rows the wide read never takes).
-    /// Returns null on any fault other than cancellation, so a lookup that cannot answer never refuses a panel.
+    /// <paramref name="excludedServerIds"/> (#6115: the servers a split panel reads raw). Null on any fault other than
+    /// cancellation, so a lookup that cannot answer never refuses a panel.
     /// </summary>
     internal static async Task<Estimate?> EstimateAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, ILogger? logger,
@@ -271,17 +242,12 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// #5811: the raw-route twin of <see cref="PerServerRowsSql"/>. The raw collector tables have no daily summary, so each server's daily
-    /// rows come from the collection log: the rows its collector ($2) stored over the day that ends at its newest log row for that
-    /// collector (its anchor), which is the rows per collection times the collections in a day. A server counts only for the part of the
-    /// counted range ($3 to $4) its collection covers, so a server that stopped collecting adds no rows the read will never touch:
-    /// <code>rows = daily_rows * days(LEAST($4, anchor) - GREATEST($3, now - RawRetentionInterval))</code>, and a server whose
-    /// covered part is empty (its anchor is at or before the range's start, or older than raw retention) adds nothing and is not
-    /// counted. Raw rows older than <see cref="TimescaleSupport.RawRetentionInterval"/> are gone even while the collection log
-    /// (<c>CollectionHealthRetentionInterval</c>) still holds their log rows. Read through
-    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>: one short range per server. A server with no
-    /// log row for the collector adds nothing, so the guard fails open exactly as the Query Store estimate does. No <c>is_enabled</c>
-    /// predicate, for the reason <see cref="PerServerRowsSql"/> gives: the raw read takes a disabled server's retained rows too.
-    /// Returns the rows over the range, the daily rows of the servers that cover any of it, and how many servers those are.
+    /// rows are the rows its collector ($2) stored over the day ending at its newest log row. A server counts only for the part of the
+    /// range ($3 to $4) its collection covers: <code>rows = daily_rows * days(LEAST($4, anchor) - GREATEST($3, now - RawRetentionInterval))</code>,
+    /// and an empty covered part adds nothing. Raw rows older than <see cref="TimescaleSupport.RawRetentionInterval"/> are gone even while
+    /// the collection log still holds their log rows. Reads <c>idx_collection_log_watermark</c>. No <c>is_enabled</c> predicate, for the
+    /// reason <see cref="PerServerRowsSql"/> gives. Returns the rows over the range, the daily rows of the servers that cover any of it,
+    /// and how many servers those are.
     /// </summary>
     internal const string RawCollectorRowsSql = @"
 SELECT COALESCE(CEIL(SUM(b.daily_rows * c.covered_days)), 0)::bigint,
@@ -318,9 +284,9 @@ WHERE b.daily_rows IS NOT NULL
   AND ($5::integer[] IS NULL OR s.server_id = ANY($5));";
 
     /// <summary>
-    /// The raw-route estimate (#5811): <paramref name="Rows"/> the counted range holds for the servers in scope, each counted only for
-    /// the part of the range its collection covers (<see cref="RawCollectorRowsSql"/>); <paramref name="DailyRows"/> a day of those
-    /// servers at their newest rate; <paramref name="Servers"/> how many cover any of the range.
+    /// The raw-route estimate (#5811): <paramref name="Rows"/> the counted range holds for the servers in scope, each over the part of
+    /// the range its collection covers (<see cref="RawCollectorRowsSql"/>), <paramref name="DailyRows"/> a day at their newest rate,
+    /// <paramref name="Servers"/> how many cover any of the range.
     /// </summary>
     internal readonly record struct RawEstimate(long Rows, long DailyRows, int Servers);
 
@@ -332,8 +298,7 @@ WHERE b.daily_rows IS NOT NULL
 
     /// <summary>
     /// The collector whose rows a panel reads raw for its whole window (#5811), or null when the guard does not apply: the
-    /// <c>query_stats</c> and <c>procedure_stats</c> raw tables only, and only on the raw route. A CAGG route reads the rollup and the
-    /// hourly-raw-edges route reads raw only at its two edges. The collector name is the table name.
+    /// <c>query_stats</c> and <c>procedure_stats</c> raw tables on the raw route only. The collector name is the table name.
     /// </summary>
     internal static string? RawCollectorFor(string sourceTable, ComposeRoute route) =>
         route.Tier == ComposeSourceTier.Raw && sourceTable is "query_stats" or "procedure_stats" ? sourceTable : null;
@@ -353,9 +318,9 @@ WHERE b.daily_rows IS NOT NULL
 
     /// <summary>
     /// Reads the raw-route estimate (#5811) for <paramref name="collector"/> and the servers in <paramref name="serverScope"/>. With
-    /// <paramref name="snapshotConnection"/> (the hourly-edges snapshot's connection, inside its open transaction) the read runs there
-    /// under a savepoint, so the run never asks the pool for a second connection and a fault leaves the transaction usable; otherwise it
-    /// opens its own. Null on any fault other than cancellation: a lookup that cannot answer never refuses a panel.
+    /// <paramref name="snapshotConnection"/> (inside the hourly-edges snapshot's open transaction) the read runs there under a savepoint,
+    /// so it never asks the pool for a second connection and a fault leaves the transaction usable. Null on any fault other than
+    /// cancellation.
     /// </summary>
     internal static async Task<RawEstimate?> EstimateRawAsync(
         NpgsqlDataSource postgres, NpgsqlConnection? snapshotConnection, IReadOnlyList<string>? serverScope, string collector,
@@ -399,11 +364,9 @@ WHERE b.daily_rows IS NOT NULL
 
     /// <summary>
     /// The raw-route refusal (#5811) for a read of <paramref name="countedStart"/>..<paramref name="countedEnd"/>, or null when the
-    /// estimate is under <paramref name="limit"/> (or there is none). It states the estimate, the limit and the longest window that fits
-    /// for these servers, so a refusal reported from the field can be checked against the collection log.
-    /// When <paramref name="hourBucketReadsRollup"/> is true (#9883: the panel is a minute time series the hourly-raw-edges route
-    /// would serve at an hour bucket, <see cref="ComposeSourceRouter.HourBucketWouldReadRollup"/>), the sentence also says that
-    /// an hour bucket reads the hourly rollup, which is the change that keeps the servers and the window.
+    /// estimate is under <paramref name="limit"/> (or there is none). It states the estimate, the limit and the longest window that fits.
+    /// When <paramref name="hourBucketReadsRollup"/> is true (#9883: a minute time series the hourly-raw-edges route would serve at an hour
+    /// bucket, <see cref="ComposeSourceRouter.HourBucketWouldReadRollup"/>), it also says an hour bucket reads the hourly rollup.
     /// </summary>
     internal static string? RawRefusal(RawEstimate? estimate, string collector, DateTime countedStart, DateTime countedEnd, long limit, bool hourBucketReadsRollup = false)
     {
@@ -513,10 +476,8 @@ WHERE b.daily_rows IS NOT NULL
 
     /// <summary>
     /// The refusal for a read of <paramref name="countedStart"/>..<paramref name="countedEnd"/> on the wide table, or null when the
-    /// estimate is under <paramref name="limit"/> (or there is no estimate). In the style of the <see cref="ComposeLimits.MaxBuckets"/>
-    /// refusal: it says how big the read is and what to change. With <paramref name="stampThrough"/> the figure is weighted
-    /// (<see cref="Estimate.RowsOver(DateTime, DateTime, DateTime?)"/>), so it is not a row count and the message does not call it one:
-    /// it says the read is too big for the time limit, for these servers and this window, and what to change.
+    /// estimate is under <paramref name="limit"/> (or there is none). With <paramref name="stampThrough"/> the figure is weighted
+    /// (<see cref="Estimate.RowsOver(DateTime, DateTime, DateTime?)"/>), so the message does not call it a row count.
     /// </summary>
     internal static string? Refusal(
         Estimate? estimate, DateTime countedStart, DateTime countedEnd, long limit = ComposeLimits.MaxQueryStoreWideRows,
@@ -572,9 +533,9 @@ WHERE b.daily_rows IS NOT NULL
     internal const string QueryStoreRawCollector = "query_store";
 
     /// <summary>
-    /// #6115: <see cref="EstimateAsync"/> for a split panel. The wide estimate leaves out <paramref name="rawServerIds"/> and the raw half's rows
-    /// for those servers over <paramref name="rawCountedStart"/>..<paramref name="countedEnd"/> ride in <see cref="Estimate.RawRows"/>. No raw
-    /// servers is the plain wide estimate. A raw count that cannot be read adds 0 (fail open).
+    /// #6115: <see cref="EstimateAsync"/> for a split panel. The wide estimate leaves out <paramref name="rawServerIds"/> and their raw
+    /// rows over <paramref name="rawCountedStart"/>..<paramref name="countedEnd"/> ride in <see cref="Estimate.RawRows"/>. A raw count
+    /// that cannot be read adds 0 (fail open).
     /// </summary>
     internal static async Task<Estimate?> EstimateSplitAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime countedEnd, ILogger? logger,
@@ -593,10 +554,9 @@ WHERE b.daily_rows IS NOT NULL
 
     /// <summary>
     /// The limit for a panel (#5582): <see cref="ComposeLimits.MaxQueryStoreWideRows"/> is the rows ONE scan of the wide table can read
-    /// inside the statement timeout, so a RankedTimeSeries panel that still scans the fact rows twice (a <c>query_hash</c> group, a
-    /// series past <see cref="ComposeLimits.MaxSingleScanBuckets"/> buckets, or a bucket x member product past
-    /// <see cref="ComposeLimits.MaxSingleScanBaseRows"/>) gets <see cref="ComposeLimits.MaxQueryStoreWideRowsTwoScans"/>, which is
-    /// measured on the second scan being warm, not half of the one-scan figure.
+    /// inside the statement timeout. A panel that scans the fact rows twice (a <c>query_hash</c> group, a series past
+    /// <see cref="ComposeLimits.MaxSingleScanBuckets"/> buckets, or a bucket x member product past
+    /// <see cref="ComposeLimits.MaxSingleScanBaseRows"/>) gets <see cref="ComposeLimits.MaxQueryStoreWideRowsTwoScans"/>.
     /// </summary>
     internal static long LimitFor(bool scansFactRowsTwice) =>
         scansFactRowsTwice ? ComposeLimits.MaxQueryStoreWideRowsTwoScans : ComposeLimits.MaxQueryStoreWideRows;

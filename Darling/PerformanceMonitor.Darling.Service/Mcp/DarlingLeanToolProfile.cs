@@ -23,16 +23,12 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The <c>/lean</c> URL path (#9388): a short <c>tools/list</c> for clients that load every listed tool into the model's context.
-/// It lists the four entry tools, <c>find_tools</c> and <c>call_tool</c>. The session still SERVES the caller's whole tool set
-/// (after the token and write policy), so <c>find_tools</c> can search every tool the caller can call, a direct <c>tools/call</c> of an
-/// unlisted tool works as it does on <c>/</c> (the same token can call it there, so this path adds no reach), and
-/// <c>call_tool</c> can dispatch.
-///
-/// <para><c>call_tool</c> is served on <c>/lean</c> only. It runs no tool itself. <see cref="CallToolFilter"/>, the OUTERMOST call-tool
-/// filter, checks the rules, rewrites the request to the inner tool's name, arguments and matched tool, and calls next, so every later
-/// filter (the unknown-argument guard, the latency record, GCF, the database-name filter, the data-detail mask, the statement filter)
-/// and the SDK's dispatch see a direct call. A handler that called the inner tool's own <c>InvokeAsync</c> would skip them all.</para>
+/// The <c>/lean</c> URL path (#9388): a short <c>tools/list</c> of the four entry tools, <c>find_tools</c> and <c>call_tool</c>, for clients
+/// that load every listed tool into context. The session still serves the caller's whole tool set (after the token and write policy), so
+/// <c>find_tools</c> searches every tool the caller can call, and a direct <c>tools/call</c> of an unlisted tool works as on <c>/</c>.
+/// <para><c>call_tool</c> is served on <c>/lean</c> only and runs no tool itself. <see cref="CallToolFilter"/>, the outermost call-tool
+/// filter, checks the rules and rewrites the request to the inner tool, so every later filter and the SDK's dispatch see a direct call.
+/// A handler calling the inner tool's <c>InvokeAsync</c> would skip them all.</para>
 /// </summary>
 internal static class DarlingLeanToolProfile
 {

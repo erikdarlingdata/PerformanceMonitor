@@ -123,9 +123,9 @@ public static class DarlingPgIndexGapsReader
     }
 
     /// <summary>
-    /// The statement a DBA could run for a finding: <c>CREATE INDEX CONCURRENTLY</c> on the foreign key columns (stored quoted and in key order), or <c>DROP INDEX CONCURRENTLY</c> for an index the
-    /// collector marked droppable. PostgreSQL refuses CONCURRENTLY for a partitioned table's index and for a partitioned index, so those print the plain statement, which locks the parent table
-    /// (#12137). Null for an index that backs a constraint or is the replica identity, which is never suggested for a drop. A suggestion only, never run by Darling.
+    /// The statement a DBA could run for a finding: <c>CREATE INDEX CONCURRENTLY</c> on the foreign key columns, or <c>DROP INDEX CONCURRENTLY</c>
+    /// for an index the collector marked droppable. PostgreSQL refuses CONCURRENTLY on a partitioned table's index (#12137), so those print the
+    /// plain statement. Null for an index that backs a constraint or is the replica identity. Never run by Darling.
     /// </summary>
     public static string? FixStatement(PgIndexGapRow r)
     {

@@ -16,9 +16,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// Darling's tool names for the investigation brief (#5820): the family-call tables for both engines and the nameable
-/// tools, which <see cref="InvestigationBriefComposer"/> takes as <see cref="Tools"/>. They name Darling's MCP tools, so they
-/// stay in Darling while the composer is shared.
+/// Darling's tool names for the investigation brief (#5820): the family-call tables for both engines and the nameable tools, which
+/// <see cref="InvestigationBriefComposer"/> takes as <see cref="Tools"/>. They name Darling's MCP tools, so they stay here while the composer is shared.
 /// </summary>
 internal static class DarlingInvestigationBriefTools
 {

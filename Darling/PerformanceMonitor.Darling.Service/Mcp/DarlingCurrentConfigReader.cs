@@ -17,17 +17,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side latest-snapshot reads for the current-config MCP tools (<see cref="DarlingMcpConfigTools"/>) —
-/// get_server_config / get_database_config / get_trace_flags. Where the sibling
-/// <see cref="DarlingConfigHistoryReader"/> DIFFS the append-only config snapshots into a change history,
-/// these return the MOST RECENT capture for one server via <c>capture_time = (SELECT MAX(capture_time) ...)</c>
-/// against the config passthrough views — the "what is it set to right now" read the <c>*_changes</c> diff
-/// tools cannot answer on a stable server (an unchanged deployment yields no diffs). The SQL is reproduced
-/// verbatim from the viewer's Configuration-tab reads (<c>ViewerDataService.Config.cs</c>), which are Lite's
-/// <c>LocalDataService.Config.cs</c> ported to Postgres; the database-config SELECT's 28-column order is
-/// load-bearing (the reader maps it by incrementing ordinal, exactly like the viewer/Lite). All STORED reads
-/// (no live monitored-server hit); public-const SQL so Darling.Tests pin the dialect + columns without a
-/// live Postgres.
+/// Service-side latest-snapshot reads for the current-config MCP tools (<see cref="DarlingMcpConfigTools"/>):
+/// get_server_config / get_database_config / get_trace_flags. Unlike <see cref="DarlingConfigHistoryReader"/>, these return
+/// the most recent capture via <c>capture_time = (SELECT MAX(capture_time) ...)</c> against the config passthrough views.
+/// The SQL is the viewer's Configuration-tab reads (<c>ViewerDataService.Config.cs</c>) ported to Postgres. The database-config
+/// SELECT's column order is load-bearing: the reader maps it by incrementing ordinal. Public-const SQL so Darling.Tests pin it.
 /// </summary>
 internal static class DarlingCurrentConfigReader
 {
@@ -158,12 +152,10 @@ internal static class DarlingCurrentConfigReader
     }
 
     /// <summary>
-    /// #5245: the rows of <paramref name="rows"/> whose database is one of the chosen <paramref name="databases"/>
-    /// (<see cref="DatabaseFilter.All"/> keeps every row). This read has always filtered IN C#, over the latest snapshot,
-    /// comparing with <see cref="StringComparison.OrdinalIgnoreCase"/> so a differently cased name over MCP still matches;
-    /// that rule stays, and now matches ANY name in the list. It does not move to SQL, and it never moves the snapshot
-    /// anchor: the caller tests the UNFILTERED snapshot for "nothing collected" (unavailable) before it filters, so a
-    /// filter that matches nothing is a quiet answer for the chosen databases, never an "unavailable" one.
+    /// #5245: the rows of <paramref name="rows"/> whose database is one of <paramref name="databases"/>
+    /// (<see cref="DatabaseFilter.All"/> keeps every row). Filters in C# over the latest snapshot with
+    /// <see cref="StringComparison.OrdinalIgnoreCase"/>. The caller tests the unfiltered snapshot for "nothing collected" first,
+    /// so a filter that matches nothing is a quiet answer, never "unavailable".
     /// </summary>
     public static List<DatabaseConfigReadRow> FilterToDatabases(IEnumerable<DatabaseConfigReadRow> rows, DatabaseFilter databases)
     {
@@ -182,22 +174,14 @@ internal static class DarlingCurrentConfigReader
 
     public sealed record TraceFlagReadRow(int TraceFlag, bool Status, bool IsGlobal, bool IsSession);
 
-    /// <summary>Latest trace-flags snapshot for one server — the viewer's <c>TraceFlagsSql</c> plus the trailing
-    /// <c>capture_time</c> (#3541 A10). $1 server_id. A row exists only while a flag is enabled, so an empty
-    /// result means no active flags at the last capture — and, having no row, no stamp either.
+    /// <summary>Latest trace-flags snapshot for one server, the viewer's <c>TraceFlagsSql</c> plus the trailing
+    /// <c>capture_time</c> (#3541 A10). $1 server_id. A row exists only while a flag is enabled.
     ///
-    /// <para><b>#3999: anchored on the collector's newest SUCCESSFUL run, not the newest row.</b> A capture
-    /// that finds every flag off writes ZERO rows (<c>DBCC TRACESTATUS(-1)</c> only ever lists flags that are
-    /// ON), so plain <c>capture_time = MAX(capture_time)</c> cannot see that capture at all and silently falls
-    /// back to an older capture that still had a flag on — reporting a flag enabled days or weeks after it (and
-    /// every other flag) was turned off. The second <c>AND</c> below closes that on the ROW COUNT of the newest
-    /// SUCCESS this collector logged in <c>v_collection_log</c>: every capture writes the full list of flags
-    /// that are on, so a newest successful run that wrote 0 rows found every flag off, and the read reports
-    /// none. Timestamps can't decide it: this service stamps a collection_log row when the run ENDS (after its
-    /// capture rows), Lite stamps it when the run STARTS, so "is the newest success newer than the newest
-    /// capture" is true after every ordinary run here and would hide every enabled flag. No SUCCESS row, or a
-    /// NULL count from an old row, keeps the pre-fix reading rather than suppressing a capture it can't
-    /// corroborate.</para>
+    /// <para>#3999: anchored on the collector's newest successful run, not the newest row. A capture with every flag off writes
+    /// zero rows (<c>DBCC TRACESTATUS(-1)</c> lists only flags that are on), so <c>capture_time = MAX(capture_time)</c> would fall
+    /// back to an older capture with a flag still on. The second <c>AND</c> checks the row count of the newest SUCCESS in
+    /// <c>v_collection_log</c>. Timestamps cannot decide it: the service stamps the log row when the run ends and Lite when it
+    /// starts. No SUCCESS row, or a NULL count, keeps the plain reading.</para>
     /// </summary>
     public const string TraceFlagsSql = """
         SELECT trace_flag, status, is_global, is_session, capture_time

@@ -25,11 +25,11 @@ internal static class DarlingPersonalTokenSignIn
     internal const string SignInActor = "sign-in";
 
     /// <summary>
-    /// Revokes the person's personal tokens the seat no longer allows, then refreshes the snapshot so the MCP gate sees it before the sign-in
-    /// answers: a refused sign-in loses every live token, a read-only seat and an admin under <c>adminRole: reader</c> lose the operator ones.
-    /// Does nothing without settings or an owner key. When the revoke cannot be made (no owner connection yet, or the store write throws), it is
-    /// queued in <paramref name="pending"/> for <see cref="DrainPendingAsync"/>, with one warning per owner. Cancellation of <paramref name="ct"/>
-    /// propagates.
+    /// Revokes the person's personal tokens the seat no longer allows, then refreshes the snapshot so the MCP gate sees it before
+    /// the sign-in answers: a refused sign-in loses every live token, a read-only seat and an admin under <c>adminRole: reader</c>
+    /// lose the operator ones. Does nothing without settings or an owner key. A revoke that cannot be made (no owner connection yet,
+    /// or the store write throws) is queued in <paramref name="pending"/> for <see cref="DrainPendingAsync"/>, with one warning per
+    /// owner. Cancellation of <paramref name="ct"/> propagates.
     /// </summary>
     internal static async Task OnOidcSignInAsync(PersonalTokenSettings? settings, StoreOwnerSource owner, DarlingPersonalTokenSnapshot snapshot,
         PersonalTokenPendingRevokes pending, string? ownerKey, WebOidcRole role, ILogger logger, CancellationToken ct)
@@ -129,12 +129,12 @@ internal static class DarlingPersonalTokenSignIn
     }
 
     /// <summary>
-    /// Makes the revokes a sign-in could not make: one store write per queued owner. An entry leaves the queue only after its revoke commits;
-    /// a store failure stops the pass and leaves the rest for the next tick (a debug line, the pending case was already warned about). A store with no personal token table
-    /// has no tokens to revoke, so its entries are dropped. An entry whose revoke changed no rows leaves at once. An entry whose revoke changed rows
-    /// stays, and keeps refusing the owner's tokens, until the snapshot refresh after the pass succeeds, so the snapshot never lags a token the queue
-    /// has already stopped refusing. A failed refresh leaves those entries for the next pass, where the same revoke changes nothing and they leave.
-    /// Every call first retries a queue file save that failed. With the feature off (<paramref name="settings"/> null) nothing is drained and the queue is kept.
+    /// Makes the revokes a sign-in could not make, one store write per queued owner. An entry leaves the queue only after its
+    /// revoke commits. A store failure stops the pass and leaves the rest for the next tick. A store with no personal token table
+    /// drops its entries. An entry whose revoke changed no rows leaves at once. One whose revoke changed rows stays, and keeps
+    /// refusing the owner's tokens, until the snapshot refresh after the pass succeeds, so the snapshot never lags a token the queue
+    /// stopped refusing. A failed refresh leaves those entries for the next pass, where the revoke changes nothing and they leave.
+    /// Every call first retries a failed queue file save. With the feature off (<paramref name="settings"/> null) nothing is drained.
     /// </summary>
     internal static async Task DrainPendingAsync(PersonalTokenSettings? settings, StoreOwnerSource owner, DarlingPersonalTokenSnapshot snapshot,
         PersonalTokenPendingRevokes pending, ILogger logger, CancellationToken ct)
@@ -197,9 +197,9 @@ internal static class DarlingPersonalTokenSignIn
     }
 
     /// <summary>
-    /// Applies the settings to the live personal tokens once: with <c>adminRole: reader</c> the operator ones are revoked, and any that outlives
-    /// <c>maxLifetimeDays</c> is cut back to it (journal actor <c>config</c>). True when done or when there is nothing to do; false when it should
-    /// be tried again (no owner connection yet, a store below the table's version, or a store failure).
+    /// Applies the settings to the live personal tokens once: with <c>adminRole: reader</c> the operator ones are revoked, and any
+    /// that outlives <c>maxLifetimeDays</c> is cut back to it (journal actor <c>config</c>). True when done or nothing to do. False
+    /// when it should be tried again (no owner connection yet, a store below the table's version, or a store failure).
     /// </summary>
     internal static async Task<bool> ApplySettingsAtStartAsync(PersonalTokenSettings? settings, StoreOwnerSource owner, DarlingPersonalTokenSnapshot snapshot,
         ILogger logger, CancellationToken ct)

@@ -19,24 +19,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #5249: the collectors a PostgreSQL server's engine does not collect, as rows for <c>get_collection_health</c>.
-///
-/// <para><b>Why they need a source other than the log.</b> Health rows come from <c>collection_log</c>, and a
-/// collector that the dispatch gate never sends at a server writes no log row at all. On a PostgreSQL server
-/// several collectors are in that state because this engine KIND can never run them (the wait-statistics
-/// reader on stock PostgreSQL, the sampler on Aurora). Gates that depend on the server's major version or on
-/// recovery state are not listed: the kind gate is the only one asked here. The Collectors panel simply lacked
-/// these, and an operator could not tell a collector that
-/// failed to run from one that cannot run on this engine. The catalog and
-/// <see cref="CollectorEngineCapability"/> already know which is which; this lists them.</para>
-///
-/// <para><b>Output only.</b> The rows are appended to the tool's response and nowhere else: they are not in the
-/// memoized health rows, so they feed no sweep-pressure arithmetic, no failing or regressed count, no fleet
-/// roll-up and no caveat. They carry three keys in every response shape (full, compact and partial alike):
-/// <c>collector</c>, <c>status</c> and <c>message</c>. They carry no counts or times, because a collector that
-/// never runs has none.</para>
-///
-/// <para>SQL Server servers get no extra rows.</para>
+/// #5249: the collectors this PostgreSQL server's engine kind can never run, as extra rows for <c>get_collection_health</c>.
+/// The dispatch gate never sends them, so they write no <c>collection_log</c> row to read health from.
+/// Appended to the response only, with <c>collector</c>, <c>status</c> and <c>message</c> keys, and never counted. SQL Server gets none.
 /// </summary>
 internal static class DarlingGatedCollectorRows
 {
@@ -52,10 +37,8 @@ internal static class DarlingGatedCollectorRows
         CollectorHealthClassifier.IsAlwaysOnCollector(collectorName);
 
     /// <summary>
-    /// True for a logged row that a server without Always On shows as "not applicable" (round-1 L5): an Always On
-    /// collector whose own band is HEALTHY, the ordinary run-and-find-nothing case. An Always On collector that is
-    /// FAILING (any other band) is a real problem on a HADR-off server too, and keeps its logged row, Last Error
-    /// and all, instead of vanishing behind the not-applicable sentence.
+    /// True for a logged row that a server without Always On shows as "not applicable": an Always On collector whose band is
+    /// HEALTHY. A FAILING one keeps its logged row and Last Error.
     /// </summary>
     internal static bool IsNotApplicableWhenAlwaysOnOff(CollectorHealth row) =>
         CollectorHealthClassifier.IsNotCollectedWhenAlwaysOnOff(row.CollectorName, row.HealthStatus, alwaysOnOff: true);
@@ -85,10 +68,8 @@ internal static class DarlingGatedCollectorRows
     }
 
     /// <summary>
-    /// #6912: one server's engine facts and the collectors they gate off. A gated collector writes no new row, so what it logged
-    /// before the gate existed (an Amazon RDS Web or Express target's SESSION_MISSING runs for <c>attention</c>, after #6893) keeps its
-    /// FAILING band for the whole seven-day window. Such a collector reads <c>not_collected</c> whatever it logged, and is left out of
-    /// the sweep arithmetic and the counts. The gate is <see cref="CollectorEngineCapability.NotCollectedMessage"/>, the one the reads use.
+    /// #6912: one server's engine facts and the collectors they gate off. A gated collector reads <c>not_collected</c> whatever it
+    /// logged earlier (an Amazon RDS Web or Express <c>attention</c> run, after #6893) and stays out of the sweep arithmetic and counts.
     /// </summary>
     internal sealed record EngineGate(
         string ServerName, int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, IReadOnlySet<string> Names,
@@ -162,8 +143,7 @@ internal static class DarlingGatedCollectorRows
 
     /// <summary>
     /// A logged row of that collector the readable-secondary sentence explains instead: HEALTHY while its last run is recent, or
-    /// STOPPED once the gate has held it off past the failing cutoff. A failing, denied or stale row keeps its own row and its last
-    /// error, as the Always On rows do.
+    /// STOPPED once the gate has held it off past the failing cutoff. Failing, denied or stale rows keep their own.
     /// </summary>
     internal static bool IsNotApplicableWhenQueryStoreSecondary(CollectorHealth row) =>
         string.Equals(row.CollectorName, QueryStoreSecondaryCollector, StringComparison.Ordinal)
@@ -182,12 +162,10 @@ internal static class DarlingGatedCollectorRows
             : Array.Empty<object>();
 
     /// <summary>
-    /// #8361: the readable-secondary sentence for this server under the same judgment the scheduler's gate applies
-    /// (<see cref="DarlingQueryStoreReadableSecondary.Message"/>), or null when its last known role is not one or the store cannot say.
-    /// Whether the <c>query_store_health</c> collector can refresh the capture is its effective schedule in the store's rows, as
-    /// <c>StoreConfigProvider.ResolveSchedule</c> reads them; disabled, the capture is frozen: the <c>query_store_hints</c> collector's own run that
-    /// captured no database keeps it counting (#8541), and otherwise only a PRIMARY or SECONDARY role overrules it, so the row agrees with the gate after a failover and on a readable standby whose role carries no answer. The
-    /// Query Store reads' <c>not_collected</c> answer comes through here too (#8402).
+    /// #8361, #8402: the readable-secondary sentence under the scheduler gate's judgment
+    /// (<see cref="DarlingQueryStoreReadableSecondary.Message"/>), or null when the last known role is not one or the store cannot say.
+    /// With <c>query_store_health</c> disabled the capture is frozen, so a <c>query_store_hints</c> run that captured no database
+    /// keeps it counting (#8541) and otherwise only a PRIMARY or SECONDARY role overrules it.
     /// </summary>
     internal static async Task<string?> QueryStoreSecondaryMessageAsync(NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
     {
@@ -205,10 +183,8 @@ internal static class DarlingGatedCollectorRows
     }
 
     /// <summary>
-    /// #8541: whether a collector's effective schedule runs it on this server, and the interval in minutes it runs it at, from the
-    /// store's schedule rows: enabled as <c>StoreConfigProvider.ResolveSchedule</c> reads them, the interval as
-    /// <see cref="DarlingCollectorCadence.Minutes"/> does. Enabled at the shipped interval when the store cannot say, so a read
-    /// that words itself by the answer keeps its enabled wording.
+    /// #8541: whether a collector's effective schedule runs it on this server, and its interval in minutes.
+    /// Enabled at the shipped interval when the store cannot say.
     /// </summary>
     internal static async Task<(bool Enabled, int IntervalMinutes)> CollectorScheduleAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken)
@@ -228,11 +204,9 @@ internal static class DarlingGatedCollectorRows
     }
 
     /// <summary>
-    /// #8361: the same judgment for a fleet, in two commands whatever its size: every schedule row once
-    /// (<see cref="DarlingDataReader.AllScheduleOverridesSql"/>), resolved per server in memory, then one set-based read of the
-    /// readable-secondary facts over the ids (<see cref="DarlingQueryStoreReadableSecondary.FleetFactsSql"/>). The fleet form of
-    /// <c>get_collection_health</c> answers outside admission, so the cost cannot grow with the number of servers. Empty when the
-    /// store cannot answer or there is no server to ask about.
+    /// #8361: the same judgment for a fleet in two commands whatever its size (every schedule row once, then one set-based
+    /// read of the readable-secondary facts), because the fleet form of <c>get_collection_health</c> answers outside admission.
+    /// Empty when the store cannot answer or there is no server.
     /// </summary>
     internal static async Task<IReadOnlyDictionary<int, string>> QueryStoreSecondaryFleetMessagesAsync(
         NpgsqlDataSource postgres, IReadOnlyList<CollectorFleetLiveness.ServerFacts> servers, CancellationToken cancellationToken)
@@ -260,9 +234,7 @@ internal static class DarlingGatedCollectorRows
     }
 
     /// <summary>
-    /// The rows for <paramref name="serverName"/>, or none when the server is not PostgreSQL, the engine read
-    /// fails, or nothing is gated. Reads the server's engine edition and kind from the registry, then asks
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> about every PostgreSQL collector.
+    /// The rows for <paramref name="serverName"/>, or none when the server is not PostgreSQL, the engine read fails, or nothing is gated.
     /// A failed registry read answers no rows: the log-driven rows this is appended to are already a good answer.
     /// </summary>
     internal static async Task<IReadOnlyList<object>> AppendAsync(
@@ -300,9 +272,8 @@ internal static class DarlingGatedCollectorRows
     }
 
     /// <summary>
-    /// The pure half: one row per PostgreSQL <paramref name="catalog"/> collector that <paramref name="messageFor"/>
-    /// says is not collected (non-null message) and that has no row in <paramref name="logged"/>, ordered by
-    /// collector name (ordinal). Empty unless <paramref name="engineKind"/> is a PostgreSQL kind.
+    /// The pure half: one row per PostgreSQL <paramref name="catalog"/> collector that <paramref name="messageFor"/> says is
+    /// not collected and that has no row in <paramref name="logged"/>, ordered by collector name (ordinal).
     /// </summary>
     internal static IReadOnlyList<object> Rows(
         IEnumerable<ICollectorSchemaInfo> catalog,

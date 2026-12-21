@@ -20,50 +20,38 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time removal of exact duplicate rows already stored in <c>collect.deadlocks</c>: an Azure SQL Database
-/// registered at master could store one deadlock twice, once from the database's own session and once from the
-/// server's telemetry. The write path now drops the second copy as it arrives; this removes the copies an older
-/// build already stored. It is the mirror <see cref="PgStatementTextScrub"/> is for statement text: a background
-/// job, not a migration, with its own marker row.
+/// One-time removal of exact duplicate rows already stored in <c>collect.deadlocks</c>: an Azure SQL Database registered at
+/// master could store one deadlock twice, from the database's own session and from the server's telemetry. The write path
+/// drops the second copy as it arrives. This removes the copies already stored. It is a background job with its own marker
+/// row, the mirror of <see cref="PgStatementTextScrub"/>.
 ///
-/// <para><b>This is a DELETE path, so the identity is deliberately narrow.</b> A row goes only when an EARLIER row
-/// on the same server has the same <c>deadlock_time</c> and the byte-for-byte same <c>deadlock_graph_xml</c>
-/// (no hash, so a collision cannot delete anything). The earliest <c>collection_time</c> stays, the lowest
-/// <c>deadlock_id</c> breaking a tie. A row with a NULL <c>deadlock_time</c>, or a NULL or empty graph, is never a
-/// candidate and is never a keeper. A graph that differs by one character is a different event and is kept.
-/// This applies to every server: an exact duplicate is wrong anywhere, and off Azure the delete finds nothing.</para>
+/// <para>This is a DELETE path, so the identity is narrow. A row goes only when an earlier row on the same server has the
+/// same <c>deadlock_time</c> and the byte-for-byte same <c>deadlock_graph_xml</c> (no hash, so a collision cannot delete
+/// anything). The earliest <c>collection_time</c> stays, the lowest <c>deadlock_id</c> breaking a tie. A row with a NULL
+/// <c>deadlock_time</c>, or a NULL or empty graph, is never a candidate and never a keeper.</para>
 ///
-/// <para><b>Batches are one (server, day), and a day with no duplicate is only read.</b> The groups come from
-/// <c>timescaledb_information.chunks</c> range metadata crossed with the servers that have rows (never a scan of
-/// the hypertable), ordered by server then day, with a bounded per-server range as the fallback on a store
-/// without TimescaleDB. Each (server, day) first runs a READ-ONLY candidate select (the same partition as the
-/// delete would use: <c>rn &gt; 1 AND key_count = 1</c>). A day that finds nothing issues no delete and lifts no
-/// limit, so a compressed chunk with no duplicate stays compressed and the first start after an upgrade does
-/// not decompress the history. A day that finds candidates deletes exactly the listed rows, in small keyed
-/// batches, each its own transaction that first lifts the decompress-tuple limit for that transaction only. The
-/// read reaches back one day, so a keeper stored before midnight is seen, but the delete is confined to the
-/// target day. One day is enough because the old re-read stored its copies within about ten minutes of each other.</para>
+/// <para>Batches are one (server, day). The groups come from <c>timescaledb_information.chunks</c> range metadata, never a
+/// scan of the hypertable, with a bounded per-server range as the fallback without TimescaleDB. Each (server, day) first
+/// runs a read-only candidate select. A day with no duplicate issues no delete and lifts no limit, so a compressed chunk
+/// stays compressed. A day with candidates deletes exactly the listed rows in small keyed batches, each its own transaction
+/// that first lifts the decompress-tuple limit. The read reaches back one day so a keeper stored before midnight is seen,
+/// and the delete is confined to the target day.</para>
 ///
-/// <para><b>Progress survives a restart.</b> After each (server, day) the last completed one is stored in this
-/// cleanup's own <c>collector_state</c> rows, and the next start resumes after it, so a storm day that hits the
-/// batch timeout does not make every later start redo everything. Progress stops advancing at the first failure
-/// (a failed day is never skipped over), and it is cleared when the marker is written. The days that lost rows
-/// are stored the same way, so the <c>deadlock_baseline</c> continuous aggregate is refreshed once over exactly
-/// those days after the deletes (outside every delete transaction, since a refresh cannot run in one), and a
-/// store without TimescaleDB or without the aggregate skips that.</para>
+/// <para>Progress survives a restart. The last completed (server, day) is stored in this cleanup's own
+/// <c>collector_state</c> rows and the next start resumes after it. Progress stops at the first failure and is cleared when
+/// the marker is written. The days that lost rows are stored the same way, so the <c>deadlock_baseline</c> continuous
+/// aggregate is refreshed once over those days after the deletes, outside every delete transaction because a refresh cannot
+/// run in one. A store without TimescaleDB or the aggregate skips that.</para>
 ///
-/// <para>A retention delete running at the same time is safe: it only ever removes whole old rows, a row that is
-/// already gone matches nothing in the keyed delete, and a keeper it removes first leaves its copy as the
-/// earliest remaining row for a later start to judge.</para>
+/// <para>A retention delete running at the same time is safe: it removes only whole old rows, and a row already gone matches
+/// nothing in the keyed delete.</para>
 ///
-/// <para><b>No primary key here.</b> <c>deadlock_id</c> is stamped per row by <c>CollectionIdGenerator</c>, a
-/// process-wide counter, so a row is addressed by <c>(collection_time, deadlock_id)</c>. If two rows ever shared
-/// that pair, a delete keyed on it could remove a keeper with its copy, so the join also repeats the identity
-/// (time and graph) and a pair that is not unique in the window is left alone. That can only narrow the delete.</para>
+/// <para>No primary key here. <c>deadlock_id</c> is stamped per row by <c>CollectionIdGenerator</c>, a process-wide counter,
+/// so a row is addressed by <c>(collection_time, deadlock_id)</c>. The join also repeats the identity (time and graph), and
+/// a pair that is not unique in the window is left alone.</para>
 ///
-/// <para><b>Failure is isolated and retried.</b> A per-batch catch logs the server id and SQLSTATE only, never
-/// the exception text. The marker is written only when every batch succeeded, so a partial run resumes from its
-/// stored progress on the next start; a second run deletes nothing anyway.</para>
+/// <para>A per-batch catch logs the server id and SQLSTATE only, never the exception text. The marker is written only when
+/// every batch succeeded.</para>
 /// </summary>
 public static class DeadlockDuplicateCleanup
 {
@@ -215,10 +203,9 @@ SELECT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates
         "CALL refresh_continuous_aggregate('collect." + TimescaleSupport.DeadlockBaselineView + "', $1, $2)";
 
     /// <summary>
-    /// Runs the cleanup once against <paramref name="postgres"/>, or returns <see cref="Summary.NoOp"/> at once if
-    /// the marker already names the current <see cref="CleanupVersion"/>. A failure inside a batch is logged and
-    /// leaves the marker unwritten; a failure reading the marker or the server list propagates to the caller,
-    /// which isolates it.
+    /// Runs the cleanup once against <paramref name="postgres"/>, or returns <see cref="Summary.NoOp"/> at once if the marker
+    /// names the current <see cref="CleanupVersion"/>. A failure inside a batch is logged and leaves the marker unwritten. A
+    /// failure reading the marker or the server list propagates to the caller.
     /// </summary>
     public static async Task<Summary> RunAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {

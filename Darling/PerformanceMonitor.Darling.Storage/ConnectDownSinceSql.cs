@@ -9,16 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7590, #8464: the registry's <c>connect_down_since</c> as every reader takes it, healed in the statement that reads it. The flag is
-/// the first failure of the current outage and is cleared by one write per connect that is allowed to fail, so a reader never trusts it
-/// alone: a collector row newer than the flag proves a later connect worked, because a collector runs only over an open connection, and a
-/// flag older than the server's newest collector row reads as NULL. Any collector row proves the connect, a failed one included: a server
-/// whose login connects but lacks VIEW SERVER STATE writes a PERMISSIONS row every cycle, and it is connected. This is the test
-/// <c>MarkConnectFailedSql</c> applies before it keeps a stored flag and the one <c>get_collection_health</c>'s <c>server_connection</c>
-/// read applies, so the Overview card, the sidebar dot, <c>list_servers</c>, the Admin grid, the fleet card, every offline note and
-/// <c>get_collection_health</c> agree on whether the service can connect. The newest SUCCESS run, which those readers band freshness and
-/// print "last collected" from (<c>CollectionRunSql.SuccessfulCollectorRun</c>), answers a different question: a server can connect and
-/// still collect nothing.
+/// #7590, #8464: the registry's <c>connect_down_since</c> as every reader takes it, healed in the statement that reads it. A collector
+/// row newer than the flag proves a later connect worked (a collector runs only over an open connection), so a flag older than the
+/// server's newest collector row reads as NULL. Any collector row proves the connect, a failed one included: a login that connects but
+/// lacks VIEW SERVER STATE writes a PERMISSIONS row every cycle. <c>MarkConnectFailedSql</c> and <c>get_collection_health</c> apply the same
+/// test, so every surface agrees on whether the service can connect. The newest SUCCESS run
+/// (<c>CollectionRunSql.SuccessfulCollectorRun</c>) answers a different question: a server can connect and still collect nothing.
 /// </summary>
 public static class ConnectDownSinceSql
 {

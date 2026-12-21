@@ -39,17 +39,15 @@ internal sealed class FrontDoorPeerUnavailableException : Exception
 }
 
 /// <summary>
-/// The front door's web session with each store (#6840). A store's web dashboard takes its token only from a form POST to its
-/// <c>/auth/login</c> and then recognizes the session cookie it hands back, so this signs in once per store with the store's web
-/// token, keeps that cookie in memory (it never reaches a browser) and reuses it for as long as the store's own cookie lives.
+/// The front door's web session with each store (#6840). A store's dashboard takes its token only from a form POST to
+/// <c>/auth/login</c>, so this signs in once per store with the web token and keeps the cookie in memory (it never reaches a
+/// browser) for as long as the store's own cookie lives.
 ///
-/// <para>One sign-in per store runs at a time: requests that arrive while it is in flight wait for its answer instead of posting
-/// the token again. A sign-in that fails (wrong token, a refusal, the store down or slow) holds the store for
-/// <see cref="FailedSignInHold"/>, or for the store's own Retry-After when that is longer, so a wrong token is not posted on every
-/// request and does not feed the store's sign-in wait.</para>
+/// <para>One sign-in per store runs at a time and later requests wait for its answer. A failed sign-in holds the store for
+/// <see cref="FailedSignInHold"/>, or its Retry-After when longer, so a wrong token is not posted on every request.</para>
 ///
-/// <para>Each store has its own <see cref="HttpClient"/> on <see cref="DarlingFrontDoorHttp.CreateHandler"/>: one store's cookie is
-/// only ever sent to that store's address, and the handler keeps no cookies of its own.</para>
+/// <para>Each store has its own <see cref="HttpClient"/> on <see cref="DarlingFrontDoorHttp.CreateHandler"/>, so a store's cookie
+/// only goes to that store.</para>
 /// </summary>
 internal sealed class DarlingFrontDoorWebSession : IDisposable
 {

@@ -14,11 +14,11 @@ using Npgsql;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>One resource semaphore at the latest snapshot — the workspace-memory ceiling lens.</summary>
-/// <param name="MaxTargetMemoryMb">#7676: <c>null</c> for the small-query semaphore (id 1), the DMV's own NULL, kept as NULL.</param>
-/// <param name="SampleIntervalSeconds">#3540 (V128): the measured seconds the two deltas accrued over;
-/// <c>0</c> is the calculator's "no delta knowable" marker (first sighting, counter reset, a gap past the
-/// policy — a restart, not a quiet semaphore); <c>null</c> is a pre-V128 row that never recorded one.</param>
+/// <summary>One resource semaphore at the latest snapshot: the workspace-memory ceiling lens.</summary>
+/// <param name="MaxTargetMemoryMb">#7676: <c>null</c> for the small-query semaphore (id 1), the DMV's own NULL.</param>
+/// <param name="SampleIntervalSeconds">#3540 (V128): the measured seconds the two deltas accrued over.
+/// <c>0</c> means no delta is knowable (first sighting, counter reset, a gap past the policy), not a quiet semaphore.
+/// <c>null</c> is a pre-V128 row.</param>
 public sealed record ResourceSemaphoreRow(
     DateTime CollectionTime, short ResourceSemaphoreId, int PoolId, double TargetMemoryMb, double? MaxTargetMemoryMb,
     double TotalMemoryMb, double AvailableMemoryMb, double GrantedMemoryMb, double UsedMemoryMb,
@@ -31,12 +31,11 @@ public sealed record ResourceSemaphoreRow(
 }
 
 /// <summary>
-/// One (resource_semaphore_id, pool_id) — or, for the pool lens, one pool with <see cref="ResourceSemaphoreId"/>
-/// null — aggregated over EVERY snapshot in the window (#3541 A10). <see cref="PeakWaiterCount"/> /
-/// <see cref="PeakWaitersAt"/> is the storm detector: the most sessions ever seen waiting for a grant in the
-/// window and the snapshot it happened at. <see cref="PeakGrantedAt"/> is the snapshot of the largest
-/// granted memory (<see cref="PeakGrantedMemoryMb"/>), a different moment when nothing waited then (#5644 W9). The two <c>*InWindow</c> figures are SUMs of the stored per-interval
-/// deltas — how many grants timed out / were forced across the whole window, not just the last interval.
+/// One (resource_semaphore_id, pool_id), or for the pool lens one pool with <see cref="ResourceSemaphoreId"/> null, aggregated
+/// over EVERY snapshot in the window (#3541). <see cref="PeakWaiterCount"/> / <see cref="PeakWaitersAt"/> is the storm detector:
+/// the most sessions ever seen waiting for a grant and the snapshot it happened at. <see cref="PeakGrantedAt"/> is the snapshot of
+/// the largest granted memory (<see cref="PeakGrantedMemoryMb"/>), a different moment when nothing waited then (#5644). The two
+/// <c>*InWindow</c> figures are SUMs of the stored per-interval deltas across the whole window.
 /// </summary>
 public sealed record MemoryGrantWindowRow(
     short? ResourceSemaphoreId, int PoolId, long SnapshotsInWindow, DateTime FirstSnapshotAt, DateTime LastSnapshotAt,
@@ -44,28 +43,20 @@ public sealed record MemoryGrantWindowRow(
     long TimeoutErrorsInWindow, long ForcedGrantsInWindow, DateTime PeakGrantedAt);
 
 /// <summary>
-/// The resource-semaphore reads the web's <c>get_resource_semaphore</c> endpoint (the MCP tool) and the Viewer's
-/// Memory &gt; Resource Semaphore sub-tab share (#6388), moved here from the Service project's
-/// <c>DarlingMemoryGrantReader</c> unchanged except that the command deadline is passed in: the MCP host passes
-/// <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer its interactive deadline. <see cref="ReadWindowAsync"/> is
-/// the materialiser the memory-grants pool lens' window read still uses in the Service project.
+/// The resource-semaphore reads the <c>get_resource_semaphore</c> MCP tool and the Viewer's Memory &gt; Resource Semaphore sub-tab
+/// share (#6388). The command deadline is passed in: the MCP host passes <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer its
+/// interactive deadline. <see cref="ReadWindowAsync"/> is the materialiser the memory-grants pool lens' window read uses.
 /// </summary>
 public static class DarlingResourceSemaphoreReader
 {
     /// <summary>
-    /// The latest snapshot's per-(semaphore, pool) rows — the Dashboard's <c>get_resource_semaphore</c> shape
-    /// over Darling's store (plus <c>max_target_memory_mb</c> from the store; plus, since V128, the
-    /// Dashboard's <c>sample_interval_seconds</c>, trailing so every existing ordinal is stable). MB columns
-    /// are <c>numeric(18,2)</c> → double precision. $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// The latest snapshot's per-(semaphore, pool) rows, in the Dashboard's <c>get_resource_semaphore</c> shape (plus
+    /// <c>max_target_memory_mb</c>, and since V128 <c>sample_interval_seconds</c>, trailing so every existing ordinal is stable).
+    /// MB columns are <c>numeric(18,2)</c> read as double precision. $1 server_id, $2 window start, $3 window end (naive UTC).
     ///
-    /// <para><b>Row order is pool first, then semaphore — the same order Lite's twin read
-    /// (<c>LocalDataService.GetResourceSemaphoreSnapshotAsync</c>) and the pool-lens reads in both SKUs
-    /// already use (#3653 A15/A16).</b> This read and <see cref="WindowSql"/> ordered semaphore
-    /// first while Lite ordered pool first, so <c>get_resource_semaphore</c> returned the same rows in a
-    /// different order on the two SKUs — the one place the twins disagreed on this tool, and a difference an
-    /// agent reading <c>grants[0]</c> as "the default pool's regular semaphore" would never see. Pool first
-    /// groups a pool's two semaphores (0 regular, 1 small-query) together, which is how the DMV is read.
-    /// Pinned cross-SKU by <c>DarlingMcpMemoryGrantToolsTests</c>.</para>
+    /// <para>Rows are ordered pool first, then semaphore, as Lite's twin read (<c>LocalDataService.GetResourceSemaphoreSnapshotAsync</c>)
+    /// and the pool-lens reads in both SKUs do (#3653). The two SKUs must return the same row order for <c>grants[0]</c>.
+    /// Pinned by <c>DarlingMcpMemoryGrantToolsTests</c>.</para>
     /// </summary>
     public const string LatestSql = """
         WITH latest AS
@@ -134,12 +125,10 @@ public static class DarlingResourceSemaphoreReader
     }
 
     /// <summary>
-    /// Every snapshot in the window aggregated per (resource_semaphore_id, pool_id) — the window half of
-    /// get_resource_semaphore. The peak's instant comes from a <c>DISTINCT ON</c> over the same windowed rows
-    /// (highest waiter_count first, newest first on a tie, so a storm that plateaued reports its latest
-    /// snapshot); the two <c>*_in_window</c> figures SUM the stored per-interval deltas. MB aggregates CAST to
-    /// double precision, count aggregates to bigint, like the latest reads. $1 server_id, $2 window start,
-    /// $3 window end (naive UTC).
+    /// Every snapshot in the window aggregated per (resource_semaphore_id, pool_id), the window half of get_resource_semaphore.
+    /// The peak's instant comes from a <c>DISTINCT ON</c> over the same rows (highest waiter_count first, newest first on a tie, so a
+    /// storm that plateaued reports its latest snapshot). The two <c>*_in_window</c> figures SUM the stored per-interval deltas.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public const string WindowSql = """
         WITH windowed AS

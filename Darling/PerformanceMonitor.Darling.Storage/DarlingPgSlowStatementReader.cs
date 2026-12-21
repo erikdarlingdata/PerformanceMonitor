@@ -16,13 +16,10 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The two analysis reads over <c>collect.pg_log_events</c> that <c>get_pg_log_events</c> sets beside its event page (#12049):
-/// the slow-statement family's slowest executions, per-statement roll-up and hourly trend (the PostgreSQL twin of
-/// <c>get_long_query_completions</c>), and the stored cancel and timeout lines counted by reason and database.
-///
+/// slowest executions, per-statement roll-up and hourly trend, and the cancel and timeout lines counted by reason and database.
 /// <para>Same window rules as <see cref="DarlingPgLogEventReader"/>: windowed on <c>occurred_at</c>, bounded on
-/// <c>collection_time</c> so chunks older than the window are excluded, and deduped on <c>raw_line_hash</c> because the
-/// <c>pg_read_file</c> route re-reads an overlapping tail every cycle. The keyed <c>statement_fingerprint</c> groups
-/// the roll-up and never leaves the store; the statement shown is the masked text in the message.</para>
+/// <c>collection_time</c>, deduped on <c>raw_line_hash</c> because the <c>pg_read_file</c> route re-reads an overlapping tail.
+/// The keyed <c>statement_fingerprint</c> groups the roll-up and never leaves the store.</para>
 /// </summary>
 public static class DarlingPgSlowStatementReader
 {
@@ -62,12 +59,11 @@ public static class DarlingPgSlowStatementReader
 
     /// <summary>
     /// The slowest executions (<c>kind</c> slowest), the per-statement roll-up (statement) and the hourly trend (trend) in one
-    /// statement, each list in its own <c>ord</c> order. The statement sample is the SLOWEST execution of its group, picked with
-    /// DISTINCT ON over the group's key and carrying the group's counts as window aggregates, so no message is collected per group
-    /// (the old ARRAY_AGG(message ORDER BY ...)[1] built every group's whole message array to keep one). A NULL database or user
-    /// groups together, as GROUP BY does. The group key also carries whether the line is a parse or bind (<c>prep</c>): an extended-protocol statement logs
-    /// parse, bind and execute lines under one fingerprint, database and user, so without it one execution counts up to three times in
-    /// <c>executions</c> and parse and bind time lands in <c>total_ms</c>. The execute (or simple-protocol statement) group counts executions. $4 bounds the first two lists.
+    /// statement, each list in its own <c>ord</c> order. $4 bounds the first two lists.
+    /// <para>The statement sample is the SLOWEST execution of its group, picked with DISTINCT ON and carrying the group's counts
+    /// as window aggregates, so no message array is built per group. A NULL database or user groups together.</para>
+    /// <para>The group key includes whether the line is a parse or bind (<c>prep</c>): an extended-protocol statement logs parse,
+    /// bind and execute lines under one fingerprint, so without it one execution counts up to three times.</para>
     /// </summary>
     public const string SlowStatementsSql = SlowRowsCte + """
 
@@ -148,8 +144,8 @@ public static class DarlingPgSlowStatementReader
         """;
 
     /// <summary>
-    /// The slow-statement rows the collector read in the window and left out under its per-cycle cap, summed from the
-    /// <c>slow_statements_dropped=N</c> measurement each cut cycle writes on its <c>pg_log_events</c> collection-log row (#12049).
+    /// Slow-statement rows the collector read and left out under its per-cycle cap, summed from the
+    /// <c>slow_statements_dropped=N</c> measurement on its <c>pg_log_events</c> collection-log row (#12049).
     /// $1 server_id, $2 start, $3 end. One row: rows dropped, cycles that dropped.
     /// </summary>
     public const string CappedCyclesSql = """

@@ -13,16 +13,13 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The rules for the per-server Azure resource id (#12299): which Azure Database for PostgreSQL flexible server Darling reads
-/// metrics for, from Azure Monitor. One validator for every surface that takes the value (darling.json, the MCP and web add and
-/// edit paths), so they cannot disagree, in the same shape as <see cref="AwsRoleSettings"/>. The store's
-/// <c>config_monitored_servers_azure_resource_id_check</c> is a coarser backstop for a blind write.
-///
-/// <para>The id is the ARM id <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>.
-/// Azure compares the segment names and the provider case-insensitively, so this does too. The server name must equal the first
-/// label of the target's host, and the host must end <c>.postgres.database.azure.com</c>: the service never reads the resource to
-/// prove it owns the host, so the host is what ties the id to the server. Public cloud only. The subscription allow list is
-/// <c>AzureSubscriptionAllowlist</c> in the service.</para>
+/// The rules for the per-server Azure resource id (#12299): the Azure Database for PostgreSQL flexible server Darling reads Azure Monitor
+/// metrics for. One validator for every surface, like <see cref="AwsRoleSettings"/>. The store's
+/// <c>config_monitored_servers_azure_resource_id_check</c> is a coarser backstop.
+/// <para>The id is the ARM id <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>,
+/// compared case-insensitively as Azure does. The server name must equal the first label of the target's host, and the host must end
+/// <c>.postgres.database.azure.com</c>: the service never reads the resource to prove it owns the host, so the host ties the id to the
+/// server. Public cloud only. The subscription allow list is <c>AzureSubscriptionAllowlist</c> in the service.</para>
 /// </summary>
 public static class AzureResourceSettings
 {
@@ -82,9 +79,8 @@ public static class AzureResourceSettings
     }
 
     /// <summary>
-    /// The pattern's match, or null for a value with a character outside ASCII. <c>RegexOptions.IgnoreCase</c> folds some letters
-    /// onto ASCII ones (U+212A, the Kelvin sign, matches <c>k</c>), but the store's CHECK has no such fold and refuses the value with an
-    /// error whose DETAIL names the row (#12315), so the id is refused here before it gets that far.
+    /// The pattern's match, or null for a value with a character outside ASCII. <c>RegexOptions.IgnoreCase</c> folds U+212A (Kelvin sign)
+    /// onto <c>k</c>, but the store's CHECK does not and its error DETAIL names the row (#12315), so the id is refused here first.
     /// </summary>
     private static Match? MatchOf(string? resourceId) =>
         resourceId is null || !resourceId.All(char.IsAscii) ? null : ResourceIdPattern.Match(resourceId);
@@ -104,9 +100,9 @@ public static class AzureResourceSettings
     }
 
     /// <summary>
-    /// The first error in an id set on a target, or null when it is fine or not set: the id's own shape, then PostgreSQL only,
-    /// then a public cloud flexible server host, then the server name equal to the host's first label. Pass the id already
-    /// through <see cref="Normalize"/>. The subscription allow list is checked by the caller, which holds the list.
+    /// The first error in an id set on a target, or null when fine or not set: the id's shape, PostgreSQL only, a public cloud flexible
+    /// server host, then the server name equal to the host's first label. Pass the id through <see cref="Normalize"/> first.
+    /// The caller checks the subscription allow list.
     /// </summary>
     public static string? Validate(string? resourceId, bool isPostgres, string? host)
     {

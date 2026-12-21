@@ -11,23 +11,16 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Rewrites a measure's aggregate expression to read a continuous aggregate's PRE-aggregated columns instead of the
-/// raw per-sweep column, when <see cref="ComposeSourceRouter"/> has chosen a CAGG tier. The value stays identical
-/// because the CAGG summed exactly what the raw path would.
-///
-/// <para>Two table families, two remaps:</para>
-/// <para>• DELTA tables (query_stats, procedure_stats): <c>SUM(delta_x)</c>→<c>SUM(x_sum)</c>, MIN/MAX the
-/// pre-computed <c>x_min</c>/<c>x_max</c>, <c>AVG(delta_x)</c>→<c>SUM(x_sum)/SUM(sample_count)</c> (exact — deltas
-/// never NULL); Sum-ratios map both operands. The CAGG columns follow the fixed "strip <c>delta_</c>, append
-/// <c>_sum</c>/<c>_min</c>/<c>_max</c>" naming.</para>
-/// <para>• QUERY STORE (query_store_stats): its measures are not deltas, so each maps to a specific reshaped
-/// column — <c>qs_executions</c> (Delta over execution_count) → <c>execution_count_sum</c> (Sum) or that over
-/// <c>sample_count</c> (Avg); the peak gauges (<c>max_duration_us</c>/<c>max_cpu_time_us</c>) → their <c>_max</c>
-/// column, MAX only; the execution-weighted average ratios → the pre-multiplied weighted sum over
-/// <c>execution_count_sum</c> (the correct weighted mean, not an avg-of-avgs); and the <c>qs_total_*</c>
-/// WeightedSum measures (#2732) → the pre-multiplied weighted sum alone. Aggregates the reshaped CAGG did not
-/// keep a column for (MIN/MAX of executions, AVG/MIN of the peaks) return false from <see cref="CanRemap"/> and
-/// fall back to raw.</para>
+/// Rewrites a measure's aggregate expression to read a continuous aggregate's PRE-aggregated columns instead of the raw per-sweep column, when
+/// <see cref="ComposeSourceRouter"/> has chosen a CAGG tier. The value is identical because the CAGG summed exactly what the raw path would.
+/// <para>DELTA tables (query_stats, procedure_stats): <c>SUM(delta_x)</c> maps to <c>SUM(x_sum)</c>, MIN/MAX to <c>x_min</c>/<c>x_max</c>,
+/// <c>AVG(delta_x)</c> to <c>SUM(x_sum)/SUM(sample_count)</c> (exact, deltas are never NULL), and Sum-ratios map both operands. The CAGG columns
+/// strip <c>delta_</c> and append <c>_sum</c>/<c>_min</c>/<c>_max</c>.</para>
+/// <para>QUERY STORE (query_store_stats) measures are not deltas, so each maps to a specific reshaped column. <c>qs_executions</c> maps to
+/// <c>execution_count_sum</c> (Sum) or that over <c>sample_count</c> (Avg), the peak gauges to their <c>_max</c> (MAX only), the
+/// execution-weighted average ratios to the pre-multiplied weighted sum over <c>execution_count_sum</c> (a true weighted mean, not an
+/// avg-of-avgs), and the <c>qs_total_*</c> WeightedSum measures (#2732) to the weighted sum alone. Aggregates with no kept column (MIN/MAX of
+/// executions, AVG/MIN of the peaks) return false from <see cref="CanRemap"/> and fall back to raw.</para>
 /// </summary>
 public static class ComposeCaggValueMapper
 {

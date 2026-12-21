@@ -31,26 +31,14 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The core data-read MCP tools — the SAME tool surface Lite and the Dashboard expose (resource
-/// metrics, query performance, discovery/health), served over Darling's Postgres store. Each tool body
-/// mirrors Lite's <c>Mcp*Tools</c> field-for-field (same tool names, same parameters, same response
-/// fields, the #1224 miss vocabulary via <see cref="McpHelpers.Status"/>) so an MCP client sees one
-/// consistent product across all three SKUs — the same reason the existing <see cref="DarlingMcpTools"/>
-/// mirror Lite's analysis tools. These are the tools the analysis engine's <c>next_tools</c>
-/// recommendations already point at (get_cpu_utilization / get_wait_stats / get_top_queries_by_cpu / …),
-/// so a client following a finding's advice can now resolve them on this same server.
+/// The core data-read MCP tools (resource metrics, query performance, discovery and health) over Darling's Postgres store. Each body mirrors
+/// Lite's <c>Mcp*Tools</c> field for field (names, parameters, response fields, the #1224 miss vocabulary via <see cref="McpHelpers.Status"/>),
+/// and the analysis engine's <c>next_tools</c> point at them.
 ///
 /// <para>
-/// THE SEAM: where Lite's tools read its local DuckDB via <c>LocalDataService</c> and resolve a name
-/// through its in-memory <c>ServerManager</c>, these read the Postgres store via
-/// <see cref="DarlingDataReader"/> — a STORED read (no live monitored-server hit), consistent with
-/// Darling's read-from-collected-data posture — and resolve through the Postgres <c>servers</c> registry
-/// (<see cref="DarlingServerResolver"/>). Every read is Lite's / the viewer's proven read adapted to
-/// Postgres. Where Lite and the Dashboard's result shapes diverge (Lite's get_cpu_utilization carries
-/// idle_cpu, its get_file_io_stats the raw deltas rather than the Dashboard's SQL-Server-view-computed
-/// latency assessment), this follows Lite — the store-faithful shape Darling's collector-mirror schema
-/// can serve, matching the viewer's own port. A response-shape change here must land in Lite's
-/// Mcp*Tools too, and vice versa.
+/// Reads go through <see cref="DarlingDataReader"/> and resolve names through <see cref="DarlingServerResolver"/>, a stored read with no live
+/// monitored-server hit. Where Lite and the Dashboard diverge (Lite's get_cpu_utilization carries idle_cpu, its get_file_io_stats the raw
+/// deltas), this follows Lite. A response-shape change here must land in Lite's Mcp*Tools too, and vice versa.
 /// </para>
 /// </summary>
 [McpServerToolType]
@@ -104,18 +92,16 @@ public sealed class DarlingMcpDataTools
 
 
     /// <summary>
-    /// #7010: an <c>empty</c> or <c>unavailable</c> status answer with the window floor under <c>hints</c>, merged into the hints it already
-    /// has. Any other status (not_collected, precondition, an error) is permanent or not about the window and is left as it is, as is an
-    /// answer whose hints already say <c>window_truncated</c>, and so is every answer when the probe failed.
+    /// #7010: an <c>empty</c> or <c>unavailable</c> status answer with the window floor under <c>hints</c>, merged into the hints it has. Any
+    /// other status is permanent or not about the window and is left alone, as is an answer whose hints already say <c>window_truncated</c>,
+    /// and every answer when the probe failed.
     ///
-    /// <para>#7442: an <c>empty</c> answer that counts the collector's successful runs in the window (<paramref name="ran"/> carries them, with the window's <paramref name="requestedStart"/> and <paramref name="table"/>)
-    /// is not a window the store "holds no collection" for: a collector that ran and stored nothing leaves no row for the probe to find, and
-    /// a note that says the store holds none beside a sentence that counts the runs contradicts it. Such an answer measures coverage from
-    /// the earliest of those runs, as an answer with rows measures it from its floor: a first run within
-    /// <see cref="DurationTrendRouting.TruncationSlack"/> of the start is a covered window at the start that was asked for, and a later one
-    /// is a truncated window that begins at that run (a run in the window does not show when collection began). The decision lives here,
-    /// beside the one place the keys are written, so a call site cannot pair a run count with the not-covered note. The procedure tools
-    /// pass none: their probe reads the collector's logged runs as coverage (#5449).</para>
+    /// <para>#7442: an <c>empty</c> answer that counts the collector's successful runs in the window (<paramref name="ran"/>, with
+    /// <paramref name="requestedStart"/> and <paramref name="table"/>) must not also say the store holds no collection: a collector that ran and
+    /// stored nothing leaves no row for the probe to find. Coverage is measured from the earliest of those runs: a first run within
+    /// <see cref="DurationTrendRouting.TruncationSlack"/> of the start is a covered window, a later one is truncated and begins at that run. The
+    /// decision lives here so a call site cannot pair a run count with the not-covered note. The procedure tools pass none, because their probe
+    /// reads logged runs as coverage (#5449).</para>
     /// </summary>
     private static string WithWindowHints(string statusJson, McpWindowNotice notice, CollectorRunFacts? ran = null, DateTime requestedStart = default, string table = "")
     {
@@ -155,10 +141,9 @@ public sealed class DarlingMcpDataTools
         GetCpuUtilization(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.CpuMaxPoints), cancellationToken);
 
     /// <summary>
-    /// get_cpu_utilization under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own, the web
-    /// viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The samples are bucketed in SQL — the tool
-    /// used to read every sample of the window and average them to the minute here, which at a week and an Azure SQL
-    /// DB source's 15-second cadence was 40,000 rows for 10,000 points.
+    /// get_cpu_utilization under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. Samples are bucketed in SQL, since an Azure SQL DB source's 15-second cadence over a week is 40,000 rows
+    /// for 10,000 points.
     /// </summary>
     internal static async Task<string> GetCpuUtilization(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
@@ -510,18 +495,14 @@ public sealed class DarlingMcpDataTools
     }
 
     /// <summary>
-    /// The <c>get_memory_stats</c> payload for one snapshot, built from the row and the ONE engine edition the tool read for this
-    /// answer from the registry (<see cref="DarlingEngineCapability.EngineEditionAsync"/>;
-    /// <see cref="CollectorEngineCapability.UnknownEngineEdition"/> when the registry has none). <c>engine_edition</c> (null when
-    /// the edition is unknown), <c>memory_note</c> and the memory-state pair all follow that one value.
+    /// The <c>get_memory_stats</c> payload for one snapshot, from the row and the one engine edition read for this answer
+    /// (<see cref="DarlingEngineCapability.EngineEditionAsync"/>, <see cref="CollectorEngineCapability.UnknownEngineEdition"/> when the registry has none).
+    /// <c>engine_edition</c>, <c>memory_note</c> and the memory-state pair all follow that value.
     ///
-    /// <para>On an Azure SQL Database (engine edition 5) <c>total_physical_memory_mb</c> is the database's memory limit and
-    /// <c>available_physical_memory_mb</c> the room left under it, not the host's RAM, and a utilization near 100% is normal there.
-    /// The keys keep their names on every edition, so the payload gains a <c>memory_note</c>, last, that says so. The collector
-    /// stores the constant "Available" as the memory state there, which is not a reading, so <c>system_memory_state</c> is null and
-    /// <c>system_memory_state_note</c> says why (<see cref="ServerHardwareScope.MemoryStateOrNull"/>). Every other edition keeps the
-    /// stored state and no <c>memory_note</c>, and its <c>system_memory_state_note</c> is null. Lite's tool emits the same shape in
-    /// the same words.</para>
+    /// <para>On an Azure SQL Database (edition 5) <c>total_physical_memory_mb</c> is the database's memory limit, not the host's RAM, and
+    /// utilization near 100% is normal. The keys keep their names, so a <c>memory_note</c> says so. The collector stores the constant "Available"
+    /// as the memory state there, which is not a reading, so <c>system_memory_state</c> is null and <c>system_memory_state_note</c> says why
+    /// (<see cref="ServerHardwareScope.MemoryStateOrNull"/>). Lite emits the same shape in the same words.</para>
     /// </summary>
     internal static string MemoryStatsPayload(string serverName, DarlingDataReader.MemoryStatsRow stats, int engineEdition)
     {
@@ -614,12 +595,10 @@ public sealed class DarlingMcpDataTools
         GetFileIoStats(postgres, server_name, DatabaseFilter.One(database_name), cancellationToken);
 
     /// <summary>
-    /// get_file_io_stats limited to <paramref name="databases"/> (#5244; <see cref="DatabaseFilter.All"/> is every database).
-    /// The filter is on the snapshot's ROWS: the capture is the server's newest whatever the filter, so a filtered and an
-    /// unfiltered call show the same <c>captured_at</c>. Three one-name consumers of the unfiltered read are list-aware here:
-    /// a filtered read that finds no row is <c>empty</c> (the newest capture exists and holds none of the chosen databases)
-    /// rather than <c>unavailable</c> (nothing was ever collected, the answer the unfiltered read gives), the
-    /// not-collected envelopes carry the echo, and every answer says which databases it was limited to.
+    /// get_file_io_stats limited to <paramref name="databases"/> (#5244; <see cref="DatabaseFilter.All"/> is every database). The filter is on the
+    /// snapshot's rows, so a filtered and an unfiltered call show the same <c>captured_at</c>. A filtered read that finds no row is <c>empty</c>
+    /// (the newest capture holds none of the chosen databases), not <c>unavailable</c>. The not-collected envelopes carry the echo, and every
+    /// answer says which databases it was limited to.
     /// </summary>
     internal static async Task<string> GetFileIoStats(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, CancellationToken cancellationToken = default)
@@ -840,20 +819,17 @@ public sealed class DarlingMcpDataTools
     internal const int TopQueryTextFullLength = 2000;
 
     /// <summary>
-    /// The way on from a get_top_queries_by_cpu page cut for the budget (#8568). The page is heaviest first, so the
-    /// queries left out are lighter ones and a smaller top returns the heaviest again: a filter lists them, and so do
-    /// the previews when the page carries the longer text.
+    /// The way on from a get_top_queries_by_cpu page cut for the budget (#8568). The page is heaviest first, so a smaller top returns the
+    /// heaviest again: a filter lists the lighter queries left out, and so do the previews when the page carries the longer text.
     /// </summary>
     internal static string TopQueriesCutRemedy(bool fullText) => fullText
         ? "Omit full_text to fit more queries as 400-character previews, or narrow the page with database_name or tag to read the ones left out."
         : "Narrow the page with database_name or tag to read the queries left out.";
 
     /// <summary>
-    /// #5226: the body of <see cref="GetTopQueriesByCpu"/> with the ranking choice the web page offers. The MCP tool
-    /// stays CPU-only (it calls this with no <paramref name="order_by"/>, and its parameters and description are
-    /// unchanged); the web read dispatch passes the page's <c>order_by</c> (cpu, duration, reads or executions; absent
-    /// is cpu). An unknown value is refused, which the web answers as a 400, the way it answers a bad
-    /// <c>detail</c> or <c>group_by</c>.
+    /// #5226: the body of <see cref="GetTopQueriesByCpu"/> with the ranking the web page offers. The MCP tool passes no
+    /// <paramref name="order_by"/> and stays CPU-only. The web passes the page's <c>order_by</c> (cpu, duration, reads or executions, default cpu).
+    /// An unknown value is refused, which the web answers as a 400.
     /// </summary>
     internal static Task<string> GetTopQueriesRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, string? database_name, bool parallel_only, int min_dop,
@@ -863,9 +839,7 @@ public sealed class DarlingMcpDataTools
 
     /// <summary>
     /// #5245: <see cref="GetTopQueriesRanked(NpgsqlDataSource,string,int,int,string,bool,int,string,string,string,string,CancellationToken)"/>
-    /// over a SET of databases. The MCP tool and the web read pass <see cref="DatabaseFilter.One"/> of their one
-    /// <c>database_name</c> until the parameter becomes a list; the page is the top N of the chosen databases, on the raw
-    /// and the hourly tier alike.
+    /// over a SET of databases. The page is the top N of the chosen databases, on the raw and the hourly tier alike.
     /// </summary>
     internal static async Task<string> GetTopQueriesRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, bool parallel_only, int min_dop,
@@ -1642,21 +1616,15 @@ public sealed class DarlingMcpDataTools
     }
 
     /// <summary>
-    /// #4198: the default page's <c>query_text</c> preview length -- the wide FIELD, not the row count (top
-    /// stays 20 here; unlike get_plan_corrections and get_query_store_regressions, this row is narrow enough
-    /// on its own that only the text needed cutting). At the old blanket 2,000-character truncation with no
-    /// opt-in, twenty rows on a busy production store measured 48 KB, over the shared 32 KB budget
-    /// (<see cref="McpResponseBudget.DefaultBytes"/>). Unlike get_deadlock_detail's deadlock_graph_xml, this
-    /// field already HAD a cap (2,000) before #4198, so the web viewer's <c>/api/read</c> mirror keeps that
-    /// exact number through the <paramref name="previewLength"/> overload below rather than switching to
-    /// full text.
+    /// #4198: the default page's <c>query_text</c> preview length. Twenty rows at the old 2,000-character truncation measured 48 KB on a busy
+    /// store, over the shared 32 KB budget (<see cref="McpResponseBudget.DefaultBytes"/>). The web <c>/api/read</c> mirror keeps 2,000 through the
+    /// <paramref name="previewLength"/> overload.
     /// </summary>
     private const int QueryTextPreviewLength = 400;
 
     /// <summary>
-    /// #6181: the <c>unavailable</c> answer for a Query Store top read that found nothing when no Query Store sample has ever
-    /// been stored, Query Store is on in the latest health snapshot and the collector's last run succeeded; null otherwise
-    /// (a sampled server, or an unknown or off state), so the caller keeps its own text.
+    /// #6181: the <c>unavailable</c> answer for a Query Store top read that found nothing when no Query Store sample was ever stored, Query Store
+    /// is on in the latest health snapshot and the collector's last run succeeded. Null otherwise, so the caller keeps its own text.
     /// </summary>
     private static async Task<string?> FirstIntervalStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DatabaseFilter databases, CancellationToken cancellationToken)
@@ -1701,10 +1669,8 @@ public sealed class DarlingMcpDataTools
         + "ahead are left out, so treat totals and the ranking as close, not exact.";
 
     /// <summary>
-    /// get_query_store_top under an explicit <paramref name="previewLength"/> (#4198): the MCP tool passes
-    /// <see cref="QueryTextPreviewLength"/>, the web viewer's <c>/api/read</c> mirror passes 2000 -- the cap
-    /// query_text already had before this opt-in existed, so the viewer's page does not change. Same overload
-    /// shape #3897's trend tools use <c>TrendBudget.Chart</c> for.
+    /// get_query_store_top under an explicit <paramref name="previewLength"/> (#4198): the MCP tool passes <see cref="QueryTextPreviewLength"/>,
+    /// the web <c>/api/read</c> mirror passes 2000.
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     internal static Task<string> GetQueryStoreTop(
@@ -1717,10 +1683,9 @@ public sealed class DarlingMcpDataTools
 
     /// <summary>
     /// #5245: <see cref="GetQueryStoreTop(NpgsqlDataSource,string,int,int,string,string,string,string,bool,int,CancellationToken)"/>
-    /// over a SET of databases. Every one-name consumer on the empty path is list-aware: the unfiltered top-1 read that
-    /// tells a measured zero from missing data, the two empty-answer texts (<c>scopeText</c> says "for the chosen
-    /// databases" for two or more names and leaves the one-name text exactly as it was), and the Query Store
-    /// precondition, which stays silent while any database in scope is READ_WRITE.
+    /// over a SET of databases. The empty path is list-aware: the unfiltered top-1 read that tells a measured zero from missing data, the two
+    /// empty-answer texts (<c>scopeText</c> says "for the chosen databases" for two or more names), and the Query Store precondition, which stays
+    /// silent while any database in scope is READ_WRITE.
     /// </summary>
     #pragma warning disable CA1068 // #5984: tag trails the token on purpose; putting it before would shift every positional caller
     internal static async Task<string> GetQueryStoreTop(
@@ -2001,12 +1966,9 @@ public sealed class DarlingMcpDataTools
     }
 
     /// <summary>
-    /// #4966: <c>get_query_store_top</c>'s interval-table note, which names the window's start in the one text the
-    /// <c>effective_start</c> beside it prints (<see cref="McpHelpers.FormatEffectiveStart"/>: UTC, with the Z). The
-    /// start is formatted here, once, and handed to <see cref="QueryStoreIntervalWide.HistoryNote"/> as text, so the
-    /// field and the sentence cannot spell the instant two ways. The web shows the instant in the browser's zone by
-    /// finding the field's exact text in the note; a plain "o" of the interval table's naive floor has no Z, so the
-    /// note was drawn in bare UTC above a grid of local times.
+    /// #4966: <c>get_query_store_top</c>'s interval-table note. The window start is formatted once (<see cref="McpHelpers.FormatEffectiveStart"/>,
+    /// UTC with the Z) and handed to <see cref="QueryStoreIntervalWide.HistoryNote"/> as text, so it matches the <c>effective_start</c> beside it.
+    /// The web localizes the instant by finding that exact text in the note.
     /// </summary>
     internal static string QueryStoreTableNote(DateTime effectiveStart, QueryStoreIntervalWide.WideStartBound bound) =>
         QueryStoreIntervalWide.HistoryNote(McpHelpers.FormatEffectiveStart(effectiveStart), bound, manyServers: false);
@@ -2022,9 +1984,8 @@ public sealed class DarlingMcpDataTools
         ListServersCore(postgres, includeDisabled: true, cancellationToken);
 
     /// <summary>
-    /// The <c>list_servers</c> read. <paramref name="includeDisabled"/> is true for the MCP tool (#9087: a server whose collection is off is
-    /// listed as Disabled, so it is not the one server the list pretends does not exist). The web read route passes false: its pickers feed
-    /// pages whose reads answer only for a collecting server, so they keep listing the servers that are collecting.
+    /// The <c>list_servers</c> read. <paramref name="includeDisabled"/> is true for the MCP tool (#9087: a server whose collection is off is listed
+    /// as Disabled). The web read route passes false, since its pickers feed pages whose reads answer only for a collecting server.
     /// </summary>
     internal static async Task<string> ListServersCore(
         NpgsqlDataSource postgres,
@@ -2082,15 +2043,11 @@ public sealed class DarlingMcpDataTools
     }
 
     /// <summary>
-    /// The <c>list_servers</c> envelope, pure over (registry rows, now, declared peers) — separated from the
-    /// store read so the response SHAPE, including the #2339 peer disclosure, pins without a live store.
+    /// The <c>list_servers</c> envelope, pure over (registry rows, now, declared peers), so the shape pins without a store (#2339).
     ///
-    /// <para><b>Why the peer block lives on THIS tool.</b> <c>list_servers</c> is the discovery read: it is
-    /// where an agent forms its model of "who is monitored", so it is where the fact that SIBLING stores hold
-    /// the rest of a split fleet has to appear. <c>peer_fleets</c> is therefore always present and
-    /// <c>peer_note</c> is always populated — an EMPTY peer list has two very different meanings (this really
-    /// is the only store, or the operator never declared its siblings) and this server cannot tell them
-    /// apart, so it says so rather than letting an empty array read as "this is the whole fleet".</para>
+    /// <para><c>peer_fleets</c> is always present and <c>peer_note</c> always populated: an empty peer list means either this is the only store
+    /// or the operator never declared its siblings, and this server cannot tell which, so it says so instead of letting an empty array read as
+    /// "this is the whole fleet".</para>
     /// </summary>
     internal static string RenderServerList(
         IReadOnlyList<DarlingDataReader.ServerListRow> servers,
@@ -2203,10 +2160,8 @@ ORDER BY server_name";
 
     /// <summary>
     /// #6074: <c>get_collection_health</c> with <c>server_name</c> "*": one collector's liveness on every enabled server in one call, built by
-    /// <see cref="CollectorFleetLiveness"/> from the one statement <see cref="CollectorFleetLiveness.LivenessSql"/> (one row per server, so the answer
-    /// is bounded by the fleet and not by the window). Two reads, each with the MCP deadline; for <c>query_store_hints</c> two more
-    /// (#8361: every schedule row, then the readable-secondary facts of the servers with no run in one set-based statement), whatever
-    /// the fleet's size, so the cost of this admission-free route never grows with the number of servers.
+    /// <see cref="CollectorFleetLiveness"/> from <see cref="CollectorFleetLiveness.LivenessSql"/> (one row per server, bounded by the fleet and not
+    /// the window). Two reads with the MCP deadline, plus two for <c>query_store_hints</c> (#8361), whatever the fleet's size.
     /// </summary>
     private static async Task<string> GetCollectionHealthFleetAsync(
         NpgsqlDataSource postgres, string? collector_name, int hours_back, bool full_detail, CancellationToken cancellationToken)
@@ -2317,9 +2272,8 @@ ORDER BY server_name";
         GetCollectionHealthCoreAsync(postgres, server_name, full_detail: false, uncutText: false, logger: null, cancellationToken, skippedCycleRead);
 
     /// <summary>
-    /// The diagnostics bundle's read: the default shape with <c>last_error</c> and <c>output_finding</c> whole. The bundle
-    /// aliases the text first and cuts it afterwards, so a name that straddles the tool's own cut is never left as a prefix.
-    /// Not a tool: the MCP surface, its parameters and its output are the ones <see cref="GetCollectionHealth"/> has.
+    /// The diagnostics bundle's read: the default shape with <c>last_error</c> and <c>output_finding</c> whole. The bundle aliases the text first
+    /// and cuts it afterwards, so a name that straddles the tool's own cut is never left as a prefix. Not a tool.
     /// </summary>
     internal static Task<string> GetCollectionHealthUncut(NpgsqlDataSource postgres, string? server_name, CancellationToken cancellationToken) =>
         GetCollectionHealthCoreAsync(postgres, server_name, full_detail: false, uncutText: true, logger: null, cancellationToken);
@@ -2951,9 +2905,8 @@ ORDER BY server_name";
     internal const string SkippedCyclesUnavailable = "unavailable";
 
     /// <summary>
-    /// #5735: runs the skipped-slot read and returns null when it fails, so the caller can degrade the block instead of
-    /// losing the payload. Cancellation propagates (the caller asked to stop); every other failure is logged once and
-    /// swallowed, the way <see cref="DarlingCollectionCaveatReader"/> treats its own optional read.
+    /// #5735: runs the skipped-slot read and returns null when it fails, so the caller can degrade the block instead of losing the payload.
+    /// Cancellation propagates. Every other failure is logged once and swallowed, as <see cref="DarlingCollectionCaveatReader"/> does.
     /// </summary>
     internal static async Task<SkippedCycleSummary?> ReadSkippedCyclesOrNullAsync(
         Func<Task<SkippedCycleSummary>> read, Microsoft.Extensions.Logging.ILogger? logger)
@@ -2972,10 +2925,9 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// #5735: the <c>skipped_cycles</c> block of <c>get_collection_health</c>. A server whose loop stepped over
-    /// collection slots writes one <c>collection_cycle</c>/<c>SKIPPED</c> row (coalesced to one per five minutes). Zero is a
-    /// real answer (status ok, count_24h 0, slots_skipped_24h 0, the rest null); the block is always present. A read that
-    /// failed is <paramref name="s"/> null: status unavailable and every figure null, never a zero.
+    /// #5735: the <c>skipped_cycles</c> block of <c>get_collection_health</c>. A server whose loop stepped over collection slots writes one
+    /// <c>collection_cycle</c>/<c>SKIPPED</c> row (coalesced to one per five minutes). Zero is a real answer, and the block is always present.
+    /// A failed read is <paramref name="s"/> null: status unavailable and every figure null, never a zero.
     /// </summary>
     internal static object SkippedCyclesBlock(SkippedCycleSummary? s) => new
     {
@@ -3025,21 +2977,17 @@ ORDER BY server_name";
         new(r.CollectorName, r.AvgDurationMs, r.P95DurationMs, r.P95Bucketed, r.MaxDurationMs, r.FrequencyMinutes);
 
     /// <summary>
-    /// #4999: the collectors whose single-run cost the server's sequential pass pays: every row except those that
-    /// run detached from it. The test is <see cref="DarlingWorker.RunsDetached"/>, the one the worker's dispatch
-    /// uses, so this reading and the pass cannot disagree about what runs in the body. The cadence it is given is
-    /// the row's, which the health read stamped with the interval the collector is scheduled at on this server
-    /// (a per-server override, else the fleet-wide one, else the shipped default: the worker's own resolution),
-    /// so an override that moves a collector across the daily line moves it in this read exactly as it moves it
-    /// in the worker's dispatch.
+    /// #4999: the collectors whose single-run cost the server's sequential pass pays, which is every row except those that run detached from it.
+    /// The test is <see cref="DarlingWorker.RunsDetached"/>, the worker's own, applied to the row's scheduled interval (per-server override,
+    /// else fleet-wide, else shipped default), so an override that moves a collector across the daily line moves it here as in the worker.
     /// </summary>
     internal static IEnumerable<CollectorHealth> SweepBodyRows(IEnumerable<CollectorHealth> rows) =>
         rows.Where(r => !DarlingWorker.RunsDetached(r.CollectorName, r.FrequencyMinutes));
 
     /// <summary>
-    /// #4999: <see cref="SweepBodyRows"/> in the shape <see cref="SweepPressureClassifier.Compute"/> takes.
-    /// <para>#5810 review: the p95 it charges is <see cref="CollectorHealth.P95ChargedMs"/>, the bucket's lower bound when
-    /// the read bucketed it, so bucketing alone never raises <c>peak_cycle_risk</c> or moves the peak collector.</para>
+    /// #4999: <see cref="SweepBodyRows"/> in the shape <see cref="SweepPressureClassifier.Compute"/> takes. The p95 it charges is
+    /// <see cref="CollectorHealth.P95ChargedMs"/>, the bucket's lower bound when the read bucketed it, so bucketing alone never raises
+    /// <c>peak_cycle_risk</c> or moves the peak collector.
     /// </summary>
     internal static IEnumerable<(string CollectorName, double AvgDurationMs, double P95DurationMs, int FrequencyMinutes)> SweepBodyCollectors(
         IEnumerable<CollectorHealth> rows) =>
@@ -3107,11 +3055,8 @@ ORDER BY server_name";
         McpResponseBudget.CollectionHealthCutRank(
             IsCollectionHealthCompactEligible(r), IsCollectionHealthExplainedZero(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
 
-    /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough
-    /// to confirm the collector is fine and cheap (it ran, stored what it should, and did not cost much)
-    /// without the ~30 fields a row with nothing to report does not need. <c>compact: true</c> is the caller's
-    /// signal that this row was shortened — a full row never carries the property, so its mere presence is
-    /// unambiguous without a second lookup against <c>full_detail</c>.</summary>
+    /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: it ran, stored what it should, and did
+    /// not cost much. <c>compact: true</c> marks a shortened row, and a full row never carries the property.</summary>
     private static object CompactCollectionHealthRow(CollectorHealth r, CollectorRunTimeReading? runTime) => runTime is null
         ? new
         {
@@ -3139,18 +3084,11 @@ ORDER BY server_name";
             next_run_utc = runTime.NextRunUtcText,
         };
 
-    /// <summary>#4198: the shape a row that FAILS <see cref="IsCollectionHealthCompactEligible"/> gets by
-    /// default -- neither the full ~30-field shape nor <see cref="CompactCollectionHealthRow"/>'s "nothing to
-    /// report" seven. Previewing every free-text field alone could not clear the response budget on either
-    /// SKU's #4198 fixture (measured, not assumed), so the row itself is cut down to what says a collector is
-    /// wrong and since when. <c>partial_detail: true</c> is the caller's signal -- deliberately NOT
-    /// <c>compact</c>, whose meaning is "healthy, nothing to report": CollectionHealthPayloadBudgetLiveTests and
-    /// its Lite twin assert a row that needs a look never carries <c>compact</c>, specifically so a caller
-    /// scanning for <c>compact != true</c> never skips it, and reusing that marker here would defeat that check
-    /// silently. #5748: this row omits every key whose value is null, false or 0, so a missing key means exactly
-    /// that; the identity keys collector, status, partial_detail, total_runs and errors always stay. full_detail=true
-    /// restores every field named in the guide above, same as it does for a compact
-    /// row. Field-for-field Lite's twin.</summary>
+    /// <summary>#4198: the shape a row that fails <see cref="IsCollectionHealthCompactEligible"/> gets by default, cut down to what says a
+    /// collector is wrong and since when, because previewing the free-text fields alone could not clear the response budget. <c>partial_detail:
+    /// true</c> marks it, deliberately NOT <c>compact</c> (healthy, nothing to report): CollectionHealthPayloadBudgetLiveTests and its Lite twin
+    /// assert a row that needs a look never carries <c>compact</c>. #5748: the row omits every key whose value is null, false or 0, except
+    /// collector, status, partial_detail, total_runs and errors. full_detail=true restores every field. Field for field Lite's twin.</summary>
     internal static Dictionary<string, object?> PartialCollectionHealthRow(CollectorHealth r, CollectorRunTimeReading? runTime, int errorPreview, int findingPreview)
     {
         /* OutputFinding recomputes FormatOutputFinding's sentence on every access -- read it once rather than
@@ -3277,10 +3215,9 @@ ORDER BY server_name";
 
     /// <summary>
     /// The <c>get_server_properties</c> payload for one snapshot. On an Azure SQL Database (engine edition 5) the stored
-    /// <c>hyperthread_ratio</c>, <c>socket_count</c>, <c>cores_per_socket</c> and <c>physical_memory_mb</c> are the HOST's, so
-    /// they come back null, <c>cpu_count</c> (the database's own scheduler count) passes through, <c>vcore_count</c> (what the
-    /// service objective gives the database) rides beside <c>service_objective</c>, and a <c>hardware_note</c> says why. Every
-    /// other edition keeps the payload it always had, key for key. Lite's tool emits the same shape in the same words.
+    /// <c>hyperthread_ratio</c>, <c>socket_count</c>, <c>cores_per_socket</c> and <c>physical_memory_mb</c> are the HOST's, so they come back
+    /// null, <c>cpu_count</c> passes through, <c>vcore_count</c> rides beside <c>service_objective</c>, and a <c>hardware_note</c> says why.
+    /// Lite's tool emits the same shape in the same words.
     /// </summary>
     internal static string ServerPropertiesPayload(string serverName, DarlingDataReader.ServerPropertiesReadRow row)
     {
@@ -3339,21 +3276,14 @@ ORDER BY server_name";
     /* ─────────────────────────── list_servers helpers ─────────────────────────── */
 
     /// <summary>
-    /// The freshness-derived status this tool reports: Fresh → Online, Stale → Warning, long-dead → Offline,
-    /// never-collected → AwaitingFirstCollection (the service hasn't reached the server yet — a bootstrap
-    /// state, not an outage). Both instants are UTC.
+    /// The freshness-derived status this tool reports: Fresh is Online, Stale is Warning, long-dead is Offline, never-collected is
+    /// AwaitingFirstCollection (a bootstrap state, not an outage). Both instants are UTC.
     ///
-    /// <para>It used to classify freshness itself, against its OWN copies of the 2-minute and 15-minute
-    /// thresholds — so <c>ServerHealthThresholds</c> could move and <c>list_servers</c> would silently keep
-    /// answering with the old numbers. It now shares the ladder with every other status surface (#2473). What
-    /// it does NOT share is the vocabulary: <see cref="ServerCollectionStatusRules.McpToken"/> spells the
-    /// never-collected state as one word because that value was published to MCP clients, and a status value
-    /// a client keys on is a consumer API.</para>
+    /// <para>The ladder is shared with every other status surface (#2473). The vocabulary is not: <see cref="ServerCollectionStatusRules.McpToken"/>
+    /// spells never-collected as one word because that value was published to MCP clients, and a value a client keys on is an API.</para>
     ///
-    /// <para>#3967: the read has no window, but the collection log's retention bounds what it can see, so a
-    /// server whose whole history retention has dropped comes back null. Its registration tells that server
-    /// (Offline) from one that has never collected (AwaitingFirstCollection), through the same rule the fleet
-    /// card applies to its 48-hour window.</para>
+    /// <para>#3967: the read has no window, but the collection log's retention bounds it, so a server whose whole history was dropped comes back
+    /// null. Its registration tells Offline from AwaitingFirstCollection, by the rule the fleet card applies to its 48-hour window.</para>
     /// </summary>
     internal static string FreshnessStatus(
         DateTime? lastCollectionUtc, DateTime? registeredAtUtc, DateTime nowUtc, DateTime? connectDownSinceUtc = null, bool attempted = false) =>
@@ -3363,21 +3293,13 @@ ORDER BY server_name";
             .McpToken();
 
     /// <summary>
-    /// The empty-read sentence for the FLEET SENTINEL's log, which is a different population from a
-    /// monitored server's and needs different words (#3399).
+    /// The empty-read sentence for the fleet sentinel's log, a different population from a monitored server's (#3399).
     ///
-    /// <para><b>The unfiltered quiet-window sentence is the one that matters.</b> For a monitored server
-    /// "this window is genuinely quiet rather than broken" is true and useful. For a maintenance pass it is
-    /// backwards: the passes run on a FIXED cadence, so a window wider than the cadence with no row in it
-    /// means a pass stopped running — which is the whole reason the row is written on every tick. Emitting
-    /// the server sentence here would answer the question this population was added to answer with a
-    /// reassurance, in the one direction a wrong answer costs something.</para>
+    /// <para>The monitored-server quiet-window sentence ("genuinely quiet rather than broken") is backwards here: maintenance passes run on a
+    /// fixed cadence, so a window wider than the cadence with no row means a pass stopped running. The filtered sentence also points the caller
+    /// at <c>get_collection_health</c>, which is scoped to monitored servers and never lists these names.</para>
     ///
-    /// <para>The filtered sentence is wrong a second way: it tells a caller to check the name against what
-    /// <c>get_collection_health</c> lists, and that read is scoped to monitored servers, so it lists neither
-    /// of these names and never will.</para>
-    ///
-    /// <para>Pure, so all three branches are pinnable without a store.</para>
+    /// <para>Pure, so all three branches pin without a store.</para>
     /// </summary>
     internal static (string State, string Message) FleetMaintenanceLogMiss(
         bool everRecorded,
@@ -3422,21 +3344,16 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// #4198: error_message is this tool's one wide field — DarlingObservability.LogCollectionAsync caps it
-    /// at 4000 characters at WRITE time, so a page of failing runs (the exact "show me the failures"
-    /// incident-window ask this tool's guide leads with) can still carry a large multiple of that per row.
-    /// Previewed to this length per row at default (<c>full_text: true</c> opts back in), the same
-    /// preview-plus-opt-in shape <c>get_store_query_stats</c> uses for its own <c>full_text</c>. Also covers
-    /// the (fleet) sentinel's SUCCESS rows, where error_message carries the tick's counts rather than a
-    /// fault — a long summary line is previewed the same as a long fault.
+    /// #4198: error_message is this tool's one wide field. <c>DarlingObservability.LogCollectionAsync</c> caps it at 4000 characters at write
+    /// time, so a page of failing runs can still carry a large multiple of that. Previewed to this length per row by default
+    /// (<c>full_text: true</c> opts back in), as <c>get_store_query_stats</c> does. It also covers the (fleet) sentinel's SUCCESS rows, where
+    /// error_message carries the tick's counts.
     /// </summary>
     internal const int ErrorMessagePreviewLength = 500;
 
-    /// <summary>#4198: PartialCollectionHealthRow.output_finding's preview length -- shorter than
-    /// <see cref="ErrorMessagePreviewLength"/> because it previews a template sentence (FormatOutputFinding),
-    /// not a driver/engine error string, and because #4198 measured it as the single dominant cost on a fixture
-    /// where every row needs a look and the finding is populated on all of them (~600 B untruncated, on
-    /// average). Field-for-field Lite's twin.</summary>
+    /// <summary>#4198: output_finding's preview length in PartialCollectionHealthRow, shorter than <see cref="ErrorMessagePreviewLength"/>
+    /// because it previews a template sentence (FormatOutputFinding) and was the dominant cost on a fixture where every row needs a look.
+    /// Field for field Lite's twin.</summary>
     internal const int OutputFindingPreviewLength = 200;
 
     [DarlingToolAccess(ToolAccess.Read)]
@@ -3881,21 +3798,16 @@ ORDER BY server_name";
     }
 
     /// <summary>
-    /// #6254: adds <c>read_source</c> to the page's runs that have one, in page order. A run with none (every run of a server with the
-    /// Query Store replica setting off, and every run from before the setting existed) gets no key at all, so a page with no
-    /// <c>read_source</c> is byte-for-byte the page it was before. A page with none is returned as it is.
+    /// #6254: adds <c>read_source</c> to the page's runs that have one, in page order. A run with none gets no key, so a page with no
+    /// <c>read_source</c> is returned as it is.
     /// </summary>
     internal static string WithReadSource(string json, IEnumerable<string?> readSources) =>
         McpHelpers.WithRunsReadSource(json, readSources);
 
     /// <summary>
-    /// The FLEET-WIDE form of <see cref="GetCollectionLog"/> (#4199): server_name omitted, blank or "*"
-    /// lands here instead of the per-server branch above. Same four validations, same filters, same
-    /// truncated/ordering contract — merged across every enabled server rather than scoped to one, with
-    /// each run carrying which server it came from. Kept as a SEPARATE method rather than a branch woven
-    /// through the per-server one above: the two response shapes differ (no single `server`, an added
-    /// `server_name` per row), and a shared method threading both through the same JSON builder would be
-    /// harder to read than the small validation duplication costs.
+    /// The fleet-wide form of <see cref="GetCollectionLog"/> (#4199): server_name omitted, blank or "*". Same validations, filters and
+    /// truncated/ordering contract, merged across every enabled server with each run carrying its server. A separate method, since the
+    /// response shapes differ (no single `server`, a `server_name` per row).
     /// </summary>
     private static async Task<string> GetCollectionLogFleetAsync(
         NpgsqlDataSource postgres,
@@ -4075,11 +3987,10 @@ ORDER BY server_name";
             TrendBudget.Mcp(TrendBuckets.WaitMaxPoints), cancellationToken);
 
     /// <summary>
-    /// #5244: <see cref="GetCurrentWaitsTrend(NpgsqlDataSource,string,int,string,string,int?,CancellationToken)"/> over a SET of
-    /// databases. The list limits the BLOCKED-SESSION series only (the waiting-task series is per wait type, whole, as the tool's head
-    /// says). The echoed <c>database_name</c> is the name for one database and "the chosen databases" for two or more. The
-    /// both-series-empty answers below name no database: "nothing was waiting" is true of the whole server, because the
-    /// waiting-task series the filter never touches is empty too, so neither text is a verdict about a database the read skipped.
+    /// #5244: <see cref="GetCurrentWaitsTrend(NpgsqlDataSource,string,int,string,string,int?,CancellationToken)"/> over a SET of databases.
+    /// The list limits the blocked-session series only, since the waiting-task series is per wait type, whole. The echoed <c>database_name</c>
+    /// is the name for one database and "the chosen databases" for several. The both-series-empty answers name no database: "nothing was
+    /// waiting" is true of the whole server because the unfiltered waiting-task series is empty too.
     /// </summary>
     internal static Task<string> GetCurrentWaitsTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, DatabaseFilter databases, string? as_of,
@@ -4088,8 +3999,8 @@ ORDER BY server_name";
 
     /// <summary>
     /// get_current_waits_trend under an explicit <paramref name="budget"/> (#7877, #7904), sized as <c>get_wait_trend</c> is: the MCP tool passes
-    /// <see cref="TrendBuckets.WaitMaxPoints"/>'s own, the web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. Both series are
-    /// bucketed, and the width is sized for the wait types plus the databases the window holds, because the budget counts points across every series.
+    /// <see cref="TrendBuckets.WaitMaxPoints"/>'s own, the web <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. Both series are bucketed,
+    /// and the width is sized for the wait types plus the databases the window holds, because the budget counts points across every series.
     /// </summary>
     internal static async Task<string> GetCurrentWaitsTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, DatabaseFilter databases, string? as_of, int? bucket_minutes, TrendBudget budget,
@@ -4212,13 +4123,10 @@ ORDER BY server_name";
         GetBlockingStats(postgres, server_name, hours_back, DatabaseFilter.One(database_name), as_of, logger, cancellationToken);
 
     /// <summary>
-    /// #5244: <see cref="GetBlockingStats(NpgsqlDataSource,string,int,string,ILogger,CancellationToken)"/> with the BLOCKING series
-    /// limited to a SET of databases. Deadlocks carry no database column here, so the deadlock series stays whole, and every
-    /// text that speaks of "blocking or deadlocks" says so. Every one-name consumer on the empty path is list-aware: the empty
-    /// answer reads "No blocking for {the chosen databases} and no deadlocks" rather than a verdict that the window was
-    /// genuinely clear for databases the read filtered, and the echoed <c>database_name</c> is the name for one database and
-    /// "the chosen databases" for two or more. The unavailable arm ("never run successfully") is about collection and is
-    /// unchanged: no filtered series can make a collector that never ran look quiet.
+    /// #5244: <see cref="GetBlockingStats(NpgsqlDataSource,string,int,string,ILogger,CancellationToken)"/> with the blocking series limited to
+    /// a SET of databases. Deadlocks carry no database column here, so that series stays whole and every text that speaks of "blocking or
+    /// deadlocks" says so. The empty answer reads "No blocking for {the chosen databases} and no deadlocks" rather than a verdict that the
+    /// window was clear for databases the read filtered. The unavailable arm ("never run successfully") is about collection and is unchanged.
     /// </summary>
     internal static async Task<string> GetBlockingStats(
         NpgsqlDataSource postgres, string? server_name, int hours_back, DatabaseFilter databases, string? as_of,
@@ -4367,13 +4275,11 @@ ORDER BY server_name";
             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, serverId, DeadlocksCollector.Instance.Name, start, end, cancellationToken));
 
     /// <summary>
-    /// The window-floor notice of get_blocking_stats (#4966). The answer is two SEPARATE series, so each has its own floor and the
-    /// notice names the LATER of them (the answer is only as complete as its least-covered series; a series with no floor gives way to
-    /// the other). The blocking floor is the earlier of the XE blocked process reports' and the DMV snapshots' coverage, which stand in
-    /// for each other; the deadlock floor is the deadlocks' coverage. Both series window on event time while the probes read
-    /// <c>collection_time</c>, and a first run of a collector can store events from before itself, so each floor also takes the
-    /// earlier of itself and that series' oldest bucket (<paramref name="oldestBlocking"/>, <paramref name="oldestDeadlock"/>), before
-    /// the later is taken.
+    /// The window-floor notice of get_blocking_stats (#4966). The two series each have a floor, and the notice names the LATER one (a series
+    /// with no floor gives way to the other). The blocking floor is the earlier of the XE blocked process reports' and the DMV snapshots'
+    /// coverage, which stand in for each other. Both series window on event time while the probes read <c>collection_time</c>, and a first run
+    /// can store events from before itself, so each floor also takes the earlier of itself and that series' oldest bucket
+    /// (<paramref name="oldestBlocking"/>, <paramref name="oldestDeadlock"/>) before the later is taken.
     /// </summary>
     private static Task<McpWindowNotice> BlockingStatsNoticeAsync(
         NpgsqlDataSource postgres, string serverName, DateTime start, DateTime end, DateTime? oldestBlocking, DateTime? oldestDeadlock,

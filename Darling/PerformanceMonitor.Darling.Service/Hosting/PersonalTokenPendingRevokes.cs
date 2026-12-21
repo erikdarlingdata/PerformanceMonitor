@@ -35,11 +35,10 @@ internal enum PersonalTokenPendingAdd
 }
 
 /// <summary>
-/// The revokes a sign-in could not make (#8737): no owner connection yet, or the store write threw. They are drained from
-/// the web supervisor tick, so a sign-in during a store outage keeps its session and the revoke lands on a later tick once the store answers. One
-/// entry per owner key; an entry leaves only after its revoke commits. While an entry waits, the token check refuses that owner's tokens
-/// (<see cref="Refuses"/>). With a state file, every change is saved to it (a flushed temp file renamed over the old one) and the file is loaded
-/// when the queue is built, so a restart keeps the queue. A save that fails is tried again on the next supervisor tick (<see cref="SaveIfDirty"/>).
+/// The revokes a sign-in could not make (#8737): no owner connection yet, or the store write threw. They drain from the web supervisor tick,
+/// so a sign-in during a store outage keeps its session and the revoke lands once the store answers. One entry per owner key, leaving only after
+/// its revoke commits. While an entry waits, the token check refuses that owner's tokens (<see cref="Refuses"/>). A state file (flushed temp
+/// file renamed over the old) keeps the queue across a restart, and a failed save is retried on the next tick (<see cref="SaveIfDirty"/>).
 /// The file holds owner keys, the operator-only flag and reason codes, and no token or secret.
 /// </summary>
 internal sealed class PersonalTokenPendingRevokes
@@ -97,9 +96,8 @@ internal sealed class PersonalTokenPendingRevokes
     }
 
     /// <summary>
-    /// The queue for this service: its file sits in the folder that holds the service's keys (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>),
-    /// which a restart keeps on every distribution and which gets the folder checks the key files get. A folder those checks refuse, or one that
-    /// cannot be worked out, leaves the queue in memory only, with one warning.
+    /// The queue for this service, with its file in the folder that holds the service's keys (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>)
+    /// so it gets the same folder checks. A folder those checks refuse, or one that cannot be worked out, leaves the queue in memory only, with one warning.
     /// </summary>
     internal static PersonalTokenPendingRevokes ForConfig(DarlingConfig config, string configPath, ILogger? logger)
     {

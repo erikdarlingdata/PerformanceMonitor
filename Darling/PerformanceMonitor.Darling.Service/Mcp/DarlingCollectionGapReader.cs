@@ -19,15 +19,14 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #9339: reads <see cref="CollectionGapFacts"/> for one snapshot collector: the server's skipped-slot rows
-/// (<see cref="SkippedCycleReader"/>) and the collector's own runs that did not end SUCCESS, both inside one window. Asked
-/// only on an empty answer for a server that is not offline.
+/// (<see cref="SkippedCycleReader"/>) and the collector's own runs that did not end SUCCESS, inside one window.
+/// Asked only on an empty answer for a server that is not offline.
 /// </summary>
 internal static class DarlingCollectionGapReader
 {
     /// <summary>
-    /// <see cref="EnumeratedCollectorDriver.FreshnessSuccessStatuses"/> (SUCCESS and SKIPPED) as a SQL list, built from the shared
-    /// constant as <c>DarlingPgColumnStatsReader</c> does, so a run that ended SKIPPED is healthy here too and is not counted as a
-    /// failed run beside the skipped-slot rows. Every element is a compile-time constant, never operator input.
+    /// <see cref="EnumeratedCollectorDriver.FreshnessSuccessStatuses"/> as a SQL list, so a SKIPPED run is not counted as failed.
+    /// Every element is a compile-time constant, never operator input.
     /// </summary>
     private static readonly string HealthyStatusList = string.Join(
         ", ",

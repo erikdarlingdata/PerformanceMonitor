@@ -18,53 +18,36 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_wait_sampling</c> — wait events attributed to the query that waited (#2603).
-///
-/// <para><b>This one deltas, and it has to.</b> The collector stores the profile CUMULATIVE, exactly as
-/// <c>pg_wait_sampling</c> reports it. Showing that raw would rank waits by how long the server has been
-/// up, so the newest reading is differenced against the oldest one in the window.</para>
-///
-/// <para><b>A counter that goes BACKWARDS is a reset, not a negative wait.</b>
-/// <c>pg_wait_sampling_reset_profile()</c> and a server restart both zero the profile, and the second of
-/// those happens without anyone deciding to. <c>GREATEST(newest - oldest, 0)</c> would quietly report zero
-/// waits across a restart; instead the newest value is used whole when it is smaller than the oldest, which
-/// is the only honest reading — everything since the reset — and <c>counter_reset</c> says so rather than
-/// leaving the reader to wonder.</para>
-///
-/// <para><b><c>sample_count</c> is samples, and <c>estimated_wait_ms</c> is the inference made explicit.</b>
-/// The multiplication by <c>profile_period_ms</c> happens here, once, beside the number it derives from,
-/// rather than in each caller that might use a different period.</para>
+/// Reads <c>collect.pg_wait_sampling</c>, wait events attributed to the query that waited (#2603).
+/// <para>The collector stores the profile CUMULATIVE, as <c>pg_wait_sampling</c> reports it. Raw, it would rank waits by server uptime,
+/// so the newest reading is differenced against the oldest one in the window.</para>
+/// <para>A counter that goes BACKWARDS is a reset, not a negative wait. <c>pg_wait_sampling_reset_profile()</c> and a server restart both
+/// zero the profile. <c>GREATEST(newest - oldest, 0)</c> would report zero waits across a restart, so the newest value is used whole when it
+/// is smaller than the oldest, and <c>counter_reset</c> says so.</para>
+/// <para><c>estimated_wait_ms</c> multiplies <c>sample_count</c> by <c>profile_period_ms</c> here, once, beside the number it derives
+/// from.</para>
 /// </summary>
 public static class DarlingPgWaitSamplingReader
 {
     /// <param name="EventType">Wait class. <c>CPU</c> means the backend was NOT waiting.</param>
-    /// <param name="QueryId">Joins <c>pg_statement_stats.queryid</c>. Zero is a wait belonging to no
-    /// statement — a background process — kept so attributed and unattributed waits stay distinguishable.
-    /// NULL (#6836) is a different statement: the target does not report a query id (the service sampler on
-    /// PostgreSQL 10 to 13, whose pg_stat_activity has no query_id). It is "not reported", never zero, and it
-    /// joins to no statement.</param>
-    /// <param name="QueryText">#7428: the statement text captured for <see cref="QueryId"/> in
-    /// <c>collect.pg_statement_text</c>, or null when the hourly capture has not reached that id yet. Also null for
-    /// id 0 and for a null id, which name no statement. Never an empty string standing in for "none".</param>
+    /// <param name="QueryId">Joins <c>pg_statement_stats.queryid</c>. Zero is a wait belonging to no statement (a background process), kept
+    /// so attributed and unattributed waits stay distinguishable. NULL (#6836) means the target does not report a query id (the service
+    /// sampler on PostgreSQL 10 to 13): "not reported", never zero, and it joins to no statement.</param>
+    /// <param name="QueryText">#7428: the statement text captured for <see cref="QueryId"/> in <c>collect.pg_statement_text</c>, or null
+    /// when the hourly capture has not reached that id yet. Also null for id 0 and for a null id. Never an empty string.</param>
     /// <param name="SampleCount">Samples observed IN THE WINDOW, already differenced.</param>
-    /// <param name="EstimatedWaitMs"><c>SampleCount × profile_period_ms</c>. An estimate from a sampling
-    /// profiler, not a measured duration.
-    /// <para><b>It is wait time OBSERVED, not wait time per interval</b> — and since V133 (#3691) the row says
-    /// how much of the interval was observed. On the extension arm the module samples in-engine for the whole
-    /// interval, so this figure over the window's length is an honest rate. On the service-sampled arm the
-    /// collector watches <c>SamplerSnapshotsPerCycle</c> one-second snapshots (30 s) of each 300 s cycle, so
-    /// the same figure over the window's length understates the rate by the duty cycle, roughly 10×. A rate
-    /// read must divide by <c>pg_wait_sampling.sampled_ms</c> — the milliseconds each collection actually
-    /// observed, one value per <c>collection_time</c>, summed over the collections between the window's two
-    /// endpoints — and treat a NULL <c>sampled_ms</c> (the extension arm, or any pre-V133 row) as "the whole
-    /// interval was observed", which is exactly the arithmetic below. This reader does NOT yet make that
-    /// correction: it reports the estimate as observed and leaves the rate to the consumer, which is the
-    /// follow-on lane's change, not this rung's.</para></param>
-    /// <param name="BackendCount">#12245, #12269: on the service sampler the peak in one capture, over the captures whose samples the row counts (the most distinct backends any one
-    /// of them saw this series in; a capture it was differenced from is not one of them, and after a counter reset only the captures since it are); on the
+    /// <param name="EstimatedWaitMs"><c>SampleCount × profile_period_ms</c>. An estimate from a sampling profiler, not a measured duration.
+    /// <para>It is wait time OBSERVED, not wait time per interval (V133, #3691). On the extension arm the module samples in-engine for the
+    /// whole interval, so the figure over the window's length is an honest rate. On the service-sampled arm the collector watches
+    /// <c>SamplerSnapshotsPerCycle</c> one-second snapshots (30 s) of each 300 s cycle, so the same figure understates the rate by the duty
+    /// cycle, roughly 10×. A rate must divide by <c>pg_wait_sampling.sampled_ms</c>, summed over the collections between the window's two
+    /// endpoints, and treat a NULL <c>sampled_ms</c> (the extension arm, or a pre-V133 row) as "the whole interval was observed", which is
+    /// the arithmetic below. This reader does NOT make that correction: it reports the estimate as observed and leaves the rate to the
+    /// consumer.</para></param>
+    /// <param name="BackendCount">#12245, #12269: on the service sampler the peak in one capture, over the captures whose samples the row
+    /// counts (a capture it was differenced from is not one of them, and after a counter reset only the captures since it are). On the
     /// extension the profile's running figure at the newest row.</param>
-    /// <param name="CounterReset">True when the profile was reset inside the window, so the figure covers
-    /// only the time since the reset rather than the whole window.</param>
+    /// <param name="CounterReset">True when the profile was reset inside the window, so the figure covers only the time since the reset.</param>
     public sealed record PgWaitSamplingRow(
         string? EventType,
         string? Event,
@@ -78,11 +61,9 @@ public static class DarlingPgWaitSamplingReader
 
     /// <summary>
     /// One page of sampled waits plus the denominator their shares are taken over (#3541 A7).
-    /// <para><c>WindowTotalSamples</c> is the differenced sample count of EVERY (event type, event, query) series
-    /// in the window, not of the rows on the page. Off the same statement as the rows, as a window aggregate
-    /// over the joined result before <c>LIMIT</c>, so it cannot drift from them. On the page rather than on
-    /// <see cref="PgWaitSamplingRow"/>: a fact about the window, not a series, and a per-row copy would invite
-    /// a reader to sum it.</para>
+    /// <para><c>WindowTotalSamples</c> is the differenced sample count of EVERY (event type, event, query) series in the window, not of the
+    /// rows on the page. It is a window aggregate over the joined result before <c>LIMIT</c>, and lives on the page because a per-row copy
+    /// would invite a reader to sum it.</para>
     /// </summary>
     public sealed record PgWaitSamplingPage(List<PgWaitSamplingRow> Rows, long WindowTotalSamples);
 
@@ -127,11 +108,11 @@ public static class DarlingPgWaitSamplingReader
 
     /// <summary>
     /// #12233: the previous reading a series' row is differenced against in the per-capture (LAG) reads, by the same rule as <c>StartingReading</c>.
-    /// A row at or before the window's first capture K1 is a base, never a gain: NULL. After K1, a sampler K1 takes the series' previous row in the scan
-    /// <c>PgWaitSamplingLookback.ScanFrom</c> opens, else 0 when the lookback has an earlier capture, is covered and holds under 500 keys, else 0 when
-    /// there is no earlier capture, the two hours after K1 are covered and hold under 500 keys and the row is later than K1 plus those two hours (the
-    /// series was in no full capture, so it is new), else NULL.
-    /// Any other K1 takes the previous row only when it is at or after K1 (an earlier row is stale), else 0 under 500 keys at K1 and NULL at 500.
+    /// A row at or before the window's first capture K1 is a base, never a gain: NULL. After K1, a sampler K1 takes the series' previous row in the
+    /// scan <c>PgWaitSamplingLookback.ScanFrom</c> opens, else 0 when the lookback has an earlier capture, is covered and holds under 500 keys, else
+    /// 0 when there is no earlier capture, the two hours after K1 are covered and hold under 500 keys and the row is later than K1 plus those two
+    /// hours (the series was in no full capture, so it is new), else NULL. Any other K1 takes the previous row only when it is at or after K1
+    /// (an earlier row is stale), else 0 under 500 keys at K1 and NULL at 500.
     /// Needs the rows as <c>w</c> (event_type, event, query_id, sample_count, collection_time), <c>first_snapshot</c> as <c>f</c> and <c>lookback</c> as <c>l</c>.
     /// </summary>
     public const string PrevCountSql = $$"""
@@ -295,14 +276,11 @@ public static class DarlingPgWaitSamplingReader
         """;
 
     /// <summary>
-    /// Which instrument is feeding this server's <c>pg_wait_sampling</c> rows (#3604), read from the
-    /// collector's own state: <c>PgWaitSamplingCollector</c> records a <c>PgWaitInstrument</c> token under
-    /// <c>collector_state (server_id, 'pg_wait_sampling', 'instrument')</c> on every cycle, whichever arm ran.
-    /// Off the store rather than re-derived here because the decision was made once at connect and the
-    /// collector is the only thing that knows which arm its last cycle took; a read guessing from
-    /// <c>profile_period_ms</c> would be right until an operator set the extension's period to a second.
-    /// <para>Null when no cycle has recorded one — a store written before #3604, or a server whose collector
-    /// has not completed a cycle since. The tool says so rather than picking a default.</para>
+    /// Which instrument is feeding this server's <c>pg_wait_sampling</c> rows (#3604), read from the collector's own state:
+    /// <c>PgWaitSamplingCollector</c> records a <c>PgWaitInstrument</c> token under <c>collector_state (server_id, 'pg_wait_sampling',
+    /// 'instrument')</c> every cycle. Read from the store because only the collector knows which arm its last cycle took, and guessing from
+    /// <c>profile_period_ms</c> breaks when an operator sets the extension's period to a second.
+    /// <para>Null when no cycle has recorded one. The tool says so rather than picking a default.</para>
     /// </summary>
     public const string InstrumentSql = """
         SELECT state_value, updated_at
@@ -397,10 +375,10 @@ public static class DarlingPgWaitSamplingReader
     public const int TopWaitsPerStatement = 3;
 
     /// <summary>
-    /// #12055: whether <c>collect.pg_wait_insights</c> holds a row for this server in the window (start, end] that is not the service's own statement (#12293), the rule
-    /// <c>get_pg_wait_sampling</c> answers from Performance Insights by. Performance Insights keys its rows by its own statement id, which is not a queryid, so those rows never
-    /// join to a statement row: this only says they exist. A row whose text ends with <see cref="PgOwnStatement.Marker"/> is the service's own and does not count.
-    /// $1 server_id, $2 start, $3 end.
+    /// #12055: whether <c>collect.pg_wait_insights</c> holds a row for this server in the window (start, end] that is not the service's own
+    /// statement (#12293), the rule <c>get_pg_wait_sampling</c> answers from Performance Insights by. Its rows are keyed by its own
+    /// statement id, not a queryid, so they never join to a statement row: this only says they exist. A row whose text ends with
+    /// <see cref="PgOwnStatement.Marker"/> is the service's own and does not count. $1 server_id, $2 start, $3 end.
     /// </summary>
     public static readonly string InsightsInWindowSql = $$"""
         SELECT EXISTS (
@@ -429,9 +407,10 @@ public static class DarlingPgWaitSamplingReader
     }
 
     /// <summary>
-    /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is the read's own state: <c>ok</c> (the store was read), <c>sampler_off</c> (it was
-    /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
-    /// <see cref="InsightsRows"/> is whether Performance Insights holds a row for the window that is not the service's own (#12293; null when that probe failed, which costs the line about it and never the sampler's rows).
+    /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is <c>ok</c> (the store was read), <c>sampler_off</c>
+    /// (read, and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from
+    /// <see cref="ByQuery"/> was not seen in the window. <see cref="InsightsRows"/> is whether Performance Insights holds a row for the window
+    /// that is not the service's own (#12293), null when that probe failed, which costs only the line about it.
     /// </summary>
     public sealed record StatementWaitsRead(
         string Status, string? Instrument, IReadOnlyDictionary<long, List<StatementWait>> ByQuery,
@@ -440,10 +419,10 @@ public static class DarlingPgWaitSamplingReader
         public static StatementWaitsRead Unreadable { get; } = new("unreadable", null, new Dictionary<long, List<StatementWait>>());
 
         /// <summary>
-        /// #12055: one statement's row of the drill-down, shared by the tool and the Viewer so they cannot disagree. The events with the most samples (ties by name,
-        /// <see cref="TopWaitsPerStatement"/> of them), each with its samples, and the statement's samples of EVERY event, so the shares need not reach 100. No sample is
-        /// an empty <see cref="StatementTopWaits.Top"/> with a status that says why (<c>no_samples</c>, <c>sampler_off</c>, <c>unreadable</c>), never an empty list that would
-        /// read as "this statement never waited".
+        /// #12055: one statement's row of the drill-down, shared by the tool and the Viewer so they cannot disagree. The events with the most
+        /// samples (ties by name, <see cref="TopWaitsPerStatement"/> of them), each with its samples, and the statement's samples of EVERY event,
+        /// so the shares need not reach 100. No sample is an empty <see cref="StatementTopWaits.Top"/> with a status that says why
+        /// (<c>no_samples</c>, <c>sampler_off</c>, <c>unreadable</c>), never an empty list that would read as "never waited".
         /// </summary>
         public StatementTopWaits For(long queryId)
         {
@@ -648,18 +627,19 @@ public static class DarlingPgWaitSamplingReader
         """;
 
     /// <summary>
-    /// Waits by statement from Performance Insights (#12055): <c>collect.pg_wait_insights</c>, one row per statement and wait event per collection window,
-    /// summed over the read window as session-seconds (average active sessions times the seconds of the window it averaged). Only an Aurora or RDS target writes the
-    /// table, so a window with no rows says nothing about the target and the caller falls back to the sampler. The statement is Performance Insights' own
-    /// tokenized one: <c>sql_id</c> is <c>db.sql_tokenized.id</c>, which is not the <c>query_id</c> of <c>pg_wait_sampling</c>. The engine's own id is <c>sql_db_id</c>: a plain decimal
-    /// there IS the <c>pg_stat_statements</c> queryid, so each row carries it as <c>queryid</c> (NULL for a synthetic <c>pi-</c> id) and the page's queryids are LEFT JOINed to
-    /// the statement stats of the same server and window for <c>calls</c> and total execution ms. A statement the stats did not hold in the window has NULL figures, never zero.
-    /// The stats are read only for the queryids of the page, summed over every database and user that ran the statement (the differenced <c>delta_</c> columns).
-    /// A row belongs to the window (start, end], placed by its <c>collection_time</c>: the half-open window the other store reads use, so two windows that meet at an instant
-    /// count the row stamped on it once (#12179 CI, McpEveryReadWindowPartitionLiveTests).
-    /// A row whose text ends with <see cref="PgOwnStatement.Marker"/> (trailing white space ignored) is one of the service's own statements, the wait sampler's <c>pg_sleep</c> above all,
-    /// which Performance Insights counts as load: it is left out of the rows and of the window's total (#12293). A NULL text is kept.
-    /// $1 server_id, $2 start, $3 end, $4 limit.
+    /// Waits by statement from Performance Insights (#12055): <c>collect.pg_wait_insights</c>, one row per statement and wait event per
+    /// collection window, summed over the read window as session-seconds (average active sessions times the seconds averaged). Only an
+    /// Aurora or RDS target writes the table, so a window with no rows says nothing about the target and the caller falls back to the sampler.
+    /// <para>The statement is Performance Insights' own tokenized one: <c>sql_id</c> is <c>db.sql_tokenized.id</c>, not the <c>query_id</c>
+    /// of <c>pg_wait_sampling</c>. A plain decimal <c>sql_db_id</c> IS the <c>pg_stat_statements</c> queryid, so each row carries it as
+    /// <c>queryid</c> (NULL for a synthetic <c>pi-</c> id) and the page's queryids are LEFT JOINed to the statement stats of the same server and
+    /// window for <c>calls</c> and total execution ms, summed over every database and user (the differenced <c>delta_</c> columns). A statement
+    /// the stats did not hold has NULL figures, never zero.</para>
+    /// <para>A row belongs to the window (start, end] by its <c>collection_time</c>, so two windows that meet at an instant count the row
+    /// stamped on it once (#12179, McpEveryReadWindowPartitionLiveTests). A row whose text ends with <see cref="PgOwnStatement.Marker"/>
+    /// (trailing white space ignored) is one of the service's own statements, the wait sampler's <c>pg_sleep</c> above all, which Performance
+    /// Insights counts as load: it is left out of the rows and the window's total (#12293). A NULL text is kept.</para>
+    /// <para>$1 server_id, $2 start, $3 end, $4 limit.</para>
     /// </summary>
     public static readonly string PgWaitInsightsSql = $$"""
         WITH agg AS (
@@ -712,10 +692,10 @@ public static class DarlingPgWaitSamplingReader
     public const int InsightsEventsPerQuery = 20;
 
     /// <summary>
-    /// #12055: the wait events of ONE queryid from Performance Insights, most session-seconds first: the rows whose <c>sql_db_id</c> is the decimal of the queryid
-    /// (<c>sql_db_id = $2::text</c>, the id as <c>pg_stat_statements</c> prints it, a negative one included), over the window (start, end] and without the service's own statements (#12293).
-    /// The window's total load and event count are window functions over every grouped event, taken before the LIMIT, so the page never decides a denominator.
-    /// $1 server_id, $2 queryid, $3 start, $4 end, $5 limit.
+    /// #12055: the wait events of ONE queryid from Performance Insights, most session-seconds first: the rows whose <c>sql_db_id</c> is the
+    /// decimal of the queryid (<c>sql_db_id = $2::text</c>, as <c>pg_stat_statements</c> prints it, a negative one included), over the window
+    /// (start, end] and without the service's own statements (#12293). The window's total load and event count are window functions over every
+    /// grouped event, taken before the LIMIT. $1 server_id, $2 queryid, $3 start, $4 end, $5 limit.
     /// </summary>
     public static readonly string PgWaitInsightsForQuerySql = $$"""
         WITH agg AS (
