@@ -13,20 +13,18 @@ using System.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The ONE place an alert's "newest sample" age is computed (#5642). The SQL Server engine
-/// (<c>AlertEngine</c>, shared by Lite and Darling) and Darling's PostgreSQL families (<c>DarlingWorker</c>) both
-/// stamp <see cref="AlertContext.NewestSample"/> through here, so the rule for which instants carry an age cannot
-/// drift between the two (#3684: two copies pinned equal to each other fail only after both have drifted).
+/// The one place an alert's "newest sample" age is computed (#5642). <c>AlertEngine</c> (shared by Lite and
+/// Darling) and Darling's PostgreSQL families (<c>DarlingWorker</c>) both stamp <see cref="AlertContext.NewestSample"/>
+/// through here, so the rule for which instants carry an age cannot drift (#3684).
 /// </summary>
 public static class AlertSampleAge
 {
     /// <summary>
-    /// Fills <see cref="AlertContext.NewestSample"/> at FIRE time: the source's label, the newest sample's UTC
-    /// instant and its age against the caller's clock, computed once and persisted with the alert's context. A
-    /// null instant, a LOCAL-kind one (a pre-V134 stamp on the monitored server's clock) or the
-    /// <see cref="DateTime.MinValue"/> sentinel gives no age and leaves the context as it was; a sample dated
-    /// later than now ages as zero. The context is created only when there is an age to carry, so a site whose
-    /// context was null stays null without one.
+    /// Fills <see cref="AlertContext.NewestSample"/> at FIRE time with the source's label, the newest sample's UTC
+    /// instant and its age against the caller's clock. A null instant, a LOCAL-kind one (a pre-V134 stamp on the
+    /// monitored server's clock) or the <see cref="DateTime.MinValue"/> sentinel gives no age and leaves the
+    /// context as it was. A sample dated later than now ages as zero. A null context stays null unless there is
+    /// an age to carry.
     /// </summary>
     public static AlertContext? Stamp(AlertContext? context, string source, DateTime? instantUtc, DateTime now)
     {

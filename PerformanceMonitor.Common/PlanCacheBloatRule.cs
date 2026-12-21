@@ -12,26 +12,19 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The plan-cache single-use bloat verdict (#7445), one rule for the Darling MCP tool and web tile, the Darling
-    /// Viewer badge, and Lite's badge and MCP tool. It used to be three copies of a bare ratio over every cache
-    /// type, so an idle 49-plan, 11 MB cache (38 of those entries view parse trees) read MEDIUM and was told to
-    /// consider Forced Parameterization, a database-wide change.
-    ///
-    /// <para>Two rules fix that. The ratio is over COMPILED plans only: parse trees and extended procedures are
-    /// not plans a query compiled, and a single-use parse tree is not ad-hoc plan bloat. And single-use plans
-    /// that together take under <see cref="SingleUseFloorMb"/> are not bloat at all, whatever the ratio.</para>
-    ///
-    /// <para>The analysis engine's PLAN_CACHE_BLOAT card uses the same floor and bands: both fact collectors sum
-    /// compiled plans only, and <c>FactScorer</c> reads <see cref="SingleUseFloorMb"/> and
-    /// <see cref="LevelFor"/>, so the card and the badge cannot disagree on one snapshot.</para>
+    /// The plan-cache single-use bloat verdict (#7445), one rule for the Darling MCP tool and web tile, the Darling Viewer
+    /// badge, and Lite's badge and MCP tool.
+    /// <para>The ratio is over COMPILED plans only (parse trees and extended procedures are not compiled plans), and single-use
+    /// plans that together take under <see cref="SingleUseFloorMb"/> are not bloat whatever the ratio.</para>
+    /// <para>The analysis engine's PLAN_CACHE_BLOAT card uses the same floor and bands (both fact collectors sum compiled plans
+    /// only, and <c>FactScorer</c> reads <see cref="SingleUseFloorMb"/> and <see cref="LevelFor"/>), so the card and the badge
+    /// cannot disagree on one snapshot.</para>
     /// </summary>
     public static class PlanCacheBloatRule
     {
         /// <summary>
-        /// Compiled single-use plans smaller than this in total are not bloat, whatever the ratio. The value is a
-        /// judgment, not a measurement: no benchmark says where single-use plans start to cost a server. The analysis
-        /// engine's <c>FactScorer</c> reads this constant for its PLAN_CACHE_BLOAT card, so the live badge and the
-        /// scored recommendation share one floor, and one definition of it.
+        /// Compiled single-use plans smaller than this in total are not bloat, whatever the ratio. A judgment, not a measurement.
+        /// <c>FactScorer</c> reads it for the PLAN_CACHE_BLOAT card, so the live badge and the scored recommendation share one floor.
         /// </summary>
         public const long SingleUseFloorMb = 100;
 
@@ -58,11 +51,10 @@ namespace PerformanceMonitor.Common
             "NORMAL";
 
         /// <summary>
-        /// Banded level and the paired recommendation. <paramref name="totalPlans"/> and
-        /// <paramref name="totalSizeMb"/> are the whole cache: they say whether the cache is too small to judge, and size the below-floor text. The other three
-        /// are over compiled plans only. Above the floor: &gt; 50% CRITICAL, &gt; 30% HIGH, &gt; 20% MEDIUM, else
-        /// NORMAL, and the recommendation names the low-risk first step, <c>optimize for ad hoc workloads</c>,
-        /// before the database-wide Forced Parameterization.
+        /// Banded level and the paired recommendation. <paramref name="totalPlans"/> and <paramref name="totalSizeMb"/> are the
+        /// whole cache: they say whether the cache is too small to judge, and size the below-floor text. The other three are over
+        /// compiled plans only. The recommendation names the low-risk first step, <c>optimize for ad hoc workloads</c>, before the
+        /// database-wide Forced Parameterization.
         /// </summary>
         public static (string Level, string Recommendation) Classify(
             long totalPlans, long totalSizeMb, long compiledPlans, long compiledSingleUsePlans, long compiledSingleUseSizeMb)

@@ -14,23 +14,23 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one read of <c>v_index_object_stats</c> behind <c>get_object_usage</c> (#8784), shared by Lite and Darling so the statement, its column
-/// order and the mapper that reads it cannot drift apart. Both stores expose the view under the same name with the same columns, and the
-/// statement uses only what DuckDB and PostgreSQL both accept (positional <c>$n</c> parameters, <c>interval</c> literals, <c>COALESCE</c>).
+/// The one read of <c>v_index_object_stats</c> behind <c>get_object_usage</c> (#8784), shared by Lite and Darling so the
+/// statement, its column order and the mapper cannot drift apart. It uses only what DuckDB and PostgreSQL both accept
+/// (positional <c>$n</c> parameters, <c>interval</c> literals, <c>COALESCE</c>).
 /// </summary>
 public static class ObjectUsageWindowRead
 {
     /// <summary>
-    /// How far before the window start the baseline snapshot may lie. The collector runs daily, so the newest snapshot at or before the window
-    /// start is normally less than a day before it; a week allows for a stalled collector without letting the baseline read walk every older
-    /// chunk. With none that near, the first snapshot inside the window is the baseline and the reply's covered days say so.
+    /// How far before the window start the baseline snapshot may lie. The collector runs daily, so about a week allows for a
+    /// stalled collector without letting the baseline read walk every older chunk. With none that near, the first snapshot
+    /// inside the window is the baseline.
     /// </summary>
     public const int BaselineReachDays = 8;
 
     /// <summary>
-    /// The 17 columns every read of <c>v_index_object_stats</c> for <see cref="Map"/> selects, in the order <see cref="Map"/> reads them, from
-    /// a table aliased <c>s</c>. The one definition: <see cref="Sql"/>, Darling's boundary-row read and Darling's chain builder all build their
-    /// statements from it, so the list and the mapper cannot drift apart. Change this list and <see cref="Map"/> together.
+    /// The columns every read of <c>v_index_object_stats</c> for <see cref="Map"/> selects, in the order <see cref="Map"/>
+    /// reads them, from a table aliased <c>s</c>. <see cref="Sql"/>, Darling's boundary-row read and Darling's chain builder
+    /// all build from it. Change this list and <see cref="Map"/> together.
     /// </summary>
     public const string Columns = """
         s.collection_time,
@@ -53,9 +53,9 @@ public static class ObjectUsageWindowRead
         """;
 
     /// <summary>
-    /// The baseline CTE: <c>baseline.collection_time</c> is the newest snapshot of one database at or before the window start, no more than
-    /// <see cref="BaselineReachDays"/> before it, or NULL. $1 server_id, $2 database_name, $3 the window start. The one definition: <see cref="Sql"/>
-    /// and Darling's bounds read both start from it, so the persisted path and the full fold always agree on the baseline.
+    /// The baseline CTE: <c>baseline.collection_time</c> is the newest snapshot of one database at or before the window start,
+    /// within <see cref="BaselineReachDays"/>, or NULL. $1 server_id, $2 database_name, $3 the window start. <see cref="Sql"/>
+    /// and Darling's bounds read both start from it, so the persisted path and the full fold agree on the baseline.
     /// </summary>
     public static readonly string BaselineCte = $"""
         WITH baseline AS
@@ -70,19 +70,19 @@ public static class ObjectUsageWindowRead
         """;
 
     /// <summary>
-    /// The window's snapshots for one database, oldest first, from the newest snapshot at or before the window start (the baseline) onward.
-    /// $1 server_id, $2 database_name, $3 the window start (naive UTC, the clock collection_time is stored in). The baseline lookup is bounded
-    /// below by <see cref="BaselineReachDays"/> so Darling's (server_id, collection_time DESC) index answers it from the chunks near the start.
-    /// The SELECT list is <see cref="Columns"/>, the contract <see cref="Map"/> reads: change <see cref="Columns"/> and <see cref="Map"/> together.
-    /// Darling's full fold reads it. Its rows come in <c>collection_time</c> order only: Darling's chunks give that order as they are read, and an
-    /// order by <c>collection_id</c> inside a snapshot is a sort of every row of the window.
+    /// The window's snapshots for one database, oldest first, from the baseline onward. $1 server_id, $2 database_name, $3 the
+    /// window start (naive UTC, the clock collection_time is stored in). The baseline lookup is bounded below by
+    /// <see cref="BaselineReachDays"/> so Darling's (server_id, collection_time DESC) index answers it from the chunks near the
+    /// start. The SELECT list is <see cref="Columns"/>, which <see cref="Map"/> reads: change them together. Rows come in
+    /// <c>collection_time</c> order only, because an order by <c>collection_id</c> inside a snapshot sorts every row of the window.
     /// </summary>
     public static readonly string Sql = WindowSql("s.collection_time");
 
     /// <summary>
-    /// <see cref="Sql"/> with the rows of one snapshot in <c>collection_id</c> order, the order Lite's chain builder reads them in. Lite's full
-    /// fold reads it, so when a snapshot's rows disagree (a retried database, a rename between two reads of one run) the first non-null node
-    /// name and the last row's identity are the same on both of Lite's paths, whatever order DuckDB scans the hot table and the archive in.
+    /// <see cref="Sql"/> with the rows of one snapshot in <c>collection_id</c> order, which Lite's chain builder reads. Lite's
+    /// full fold uses it so that when a snapshot's rows disagree (a retried database, a rename between two reads of one run)
+    /// both Lite paths pick the same first non-null node name and last row identity, whatever order DuckDB scans the hot
+    /// table and the archive in.
     /// </summary>
     public static readonly string SqlInCollectionIdOrder = WindowSql("s.collection_time,\n    s.collection_id");
 
@@ -140,13 +140,11 @@ public static class ObjectUsageWindowRead
 }
 
 /// <summary>
-/// What one <c>get_object_usage</c> request read, kept for a few minutes (#8784). The read walks every snapshot of the window, and a caller
-/// pages through the reply with <c>next_offset</c>: without this each page would repeat the whole read. Keeping the evidence also gives every
-/// page of one walk the same window and the same rows, so paging neither skips nor repeats an object when a collection lands in between.
-///
-/// <para>The key is built by the caller AFTER it has resolved and authorised the server, from the resolved ids, so an entry is only ever
-/// returned to a request that was allowed the same servers. The evidence is a day-grain summary of data collected daily, so a few minutes of
-/// age changes nothing a reader could act on. Small and bounded: the oldest entry goes when a new one would exceed the cap.</para>
+/// What one <c>get_object_usage</c> request read, kept for a few minutes (#8784). A caller pages with <c>next_offset</c>, so
+/// without this each page would repeat the whole read, and every page of one walk gets the same window and rows.
+/// <para>The caller builds the key AFTER it has resolved and authorised the server, from the resolved ids, so an entry only
+/// goes to a request allowed the same servers. The evidence is a day-grain summary, so a few minutes of age changes
+/// nothing. Bounded: the oldest entry goes when a new one would exceed the cap.</para>
 /// </summary>
 public sealed class ObjectUsageEvidenceCache
 {
