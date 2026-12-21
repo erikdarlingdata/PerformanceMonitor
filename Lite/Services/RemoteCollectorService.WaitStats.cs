@@ -21,10 +21,9 @@ public partial class RemoteCollectorService
     private readonly Lazy<HashSet<string>> _ignoredWaitTypes;
 
     /// <summary>
-    /// Loads the set of wait types to ignore during collection, from the shared <see cref="IgnoredWaitTypes"/>
-    /// source (per-user copy, then the bundled fallback) so collection and the wait-stats tab use one list.
-    /// Thread-safe via Lazy&lt;T&gt; (multiple server tasks call this in parallel). Warns when the set is
-    /// empty so a missing/unreadable list is visible rather than silently disabling filtering (#1240).
+    /// Loads the wait types to ignore from <see cref="IgnoredWaitTypes"/> (per-user copy, then the bundled fallback) so
+    /// collection and the wait-stats tab use one list. Lazy&lt;T&gt; makes it thread-safe across parallel server tasks.
+    /// Warns on an empty set so a missing list is visible (#1240).
     /// </summary>
     private HashSet<string> LoadIgnoredWaitTypes()
     {
@@ -37,9 +36,7 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Collects wait statistics from sys.dm_os_wait_stats via the shared
-    /// <see cref="WaitStatsCollector"/> definition (query text, ignored-wait filtering, delta
-    /// rules, and payload order live there — the cross-SKU parity contract).
+    /// Collects wait statistics from sys.dm_os_wait_stats via <see cref="WaitStatsCollector"/>.
     /// </summary>
     private Task<int> CollectWaitStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(WaitStatsCollector.Instance, server, cancellationToken);

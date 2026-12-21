@@ -360,12 +360,11 @@ public partial class CollectorScheduleEditorWindow : Window
     }
 
     /// <summary>
-    /// #11043: the Look back column was labelled Retention and read as a delete age, but Lite never deletes rows by it.
-    /// Hot rows move to the archive after <see cref="ArchiveService.HotDataDays"/> days and an archive file is deleted at
-    /// <see cref="RetentionService.ArchiveRetentionMonths"/> months, whatever the column says. The value is read by the Query
-    /// Store backfill horizon (<c>RemoteCollectorService.BackfillHorizonFor</c>) and by nothing else: the baselines read the
-    /// hot rows and the archive files over their whole window whatever the column says. Built from the constants so the text
-    /// cannot drift from what the services do.
+    /// #11043: the Look back column is not a delete age. Hot rows move to the archive after
+    /// <see cref="ArchiveService.HotDataDays"/> days and an archive file is deleted at
+    /// <see cref="RetentionService.ArchiveRetentionMonths"/> months. Only the Query Store backfill horizon
+    /// (<c>RemoteCollectorService.BackfillHorizonFor</c>) reads the value. Built from the constants so the text matches the
+    /// services.
     /// </summary>
     private void SetLookBackHint()
     {

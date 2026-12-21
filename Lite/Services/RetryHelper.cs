@@ -22,10 +22,8 @@ namespace PerformanceMonitorLite.Services;
 public static class RetryHelper
 {
     /// <summary>
-    /// SQL Server error numbers considered transient and retryable. Owned by the shared
-    /// <see cref="SqlErrorClassification"/> so Lite and Darling cannot drift on it, and so it stays
-    /// provably disjoint from the errors treated as permanent verdicts — an error that means both
-    /// "retry this" and "give up forever" is exactly what caused issue #1506.
+    /// SQL Server error numbers considered transient and retryable. Owned by <see cref="SqlErrorClassification"/> so Lite
+    /// and Darling cannot drift, and so the set stays disjoint from the permanent verdicts (#1506).
     /// </summary>
     internal static IReadOnlySet<int> TransientErrorNumbers => SqlErrorClassification.TransientErrorNumbers;
 

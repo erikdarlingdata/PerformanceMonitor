@@ -11,10 +11,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #9099: the line the Add and Edit server dialog's Test result adds when the server it reached is older than the versions this product
-/// supports. The probe's major version and edition (the shared detection query) decide, through the same rule
-/// (<see cref="CollectorEngineCapability.IsBelowSupportedVersion"/>) the collectors' gates and the not-collected sentences use, so the
-/// dialog, the panels and the MCP tools agree on which servers are below the floor.
+/// #9099: the line the Add and Edit server dialog's Test result adds when the server is older than the supported versions.
+/// The probe's major version and edition decide, through <see cref="CollectorEngineCapability.IsBelowSupportedVersion"/>, the
+/// rule the collectors' gates and the not-collected sentences use, so the dialog, panels and MCP tools agree.
 /// </summary>
 internal static class SupportedVersionConnectionNote
 {

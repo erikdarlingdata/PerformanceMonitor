@@ -225,33 +225,19 @@ public class ApplicationConnectionRow
     public DateTime FirstSeen { get; set; }
     public DateTime LastSeen { get; set; }
 
-    /// <summary>
-    /// The clock of the SELECTED server, stamped when the FinOps tab loads the rows (#4766): its own collected clock, else
-    /// its open tab's, else the machine's (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>), the
-    /// same rule the PVS trend beside it uses. The FinOps tab lists whichever server its picker names, not the server of
-    /// the tab that is active, so these times read that server's wall time in Server mode. Null (a row built without
-    /// one) falls back to the active tab's clock.
-    /// </summary>
+    /// <summary>The clock of the SELECTED server (#4766): its collected clock, else its open tab's, else the machine's,
+    /// the rule the PVS trend uses. The FinOps picker names a server other than the active tab's. Null uses the active tab's clock.</summary>
     public ServerClock? Clock { get; set; }
 
-    /// <summary>
-    /// <see cref="FirstSeen"/> (naive UTC) on the clock of the selected display mode (#4766): UTC as stored, this machine's
-    /// zone, or the selected server's own clock (<see cref="Clock"/>), the zone <see cref="FirstSeenText"/> words it in.
-    /// This used to be <c>ToLocalTime()</c> in every mode, and then the active tab's clock, so Server and UTC mode showed
-    /// another zone's time under a header every other grid read in the chosen mode. The First Seen column shows
-    /// <see cref="FirstSeenText"/> and sorts by this.
-    /// </summary>
+    /// <summary><see cref="FirstSeen"/> (naive UTC) on the selected display mode's clock (#4766): UTC, this machine's zone,
+    /// or the selected server's own (<see cref="Clock"/>). The First Seen column shows <see cref="FirstSeenText"/> and sorts by this.</summary>
     public DateTime FirstSeenLocal => DisplayZone.ToDisplay(FirstSeen, DisplayZoneNow);
 
     /// <summary><see cref="LastSeen"/> on the same clock as <see cref="FirstSeenLocal"/>; the Last Seen column sorts by it.</summary>
     public DateTime LastSeenLocal => DisplayZone.ToDisplay(LastSeen, DisplayZoneNow);
 
-    /// <summary>
-    /// What the First Seen column shows (#4766): <see cref="FirstSeen"/> as <see cref="ServerTimeHelper.FormatInstant"/>
-    /// words it on the selected server's clock, so in the repeated autumn hour it carries its UTC offset
-    /// ("2026-11-01 01:30 -04:00"). A DateTime bound with a XAML <c>StringFormat</c> could not, because it cannot say
-    /// which of the two 01:30s it was.
-    /// </summary>
+    /// <summary>The First Seen cell (#4766): in the repeated autumn hour <see cref="ServerTimeHelper.FormatInstant"/> adds the
+    /// UTC offset ("2026-11-01 01:30 -04:00"), which a XAML <c>StringFormat</c> on a DateTime cannot.</summary>
     public string FirstSeenText => ServerTimeHelper.FormatInstant(FirstSeen, DisplayZoneNow, "yyyy-MM-dd HH:mm");
 
     /// <summary>What the Last Seen column shows (#4766); see <see cref="FirstSeenText"/>.</summary>
@@ -267,12 +253,9 @@ public class DatabaseSizeRow
     public string FileTypeDesc { get; set; } = "";
     public string FileName { get; set; } = "";
 
-    /// <summary>
-    /// The file's allocated size. Null for the LOG file of an Azure SQL Database Hyperscale database: that log
-    /// lives in the log service, so the size <c>sys.database_files</c> reports is not storage the database holds
-    /// or pays for. The grid shows <see cref="HyperscaleLogSize.Display"/> for it, and <see cref="AllocatedTotalMb"/>
-    /// leaves it out of every allocated total.
-    /// </summary>
+    /// <summary>The file's allocated size. Null for the LOG file of an Azure SQL Database Hyperscale database: it lives in the
+    /// log service, so <c>sys.database_files</c> reports storage the database neither holds nor pays for. The grid shows
+    /// <see cref="HyperscaleLogSize.Display"/>, and <see cref="AllocatedTotalMb"/> leaves it out.</summary>
     public decimal? TotalSizeMb { get; set; }
     public decimal? UsedSizeMb { get; set; }
     public decimal? FreeSpaceMb => UsedSizeMb.HasValue && TotalSizeMb.HasValue ? TotalSizeMb.Value - UsedSizeMb.Value : null;
@@ -317,11 +300,9 @@ public class DatabaseSizeRow
             : $"{CountText.Plural(rows.Count, "file")}{scopeNote}";
     }
 
-    /// <summary>The caption under the Allocated vs Used chart, or null when none of its bars needs one. The chart
-    /// draws only <paramref name="barDatabases"/> (the top few by size), so only a database with a bar is named: one
-    /// that has the row for another database on an Azure SQL Database server, or one whose log file has no size (the
-    /// Hyperscale log service). The names keep the order of the bars, and the words are
-    /// <see cref="AzureSiblingDatabaseSize.ChartCaption"/>'s, shared with Darling.</summary>
+    /// <summary>The caption under the Allocated vs Used chart, or null when no bar needs one. Only the databases in
+    /// <paramref name="barDatabases"/> are named: those sharing a server row with a sibling on an Azure SQL Database server, or whose
+    /// log file has no size (Hyperscale). Names keep bar order. The words are <see cref="AzureSiblingDatabaseSize.ChartCaption"/>'s, shared with Darling.</summary>
     public static string? ChartCaption(IEnumerable<DatabaseSizeRow> rows, IEnumerable<string> barDatabases)
     {
         var siblings = new HashSet<string>(StringComparer.Ordinal);
@@ -413,11 +394,7 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
     /// from the store. Null on a row nothing stamped. The Last Updated column sorts on it.</summary>
     public DateTime? LastUpdated { get; set; }
 
-    /// <summary>
-    /// The row's own server's clock (#4766): the one the store collected for it, else its open tab's, else the machine's, set by
-    /// the loader. The inventory lists every server, so each row reads its own server's wall time in Server mode. Null (a row
-    /// built without one) falls back to the active tab's clock.
-    /// </summary>
+    /// <summary>The row's own server's clock (#4766): the stored one, else its open tab's, else the machine's. Null uses the active tab's clock.</summary>
     public ServerClock? Clock { get; set; }
 
     /// <summary>The server's id in the store (the hash of its storage name), set by the inventory build. A re-read of the collected
@@ -433,11 +410,9 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
     /// reached (<see cref="FinOpsServerInventory.FromCollected"/>); <see cref="LastUpdated"/> is then that row's collection time.</summary>
     public bool IsLastKnown { get; set; }
 
-    /// <summary>The Last Updated cell: the time a live row was read, or "last known, " and the collection time of a row built from the
-    /// store, as <see cref="ServerTimeHelper.FormatInstant"/> words <see cref="LastUpdated"/> on the selected display mode's clock, so
-    /// in the repeated autumn hour it carries its UTC offset. In Server Time every row is on its own server's clock, so the text
-    /// ends with that clock's offset, "2026-11-10 09:30 (UTC-08:00)"; UTC and Local Time are one zone for every row and carry
-    /// none. The column sorts on <see cref="LastUpdated"/>.</summary>
+    /// <summary>The Last Updated cell: the live read time, or "last known, " and the collection time of a stored row, worded by
+    /// <see cref="ServerTimeHelper.FormatInstant"/> so the repeated autumn hour carries its UTC offset. Server Time adds the row's
+    /// clock offset ("2026-11-10 09:30 (UTC-08:00)"). The column sorts on <see cref="LastUpdated"/>.</summary>
     public string LastUpdatedDisplay
     {
         get
@@ -473,11 +448,8 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
     public bool? IsClustered { get; set; }
     public string AgReplicaRole { get; set; } = "Standalone";
 
-    /// <summary>
-    /// Set when the sys.dm_os_sys_info hardware read failed (e.g. an Azure SQL DB monitoring login
-    /// without VIEW DATABASE STATE). Null when hardware inventory is available. Surfaced as a
-    /// non-alarming note in the FinOps Server Inventory grid (#1535).
-    /// </summary>
+    /// <summary>Set when the sys.dm_os_sys_info read failed (e.g. an Azure SQL DB login without VIEW DATABASE STATE).
+    /// Shown as a non-alarming note in the Server Inventory grid (#1535).</summary>
     public string? HardwareUnavailableReason
     {
         /* An Azure SQL Database's blank hardware cells say why, in the column that already carries a read's own reason. */
@@ -717,12 +689,8 @@ public static class FinOpsHealthCalculator
         return (int)(freeSpacePct * 5);
     }
 
-    /// <summary>
-    /// The overall score: CPU 40%, memory 30%, storage 30%. A null <paramref name="cpu"/> means the window held no CPU
-    /// sample: there is nothing to score, and scoring the 0 it reads as would be a full 100 made from nothing. The term is
-    /// then left out, not scored as zero and not scored as a default, and memory and storage keep their weights over their
-    /// own total (30:30 over 60).
-    /// </summary>
+    /// <summary>The overall score: CPU 40%, memory 30%, storage 30%. A null <paramref name="cpu"/> (no CPU sample in the window)
+    /// leaves the CPU term out, because scoring its 0 would give a full 100. Memory and storage keep their weights over 60.</summary>
     public static int Overall(int? cpu, int memory, int storage)
     {
         if (cpu is int cpuScore)
@@ -736,12 +704,9 @@ public static class FinOpsHealthCalculator
     public static decimal FreeSpacePct(decimal allocatedMb, decimal freeMb) =>
         allocatedMb > 0 ? freeMb / allocatedMb * 100m : 100m;
 
-    /// <summary>
-    /// THE health score, the one rule every surface uses: the FinOps Utilization badge and the Server Inventory grid's Health column. CPU is
-    /// the 24-hour p95, memory is the buffer pool's share of physical memory, storage is the free share of the newest database-size snapshot
-    /// (<see cref="FreeSpacePct"/>). A window with no CPU sample (<paramref name="hasCpuSample"/> false) leaves the CPU term out: its p95 is a 0
-    /// that came from nothing, and scoring that 0 would hand the server a full 100.
-    /// </summary>
+    /// <summary>The one health score for the FinOps Utilization badge and the Server Inventory Health column: CPU 24-hour p95,
+    /// the buffer pool's share of physical memory, and the free share of the newest database-size snapshot. No CPU sample
+    /// (<paramref name="hasCpuSample"/> false) leaves the CPU term out, because its 0 would give a full 100.</summary>
     public static int Score(bool hasCpuSample, decimal p95CpuPct, long physicalMemoryMb, long bufferPoolMb, decimal freeSpacePct)
     {
         var bpRatio = physicalMemoryMb > 0 ? (decimal)bufferPoolMb / physicalMemoryMb : 0m;
@@ -850,18 +815,10 @@ public class RecommendationRow
     };
 }
 
-/// <summary>
-/// Identifies top-N queries per resource dimension, computes PERCENT_RANK
-/// and share percentages, and returns the "interesting" set sorted by impact score.
-/// Extracted from GetHighImpactQueriesAsync for testability.
-/// </summary>
+/// <summary>Scores query rows into the interesting set (top N per resource dimension), for testability.</summary>
 public static class HighImpactScorer
 {
-    /// <summary>
-    /// Scores a list of query rows by identifying top-N per resource dimension,
-    /// computing PERCENT_RANK and share percentages, and returning the interesting
-    /// set sorted by impact score descending.
-    /// </summary>
+    /// <summary>Top-N per resource dimension, with PERCENT_RANK and share percentages, sorted by impact score descending.</summary>
     public static List<HighImpactQueryRow> Score(List<HighImpactQueryRow> allRows, int topN = 10)
     {
         if (allRows.Count == 0) return allRows;

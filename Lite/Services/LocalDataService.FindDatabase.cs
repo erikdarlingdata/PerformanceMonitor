@@ -22,11 +22,8 @@ public partial class LocalDataService
     /// <summary>One server's newest database list: its server id, the list's time, and the stored spelling of the database when the list names it.</summary>
     internal sealed record DatabaseListRow(int ServerId, DateTime NewestSnapshotUtc, string? MatchedName);
 
-    /// <summary>
-    /// #6074: for every server with a <c>database_states</c> list in the look-back, the newest list's time and the stored spelling of
-    /// <paramref name="databaseName"/> when that list names it (exact, case-insensitive). Written by the <c>database_states</c>
-    /// collector (<c>RemoteCollectorService.CollectDatabaseStatesAsync</c>), read from <c>v_database_states</c> (hot plus archive).
-    /// </summary>
+    /// <summary>#6074: per server with a <c>database_states</c> list in the look-back, the newest list's time and the stored spelling of
+    /// <paramref name="databaseName"/> when that list names it (case-insensitive). Reads <c>v_database_states</c> (hot plus archive).</summary>
     internal async Task<List<DatabaseListRow>> FindDatabaseAsync(string databaseName, DateTime? nowUtc = null)
     {
         using var connection = await OpenConnectionAsync();
@@ -60,20 +57,15 @@ ORDER BY n.server_id";
         return rows;
     }
 
-    /// <summary>
-    /// #9065: the stored spellings of <paramref name="databaseName"/> on one server, for the MCP <c>database_name</c> resolution
-    /// (<c>McpDatabaseNames</c>): the names on the server's newest <c>database_states</c> list that equal it ignoring case, plus the
-    /// given spelling itself when that list holds it only in another case and an earlier list in <see cref="FindDatabaseLookBack"/>
-    /// holds it exactly (a database renamed or recreated in another letter case). Null when the server has no list in the
-    /// look-back, empty when its newest list holds no such name. Darling's twin is <c>DarlingMcpDatabaseNames</c>.
+    /// <summary>#9065: the stored spellings of <paramref name="databaseName"/> on one server for the MCP <c>database_name</c>
+    /// resolution (<c>McpDatabaseNames</c>): the names on the newest <c>database_states</c> list equal to it ignoring case, plus the
+    /// given spelling when an earlier list in <see cref="FindDatabaseLookBack"/> holds it exactly. Null when no list is in the
+    /// look-back, empty when the newest list holds no such name. Darling's twin is <c>DarlingMcpDatabaseNames</c>.
     ///
-    /// <para>The hot <c>database_states</c> table is read first, as <c>PickDatabaseStatesSourceAsync</c> reads it: it holds the
-    /// newest rows, so a list found there is the newest one. <c>v_database_states</c> (hot plus the Parquet archive) is read for
-    /// the newest list only when the hot table has none for the server, which is the state just after an archive-and-reset. For
-    /// the earlier spelling it is read only when the hot table neither holds that spelling nor reaches back to the start of the
-    /// look-back: rows leave the hot table oldest first, so a hot list at or before that start means no later list of the server
-    /// is in the archive alone.</para>
-    /// </summary>
+    /// <para>The hot table is read first because it holds the newest rows. <c>v_database_states</c> (hot plus Parquet archive) is
+    /// read for the newest list only when the hot table has none for the server (just after an archive-and-reset), and for the
+    /// earlier spelling only when the hot table neither holds it nor reaches back to the look-back start: rows leave the hot
+    /// table oldest first, so a hot list at or before that start means no later list is in the archive alone.</para></summary>
     internal async Task<PerformanceMonitor.Common.McpDatabaseNameLookup?> DatabaseNameCandidatesAsync(
         int serverId, string databaseName, DateTime? nowUtc = null, CancellationToken cancellationToken = default)
     {

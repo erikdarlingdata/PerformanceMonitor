@@ -20,13 +20,12 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// The connection settings each server was last confirmed with by the Windows user running Lite, kept in that user's own
-/// config folder. servers.json is one list for every user of the computer, while a saved password and the user's own sign-in
-/// belong to the user, so Lite connects to a server only when the settings servers.json names now are the ones this user saved
-/// or confirmed for that server. The settings kept are the ones that decide where the user's sign-in goes and where Lite runs
-/// code under it: the host, the Query Store replica, the sign-in type and client IDs (a credential profile's own when the server
-/// uses one, since profiles.json is in the shared folder too), the credential profile, the database and the utility database
-/// (where Lite runs dbo.sp_IndexCleanup), and the encryption and certificate settings. Host names are compared as written (port
-/// and instance included), trimmed and case-insensitively.
+/// config folder. servers.json is shared by every user of the computer, while a saved password and the user's sign-in belong
+/// to the user, so Lite connects only when the settings servers.json names are the ones this user saved or confirmed. The
+/// settings kept decide where the sign-in goes and where Lite runs code under it: the host, the Query Store replica, the
+/// sign-in type and client IDs (a credential profile's own when the server uses one), the credential profile, the database,
+/// the utility database, and the encryption and certificate settings. Hosts compare as written (port and instance
+/// included), trimmed and case-insensitively.
 /// </summary>
 public sealed class ServerHostBindings
 {
@@ -134,12 +133,10 @@ public sealed class ServerHostBindings
     }
 
     /// <summary>
-    /// The first-run step, for a user with no record yet. A user who had no Lite data before this start gets nothing bound:
-    /// each server waits for its settings to be confirmed. A user who did (an upgrade) gets bound only the servers
-    /// <paramref name="wasUsed"/> says they used, to the settings servers.json names now; the rest wait too. The record is
-    /// written first, and when it cannot be written nothing is bound, so a failed write never leaves a binding behind that
-    /// the next start would make again unseen. Binds nothing once a record exists (it only writes the marker, so a record whose marker write failed earlier does not leave the folder reading as an upgrade), and runs once per instance. Returns how
-    /// many servers were bound.
+    /// The first-run step, for a user with no record yet. A user with no Lite data before this start gets nothing bound.
+    /// A user who had data (an upgrade) gets bound only the servers <paramref name="wasUsed"/> says they used. The record is
+    /// written first and nothing is bound when that write fails, so a failed write never leaves a binding the next start
+    /// would make again unseen. Once a record exists it only writes the marker. Returns how many servers were bound.
     /// </summary>
     public int BindOnFirstRun(IEnumerable<ServerConnection> servers, bool hadLiteData, Func<ServerConnection, bool> wasUsed)
     {
@@ -195,9 +192,8 @@ public sealed class ServerHostBindings
     }
 
     /// <summary>
-    /// Null when the server's settings are the ones this user confirmed; otherwise what changed. An encryption or certificate
-    /// setting stricter than the confirmed one is not a change: the record takes the stricter one, so a later step back to
-    /// the old setting is asked about.
+    /// Null when the server's settings are the ones this user confirmed, otherwise what changed. A stricter encryption or
+    /// certificate setting is not a change: the record takes it, so a later step back to the old setting is asked about.
     /// </summary>
     /// <param name="server">The server as servers.json names it, or as a dialog would save it.</param>
     /// <param name="recordStricter">False for a dialog's unsaved settings: a stricter setting there is not recorded.</param>
@@ -371,12 +367,9 @@ public sealed class ServerHostBindings
 
     /// <summary>
     /// Whether this start is the first one, by a build that keeps the record, with a data folder an earlier Lite used
-    /// (<paramref name="databasePath"/> or settings.json exists): only that start binds the servers the user used. Reads only:
-    /// <see cref="BindOnFirstRun"/> writes <see cref="StartedMarkerName"/> once the record is written, so a start that stops
-    /// before the servers are bound (the local store would not open, the window was closed first) leaves no marker and the next
-    /// start works it out from the data file again. After the marker is written every start reads false, so a folder this
-    /// build created, or one whose record was written, is never taken for an earlier Lite's, and Lite asks again about each
-    /// server it has no record for.
+    /// (<paramref name="databasePath"/> or settings.json exists). Reads only: <see cref="BindOnFirstRun"/> writes
+    /// <see cref="StartedMarkerName"/> once the record is written, so a start that stops before binding leaves no marker and
+    /// the next start works it out again. After the marker every start reads false.
     /// </summary>
     /// <param name="databasePath">monitor.duckdb.</param>
     /// <param name="configDirectory">The user's own config folder (settings.json and the record).</param>
@@ -511,9 +504,8 @@ public sealed record ServerHostChange(string Host, string? ConfirmedHost, string
     public bool HostChanged => ConfirmedHost == null || !ServerHostBindings.SameHost(ConfirmedHost, Host);
 
     /// <summary>
-    /// True when the server signs in with a password or client secret saved for it alone: the change is then answered by
-    /// entering that secret again. Every other mode (Windows, the Entra modes, managed identity, a credential profile) is
-    /// answered by confirming the change.
+    /// True when the server signs in with a password or client secret saved for it alone, so the change is answered by
+    /// entering that secret again. Every other mode is answered by confirming the change.
     /// </summary>
     public static bool AsksForSecret(ServerConnection server) =>
         string.IsNullOrEmpty(server.CredentialProfileId) &&
@@ -522,9 +514,9 @@ public sealed record ServerHostChange(string Host, string? ConfirmedHost, string
 
     /// <summary>
     /// A value from servers.json as it is shown: control characters, line and paragraph separators and bidi controls become
-    /// '?' as in <see cref="ServerHostSetting"/>'s refusal text, every other character outside printable ASCII is written as
-    /// \uXXXX (so a look-alike letter cannot pass for the one it imitates), and text over 80 characters keeps its first 38 and
-    /// last 39 around "...", so both ends of a long host name show.
+    /// '?' as in <see cref="ServerHostSetting"/>'s refusal text, other characters outside printable ASCII are written as
+    /// \uXXXX so a look-alike letter cannot pass for the one it imitates, and text over 80 characters keeps its first 38 and
+    /// last 39 around "...".
     /// </summary>
     public static string Shown(string? value)
     {
@@ -582,9 +574,8 @@ public sealed record ServerHostChange(string Host, string? ConfirmedHost, string
 }
 
 /// <summary>
-/// The Edit Server dialog's question before it connects (Test, the replica Test, or Save) to a server whose settings this
-/// user has not confirmed, with a credential the user did not type in the dialog: the server's saved password, a credential
-/// profile's secret, or the user's own Windows or Entra sign-in. Kept apart from the window so the decision can be tested.
+/// The Edit Server dialog's question before it connects to a server whose settings this user has not confirmed, with a
+/// credential the user did not type in the dialog. Kept apart from the window so the decision can be tested.
 /// </summary>
 public static class HostConfirmationGate
 {
@@ -598,20 +589,17 @@ public static class HostConfirmationGate
     };
 
     /// <summary>
-    /// The question to ask, or null when none is needed: the dialog adds a new server (the user typed every setting in it),
-    /// the settings in the dialog are the confirmed ones, or the credential is a password or secret the user typed in the
-    /// dialog just now (typing it is the confirmation, as on Save). A typed password does not confirm a change to the
-    /// database, the utility database, the encryption or the certificate check: those are still asked about.
+    /// The question to ask, or null when none is needed: the dialog adds a new server, the settings are the confirmed ones,
+    /// or the credential is a password or secret typed in the dialog just now (typing it is the confirmation, as on Save). A
+    /// typed password does not confirm a change to the database, utility database, encryption or certificate check.
     /// </summary>
     /// <param name="change">The change between the dialog's settings and this user's record; null when they match.</param>
     /// <param name="isEdit">True for Edit Server, false for Add Server.</param>
-    /// <param name="credential">What the connection signs in with, in words ("your Windows sign-in", "the credential profile
-    /// 'Ops'", "the saved password").</param>
-    /// <param name="secretTypedNow">True when the connection sends a password or client secret the user typed in the
-    /// dialog, not one read from the saved credentials.</param>
+    /// <param name="credential">What the connection signs in with, in words ("your Windows sign-in", "the saved password").</param>
+    /// <param name="secretTypedNow">True when the connection sends a password or client secret typed in the dialog.</param>
     /// <param name="replica">True for the Query Store replica Test: the question names the replica.</param>
-    /// <param name="confirmedInDialog">True when the user already answered Yes to this server's own question in this dialog: the
-    /// replica Test then asks nothing more (#6559). That question names the replica when there is one.</param>
+    /// <param name="confirmedInDialog">True when the user already answered Yes to this server's question in this dialog: the
+    /// replica Test then asks nothing more (#6559).</param>
     public static string? Question(ServerHostChange? change, bool isEdit, string credential, bool secretTypedNow, bool replica = false, bool confirmedInDialog = false)
         => QuestionCore(change, isEdit, credential, secretTypedNow, replica, confirmedInDialog);
 
@@ -671,8 +659,8 @@ public static class HostConfirmationGate
 
 /// <summary>
 /// Thrown in place of a connection string for a server whose settings this user has not confirmed (see
-/// <see cref="ServerHostBindings"/>). An <see cref="InvalidOperationException"/>, so every caller that already reports a
-/// connection string it could not resolve reports this one the same way.
+/// <see cref="ServerHostBindings"/>). An <see cref="InvalidOperationException"/>, so existing callers report it as any
+/// unresolved connection string.
 /// </summary>
 public sealed class ServerHostNotConfirmedException : InvalidOperationException
 {
