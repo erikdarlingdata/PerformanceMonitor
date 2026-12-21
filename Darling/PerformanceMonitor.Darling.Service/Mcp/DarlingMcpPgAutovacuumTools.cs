@@ -363,6 +363,7 @@ public sealed class DarlingMcpPgAutovacuumTools
             basis = result.Basis,
             progress_collected = result.ProgressCollected,
             large_table_note = result.LargeTableNote,
+            freeze_list_note = result.FreezeListNote,
             advice_only = "Nothing here is run by the product. Each sql is for a DBA to review and apply.",
             count = result.Items.Count,
             tables_truncated = section.TablesTruncated,
