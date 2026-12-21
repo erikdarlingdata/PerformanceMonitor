@@ -13,13 +13,13 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The rows of a delta collector, carrying a snapshot of the baselines its run advances (the #7419 shape, shared). A host
-/// that ends the run before the rows are stored calls <see cref="RollBackBaselines"/>, so the next run's delta covers both
-/// intervals. Keys are captured before their first delta call of the run: all at once at the end of the read for a family
-/// whose <c>WritePayload</c> advances them (<see cref="DeltaBaselineRollbackRows.Capture{TRow}"/>), or one by one through
-/// <see cref="CaptureKey"/> for a family that differences each row as the reader yields it. The snapshot restores only what
-/// the run itself wrote: a row the failed write never reached has not advanced and is left alone, and so is a baseline
-/// anyone else replaced or cleared since. A key with no baseline before the run keeps the one the run gave it, so its next delta is one interval, as it is when nothing fails, unless the family asks <see cref="CaptureKey"/> to drop it.
+/// The rows of a delta collector, carrying a snapshot of the baselines its run advances (the #7419 shape, shared). A host that ends
+/// the run before the rows are stored calls <see cref="RollBackBaselines"/>, so the next run's delta covers both intervals. Keys
+/// are captured before their first delta call: all at once at the end of the read for a family whose <c>WritePayload</c> advances
+/// them (<see cref="DeltaBaselineRollbackRows.Capture{TRow}"/>), or one by one through <see cref="CaptureKey"/> for a family that
+/// differences each row as the reader yields it. The snapshot restores only what the run wrote: a row the failed write never reached
+/// has not advanced, and a baseline anyone else replaced or cleared since is left alone. A key with no baseline before the run keeps
+/// the one the run gave it, unless the family asks <see cref="CaptureKey"/> to drop it.
 /// </summary>
 public sealed class DeltaBaselineRollbackRows<TRow> : List<TRow>, IBaselineRollback
 {
@@ -37,9 +37,9 @@ public sealed class DeltaBaselineRollbackRows<TRow> : List<TRow>, IBaselineRollb
 
     /// <summary>
     /// Captures <paramref name="key"/>'s baselines unless this run already has. Call before its first delta call.
-    /// <paramref name="keepIfNew"/> false drops a baseline the run creates for a key it first saw, so the next run meets the key
-    /// with none: for a family that knows the key's counters began since the previous run and credits them in full on that
-    /// evidence (pg_statement_stats, stats_since). True keeps it, so the next delta is one interval.
+    /// <paramref name="keepIfNew"/> false drops a baseline the run creates for a key it first saw, so the next run meets the key with
+    /// none: for a family that knows the key's counters began since the previous run and credits them in full (pg_statement_stats,
+    /// stats_since). True keeps it, so the next delta is one interval.
     /// </summary>
     public void CaptureKey(string key, bool keepIfNew = true)
     {
@@ -98,9 +98,8 @@ public sealed class DeltaBaselineRollbackRows<TRow> : List<TRow>, IBaselineRollb
 public static class DeltaBaselineRollbackRows
 {
     /// <summary>
-    /// Wraps <paramref name="rows"/> with a snapshot of the baselines <paramref name="groups"/> hold for each row's delta key,
-    /// as they stand before the write advances them. <paramref name="deltaKey"/> is the same derivation the family's
-    /// <c>CalculateDelta*</c> calls use.
+    /// Wraps <paramref name="rows"/> with a snapshot of the baselines <paramref name="groups"/> hold for each row's delta key, before
+    /// the write advances them. <paramref name="deltaKey"/> is the derivation the family's <c>CalculateDelta*</c> calls use.
     /// </summary>
     public static List<TRow> Capture<TRow>(List<TRow> rows, CollectorContext context, IReadOnlyList<string> groups, Func<TRow, string> deltaKey)
     {

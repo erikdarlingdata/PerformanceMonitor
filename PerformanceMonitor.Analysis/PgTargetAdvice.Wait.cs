@@ -15,30 +15,21 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the wait profile (filled by lane 5 of #3542): the four type rollups and the four named
-/// standouts, value-stated from the fact the collector emitted — the wait time, the observed time it is a
-/// fraction of, the share of all waiting, and (for a standout) the share of its type — followed by what that
-/// wait IS in PostgreSQL and the levers that move it, each with its counter-objective.
-///
-/// <para><b>Two grades, two evidence sentences, one vocabulary.</b> An Aurora fact's sentence says the engine
-/// MEASURED the wait. A sampled fact's sentence says the figure is "estimated from sampling" at the stated
-/// period, that the estimate cannot see a wait shorter than that period, and that it is backend-sample time
-/// summed over tasks — and no wait block, of either grade, says the server "spent" time waiting, because the
-/// fraction is time-over-tasks per wall second and can exceed one; a reader who hears "spent 120 % of the
-/// window" has been told something false. Both pins (<c>estimated from sampling</c> present on a sampled
-/// fact, <c>spent</c> absent on every wait block) are held by <c>PgTargetWaitTests</c>.</para>
-///
-/// <para><b>The SQL Server lock advice does not transfer.</b> PostgreSQL has MVCC: readers never block writers
-/// and writers never block readers, so a relation-lock queue is DDL, an explicit <c>LOCK TABLE</c>, a
-/// <c>TRUNCATE</c>, or a conflicting mode held by a long or parked transaction — never a reader/writer
-/// isolation problem. The remedies named are PostgreSQL's: find the holder, <c>lock_timeout</c>,
-/// <c>idle_in_transaction_session_timeout</c>, <c>CONCURRENTLY</c> where the DDL has it. The SQL Server
-/// lock advice's isolation-level remedy is named nowhere in this file; a pin holds that too.</para>
-///
-/// <para><b>Durability settings are not a lever here (D6).</b> The WAL waits' remedies are the WAL device,
-/// <c>wal_buffers</c>, commit batching and the checkpoint ceiling — never <c>synchronous_commit</c>,
-/// <c>fsync</c> or <c>full_page_writes</c>, which are posture and live only in the posture family.</para>
+/// Advice for the wait profile: the four type rollups and the four named standouts, value-stated from the collector's
+/// fact, then what that wait IS in PostgreSQL and the levers that move it, each with its counter-objective.
 /// </summary>
+/// <remarks>
+/// An Aurora fact's sentence says the engine MEASURED the wait. A sampled fact's says the figure is "estimated from
+/// sampling" at the stated period, cannot see a shorter wait, and is backend-sample time summed over tasks. No wait
+/// block says the server "spent" time waiting, because time-over-tasks per wall second can exceed one. Both pins are in
+/// <c>PgTargetWaitTests</c>.
+/// PostgreSQL has MVCC, so a relation-lock queue is DDL, <c>LOCK TABLE</c>, <c>TRUNCATE</c>, or a conflicting mode held
+/// by a long or parked transaction, never a reader/writer isolation problem. The remedies are PostgreSQL's: find the
+/// holder, <c>lock_timeout</c>, <c>idle_in_transaction_session_timeout</c>, <c>CONCURRENTLY</c>. The SQL Server
+/// isolation-level remedy is named nowhere in this file, and a test pins that.
+/// WAL waits' remedies are the WAL device, <c>wal_buffers</c>, commit batching and the checkpoint ceiling, never
+/// <c>synchronous_commit</c>, <c>fsync</c> or <c>full_page_writes</c>, which live only in the posture family.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /// <summary>The display name for each v1 wait key — a constant, as the collector stamps it in
@@ -181,12 +172,11 @@ public static partial class PgTargetAdvice
             "finding for the leading wait will fire and the standard advice applies.");
 
     /// <summary>
-    /// The stock sampled wait-profile anomaly's block (<c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c>, lane 24): the Aurora
-    /// composer's shape in the SAMPLED grade's own words — peak sampled ms per second watched, the multiple or the
-    /// modified z, the window mean beside the peak (the #3653 peak-and-mean gate), the leading <c>contrib_Type:event</c>
-    /// contributors, the duty cycle when the watched time and the wall time differ, and the pre-V133 caveat when
-    /// <c>sampled_ms_known = 0</c> — or the first-occurrence rendering when <c>is_new</c>. Says "estimated from
-    /// sampling"; never "the engine measured", never "spent". Static when the fact set does not carry the key.
+    /// The block for <c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c>: the Aurora composer's shape in the SAMPLED grade's words.
+    /// It adds the window mean beside the peak (#3653 peak-and-mean gate), the duty cycle when watched and wall time
+    /// differ, and the pre-V133 caveat when <c>sampled_ms_known = 0</c>, or the first-occurrence rendering when
+    /// <c>is_new</c>. Says "estimated from sampling", never "the engine measured" or "spent". Static when the fact set
+    /// lacks the key.
     /// </summary>
     private static AdviceBlock ComposeSampledWaitAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
     {

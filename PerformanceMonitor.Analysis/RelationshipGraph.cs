@@ -4,14 +4,8 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Defines conditional edges between facts. The graph encodes Erik's diagnostic
-/// reasoning: "when I see symptom X, what do I check next?"
-///
-/// Edges are code-defined (not data-driven) because they represent expert knowledge.
-/// Each edge has a predicate that evaluates against the current fact set to decide
-/// if the edge should be followed.
-///
-/// Built incrementally — new edges are added as new fact categories become available.
+/// Conditional edges between facts, code-defined because they encode expert diagnostic reasoning ("when I see symptom X, what do
+/// I check next?"). Each edge has a predicate over the current fact set that decides whether it is followed.
 /// </summary>
 public class RelationshipGraph
 {
@@ -23,12 +17,10 @@ public class RelationshipGraph
     }
 
     /// <summary>
-    /// The seam a sibling graph derives through (#3542): <c>false</c> starts EMPTY, so the derived class's
-    /// constructor builds its own edge sets with <see cref="AddEdge"/> and none of the SQL Server chains
-    /// above are reachable from its facts. The parameterless constructor is untouched and builds exactly
-    /// what it always did — seven Lite tests construct it directly and its behaviour is the SQL Server
-    /// graph's contract. <c>true</c> is the same graph by another route, kept so a derived class that WANTS
-    /// the SQL Server chains underneath its own can say so explicitly rather than by omission.
+    /// The seam a sibling graph derives through (#3542): <c>false</c> starts empty, so the derived constructor builds its own edges
+    /// with <see cref="AddEdge"/> and none of the SQL Server chains are reachable from its facts. The parameterless constructor
+    /// builds the SQL Server graph, which Lite tests construct directly. <c>true</c> builds the SQL Server chains underneath the
+    /// derived class's own, explicitly.
     /// </summary>
     protected RelationshipGraph(bool buildSqlServerEdges)
     {
@@ -37,11 +29,9 @@ public class RelationshipGraph
     }
 
     /// <summary>
-    /// Returns all edges originating from the given fact key,
-    /// filtered to only those whose predicates are true.
-    /// Virtual (#3542, between waves) for the one derived graph whose edges can name an ALIAS destination
-    /// (<see cref="PgTargetFactKeys.BadActorFamily"/>) that must be resolved against the fact set at
-    /// story-build time; the SQL Server graph never overrides it and this body is byte-for-byte what it was.
+    /// Returns all edges from the given fact key whose predicates are true. Virtual (#3542) for the one derived graph whose edges can
+    /// name an alias destination (<see cref="PgTargetFactKeys.BadActorFamily"/>) that must be resolved against the fact set at
+    /// story-build time.
     /// </summary>
     public virtual List<Edge> GetActiveEdges(string sourceKey, IReadOnlyDictionary<string, Fact> factsByKey)
     {
@@ -353,16 +343,12 @@ public class RelationshipGraph
             "Write latency elevated: disk confirms log I/O bottleneck",
             facts => HasFact(facts, "IO_WRITE_LATENCY_MS") && FactScorer.ClearsRootBar(facts["IO_WRITE_LATENCY_MS"]));
 
-        // #3538 A5: the two halves of commit latency on a synchronous availability group. A commit on the
-        // primary pays the local log flush (WRITELOG) AND the wait for the synchronous secondary to harden
-        // (HADR_SYNC_COMMIT), so each is the other's natural next question. Both edges gate on the
-        // destination having FIRED in its own right (BaseSeverity >= 0.5, the root entry point), not on
-        // mere presence: WRITELOG is in every window of an OLTP fleet, and an edge on presence would
-        // append it to every HADR story and consume it from its own.
+        // #3538 A5: the two halves of commit latency on a synchronous availability group: the local log flush (WRITELOG) and the wait
+        // for the synchronous secondary to harden (HADR_SYNC_COMMIT). Both edges gate on the destination having fired in its own
+        // right (BaseSeverity >= 0.5), not on presence, because WRITELOG is in every window of an OLTP fleet and a presence edge would
+        // append it to every HADR story.
         //
-        // HADR_SYNC_COMMIT → WRITELOG: the replica wait is the root and the primary's own log flush is
-        // also slow — the commit path is slow end to end, and the local half is the one the operator can
-        // measure without leaving the primary.
+        // HADR_SYNC_COMMIT -> WRITELOG: the replica wait is the root and the primary's own log flush is also slow.
         AddEdge("HADR_SYNC_COMMIT", "WRITELOG", "log_io",
             "Log-flush waits also elevated: the primary's own log write is part of the commit cost",
             facts => HasFact(facts, "WRITELOG") && facts["WRITELOG"].BaseSeverity >= 0.5);
@@ -465,32 +451,16 @@ public class RelationshipGraph
     /* ── Maintenance ── */
 
     /// <summary>
-    /// #3538 A9: the edges that let a maintenance window be ONE incident. Before these, nothing in the
-    /// graph touched SCH_M or RUNNING_JOBS, so a nightly index rebuild surfaced as two or three unlinked
-    /// single-node cards every night — the schema-lock waits, the long-running job, and the write-latency /
-    /// log-flush pair — each re-litigating the same event with nobody saying they were the same event.
-    /// <see cref="InferenceEngine.ClusterIntoIncidents"/> unions stories across an ACTIVE edge, so one
-    /// fired edge from each symptom onto the job is what folds them into one incident that names it.
-    ///
-    /// <para>The predicate on every edge is the same: RUNNING_JOBS FIRED — its base severity is above
-    /// zero, which <c>FactScorer.ScoreJobFact</c> grants only when at least one Agent job is running past
-    /// its own historical duration (the fact's value is the running-long count; the concerning bar is 1).
-    /// Mere presence of the fact would not do: the collector emits RUNNING_JOBS whenever ANY job is
-    /// running, and an edge on presence would pin every SCH_M or write-latency finding to whatever
-    /// routine job happened to be executing. The edges run symptom → job (the direction the operator
-    /// reasons in: "what is holding schema locks / hammering the log? — that job"), and only that way:
-    /// a job → symptom edge would let a RUNNING_JOBS root consume SCH_M into its own story and change
-    /// which key the persisted finding is rooted on, and the clustering needs one direction only.</para>
-    ///
-    /// <para>What this does NOT do: it does not model the maintenance SCHEDULE (a window that MOVES is
-    /// still undetectable) and does not score recurrence (the same incident every night reads as new every
-    /// night) — the structural half of A9, deferred. Naming the job is not these edges' doing either, but
-    /// it is done: since #3653 (PR #3693) the collectors put the worst long-running job's name on the
-    /// RUNNING_JOBS fact's <see cref="Fact.ObjectName"/> and the job card states it. These edges reach only
-    /// the REGULAR symptom facts; the sub-threshold ANOMALY_* stories of the same window — the case where
-    /// the regular symptom did not fire — are folded onto the job's incident by
-    /// <see cref="AnomalyIncidentReconciler"/>'s maintenance arm (#3704), which uses the same three source
-    /// keys and the same fired-gate rather than a fourth edge.</para>
+    /// #3538 A9: the edges that let a maintenance window be one incident: the schema-lock waits, the long-running job and the
+    /// write-latency / log-flush pair fold together. <see cref="InferenceEngine.ClusterIntoIncidents"/> unions stories across an
+    /// active edge, so one fired edge from each symptom onto the job folds them into one incident that names it.
+    /// <para>Every edge's predicate is RUNNING_JOBS fired: base severity above zero, which <c>FactScorer.ScoreJobFact</c> grants only
+    /// when an Agent job runs past its own historical duration. Presence would not do, because the collector emits RUNNING_JOBS
+    /// whenever any job runs and would pin every SCH_M or write-latency finding to a routine job. The edges run symptom to job only:
+    /// a job to symptom edge would let a RUNNING_JOBS root consume SCH_M and change which key the persisted finding is rooted on.</para>
+    /// <para>These edges reach only the regular symptom facts. The sub-threshold ANOMALY_* stories of the same window are folded
+    /// onto the job's incident by <see cref="AnomalyIncidentReconciler"/>'s maintenance arm (#3704), with the same three source keys
+    /// and fired-gate. The job's name comes from <see cref="Fact.ObjectName"/> on RUNNING_JOBS (#3693).</para>
     /// </summary>
     private void BuildMaintenanceEdges()
     {

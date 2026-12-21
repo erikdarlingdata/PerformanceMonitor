@@ -14,23 +14,20 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The cluster shape and the pending maintenance of an Aurora or RDS PostgreSQL target (#12056): which instances belong to the cluster
-/// and in which role, whether each one has a parameter change waiting for a reboot, and the maintenance actions AWS has queued.
+/// The cluster shape and the pending maintenance of an Aurora or RDS PostgreSQL target (#12056): which instances belong to the cluster and in which role,
+/// whether each has a parameter change waiting for a reboot, and the maintenance actions AWS has queued.
 ///
-/// <para><b>There is no SQL for this collector.</b> The members and parameter group status come from the <c>DescribeDBClusters</c> or
-/// <c>DescribeDBInstances</c> answer the endpoint ownership check already holds, so they cost no new call. The maintenance actions come
-/// from <c>DescribePendingMaintenanceActions</c>. The worker dispatches this collector's name straight to
+/// <para>There is no SQL. The members and parameter group status come from the <c>DescribeDBClusters</c> or <c>DescribeDBInstances</c> answer the endpoint
+/// ownership check already holds, and the maintenance actions from <c>DescribePendingMaintenanceActions</c>. The worker dispatches this collector's name to
 /// <c>DarlingCollectorRunner.IngestPgInstanceClusterAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run.</para>
 ///
-/// <para><b>One table, two kinds of row, written as a whole snapshot.</b> A <c>member</c> row is one instance of the cluster. A
-/// <c>maintenance</c> row is one queued action. Every row of one run shares the run's collection time and the read takes the newest
-/// collection time of the server, so an action AWS has finished disappears from the read. An append of only the new rows could not do
-/// that.</para>
+/// <para>One table, two kinds of row, written as a whole snapshot: a <c>member</c> row is one instance, a <c>maintenance</c> row one queued action. Every row
+/// of a run shares its collection time and the read takes the newest, so a finished action disappears. An append of only new rows could not do that.</para>
 ///
-/// <para><b>Its own collector.</b> <c>rds:DescribePendingMaintenanceActions</c> is a separate IAM action. A refusal of it stored under the
-/// events or signals collector would hide in a status that names another source. Its own name gives it its own PERMISSIONS status.</para>
+/// <para>Its own collector, because <c>rds:DescribePendingMaintenanceActions</c> is a separate IAM action and a refusal stored under another collector would
+/// hide in a status naming another source.</para>
 ///
-/// <para><b>Stock PostgreSQL has no control plane.</b> <see cref="AppliesTo"/> is false there.</para>
+/// <para>Stock PostgreSQL has no control plane, so <see cref="AppliesTo"/> is false there.</para>
 /// </summary>
 public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase<PgInstanceClusterCollector.Row>
 {
@@ -50,7 +47,7 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
     /// <param name="ItemId">The member instance identifier, or the identifier the maintenance was asked for (never an ARN).</param>
     /// <param name="Role">A member's role: writer, reader, instance or replica. Null on a maintenance row.</param>
     /// <param name="ParameterGroupStatus">AWS's text for a member, for example <c>in-sync</c> or <c>pending-reboot</c>. Null on a maintenance row.</param>
-    /// <param name="ObservedTime">A member row: when AWS was asked, UTC. The shape is up to an hour old, so the read reports its age. Null on a maintenance row.</param>
+    /// <param name="ObservedTime">A member row: when AWS was asked, UTC. The shape can be up to an hour old, so the read reports its age. Null on a maintenance row.</param>
     /// <param name="Action">A maintenance row: AWS's action name, for example <c>system-update</c>.</param>
     /// <param name="Description">A maintenance row: AWS's description of the action.</param>
     /// <param name="CurrentApplyDate">A maintenance row: when the action applies now, UTC.</param>

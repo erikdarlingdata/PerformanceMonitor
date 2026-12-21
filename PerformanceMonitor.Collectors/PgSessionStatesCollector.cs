@@ -15,93 +15,51 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which sessions are holding a transaction open, for how long, and whether that transaction is what is
-/// pinning the xmin horizon.
+/// Which sessions hold a transaction open, for how long, and whether that transaction pins the xmin horizon.
+/// <see cref="PgXminHorizonCollector"/> names the class of holder and emits only the single oldest session. This
+/// collector is the session-side counterpart: every session with an open transaction old enough to matter.
 ///
-/// <para><b>This closes a chain the product previously told backwards.</b>
-/// <see cref="PgAutovacuumStatsCollector"/> shows vacuum falling behind,
-/// <see cref="PgTableBloatStatsCollector"/> shows the bloat that produces, and
-/// <see cref="PgWraparoundStatsCollector"/> shows where that ends. <see cref="PgXminHorizonCollector"/>
-/// names the CLASS of thing holding the horizon back — and when that class is <c>session</c>, it emits one
-/// row: the single oldest holder, as a pid and a formatted detail string. That is enough to know a session
-/// is the cause and not enough to do anything about it. This collector is the session-side counterpart:
-/// every session with an open transaction old enough to matter, with the columns needed to decide whether
-/// it is a stuck application, a slow query, or nothing at all.</para>
-///
-/// <para><b>Idle in transaction is NOT automatically a horizon holder, and this is the single most important
-/// thing this collector exists to get right.</b> Four idle-in-transaction shapes were measured on a live
-/// PostgreSQL 16.15 instance, and only two of them pin anything:</para>
+/// <para>Idle in transaction does NOT automatically hold the horizon back. Four shapes were measured:</para>
 /// <list type="table">
-///   <item><description><c>BEGIN; SELECT ...;</c> under READ COMMITTED — <c>backend_xmin</c> NULL,
-///   <c>backend_xid</c> NULL. Pins <b>nothing</b>: the snapshot was released when the statement ended.</description></item>
-///   <item><description><c>BEGIN; UPDATE ...;</c> that matched <b>zero</b> rows — also both NULL. Pins
-///   <b>nothing</b>: no rows changed, so no transaction id was ever assigned.</description></item>
-///   <item><description><c>BEGIN; UPDATE ...;</c> that matched a row — <c>backend_xmin</c> NULL but
-///   <c>backend_xid</c> set. <b>Pins</b> the horizon, via its xid.</description></item>
-///   <item><description><c>BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT ...;</c> — <c>backend_xmin</c> set,
-///   <c>backend_xid</c> NULL. <b>Pins</b> the horizon, via its snapshot.</description></item>
+///   <item><description><c>BEGIN; SELECT ...;</c> under READ COMMITTED: <c>backend_xmin</c> and <c>backend_xid</c>
+///   are NULL. Pins nothing, the snapshot was released when the statement ended.</description></item>
+///   <item><description><c>BEGIN; UPDATE ...;</c> that matched zero rows: both NULL. Pins nothing, no xid was
+///   assigned.</description></item>
+///   <item><description><c>BEGIN; UPDATE ...;</c> that matched a row: <c>backend_xmin</c> NULL, <c>backend_xid</c>
+///   set. Pins the horizon via its xid.</description></item>
+///   <item><description><c>BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT ...;</c>: <c>backend_xmin</c> set,
+///   <c>backend_xid</c> NULL. Pins the horizon via its snapshot.</description></item>
 /// </list>
-/// <para>So a read that concludes "this session has been idle in transaction for 40 minutes, therefore it is
-/// starving vacuum" is wrong half the time, and the half it is wrong on is the half where killing the session
-/// accomplishes nothing. <c>horizon_age</c> is stamped here from the GREATER of the two ages precisely so the
-/// causal claim is only ever made where the data supports it — and it is <c>-1</c>, not <c>0</c>, when the
-/// session holds neither, because "holds nothing" and "holds the newest possible xid" are opposite findings.
-/// The same GREATEST reasoning already lives in <see cref="PgXminHorizonCollector"/>; this is the other end
-/// of the same wire, and <c>is_horizon_holder</c> marks the row that should agree with that collector's
-/// <c>session</c> row in the same capture window.</para>
+/// <para><c>horizon_age</c> uses the GREATER of the two ages (as <see cref="PgXminHorizonCollector"/> does), so a
+/// causal claim is made only where the data supports it. It is <c>-1</c>, not <c>0</c>, when the session holds
+/// neither, because "holds nothing" and "holds the newest xid" are opposite findings. <c>is_horizon_holder</c> marks
+/// the row that should agree with that collector's <c>session</c> row in the same capture window.</para>
 ///
-/// <para><b>This is a SAMPLE, and the caveat is the same one <see cref="PgBlockingCollector"/> carries.</b>
-/// <c>pg_stat_activity</c> is a point-in-time view and PostgreSQL records nothing about session state unless
-/// something asks, so a transaction that opened and closed between two samples is invisible — not rare, and
-/// not a defect. What a one-minute sample reliably catches is the CHRONIC case, which is also the only case
-/// that can pin the horizon long enough to matter. The read carries its own capture counts from
-/// <c>collection_log</c> so "no long transactions in this window" is distinguishable from "nobody looked",
-/// which the stored rows alone can never say.</para>
+/// <para>This is a sample, like <see cref="PgBlockingCollector"/>: <c>pg_stat_activity</c> is point-in-time, so a
+/// transaction that opens and closes between samples is invisible. A one-minute sample reliably catches the chronic
+/// case, the only one that pins the horizon long enough to matter. The read carries capture counts from
+/// <c>collection_log</c> so "no long transactions" differs from "nobody looked".</para>
 ///
-/// <para><b>No raw query text is stored, deliberately, and this is a departure from
-/// <see cref="PgBlockingCollector"/>.</b> <c>pg_stat_activity.query</c> is the statement as submitted, with
-/// literal parameter values inline — verified on the live rig, where a probe session's row came back carrying
-/// its literal argument verbatim. <c>pg_blocking</c> stores that text because blocking is an exceptional
-/// condition: the rows are rare and the text is the finding. This collector fires on a DURATION FLOOR that a
-/// perfectly ordinary application can cross, so storing the same text here would mean routinely accumulating
-/// user data in the store to answer a question that does not need it. What it stores instead is
-/// <c>query_id</c> — PostgreSQL's own normalised statement fingerprint, the same value
-/// <c>pg_stat_statements</c> keys on, so the read can join to <see cref="PgStatementStatsCollector"/> and
-/// show the statement text with <c>$1</c> placeholders where the literals were — plus <c>command_tag</c>, the
-/// leading SQL keyword mapped through a fixed whitelist. Full actionability, no literals. See the
-/// <c>command_tag</c> comment for why a whitelist and not a substring.</para>
+/// <para>No raw query text is stored, unlike <see cref="PgBlockingCollector"/>. <c>pg_stat_activity.query</c> holds
+/// literal parameter values, and this collector fires on a duration floor an ordinary application can cross, so
+/// storing it would routinely accumulate user data. It stores <c>query_id</c> (the key <c>pg_stat_statements</c> uses,
+/// so the read can join to <see cref="PgStatementStatsCollector"/> for text with <c>$1</c> placeholders) and
+/// <c>command_tag</c>, the leading SQL keyword mapped through a fixed whitelist (see the <c>command_tag</c> comment).</para>
 ///
-/// <para><b><c>pg_monitor</c> is load-bearing here in a way that fails silently.</b> Measured against a
-/// least-privileged role on the live rig: without <c>pg_monitor</c>, PostgreSQL does not deny the read — it
-/// returns every row, for every backend the login does not own, with all but SIX columns NULL. Measured
-/// column by column on PostgreSQL 16.15 rather than enumerated from memory: what survives is
-/// <c>pid</c>, <c>application_name</c>, <c>datname</c>, <c>usename</c>, <c>backend_xid</c> and
-/// <c>backend_xmin</c>. Everything else — <c>state</c>, <c>state_change</c>, <c>xact_start</c>,
-/// <c>query_start</c>, <c>backend_start</c>, <c>wait_event_type</c>, <c>wait_event</c>,
-/// <c>backend_type</c>, <c>client_addr</c>, <c>leader_pid</c> and <c>query_id</c> — comes back NULL, and
-/// <c>query</c> is replaced by the literal <c>&lt;insufficient privilege&gt;</c>. That two of the six
-/// survivors are <c>backend_xid</c> and <c>backend_xmin</c> is the cruel part: the horizon still reads as
-/// pinned and nothing can say by what. Every discriminating column this collector needs is in the
-/// redacted set, so without the grant the feature is gutted while looking healthy. That is why
-/// <c>state_is_redacted</c> is stamped per row off the <c>&lt;insufficient privilege&gt;</c> literal rather
-/// than off <c>state IS NULL</c> — background workers legitimately have a NULL state under full privilege
-/// (measured: <c>checkpointer</c>, <c>walwriter</c>, <c>autovacuum launcher</c> all do), so NULL alone cannot
-/// tell a permission problem from a background process.</para>
+/// <para><c>pg_monitor</c> is load-bearing and fails silently. Without it PostgreSQL returns every row for backends
+/// the login does not own with all but six columns NULL: <c>pid</c>, <c>application_name</c>, <c>datname</c>,
+/// <c>usename</c>, <c>backend_xid</c> and <c>backend_xmin</c>, and <c>query</c> becomes the literal
+/// <c>&lt;insufficient privilege&gt;</c>. The horizon still reads as pinned and nothing says by what.
+/// <c>state_is_redacted</c> is stamped per row off that literal, not off <c>state IS NULL</c>, because background
+/// workers (<c>checkpointer</c>, <c>walwriter</c>, <c>autovacuum launcher</c>) legitimately have a NULL state.</para>
 ///
-/// <para><b>Runs on standbys, deliberately</b>, for the same reason <see cref="PgBlockingCollector"/> does
-/// and unlike <see cref="PgAutovacuumStatsCollector"/>: <c>pg_stat_activity</c> reports the standby's own
-/// backends, a standby can hold transactions open exactly like a primary, and a long-running query on a
-/// standby with <c>hot_standby_feedback</c> on propagates its xmin to the PRIMARY — which is one of the four
-/// causes <see cref="PgXminHorizonCollector"/> attributes. Gating this off replicas would blind it to the
-/// place where that cause is created.</para>
+/// <para>It runs on standbys, like <see cref="PgBlockingCollector"/> and unlike <see cref="PgAutovacuumStatsCollector"/>.
+/// A standby holds its own transactions, and a long query there with <c>hot_standby_feedback</c> on propagates its xmin
+/// to the primary, one of the causes <see cref="PgXminHorizonCollector"/> attributes.</para>
 ///
-/// <para><b>Version floor.</b> Every column read here except <c>query_id</c> exists in PostgreSQL 13, the
-/// product's documented floor — confirmed by reading <c>pg_attribute</c> for the view on a live 13.23
-/// instance, which has 21 columns including <c>leader_pid</c>, <c>backend_type</c>, <c>backend_xid</c> and
-/// <c>backend_xmin</c>, and no <c>query_id</c>. <c>query_id</c> arrived in 14, so below that it is
-/// substituted with a typed NULL rather than gating the whole collector off — the same substitution
-/// <see cref="PgIndexUsageStatsCollector"/> makes for <c>last_idx_scan</c>, and for the same reason: the row
-/// shape must not change across a mixed-version fleet.</para>
+/// <para>Every column except <c>query_id</c> exists in PostgreSQL 13, the documented floor. <c>query_id</c> arrived in
+/// 14, so below that it is a typed NULL, as <see cref="PgIndexUsageStatsCollector"/> does for <c>last_idx_scan</c>,
+/// keeping the row shape stable across a mixed-version fleet.</para>
 /// </summary>
 public sealed class PgSessionStatesCollector : PostgresCollectorDefinitionBase<PgSessionStatesCollector.Row>
 {
@@ -112,35 +70,22 @@ public sealed class PgSessionStatesCollector : PostgresCollectorDefinitionBase<P
     }
 
     /// <summary>
-    /// How long a session must have been sitting in <c>idle in transaction</c> before it is worth storing.
-    /// <para>Ten seconds, and the number is a bound on NOISE rather than a claim about harm. A routine OLTP
-    /// transaction completes in single-digit milliseconds to low hundreds, so ten seconds is two to three
-    /// orders of magnitude past normal turnaround and excludes every healthy application pattern; at the same
-    /// time it is far below any threshold at which something would already have intervened
-    /// (<c>idle_in_transaction_session_timeout</c> ships disabled, and PgBouncer's
-    /// <c>idle_transaction_timeout</c> defaults to 0 as well). Nothing about crossing it means the session is
-    /// a problem — that judgement needs <c>horizon_age</c> and the duration, and belongs in the read.</para>
+    /// How long a session must sit in <c>idle in transaction</c> before it is stored. A bound on noise, not a claim of
+    /// harm: routine OLTP transactions finish in milliseconds. Whether a session is a problem is decided in the read from
+    /// <c>horizon_age</c> and the duration.
     /// </summary>
     private const int IdleInTransactionFloorSeconds = 10;
 
     /// <summary>
-    /// How long ANY transaction — active or idle — must have been open before it is worth storing.
-    /// <para>Thirty seconds. A slow transaction pins the horizon exactly as hard as an idle one, which the
-    /// issue behind this collector calls out and which the four measured shapes above confirm: what pins is
-    /// the xid or the snapshot, not the state string. Thirty seconds is long by any OLTP standard while still
-    /// being well inside the window where a reporting query or a batch job is legitimate, so crossing it is
-    /// an observation and not a verdict.</para>
+    /// How long ANY transaction, active or idle, must be open before it is stored. A slow transaction pins the horizon as
+    /// hard as an idle one, because the xid or snapshot pins it and not the state string.
     /// </summary>
     private const int OpenTransactionFloorSeconds = 30;
 
     /// <summary>
-    /// Hard cap on rows stored per capture.
-    /// <para>An instance whose connection pool routinely parks sessions in <c>idle in transaction</c> can put
-    /// thousands of backends over the floor at once, every minute, forever. The cap bounds that; the
-    /// pre-limit count travels on every row as <c>reportable_sessions</c>, so a truncated capture is
-    /// self-evident rather than silently under-reported — stored rows below <c>reportable_sessions</c> IS the
-    /// truncation flag, and it also happens to be the number you actually want when the answer is "four
-    /// thousand of them".</para>
+    /// Hard cap on rows stored per capture. A connection pool can park thousands of sessions in
+    /// <c>idle in transaction</c>. The pre-limit count travels on every row as <c>reportable_sessions</c>, so stored rows
+    /// below it flag a truncated capture.
     /// </summary>
     private const int MaxRowsPerCapture = 100;
 
@@ -447,10 +392,8 @@ LIMIT {MaxRowsPerCapture}";
     public override string TargetTable => "pg_session_states";
 
     /// <summary>
-    /// Any PostgreSQL target, standbys included. See the class remarks: a standby holds its own transactions,
-    /// and with <c>hot_standby_feedback</c> on its xmin is propagated to the primary, which is one of the
-    /// causes <see cref="PgXminHorizonCollector"/> attributes. <c>query_id</c> is version-substituted rather
-    /// than gated, so PostgreSQL 13 targets are collected too.
+    /// Any PostgreSQL target, standbys included (see the class remarks). <c>query_id</c> is version-substituted rather than
+    /// gated, so PostgreSQL 13 targets are collected too.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

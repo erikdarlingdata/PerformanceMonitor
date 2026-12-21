@@ -16,10 +16,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #6074: the fleet form of <c>get_collection_health</c> (<c>server_name</c> "*" with a <c>collector_name</c>): for ONE collector, every
-/// enabled server's newest successful run and newest failure in a window, and the servers the collector does not apply to. Both SKUs
-/// run the one <see cref="LivenessSql"/> over their own <c>collection_log</c> and hand the rows here, so the answer cannot differ in shape.
-/// A zero-event read has to prove the collector still ran; before this, that was one <c>get_collection_health</c> call per server.
+/// #6074: the fleet form of <c>get_collection_health</c> (<c>server_name</c> "*" with a <c>collector_name</c>): for one
+/// collector, every enabled server's newest successful run and newest failure in a window, and the servers it does not
+/// apply to. Both SKUs run the one <see cref="LivenessSql"/> over their own <c>collection_log</c>, so the shape is shared.
 /// </summary>
 public static class CollectorFleetLiveness
 {
@@ -30,25 +29,24 @@ public static class CollectorFleetLiveness
     public const int MaxMessageChars = 300;
 
     /// <summary>
-    /// One row per server that has a run of the collector in the window: newest SUCCESS, newest failure, the run and failure counts, and the
-    /// status and text of the newest failure. $1 collector, $2 window start, $3 window end (inclusive both), $4 the start of the health window
-    /// (<see cref="BandWindowStart"/>). <paramref name="logRelation"/> is
-    /// <c>collection_log</c> (Darling) or <c>v_collection_log</c> (Lite, hot plus archive); the text is otherwise identical on PostgreSQL and DuckDB.
-    /// The columns through <c>failure_message</c> are over $2 to $3 (the row's runs, failures and newest success and failure). The columns from
-    /// <c>success_runs</c> through <c>total_runs</c> (#9202) are what
-    /// <see cref="CollectorHealthClassifier"/> bands a collector from, and they are over the one-server read's seven-day window ($4 to $3), whatever
-    /// the window is, so a collector that produced 30 hours ago and has only been skipping since cannot read as a setup state on a 24-hour read.
-    /// Only a server whose window could change the band reads the longer window: one that is currently skipping, or that has no error and an
-    /// EXTENSION_MISSING run, or that has neither an error nor a success (#9213: its band can still turn on EXTENSION_MISSING runs from earlier in
-    /// the seven days). Every other server's band columns are the window's own, so the fleet scan stays on the window it was asked for. The
-    /// <c>total_runs</c> column is the run count of that same longer window: the band's empty-successes rung compares it with the success and
-    /// EXTENSION_MISSING counts, so it has to come from the window they do, while the row's <c>runs</c> stays the <c>hours_back</c> count.
-    /// The four <c>streak_*</c> columns (#12147) are what the one-server read's stopped-producing check reads: the runs after the newest run that was
-    /// not an empty SUCCESS, the sum of the gaps between them of <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, each longer
-    /// gap, comma separated, and the newest run that stored rows. The runs and gaps come from the window when it holds the run that broke the
-    /// streak, else from the seven days, and the newest run that stored rows comes from the seven days when the window holds none, leaving
-    /// that server's other values on the window. The window ($2) starts no earlier than the seven days ($4). No streak is read when <paramref name="countEmptySuccessStreak"/> is false: the caller passes
-    /// <see cref="CollectorHealthClassifier.CanProduceThenStop"/>, so an event capture at rest on every server does not read the longer window.
+    /// One row per server with a run of the collector in the window. $1 collector, $2 window start, $3 window end
+    /// (inclusive), $4 the start of the health window (<see cref="BandWindowStart"/>). <paramref name="logRelation"/> is
+    /// <c>collection_log</c> (Darling) or <c>v_collection_log</c> (Lite, hot plus archive).
+    ///
+    /// <para>The columns through <c>failure_message</c> are over $2 to $3. The columns from <c>success_runs</c> through
+    /// <c>total_runs</c> (#9202) feed <see cref="CollectorHealthClassifier"/> and are over the seven-day window ($4 to $3),
+    /// so a collector that produced 30 hours ago and has only skipped since cannot read as a setup state on a 24-hour read.
+    /// Only a server whose band could change reads the longer window: one currently skipping, one with no error and an
+    /// EXTENSION_MISSING run, or one with neither an error nor a success (#9213). Every other row's band columns are the
+    /// window's own, so the fleet scan stays on the window it was asked for. <c>total_runs</c> comes from the same window
+    /// as the success and EXTENSION_MISSING counts it is compared with, while <c>runs</c> stays the <c>hours_back</c> count.</para>
+    ///
+    /// <para>The four <c>streak_*</c> columns (#12147) feed the stopped-producing check: the runs after the newest run that
+    /// was not an empty SUCCESS, the sum of the gaps between them of <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes
+    /// or less, each longer gap comma separated, and the newest run that stored rows. Runs and gaps come from the window when
+    /// it holds the run that broke the streak, else from the seven days. The newest productive run comes from the seven days
+    /// when the window holds none. The window ($2) starts no earlier than the seven days ($4). No streak is read when
+    /// <paramref name="countEmptySuccessStreak"/> is false (<see cref="CollectorHealthClassifier.CanProduceThenStop"/>).</para>
     /// </summary>
     public static string LivenessSql(string logRelation, bool countEmptySuccessStreak = true) => $@"
 WITH w AS (
@@ -195,11 +193,11 @@ ORDER BY a.server_id";
     /// <summary>One enabled server and what the registry knows of its engine (the inputs of <see cref="CollectorEngineCapability.NotCollectedMessage"/>; the Amazon RDS kind is required, and is AwsRdsKind.None when the host does not know it, #6894 and #6893). <paramref name="FrequencyMinutes"/> (#11926) is the collector's resolved cadence on this server, a schedule override first, or null for the shipped one. <paramref name="PostgresMajorVersion"/> (0 when not probed or not PostgreSQL) and <paramref name="IsInRecovery"/> (#12033: the stored role, true on a read replica, null when no connect has reported it) let a PostgreSQL server's role and version gates answer here as they do on the one-server read. Both default to no claim, so Lite, which collects no PostgreSQL, leaves them unset.</summary>
     public sealed record ServerFacts(int ServerId, string ServerName, string? DisplayName, int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind, int SqlMajorVersion = 0, int? FrequencyMinutes = null, int PostgresMajorVersion = 0, bool? IsInRecovery = null);
 
-    /// <summary>One row of <see cref="LivenessSql"/>. The last six fields (#9202) are what <see cref="CollectorHealthClassifier"/> bands a collector from,
-    /// the same counts and instants the one-server read selects, over its seven-day window, and <paramref name="BandRuns"/> (#9213) is that window's run count.
-    /// A caller that leaves them at their defaults gets the plain outcomes; a null <paramref name="BandRuns"/> reads as <see cref="Runs"/>.
-    /// <paramref name="EmptySuccessStreak"/> (#12147) is the trailing run of empty successes (<see cref="ReadEmptySuccessStreak"/>), null when the newest run is not one,
-    /// and <paramref name="StreakLastProductiveUtc"/> the newest run that stored rows in the seven days, null reading as <paramref name="LastProductiveUtc"/>.</summary>
+    /// <summary>One row of <see cref="LivenessSql"/>. The last six fields (#9202) feed <see cref="CollectorHealthClassifier"/> over
+    /// the one-server read's seven-day window, and <paramref name="BandRuns"/> (#9213) is that window's run count, null reading as
+    /// <see cref="Runs"/>. <paramref name="EmptySuccessStreak"/> (#12147) is the trailing run of empty successes
+    /// (<see cref="ReadEmptySuccessStreak"/>), null when the newest run is not one. <paramref name="StreakLastProductiveUtc"/> is the
+    /// newest run that stored rows in the seven days, null reading as <paramref name="LastProductiveUtc"/>.</summary>
     public sealed record RunFacts(
         int ServerId, DateTime? LastSuccessUtc, DateTime? LastFailureUtc, long Runs, long Failures, string? FailureStatus, string? FailureMessage,
         long SuccessRuns = 0, long ErrorRuns = 0, long ExtensionMissingRuns = 0,
@@ -222,12 +220,11 @@ ORDER BY a.server_id";
     }
 
     /// <summary>
-    /// The answer: applicable servers (one row each, newest success and newest failure, or no run at all) and the servers where the
-    /// collector does not apply. <paramref name="noRunReasons"/> (#8361) names, by server id, a reason a server with no run in the window
-    /// is not collected on this host, such as a Query Store collector on a readable secondary; such a server is listed under
-    /// <c>not_applicable</c> with that reason, the way an engine gap is, instead of as a <c>no_run_in_window</c> row.
-    /// A succeeding row with no failure in the window carries only its names and outcome (#12147) unless <paramref name="fullDetail"/> is true,
-    /// so a healthy fleet's answer stays small and the rows that need a look stand out.
+    /// The answer: applicable servers (newest success and newest failure, or no run at all) and the servers the collector
+    /// does not apply to. <paramref name="noRunReasons"/> (#8361) names, by server id, why a server with no run in the window
+    /// is not collected on this host (a Query Store collector on a readable secondary). It is listed under
+    /// <c>not_applicable</c> with that reason instead of as a <c>no_run_in_window</c> row. A succeeding row with no failure
+    /// carries only its names and outcome (#12147) unless <paramref name="fullDetail"/> is true.
     /// </summary>
     public static string Build(
         string collectorName, int hoursBack, DateTime windowStartUtc, DateTime windowEndUtc,

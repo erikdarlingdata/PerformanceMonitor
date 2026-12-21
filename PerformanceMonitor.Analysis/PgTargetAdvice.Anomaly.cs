@@ -16,29 +16,17 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the <c>ANOMALY_PG_*</c> facts (lane 9 of #3542) — the SQL Server anomaly composer's shape, which is
-/// engine-neutral, with PostgreSQL lineage in every noun: "X reached V this window, Nσ above its M baseline for
-/// this hour-of-week (over K baseline samples)", then the hedge — a deviation from THIS server's normal for this
-/// time of week, not a proven sustained problem; check the deploy, the job, the workload change.
-///
-/// <para><b>Three honesty rules the composed prose keeps.</b> A <c>baseline_low_quality</c> z-fact and an
-/// <c>is_new</c> ratio-fact render as "first occurrence, no baseline yet for this hour-of-week" and never print a
-/// sigma or a multiple the detector did not trust — the sentinel-ratio lie the SQL Server composer retired. A
-/// <c>baseline_zero_history</c> z-fact (#3691 lane 41) is the OPPOSITE case and reads as such: the baseline is the
-/// strongest one there is (a month of measured zeros for this hour), the finding is an extremity rather than a
-/// deviation, and still no sigma is printed — the stored one is the display cap, not a measurement. The
-/// ratio facts (the deadlock rate and both wait profiles) read the same stamp BEFORE <c>is_new</c> (#4731): the
-/// detector fires them through the <c>is_new</c> arm on a measured-zero bucket too, and no multiple is printed
-/// against a rate of zero. The
-/// CPU anomaly's number is percent of the CONFIGURED capacity ceiling and the prose says so, with the raw
-/// percent-of-allocated reading beside it as "a core was pinned" and never as the deviation (#3281). The
-/// wait-profile anomaly exists only for the Aurora measured series in v1, so its prose says "the engine
-/// measured" and never "estimated from sampling" — and never "spent" (the per-backend sum is time summed over
-/// tasks, the wait family's rule).</para>
-///
-/// <para>The static block (an empty fact set — the read-time fallback for a finding persisted without frozen
-/// story text) says what the family concludes without claiming a figure it does not have.</para>
+/// Advice for the <c>ANOMALY_PG_*</c> facts: "X reached V this window, Nσ above its M baseline for this hour-of-week
+/// (over K baseline samples)", then a hedge that this is a deviation from the server's own normal, not a proven problem.
 /// </summary>
+/// <remarks>
+/// A <c>baseline_low_quality</c> z-fact and an <c>is_new</c> ratio-fact print no sigma or multiple (#3691).
+/// A <c>baseline_zero_history</c> z-fact is the opposite case: the baseline is a month of measured zeros, and no sigma
+/// is printed because the stored one is the display cap. The ratio facts read that stamp BEFORE <c>is_new</c> (#4731).
+/// CPU is percent of the configured ceiling (#3281). The wait-profile anomaly says "the engine measured", never
+/// "estimated from sampling" and never "spent".
+/// An empty fact set is the read-time fallback and says what the family concludes without a figure.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly string s_anomalyHedge =
@@ -111,11 +99,9 @@ public static partial class PgTargetAdvice
             "posture). If the elevated profile persists across windows the threshold-based finding for the " +
             "leading wait will fire and the standard advice applies.");
 
-    /// <summary>The composed block for an <c>ANOMALY_PG_*</c> root, or the family's static block when the fact
-    /// set does not carry the key (the <see cref="Static"/> path). Null for a key no lane has composed. The v2
-    /// anomalies each add ONE delegating arm here to a composer beside their family (<c>PgTargetAdvice.Io.cs</c> for
-    /// lane 11, <c>.Replication.cs</c> for lane 12, <c>.Write.cs</c> for lane 15): the shared prefix routing sends every
-    /// <c>ANOMALY_PG_</c> key here, so the arm is the only way a v2 anomaly reaches its own prose.</summary>
+    /// <summary>The composed block for an <c>ANOMALY_PG_*</c> root, or the static block when the fact set lacks the key.
+    /// Null for an uncomposed key. The shared <c>ANOMALY_PG_</c> prefix routing sends every v2 anomaly here, so each
+    /// adds one delegating arm to its family's composer.</summary>
     private static partial AdviceBlock? ComposeAnomaly(string key, IReadOnlyDictionary<string, Fact> factsByKey)
     {
         switch (key)
@@ -190,16 +176,11 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The z-family composer: observed value, sigmas above the hour-of-week baseline, the baseline itself and the
-    /// sample count — or, on a <c>baseline_low_quality</c> fact, the first-occurrence rendering with NO sigma.
-    /// <para><b>The third shape (#3691 lane 41): <c>baseline_zero_history</c>.</b> A bucket that cleared its tier's
-    /// sample and distinct-day floors and held nothing but zeros is the STRONGEST baseline statement there is for a
-    /// metric bounded below by zero, not the absence of one — so it gets its own prose, and the two shapes above
-    /// stay byte-identical. The headline says the quantity and that this hour saw NONE of it in the baseline month;
-    /// the investigation names the samples and the distinct days the claim rests on, because "never once" is only
-    /// worth anything with the exposure behind it. NO σ figure anywhere: the stored <c>deviation_sigma</c> on this
-    /// arm is the display CAP, not a measurement (the true deviation from a zero centre with zero dispersion is
-    /// unbounded), so the prose says "beyond any σ" and prints no number it cannot stand behind.</para>
+    /// The z-family composer: observed value, sigmas above the hour-of-week baseline, the baseline and the sample count.
+    /// A <c>baseline_low_quality</c> fact gets the first-occurrence rendering with no sigma. A
+    /// <c>baseline_zero_history</c> fact (#3691) says this hour saw none of it in the baseline month and names the
+    /// samples and distinct days behind that. It prints no sigma because the stored one is the display cap (zero
+    /// dispersion makes the true deviation unbounded).
     /// </summary>
     private static AdviceBlock ComposeDeviation(Fact fact, AdviceBlock fallback, string noun, string observedKey, Func<double, string> fmt)
     {
@@ -271,24 +252,18 @@ public static partial class PgTargetAdvice
     /// the measured-zero prose says that number rather than "a month".</summary>
     private static readonly string s_baselineSpan = BaselineMath.BaselineWindowDays.ToString(CultureInfo.InvariantCulture) + "-day";
 
-    /// <summary>
-    /// #4731: the clause a <c>baseline_zero_history</c> fact rests its claim on — the baseline's sample count and the
-    /// distinct days behind it — spelled by <see cref="FactAdvice.ZeroHistoryRestsOn"/>, the one clause the SQL Server
-    /// composers use, in the invariant culture this class writes every figure in.
-    /// </summary>
+    /// <summary>#4731: the sample count and distinct days a <c>baseline_zero_history</c> claim rests on,
+    /// via <see cref="FactAdvice.ZeroHistoryRestsOn"/> in the invariant culture.</summary>
     private static string ZeroHistoryRestsOn(Fact fact) =>
         FactAdvice.ZeroHistoryRestsOn(
             fact.Metadata.GetValueOrDefault("baseline_samples"),
             fact.Metadata.GetValueOrDefault("baseline_distinct_days"),
             CultureInfo.InvariantCulture);
 
-    /// <summary>The deadlock-rate ratio: count and rate this window, the multiple of the hour-of-week baseline
-    /// rate — or the first-occurrence rendering when <c>is_new</c>.
-    /// <para>#4731: a <c>baseline_zero_history</c> fact is read BEFORE <c>is_new</c>. A bucket that cleared its
-    /// tier's floors and held nothing but zeros is never trustworthy, so the detector stamps it <c>is_new = 1</c> as
-    /// well, and read in the old order it was worded "first occurrence, no baseline yet" — the words for a baseline
-    /// the engine has not built, said about a baseline it measured as empty. The zero-history shape says what the
-    /// baseline said and prints no multiple: a rate against a zero rate has none.</para></summary>
+    /// <summary>The deadlock-rate ratio: count and rate this window and the multiple of the hour-of-week baseline,
+    /// or the first-occurrence rendering when <c>is_new</c>.
+    /// A <c>baseline_zero_history</c> fact is read BEFORE <c>is_new</c> (#4731): the detector stamps both on a
+    /// measured-zero bucket, and a rate against a zero rate has no multiple.</summary>
     private static AdviceBlock ComposeDeadlockRatio(Fact fact)
     {
         if (!fact.Metadata.TryGetValue("current_count", out var count) || !fact.Metadata.TryGetValue("current_rate_per_hour", out var rate))
@@ -341,17 +316,11 @@ public static partial class PgTargetAdvice
         };
     }
 
-    /// <summary>The Aurora wait-profile ratio: peak ms/sec, the multiple or the modified z, the leading (type,
-    /// event) contributors — or the first-occurrence rendering when <c>is_new</c>. Says "the engine measured";
-    /// never "estimated from sampling", never "spent".
-    /// <para><b>The window mean beside the peak</b> (#3691 lane 26). Since #3780 the detector fires the trusted arms
-    /// only when the window MEAN clears the bar as well as the peak, and stamps <c>mean_ms_per_sec</c> /
-    /// <c>mean_ratio</c> / <c>mean_modified_z</c>; a reader given the peak alone would take one hot five-minute
-    /// collection's number for the whole window's. So on the trusted arms the sentence names the mean against the
-    /// baseline it was judged on — the sampled composer's shape (<c>PgTargetAdvice.Wait.cs</c>, #3765) in this
-    /// composer's words: the mean's robust sigmas when the bucket had a median/MAD, else its multiple of the
-    /// baseline. On <c>is_new</c> the bar is on the peak ALONE (#3741's ruling), so the mean is stated as plain
-    /// context and no gate is claimed. A fact without the mean (pre-#3780) composes byte for byte as before.</para></summary>
+    /// <summary>The Aurora wait-profile ratio: peak ms/sec, the multiple or modified z, and the leading (type, event)
+    /// contributors, or the first-occurrence rendering when <c>is_new</c>.
+    /// The detector fires the trusted arms only when the window MEAN clears the bar as well as the peak (#3780), so
+    /// the sentence names the mean beside the peak (#3691), like the sampled composer in <c>PgTargetAdvice.Wait.cs</c>.
+    /// On <c>is_new</c> only the peak is gated (#3741), so the mean is plain context.</summary>
     private static AdviceBlock ComposeWaitProfileRatio(Fact fact)
     {
         if (!fact.Metadata.TryGetValue("current_ms_per_sec", out var current))

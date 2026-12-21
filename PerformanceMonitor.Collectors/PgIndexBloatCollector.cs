@@ -15,89 +15,38 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// B-tree index bloat, ESTIMATED from catalog statistics — no page reads (#3234).
+/// B-tree index bloat, ESTIMATED from catalog statistics with no page reads (#3234).
 ///
-/// <para><b>Why this replaced the exact census, and it is a product decision rather than a tuning one.</b>
-/// <c>pgstatindex</c> reads every page of the index it is pointed at. It is the direct analogue of SQL
-/// Server's <c>sys.dm_db_index_physical_stats</c> in <c>DETAILED</c> mode, and nobody schedules
-/// <c>DETAILED</c> against production: you run <c>LIMITED</c> routinely and reach for <c>DETAILED</c> on
-/// the one index you are about to act on. This collector is <c>LIMITED</c>. The exact function is still
-/// the right answer on request, and every row carries the command that produces it.</para>
+/// <para><c>pgstatindex</c> reads every page of the index, like <c>sys.dm_db_index_physical_stats</c> in <c>DETAILED</c> mode, which nobody schedules against
+/// production. This collector is the <c>LIMITED</c> equivalent. Every row carries the command that produces the exact figure on request. The exact census
+/// covered about 1 GiB per run, so indexes above that ceiling were never measured at any cadence, while the estimate covers them (#3234).</para>
 ///
-/// <para><b>Measured, on a live Aurora PostgreSQL 17.7 target with 2,500 btree indexes over 461 GB.</b>
-/// The exact census took <b>117,740 and 136,953 ms</b> on consecutive days and covered <b>1 GiB per run</b>,
-/// so a complete pass took roughly <b>150 days</b> at daily cadence. This statement runs in
-/// <b>1,662 / 1,695 / 2,118 ms</b> — and that figure was taken across an SSM tunnel, including connect,
-/// authentication and shipping all 2,500 rows, so the server-side cost is lower again. It covers
-/// <b>214 GB in one run</b> instead of 1 GiB.</para>
+/// <para>Accuracy is judged as <c>fillfactor - avg_leaf_density</c>, not <c>100 - avg_leaf_density</c>: a pristine fillfactor-90 index reads 89.98 to 91.48,
+/// so the latter invents about ten points of bloat and there is no constant to subtract (#2561).</para>
 ///
-/// <para><b>The part that is not a trade at all.</b> 74 of those indexes are at or above the 1 GiB
-/// per-index ceiling the exact path had to carry, totalling <b>351 GB — 76 percent of the whole index
-/// footprint — which pgstatindex could never measure at ANY cadence.</b> This collector estimates 32 of
-/// them, <b>188 GB</b>, which is 41 percent of the footprint that was previously dark. So the estimate is
-/// not a cheaper substitute for the exact path; it is the only instrument that ever sees the largest
-/// three quarters of the indexes.</para>
+/// <para>Tuple-width model: a btree leaf tuple is <c>MAXALIGN(8 + null bitmap)</c> of header plus the per-attribute-aligned key data, plus a 4-byte line pointer.
+/// <c>pg_stats.avg_width</c> describes the entries that EXIST, so a nullable attribute contributes its ALIGNED width in that fraction of tuples. The null discount
+/// is applied to the aligned per-attribute width. Discounting the summed width before aligning (the ioguix query) collapses near-fully-null columns to nothing,
+/// and not discounting over-counts them and suppresses indexes as negative bloat.</para>
 ///
-/// <para><b>Accuracy, against pgstatindex ground truth on the same target.</b> Compared as
-/// <c>fillfactor - avg_leaf_density</c> and NOT as <c>100 - avg_leaf_density</c>: a pristine
-/// fillfactor-90 index reads 89.98 to 91.48, so the latter invents about ten points of bloat on a perfect
-/// index and there is no constant to subtract (#2561). On 60 indexes of 1 MB and above, mean error
-/// <b>+1.38pp</b>, median absolute <b>2.79pp</b>, p90 <b>6.63pp</b>. Across 90 indexes of all sizes,
-/// median absolute 3.83pp and 89 percent within 10pp.</para>
+/// <para>Non-key INCLUDE columns are in the width, because a leaf tuple stores them, so the scan runs to <c>indnatts</c> rather than <c>indnkeyatts</c>.</para>
 ///
-/// <para><b>The tuple-width model, because two wrong versions of it were measured before this one.</b>
-/// A btree leaf tuple is <c>MAXALIGN(8 + null bitmap)</c> of header plus the per-attribute-aligned key
-/// data, and each item also costs a 4-byte line pointer on the page. The subtlety is the null discount:
-/// <c>pg_stats.avg_width</c> describes the entries that EXIST, so an attribute present in a fraction of
-/// tuples contributes its ALIGNED width in that fraction of them. Discounting before aligning the summed
-/// width — which is what the ioguix query does — collapsed near-fully-null columns to nothing and measured
-/// a p90 error of <b>40.57pp</b>. Not discounting at all over-counted them and suppressed 901 indexes as
-/// negative bloat. Applying the discount to the aligned per-attribute width is the formulation kept here
-/// and it is the best on both axes.</para>
+/// <para>Limits are reported per row. Deduplicated indexes (PostgreSQL 13+ stores duplicate keys once in a posting list) are denser than per-tuple arithmetic,
+/// so a correct model still over-predicts. Partial indexes cannot be modelled, because the row count available is the parent's. Both fall out as NEGATIVE bloat
+/// (#2561), and the on-request exact path covers them. Stale <c>reltuples</c> and dead index entries were tested as causes and refuted.</para>
 ///
-/// <para><b>Non-key INCLUDE columns are part of the width.</b> A leaf tuple stores them, so the scan runs
-/// to <c>indnatts</c> rather than <c>indnkeyatts</c>. Omitting them was worth several points.</para>
+/// <para>It needs no extension. It reads only <c>pg_class</c>, <c>pg_index</c>, <c>pg_attribute</c>, <c>pg_namespace</c> and <c>pg_stats</c>, but still reports whether
+/// pgstattuple is present, because that decides whether the escalation command needs a <c>CREATE EXTENSION</c> first (as <c>PgTableBloatStatsCollector</c> does).</para>
 ///
-/// <para><b>What it cannot answer, and says so per row rather than guessing.</b> Deduplicated indexes are
-/// the big one: PostgreSQL 13+ stores duplicate keys once in a posting list, so real storage is denser
-/// than per-tuple arithmetic allows and a CORRECT model still over-predicts. Measured, that cohort is 2.4
-/// percent unique with a median leading-column distinctness of 0.0018, against 56.7 percent and 0.9994 for
-/// the cohort that estimates cleanly — so the discriminator is real and the suppression is structural
-/// rather than a bug. Partial indexes cannot be modelled either, because the row count available is the
-/// parent's. Both fall out as NEGATIVE bloat, which is the cheap and reliable signal (#2561), and both are
-/// exactly what the on-request exact path is for.</para>
+/// <para>It does need the <c>pg_stats</c> grant. <c>pg_stats</c> filters on <c>has_column_privilege</c> and <c>pg_monitor</c> confers no SELECT, so a role without
+/// <c>pg_read_all_data</c> sees no column widths and every index reports the widths-not-visible reason. See the runbook step "The one grant pg_monitor does not cover" (#2561).</para>
 ///
-/// <para><b>Two hypotheses were tested and refuted</b>, recorded so nobody re-runs them: stale
-/// <c>reltuples</c> (the implied-over-actual ratio does track the error, but <c>stats_reset</c> is never on
-/// that target and autovacuum reports every table under its own analyze threshold) and dead index entries
-/// (<c>n_dead_tup</c> over <c>n_live_tup</c> measured 0.0021 and 0.0000 across both cohorts).</para>
+/// <para>No bloat percentage is stored from a density. The estimate is a page-count comparison, and its raw inputs (index pages, modelled tuple bytes, modelled
+/// leaf pages, fillfactor, parent row count) are stored beside it. The read ranks by reclaimable BYTES, never percentage, because a small index at a high percent
+/// outranks a large one worth far more, and page-count rounding dominates the percentage for indexes of a few thousand rows (#2561).</para>
 ///
-/// <para><b>It needs no extension.</b> The exact path required pgstattuple, and a database without it
-/// failed the whole collection for that database. This reads only <c>pg_class</c>, <c>pg_index</c>,
-/// <c>pg_attribute</c>, <c>pg_namespace</c> and <c>pg_stats</c>. It does still REPORT whether pgstattuple
-/// is present, because that decides whether the escalation command needs a <c>CREATE EXTENSION</c> in
-/// front of it — the same thing <c>PgTableBloatStatsCollector</c> does.</para>
-///
-/// <para><b>It does need the pg_stats grant.</b> <c>pg_stats</c> filters on
-/// <c>has_column_privilege</c> and <c>pg_monitor</c> does not confer SELECT, so a monitoring role without
-/// <c>pg_read_all_data</c> sees zero column widths and every index reports the widths-not-visible reason
-/// rather than a number. That is the runbook step under "The one grant pg_monitor does not cover", and it
-/// is why #2561 rejected an estimator when the only grant on offer was pg_monitor. Measured on the first
-/// production target after granting it: <c>pg_stats</c> went from 0 rows to 20,950.</para>
-///
-/// <para><b>No stored bloat percentage is derived from a density.</b> The estimate is a page-count
-/// comparison, and the raw inputs it rests on — index pages, modelled tuple bytes, modelled leaf pages,
-/// fillfactor and the parent row count — are all stored beside it so the number can be argued with rather
-/// than believed. The read ranks by reclaimable BYTES and never by percentage, because a 64 kB index at 20
-/// percent tops a percentage-ranked list and is worth 50 kB next to a 10 GB index at 45 percent worth 5.37
-/// GB (#2561). That ranking also disposes of the small-index problem for free: 8 of the 10 worst outliers
-/// in validation had between 2,000 and 8,000 rows, where page-count rounding dominates the percentage, and
-/// every one of them sorts to the bottom on bytes.</para>
-///
-/// <para><b>The pgstatindex columns are retained and written NULL.</b> The store holds 90 days of exact
-/// measurements and the migration for this change only ADDS columns, so that history stays readable and an
-/// on-request measurement has somewhere to land. A NULL there means this row was estimated, not that an
-/// exact measurement came back empty.</para>
+/// <para>The pgstatindex columns stay and are written NULL, so the retained exact history stays readable and an on-request measurement has somewhere to land.
+/// NULL there means the row was estimated.</para>
 /// </summary>
 public sealed class PgIndexBloatCollector : PostgresCollectorDefinitionBase<PgIndexBloatCollector.Row>
 {
@@ -108,10 +57,8 @@ public sealed class PgIndexBloatCollector : PostgresCollectorDefinitionBase<PgIn
     public static PgIndexBloatCollector Instance { get; } = new();
 
     /// <summary>
-    /// PostgreSQL's compile-time page size. Read from <c>current_setting('block_size')</c> in the statement
-    /// rather than assumed, because a source build can change it; this constant exists for the C# side to
-    /// convert a stored page count back to bytes and is pinned against the SQL by
-    /// <c>ThePageArithmetic_MatchesPostgresPageLayout</c>.
+    /// PostgreSQL's compile-time page size. The statement reads <c>current_setting('block_size')</c> because a source build can change it. This constant
+    /// converts a stored page count back to bytes and is pinned against the SQL by <c>ThePageArithmetic_MatchesPostgresPageLayout</c>.
     /// </summary>
     public const int BlockSizeBytes = 8192;
 
@@ -119,9 +66,8 @@ public sealed class PgIndexBloatCollector : PostgresCollectorDefinitionBase<PgIn
     public const int PageHeaderBytes = 24;
 
     /// <summary>
-    /// The btree-specific area at the end of every page, <c>BTPageOpaqueData</c>. 16 bytes. Together with
-    /// <see cref="PageHeaderBytes"/> this is what makes a leaf page hold 8,152 usable bytes rather than
-    /// 8,192, before fillfactor is applied.
+    /// The btree-specific area at the end of every page, <c>BTPageOpaqueData</c>. With <see cref="PageHeaderBytes"/> it leaves 8,152 usable bytes per leaf page
+    /// before fillfactor.
     /// </summary>
     public const int BtreeSpecialAreaBytes = 16;
 
@@ -134,26 +80,18 @@ public sealed class PgIndexBloatCollector : PostgresCollectorDefinitionBase<PgIn
     public const int IndexTupleHeaderBytes = 8;
 
     /// <summary>
-    /// The fillfactor a btree gets when the index declares none. PostgreSQL's default is 90, and it is the
-    /// reason a perfect index is about 10 percent free rather than 0 — which is why that 10 percent must
-    /// never be read as bloat.
+    /// The fillfactor a btree gets when the index declares none. A perfect index is about 10 percent free at 90, which must never be read as bloat.
     /// </summary>
     public const int DefaultBtreeFillfactor = 90;
 
-    /// <param name="IndexPages"><c>relpages</c> for the index: the measured denominator the estimate is a
-    /// comparison against. Stored so a reader can recompute the percentage.</param>
-    /// <param name="TableRows"><c>reltuples</c> for the PARENT table. <c>-1</c> is PostgreSQL 14+'s
-    /// explicit never-analyzed marker and is why that case gets its own reason rather than a number.</param>
-    /// <param name="EstTupleBytes">The modelled leaf tuple: aligned header plus null bitmap plus the
-    /// per-attribute-aligned, null-weighted key and INCLUDE data. The single most load-bearing input.</param>
+    /// <param name="IndexPages"><c>relpages</c> for the index, the measured denominator the estimate is compared against.</param>
+    /// <param name="TableRows"><c>reltuples</c> for the PARENT table. <c>-1</c> is PostgreSQL 14+'s never-analyzed marker and gets its own reason.</param>
+    /// <param name="EstTupleBytes">The modelled leaf tuple: aligned header plus null bitmap plus the per-attribute-aligned, null-weighted key and INCLUDE data.</param>
     /// <param name="EstLeafPages">Pages the modelled tuples would need at this fillfactor.</param>
-    /// <param name="EstBloatPct">NULL whenever <paramref name="SkippedReason"/> is populated, so a
-    /// suppressed estimate can never be read as zero bloat.</param>
+    /// <param name="EstBloatPct">NULL whenever <paramref name="SkippedReason"/> is populated, so a suppressed estimate is never read as zero bloat.</param>
     /// <param name="EstReclaimableBytes">The figure reads rank on. Bytes, never percentage.</param>
-    /// <param name="SkippedReason">NULL when estimated. Populated with the reason and, where one exists,
-    /// the remedy — an ANALYZE, a grant, or the exact command.</param>
-    /// <param name="PgstattupleAvailable">Whether the escalation command needs a CREATE EXTENSION in front
-    /// of it. Per-database, because <c>pg_extension</c> is per-database (#2599).</param>
+    /// <param name="SkippedReason">NULL when estimated. Otherwise the reason and, where one exists, the remedy (an ANALYZE, a grant, or the exact command).</param>
+    /// <param name="PgstattupleAvailable">Whether the escalation command needs a CREATE EXTENSION in front of it. Per database, because <c>pg_extension</c> is (#2599).</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? SchemaName,
@@ -171,21 +109,16 @@ public sealed class PgIndexBloatCollector : PostgresCollectorDefinitionBase<PgIn
         bool PgstattupleAvailable,
         long IndexOid);
 
-    /// <summary>The extension-free btree estimate statement. Public so the store health read (#8787) splices this one
-    /// statement for the store's own indexes instead of writing a second estimate.
-    /// <para>The <c>pg_stats</c> lookups are <c>LEFT JOIN LATERAL ... OFFSET 0</c>, one lookup per index column by schema, table
-    /// and column name together. As a plain join of a view, the planner could merge on the schema name alone and filter the
-    /// other two names after, which on a store with thousands of chunks in one schema compared every index column with every
-    /// statistics row of the schema (1.7 billion pairs, over three minutes, #8806). <c>OFFSET 0</c> keeps the subquery from
-    /// being flattened back into that join.</para></summary>
+    /// <summary>The extension-free btree estimate statement. Public so the store health read (#8787) splices it for the store's own indexes.
+    /// <para>The <c>pg_stats</c> lookups are <c>LEFT JOIN LATERAL ... OFFSET 0</c>, one per index column by schema, table and column name together.
+    /// As a plain join of a view the planner could merge on the schema name alone and filter the other two names after, comparing every index column
+    /// with every statistics row of the schema on a store with thousands of chunks (#8806). <c>OFFSET 0</c> keeps the subquery from being flattened back.</para></summary>
     public static readonly string QueryText = BuildQueryText("pg_catalog.pg_relation_size(c.oid)", string.Empty);
 
     /// <summary>
-    /// The estimate statement, with the two things the store health read (#9224) changes about it. <paramref name="indexBytesSql"/>
-    /// is the expression for an index's size (the collector's own is <c>pg_catalog.pg_relation_size(c.oid)</c>, a file stat per index).
-    /// <paramref name="indexFilterSql"/> (empty for the collector) is one more condition on the index set, before the column and
-    /// statistics joins: the store read keeps the estimate to the indexes it reads and takes their sizes from its own list, so no
-    /// size function runs a second time.
+    /// The estimate statement, with the two things the store health read (#9224) changes. <paramref name="indexBytesSql"/> is the expression for an index's size
+    /// (the collector's own is <c>pg_catalog.pg_relation_size(c.oid)</c>, a file stat per index). <paramref name="indexFilterSql"/> (empty for the collector)
+    /// is one more condition on the index set, before the column and statistics joins. The store read takes sizes from its own list so no size function runs twice.
     /// </summary>
     public static string BuildQueryText(string indexBytesSql, string indexFilterSql) => $@"WITH params AS (
     SELECT
@@ -349,10 +282,7 @@ FROM final AS f
 ORDER BY est_reclaimable_bytes DESC NULLS LAST, f.index_bytes DESC";
 
     /// <summary>
-    /// Sixty seconds, against a statement measured at 1.7 to 2.1 seconds including connect and result
-    /// transfer on a 2,500-index target. That is roughly thirty times the measurement, which is margin for
-    /// a target with far more indexes rather than a figure derived from anything — the exact census needed
-    /// 300 here and spent 84 percent of it, and this one no longer reads a single index page.
+    /// Sixty seconds, margin for a target with far more indexes. The statement reads no index pages (the exact census needed 300).
     /// </summary>
     public override int? CommandTimeoutSecondsOverride => 60;
 
@@ -373,11 +303,8 @@ ORDER BY est_reclaimable_bytes DESC NULLS LAST, f.index_bytes DESC";
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// NONE, and that is a coverage change rather than housekeeping. The exact census required pgstattuple,
-    /// so a database without it failed collection for that database outright — observed on the
-    /// <c>postgres</c> maintenance database of the first production target. This statement reads only
-    /// catalogs and <c>pg_stats</c>, so it runs wherever the grant allows. pgstattuple presence is still
-    /// REPORTED per row, because it decides whether the escalation command needs a CREATE EXTENSION first.
+    /// NONE. The exact census required pgstattuple, so a database without it failed collection outright. This statement reads only catalogs and
+    /// <c>pg_stats</c>. pgstattuple presence is still REPORTED per row, because it decides whether the escalation command needs a CREATE EXTENSION first.
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } =
         Array.Empty<PgExtensionDependency>();

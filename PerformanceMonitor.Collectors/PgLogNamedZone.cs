@@ -23,9 +23,9 @@ namespace PerformanceMonitor.Collectors;
 public readonly record struct PgLogZonePair(string Stamp, string Zone);
 
 /// <summary>
-/// Runs the server check for a read: the setting the target's <c>log_timezone</c> holds, the distinct stamps the read
-/// found, and a connection to the target to ask on. Returns null when the setting is not a named zone (the refusal
-/// stays), otherwise the map of the stamps the server proved (#6866).
+/// Runs the server check for a read: given the target's <c>log_timezone</c> setting and the distinct stamps the read found,
+/// asks the target. Null when the setting is not a named zone (the refusal stays), otherwise the map of stamps the server
+/// proved (#6866).
 /// </summary>
 public delegate Task<PgLogZoneMap?> PgLogZoneResolver(
     string logTimezoneSetting, IReadOnlyCollection<PgLogZonePair> pairs, CancellationToken cancellationToken);
@@ -35,12 +35,11 @@ public delegate Task<PgLogZoneMap?> PgLogZoneResolver(
 public sealed record PgLogZoneCheck(string Setting, PgLogZoneResolver Resolver);
 
 /// <summary>
-/// What the target itself proved about the stamps of one read, when <c>log_timezone</c> is a named local zone (#6866).
-/// A pair is in the map only when exactly ONE UTC instant renders back, on the server and in the session zone
-/// <c>log_timezone</c> names, as the identical text the line carries, abbreviation included. A pair with no such
-/// instant (a line written under an earlier setting, a forged line, a time in the hour a clock skipped) or with two
-/// (a zone that keeps one abbreviation across a transition) is absent, and the reader skips and counts the line.
-/// Never a guess.
+/// What the target proved about the stamps of one read, when <c>log_timezone</c> is a named local zone (#6866). A pair is in
+/// the map only when exactly ONE UTC instant renders back, on the server and in the session zone <c>log_timezone</c> names, as
+/// the identical text the line carries, abbreviation included. A pair with no such instant (a line written under an earlier
+/// setting, a forged line, a time in a skipped hour) or with two (a zone that keeps one abbreviation across a transition) is
+/// absent, and the reader skips and counts the line.
 /// </summary>
 public sealed class PgLogZoneMap
 {
@@ -83,22 +82,18 @@ public sealed class PgLogZoneMap
 /// <summary>
 /// Converts the time of a PostgreSQL log line stamped in a NAMED local zone, only where the server proves it (#6866).
 ///
-/// <para><b>Why this is not the #2993 guess.</b> The zone in a log prefix is an abbreviation and one abbreviation
-/// can name several zones, so the abbreviation alone converts nothing. But the setting <c>log_timezone</c> names ONE
-/// zone, and the server that wrote the line can render any instant in it. So the check runs the other way round: the
-/// candidate instants for a stamp are the local time read with each UTC offset the zone has near that time (one
-/// normally, two in the repeated hour after a clock goes back, none in the hour a clock skips), each is rendered
-/// BACK on the target with <c>log_timezone</c> as the session zone in the format the prefix wrote (<c>%m</c> with
-/// milliseconds, <c>%t</c> without), and a candidate is accepted only when the rendered text equals the line's text
-/// exactly. Exactly one match is the instant. The time database used is the one that wrote the line.</para>
+/// <para>The zone in a log prefix is an abbreviation that can name several zones, so it converts nothing alone (#2993). But
+/// <c>log_timezone</c> names ONE zone, and the server can render any instant in it. So the candidate instants for a stamp are
+/// the local time read with each UTC offset the zone has near that time (one normally, two in the repeated hour after a clock
+/// goes back, none in a skipped hour), each is rendered BACK on the target with <c>log_timezone</c> as the session zone in the
+/// format the prefix wrote (<c>%m</c> with milliseconds, <c>%t</c> without), and a candidate is accepted only when the rendered
+/// text equals the line's text exactly. Exactly one match is the instant.</para>
 ///
-/// <para><b>A setting read later than the line (#2993's other reason)</b> only selects the zone. Every line is
-/// still checked against its OWN text, so a line written under an earlier setting renders back differently, has no
-/// match, and is skipped and counted, never converted.</para>
+/// <para>A setting read later than the line only selects the zone. Each line is checked against its OWN text, so one written
+/// under an earlier setting renders back differently and is skipped and counted, never converted.</para>
 ///
-/// <para><b>One round trip per read.</b> The distinct stamps go in as two arrays and the matches come out of one
-/// command, never one trip per line. The session zone is set with <c>set_config(.., is_local := true)</c> inside a
-/// transaction of its own, which ends with the read and leaves the pooled connection as it found it.</para>
+/// <para>One round trip per read: the distinct stamps go in as two arrays. The session zone is set with
+/// <c>set_config(.., is_local := true)</c> in a transaction of its own, which leaves the pooled connection as it found it.</para>
 /// </summary>
 public static class PgLogNamedZone
 {
@@ -109,16 +104,13 @@ public static class PgLogNamedZone
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{3})?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The batched check, first time for a server and setting. Statement one pins the session zone to the setting and
-    /// returns a row only when the setting is a name in <c>pg_timezone_names</c> (a POSIX offset string such as
-    /// <c>-03</c> and an unknown name return none, and the reader refuses as before). That view reads every time zone
-    /// file each time it is evaluated (580 ms on average, 4.5 s at worst on a PostgreSQL 18 target, #7397), so
-    /// <see cref="ResolveAsync"/> runs this statement once per server and setting and keeps the answer
-    /// (<see cref="ResolveKnownZoneSql"/> runs every read after). Statement two returns, per distinct pair, how many
-    /// candidate instants rendered back as the line's text and the earliest of them. The candidate offsets are the
-    /// zone's offsets at every whole hour from 14 hours before to 12 hours after the stamp read as UTC, which covers
-    /// every instant a local time can come from, since no offset is outside -12 to +14. A candidate that is not the
-    /// instant of a real transition simply fails the render check.
+    /// The batched check, first time for a server and setting. Statement one pins the session zone to the setting and returns a
+    /// row only when the setting is a name in <c>pg_timezone_names</c> (a POSIX offset such as <c>-03</c> returns none and the
+    /// reader refuses). That view reads every time zone file each time it is evaluated, so <see cref="ResolveAsync"/> runs this
+    /// statement once per server and setting and uses <see cref="ResolveKnownZoneSql"/> after (#7397). Statement two returns,
+    /// per distinct pair, how many candidate instants rendered back as the line's text and the earliest. The candidates are the
+    /// zone's offsets at every whole hour from 14 hours before to 12 hours after the stamp read as UTC, which covers every
+    /// instant a local time can come from, since no offset is outside -12 to +14.
     /// </summary>
     public static readonly string ResolveSql = PgOwnStatement.MarkBatch(new[] { ZoneLookupSql, MatchSql });
 
@@ -208,9 +200,9 @@ GROUP BY m.stamp, m.zone;";
     }
 
     /// <summary>
-    /// <paramref name="entries"/> with every record the server proved given its true UTC instant, and every other
-    /// record dropped and counted in <paramref name="foreignZoneLines"/> (#6866), the csvlog, jsonlog and RDS shape of
-    /// what <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/> does per line.
+    /// <paramref name="entries"/> with every record the server proved given its true UTC instant, and every other record dropped
+    /// and counted in <paramref name="foreignZoneLines"/> (#6866): the csvlog, jsonlog and RDS shape of
+    /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/>.
     /// </summary>
     public static List<PgLogEntry> Apply(IReadOnlyList<PgLogEntry> entries, PgLogZoneMap zones, out int foreignZoneLines)
     {
@@ -238,9 +230,8 @@ GROUP BY m.stamp, m.zone;";
     }
 
     /// <summary>
-    /// Asks the target on <paramref name="connection"/> (open) to prove the pairs. Null when the setting is not a
-    /// named zone, which keeps the refusal. Pairs whose stamp is not askable are left out and so come back
-    /// unresolved.
+    /// Asks the target on <paramref name="connection"/> (open) to prove the pairs. Null when the setting is not a named zone,
+    /// which keeps the refusal. Pairs whose stamp is not askable come back unresolved.
     /// </summary>
     public static async Task<PgLogZoneMap?> ResolveAsync(
         DbConnection connection,
@@ -325,9 +316,8 @@ GROUP BY m.stamp, m.zone;";
         !logTimezoneIsUtc && resolver is not null && !string.IsNullOrWhiteSpace(logTimezoneSetting);
 
     /// <summary>
-    /// The server's proof for the stderr slab <paramref name="body"/>, or null when the read should keep today's
-    /// behaviour: no check needed (<see cref="NeedsServerCheck"/>), no line to check, or a setting that is not a
-    /// named zone (the refusal stays).
+    /// The server's proof for the stderr slab <paramref name="body"/>, or null when no check is needed
+    /// (<see cref="NeedsServerCheck"/>), there is no line to check, or the setting is not a named zone (the refusal stays).
     /// </summary>
     public static async Task<PgLogZoneMap?> ResolveBodyAsync(
         string? body,
@@ -346,9 +336,9 @@ GROUP BY m.stamp, m.zone;";
     }
 
     /// <summary>
-    /// <see cref="PgLogEventsCollector.FilterForeignZoneEntries"/> for csvlog, jsonlog and RDS records, with the server
-    /// check of a named local zone in front of it (#6866): when the setting is a named zone every record is judged by
-    /// the server's proof, otherwise the UTC rule and the refusal apply as before.
+    /// <see cref="PgLogEventsCollector.FilterForeignZoneEntries"/> for csvlog, jsonlog and RDS records, with the server check of
+    /// a named local zone in front (#6866): when the setting is a named zone every record is judged by the server's proof,
+    /// otherwise the UTC rule and the refusal apply.
     /// </summary>
     public static async Task<(List<PgLogEntry> Kept, int ForeignZoneLines)> FilterEntriesAsync(
         List<PgLogEntry> entries,

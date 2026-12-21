@@ -16,64 +16,31 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Instance-level CPU utilization for a managed PostgreSQL/Aurora target (#2719).
 ///
-/// <para><b>There is no SQL for this collector, ever.</b> Unlike every other definition in this catalog,
-/// PostgreSQL has no DMV or extension that reports instance-level CPU-percent-of-capacity —
-/// <c>pg_stat_kcache</c> measures per-QUERY kernel time, not "is this instance CPU-saturated right now", and
-/// core PostgreSQL exposes nothing that answers that question at all. The only source that does is AWS RDS
-/// Performance Insights' <c>os.cpuUtilization.total.avg</c> OS counter, reached over the RDS/PI API rather
-/// than a database connection — the same "reach the target a different way" shape #2538's log capture
-/// already established for Aurora/RDS. <see cref="BuildQuery"/> and <see cref="ReadAsync"/> are therefore
-/// unreachable: the worker dispatches this collector's name straight to
-/// <c>DarlingCollectorRunner.IngestPgCpuAsync</c> (mirroring <c>pg_deadlocks</c>/<c>pg_plan_capture</c>'s RDS
-/// branch), which never calls <see cref="ICollectorDefinition{TRow}.BuildQuery"/> — they exist only to
-/// satisfy the interface contract and to keep <see cref="PgSchemaGenerator"/> able to generate this table's
-/// DDL from the same column metadata every other collector uses.</para>
+/// <para>There is no SQL for this collector. PostgreSQL has no source for instance CPU-percent-of-capacity
+/// (<c>pg_stat_kcache</c> is per-query kernel time). The source is AWS RDS Performance Insights'
+/// <c>os.cpuUtilization.total.avg</c>, reached over the RDS/PI API like #2538's log capture. The worker
+/// dispatches this collector straight to <c>DarlingCollectorRunner.IngestPgCpuAsync</c>, so
+/// <see cref="BuildQuery"/> and <see cref="ReadAsync"/> are never called. They exist for the interface contract
+/// and so <see cref="PgSchemaGenerator"/> can generate the table's DDL from the same column metadata.</para>
 ///
-/// <para><b>Why Performance Insights over CloudWatch's <c>AWS/RDS</c>/<c>CPUUtilization</c>.</b> Measured
-/// live against the same instance and window the two disagree: CloudWatch read ~6.8% where PI's
-/// <c>os.cpuUtilization.total.avg</c> read ~16.8%. PI is the one kept, because it is the counter the
-/// instance's own OS reports rather than a figure CloudWatch derives, and because it is universally
-/// available — every monitored Aurora Postgres instance already has it enabled.</para>
+/// <para>Performance Insights is used over CloudWatch <c>CPUUtilization</c> because it is the counter the
+/// instance's own OS reports and is enabled on every monitored Aurora Postgres instance.</para>
 ///
-/// <para><b>That reading is percent of the capacity CURRENTLY ALLOCATED, not of a fixed ceiling</b>
-/// (#3281), so it is not "true OS-level utilization" in contrast to CloudWatch's capacity-relative
-/// figure: both denominators move on a serverless instance class, just differently. On Aurora Serverless
-/// v2 the allocation is re-sized
-/// continuously, so a one-vCPU instance reads exactly <c>100.0</c> with <c>idle</c> exactly <c>0.0</c>
-/// whenever one core stays busy for a whole minute, which is the routine trigger for scaling UP rather than
-/// a saturation incident. Measured at one such minute: 4 of 12 configured ACUs in use — 33% of the
-/// configured ceiling, two thirds of it unused.</para>
+/// <para>The reading is percent of the capacity currently allocated, not of a fixed ceiling (#3281). On Aurora
+/// Serverless v2 one busy core on a one-vCPU allocation reads exactly <c>100.0</c>, which triggers scale-up and
+/// is not a saturation incident. So <c>acu_utilization_percent</c> (<c>os.general.acuUtilization.avg</c>, percent
+/// of the configured ceiling) is the one a saturation band may read. See <c>ServerHealthClassifier.CpuSeverity</c>
+/// and <c>RdsCpuIngestor</c>.</para>
 ///
-/// <para><b>So both are collected, and they answer different questions.</b> <c>cpu_percent</c> stays
-/// because "was a core pinned, and by what" is a real question it answers.
-/// <c>acu_utilization_percent</c> — Performance Insights'
-/// <c>os.general.acuUtilization.avg</c> — is the one a saturation BAND may read, because 100% of it means
-/// the CONFIGURED ceiling is reached, which is an incident. See
-/// <c>ServerHealthClassifier.CpuSeverity</c> for the banding rule and
-/// <c>RdsCpuIngestor</c> for why all four metrics arrive on one API call.</para>
+/// <para>Since V136 the row also carries host memory (#3691): <c>os.memory.*</c> as bytes (PI publishes
+/// kilobytes, stored x1024) and <c>configured_memory_bytes</c>, the Serverless v2 capacity of that minute x
+/// <see cref="BytesPerAcu"/> (NULL on a provisioned class). Memory is columns on this row, not a table, because
+/// it is one PI response, one minute stamp and one COPY, and a 73rd hypertable would push the compression grid
+/// past what the hour can pay (<c>TimescaleSupport</c>).</para>
 ///
-/// <para><b>Since V136 the row also carries the host's MEMORY (#3691, design §4b)</b> — six columns after
-/// the capacity four, from the same Performance Insights response: <c>os.memory.total / free / cached /
-/// buffers / active</c> as BYTES (PI publishes them in kilobytes; stored ×1024 so every byte column in the
-/// store means one thing), and <c>configured_memory_bytes</c>, the Serverless v2 capacity of that minute ×
-/// <see cref="BytesPerAcu"/> — what the instance is entitled to right now, as distinct from the host's RAM,
-/// which does not move with the capacity; NULL on a provisioned instance class. Memory is a column family on
-/// THIS row rather than a table of its own for two reasons. It IS this row: one <c>GetResourceMetrics</c>
-/// response, one minute stamp, one watermark, one COPY — a sibling table would have re-stored the same
-/// identity with its own resume point and its own hypertable for the privilege of a second name. And the
-/// second name had a cost the plan did not see: every collector table is a hypertable, the compression grid
-/// spreads them at <c>CompressionPhaseMaxPerMinute</c> per minute, and a 73rd hypertable widened the band
-/// past what the hour can pay — the heaviest refresh's watch line would have dropped below its recorded
-/// ceiling (896 s), which <c>TimescaleSupport</c> documents as a scheduling decision, not a renumbering. Six
-/// nullable columns cost none of that (V130 made the same choice for the log-event numbers).</para>
-///
-/// <para><b>A stock PostgreSQL target has no row here at all, and that absence is the memory series'
-/// honesty arm.</b> There is no host-memory figure inside the engine — <c>pg_settings</c> says what was
-/// configured, <c>pg_stat_*</c> what was used of it, neither what the host HAS — so a consumer that finds no
-/// row must read <c>unavailable</c>, never "no memory"; and a row with the memory columns NULL is a minute PI
-/// had no memory sample for (or a target whose Performance Insights does not publish <c>os.memory.*</c>, in
-/// which case the ingestor's fallback asked for the pre-V136 four and these stay NULL forever, truthfully).
-/// Nothing reads the six yet; the composition checks are #3691's later slices.</para>
+/// <para>A stock PostgreSQL target has no row, because the engine has no host-memory figure. A consumer that
+/// finds no row reads <c>unavailable</c>, never "no memory". NULL memory columns on a row mean PI had no memory
+/// sample for that minute.</para>
 /// </summary>
 public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<PgCpuUtilizationCollector.Row>
 {
@@ -84,46 +51,36 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     }
 
     /// <summary>
-    /// Bytes of memory per Aurora capacity unit: 2 GiB. AWS's definition of the unit — "each ACU is a
-    /// combination of approximately 2 gibibytes (GiB) of memory, corresponding CPU, and networking" (the
-    /// Aurora Serverless v2 capacity documentation) — so this is vendor-defined, not a measurement, and it is
-    /// the factor behind <c>configured_memory_bytes</c>. Public so the ingestor that derives the column and
-    /// the test that pins the arithmetic share one spelling.
+    /// Bytes of memory per Aurora capacity unit: 2 GiB, AWS's definition of the unit. The factor behind
+    /// <c>configured_memory_bytes</c>, public so the ingestor and the test share one spelling.
     /// </summary>
     public const long BytesPerAcu = 2L * 1024 * 1024 * 1024;
 
-    /// <param name="SampleTime">The Performance Insights data point's own timestamp — distinct from the
-    /// prefix <c>collection_time</c> (when the ingestor's cycle ran), exactly like SQL Server's
-    /// <see cref="CpuUtilizationCollector.Row.SampleTime"/>. PI returns one point per minute regardless of
-    /// how often the ingestor asks, so requesting a short lookback window and dedupping client-side against
-    /// this column survives a missed cycle the same way the ring-buffer route does.</param>
-    /// <param name="CpuPercent"><c>os.cpuUtilization.total.avg</c>, 0-100 — percent of the capacity
-    /// CURRENTLY ALLOCATED to the instance, which on Aurora Serverless v2 moves (see the class doc
-    /// comment). Nullable because PI can return a data point with a null value for a period it has no
-    /// sample for.</param>
-    /// <param name="AcuUtilizationPercent"><c>os.general.acuUtilization.avg</c>, 0-100 — percent of the
-    /// CONFIGURED ACU ceiling in use (#3281), the figure a saturation band reads. Nullable for
-    /// <paramref name="CpuPercent"/>'s reason, and a null here bands Unknown rather than Healthy: it means
-    /// the headroom was never measured for this minute, not that there was headroom.</param>
-    /// <param name="ServerlessCapacityAcu"><c>os.general.serverlessDatabaseCapacity.avg</c> — the ACU
-    /// actually allocated at this minute, the numerator behind
-    /// <paramref name="AcuUtilizationPercent"/>. Stored so a reader can state "4 of 12" rather than only a
-    /// percentage.</param>
-    /// <param name="MaxConfiguredAcu"><c>os.general.maxConfiguredAcu.avg</c> — the cluster's configured ACU
-    /// ceiling, the denominator. Recorded per sample rather than looked up when read, because it is a
-    /// setting someone can change and a ratio taken against today's ceiling would misdescribe last week's
-    /// samples.</param>
-    /// <param name="MemoryTotalBytes"><c>os.memory.total.avg</c> × 1024 — the host's RAM (V136).</param>
-    /// <param name="MemoryFreeBytes"><c>os.memory.free.avg</c> × 1024 — unassigned memory (V136).</param>
-    /// <param name="MemoryCachedBytes"><c>os.memory.cached.avg</c> × 1024 — the file-system cache, PostgreSQL's
-    /// second buffer tier and the figure <c>effective_cache_size</c> is supposed to describe (V136).</param>
-    /// <param name="MemoryBuffersBytes"><c>os.memory.buffers.avg</c> × 1024 — I/O buffering ahead of the
-    /// storage device (V136).</param>
-    /// <param name="MemoryActiveBytes"><c>os.memory.active.avg</c> × 1024 — assigned memory (V136).</param>
-    /// <param name="MemoryPercent">Azure flexible servers only (V390, #12299): <c>memory_percent</c> from Azure Monitor, 0-100. NULL on every Aurora row. It is not a payload column: the generated table and V136's rung tests pin the payload, so the Azure ingestor's COPY appends this one column to the list (<c>RdsCopyWriter</c>) and <see cref="WritePayload"/> does not write it.</param>
-    /// <param name="ConfiguredMemoryBytes">Aurora Serverless v2 only: <paramref name="ServerlessCapacityAcu"/> ×
-    /// <see cref="BytesPerAcu"/>, the memory the instance is entitled to at this minute. NULL on a provisioned
-    /// instance class and wherever the capacity metric had no sample (V136).</param>
+    /// <param name="SampleTime">The Performance Insights data point's own timestamp, distinct from the prefix
+    /// <c>collection_time</c>. PI returns one point per minute whatever the ingestor's cadence, so client-side
+    /// dedup against this column survives a missed cycle.</param>
+    /// <param name="CpuPercent"><c>os.cpuUtilization.total.avg</c>, 0-100, percent of the capacity currently
+    /// allocated, which moves on Aurora Serverless v2 (see the class doc). Nullable because PI can return a null
+    /// value for a period it has no sample for.</param>
+    /// <param name="AcuUtilizationPercent"><c>os.general.acuUtilization.avg</c>, 0-100, percent of the configured
+    /// ACU ceiling in use (#3281), the figure a saturation band reads. A null bands Unknown, not Healthy.</param>
+    /// <param name="ServerlessCapacityAcu"><c>os.general.serverlessDatabaseCapacity.avg</c>, the ACU allocated at
+    /// this minute, the numerator behind <paramref name="AcuUtilizationPercent"/>.</param>
+    /// <param name="MaxConfiguredAcu"><c>os.general.maxConfiguredAcu.avg</c>, the configured ACU ceiling. Recorded
+    /// per sample because the setting can change.</param>
+    /// <param name="MemoryTotalBytes"><c>os.memory.total.avg</c> x 1024, the host's RAM (V136).</param>
+    /// <param name="MemoryFreeBytes"><c>os.memory.free.avg</c> x 1024, unassigned memory (V136).</param>
+    /// <param name="MemoryCachedBytes"><c>os.memory.cached.avg</c> x 1024, the file-system cache that
+    /// <c>effective_cache_size</c> describes (V136).</param>
+    /// <param name="MemoryBuffersBytes"><c>os.memory.buffers.avg</c> x 1024, I/O buffering ahead of storage
+    /// (V136).</param>
+    /// <param name="MemoryActiveBytes"><c>os.memory.active.avg</c> x 1024, assigned memory (V136).</param>
+    /// <param name="MemoryPercent">Azure flexible servers only (V390, #12299): <c>memory_percent</c> from Azure
+    /// Monitor, 0-100. NULL on Aurora rows. Not a payload column: <c>RdsCopyWriter</c> appends it to the COPY list
+    /// and <see cref="WritePayload"/> does not write it.</param>
+    /// <param name="ConfiguredMemoryBytes">Aurora Serverless v2 only: <paramref name="ServerlessCapacityAcu"/> x
+    /// <see cref="BytesPerAcu"/>. NULL on a provisioned class and where the capacity metric had no sample
+    /// (V136).</param>
     public readonly record struct Row(
         System.DateTime SampleTime,
         double? CpuPercent,

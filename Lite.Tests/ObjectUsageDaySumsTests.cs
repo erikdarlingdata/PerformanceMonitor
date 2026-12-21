@@ -1,0 +1,580 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #12402: the statement and executions reads under <c>get_object_usage</c> take a closed day's stored sums in place of its snapshots. These
+/// tests seed a store whose days sit in the hot table and in a parquet archive file, build the sums, and hold the reply of the read that takes
+/// them to the reply of the read that scans every snapshot, for each window and database, as a whole (every list and field, in a canonical order).
+/// </summary>
+public sealed class ObjectUsageDaySumsTests : IDisposable
+{
+    private const int ServerId = 4250;
+
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "pm-daysums-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly DateTime _today = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
+    private DuckDbInitializer? _store;
+    private long _nextId = -1;
+
+    public void Dispose()
+    {
+        _store?.Dispose();
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { /* temp */ }
+    }
+
+    private string StorePath => Path.Combine(_root, "monitor.duckdb");
+
+    private static void Run(DuckDBConnection connection, string sql, params object?[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value ?? DBNull.Value });
+        }
+
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>One snapshot: the text inline, or (with <paramref name="viaDimension"/>) held once in the dimension and referenced by its digest.</summary>
+    private void Snapshot(
+        DuckDBConnection connection, DateTime at, DateTime? intervalStart, string? database, long? queryId, long? intervalId, long? executions,
+        string? module, string? text, bool viaDimension, DateTime? firstExecution = null)
+    {
+        if (viaDimension && text is not null)
+        {
+            Run(connection, "INSERT INTO query_text_dim (digest, query_text) SELECT unhex(sha256($1)), $1 WHERE NOT EXISTS (SELECT 1 FROM query_text_dim WHERE digest = unhex(sha256($1)))", text);
+        }
+
+        Run(
+            connection,
+            @"INSERT INTO query_store_stats
+                (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+                 execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, query_text_digest)
+              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE($9, $12),
+                     CASE WHEN $11 THEN NULL ELSE CAST($10 AS VARCHAR) END,
+                     CASE WHEN $11 AND $10 IS NOT NULL THEN unhex(sha256($10)) END",
+            _nextId--, at, ServerId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at);
+    }
+
+    /// <summary>The seed of every test: nine closed days, each with the shapes the reads dedup and filter on.</summary>
+    private void SeedDays(DuckDBConnection c)
+    {
+        for (var d = 1; d <= 9; d++)
+        {
+            var day = _today.AddDays(-d);
+            var id = d * 100L;
+
+            /* The database's own statements: two intervals, each collected twice (the newer count wins), and a tie on collection_time. */
+            Snapshot(c, day.AddHours(3).AddMinutes(10), day.AddHours(3), "Sales", 1, id + 3, 5 + d, "Adhoc", "select 1 from dbo.Orders", viaDimension: true);
+            Snapshot(c, day.AddHours(3).AddMinutes(40), day.AddHours(3), "Sales", 1, id + 3, 9 + d, "Adhoc", "select 1 from dbo.Orders", viaDimension: true);
+            Snapshot(c, day.AddHours(15).AddMinutes(5), day.AddHours(15), "Sales", 1, id + 15, 3, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            Snapshot(c, day.AddHours(16).AddMinutes(5), day.AddHours(16), "Sales", 5, id + 16, 4, "Adhoc", "select 1 from dbo.Tie", viaDimension: true);
+            Snapshot(c, day.AddHours(16).AddMinutes(5), day.AddHours(16), "Sales", 5, id + 16, 8, "Adhoc", "select 1 from dbo.Tie", viaDimension: true);
+
+            /* A module, a statement without a text, a NULL query id and a NULL count as the newest snapshot. */
+            Snapshot(c, day.AddHours(9).AddMinutes(2), day.AddHours(9), "Sales", 2, id + 9, d, "dbo.OrderProc", "exec dbo.OrderProc", viaDimension: false);
+            Snapshot(c, day.AddHours(21).AddMinutes(2), day.AddHours(21), "Sales", 3, id + 21, 6, "Adhoc", null, viaDimension: false);
+            Snapshot(c, day.AddHours(21).AddMinutes(3), day.AddHours(21), "Sales", null, id + 21, 2, "Adhoc", null, viaDimension: false);
+            Snapshot(c, day.AddHours(11).AddMinutes(2), day.AddHours(11), "Sales", 4, id + 11, 7, "Adhoc", "select 1 from dbo.Old", viaDimension: false);
+            Snapshot(c, day.AddHours(11).AddMinutes(32), day.AddHours(11), "Sales", 4, id + 11, null, "Adhoc", "select 1 from dbo.Old", viaDimension: false);
+
+            /* Another database's statements: one names Sales in a three-part name and its text changes from day to day, one does not. */
+            var mention = d % 3 == 0 ? "select 1 from Sales.dbo.OrdersView as v2" : "select 1 from Sales.dbo.OrdersView";
+            Snapshot(c, day.AddHours(5).AddMinutes(5), day.AddHours(5), "Other", 10, id + 5, 11 + d, "Adhoc", mention, viaDimension: d % 2 == 0);
+            Snapshot(c, day.AddHours(5).AddMinutes(35), day.AddHours(5), "Other", 10, id + 5, 12 + d, "Adhoc", mention, viaDimension: d % 2 == 0);
+            Snapshot(c, day.AddHours(6).AddMinutes(5), day.AddHours(6), "Other", 11, id + 6, 2, "Adhoc", "select 1 from dbo.Nothing", viaDimension: true);
+            Snapshot(c, day.AddHours(7).AddMinutes(5), day.AddHours(7), "Reports", 20, id + 7, 4, "dbo.ReportProc", "select 1 from [Sales].dbo.Calendar", viaDimension: false);
+        }
+    }
+
+    /// <summary>Seeds, archives the older days into a parquet file, builds the sums, and opens the read service.</summary>
+    private async Task<LocalDataService> OpenAsync(Action<DuckDBConnection>? extra = null)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+            extra?.Invoke(c);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: ct);
+        return new LocalDataService(_store);
+    }
+
+    private async Task InitStoreAsync()
+    {
+        Directory.CreateDirectory(_root);
+        _store = new DuckDbInitializer(StorePath);
+        await _store.InitializeFromTemplateAsync();
+    }
+
+    /// <summary>Moves the hot rows older than <paramref name="hotDataHours"/> into a parquet file named for <paramref name="fileDate"/>.</summary>
+    private async Task ArchiveAsync(DateTime fileDate, int hotDataHours)
+    {
+        var archive = new ArchiveService(_store!, _store!.ArchivePath)
+        {
+            TimestampForTests = fileDate.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
+        };
+        await archive.ArchiveOldDataAsync(hotDataHours: hotDataHours);
+    }
+
+    private static string CanonNode(JsonNode? node) => node switch
+    {
+        null => "null",
+        JsonArray a => "[" + string.Join(",", a.Select(CanonNode).OrderBy(s => s, StringComparer.Ordinal)) + "]",
+        JsonObject o => "{" + string.Join(",", o.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => "\"" + p.Key + "\":" + CanonNode(p.Value))) + "}",
+        _ => node.ToJsonString(),
+    };
+
+    /// <summary>A whole reply as text, every list in a canonical order: the reads' row order is the engine's, the rows are the answer.</summary>
+    private static string Canon<T>(T reply) => CanonNode(JsonSerializer.SerializeToNode(reply, typeof(T)));
+
+    /// <summary>Reads one window both ways, asserts the two replies are equal, and returns the plan the sums read took.</summary>
+    private async Task<ObjectUsageDayPlan> AssertSameReplyAsync(LocalDataService service, string database, DateTime windowStart)
+    {
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, windowStart);
+        var scannedExecutions = await service.GetObjectExecutionsAsync(ServerId, database, windowStart, null, ObjectUsageDayPlan.None);
+        var summedExecutions = await service.GetObjectExecutionsAsync(ServerId, database, windowStart, null, plan);
+        Assert.Equal(Canon(scannedExecutions), Canon(summedExecutions));
+
+        var scannedReferences = await service.GetObjectReferencesAsync(ServerId, database, windowStart, scannedExecutions, null, null, ObjectUsageDayPlan.None);
+        var summedReferences = await service.GetObjectReferencesAsync(ServerId, database, windowStart, scannedExecutions, null, null, plan);
+        Assert.Equal(Canon(scannedReferences), Canon(summedReferences));
+        return plan;
+    }
+
+    [Fact]
+    public async Task ASumsStore_HasTheDaySumsTables()
+    {
+        Directory.CreateDirectory(_root);
+        _store = new DuckDbInitializer(StorePath);
+        await _store.InitializeFromTemplateAsync();
+        long tables;
+        using (_store.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_name IN " +
+                "('object_usage_day_catalog', 'object_usage_day_statements', 'object_usage_day_modules', 'object_usage_day_texts', 'object_usage_text_dim')";
+            tables = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+
+        Assert.Equal(5L, tables);
+    }
+
+    [Fact]
+    public async Task TheSumsRead_ReturnsTheScanReply_ForEveryWindowAndDatabase()
+    {
+        var service = await OpenAsync();
+
+        var windowsUsingSums = 0;
+        foreach (var database in new[] { "Sales", "Other", "Reports", "Nomatch" })
+        {
+            for (var k = 1; k <= 10; k++)
+            {
+                /* A window that starts at noon cuts its first day, and one that starts at midnight keeps it whole. */
+                foreach (var start in new[] { _today.AddDays(-k).AddHours(12), _today.AddDays(-k) })
+                {
+                    var plan = await AssertSameReplyAsync(service, database, start);
+                    if (plan.UsesSums)
+                    {
+                        windowsUsingSums++;
+                    }
+                }
+            }
+        }
+
+        Assert.True(windowsUsingSums > 20, "the sums must answer most windows, or the comparison is vacuous");
+
+        /* A window of five days and a half takes the four whole days after its first, the rest from the rows. */
+        var noon = await service.PlanObjectUsageDaysAsync(ServerId, _today.AddDays(-5).AddHours(12));
+        Assert.Equal(4, noon.SummedDays.Count);
+        Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), noon.SummedDays);
+    }
+
+    [Fact]
+    public async Task ADayWhoseRowsChangedAfterTheBuild_IsReadFromItsRows_AndTheReplyStaysTheScans()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var before = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(5, before.SummedDays.Count);
+
+        /* A late snapshot of an interval of day -3: the day's fingerprint no longer equals the stored one. */
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            var day = _today.AddDays(-3);
+            Snapshot(c, day.AddHours(3).AddMinutes(55), day.AddHours(3), "Sales", 1, 303, 40, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+        }
+
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(4, plan.SummedDays.Count);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-3)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task AnIntervalWithSnapshotsOnTwoDays_KeepsBothDaysOutOfTheSums_AndTheReplyStaysTheScans()
+    {
+        /* No interval start: the snapshots' own times place them, and one key's snapshots sit on two days. */
+        var service = await OpenAsync(c =>
+        {
+            var late = _today.AddDays(-6).AddHours(23).AddMinutes(50);
+            Snapshot(c, late, null, "Sales", 77, null, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: late);
+            Snapshot(c, late.AddMinutes(20), null, "Sales", 77, null, 9, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: late);
+        });
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-6)), plan.SummedDays);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-4)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task ASnapshotThatLandsOnTheNextDay_AfterTheDayWasBuilt_KeepsTheReplyTheScans()
+    {
+        /* No interval start: the first snapshot sits on day -6 when the sums are built, and the second lands on day -5 afterwards. */
+        var first = _today.AddDays(-6).AddHours(23).AddMinutes(50);
+        var service = await OpenAsync(c =>
+            Snapshot(c, first, null, "Sales", 77, null, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: first));
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, first.AddMinutes(20), null, "Sales", 77, null, 9, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: first);
+        }
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-6)), plan.SummedDays);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-4)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task ADayWhoseBuildFails_IsCatalogedUnusable_AndTheOlderDaysStillBuild()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            for (var d = 1; d <= 3; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L + 3, 5 + d, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+
+            /* The newest day holds a statement whose newest snapshot has no count, which the sums table refuses once its column is NOT NULL. */
+            var newest = _today.AddDays(-1).AddHours(5);
+            Snapshot(c, newest, newest, "Sales", 2, 199, null, "Adhoc", "select 1 from dbo.Old", viaDimension: false);
+            Run(c, "ALTER TABLE object_usage_day_statements ALTER COLUMN executions SET NOT NULL");
+        }
+
+        for (var pass = 0; pass < 3; pass++)
+        {
+            await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 1, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        }
+
+        var catalog = new List<(DateTime Day, bool Usable)>();
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            using var command = c.CreateCommand();
+            command.CommandText = "SELECT CAST(day AS TIMESTAMP), usable FROM object_usage_day_catalog WHERE server_id = $1 ORDER BY day";
+            command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                catalog.Add((reader.GetDateTime(0), reader.GetBoolean(1)));
+            }
+        }
+
+        Assert.Equal(
+            new[] { (_today.AddDays(-3), true), (_today.AddDays(-2), true), (_today.AddDays(-1), false) },
+            catalog.ToArray());
+    }
+
+    [Fact]
+    public async Task ADayCatalogedUnusableBetweenThePlanAndTheReads_DoesNotChangeTheReply()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scannedExecutions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+        var scannedReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scannedExecutions, null, null, ObjectUsageDayPlan.None);
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            /* A build that catalogs the day unusable drops its sums. */
+            using (_store!.AcquireReadLock())
+            using (var c = _store.CreateConnection())
+            {
+                c.Open();
+                var day = _today.AddDays(-3);
+                foreach (var table in new[] { "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
+                {
+                    Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+                }
+
+                Run(c, "UPDATE object_usage_day_catalog SET usable = false WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(Canon(scannedExecutions), Canon(executions));
+        Assert.Equal(Canon(scannedReferences), Canon(references));
+    }
+
+    [Fact]
+    public async Task ADayThatLosesRowsToTheRetentionPurge_IsReadFromItsRows_AndTheReplyStaysTheScans()
+    {
+        await InitStoreAsync();
+
+        /* One snapshot of day -6 goes into an archive file old enough for the retention purge. */
+        var gone = _today.AddDays(-6).AddHours(10);
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, gone, gone, "Sales", 31, 631, 40, "Adhoc", "select 1 from dbo.Gone", viaDimension: false);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddMonths(-4), hotDataHours: 5 * 24);
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        var service = new LocalDataService(_store);
+
+        var start = _today.AddDays(-8);
+        var before = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-6)), before.SummedDays);
+
+        var deleted = await new RetentionService(_store.ArchivePath).CleanupOldArchivesAndRefreshViewsAsync(_store);
+        Assert.True(deleted > 0, "the purge must remove the old archive file");
+
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-6)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(5)]
+    public async Task ASnapshotWithNoStartOfASummedInterval_OnAnotherDay_KeepsThatDayOutOfTheSums_AndTheReplyStaysTheScans(int daysAfter)
+    {
+        /* The interval starts on day -5, which is built. Its later snapshot has no interval start and is placed by its collection time, however far from day -5. */
+        var started = _today.AddDays(-5).AddHours(3);
+        var service = await OpenAsync(c =>
+            Snapshot(c, started.AddMinutes(10), started, "Sales", 77, 555, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false));
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            var late = _today.AddDays(-5 + daysAfter).AddHours(3).AddMinutes(50);
+            Snapshot(c, late, null, "Sales", 77, 555, 9, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: started);
+        }
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-7)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task ASnapshotWithNoStartOfAnotherInterval_DoesNotKeepACleanDayOutOfTheSums()
+    {
+        /* Day -5 is whole and built. The same statement has other intervals whose snapshots have no start, on each of the five days after it. */
+        var started = _today.AddDays(-5).AddHours(3);
+        var service = await OpenAsync(c =>
+        {
+            Snapshot(c, started.AddMinutes(10), started, "Sales", 77, 555, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false);
+            for (var after = 1; after <= 5; after++)
+            {
+                var at = _today.AddDays(-5 + after).AddHours(4);
+                Snapshot(c, at, null, "Sales", 77, 555 + after, 3, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: at);
+            }
+        });
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-4)), plan.SummedDays);
+        }
+    }
+
+    [Theory]
+    [InlineData("object_usage_day_catalog")]
+    [InlineData("object_usage_day_statements")]
+    [InlineData("object_usage_day_modules")]
+    [InlineData("object_usage_day_texts")]
+    [InlineData("object_usage_text_dim")]
+    public async Task AStoreWithoutOneOfTheSumsTables_ReadsEveryRow_AndTheReplyIsTheScans(string missing)
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        Assert.True((await service.PlanObjectUsageDaysAsync(ServerId, start)).UsesSums);
+        var scannedExecutions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+        var scannedReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scannedExecutions, null, null, ObjectUsageDayPlan.None);
+
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, $"DROP TABLE {missing}");
+        }
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start);
+        Assert.Equal(Canon(scannedExecutions), Canon(executions));
+        Assert.Equal(Canon(scannedReferences), Canon(references));
+    }
+
+    private static long CountOf(DuckDBConnection connection, string sql, params object[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        }
+
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A day with a statement of its own text, a statement of a text every day shares, and a module.</summary>
+    private void SeedRetentionDay(DuckDBConnection c, DateTime day, string ownText)
+    {
+        var at = day.AddHours(3);
+        Snapshot(c, at, at, "Sales", 1, 1, 5, "Adhoc", ownText, viaDimension: false);
+        Snapshot(c, at, at, "Sales", 2, 2, 4, "Adhoc", "select 1 from dbo.Shared", viaDimension: false);
+        Snapshot(c, at, at, "Sales", 3, 3, 6, "dbo.SomeProc", "exec dbo.SomeProc", viaDimension: false);
+    }
+
+    /// <summary>How many rows each of a day's four sums tables holds: catalog, statements, modules, texts.</summary>
+    private static long[] SumsRowsOf(DuckDBConnection c, DateTime day) =>
+        ObjectUsageDaySums.AllTables
+            .Where(table => table != ObjectUsageDaySums.TextDimTable)
+            .Select(table => CountOf(c, $"SELECT count(*) FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day))
+            .ToArray();
+
+    private static long TextRowsOf(DuckDBConnection c, string text) =>
+        CountOf(c, $"SELECT count(*) FROM {ObjectUsageDaySums.TextDimTable} WHERE query_text = $1", text);
+
+    [Fact]
+    public async Task ADayThatLeavesTheArchiveRetention_LeavesTheSumsAndItsTexts_AndADayInsideItStays()
+    {
+        await InitStoreAsync();
+        var older = _today.AddDays(-10);
+        var newer = _today.AddDays(-2);
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedRetentionDay(c, older, "select 1 from dbo.OlderOnly");
+            SeedRetentionDay(c, newer, "select 1 from dbo.NewerOnly");
+        }
+
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+        /* A pass whose archive cutoff falls between the two days. */
+        var later = _today.AddDays(-6).AddMonths(RetentionService.ArchiveRetentionMonths).AddHours(12);
+        var cutoff = RetentionService.ArchiveCutoff(later);
+        Assert.True(older < cutoff && cutoff <= newer, "the later pass must put its cutoff between the two days");
+
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Assert.All(SumsRowsOf(c, older), n => Assert.True(n > 0, "the older day must be built before the prune"));
+            Assert.All(SumsRowsOf(c, newer), n => Assert.True(n > 0, "the newer day must be built before the prune"));
+            Assert.Equal(1L, TextRowsOf(c, "select 1 from dbo.OlderOnly"));
+
+            ObjectUsageDaySums.Prune(c, later);
+
+            Assert.All(SumsRowsOf(c, older), n => Assert.Equal(0L, n));
+            Assert.All(SumsRowsOf(c, newer), n => Assert.True(n > 0, "the day inside the retention keeps its sums"));
+            Assert.Equal(0L, TextRowsOf(c, "select 1 from dbo.OlderOnly"));
+            Assert.Equal(1L, TextRowsOf(c, "select 1 from dbo.NewerOnly"));
+            Assert.Equal(1L, TextRowsOf(c, "select 1 from dbo.Shared"));
+        }
+    }
+
+    [Fact]
+    public async Task ADayOlderThanTheArchiveRetention_IsNotBuilt_AndADayInsideItIs()
+    {
+        await InitStoreAsync();
+        var tooOld = _today.AddMonths(-RetentionService.ArchiveRetentionMonths).AddDays(-3);
+        var inside = _today.AddDays(-2);
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedRetentionDay(c, tooOld, "select 1 from dbo.TooOld");
+            SeedRetentionDay(c, inside, "select 1 from dbo.Inside");
+        }
+
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Assert.All(SumsRowsOf(c, tooOld), n => Assert.Equal(0L, n));
+            Assert.All(SumsRowsOf(c, inside), n => Assert.True(n > 0, "the day inside the retention is built"));
+            Assert.Equal(0L, TextRowsOf(c, "select 1 from dbo.TooOld"));
+        }
+    }
+}

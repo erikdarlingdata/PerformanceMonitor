@@ -14,12 +14,12 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The shared answer to "an online user database the monitoring login cannot enter" (#6889). Every per-database list query
-/// screens with <c>HAS_DBACCESS(d.name) = 1</c>, which keeps the 916 error out of the cycle but also drops the database without
-/// a word: a Query Store read then comes back as an ordinary empty result. These pieces let each list query report those
-/// databases through the existing probe-failure channel (the enumeration's second result set, or a payload collector's trailing
-/// one) and let <see cref="EnumeratedCollectorDriver.BuildNote(bool, IReadOnlyList{EnumerationProbeFailure}, bool)"/> turn them
-/// into ONE sentence on the run's SUCCESS row. <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/> already refuses to
-/// call an empty read a true negative when the newest SUCCESS run carries a note, so no new store table is needed.
+/// screens with <c>HAS_DBACCESS(d.name) = 1</c>, which keeps the 916 error out of the cycle but also drops the database
+/// silently, so a Query Store read comes back as an ordinary empty result. These pieces let each list query report those
+/// databases through the probe-failure channel (the enumeration's second result set, or a payload collector's trailing
+/// one) and let <see cref="EnumeratedCollectorDriver.BuildNote(bool, IReadOnlyList{EnumerationProbeFailure}, bool)"/> turn
+/// them into ONE sentence on the run's SUCCESS row. <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/> refuses
+/// to call an empty read a true negative when the newest SUCCESS run carries a note.
 /// </summary>
 public static class NoDatabaseAccessNote
 {
@@ -27,24 +27,23 @@ public static class NoDatabaseAccessNote
     public const string ProbeErrorText = "the monitoring login has no user in this database";
 
     /// <summary>
-    /// The first half of the one rule "an online user database, not a vendor database", written after an id expression:
-    /// <c>d.database_id BETWEEN 5 AND 32760</c> leaves out the system databases and the reserved range above them. A
-    /// <c>BETWEEN</c> so the expression (<c>DB_ID(@db)</c> in a loop guard) is written once. Every site that asks the question
+    /// The first half of the rule "an online user database, not a vendor database", written after an id expression:
+    /// <c>d.database_id BETWEEN 5 AND 32760</c> leaves out the system databases and the reserved range above them. Every site
     /// composes this with <see cref="NotVendorControlled"/> instead of retyping it, so the two vendor names cannot drift (#6889).
     /// </summary>
     public const string UserDatabaseIds = "BETWEEN 5 AND 32760";
 
     /// <summary>
-    /// The second half of the rule, written after a name expression: not <c>rdsadmin</c> and not <c>gcloud_cloudsqladmin</c>,
-    /// the names in <see cref="DatabaseScopeFilter.VendorControlledDatabaseNames"/>. No customer login enters either, and the
-    /// lists that skip them (#1565) must not report them as databases the login cannot enter.
+    /// The second half of the rule, written after a name expression: not <c>rdsadmin</c> and not <c>gcloud_cloudsqladmin</c>
+    /// (<see cref="DatabaseScopeFilter.VendorControlledDatabaseNames"/>). No customer login enters either, and the lists that
+    /// skip them (#1565) must not report them as databases the login cannot enter.
     /// </summary>
     public const string NotVendorControlled = "NOT IN (" + DatabaseScopeFilter.VendorControlledDatabaseNames + ")";
 
     /// <summary>
-    /// For a plain list query: the opening of the statement that records every candidate database with its access answer
-    /// once, in the collector's OWN scope (its WHERE, minus the access screen), so the normal list and the no-access probe
-    /// can never disagree about which databases are in scope.
+    /// For a plain list query: the opening of the statement that records every candidate database with its access answer once,
+    /// in the collector's OWN scope (its WHERE, minus the access screen), so the list and the no-access probe cannot disagree
+    /// about which databases are in scope.
     /// </summary>
     public const string ScopeProjection = @"DECLARE
     @scope TABLE (name sysname, database_id integer, has_access bit);
@@ -132,9 +131,9 @@ ORDER BY
     }
 
     /// <summary>
-    /// The ONE app-log line for a run's no-access databases (Information, not Warning). The note on the SUCCESS row already
-    /// carries the story, and a least-privilege login with no user in many databases is a posture that does not change, so
-    /// writing a Warning per database per collector per cycle would bury the failures worth reading (#1823, #6889).
+    /// The ONE app-log line for a run's no-access databases (Information, not Warning). The note on the SUCCESS row carries the
+    /// story, and a least-privilege login with no user in many databases does not change, so a Warning per database per
+    /// collector per cycle would bury the failures worth reading (#1823, #6889).
     /// </summary>
     public const string NoAccessLogTemplate =
         "{Collector} on '{Server}': {Count} online user database(s) not collected, the monitoring login has no user in {Databases}";
@@ -164,10 +163,10 @@ ORDER BY
     }
 
     /// <summary>
-    /// The single sentence for the online user databases the login cannot enter (the rule <see cref="UserDatabaseIds"/> and <see cref="NotVendorControlled"/> state), or null when none did.
-    /// On Amazon RDS it adds the step that fixes it, because RDS refuses <c>CONNECT ANY DATABASE</c> and a user in each
-    /// database is the only way in. The step is named, not spelled as a statement: the note is stored on the collection-log
-    /// row and served through the statement filter (#4348), which withholds any CREATE USER it sees.
+    /// The single sentence for the online user databases the login cannot enter (the rule <see cref="UserDatabaseIds"/> and
+    /// <see cref="NotVendorControlled"/> state), or null when none did. On Amazon RDS it adds the fix, because RDS refuses
+    /// <c>CONNECT ANY DATABASE</c> and a user in each database is the only way in. The step is named, not spelled as a
+    /// statement: the note is served through the statement filter (#4348), which withholds any CREATE USER it sees.
     /// </summary>
     public static string? Sentence(IReadOnlyList<string> databases, bool awsRds)
     {

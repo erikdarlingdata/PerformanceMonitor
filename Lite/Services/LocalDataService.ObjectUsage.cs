@@ -48,7 +48,7 @@ WITH deduped AS
     WHERE server_id = $1
     AND   database_name = $2
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
-    AND   collection_time >= $3 - INTERVAL '1 day'
+    AND   collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
     GROUP BY
         database_name,
         query_id,
@@ -62,7 +62,7 @@ SELECT
     struct_extract(newest, 'module_name') AS module_name,
     CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
     MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
-FROM deduped
+FROM /*SUMS_FROM*/deduped
 WHERE struct_extract(newest, 'module_name') IS NOT NULL
 AND   struct_extract(newest, 'module_name') NOT IN ('Adhoc', 'Unknown')
 GROUP BY
@@ -125,11 +125,11 @@ WITH texts AS
     FROM v_query_store_stats
     WHERE server_id = $1
     AND   COALESCE(interval_start_time_utc, collection_time) >= $3
-    AND   collection_time >= $3 - INTERVAL '1 day'
+    AND   collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
     GROUP BY
         database_name,
         query_id,
-        hash(query_text)
+        hash(query_text)/*SUMS_TEXTS*/
 ),
 wanted AS
 (
@@ -160,7 +160,7 @@ deduped AS
       AND w.query_id IS NOT DISTINCT FROM s.query_id
     WHERE s.server_id = $1
     AND   COALESCE(s.interval_start_time_utc, s.collection_time) >= $3
-    AND   s.collection_time >= $3 - INTERVAL '1 day'
+    AND   s.collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/
     GROUP BY
         s.database_name,
         s.query_id,
@@ -177,7 +177,7 @@ grouped AS
         query_id,
         CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT) AS executions,
         MAX(struct_extract(newest, 'last_execution_time')) AS last_execution_time
-    FROM deduped
+    FROM /*SUMS_FROM*/deduped
     GROUP BY
         database_name,
         query_id
@@ -204,18 +204,20 @@ JOIN wanted AS w
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases = null,
-        QueryTextScanCache? scanCache = null)
+        QueryTextScanCache? scanCache = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null)
     {
         ArgumentNullException.ThrowIfNull(databaseName);
         ArgumentNullException.ThrowIfNull(executions);
+        using var own = open is null ? await OpenConnectionAsync() : null;
+        var connection = open ?? own!;
+        dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection);
 
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         long parseTicks = 0, executeTicks = 0, fetchTicks = 0;
-        using (var connection = await OpenConnectionAsync())
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = ObjectUsageStatementsSql;
+            command.CommandText = ObjectUsageStatementsSqlFor(dayPlan);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
@@ -297,14 +299,16 @@ JOIN wanted AS w
     /// the time is split (#11909) into "executions execute" (ExecuteReaderAsync to its first ReadAsync), "executions fetch" (the rest
     /// of that loop) and "executions" (the open, the span read and the capture mode read).
     /// </summary>
-    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null)
+    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null)
     {
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         long executeTicks = 0, fetchTicks = 0;
         try
         {
             var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
-            using var connection = await OpenConnectionAsync();
+            using var own = open is null ? await OpenConnectionAsync() : null;
+            var connection = open ?? own!;
+            dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection);
 
             DateTime? from = null;
             DateTime? to = null;
@@ -330,7 +334,7 @@ JOIN wanted AS w
             var modules = new List<ObjectExecutionTotals>();
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = ObjectUsageExecutionsSql;
+                command.CommandText = ObjectUsageExecutionsSqlFor(dayPlan);
                 command.Parameters.Add(new DuckDBParameter { Value = serverId });
                 command.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 command.Parameters.Add(new DuckDBParameter { Value = start });

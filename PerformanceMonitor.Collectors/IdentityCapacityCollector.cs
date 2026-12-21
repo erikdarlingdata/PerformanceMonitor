@@ -19,29 +19,30 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// How full the identity columns are (#6875), per database, every six hours: <c>sys.identity_columns</c> joined to <c>sys.objects</c>
-/// (user objects only), for <c>tinyint</c>, <c>smallint</c>, <c>int</c>, <c>bigint</c> and <c>decimal(p,0)</c>. An identity column that
-/// runs out stops every insert into its table with an arithmetic overflow, and nothing else Darling collects warns before it does.
+/// How full the identity columns are (#6875), per database: <c>sys.identity_columns</c> joined to <c>sys.objects</c>
+/// (user objects only), for <c>tinyint</c>, <c>smallint</c>, <c>int</c>, <c>bigint</c> and <c>decimal(p,0)</c>. A column
+/// that runs out stops every insert into its table, and nothing else collected warns before it does.
 ///
-/// <para><b>Rows.</b> Per scanned database, the top <see cref="IdentityCapacityMath.MaxColumnsPerDatabase"/> columns that are more than
-/// <see cref="IdentityCapacityMath.MinimumPercentKept"/> percent used, plus ONE marker row (every payload column but <c>database_name</c>
-/// NULL), written even when no column is high: "scanned, nothing high" is a stored answer, where a database that was not scanned has no
-/// marker and never reads as clean. The query ships the marker only when it ran with the right to see the catalog
-/// (see <see cref="BuildPayloadBody"/>).</para>
+/// <para>Per scanned database it stores the top <see cref="IdentityCapacityMath.MaxColumnsPerDatabase"/> columns more
+/// than <see cref="IdentityCapacityMath.MinimumPercentKept"/> percent used, plus one marker row (every payload column but
+/// <c>database_name</c> NULL), written even when no column is high, so a database that was not scanned has no marker and
+/// never reads as clean. The query ships the marker only when it could see the catalog (see
+/// <see cref="BuildPayloadBody"/>).</para>
 ///
-/// <para><b>Which databases</b> are the Query Store collectors' (online, not a snapshot, not a secondary replica, not a system or vendor
-/// database, inside the server's database scope), with the snapshot screen added: a snapshot repeats its source's identity values.</para>
+/// <para>The databases are the Query Store collectors' (online, not a snapshot, not a secondary replica, not a system or
+/// vendor database, inside the server's database scope), plus the snapshot screen, since a snapshot repeats its source's
+/// identity values.</para>
 ///
-/// <para><b>Load.</b> Catalog views only, READ UNCOMMITTED, a short lock timeout and a command timeout. The database prunes to its highest
-/// <see cref="IdentityCapacityMath.MaxColumnsPerDatabase"/> candidates before anything crosses the wire, using float arithmetic that only
-/// has to be close: the stored percent comes from <see cref="IdentityCapacityMath"/>, and <see cref="KeepTop"/> makes the final cut on
-/// it. Each database has its own <see cref="PerItemWallClockBudget"/>: one that runs past it ships no rows, so no marker.</para>
+/// <para>Load: catalog views only, READ UNCOMMITTED, a short lock timeout and a command timeout. The database prunes to
+/// its highest candidates before anything crosses the wire with float arithmetic that only has to be close, and
+/// <see cref="KeepTop"/> makes the final cut from <see cref="IdentityCapacityMath"/>. A database that runs past its
+/// <see cref="PerItemWallClockBudget"/> ships no rows, so no marker.</para>
 ///
-/// <para><b>Bounded for hundreds of databases.</b> The whole pass has a <see cref="PassWallClockBudget"/> too. A pass that spends it starts no
-/// further database, and the next pass resumes at the database after the last one started and wraps (<see cref="PassBudget"/>). A database a
-/// pass did not reach writes nothing, marker included, so "no marker" still means "not scanned" and never "scanned clean".</para>
+/// <para>A pass that spends its <see cref="PassWallClockBudget"/> starts no further database, and the next pass resumes
+/// after the last one started and wraps (<see cref="PassBudget"/>). A database a pass did not reach writes nothing,
+/// marker included.</para>
 ///
-/// <para>A plain table on every store (<see cref="StaysPlainTable"/>): at most 21 rows per database per pass.</para>
+/// <para>A plain table on every store (<see cref="StaysPlainTable"/>).</para>
 /// </summary>
 public sealed class IdentityCapacityCollector : CollectorDefinitionBase<IdentityCapacityCollector.Row>
 {
@@ -149,9 +150,8 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target is not null && target.IsAzureSqlDb;
 
     /// <summary>
-    /// The system, vendor and service databases <see cref="OnPremDatabaseListQueryText"/> leaves out by name, so the reader that lists a
-    /// server's not-yet-scanned databases from the database config capture skips the same ones (it must not call a database "not yet
-    /// scanned" that the collector never scans). Keep the two lists equal.
+    /// The system, vendor and service databases <see cref="OnPremDatabaseListQueryText"/> leaves out by name. The reader
+    /// that lists a server's not-yet-scanned databases skips the same ones, so keep the two lists equal.
     /// </summary>
     public static readonly IReadOnlyList<string> SkippedDatabaseNames = new[]
     {
@@ -160,9 +160,9 @@ public sealed class IdentityCapacityCollector : CollectorDefinitionBase<Identity
     };
 
     /// <summary>
-    /// The online user databases, vendor and system databases out. A readable secondary, a snapshot and a database the login cannot enter
-    /// stay IN the list: <see cref="BuildPerItemQuery"/> records each with its reason (<see cref="SkipReasonSql"/>) and never enters it. A
-    /// restoring database is not ONLINE, so it is out with the offline ones, silently.
+    /// The online user databases, vendor and system databases out. A readable secondary, a snapshot and a database the login
+    /// cannot enter stay in the list: <see cref="BuildPerItemQuery"/> records each with its reason
+    /// (<see cref="SkipReasonSql"/>) and never enters it. A restoring database is not ONLINE, so it is out silently.
     /// </summary>
     internal const string OnPremDatabaseListQueryText = @"
 SET NOCOUNT ON;
@@ -204,14 +204,15 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>, Azure runs it
-    /// as-is). Identity metadata is HIDDEN without VIEW DEFINITION (a catalog view hides rows, it does not fail), so a login without it
-    /// would see no identity column anywhere and every database would read "scanned, clean". The gate returns ONE skip row then
-    /// (<see cref="SkipNoViewDefinition"/>): no marker, so the database reads as not scanned, and the reason names the grant (#10202). Otherwise ONE all-NULL marker row, then the highest candidates.
+    /// The per-database read, one body for both paths (on-prem quote-doubles it into <c>[db].sys.sp_executesql</c>, Azure
+    /// runs it as-is). Identity metadata is hidden without VIEW DEFINITION (a catalog view hides rows and does not fail),
+    /// so every database would read "scanned, clean". The gate returns one skip row then (<see cref="SkipNoViewDefinition"/>)
+    /// with no marker, and the reason names the grant (#10202). Otherwise it returns one all-NULL marker row, then the
+    /// highest candidates.
     ///
-    /// <para>The candidate cut is float arithmetic in the same shape as <see cref="IdentityCapacityMath.Calculate"/> (capacity from the seed
-    /// toward the end the increment moves to), with a lower bar than the final 10 percent so a rounding difference never drops a column
-    /// the exact math keeps. Values cross as text: a <c>decimal(38,0)</c> value does not fit a CLR decimal.</para>
+    /// <para>The candidate cut is float arithmetic shaped like <see cref="IdentityCapacityMath.Calculate"/>, with a lower
+    /// bar than the final 10 percent so a rounding difference never drops a column the exact math keeps. Values cross as
+    /// text because a <c>decimal(38,0)</c> value does not fit a CLR decimal.</para>
     /// </summary>
     internal static string BuildPayloadBody() => $@"
 SET NOCOUNT ON;
@@ -371,10 +372,10 @@ EXECUTE @executesql
     }
 
     /// <summary>
-    /// The statement that sets <c>@skip_reason</c> to why the database named by <c>@database_name</c> is not scanned, or leaves it NULL when
-    /// it is. A snapshot first, then a database that is not the primary replica's copy, then one the login cannot enter: a secondary is
-    /// skipped whoever can enter it. The name is a bound parameter and the statement carries its own OPTION(RECOMPILE), so a server with
-    /// hundreds of databases caches one plan, not one ad hoc plan per database (#6875).
+    /// The statement that sets <c>@skip_reason</c> to why the database named by <c>@database_name</c> is not scanned, or
+    /// leaves it NULL. Order: a snapshot, a database that is not the primary replica's copy, one the login cannot enter
+    /// (a secondary is skipped whoever can enter it). The name is a bound parameter and the statement carries its own
+    /// OPTION(RECOMPILE), so hundreds of databases cache one plan (#6875).
     /// </summary>
     internal static string SkipReasonSql() => $@"
 SELECT
@@ -466,7 +467,7 @@ OPTION(RECOMPILE);";
 
     /// <summary>
     /// The final cut: each candidate's percent from <see cref="IdentityCapacityMath"/>, those above
-    /// <see cref="IdentityCapacityMath.MinimumPercentKept"/> percent, the highest <see cref="IdentityCapacityMath.MaxColumnsPerDatabase"/>,
+    /// <see cref="IdentityCapacityMath.MinimumPercentKept"/>, the highest <see cref="IdentityCapacityMath.MaxColumnsPerDatabase"/>,
     /// fullest first. A candidate whose type or numbers have no capacity is dropped.
     /// </summary>
     internal static List<Row> KeepTop(IEnumerable<Row> candidates)

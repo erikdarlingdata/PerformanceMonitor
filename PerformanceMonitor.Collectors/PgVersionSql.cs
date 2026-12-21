@@ -13,17 +13,16 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Version choices for PostgreSQL collector SQL (#6206): the oldest major a spelling works on, kept in small
-/// functions so which query a target gets is a testable decision rather than text scattered through each
-/// collector. A major of 0 means the probe has not run (the value every PostgreSQL version gate here treats as
-/// "assume newest"), so it never selects the old spelling.
+/// Version choices for PostgreSQL collector SQL (#6206): the oldest major a spelling works on, kept in small functions so
+/// which query a target gets is a testable decision. A major of 0 means the probe has not run, which every PostgreSQL
+/// version gate treats as "assume newest", so it never selects the old spelling.
 /// </summary>
 public static class PgVersionSql
 {
     /// <summary>
-    /// <c>AS MATERIALIZED</c> / <c>AS NOT MATERIALIZED</c> on a CTE is a PostgreSQL 12 feature; earlier majors raise
-    /// a syntax error (42601) at the keyword. Before 12 every CTE referenced more than once, and every one that
-    /// is not inlinable, was materialized anyway, so dropping the keyword gives the same plan shape.
+    /// <c>AS MATERIALIZED</c> / <c>AS NOT MATERIALIZED</c> on a CTE is PostgreSQL 12 syntax and earlier majors raise 42601 at
+    /// the keyword. Before 12 a CTE referenced more than once, or not inlinable, was materialized anyway, so dropping the
+    /// keyword gives the same plan shape.
     /// </summary>
     public const int MaterializedCteMajor = 12;
 
@@ -62,10 +61,10 @@ public static class PgVersionSql
     }
 
     /// <summary>
-    /// The <c>pg_stat_statements</c> catalog version a server major ships with, for a host that has not read the
-    /// extension's own <c>extversion</c>: 1.7 (before the 1.8 rename) up to 12, then 1.8, 1.9, 1.10 and 1.11 at 13,
-    /// 14, 15 and 17. It is only a stand-in, because an extension created before an in-place upgrade keeps its old
-    /// view until <c>ALTER EXTENSION ... UPDATE</c> (#3818); the real <c>extversion</c> wins whenever it is known.
+    /// The <c>pg_stat_statements</c> catalog version a server major ships with: 1.7 up to 12, then 1.8, 1.9, 1.10 and 1.11 at
+    /// 13, 14, 15 and 17. It is a stand-in for a host that has not read the extension's <c>extversion</c>, because an
+    /// extension created before an in-place upgrade keeps its old view until <c>ALTER EXTENSION ... UPDATE</c> (#3818). The
+    /// real <c>extversion</c> wins when known.
     /// </summary>
     public static Version StatementsVersionForMajor(int postgresMajorVersion) => postgresMajorVersion switch
     {

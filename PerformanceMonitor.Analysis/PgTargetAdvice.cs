@@ -12,24 +12,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the PostgreSQL-target vocabulary (<see cref="PgTargetFactKeys"/>) — the <c>pg_</c> arm
-/// <see cref="FactAdvice"/> delegates to (#3542), in both of its shapes: <see cref="Compose"/> is the
-/// value-stated block built from the FULL scored fact set at analysis time (the <c>ComposeConfigMaxdop</c>
-/// pattern — state the current setting and the measured evidence, never generic folklore), and
-/// <see cref="Static"/> is the read-time fallback for a finding persisted without frozen story text.
-///
-/// <para>One partial file per family, each filled by the lane that owns its facts, so the content lanes
-/// never edit this file or <see cref="FactAdvice"/> again. The dispatch is by key: exact constants for the
-/// fixed keys, prefix for the two dynamic families (<see cref="PgTargetFactKeys.WaitKeyPrefix"/>,
-/// <see cref="PgTargetFactKeys.BadActorKeyPrefix"/>) and for the <c>CONFIG_PG_</c> / <c>ANOMALY_PG_</c>
-/// classes.</para>
-///
-/// <para>Two house rules every block inherits. A sampled wait fact's prose says "estimated from sampling"
-/// and never that the server "spent" time waiting (the per-backend-sample estimate is time summed over
-/// tasks). A posture block (lane 8) contains none of "faster", "performance", "throughput", "speed" — a
-/// durability setting is never argued as a speed trade (D6); <c>PgTargetPostureIsolationTests</c> pins the
-/// words.</para>
+/// Advice for the PostgreSQL-target vocabulary (<see cref="PgTargetFactKeys"/>), the <c>pg_</c> arm
+/// <see cref="FactAdvice"/> delegates to (#3542). <see cref="Compose"/> is the value-stated block built from the FULL
+/// scored fact set at analysis time (the <c>ComposeConfigMaxdop</c> pattern), and <see cref="Static"/> is the read-time
+/// fallback for a finding persisted without frozen story text.
 /// </summary>
+/// <remarks>
+/// One partial file per family. Dispatch is by key: exact constants for the fixed keys, prefix for the two dynamic
+/// families (<see cref="PgTargetFactKeys.WaitKeyPrefix"/>, <see cref="PgTargetFactKeys.BadActorKeyPrefix"/>) and for
+/// the <c>CONFIG_PG_</c> / <c>ANOMALY_PG_</c> classes.
+/// A sampled wait fact says "estimated from sampling" and never that the server "spent" time waiting. A posture block
+/// never argues a durability setting as a speed trade (D6), pinned by <c>PgTargetPostureIsolationTests</c>.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /// <summary>Whether <paramref name="rootFactKey"/> belongs to the PostgreSQL-target vocabulary.</summary>
@@ -122,10 +116,8 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The static (value-free) block for a PostgreSQL-target key, or <c>null</c> — the read-time fallback for
-    /// a finding row whose <c>StoryText</c> carries no frozen advice. Composed from the same family partials
-    /// with an EMPTY fact set, so a family maintains one composer and the static block is what it says
-    /// when it has no values to state.
+    /// The static (value-free) block for a PostgreSQL-target key, or <c>null</c>: the read-time fallback for a finding
+    /// row with no frozen advice. It is the family composer over an EMPTY fact set, so a family keeps one composer.
     /// </summary>
     public static AdviceBlock? Static(string? key)
     {

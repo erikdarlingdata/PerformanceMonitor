@@ -14,23 +14,15 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for table and index bloat trends (filled by lane 13 of #3691, design §3.4). Value-stated from the
-/// trend facts — the object, its measured size, the estimate at both ends of the lookback, the growth in
-/// bytes and (where computable) as a percentage of the earlier estimate, the sample count and span — and
-/// never a <c>CREATE INDEX</c> or <c>REINDEX</c> DDL statement (D8); the levers are named in prose with the
-/// counter-objective of each.
-///
-/// <para><b>The sentence this card exists to prevent</b> is the one that gets someone to run <c>VACUUM
-/// (FULL)</c> on a Tuesday because a screen said 86 %. The fleet read behind this family
-/// (<c>PgTargetScorer.Bloat.cs</c>) found the spot percentage sitting at 71–99.8 % on most of the measured
-/// population's small heaps while their 14-day growth was zero bytes; so the investigation says, in so many
-/// words, that the TREND is the finding and the percentage is not, and the remediation orders the levers
-/// from "let autovacuum reclaim it" (cheap, online, reversible) through <c>pg_repack</c> (online, an
-/// extension and a full copy's worth of I/O) to <c>VACUUM (FULL)</c> (an ACCESS EXCLUSIVE lock for the
-/// duration and double the table's space) — last, and only when the space must come back now. The
-/// "unavailable" shapes get their own card: a fact withheld by a grant or a size floor must never read as
-/// "no bloat".</para>
+/// Advice for table and index bloat trends (#3691). Value-stated from the trend facts and never a <c>CREATE INDEX</c>
+/// or <c>REINDEX</c> statement. The levers are named in prose with their counter-objectives.
 /// </summary>
+/// <remarks>
+/// The spot percentage is not the finding: most small heaps sit at 71-99.8 % with zero growth over 14 days
+/// (<c>PgTargetScorer.Bloat.cs</c>), so the card says the TREND is the finding. Levers run from autovacuum through
+/// <c>pg_repack</c> to <c>VACUUM (FULL)</c> (ACCESS EXCLUSIVE lock, double the space), last. A fact withheld by a grant
+/// or a size floor gets its own "unavailable" card and never reads as "no bloat".
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /* filled by lane 13 of #3691. */
@@ -235,9 +227,8 @@ public static partial class PgTargetAdvice
     /* ── the withheld shapes ── */
 
     /// <summary>
-    /// The card for a fact with no graded object: which honesty gate withheld it, in the operator's terms,
-    /// and what opens it. Shared by both facts because the reasons overlap (size floor) and the sentence that
-    /// matters is the same — this is NOT "no bloat".
+    /// The card for a fact with no graded object: which honesty gate withheld it and what opens it.
+    /// Shared by both facts. This is NOT "no bloat".
     /// </summary>
     private static AdviceBlock ComposeBloatUnavailable(string noun, string plural, int reason, double lookback, double seen, double estimable, Dictionary<string, double> m)
     {
@@ -292,16 +283,10 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The "Next by growth: …" sentence both bloat cards carry, off <see cref="Fact.Ranked"/> through the shared
-    /// <see cref="FactAdvice.NameTheRest"/> grammar (#3691 lane 43). Returns the empty string when the fact ranks
-    /// only its own subject — the byte-identity arm for every server with one estimable object over the floor.
-    ///
-    /// <para>Its own sentence rather than a clause on the subject's: the bloat cards state the subject's figures
-    /// over several sentences (the estimate's movement, the measured heap size, the spot percentage that was NOT
-    /// graded, whether the line was crossed) and appending the rest to any one of them would read as a comment on
-    /// that sentence's claim. "Next by growth" is the same words the key-encoded version used, so a reader's
-    /// expectation of this card is unchanged; <paramref name="dead"/> is what differs between the table fact (dead
-    /// tuples at the latest sample belong to a heap) and the index fact.</para>
+    /// The "Next by growth: …" sentence both bloat cards carry, off <see cref="Fact.Ranked"/> through
+    /// <see cref="FactAdvice.NameTheRest"/> (#3691). Empty when the fact ranks only its own subject.
+    /// It is its own sentence because appending to the subject's figures would read as a comment on their claim.
+    /// <paramref name="dead"/> picks dead tuples (table fact) or none (index fact).
     /// </summary>
     private static string NextByGrowth(Fact fact, bool dead)
     {
@@ -324,11 +309,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The named objects behind a key-ENCODED metadata prefix, worst value first then by name — the shape the
-    /// bloat cards used before #3691 lane 43 typed their seam, still here because the DATABASE-GROWTH family
-    /// (<c>PgTargetAdvice.Growth.cs</c>, <see cref="PgTargetScorer.GrowthNamedBytesPrefix"/>) encodes its named
-    /// databases the same way and was not part of lane 43's three migrations. It is a candidate for the same
-    /// move; until someone makes it, this is that family's reader and the bloat families no longer call it.
+    /// The named objects behind a key-ENCODED metadata prefix, worst value first then by name. The DATABASE-GROWTH
+    /// family (<c>PgTargetAdvice.Growth.cs</c>, <see cref="PgTargetScorer.GrowthNamedBytesPrefix"/>) still encodes its
+    /// named databases this way.
     /// </summary>
     private static List<(string Name, double Value)> NamedObjects(Dictionary<string, double> m, string prefix) =>
         m.Where(kv => kv.Key.StartsWith(prefix, StringComparison.Ordinal) && kv.Key.Length > prefix.Length)

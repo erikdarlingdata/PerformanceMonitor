@@ -13,34 +13,25 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_write</c> — checkpoint / WAL pressure (lane 2). <c>PG_CHECKPOINT_PRESSURE</c> grades the
-/// requested-vs-timed checkpoint ratio over the window; the bars are rates, never absolute totals (A7).
+/// <c>pg_write</c>: checkpoint / WAL pressure. <c>PG_CHECKPOINT_PRESSURE</c> grades the requested-vs-timed
+/// checkpoint ratio over the window. The bars are rates, never absolute totals (A7).
 ///
-/// <para><b>Lineage.</b> The SIGNAL is engine-defined — a requested checkpoint is PostgreSQL's own report that
-/// WAL reached <c>max_wal_size</c> before <c>checkpoint_timeout</c> elapsed — but the SHARE at which that
-/// becomes a finding is not a line the engine draws, so the ramp below is unmeasured and the fact carries
-/// <c>threshold_lineage = 0</c>. The one engine-defined line in the neighbourhood, <c>checkpoint_warning</c>
-/// (30 s: the engine logs when requested checkpoints come closer together than this), is a spacing the
-/// one-minute counters cannot resolve, so it is not borrowed as a bar; the expected-timed count the
-/// collector stamps is the engine-defined sentence the advice states instead.</para>
+/// <para>Lineage: the signal is engine-defined (a requested checkpoint is PostgreSQL's report that WAL reached
+/// <c>max_wal_size</c> before <c>checkpoint_timeout</c> elapsed), but the share at which it becomes a finding is not
+/// an engine line, so the ramp is unmeasured and the fact carries <c>threshold_lineage = 0</c>. <c>checkpoint_warning</c>
+/// (30 s) is a spacing the one-minute counters cannot resolve, so it is not borrowed as a bar.</para>
 ///
-/// <para><b>Aurora (lane 15 — #3691 calibration §A4).</b> A pressure fact stamped <c>not_applicable</c> by the
-/// collector (Aurora storage owns checkpointing; the counters are synthetic — sixty timed an hour and a
-/// requested share of 0 on every one of fifty measured clusters) scores 0 before any bar is consulted and
-/// takes no lineage stamp: there is nothing to grade, so there is no bar whose lineage the fact should
-/// disclose. Base 0 is what makes the rest follow without a second gate anywhere: the graph's edges read
-/// <c>BaseSeverity &gt; 0</c> on this fact, the knob's co-fire amplifier reads the same, and
-/// <c>InferenceEngine</c> roots nothing at 0 — so the checkpoint → <c>max_wal_size</c> story cannot form on
-/// Aurora even from planted requested-dominant counters (pinned).</para>
+/// <para>Aurora (#3691 calibration): a pressure fact stamped <c>not_applicable</c> by the collector (Aurora storage
+/// owns checkpointing and the counters are synthetic) scores 0 before any bar is consulted and takes no lineage
+/// stamp. Base 0 makes the rest follow: the graph's edges and the knob's co-fire amplifier read
+/// <c>BaseSeverity &gt; 0</c> and <c>InferenceEngine</c> roots nothing at 0, so the checkpoint to
+/// <c>max_wal_size</c> story cannot form on Aurora even from planted counters (pinned).</para>
 ///
-/// <para><b><c>PG_WAL_VOLUME_SHIFT</c> is context, graded only through its anomaly (lane 15, design §3.11).</b>
-/// WAL volume is a server-relative quantity — the same 9 MiB/s is routine on one server and a deployment gone
-/// wrong on another — so this file draws NO bar for it: the fact scores 0 here always and carries
-/// <c>threshold_lineage = 1</c> from the collector (no bar was chosen to have a lineage). The grading is
-/// <c>ANOMALY_PG_WAL_VOLUME</c>'s — the window's peak against the server's own hour-of-week bucket through the
-/// shared deviation ramp — and that anomaly is what the checkpoint fact's trigger amplifier below reads, since
-/// the anomaly, not the context fact, is the thing that can have FIRED. The <c>unavailable</c> shape (Aurora,
-/// PG &lt; 14) scores 0 by the same rule.</para>
+/// <para><c>PG_WAL_VOLUME_SHIFT</c> is context, graded only through its anomaly (design 3.11). WAL volume is
+/// server-relative, so this file draws no bar: the fact scores 0 here always and the collector stamps
+/// <c>threshold_lineage = 1</c>. The grading is <c>ANOMALY_PG_WAL_VOLUME</c>'s (the window's peak against the
+/// server's own hour-of-week bucket), and that anomaly, not the context fact, is what the checkpoint trigger
+/// amplifier below reads. The <c>unavailable</c> shape (Aurora, PG &lt; 14) scores 0 by the same rule.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -57,9 +48,8 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The requested share graded through the shared formula: 0 below <see cref="CheckpointShareMinimumCheckpoints"/>
-    /// total checkpoints, 0 below the majority line (the fact has not FIRED — see the body), 0.5 at it, 1.0 at
-    /// near-total. <c>PG_WAL_VOLUME_SHIFT</c> is a v2
-    /// fact and scores 0 here until its lane defines it; any other <c>pg_write</c> key is 0.
+    /// total checkpoints, 0 below the majority line (not fired), 0.5 at it, 1.0 at near-total. Any other
+    /// <c>pg_write</c> key not routed above is 0.
     /// </summary>
     private static partial double ScoreWriteFact(Fact fact)
     {
@@ -102,10 +92,10 @@ public static partial class PgTargetScorer
     public const double WalBuffersFullPerHourCritical = 3600;
 
     /// <summary><c>PG_WAL_BUFFERS_FULL</c> (#12136): 0 unless the snapshot's <c>wal_buffers_bytes</c> is below
-    /// <see cref="WalBuffersAutoTuneCapBytes"/> (at the cap, or with no snapshot value, the count is not graded). Below the cap, 0
-    /// until the counter rose in <see cref="WalBuffersFullMinimumIntervals"/> intervals, then the per-hour rate through the shared
-    /// ramp. Like the checkpoint share, below the concerning line the fact scores 0 so "fired" means "at least concerning". The bars
-    /// are unmeasured and the fact says so.</summary>
+    /// <see cref="WalBuffersAutoTuneCapBytes"/> (at the cap, or with no snapshot value, the count is not graded). Below
+    /// the cap, 0 until the counter rose in <see cref="WalBuffersFullMinimumIntervals"/> intervals, then the per-hour
+    /// rate through the shared ramp. Below the concerning line the fact scores 0 so "fired" means "at least
+    /// concerning". The bars are unmeasured and the fact says so.</summary>
     private static double ScoreWalBuffersFull(Fact fact)
     {
         fact.Metadata["threshold_lineage"] = 0;
@@ -157,15 +147,12 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The write chain's Layer-2 amplifiers. <c>CONFIG_PG_MAX_WAL_SIZE</c> is lifted to the incident line by
-    /// <c>PG_CHECKPOINT_PRESSURE</c> firing (<c>BaseSeverity &gt; 0</c>, never mere presence — the collector
-    /// emits the fact whenever checkpoints ran, and a quiet server's 0 %-requested fact must not arm the
-    /// knob). <c>PG_CHECKPOINT_PRESSURE</c> is corroborated by the knob at its default and by
-    /// <c>ANOMALY_PG_WAL_VOLUME</c> having fired (lane 15): the anomaly is the graded instrument behind the
-    /// context fact <c>PG_WAL_VOLUME_SHIFT</c>, and the <c>anomaly</c> source is in <c>FactScorer.ScoreAll</c>'s
-    /// lookup, so its <c>BaseSeverity &gt; 0</c> is readable here exactly as a regular fact's. Never on Aurora: the
-    /// pressure fact there is base 0 (<c>not_applicable</c>), so the amplifier pass skips it entirely, and the
-    /// detector emits no WAL anomaly where WAL is not reported. <c>PG_WAL_VOLUME_SHIFT</c> itself has no
-    /// amplifier here (base 0 — amplifiers never run on it).
+    /// <c>PG_CHECKPOINT_PRESSURE</c> firing (<c>BaseSeverity &gt; 0</c>, never mere presence, since a quiet server's
+    /// 0 %-requested fact must not arm the knob). <c>PG_CHECKPOINT_PRESSURE</c> is corroborated by the knob at its
+    /// default and by <c>ANOMALY_PG_WAL_VOLUME</c> having fired: the anomaly is the graded instrument behind the
+    /// context fact, and the <c>anomaly</c> source is in <c>FactScorer.ScoreAll</c>'s lookup. Never on Aurora, where
+    /// the pressure fact is base 0 (<c>not_applicable</c>) and the amplifier pass skips it. <c>PG_WAL_VOLUME_SHIFT</c>
+    /// has no amplifier here (base 0, amplifiers never run on it).
     /// </summary>
     private static partial List<AmplifierDefinition> WriteAmplifiers(string key)
     {

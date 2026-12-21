@@ -130,6 +130,48 @@ public sealed class EngineGatedCollectionHealthTests
         Assert.Equal(1, ungated.Failing);
     }
 
+    /// <summary>
+    /// #12431: the fleet card reads the CPU collector's band by its name. An Aurora target whose pg_cpu_utilization runs band EXTENSION_MISSING reads
+    /// cpu_source PerformanceInsightsOff, another collector's EXTENSION_MISSING does not, and a row the engine does not run leaves no band.
+    /// </summary>
+    [Fact]
+    public void APgCpuCollectorBandingExtensionMissing_ReadsPerformanceInsightsOff_OnTheAuroraFleetCard_AndAGatedRowLeavesNoBand()
+    {
+        CollectorHealth Skipped(string collector) => new()
+        {
+            CollectorName = collector,
+            TotalRuns = 4,
+            ExtensionMissingCount = 4,
+            LastRunTime = DateTime.UtcNow.AddMinutes(-1),
+        };
+
+        var now = new DateTime(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
+        FleetCpuSource SourceOf(DarlingFleetReader.CollectorCounts counts) =>
+            DarlingFleetReader.BuildCard(
+                new DarlingFleetReader.FleetServerRow(1, "pg-1", "pg-1", null, MonitoredEngineKind.AuroraPostgres, false),
+                new DarlingFleetReader.CpuRow(null, null),
+                new DarlingFleetReader.PgCpuRow(null, null, null),
+                default,
+                default,
+                default,
+                default,
+                default,
+                default,
+                now.AddSeconds(-30),
+                counts,
+                null,
+                now,
+                TimeSpan.FromHours(1),
+                DeadlockRateThresholds.Default).CpuSource;
+
+        var cpu = Skipped("pg_cpu_utilization");
+        Assert.Equal(CollectorHealthClassifier.ExtensionMissing, cpu.HealthStatus);
+
+        Assert.Equal(FleetCpuSource.PerformanceInsightsOff, SourceOf(DarlingFleetReader.AddCollector(default, cpu, alwaysOnOff: false, engineGated: false)));
+        Assert.Equal(FleetCpuSource.NotCollected, SourceOf(DarlingFleetReader.AddCollector(default, Skipped("pg_wait_insights"), alwaysOnOff: false, engineGated: false)));
+        Assert.Equal(FleetCpuSource.NotCollected, SourceOf(DarlingFleetReader.AddCollector(default, cpu, alwaysOnOff: false, engineGated: true)));
+    }
+
     private static ViewerHealthRow ViewerRow(string collector, bool failing)
     {
         var last = DateTime.UtcNow.AddMinutes(-1);
