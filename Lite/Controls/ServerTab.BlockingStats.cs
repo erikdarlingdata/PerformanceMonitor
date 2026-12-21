@@ -17,18 +17,12 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Blocking Stats sub-tab — the Lite port of the Darling viewer's Blocking Stats sub-tab: the blocking-
-/// AND deadlock-SEVERITY companion to the count-only "Trends" sub-tab (the "are blocks/deadlocks getting
-/// WORSE, not just more frequent" signal). A 2x2 chart grid + a window summary strip, everything computed
-/// on-the-fly from rows Lite already keeps (no collector, no migration — the Lite equivalent of the
-/// Dashboard's pre-aggregated <c>collect.blocking_deadlock_stats</c>). Blocking severity comes from the same
-/// <c>blocked_process_reports</c> rows the count trend uses, with the identical <c>v_dmv_blocking_snapshots</c>
-/// fallback so the two reconcile; deadlock severity is parsed from <c>deadlock_graph_xml</c> over the SAME
-/// deadlock window as the deadlock count (each stored deadlock once). The four charts split Total from per-incident Max/Avg so
-/// the aggregate magnitude doesn't swamp the per-incident axis. Rides Lite's shared chart idiom
-/// (<see cref="ChartStyle"/> / <see cref="ChartHoverHelper"/>, <c>SeriesColors</c> / <see cref="ChartPalette"/>,
-/// UTC X with ticks and hover worded in the display zone, Y-floor-at-0, window-pinned <c>SetLimitsX</c>), so the look
-/// matches Lite's Blocking Trends charts exactly.
+/// The Blocking Stats sub-tab: the blocking and deadlock SEVERITY companion to the count-only Trends sub-tab. A 2x2 chart grid
+/// and a window summary strip, computed on the fly from rows Lite already keeps. Blocking severity uses the same
+/// <c>blocked_process_reports</c> rows as the count trend, with the identical <c>v_dmv_blocking_snapshots</c> fallback so the
+/// two reconcile. Deadlock severity is parsed from <c>deadlock_graph_xml</c> over the same window as the deadlock count.
+/// Total is split from per-incident Max/Avg so the aggregate does not swamp the per-incident axis. Uses the shared chart idiom
+/// (<see cref="ChartStyle"/>, <see cref="ChartHoverHelper"/>, <see cref="ChartPalette"/>, UTC X with display-zone ticks).
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -57,10 +51,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Max + Avg block duration (ms) per minute — the per-incident severity signal (how long an individual
-    /// block lasts). Two connected-scatter series on one shared ms axis (Max ≥ Avg, comparable magnitudes),
-    /// mirroring the Current Waits duration chart's render idiom. Total duration lands on its own chart
-    /// (<see cref="UpdateBlockingTotalDurationChart"/>) because its aggregate magnitude dwarfs these.
+    /// Max and Avg block duration (ms) per minute, the per-incident severity signal. Total duration is on its own chart
+    /// (<see cref="UpdateBlockingTotalDurationChart"/>) because its magnitude dwarfs these.
     /// </summary>
     internal void UpdateBlockingDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -119,10 +111,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Total block duration (ms) per minute — the aggregate volume×severity signal (the sum of every block's
-    /// wait time in the bucket). Single connected-scatter series on its own chart/axis so its magnitude
-    /// doesn't swamp the per-incident Max/Avg chart; colored with the blocking identity so it reads as a
-    /// sibling of the Trends tab's blocking-incident chart.
+    /// Total block duration (ms) per minute, the sum of every block's wait time in the bucket. Its own chart and axis so its
+    /// magnitude does not swamp the per-incident Max/Avg chart.
     /// </summary>
     internal void UpdateBlockingTotalDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -174,10 +164,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Max + Avg deadlock wait (ms) per minute — the per-process deadlock severity signal (how long the
-    /// deadlocked processes had waited before the monitor broke the cycle). Two connected-scatter series on one
-    /// shared ms axis (Max ≥ Avg), the deadlock analog of <see cref="UpdateBlockingDurationChart"/>. Total
-    /// deadlock wait lands on its own chart (<see cref="UpdateDeadlockTotalWaitChart"/>).
+    /// Max and Avg deadlock wait (ms) per minute, how long the deadlocked processes waited before the monitor broke the cycle.
+    /// The deadlock analog of <see cref="UpdateBlockingDurationChart"/>. Total is on <see cref="UpdateDeadlockTotalWaitChart"/>.
     /// </summary>
     private void UpdateDeadlockWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -234,10 +222,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Total deadlock wait (ms) per minute — the aggregate signal (the sum of every deadlocked process's wait
-    /// time in the bucket). Single connected-scatter series on its own chart/axis so its magnitude doesn't
-    /// swamp the per-process Max/Avg chart; colored with the Deadlocks identity so it reads as a sibling of the
-    /// Trends tab's deadlock-count chart. The deadlock analog of <see cref="UpdateBlockingTotalDurationChart"/>.
+    /// Total deadlock wait (ms) per minute, the sum of every deadlocked process's wait in the bucket. Its own chart so its
+    /// magnitude does not swamp the Max/Avg chart. Analog of <see cref="UpdateBlockingTotalDurationChart"/>.
     /// </summary>
     private void UpdateDeadlockTotalWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -287,13 +273,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Window-rollup summary strip for the Blocking Stats sub-tab: total blocking events, total / max / avg
-    /// block duration (the avg is EVENT-weighted — total ÷ events — not a mean of the per-minute averages), the
-    /// deadlock COUNT, and the deadlock SEVERITY rollup (total victim processes + total deadlock wait) over the
-    /// window. The deadlock count is the cheap incident signal; the victim_count / total-deadlock-wait are
-    /// parsed on-the-fly from <c>deadlock_graph_xml</c> over the SAME deadlock window (so they reconcile in
-    /// period), the Lite equivalent of the Dashboard's <c>victim_count</c> / <c>total_deadlock_wait_time_ms</c>.
-    /// Durations render with Lite's blocking wait-time format (ms under a second, else sec).
+    /// Window-rollup summary strip for the Blocking Stats sub-tab. The average block duration is EVENT-weighted (total / events),
+    /// not a mean of the per-minute averages. Victim count and total deadlock wait are parsed from <c>deadlock_graph_xml</c>
+    /// over the same deadlock window as the count, so they reconcile.
     /// </summary>
     private void UpdateBlockingStatsSummary(
         List<BlockingDurationStatsPoint> stats,
@@ -329,10 +311,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Prepends <paramref name="lead"/> and appends <paramref name="trail"/> so a sparse connected-scatter
-    /// series spans the whole selected window instead of ending at its last event. Pass the window's
-    /// rangeStart/rangeEnd for the times array and 0/0 for value arrays (no activity = zero duration). Keeps all
-    /// four Blocking-Stats charts aligned to the shared window rather than each ending at its own last point.
+    /// Prepends <paramref name="lead"/> and appends <paramref name="trail"/> so a sparse connected-scatter series spans the whole
+    /// window and all four Blocking Stats charts align. Pass rangeStart/rangeEnd for times and 0/0 for values.
     /// </summary>
     private static double[] PadEnds(double[] values, double lead, double trail)
     {

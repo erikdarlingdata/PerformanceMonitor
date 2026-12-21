@@ -73,43 +73,37 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4966: the figure at the end of a summary strip that draws the newest snapshot: when that snapshot was collected, in the
-    /// tab's display zone <paramref name="zone"/>, to the second (the way the Automatic Tuning grid words its Collected column).
-    /// <paramref name="emptyText"/> (the strip's own no-value marker) when there is no snapshot, so an empty strip shows no time.
+    /// #4966: the figure at the end of a summary strip that draws the newest snapshot: its collection time in
+    /// <paramref name="zone"/>, to the second, or <paramref name="emptyText"/> when there is no snapshot.
     /// </summary>
     internal static string SnapshotCollectedText(DateTime? collectionTimeUtc, TimeZoneInfo zone, string emptyText) =>
         collectionTimeUtc.HasValue ? DisplayZone.Format(collectionTimeUtc.Value, zone, "yyyy-MM-dd HH:mm:ss") : emptyText;
 
     /// <summary>
-    /// A Memory Overview page-file figure. On an Azure SQL Database the memory collector has no page-file source and
-    /// stores 0 in both page-file columns, which is an unknown and not a size, so the figure reads n/a there. Anywhere
-    /// else it is the stored figure, as it always was.
+    /// A Memory Overview page-file figure. An Azure SQL Database has no page-file source and the collector stores 0, an
+    /// unknown and not a size, so it reads n/a there.
     /// </summary>
     internal static string PageFileText(double pageFileMb, bool isAzureSqlDatabase) =>
         isAzureSqlDatabase ? ServerHardwareScope.NotApplicable : FormatMb(pageFileMb);
 
     /// <summary>
-    /// The Memory Overview's memory state. On an Azure SQL Database the memory collector has no memory-state source and
-    /// stores the constant "Available", which is not a reading, so the state reads n/a there. Anywhere else it is the
-    /// stored state, as it always was.
+    /// The Memory Overview's memory state. An Azure SQL Database has no memory-state source and the collector stores the
+    /// constant "Available", not a reading, so it reads n/a there.
     /// </summary>
     internal static string SystemMemoryStateText(string storedState, bool isAzureSqlDatabase) =>
         isAzureSqlDatabase ? ServerHardwareScope.NotApplicable : storedState;
 
     /// <summary>
-    /// The Memory Overview's SQL memory model. Where the engine has no memory model to report, which is an Azure SQL
-    /// Database, the memory collector stores "N/A", and the tab shows it as n/a like the other figures it cannot read.
-    /// Every other stored value shows as it is.
+    /// The Memory Overview's SQL memory model. An Azure SQL Database stores "N/A", shown as n/a like the other figures it cannot read.
     /// </summary>
     internal static string? MemoryModelText(string? model) =>
         string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
 
 
     /// <summary>
-    /// The hover's answer to "does this plotted X have a stored wall time that names two instants?" (#4766), or
-    /// <c>null</c> when no row does. It holds each flagged row's X the way the hover reads it back:
-    /// <c>SampleTimeUtc</c> through <c>ToOADate</c> and <c>FromOADate</c>, the round trip the plotted value takes,
-    /// so the match is exact.
+    /// The hover's answer to "does this plotted X have a stored wall time that names two instants?" (#4766), or <c>null</c> when
+    /// no row does. It holds each flagged row's X as the hover reads it back (<c>SampleTimeUtc</c> through <c>ToOADate</c> and
+    /// <c>FromOADate</c>), so the match is exact.
     /// </summary>
     internal static Func<DateTime, bool>? CpuHoverPlainTimes(IEnumerable<CpuUtilizationRow> rows)
     {
@@ -257,12 +251,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The top of the Memory Overview's data range: the largest sample across every series the chart draws
-    /// (Total Server Memory, Target Memory, Buffer Pool and Memory Grants), so the Y axis the shared headroom
-    /// is added to covers all four. Target Memory is the engine's ceiling and moves with the host's free
-    /// memory when no max server memory cap is set, so it can sit well above Total while the workload holds
-    /// Total where it is; a grant spike can do the same. An empty series is skipped, and with nothing plotted
-    /// the top is 0, which the shared helper widens to a visible band.
+    /// The top of the Memory Overview's data range: the largest sample across Total Server Memory, Target Memory, Buffer Pool
+    /// and Memory Grants. Target Memory can sit well above Total (it moves with the host's free memory when no max server memory
+    /// is set), and so can a grant spike. Empty series are skipped, and with nothing plotted the top is 0, which the shared
+    /// helper widens to a visible band.
     /// </summary>
     internal static double MemoryOverviewYMax(params double[][] series)
     {
@@ -1066,9 +1058,9 @@ public partial class ServerTab : UserControl
     /* ========== Current Waits Charts ========== */
 
     /// <summary>
-    /// #7571: the Waiting Tasks chart's bars. The read returns one row per collection time and wait type, so each time
-    /// gets one bar position with the wait types stacked on it; a line per wait type joined moments hours apart into a
-    /// ramp. Returns the tallest stack for the Y limit. Static so a test can draw it without the control.
+    /// #7571: the Waiting Tasks chart's bars. The read returns one row per collection time and wait type, so each time gets one
+    /// stacked bar position, since a line per wait type joined moments hours apart into a ramp. Returns the tallest stack.
+    /// Static so a test can draw it without the control.
     /// </summary>
     internal static double AddWaitingTaskBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<WaitingTaskTrendPoint> data, double windowStartOa, double windowEndOa)
         => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.WaitType, d => d.TotalWaitMs, windowStartOa, windowEndOa);
@@ -1176,18 +1168,12 @@ public partial class ServerTab : UserControl
     /* ========== Performance Trend Charts ========== */
 
     /// <summary>
-    /// Draws the window's baseline discontinuities on one Performance Trends chart (#3653 A5): a dashed
-    /// vertical line per marker at its instant, as every point here is placed (X is the UTC instant, #4766),
-    /// legend-named with the shared <see cref="BaselineDiscontinuities.Sentence"/>, which words the instant in
-    /// the display zone the axis ticks use and, in the repeated autumn hour, adds that instant's UTC offset so
-    /// the two markers a repeated hour holds read differently (#4766; the axis tick labels stay plain).
-    /// The identity-epoch carriers (#3694, #3705) forget this server's delta baselines when the target
-    /// restarts, fails over, is renamed or has its statistics reset; the four series here are all
-    /// delta-family rates, so across such an instant they show a step that is the instrument re-baselining,
-    /// not the workload — the marker says which step. Called after the series is added and before the axis
-    /// limits and legend are set, as <see cref="ChartStyle.AddDiscontinuityMarker"/> asks; the Darling viewer's
-    /// <c>ViewerServerTab.QueryTrends</c> draws through the same helper, and Lite's MCP trend tools publish the
-    /// same instants as <c>discontinuities[]</c>.
+    /// Draws the window's baseline discontinuities on one Performance Trends chart (#3653): a dashed vertical line per marker at
+    /// its UTC instant (#4766), named by <see cref="BaselineDiscontinuities.Sentence"/> in the axis' display zone, which adds the
+    /// UTC offset in the repeated autumn hour so its two markers differ. The identity-epoch carriers (#3694, #3705) reset the
+    /// delta baselines on restart, failover, rename or statistics reset, so the four delta-family series step there. Call after
+    /// the series is added and before the axis limits and legend, as <see cref="ChartStyle.AddDiscontinuityMarker"/> asks.
+    /// The viewer's <c>ViewerServerTab.QueryTrends</c> uses the same helper.
     /// </summary>
     private void MarkDiscontinuities(ScottPlot.WPF.WpfPlot chart, IReadOnlyList<BaselineDiscontinuity> discontinuities)
     {
@@ -1642,11 +1628,9 @@ public partial class ServerTab : UserControl
         => ChartStyle.SetChartYLimitsWithLegendPadding(chart, dataYMin, dataYMax);
 
     /// <summary>
-    /// Per-chart Revert / double-click axis reset (passed to <see cref="ContextMenuHelper.SetupChartContextMenu"/>
-    /// as its revertAction). Re-pins the X axis to the current settable window (+ auto-fit Y) instead of
-    /// AutoScale()'ing to the data range, which would re-introduce ScottPlot's ~10% side dead-space on every
-    /// interaction. Clears an active click-isolate first (state parity). The Query Heatmap is the one exception:
-    /// its X axis is categorical (bucket columns), not a time window, so it keeps AutoScale.
+    /// Per-chart Revert and double-click axis reset (the revertAction of <see cref="ContextMenuHelper.SetupChartContextMenu"/>).
+    /// It re-pins X to the current window and auto-fits Y, since AutoScale() would bring back ScottPlot's side dead-space.
+    /// It clears an active click-isolate first. The Query Heatmap keeps AutoScale because its X axis is categorical.
     /// </summary>
     private void RevertChartAxes(ScottPlot.WPF.WpfPlot chart)
     {
@@ -1674,17 +1658,14 @@ public partial class ServerTab : UserControl
     /* ========== Collection Health ========== */
 
     /// <summary>
-    /// One collector's line on the Duration Trends chart (#4989): the X of each point (a UTC instant as an OADate, the
-    /// bucket's start), the Y it draws (the bucket's slowest run, in ms) and the hover line that says what stands behind
-    /// the point (<see cref="CollectorDurationDetail"/>), all in the same order.
+    /// One collector's line on the Duration Trends chart (#4989): each point's X (a UTC instant as an OADate, the bucket's start),
+    /// Y (the bucket's slowest run, in ms) and hover line (<see cref="CollectorDurationDetail"/>), in the same order.
     /// </summary>
     internal sealed record CollectorDurationSeries(string Collector, double[] Xs, double[] MaxMs, string[] Details)
     {
         /// <summary>
-        /// The hover lines keyed by the X each point is drawn at: the very <see cref="Xs"/> the scatter is built from, so the
-        /// hover's lookup by the nearest point's X is exact. Keyed by X and not by position because the line breaks at every
-        /// collection gap by inserting a point of its own, which shifts every position after the first break; that point
-        /// has no key and so no line.
+        /// The hover lines keyed by the X each point is drawn at, so the hover's lookup by nearest X is exact. Not keyed by position:
+        /// the line breaks at every collection gap with a point of its own, which shifts later positions. That point has no line.
         /// </summary>
         internal IReadOnlyDictionary<double, string> DetailsByX()
         {
@@ -1699,18 +1680,16 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The hover line of one Duration Trends point (#4989): the point draws its bucket's slowest run, so the line says how
-    /// many runs it is the slowest of and what the average run took. The words are the shared
-    /// <see cref="CollectorDurationHoverText"/>'s, which the Darling viewer's chart uses too.
+    /// The hover line of one Duration Trends point (#4989): how many runs the point is the slowest of and the average run time,
+    /// worded by the shared <see cref="CollectorDurationHoverText"/>, which the Darling viewer's chart uses too.
     /// </summary>
     internal static string CollectorDurationDetail(CollectorDurationBucket bucket) =>
         CollectorDurationHoverText.Detail(bucket.RunCount, bucket.AverageDurationMs);
 
     /// <summary>
     /// What the Duration Trends chart draws from its own read (<see cref="LocalDataService.GetCollectorDurationTrendAsync"/>,
-    /// #4989): one series per collector, in collector order, each point a bucket at its start and the bucket's slowest
-    /// run as its height. A collector with fewer than two buckets draws no line, as before. <c>internal static</c> so the
-    /// tests see exactly what is drawn without building the UserControl.
+    /// #4989): one series per collector, in collector order, each point a bucket's slowest run. A collector with fewer than two
+    /// buckets draws no line. <c>internal static</c> so tests see what is drawn without building the UserControl.
     /// </summary>
     internal static List<CollectorDurationSeries> BuildCollectorDurationSeries(IEnumerable<CollectorDurationBucket> buckets) =>
         buckets
@@ -1726,9 +1705,8 @@ public partial class ServerTab : UserControl
             .ToList();
 
     /// <summary>
-    /// Draws the series on <paramref name="chart"/> (the lines only: the axes, the legend and the refresh stay with the
-    /// caller) and registers each with <paramref name="hover"/> when there is one, with its per-point detail lines.
-    /// <c>internal static</c> so the tests drive it on a real chart.
+    /// Draws the lines on <paramref name="chart"/> (axes, legend and refresh stay with the caller) and registers each with
+    /// <paramref name="hover"/> when there is one. <c>internal static</c> so tests drive it on a real chart.
     /// </summary>
     internal static void PlotCollectorDurationSeries(ScottPlot.WPF.WpfPlot chart, ChartHoverHelper? hover, IReadOnlyList<CollectorDurationSeries> series)
     {
@@ -1750,10 +1728,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The Duration Trends chart (#4989): each collector's slowest run per time bucket over the WHOLE asked range, read
-    /// beside the Collection Log grid (<see cref="LocalDataService.GetCollectorDurationTrendAsync"/>), not the grid's page of
-    /// the newest <see cref="LocalDataService.CollectionLogGridCap"/> runs it used to be handed. The X axis is pinned to the
-    /// asked range, so a range the store does not cover from its start still draws the empty span it is.
+    /// The Duration Trends chart (#4989): each collector's slowest run per bucket over the WHOLE asked range, read beside the
+    /// Collection Log grid (<see cref="LocalDataService.GetCollectorDurationTrendAsync"/>), not the grid's page of the newest
+    /// <see cref="LocalDataService.CollectionLogGridCap"/> runs. X is pinned to the asked range, so uncovered spans draw empty.
     /// </summary>
     private void UpdateCollectorDurationChart(List<CollectorDurationBucket> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {

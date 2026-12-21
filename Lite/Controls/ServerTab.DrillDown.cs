@@ -38,10 +38,9 @@ public partial class ServerTab : UserControl
         (BlockingTabIndex, view == AlertChainView.Deadlocks ? DeadlocksSubTabIndex : BlockedProcessReportsSubTabIndex);
 
     /// <summary>
-    /// The window a drill opens around a clicked instant: <paramref name="minutesBefore"/> and
-    /// <paramref name="minutesAfter"/> real minutes either side of <paramref name="centerUtc"/> (naive UTC), as a UTC
-    /// pair like every other window (#4766). Arithmetic on the instant, so a drill in the repeated hour opens the
-    /// sixty real minutes around the point clicked instead of collapsing to one instant.
+    /// The window a drill opens around a clicked instant: <paramref name="minutesBefore"/> and <paramref name="minutesAfter"/>
+    /// real minutes either side of <paramref name="centerUtc"/> (naive UTC), as a UTC pair (#4766). It is arithmetic on the
+    /// instant, so a drill in the repeated hour opens sixty real minutes instead of collapsing to one instant.
     /// </summary>
     internal static (DateTime From, DateTime To) GetDrillWindow(
         DateTime centerUtc, int minutesBefore, int minutesAfter)
@@ -123,9 +122,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Navigates to Queries → Active Queries for a drill-down without triggering the
-    /// MainTabControl_SelectionChanged auto-refresh (the caller loads its own filtered snapshot
-    /// next; the auto-refresh would clobber it via an async race).
+    /// Navigates to Queries, Active Queries for a drill-down without the MainTabControl_SelectionChanged auto-refresh, which
+    /// would clobber the caller's own filtered snapshot in an async race.
     /// </summary>
     private void SelectActiveQueriesForDrillDown()
     {
@@ -142,19 +140,16 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The live-snapshot indicator's text while a drill-down window is shown (#4766): both ends worded as
-    /// hours and minutes of <paramref name="zone"/>, the tab's own display zone, so the heatmap drill and the generic
-    /// drill read the same and neither claims to be "server time" when the mode shows another zone.
+    /// The live-snapshot indicator's text while a drill-down window is shown (#4766): both ends as hours and minutes of
+    /// <paramref name="zone"/>, the tab's own display zone, so it never claims "server time" when the mode shows another zone.
     /// </summary>
     internal static string DrillDownIndicatorText(DateTime fromUtc, DateTime toUtc, TimeZoneInfo zone) =>
         $"Drill-down: {DisplayZone.Format(fromUtc, zone, "HH:mm")} → {DisplayZone.Format(toUtc, zone, "HH:mm")}";
 
     /// <summary>
-    /// Generic "Show Active Queries at This Time" drill-down for resource charts that have no
-    /// more specific target (memory clerks/grants/pressure, tempdb size + file I/O, file I/O
-    /// latency + throughput, current waits, perfmon). The "Showing since" banner is refreshed for the drill
-    /// window too (#4953), over the same UTC pair the grid read takes: left alone it keeps describing the last
-    /// range read, so it can claim a cut the drill window does not have or miss one it does.
+    /// Generic "Show Active Queries at This Time" drill-down for resource charts with no more specific target (memory, tempdb,
+    /// file I/O, current waits, perfmon). The "Showing since" banner is refreshed for the drill window over the same UTC pair
+    /// the grid read takes (#4953), or it keeps describing the last range read.
     /// </summary>
     private async void OnActiveQueriesDrillDown(DateTime time)
     {
@@ -224,11 +219,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #5847: the Alert Details window's "open the full chain" link: show the Blocked Process Reports or Deadlocks grid over a
-    /// window around the alert's time, where the full statements and the reports are. The day drill's mechanism: hold the
-    /// window on the toolbar, switch the tabs under <see cref="_suppressActiveQueriesAutoRefresh"/>, then one load of the
-    /// visible tab through the refresh coordinator. A tab the shell has just created passes <paramref name="reload"/> false:
-    /// its first refresh, which runs next, reads the held window.
+    /// #5847: the Alert Details window's "open the full chain" link: shows the Blocked Process Reports or Deadlocks grid over a
+    /// window around the alert's time. It holds the window on the toolbar, switches tabs under
+    /// <see cref="_suppressActiveQueriesAutoRefresh"/>, then loads the visible tab once through the refresh coordinator.
+    /// A tab the shell has just created passes <paramref name="reload"/> false, since its first refresh reads the held window.
     /// </summary>
     internal async Task ShowIncidentAsync(AlertChainView view, DateTime fromUtc, DateTime toUtc, bool reload)
     {

@@ -19,13 +19,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Plan Cache tab — the Lite port of the Darling viewer's Plan Cache surface (itself the
-/// Dashboard-parity port of Memory &gt; Plan Cache). The trend chart plots single-use vs multi-use
-/// plan-cache size (MB) over the settable window (the single-use bloat signal, the Dashboard's Plan Cache
-/// chart shape), and the summary strip shows total plans + oldest-plan age + a derived single-use bloat
-/// badge. Loads on tab activation via the RefreshVisibleTabAsync switch. The two series ride the same shared
-/// <see cref="ChartPalette"/> keys ("SinglePagePlans" / "MultiPagePlans") the Dashboard uses, for
-/// cross-app color identity; chrome flows through the shared ChartStyle + Y-floor-at-0 helpers.
+/// The Plan Cache tab, the Lite port of the Darling viewer's Plan Cache surface. The trend chart plots single-use vs multi-use
+/// plan-cache size (MB) over the window (the single-use bloat signal), and the summary strip shows total plans, oldest-plan age
+/// and a derived single-use bloat badge. Loads on tab activation via RefreshVisibleTabAsync. The two series use the shared
+/// <see cref="ChartPalette"/> keys ("SinglePagePlans" and "MultiPagePlans") the Dashboard uses, for cross-app color identity.
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -40,9 +37,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Loads the Plan Cache tab over the toolbar's settable window: the size trend and the (uncapped)
-    /// summary totals read concurrently, then the chart and summary strip render. The summary strip's
-    /// totals come from a dedicated uncapped aggregate, so "Total Plans" is exact.
+    /// Loads the Plan Cache tab over the toolbar's window: the size trend and the uncapped summary totals read concurrently, then
+    /// the chart and summary strip render. The uncapped aggregate makes "Total Plans" exact.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshPlanCacheAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
