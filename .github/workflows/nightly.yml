@@ -598,9 +598,9 @@ jobs:
     # Cold pg-runtime fetch + the fetched build + one shard of the live-PG suite. From numbers (#9015, #10394): the job runs
     # 5.5 to 7.9 minutes longer than the test step (6.7 on every leg of run 47227216511, 12-03). Those setup numbers were
     # measured when each leg restored and built Darling.Tests itself, so they are an upper bound for a leg that fetches the
-    # build from build-darling (#10404). 62 minutes is the 41-minute step plus that setup with 13 minutes to spare, and
+    # build from build-darling (#10404). 65 minutes is the 44-minute step plus that setup with 13 minutes to spare, and
     # still bounds a cluster that never comes up (pg_ctl -w).
-    timeout-minutes: 62
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -761,14 +761,16 @@ jobs:
       # #5587: the hang report build.yml's shards carry: `-longRunning 300` names a test that has run for 5 minutes,
       # and the runner output is teed to TestResults/darling-runner-<shard>.log and uploaded by the always() step
       # further down. The script's chunk loop fails the step when any chunk's runner fails.
-      # The step timeout is from numbers (#9015, #10394): on run 47227216511 (12-03, all green) the six legs ran this
-      # step for 18.5, 21.7, 24.5, 25.1, 26.1 and 28.2 minutes, and on run 47234508032 one leg passed every test and
-      # still hit the old 30-minute timeout. The suite has grown since the weights table was rebuilt (11-01). 28.2 is
-      # 69% of 41, under the 70% bar. #10394 rebuilds the weights to even the legs out again. The job's timeout is 62:
-      # the job runs 5.5 to 7.9 minutes longer than the step. A job timeout would cancel the job and leave the uploads
-      # pending; a step timeout fails only this step.
+      # The step timeout is from numbers (#9015, #10394, #11715): on run 50706885058 (12-21) the step ran 34.0, 28.3, 28.0,
+      # 24.6 and 23.2 minutes on five legs and shard 4 hit the old 41-minute timeout after its first chunk (32 minutes), and
+      # on run 50682234826 (12-20, all green) the six legs ran it 35.0, 33.0, 30.9, 27.4, 24.4 and 16.0 minutes. The suite had
+      # outgrown the weights table last rebuilt in #11715, which left the slowest leg 17 to 18% over the mean by the fitted model. The table
+      # is now the mean of those two runs: replayed on each run it leaves the six legs within 2% of each other, and packing one
+      # run with the table built from the other leaves the slowest leg 6 to 11% over the mean, about 30.7 minutes. 30.7 is 70%
+      # of 44, the bar. The job's timeout is 65: the job runs 5.5 to 7.9 minutes longer than the step. A job timeout would
+      # cancel the job and leave the uploads pending; a step timeout fails only this step.
       - name: Run Darling PG tests
-        timeout-minutes: 41
+        timeout-minutes: 44
         shell: pwsh
         env:
           DARLING_TEST_PG: "Host=127.0.0.1;Port=5541;Username=darling;Database=darling"
