@@ -12,9 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #8539: the collection bodies waiting for a fleet collection slot, each with the time it started waiting. A body enters
-/// before it waits on the fleet gate and leaves when the wait ends, with a slot or on a cancel. A due scheduled analysis
-/// pass reads how long the body that has waited longest has waited (<see cref="ScheduledAnalysisAdmission"/>).
+/// #8539: the collection bodies waiting for a fleet collection slot, each with the time it started waiting. A due scheduled
+/// analysis pass reads how long the longest-waiting body has waited (<see cref="ScheduledAnalysisAdmission"/>).
 /// </summary>
 internal sealed class FleetSlotWaiters
 {
