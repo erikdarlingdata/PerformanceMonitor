@@ -44,7 +44,7 @@
 
   The superuser is `darling` with trust auth: acceptable only on an ephemeral, loopback-only CI runner with throwaway
   data. The worker settings on 5541 are the product's own derivation (timescaledb.max_background_workers =
-  HypertableCount + 2 = 74, max_worker_processes = 3 + 74 + 8 = 85; #1888); CiClusterWorkerSizingTests keys on the
+  HypertableCount + 2 = 76, max_worker_processes = 3 + 76 + 8 = 87; #1888); CiClusterWorkerSizingTests keys on the
   literal `"$dataDir\postgresql.conf"` line below, so keep that variable name for the store cluster.
 #>
 param(
@@ -223,8 +223,8 @@ $global:LASTEXITCODE = 0
 Add-Content -Path "$dataDir\postgresql.conf" -Value "shared_preload_libraries = 'timescaledb,pg_stat_statements'"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "port = $storePort"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
-Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 74"
-Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 85"
+Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 76"
+Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 87"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
 # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
 Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"
