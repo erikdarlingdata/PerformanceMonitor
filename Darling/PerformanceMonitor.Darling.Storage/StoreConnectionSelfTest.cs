@@ -22,23 +22,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The layered store-connection self-test behind the Viewer's connect-failure "Run self-test"
-/// (#1954 bullet 3; bullets 1–2 — path provenance and the non-secret parse summary — shipped in
-/// #1966). A failed <c>NpgsqlConnection.Open</c> collapses five distinct failure layers into one
-/// generic error; this walks them separately — config parse, DNS, TCP, TLS + authentication,
-/// schema-version gate — and reports exactly which layer failed, so "firewall problem" is
-/// diagnosable by elimination (DNS passed, TCP did not) from the Viewer's own seat. The
-/// service-side <c>--test-connection</c> is the shape precedent; this is its store-facing twin.
+/// The layered store-connection self-test behind the Viewer's connect-failure "Run self-test" (#1954). A failed
+/// <c>NpgsqlConnection.Open</c> collapses five failure layers into one error. This walks them separately (config parse, DNS, TCP,
+/// TLS plus authentication, schema-version gate) and reports which one failed.
 ///
-/// <para>TLS and authentication share one network exchange (Npgsql negotiates SSL and then
-/// authenticates inside a single Open), so they are probed by one Open and attributed by
-/// exception shape — see <see cref="ClassifyOpenFailure"/>, which is pure and pinned by tests.
-/// Every layer failure is a RESULT, never a throw; layers after a failure report NotReached.</para>
+/// <para>TLS and authentication share one network exchange, so one Open probes both and <see cref="ClassifyOpenFailure"/>
+/// attributes the failure by exception shape. Every layer failure is a RESULT, never a throw. Layers after a failure report NotReached.</para>
 ///
-/// <para>Read-only by construction: the schema layer runs the same
-/// <c>SELECT COALESCE(MAX(version), 0) FROM darling_schema_version</c> read the migration applier
-/// uses (after the same session-scoped <c>SET search_path</c>), and never creates the version
-/// table or takes the migration advisory lock.</para>
+/// <para>Read-only: the schema layer runs the migration applier's <c>SELECT COALESCE(MAX(version), 0) FROM darling_schema_version</c>
+/// after the same session-scoped <c>SET search_path</c>, and never creates the version table or takes the migration advisory lock.</para>
 /// </summary>
 public static class StoreConnectionSelfTest
 {
@@ -77,11 +69,9 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// Runs the full ladder against <paramref name="connectionString"/>. Never converts a failure
-    /// into a throw (a malformed string is the config layer's failure); always returns all six
-    /// layers in probe order. The one exception is GENUINE caller cancellation, which propagates
-    /// as <see cref="OperationCanceledException"/> instead of being fabricated into a layer
-    /// verdict like "refused/unreachable" — cancelling the probe is not a network finding.
+    /// Runs the full ladder against <paramref name="connectionString"/> and returns all six layers in probe order. A failure is never a
+    /// throw (a malformed string is the config layer's failure). GENUINE caller cancellation propagates as
+    /// <see cref="OperationCanceledException"/>, because cancelling the probe is not a network finding.
     /// </summary>
     public static async Task<IReadOnlyList<LayerResult>> RunAsync(
         string connectionString, CancellationToken cancellationToken = default)
@@ -318,11 +308,9 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The schema layer's fallback when <c>darling_schema_version</c> is unreadable: report whether
-    /// this is a Darling store at all (via information_schema, readable by every role), and be honest
-    /// about what could not be checked. A viewer-role connection lands here by DESIGN (the version
-    /// table is owner-only), so "store detected, exact version unreadable by this role" is a Skipped,
-    /// not a Failed — the Viewer's startup shape-probe gate still covers real skew.
+    /// The schema layer's fallback when <c>darling_schema_version</c> is unreadable: report whether this is a Darling store at all
+    /// (via information_schema, readable by every role). A viewer-role connection lands here by design (the version table is
+    /// owner-only), so "store detected, exact version unreadable by this role" is Skipped, not Failed.
     /// </summary>
     private static async Task<LayerResult> ProbeStoreShapeAsync(
         string connectionString, string sqlState, Stopwatch stopwatch, CancellationToken cancellationToken)
@@ -370,14 +358,10 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// Attributes a failed <c>Open</c> to the TLS or the auth layer — pure so the table is pinned
-    /// by unit tests. Auth-layer shapes: the PostgreSQL authentication/authorization SQLSTATEs
-    /// (28P01 invalid password, 28000 invalid authorization, 3D000 unknown database — the server
-    /// only says so AFTER a successful handshake+auth exchange reaches it). TLS-layer shapes:
-    /// <see cref="AuthenticationException"/> anywhere in the chain (certificate validation,
-    /// protocol mismatch), or an Npgsql failure whose message names SSL/TLS/certificate. Anything
-    /// else unrecognized defaults to the TLS layer with the raw message, because it happened
-    /// between TCP (already proven) and authentication (never reported).
+    /// Attributes a failed <c>Open</c> to the TLS or the auth layer. Pure, so unit tests pin the table. Auth shapes: SQLSTATEs 28P01
+    /// (invalid password), 28000 (invalid authorization) and 3D000 (unknown database), which the server only sends after a successful
+    /// handshake. TLS shapes: <see cref="AuthenticationException"/> anywhere in the chain, or an Npgsql failure whose message names
+    /// SSL, TLS or certificate. Anything else defaults to TLS with the raw message, because it happened after TCP and before authentication.
     /// </summary>
     public static (string Layer, string Detail) ClassifyOpenFailure(Exception ex)
     {
@@ -415,9 +399,8 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The schema-gate verdict — pure. Equal versions pass; an older store says the SERVICE must
-    /// upgrade it (the viewer never migrates); a newer store says this viewer is the old half; and
-    /// 0 rows means the version table exists but has never been stamped.
+    /// The schema-gate verdict, pure. Equal versions pass, an older store says the SERVICE must upgrade it (the viewer never migrates),
+    /// a newer store says this viewer is the old half, and 0 rows means the version table was never stamped.
     /// </summary>
     public static (LayerOutcome Outcome, string Detail) EvaluateSchemaGate(int storeVersion, int viewerVersion, bool storeHasUnknownRungs = false)
     {
@@ -446,9 +429,8 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The operator-facing report: one line per layer plus a verdict line naming the first failed
-    /// layer (or "all layers passed"). Pure — the Viewer appends this to the failure overlay and
-    /// the log; tests pin it.
+    /// The operator-facing report: one line per layer plus a verdict line naming the first failed layer (or "all layers passed").
+    /// Pure. The Viewer appends it to the failure overlay and the log.
     /// </summary>
     public static string FormatReport(IReadOnlyList<LayerResult> results)
     {
@@ -477,11 +459,8 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
-    /// The TLS layer's result when Open SUCCEEDED (directly or by reaching authentication).
-    /// Honest about the negotiated modes: under Prefer/Allow a successful Open does not prove a
-    /// handshake happened — the server may simply not offer TLS — so those report Skipped with the
-    /// caveat rather than a hollow Passed. Require/VerifyCA/VerifyFull cannot succeed without the
-    /// handshake, so only those earn a Passed.
+    /// The TLS layer's result when Open SUCCEEDED. Under Prefer/Allow a successful Open does not prove a handshake happened (the server
+    /// may not offer TLS), so those report Skipped with the caveat. Only Require/VerifyCA/VerifyFull earn a Passed.
     /// </summary>
     private static LayerResult TlsPassResult(NpgsqlConnectionStringBuilder builder, bool sslDisabled, TimeSpan elapsed)
     {

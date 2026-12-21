@@ -18,22 +18,22 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// What the store login lacks, said once at start (#9698). A store whose login is not a superuser starts, logs "Postgres store ready" and
-/// then runs without three things: the continuous aggregates that need CREATE on <c>_timescaledb_internal</c>, the <c>pg_wal</c> size
-/// (<c>pg_ls_waldir()</c>) and the capture of the store's own log (<c>pg_ls_logdir()</c> and <c>pg_read_binary_file</c>). Each of those already
-/// logged its own warning in its own pass, one at a time and some of them every hour, so an operator saw a stream of unrelated failures and no
-/// single answer. This reads the login's privileges from the catalog, names every one that is missing together with the exact grant that fixes
-/// it for the real role name, and the caller logs that as one Warning per start. A login that holds every privilege, a superuser included, logs nothing.
+/// What the store login lacks, said once at start (#9698). A login that is not a superuser starts and then runs without the
+/// continuous aggregates that need CREATE on <c>_timescaledb_internal</c>, the <c>pg_wal</c> size (<c>pg_ls_waldir()</c>) and
+/// the store's own log capture (<c>pg_ls_logdir()</c> and <c>pg_read_binary_file</c>). Each logged its own warning in its own
+/// pass, some hourly. This reads the login's privileges from the catalog, names every missing one with the exact grant for the
+/// real role name, and the caller logs one Warning per start. A login that holds every privilege, a superuser included, logs
+/// nothing.
 ///
-/// <para><b>Only what is measured to matter.</b> The log capture is named only when the store writes log files (<c>logging_collector</c> is on):
-/// a store that keeps none has nothing for a grant to open. It asks for <c>pg_monitor</c> (which carries <c>pg_ls_logdir()</c>, <c>pg_ls_waldir()</c>
-/// and, through <c>pg_read_all_settings</c>, the <c>log_directory</c> setting the capture builds its path from) and an explicit EXECUTE on the
-/// three-argument <c>pg_read_binary_file</c>, the call the capture makes. A login granted EXECUTE on <c>pg_ls_logdir()</c> alone can list the folder
-/// and still fails at the setting, so listing counts only with both. No <c>pg_read_server_files</c>: PostgreSQL lets EXECUTE read any file under
-/// the data directory or an absolute <c>log_directory</c>. A relative <c>log_directory</c> that leads out of the data directory
-/// is refused without that role, which no privilege probe here can grant, and the capture's own warning names it. The aggregates are named only when a declared aggregate is absent from the
-/// catalog and the login cannot create in <c>_timescaledb_internal</c>: with the schema right missing but every aggregate built, nothing is degraded.
-/// Function grants are per database, so the line names the database the statements run in.</para>
+/// <para>Only what is measured to matter. The log capture is named only when <c>logging_collector</c> is on. It asks for
+/// <c>pg_monitor</c> (<c>pg_ls_logdir()</c>, <c>pg_ls_waldir()</c> and, through <c>pg_read_all_settings</c>, the
+/// <c>log_directory</c> setting the capture builds its path from) and an explicit EXECUTE on the three-argument
+/// <c>pg_read_binary_file</c>. EXECUTE on <c>pg_ls_logdir()</c> alone lists the folder and still fails at the setting. No
+/// <c>pg_read_server_files</c>: EXECUTE reads any file under the data directory or an absolute <c>log_directory</c>. A
+/// relative <c>log_directory</c> that leads out of the data directory is refused without that role, which no probe here can
+/// grant, and the capture's own warning names it. The aggregates are named only when a declared aggregate is absent and the
+/// login cannot create in <c>_timescaledb_internal</c>. Function grants are per database, so the line names the database the
+/// statements run in.</para>
 /// </summary>
 public static class StoreLoginReadiness
 {

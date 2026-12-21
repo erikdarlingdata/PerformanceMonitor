@@ -12,11 +12,10 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one copy of the Slack channel id shape (#7656): a route's bot channel (<c>slack_bot_channel</c>, V252) is stored as the channel's
-/// id, never its name, because names change and the bot posts by id. An id starts with <c>C</c> (a public or private channel) or <c>G</c>
-/// (a legacy private group), followed by capital letters and digits. Every writer of the column (the Viewer's route dialog, the MCP route
-/// tools, the web route form) refuses any other shape with <see cref="RefusalText"/>; the store functions hold the same rule. Blank is
-/// none and is always accepted.
+/// The one copy of the Slack channel id shape (#7656): a route's bot channel (<c>slack_bot_channel</c>, V252) is stored as the
+/// channel's id, never its name, because names change and the bot posts by id. An id starts with <c>C</c> (a public or private
+/// channel) or <c>G</c> (a legacy private group), followed by capital letters and digits. Every writer of the column (the Viewer's
+/// route dialog, the MCP route tools, the web route form) refuses any other shape with <see cref="RefusalText"/>. Blank is none.
 /// </summary>
 public static class SlackChannelId
 {

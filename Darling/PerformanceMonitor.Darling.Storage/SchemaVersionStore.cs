@@ -68,10 +68,10 @@ public static class SchemaVersionStore
     private const int MaxParametersPerInsert = 30_000;
 
     /// <summary>
-    /// The deadline of every statement the collector's schema writes run, and of <see cref="SchemaCaptureStateStore"/>'s (#2874: chosen,
-    /// not Npgsql's inherited 30 s). One database's write is one transaction of at most 10,000 objects and their children in multi-row
-    /// inserts; a measured baseline of 1,571 objects in 31 databases wrote in 4.4 s in all. 120 s, the per-database budget of the catalog
-    /// read that produced the rows, stays far above that work and still bounds a stalled store inside the pass.
+    /// The deadline of every statement the collector's schema writes run, and of <see cref="SchemaCaptureStateStore"/>'s (#2874).
+    /// One database's write is one transaction of at most 10,000 objects plus children in multi-row inserts, and a measured baseline
+    /// of 1,571 objects in 31 databases took 4.4 s in all. 120 s, the per-database budget of the catalog read, is far above that and
+    /// still bounds a stalled store inside the pass.
     /// </summary>
     public const int WriteCommandTimeoutSeconds = 120;
 

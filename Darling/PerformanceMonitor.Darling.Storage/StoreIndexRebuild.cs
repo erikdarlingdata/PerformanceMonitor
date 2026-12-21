@@ -21,48 +21,42 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11499: rebuilds the bloated indexes of the tables the hourly builders delete an hour from and insert it into again every tick. The store's
-/// maintenance never rebuilt an index, and an index on such a table grows to several times its fresh size because vacuum only makes the dead
-/// space reusable, so reads through it pay for pages that hold little.
+/// #11499: rebuilds the bloated indexes of the tables the hourly builders delete an hour from and insert it into again every tick.
+/// Vacuum only makes dead space reusable, so such an index grows to several times its fresh size and reads pay for pages that hold little.
 ///
-/// <para><b>The list is the tables whose writes churn an index, named here.</b> <see cref="Targets"/> holds the indexes of three kinds of
-/// table. The first kind is a table whose builder clears an hour and inserts it again: <c>QueryStatsHostHourly.DeleteHourSql</c>,
-/// <c>QueryHeatmapHourly.DeleteHourSql</c>, <c>PgIoStatsHourlyBuilder.DeleteHourSql</c>, and (#11499, field check) the Query Store clutter plan
-/// and slicer rollups that <c>QueryStoreClosedDayRollup</c> fills an hour at a time. The second kind is <c>query_store_plan_map</c>, which the plan
-/// fetch upserts into and the liveness touch updates: its primary key takes the non-HOT updates a full page forces, and the prune's deletes. The
-/// third kind is <c>plan_regression_daily</c>, partitioned by day since V360, whose builder deletes and inserts whole days. Only an index the writes
-/// churn is listed: a table's other indexes are on it only when the same writes bloat them. The list is not discovered at run time, so a table
-/// nobody listed is never rebuilt by this pass. The hourly host rollup's hash index is not on it: V322 drops it.</para>
+/// <para><b>The list is named, not discovered.</b> <see cref="Targets"/> holds the indexes of three kinds of table: those whose builder
+/// clears an hour and inserts it again (<c>QueryStatsHostHourly.DeleteHourSql</c>, <c>QueryHeatmapHourly.DeleteHourSql</c>,
+/// <c>PgIoStatsHourlyBuilder.DeleteHourSql</c>, and the Query Store clutter plan and slicer rollups <c>QueryStoreClosedDayRollup</c> fills),
+/// <c>query_store_plan_map</c> (plan-fetch upserts and liveness-touch updates), and <c>plan_regression_daily</c> (partitioned by day
+/// since V360, builder deletes and inserts whole days). Only indexes the writes churn are listed, and a table nobody listed is never
+/// rebuilt. The hourly host rollup's hash index is not on it: V322 drops it.</para>
 ///
-/// <para><b>A partitioned target</b> names the parent index (<c>ux_plan_regression_daily</c>). <c>REINDEX CONCURRENTLY</c> refuses a partitioned
-/// index and the estimate reads plain indexes only, so each pass resolves the parent's leaf indexes (<c>pg_partition_tree</c>, leaves only: the
-/// day partitions, the DEFAULT partition and the legacy table while it is attached) and treats each as a listed index of its own, with a name
-/// made per partition. The parent is never sent to <c>REINDEX</c>. A leaf the hourly retention drops between the resolve and its rebuild is logged
-/// and skipped, and is not a failure. Retention's drop waits at most its own lock timeout behind a rebuild of that leaf and retries on its next pass.</para>
+/// <para><b>A partitioned target</b> names the parent index (<c>ux_plan_regression_daily</c>). <c>REINDEX CONCURRENTLY</c> refuses a
+/// partitioned index and the estimate reads plain indexes only, so each pass resolves the parent's leaf indexes
+/// (<c>pg_partition_tree</c>: the day partitions, the DEFAULT partition and the legacy table while attached) and treats each as a listed
+/// index. The parent is never sent to <c>REINDEX</c>. A leaf retention drops between resolve and rebuild is logged and skipped.
+/// Retention's drop waits at most its own lock timeout behind a rebuild of that leaf and retries on its next pass.</para>
 ///
-/// <para><b>The size test is the store's own estimate.</b> The same extension-free statement the store table health read splices
-/// (<see cref="PgIndexBloatCollector.BuildQueryText"/>), cut to the listed indexes. An index is rebuilt when the estimate says at least
+/// <para><b>The size test</b> is the store table health read's extension-free estimate
+/// (<see cref="PgIndexBloatCollector.BuildQueryText"/>) cut to the listed indexes. An index is rebuilt when the estimate says at least
 /// <see cref="RebuildThresholdBytes"/> would come back.</para>
 ///
-/// <para><b>How.</b> One index at a time, <c>REINDEX INDEX CONCURRENTLY</c>, bounded only by <see cref="RebuildCommandTimeoutSeconds"/>. It takes
-/// a lock that does not block the builders' writes, and it waits out older transactions before and after its build. A <c>lock_timeout</c> covers
-/// those waits too: a short one fails the statement after the whole new index is built, and on a store that always has a transaction a few seconds
-/// old it never swaps, so none is set. The statement cannot run in a transaction block, so it is its own command on its own implicit transaction.
-/// A build that fails or times out leaves an invalid index whose name ends in <c>_ccnew</c>, or, when it fails after the swap, the original index
-/// as <c>_ccold</c>. The next pass drops either first (<c>DROP INDEX CONCURRENTLY</c>), and the old index serves reads throughout.</para>
+/// <para><b>How.</b> One index at a time with <c>REINDEX INDEX CONCURRENTLY</c>, bounded only by <see cref="RebuildCommandTimeoutSeconds"/>.
+/// It waits out older transactions before and after its build, and a <c>lock_timeout</c> covers those waits too: a short one fails the
+/// statement after the whole new index is built and on a store that always has a transaction a few seconds old it never swaps, so none
+/// is set. It cannot run in a transaction block. A failed or timed-out build leaves an invalid index ending <c>_ccnew</c>, or, when it
+/// fails after the swap, the original as <c>_ccold</c>. The next pass drops either first (<c>DROP INDEX CONCURRENTLY</c>).</para>
 ///
-/// <para><b>A hypertable is skipped.</b> TimescaleDB does not take <c>CONCURRENTLY</c> on a hypertable's own index. None of the listed tables is a
-/// hypertable (the host rollup's is asserted by its live test), so there is no chunk path: a listed table that became one is left alone and logged.</para>
+/// <para><b>A hypertable is skipped.</b> TimescaleDB does not take <c>CONCURRENTLY</c> on a hypertable's own index. None of the listed
+/// tables is one (the host rollup's is asserted by its live test), so a listed table that became one is left alone and logged.</para>
 ///
-/// <para><b>What else writes a listed table.</b> The INSERT, UPDATE and DELETE of the builders, the plan fetch and the prunes do not conflict with
-/// <c>REINDEX CONCURRENTLY</c>. VACUUM, ANALYZE, <c>CREATE INDEX CONCURRENTLY</c> and another rebuild of the table do. The closed-day rollup's VACUUM of
-/// the slicer table and every builder run inside the same hourly store-maintenance tick, ahead of this pass, and no ANALYZE of a table in
-/// <see cref="Targets"/> exists. The one-time background builds in <see cref="QueryStoreBackgroundIndexes.All"/> run outside the tick: while one
-/// builds an index on a listed table, a rebuild of that table waits for it. Autovacuum gives way to the lock request, as it does to any
-/// conflicting one.</para>
+/// <para><b>Lock conflicts.</b> The builders' INSERT, UPDATE and DELETE, the plan fetch and the prunes do not conflict with
+/// <c>REINDEX CONCURRENTLY</c>. VACUUM, ANALYZE, <c>CREATE INDEX CONCURRENTLY</c> and another rebuild of the table do. The closed-day
+/// rollup's VACUUM and every builder run in the same hourly tick ahead of this pass, and no ANALYZE of a <see cref="Targets"/> table
+/// exists. A one-time build in <see cref="QueryStoreBackgroundIndexes.All"/> runs outside the tick, and a rebuild of that table waits
+/// for it. Autovacuum gives way to the lock request.</para>
 ///
-/// <para><b>The step's detail</b> is <see cref="Result.Detail"/>: each rebuilt index with its bytes before and after, each leftover dropped and each
-/// failure, cut to a length the step row keeps whole (<see cref="DetailBudget"/>).</para>
+/// <para><b>The step's detail</b> is <see cref="Result.Detail"/>, cut to a length the step row keeps whole (<see cref="DetailBudget"/>).</para>
 /// </summary>
 public static class StoreIndexRebuild
 {
@@ -162,9 +156,8 @@ LIMIT 500;";
         new(@"\s*\(\+\d+ more\)$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// #11499: what each index weighed right after its latest recorded rebuild, read from the step details newest first (the first row that names an
-    /// index wins). A rebuild that <see cref="DetailBudget"/> cut from its detail leaves the floor of the newest older row that names the index. An index
-    /// that none of the read rows names has no entry.
+    /// #11499: what each index weighed right after its latest recorded rebuild, read from the step details newest first (the first row
+    /// naming an index wins). A rebuild that <see cref="DetailBudget"/> cut leaves the floor of the newest older row naming the index.
     /// </summary>
     internal static IReadOnlyDictionary<string, long> ParseFloors(IEnumerable<string> detailsNewestFirst)
     {
@@ -196,9 +189,9 @@ LIMIT 500;";
     }
 
     /// <summary>
-    /// #11499: whether an index the estimate says would return <paramref name="thresholdBytes"/> is rebuilt. The size a rebuild left is the least the index
-    /// can weigh, so an index the rebuild could not shrink further is left until it has grown past that floor by the threshold. No recorded floor, or an
-    /// index now under it (dropped and created again under the same name), keeps the estimate's answer.
+    /// #11499: whether an index the estimate says would return <paramref name="thresholdBytes"/> is rebuilt. The size a rebuild left is
+    /// the least the index can weigh, so one that could not shrink further waits until it grows past that floor by the threshold. No
+    /// recorded floor, or an index under it (dropped and created again), keeps the estimate's answer.
     /// </summary>
     internal static bool GrewPastFloor(long indexBytes, long? floorBytes, long thresholdBytes) =>
         floorBytes is null || indexBytes < floorBytes.Value || indexBytes - floorBytes.Value >= thresholdBytes;
@@ -219,9 +212,9 @@ LIMIT 500;";
     }
 
     /// <summary>
-    /// One pass: drops what a failed build left, then rebuilds each listed index that clears <paramref name="thresholdBytes"/>, one at a time.
-    /// An index the step's last recorded rebuild left at a size it has not grown past by the threshold is skipped (#11499). It is read from the step's
-    /// stored detail, so it survives a restart. Never throws for a failed rebuild: that is logged and counted, and the pass goes on to the next index.
+    /// One pass: drops what a failed build left, then rebuilds each listed index that clears <paramref name="thresholdBytes"/>. An index
+    /// the last recorded rebuild left at a size it has not grown past by the threshold is skipped (#11499), read from the step's stored
+    /// detail so it survives a restart. A failed rebuild is logged and counted, and the pass goes on.
     /// </summary>
     public static async Task<Result> RunAsync(
         NpgsqlDataSource dataSource, ILogger logger, long thresholdBytes, CancellationToken cancellationToken,
@@ -311,7 +304,7 @@ LIMIT 500;";
     }
 
     /// <summary>
-    /// The step's detail: failures first, then the leftovers dropped, then the rebuilt indexes with bytes before and after, as
+    /// The step's detail: failures, then leftovers dropped, then rebuilt indexes with bytes before and after, as
     /// <c>failed a, b; dropped c; rebuilt d 100-&gt;40</c>. An item that would pass <see cref="DetailBudget"/> is left out and the
     /// section ends with how many were. Null when the pass did nothing.
     /// </summary>
