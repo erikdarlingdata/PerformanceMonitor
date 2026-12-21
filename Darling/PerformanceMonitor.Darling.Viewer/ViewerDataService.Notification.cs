@@ -14,25 +14,18 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane writes to <c>config.config_notification</c> — the single-row (id=1) desired
-/// state for SMTP + Teams/Slack alert delivery the Stage-1 <c>StoreConfigProvider</c> reads and hot-swaps into
-/// the running service's <c>SmtpConfig</c>/<c>WebhooksConfig</c>. This is the Stage-3b rewire that replaces the
-/// severed viewer-local SMTP/webhook block (formerly <see cref="ViewerAppSettings"/> + Windows Credential
-/// Manager): saving the Settings window's Email + Teams/Slack sections now drives the running service's
-/// delivery.
+/// The viewer's writes to <c>config.config_notification</c>, the single-row (id=1) desired state for SMTP and Teams/Slack
+/// alert delivery that <c>StoreConfigProvider</c> hot-swaps into the service's <c>SmtpConfig</c> and <c>WebhooksConfig</c>.
 ///
-/// <para>Same discipline as the other write partials: public-const SQL (Darling.Tests pin the dialect +
-/// column parity with <c>StoreConfigProvider.ReadNotificationAsync</c>), bound <c>$N</c> parameters, routed
-/// through <see cref="ExecuteWriteAsync"/> so a read-only seat degrades to <see cref="ViewerReadOnlyException"/>.
-/// The single global row is <c>id = 1</c>; <c>modified_at</c> is server-side naive-UTC.</para>
+/// <para>SQL is public-const (Darling.Tests pin column parity with <c>StoreConfigProvider.ReadNotificationAsync</c>) with
+/// bound <c>$N</c> parameters. Writes go through <see cref="ExecuteWriteAsync"/>, so a read-only seat gets
+/// <see cref="ViewerReadOnlyException"/>. <c>modified_at</c> is server-side naive UTC.</para>
 ///
-/// <para><b>The SMTP secret.</b> <c>smtp_encrypted_password</c> is NEVER plaintext in Postgres — the viewer seals
-/// it to the service's published key (<see cref="ViewerPasswordSealer.SealSmtp"/>) for the host, port, SSL flag and
-/// user name it is written with, and the service's <c>DarlingAlertSettings.GetSmtpPassword</c> opens it for those same
-/// four values (#5366). A value saved before passwords were sealed is kept as it is until a new password is typed. The webhook URLs
-/// carry as plain text in <c>teams_url</c>/<c>slack_url</c> exactly as darling.json holds them (the service
-/// treats a channel as enabled by a non-empty URL — so a disabled channel writes an EMPTY url, matching the
-/// service's <c>TeamsWebhookEnabled =&gt; !IsNullOrWhiteSpace(TeamsUrl)</c> derivation).</para>
+/// <para><c>smtp_encrypted_password</c> is never plaintext: the viewer seals it to the service's key
+/// (<see cref="ViewerPasswordSealer.SealSmtp"/>) for the host, port, SSL flag and user name it is written with, and
+/// <c>DarlingAlertSettings.GetSmtpPassword</c> opens it for those same four values (#5366). A value saved before sealing is
+/// kept until a new password is typed. Webhook URLs are plain text in <c>teams_url</c> and <c>slack_url</c> as in
+/// darling.json. The service treats a non-empty URL as an enabled channel, so a disabled channel writes an empty URL.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -135,11 +128,11 @@ ON CONFLICT (id) DO UPDATE SET
     }
 
     /// <summary>
-    /// The Settings save (#5998): reads the settings row's signing key state and the routes that hold a key, hands them to
-    /// <paramref name="refuseWhenKeysWouldBreak"/> (a sentence refuses the save), and writes the row, all in one transaction. The
-    /// two reads take their rows' locks (<c>FOR UPDATE</c>), so a Generate in another viewer waits for this save and then finds
-    /// the URL changed and is refused, instead of landing between the check and the write and leaving a key tied to the old URL.
-    /// A read-only seat can not read the key columns, so it skips the check and fails on the write as before.
+    /// The Settings save (#5998): reads the signing key state and the routes holding a key, hands them to
+    /// <paramref name="refuseWhenKeysWouldBreak"/> (a returned sentence refuses the save), and writes the row, in one
+    /// transaction. The two reads take <c>FOR UPDATE</c> locks, so a Generate in another viewer waits, then finds the URL
+    /// changed and is refused, instead of leaving a key tied to the old URL. A read-only seat cannot read the key columns, so
+    /// it skips the check and fails on the write.
     /// </summary>
     public async Task UpsertNotificationCheckingSigningKeysAsync(
         NotificationRow row, Func<ViewerSigningKeyState?, System.Collections.Generic.IReadOnlyList<int>, string?> refuseWhenKeysWouldBreak,
@@ -258,13 +251,10 @@ ON CONFLICT (id) DO UPDATE SET
     };
 
     /// <summary>
-    /// Reads a <see cref="NotificationRow"/> from the secret-free projection
-    /// (<see cref="NotificationSelectNoSecretSql"/>) a read-only <c>viewer</c> seat uses (D7): identical to
-    /// <see cref="ReadNotificationRow"/> but the seven carved secret columns (<c>smtp_username</c>,
-    /// <c>smtp_encrypted_password</c>, <c>teams_url</c>, <c>slack_url</c>, <c>generic_url</c>,
-    /// <c>generic_headers</c>, <c>pagerduty_routing_key</c>) are not selected, so they stay null/empty and
-    /// every column after each shifts ordinal. The viewer can't author those secrets on a read-only seat
-    /// anyway, so the empty values are harmless — the non-secret fields still prefill.
+    /// Reads a <see cref="NotificationRow"/> from the secret-free projection (<see cref="NotificationSelectNoSecretSql"/>) a
+    /// read-only <c>viewer</c> seat uses. The seven carved secret columns (<c>smtp_username</c>, <c>smtp_encrypted_password</c>,
+    /// <c>teams_url</c>, <c>slack_url</c>, <c>generic_url</c>, <c>generic_headers</c>, <c>pagerduty_routing_key</c>) are not
+    /// selected, so they stay null or empty and later ordinals shift.
     /// </summary>
     private static NotificationRow ReadNotificationRowNoSecret(NpgsqlDataReader reader) => new()
     {
@@ -298,12 +288,10 @@ ON CONFLICT (id) DO UPDATE SET
 }
 
 /// <summary>
-/// A <c>config.config_notification</c> row (the single id=1 global row) as the viewer authors + reads it —
-/// the desired-state twin of the service's <c>SmtpConfig</c> + <c>WebhooksConfig</c>. There is no per-channel
-/// "enabled" column (the service derives enablement from non-empty fields: SMTP from host+from+to, a webhook
-/// from its URL); the Settings window maps its enable toggles onto that by clearing the channel's fields when
-/// unchecked. <see cref="SmtpEncryptedPassword"/> is a sealed value (or one saved before sealing), never plaintext. Defaults
-/// mirror the V17 DDL so <see cref="Defaults"/> equals a freshly-seeded row.
+/// A <c>config.config_notification</c> row (the single id=1 global row) as the viewer authors and reads it. There is no
+/// per-channel "enabled" column: the service derives enablement from non-empty fields (SMTP from host, from and to, a
+/// webhook from its URL), so the Settings window clears a channel's fields when unchecked.
+/// <see cref="SmtpEncryptedPassword"/> is sealed (or saved before sealing), never plaintext. Defaults mirror the V17 DDL.
 /// </summary>
 public sealed class NotificationRow
 {
