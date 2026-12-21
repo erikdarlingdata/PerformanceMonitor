@@ -370,14 +370,33 @@ internal static class McpHelpers
 
         if (resolved < 2 * hoursBack)
         {
-            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so only a smaller hours_back is advised. */
+            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so the advice is an hours_back that fits the baseline sent or the cap. */
             var advice = 2 * hoursBack > MaxHoursBack
-                ? $"baseline_hours_back is limited to {MaxHoursBack}, so hours_back can be at most {MaxHoursBack / 2}. Pass hours_back as {MaxHoursBack / 2} or less."
+                ? SmallerHoursBackAdvice(resolved)
                 : $"Pass a baseline_hours_back of at least {2 * hoursBack}, or a smaller hours_back.";
             return Refusal("baseline_hours_back", $"The comparison window (the last {CountText.Plural(hoursBack, "hour")}) and the baseline window (hours {resolved} to {resolved - hoursBack} back) would overlap: baseline_hours_back {resolved} is below 2 x hours_back ({2 * hoursBack}). {advice}");
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The advice of an overlap refusal whose hours_back is past half the limit: each route is an hours_back with the baseline it goes with,
+    /// so the next call is accepted as sent. The caller's own baseline gives <c>baseline / 2</c> (when that is at least 1), the limit gives half of it.
+    /// </summary>
+    private static string SmallerHoursBackAdvice(int baselineHoursBack)
+    {
+        var atMost = MaxHoursBack / 2;
+        var limit = $"baseline_hours_back is limited to {MaxHoursBack}, so hours_back can be at most {atMost}.";
+        if (baselineHoursBack >= MaxHoursBack)
+        {
+            return $"{limit} Pass hours_back as {atMost} or less.";
+        }
+
+        var withThisBaseline = baselineHoursBack / 2;
+        return withThisBaseline >= 1
+            ? $"{limit} Pass hours_back as {withThisBaseline} or less with this baseline_hours_back, or hours_back as {atMost} or less with baseline_hours_back {MaxHoursBack}."
+            : $"{limit} Pass hours_back as {atMost} or less with baseline_hours_back {MaxHoursBack}.";
     }
 
     /// <summary>
