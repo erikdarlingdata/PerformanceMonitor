@@ -294,8 +294,12 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
     private readonly record struct Watermark(long Rows, long? MaxCollectionId);
 
-    /// <summary>The watermark each store's builder saw per server when it last found nothing left to build in the old days.</summary>
-    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, Watermark>> s_marks = new();
+    /// <summary>A server's old-days watermark at its last pass and the old days that pass found due and left unbuilt (#12516). While the watermark
+    /// holds, the due scan reads only the recent days and takes those days as due, so a backfill does not rescan from the floor.</summary>
+    private sealed record Resume(Watermark Mark, List<DateTime> UnbuiltDays);
+
+    /// <summary>The resume point each store's builder keeps per server.</summary>
+    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, Resume>> s_marks = new();
 
     /* The old days by the day key the due scan uses (#12459): a late row of an old day, collected inside the recent days, moves the
        watermark, so the next pass rebuilds that day. A collection_time bound would not count it. */
@@ -383,23 +387,19 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         }
 
-        /* Each server's old days are fingerprinted only when their watermark moved since the last pass that finished them. */
+        /* Each server's old days are fingerprinted only when their watermark moved since its last pass. */
         var due = new List<(int ServerId, DateTime Day)>();
-        var oldScanned = new Dictionary<int, Watermark>();
+        var marksRead = new Dictionary<int, Watermark>();
         foreach (var serverId in serverIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var mark = holds.Run("watermark", connection => ReadWatermark(connection, serverId, floor, recentFrom));
-            var rescanOld = !marks.TryGetValue(serverId, out var last) || last != mark;
-            foreach (var day in holds.Run("due scan", connection => ReadDueDays(connection, serverId, rescanOld ? floor : recentFrom, today)))
-            {
-                due.Add((serverId, day));
-            }
-
-            if (rescanOld)
-            {
-                oldScanned[serverId] = mark;
-            }
+            marks.TryGetValue(serverId, out var last);
+            var resume = last is not null && last.Mark == mark ? last : null;
+            var found = holds.Run("due scan", connection => ReadDueDays(connection, serverId, resume is null ? floor : recentFrom, today));
+            var days = resume is null ? found : found.Concat(resume.UnbuiltDays.Where(d => d >= floor)).Distinct().ToList();
+            due.AddRange(days.Select(day => (serverId, day)));
+            marksRead[serverId] = mark;
         }
 
         var built = 0;
@@ -439,16 +439,9 @@ AND   c.day < CAST($3 AS DATE)";
             }
         }
 
-        foreach (var (serverId, mark) in oldScanned)
+        foreach (var (serverId, mark) in marksRead)
         {
-            if (due.All(d => d.ServerId != serverId || settled.Contains(d)))
-            {
-                marks[serverId] = mark;
-            }
-            else
-            {
-                marks.TryRemove(serverId, out _);
-            }
+            marks[serverId] = new Resume(mark, due.Where(d => d.ServerId == serverId && d.Day < recentFrom && !settled.Contains(d)).Select(d => d.Day).ToList());
         }
 
         if (settled.Count > 0)
@@ -471,18 +464,24 @@ AND   c.day < CAST($3 AS DATE)";
     }
 
     /// <summary>
-    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
-    /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
-    /// fingerprint, else the day stays unbuilt (false) and a day stopped part way has no row, so it is read from its rows.
+    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495, #12516): clear the day and fingerprint its rows,
+    /// check it can be summed, the statements, the modules, the texts, and last the catalog row. The row is written only if the rows still
+    /// match the first slice's fingerprint, else the day stays unbuilt (false) and a day stopped part way has no row, so it is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {
         var dayEnd = dayStart.AddDays(1);
-        var usable = false;
         var fingerprint = "";
         holds.Run("day prepare", connection =>
         {
-            (usable, fingerprint) = PrepareDay(connection, serverId, dayStart, dayEnd);
+            fingerprint = PrepareDay(connection, serverId, dayStart, dayEnd);
+            return 0;
+        });
+
+        var usable = false;
+        holds.Run("day checks", connection =>
+        {
+            usable = CanBeSummed(connection, serverId, dayStart, dayEnd);
             return 0;
         });
 
@@ -520,8 +519,8 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         });
 
-    /// <summary>The first slice of a day: clears what the day held, tells whether its rows can be summed, and fingerprints them.</summary>
-    private static (bool Usable, string Fingerprint) PrepareDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
+    /// <summary>The first slice of a day: clears what the day held and fingerprints its rows.</summary>
+    private static string PrepareDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         InTransaction(connection, () =>
         {
             foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
@@ -529,7 +528,13 @@ AND   c.day < CAST($3 AS DATE)";
                 Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
             }
 
-            var straddle = Scalar(connection, @"
+            return ScalarText(connection, FingerprintTextSql, serverId, dayStart, dayEnd);
+        });
+
+    /// <summary>The second slice of a day: tells whether its rows can be summed. The catalog slice's fingerprint check catches a change to the day's own rows since the first slice.</summary>
+    private static bool CanBeSummed(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd)
+    {
+        var straddle = Scalar(connection, @"
 SELECT count(*) FROM
 (
     SELECT 1
@@ -542,11 +547,10 @@ SELECT count(*) FROM
     AND    bool_or(COALESCE(interval_start_time_utc, collection_time) >= $2 AND COALESCE(interval_start_time_utc, collection_time) < $3)
 )", serverId, dayStart, dayEnd);
 
-            /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
-            var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
-            var usable = straddle == 0 && nullStarts == 0;
-            return (usable, ScalarText(connection, FingerprintTextSql, serverId, dayStart, dayEnd));
-        });
+        /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
+        var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
+        return straddle == 0 && nullStarts == 0;
+    }
 
     private static void InsertStatements(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         Execute(connection, @"
