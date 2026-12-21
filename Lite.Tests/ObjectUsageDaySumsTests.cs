@@ -481,4 +481,100 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal(Canon(scannedExecutions), Canon(executions));
         Assert.Equal(Canon(scannedReferences), Canon(references));
     }
+
+    private static long CountOf(DuckDBConnection connection, string sql, params object[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        }
+
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A day with a statement of its own text, a statement of a text every day shares, and a module.</summary>
+    private void SeedRetentionDay(DuckDBConnection c, DateTime day, string ownText)
+    {
+        var at = day.AddHours(3);
+        Snapshot(c, at, at, "Sales", 1, 1, 5, "Adhoc", ownText, viaDimension: false);
+        Snapshot(c, at, at, "Sales", 2, 2, 4, "Adhoc", "select 1 from dbo.Shared", viaDimension: false);
+        Snapshot(c, at, at, "Sales", 3, 3, 6, "dbo.SomeProc", "exec dbo.SomeProc", viaDimension: false);
+    }
+
+    /// <summary>How many rows each of a day's four sums tables holds: catalog, statements, modules, texts.</summary>
+    private static long[] SumsRowsOf(DuckDBConnection c, DateTime day) =>
+        ObjectUsageDaySums.AllTables
+            .Where(table => table != ObjectUsageDaySums.TextDimTable)
+            .Select(table => CountOf(c, $"SELECT count(*) FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day))
+            .ToArray();
+
+    private static long TextRowsOf(DuckDBConnection c, string text) =>
+        CountOf(c, $"SELECT count(*) FROM {ObjectUsageDaySums.TextDimTable} WHERE query_text = $1", text);
+
+    [Fact]
+    public async Task ADayThatLeavesTheArchiveRetention_LeavesTheSumsAndItsTexts_AndADayInsideItStays()
+    {
+        await InitStoreAsync();
+        var older = _today.AddDays(-10);
+        var newer = _today.AddDays(-2);
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedRetentionDay(c, older, "select 1 from dbo.OlderOnly");
+            SeedRetentionDay(c, newer, "select 1 from dbo.NewerOnly");
+        }
+
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+        /* A pass whose archive cutoff falls between the two days. */
+        var later = _today.AddDays(-6).AddMonths(RetentionService.ArchiveRetentionMonths).AddHours(12);
+        var cutoff = RetentionService.ArchiveCutoff(later);
+        Assert.True(older < cutoff && cutoff <= newer, "the later pass must put its cutoff between the two days");
+
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Assert.All(SumsRowsOf(c, older), n => Assert.True(n > 0, "the older day must be built before the prune"));
+            Assert.All(SumsRowsOf(c, newer), n => Assert.True(n > 0, "the newer day must be built before the prune"));
+            Assert.Equal(1L, TextRowsOf(c, "select 1 from dbo.OlderOnly"));
+
+            ObjectUsageDaySums.Prune(c, later);
+
+            Assert.All(SumsRowsOf(c, older), n => Assert.Equal(0L, n));
+            Assert.All(SumsRowsOf(c, newer), n => Assert.True(n > 0, "the day inside the retention keeps its sums"));
+            Assert.Equal(0L, TextRowsOf(c, "select 1 from dbo.OlderOnly"));
+            Assert.Equal(1L, TextRowsOf(c, "select 1 from dbo.NewerOnly"));
+            Assert.Equal(1L, TextRowsOf(c, "select 1 from dbo.Shared"));
+        }
+    }
+
+    [Fact]
+    public async Task ADayOlderThanTheArchiveRetention_IsNotBuilt_AndADayInsideItIs()
+    {
+        await InitStoreAsync();
+        var tooOld = _today.AddMonths(-RetentionService.ArchiveRetentionMonths).AddDays(-3);
+        var inside = _today.AddDays(-2);
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedRetentionDay(c, tooOld, "select 1 from dbo.TooOld");
+            SeedRetentionDay(c, inside, "select 1 from dbo.Inside");
+        }
+
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Assert.All(SumsRowsOf(c, tooOld), n => Assert.Equal(0L, n));
+            Assert.All(SumsRowsOf(c, inside), n => Assert.True(n > 0, "the day inside the retention is built"));
+            Assert.Equal(0L, TextRowsOf(c, "select 1 from dbo.TooOld"));
+        }
+    }
 }

@@ -17,16 +17,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging;
+using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Database;
 
-/// <summary>
-/// Per-day sums for the statement and executions reads of <c>get_object_usage</c> (#12402). A read takes a day's sums only when the day is
-/// whole inside the window and its catalog fingerprint equals the one measured over its rows now, and reads every other day from the rows.
-/// A day with an interval whose snapshots sit on two days, or with a row that has no interval start, is cataloged unusable, and so is a day
-/// whose build fails. A read also keeps out every day that holds a row of an interval with a snapshot that has no interval start. The sums
-/// are built from the archive union view into store tables.
-/// </summary>
+/// <summary>Per-day sums for the statement and executions reads of <c>get_object_usage</c> (#12402). A read takes a day's sums only when the day is whole
+/// inside the window and its catalog fingerprint equals the one measured over its rows now, and reads every other day from the rows: a day
+/// cataloged unusable (an interval on two days, a row with no interval start, a failed build) or tied to such a row's interval.</summary>
 internal static class ObjectUsageDaySums
 {
     /// <summary>The newest-row fingerprint of each built day.</summary>
@@ -45,46 +42,42 @@ internal static class ObjectUsageDaySums
         "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_name IN ("
         + string.Join(", ", AllTables.Select(t => "'" + t + "'")) + ")";
 
-    /// <summary>How many days back the builder looks for days to build.</summary>
-    internal const int BuildDaysBack = 120;
-
-    /// <summary>Days kept in the sums tables, past the longest window a read takes.</summary>
-    internal const int KeepDays = 400;
+    /// <summary>The first day the sums keep at <paramref name="nowUtc"/>: the archive cutoff (<see cref="RetentionService.ArchiveCutoff"/>) rounded up
+    /// to a whole day, so a day leaves the sums and their texts when its archive file is deleted (#12402).</summary>
+    internal static DateTime FirstKeptDay(DateTime nowUtc)
+    {
+        var cutoff = RetentionService.ArchiveCutoff(nowUtc);
+        return DateTime.SpecifyKind(cutoff == cutoff.Date ? cutoff : cutoff.Date.AddDays(1), DateTimeKind.Unspecified);
+    }
 
     /// <summary>A window with more raw-read days than this reads every row instead.</summary>
     internal const int MaxResidualDays = 14;
 
-    /// <summary>
-    /// Days back from today the builder re-fingerprints every pass. Older days are re-fingerprinted when their row count or newest collection
-    /// id moved since the last pass (an import, a repair or an archive change), so an idle store is not rescanned.
-    /// </summary>
+    /// <summary>Days back from today the builder re-fingerprints every pass. Older days are re-fingerprinted only when their row count or newest
+    /// collection id moved since the last pass, so an idle store is not rescanned.</summary>
     internal const int RecentDays = 3;
 
-    /// <summary>The longest single read-lock hold the builder has taken in this process, and the latest one. For the timing harness.</summary>
-    internal static TimeSpan LongestHold { get; private set; }
+    private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body) => Held(duckDb, body, out _);
 
-    internal static TimeSpan LastHold { get; private set; }
-
-    /// <summary>Runs <paramref name="body"/> on a new connection under one read-lock hold and records how long the hold lasted.</summary>
-    private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body)
+    /// <summary>Runs <paramref name="body"/> on a new connection under one read-lock hold and returns how long the hold lasted.</summary>
+    private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body, out TimeSpan hold)
     {
         using (duckDb.AcquireReadLock())
         {
+            T result;
             var held = Stopwatch.StartNew();
             try
             {
                 using var connection = duckDb.CreateConnection();
                 connection.Open();
-                return body(connection);
+                result = body(connection);
             }
             finally
             {
-                LastHold = held.Elapsed;
-                if (LastHold > LongestHold)
-                {
-                    LongestHold = LastHold;
-                }
+                hold = held.Elapsed;
             }
+
+            return result;
         }
     }
 
@@ -199,12 +192,9 @@ LEFT JOIN object_usage_day_catalog AS k
   AND k.max_ct = c.max_ct
 ORDER BY c.day";
 
-    /// <summary>
-    /// The days of a window that hold a row sharing the dedup key (the seven columns the reads group on) with a row of the window that has
-    /// no interval start. Such a row sits on the day its collection time gives, so its interval's other snapshots can sit on another day
-    /// whatever the distance, and a summed day holding one of them would count the interval twice. Run when <see cref="PlanSql"/> finds a
-    /// row with no start. $1 server_id, $2 the window start.
-    /// </summary>
+    /// <summary>The days of a window holding a row that shares the dedup key (the seven columns the reads group on) with a row that has no interval
+    /// start: its interval's other snapshots can sit on any day, so a summed day would count it twice. Run when <see cref="PlanSql"/> finds a
+    /// row with no start. $1 server_id, $2 the window start.</summary>
     internal const string TiedDaysSql = @"
 WITH starless AS
 (
@@ -328,7 +318,7 @@ AND   c.day < CAST($3 AS DATE)";
     private static int Build(DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var today = nowUtc.Date;
-        var floor = DateTime.SpecifyKind(today.AddDays(-BuildDaysBack), DateTimeKind.Unspecified);
+        var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
         var marks = s_marks.GetOrCreateValue(duckDb);
 
@@ -362,8 +352,8 @@ AND   c.day < CAST($3 AS DATE)";
                 }
 
                 return 0;
-            });
-            logger?.LogDebug("Object usage sums due scan of server {ServerId} held the read lock {HoldMs} ms", serverId, LastHold.TotalMilliseconds);
+            }, out var hold);
+            logger?.LogDebug("Object usage sums due scan of server {ServerId} held the read lock {HoldMs} ms", serverId, hold.TotalMilliseconds);
         }
 
         var built = 0;
@@ -419,7 +409,7 @@ AND   c.day < CAST($3 AS DATE)";
             {
                 Held(duckDb, connection =>
                 {
-                    Prune(connection, today);
+                    Prune(connection, nowUtc);
                     return 0;
                 });
             }
@@ -560,10 +550,10 @@ SELECT $1, CAST($2 AS DATE), count(*), max(collection_id), sum(execution_count),
 " + DayRows + @"
 HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
 
-    /// <summary>Removes the days past <see cref="KeepDays"/> and the texts no day names.</summary>
-    internal static void Prune(DuckDBConnection connection, DateTime todayUtc)
+    /// <summary>Removes the days before <see cref="FirstKeptDay"/> and the texts no day names.</summary>
+    internal static void Prune(DuckDBConnection connection, DateTime nowUtc)
     {
-        var horizon = DateTime.SpecifyKind(todayUtc.Date.AddDays(-KeepDays), DateTimeKind.Unspecified);
+        var horizon = FirstKeptDay(nowUtc);
         foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
         {
             Execute(connection, $"DELETE FROM {table} WHERE day < CAST($1 AS DATE)", horizon);

@@ -94,11 +94,9 @@ public partial class LocalDataService
         return ObjectUsageDaySums.BuildPlan(days);
     }
 
-    /// <summary>
-    /// The executions and references reads of one window, with their plan, on one connection inside one transaction (#12402): the plan and
-    /// both reads see one snapshot, so a build of a day between them cannot change what the reads take from the sums.
-    /// <paramref name="afterPlan"/> is a test seam that runs between the plan and the reads.
-    /// </summary>
+    /// <summary>The executions and references reads of one window and their plan, on one connection in one transaction (#12402), so a build of a
+    /// day between them cannot change what the reads take from the sums. <paramref name="afterPlan"/> is a test seam that runs between the plan
+    /// and the reads.</summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, QueryTextScanCache? scanCache = null,
         Func<Task>? afterPlan = null)
