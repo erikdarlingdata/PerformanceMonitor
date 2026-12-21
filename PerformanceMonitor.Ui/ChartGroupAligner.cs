@@ -14,29 +14,18 @@ using ScottPlot;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7385: gives charts that are shown together the same plot rectangle, on all four sides.
+/// #7385: gives charts shown together the same plot rectangle on all four sides.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Every ScottPlot chart sizes its own plot from what is left after its caption, tick labels, axis title and legend. Side
-/// by side, a chart with a two-line caption and a three-line legend gets a plot half the height of the empty chart next to
-/// it, which has no tick labels at all. <see cref="LaneAxisAligner"/> fixes the left gutter of a vertical stack; a block of
-/// charts needs every side.
-/// </para>
-/// <para>
-/// Mechanism, the same one <see cref="LaneAxisAligner"/> chose: a FLOOR (<c>MinimumSize</c>) on one panel per edge, so
-/// the layout stays automatic and a chart that needs more room than the floor still gets it. Each edge's floor is
-/// the group's largest natural total on that edge, less what the chart's other panels there already take. The left, right
-/// and bottom floors sit on the axis, the top floor on the title panel. The legend panel is never given a floor: it belongs to
-/// <see cref="WrappedLegendLayout"/>, which sizes it for the width it wraps at. One exception (#8086): a chart whose legend is on the
-/// right keeps its right-hand spare width in that engine's <see cref="WrappedLegendLayout.Spare"/>, so the blank space is
-/// beyond the legend and not between the legend and the plot. A chart that shows only its empty-state sentence has no
-/// plot rectangle and is not part of a group at all.
-/// </para>
-/// <para>
-/// This half takes plain <see cref="Plot"/> objects and renders in memory, so it runs headlessly. The WPF half
-/// (<c>ChartGroupAligner.Wpf.cs</c>) finds the group, measures at the controls' real size, and debounces.
-/// </para>
+/// A chart with a two-line caption and a three-line legend gets a plot half the height of an empty chart beside it.
+/// <see cref="LaneAxisAligner"/> fixes only the left gutter of a vertical stack. Here each edge gets a FLOOR (<c>MinimumSize</c>)
+/// on one panel (axis for left, right and bottom, title panel for top), so a chart that needs more room still gets it.
+/// The floor is the group's largest natural total on that edge, less what the chart's other panels there already take.
+/// The legend panel gets no floor: <see cref="WrappedLegendLayout"/> sizes it. One exception (#8086): a chart with a right-hand
+/// legend keeps its spare width in <see cref="WrappedLegendLayout.Spare"/>, so the blank space is beyond the legend.
+/// A chart showing only its empty-state sentence is not part of a group.
+/// This half takes plain <see cref="Plot"/> objects and renders in memory. The WPF half (<c>ChartGroupAligner.Wpf.cs</c>)
+/// finds the group, measures at real size and debounces.
 /// </remarks>
 internal static partial class ChartGroupAligner
 {
@@ -79,9 +68,8 @@ internal static partial class ChartGroupAligner
     internal const float MaxDeadStrip = 0.15f;
 
     /// <summary>
-    /// False when the group has a legend beside its plot and either another chart whose legend is under its plot or a gutter on its right that is
-    /// wider than <see cref="MaxDeadStrip"/> of the chart (the deficit to the group's widest right edge). A group with no side legend, or one
-    /// whose side legends all match, agrees.
+    /// False when the group has a legend beside its plot and either another chart whose legend is under its plot or a right
+    /// gutter wider than <see cref="MaxDeadStrip"/> of the chart (the deficit to the group's widest right edge).
     /// </summary>
     private static bool LegendsAgree(IReadOnlyList<(Plot Plot, int Width, int Height)> charts, Frame[] natural, Frame target)
     {
@@ -107,10 +95,9 @@ internal static partial class ChartGroupAligner
     }
 
     /// <summary>
-    /// Core form: clears every chart's floors, renders each in memory at its real pixel size, and floors every edge at the
-    /// group's largest. Returns the shared frame, or null when nothing was aligned.
+    /// Clears every chart's floors, renders each in memory at its real pixel size, and floors every edge at the group's
+    /// largest. Returns the shared frame, or null when nothing was aligned.
     /// </summary>
-    /// <param name="charts">The charts and the pixel size each will render at, already carrying their final data.</param>
     internal static Frame? Align(IReadOnlyList<(Plot Plot, int Width, int Height)> charts)
     {
         if (charts is null || charts.Count < 2) return null;

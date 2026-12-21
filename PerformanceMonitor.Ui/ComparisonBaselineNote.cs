@@ -12,9 +12,8 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Compare grids (Top Queries, Top Procedures, Query Store) say when the baseline period held nothing. A
-/// store newer than the offset ("Yesterday" on a store a few hours old) has no baseline rows, so every row reads NEW
-/// with no delta, and nothing told the user why.
+/// What the Compare grids (Top Queries, Top Procedures, Query Store) say when the baseline period held nothing. A store newer
+/// than the offset ("Yesterday" on a store a few hours old) has no baseline rows, so every row reads NEW with no delta.
 /// </summary>
 public static class ComparisonBaselineNote
 {

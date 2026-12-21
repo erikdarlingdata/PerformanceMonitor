@@ -22,12 +22,11 @@ using WpfPath = System.Windows.Shapes.Path;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Shared deadlock graph viewer: renders the waits-for <b>cycle</b> among processes — process cards laid
-/// out on rings (one ring per independent cycle, since a real deadlock is usually a bundle of small
-/// cycles) with directional "waits for" arrows labeled by the contended resource. Mirrors
-/// PlanViewerControl / BlockingChainControl conventions — Canvas + ScaleTransform zoom/pan,
-/// click-to-select properties, theme lifecycle (subscribe in ctor, never unsubscribe on Unloaded, expose
-/// <see cref="Cleanup"/> for the host window to call on close). NOT a process|resource bipartite graph.
+/// Shared deadlock graph viewer: renders the waits-for <b>cycle</b> among processes, with process cards on rings (one per
+/// independent cycle) and directional "waits for" arrows labeled by the contended resource. Follows PlanViewerControl /
+/// BlockingChainControl conventions: Canvas + ScaleTransform zoom/pan, click-to-select properties, theme lifecycle (subscribe in
+/// ctor, never unsubscribe on Unloaded, <see cref="Cleanup"/> for the host window to call on close). NOT a process|resource
+/// bipartite graph.
 /// </summary>
 public partial class DeadlockGraphControl : UserControl, IGraphViewer
 {
@@ -528,9 +527,9 @@ public partial class DeadlockGraphControl : UserControl, IGraphViewer
     }
 
     /// <summary>
-    /// Draws an edge label with its inner edge at <paramref name="pos"/>, pushed out along <paramref name="outward"/> by half its own extent in
-    /// that direction. The two edges of a 2-cycle bow to opposite sides of one chord, so their labels sit on opposite sides of it and never
-    /// cover each other, whichever way the chord runs: a label is far wider than it is tall, and the cards of a 2-cycle stack top to bottom.
+    /// Draws an edge label with its inner edge at <paramref name="pos"/>, pushed out along <paramref name="outward"/> by half its
+    /// own extent in that direction. The two edges of a 2-cycle bow to opposite sides of one chord, so their labels sit on
+    /// opposite sides and never cover each other: a label is far wider than tall, and the cards of a 2-cycle stack top to bottom.
     /// </summary>
     private void RenderEdgeLabel(Point pos, Vector outward, string text, string tooltip)
     {
@@ -677,9 +676,8 @@ public partial class DeadlockGraphControl : UserControl, IGraphViewer
     }
 
     /// <summary>
-    /// The text the "Copy SQL Text" menu item and the Properties panel's Copy button put on the clipboard
-    /// (#5660): the process's full SQL text, or <c>null</c> when there is nothing to copy (no process, or an
-    /// empty SQL text). One definition, so the two entry points cannot drift.
+    /// The text the "Copy SQL Text" menu item and the Properties panel's Copy button put on the clipboard (#5660): the process's
+    /// full SQL text, or <c>null</c> when there is none. One definition so the two entry points cannot drift.
     /// </summary>
     internal static string? SqlTextToCopy(DeadlockProcessNode? node) =>
         node == null || string.IsNullOrEmpty(node.SqlText) ? null : node.SqlText;
@@ -695,10 +693,9 @@ public partial class DeadlockGraphControl : UserControl, IGraphViewer
     }
 
     /// <summary>
-    /// Every execution-stack frame of <paramref name="node"/> that has a sql_handle, one line each in stack order, with
-    /// its own statement offsets, procedure and line (#6205): the text the Properties panel shows and its Copy button
-    /// puts on the clipboard. <c>null</c> when the process has none (the all-zero dynamic-SQL handle is already
-    /// dropped by the parser).
+    /// Every execution-stack frame of <paramref name="node"/> that has a sql_handle, one line each in stack order, with its own
+    /// statement offsets, procedure and line (#6205): the text the Properties panel shows and its Copy button copies.
+    /// <c>null</c> when none (the parser already drops the all-zero dynamic-SQL handle).
     /// </summary>
     internal static string? SqlHandlesToCopy(DeadlockProcessNode? node)
     {
@@ -711,9 +708,9 @@ public partial class DeadlockGraphControl : UserControl, IGraphViewer
     }
 
     /// <summary>
-    /// Raised when the user asks the Properties panel for the cached plan of a process (#6205). The host owns plan
-    /// lookup (it holds the server connection), so the control only reports which process; the "View Cached Plan"
-    /// button is shown only while a host is listening and the process has a usable sql_handle.
+    /// Raised when the user asks the Properties panel for the cached plan of a process (#6205). The host owns plan lookup (it
+    /// holds the server connection), so the control only reports which process. The "View Cached Plan" button shows only while a
+    /// host is listening and the process has a usable sql_handle.
     /// </summary>
     public event Action<DeadlockProcessNode>? ViewCachedPlanRequested;
 
