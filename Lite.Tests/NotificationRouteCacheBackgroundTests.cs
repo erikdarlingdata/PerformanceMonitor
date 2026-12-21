@@ -39,22 +39,38 @@ public sealed class NotificationRouteCacheBackgroundTests
         }
     }
 
+    /* #12466: the loader runs on a pool thread the cache queues with Task.Run. A test thread that blocks on an event waits for
+       that thread, and on a loaded runner the pool is short of threads, so a 10 second block ran out before the load started.
+       Awaiting a task holds no thread, so the queued load is not starved by the wait. The bound is only a backstop for a load
+       that never starts. */
+    private static async Task WaitForEnteredAsync(TaskCompletionSource entered, string failure)
+    {
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail(failure);
+        }
+    }
+
     [Fact]
     public async Task ManyInvalidatesDuringOneReload_CostOneMoreLoad_NotOnePerCall()
     {
         var calls = 0;
-        using var entered = new ManualResetEventSlim(false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim(false);
         _cache.Configure(() =>
         {
             Interlocked.Increment(ref calls);
-            entered.Set();
+            entered.TrySetResult();
             release.Wait(TimeSpan.FromSeconds(10));
             return new[] { Route(1) };
         });
 
         _cache.Invalidate();
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "Invalidate did not start a background reload.");
+        await WaitForEnteredAsync(entered, "Invalidate did not start a background reload.");
         Assert.True(_cache.BackgroundReloadRunning);
 
         for (var i = 0; i < 5; i++)
@@ -114,14 +130,14 @@ public sealed class NotificationRouteCacheBackgroundTests
     [Fact]
     public async Task ConfigurePrimesTheFirstLoad_WithoutAnyRead()
     {
-        using var entered = new ManualResetEventSlim(false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _cache.Configure(() =>
         {
-            entered.Set();
+            entered.TrySetResult();
             return new[] { Route(4) };
         });
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "Configure did not start the first load.");
+        await WaitForEnteredAsync(entered, "Configure did not start the first load.");
         await WaitForIdleAsync();
         Assert.Equal(4, _cache.Current[0].RouteId);
     }
@@ -131,17 +147,20 @@ public sealed class NotificationRouteCacheBackgroundTests
     {
         var testThread = Environment.CurrentManagedThreadId;
         var loadThreads = new System.Collections.Concurrent.ConcurrentBag<int>();
-        using var entered = new ManualResetEventSlim(false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim(false);
         var cache = new NotificationRouteCacheCore(isUiThread: () => Environment.CurrentManagedThreadId == testThread);
         cache.Configure(() =>
         {
             loadThreads.Add(Environment.CurrentManagedThreadId);
-            entered.Set();
+            entered.TrySetResult();
             release.Wait(TimeSpan.FromSeconds(10));
             return new[] { Route(9) };
         });
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "Configure did not start the first load.");
+        await WaitForEnteredAsync(entered, "Configure did not start the first load.");
+
+        /* The await can resume on another pool thread, and the "dispatcher" is whichever thread runs the rest of the test (#12466). */
+        testThread = Environment.CurrentManagedThreadId;
 
         /* The load is stuck (the stand-in for a DuckDB write lock). The "dispatcher" read returns the held snapshot, which is
            empty before the first load, at once: on the old shape it joined the stuck load through the gate or ran it itself. */
@@ -164,12 +183,12 @@ public sealed class NotificationRouteCacheBackgroundTests
     public async Task AnAlertBeforeTheFirstLoad_WaitsForTheRoutes_InsteadOfReadingTheEmptyList()
     {
         var testThread = Environment.CurrentManagedThreadId;
-        using var entered = new ManualResetEventSlim(false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim(false);
         var cache = new NotificationRouteCacheCore(isUiThread: () => Environment.CurrentManagedThreadId == testThread);
         cache.Configure(() =>
         {
-            entered.Set();
+            entered.TrySetResult();
             release.Wait(TimeSpan.FromSeconds(10));
             return new[] { Route(11) };
         });
@@ -177,7 +196,10 @@ public sealed class NotificationRouteCacheBackgroundTests
         /* The loader is inside its load, which holds the cache's gate: the worst case, and the only order this test checks (it
            was racy before: the wait ran either ahead of the primed load or behind it). A wait that took the gate would block
            this thread until the loader's own 10 second wait ran out and then report itself completed. */
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "Configure did not start the first load.");
+        await WaitForEnteredAsync(entered, "Configure did not start the first load.");
+
+        /* The await can resume on another pool thread, and the "dispatcher" is whichever thread runs the rest of the test (#12466). */
+        testThread = Environment.CurrentManagedThreadId;
 
         /* What EmailAlertService does before it reads the routes: await the first load. The wait holds no thread, so the
            "dispatcher" is free, and the alert resumes with the routes loaded rather than the pre-load empty list. */
