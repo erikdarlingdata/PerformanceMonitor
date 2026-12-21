@@ -480,7 +480,7 @@ public sealed class NotificationRoutesMcpTests : IDisposable
 
     private static IReadOnlyList<string> DarlingRouteFields(string section)
     {
-        var source = Lite.Tests.ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs");
+        var source = SplitRepoFile.ReadAllText(Path.Combine(Lite.Tests.ParitySource.RepoRoot(), "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs"));
         var start = source.IndexOf(section, StringComparison.Ordinal);
         Assert.True(start >= 0, "Darling source lost: " + section);
         var open = source.IndexOf("=> new", start, StringComparison.Ordinal);
@@ -531,7 +531,7 @@ public sealed class NotificationRoutesMcpTests : IDisposable
         };
         Assert.All(darlingOnly, f => Assert.Contains(f, darling));
         Assert.Equal(darling.Except(darlingOnly).OrderBy(n => n, StringComparer.Ordinal), lite.OrderBy(n => n, StringComparer.Ordinal));
-        var source = Lite.Tests.ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs");
+        var source = SplitRepoFile.ReadAllText(Path.Combine(Lite.Tests.ParitySource.RepoRoot(), "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs"));
         Assert.Contains("routes = routes.Select(r => RoutePayload(r, agentUse, matchStatus(r.MetricMatch)))", source, StringComparison.Ordinal);
         Assert.DoesNotContain("routes.Select(r => new", source, StringComparison.Ordinal);
     }
@@ -541,7 +541,7 @@ public sealed class NotificationRoutesMcpTests : IDisposable
     {
         foreach (var path in new[] { "Lite/Mcp/McpAlertTools.cs", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs" })
         {
-            var source = Lite.Tests.ParitySource.ReadFile(path);
+            var source = SplitRepoFile.ReadAllText(Path.Combine(Lite.Tests.ParitySource.RepoRoot(), path));
             Assert.Contains("NotificationRouteKinds.MatchKind(r.MetricMatch)", source, StringComparison.Ordinal);
             Assert.Contains("NotificationRouteKinds.FamilyOf(r.MetricMatch)", source, StringComparison.Ordinal);
         }
@@ -559,7 +559,7 @@ public sealed class NotificationRoutesMcpTests : IDisposable
         using var doc = JsonDocument.Parse(await ReadAsync());
         var lite = doc.RootElement.EnumerateObject().Select(p => p.Name).ToList();
 
-        var source = Lite.Tests.ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs");
+        var source = SplitRepoFile.ReadAllText(Path.Combine(Lite.Tests.ParitySource.RepoRoot(), "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs"));
         var start = source.IndexOf("return JsonSerializer.Serialize(new\r\n            {\r\n                /* The taxonomy first", StringComparison.Ordinal);
         if (start < 0) start = source.IndexOf("return JsonSerializer.Serialize(new\n            {\n                /* The taxonomy first", StringComparison.Ordinal);
         Assert.True(start >= 0, "Darling get_notification_routes payload moved");
