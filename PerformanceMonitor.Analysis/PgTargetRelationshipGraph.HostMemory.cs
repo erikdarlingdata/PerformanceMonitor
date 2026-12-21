@@ -9,21 +9,11 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The host-memory chain (filled by lane 32 of #3691, design §4b) — named <c>HostMemory</c> because
-/// <c>PgTargetRelationshipGraph.Memory.cs</c> is lane 2's v1 buffer chain (<c>PG_BUFFER_CACHE_PRESSURE →
-/// CONFIG_PG_SHARED_BUFFERS</c>), and one source node's edges live in one place. Here: <c>PG_HOST_MEMORY_PRESSURE</c>
-/// → <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> (the measured shortage leads to the arithmetic that predicted it, when the
-/// arithmetic's verdict is positive — the buffer chain's knob-edge shape), and <c>CONFIG_PG_SHARED_BUFFERS</c> →
-/// <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> (lane 2's knob is one term of the sum: a cache at the initdb default beside a
-/// configuration that does not fit the host is the same sizing conversation, and the story should say so in one card).
-/// <c>PG_TEMP_SPILL</c> → <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is NOT declared here: the spill is
-/// <c>PgTargetRelationshipGraph.Query.cs</c>'s source node and this graph's rule is that one source node's edges live in
-/// one place, so lane 32 relies on the amplifier that reads the spill's verdict (<c>PgTargetScorer.Memory.cs</c>) for the
-/// D5 lift and reports the edge as an out-of-lane item for the query chain's file.
-/// Predicates read the destination fact's <see cref="Fact.BaseSeverity"/>, never a bar of their own and never
-/// <see cref="Fact.Severity"/>; the overcommit fact is a config advisory (0.4 base), so its own base is positive
-/// on a quiet server and an edge INTO it opens on the arithmetic alone — which is the intent (D5: the co-fire
-/// lifts, the edge explains).
+/// The host-memory chain: <c>PG_HOST_MEMORY_PRESSURE</c> → <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> and
+/// <c>CONFIG_PG_SHARED_BUFFERS</c> → <c>CONFIG_PG_MEMORY_OVERCOMMIT</c>. Named <c>HostMemory</c> because
+/// <c>PgTargetRelationshipGraph.Memory.cs</c> holds the buffer chain. <c>PG_TEMP_SPILL</c> → overcommit lives in
+/// <c>PgTargetRelationshipGraph.Query.cs</c>, where the spill's other edges are.
+/// Predicates read the destination's <see cref="Fact.BaseSeverity"/>, never <see cref="Fact.Severity"/>.
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {
