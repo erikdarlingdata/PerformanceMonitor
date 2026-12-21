@@ -127,6 +127,82 @@ public sealed class McpToolAudit5633L3Tests
         Assert.Contains("no room", McpHelpers.ErrorMessageOf(refusal), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The routes a refusal's closing sentence offers, each an hours_back with the baseline it goes with (null is an omitted baseline). A route that names
+    /// no baseline number keeps the caller's own baseline, and one that names no hours_back number keeps the caller's own hours_back.
+    /// </summary>
+    private static System.Collections.Generic.List<(int HoursBack, int? Baseline)> AdvisedRoutes(string refusal, int hoursBack, int? baseline)
+    {
+        var message = McpHelpers.ErrorMessageOf(refusal).TrimEnd('.');
+        var advice = message[(message.LastIndexOf(". ", StringComparison.Ordinal) + 1)..];
+
+        var routes = new System.Collections.Generic.List<(int HoursBack, int? Baseline)>();
+        foreach (var clause in advice.Split(", or "))
+        {
+            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])hours_back\D*?(\d+)");
+            var named = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])baseline_hours_back\D*?(\d+)");
+            if (!hours.Success && !named.Success)
+            {
+                continue;
+            }
+
+            routes.Add((
+                hours.Success ? int.Parse(hours.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : hoursBack,
+                named.Success ? int.Parse(named.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : baseline));
+        }
+
+        return routes;
+    }
+
+    /// <summary>The next call a route stands for: the hours_back validation, then the baseline window validation, both accepting it.</summary>
+    private static bool NextCallAccepts(int hoursBack, int? baseline)
+        => McpHelpers.ValidateHoursBack(hoursBack) is null && McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _) is null;
+
+    /// <summary>#12397: past half the 168-hour limit no baseline_hours_back can clear 2 x hours_back, so the refusal advises only routes (an hours_back with its baseline) the next call accepts as sent, each the largest hours_back its baseline admits.</summary>
+    [Theory]
+    [InlineData(85, 150)]
+    [InlineData(100, 150)]
+    [InlineData(85, 168)]
+    [InlineData(100, 168)]
+    [InlineData(168, 1)]
+    [InlineData(168, 168)]
+    [InlineData(85, null)]
+    public void ValidateBaselineWindow_RefusalPastHalfTheLimit_AdvisesOnlyRoutesTheNextCallAccepts(int hoursBack, int? baseline)
+    {
+        var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
+
+        Assert.NotNull(refusal);
+        var routes = AdvisedRoutes(refusal, hoursBack, baseline);
+        Assert.NotEmpty(routes);
+        foreach (var (advisedHoursBack, advisedBaseline) in routes)
+        {
+            Assert.True(NextCallAccepts(advisedHoursBack, advisedBaseline), $"route {advisedHoursBack}/{advisedBaseline} is refused");
+            Assert.False(NextCallAccepts(advisedHoursBack + 1, advisedBaseline), $"route {advisedHoursBack}/{advisedBaseline} is not the largest hours_back");
+        }
+
+        Assert.Contains(routes, r => r.HoursBack == McpHelpers.MaxHoursBack / 2 && (r.Baseline is null || r.Baseline == McpHelpers.MaxHoursBack));
+        if (baseline is { } sent && sent / 2 < 1)
+        {
+            Assert.All(routes, r => Assert.Equal(McpHelpers.MaxHoursBack, r.Baseline));
+        }
+    }
+
+    /// <summary>#12397: while 2 x hours_back fits inside the limit the overlap refusal still advises a baseline_hours_back of 2 x hours_back, and the next call accepts it.</summary>
+    [Theory]
+    [InlineData(4, 5)]
+    [InlineData(60, 100)]
+    [InlineData(84, 100)]
+    public void ValidateBaselineWindow_OverlapWithinTheLimit_AdvisesABaselineOfTwiceHoursBack(int hoursBack, int baseline)
+    {
+        var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
+
+        Assert.NotNull(refusal);
+        var route = Assert.Single(AdvisedRoutes(refusal, hoursBack, baseline));
+        Assert.Equal(hoursBack, route.HoursBack);
+        Assert.Equal(2 * hoursBack, route.Baseline);
+        Assert.True(NextCallAccepts(route.HoursBack, route.Baseline));
+    }
+
     [Fact]
     public void FromBuckets_CapsEachPercentileAtMax_SoNoneExceedsTheSlowestReadSeen()
     {

@@ -339,11 +339,9 @@ public static class PasswordSeal
     }
 
     /// <summary>
-    /// Opens <paramref name="sealedText"/> with <paramref name="key"/> for <paramref name="binding"/>. Every failure is a
-    /// <see cref="PasswordSealException"/> with no inner exception: <see cref="PasswordSealFailure.Malformed"/> for text
-    /// that is not a sealed value, <see cref="PasswordSealFailure.NewerVersion"/> for a version this build does not
-    /// know, <see cref="PasswordSealFailure.UnknownKey"/> for another key, and
-    /// <see cref="PasswordSealFailure.BindingOrTamper"/> for everything that fails after that.
+    /// Opens <paramref name="sealedText"/> with <paramref name="key"/> for <paramref name="binding"/>. Every failure is a <see cref="PasswordSealException"/> with no inner exception:
+    /// <see cref="PasswordSealFailure.Malformed"/> for text that is not a sealed value, <see cref="PasswordSealFailure.NewerVersion"/> for a version this build does not know,
+    /// <see cref="PasswordSealFailure.UnknownKey"/> for another key, and <see cref="PasswordSealFailure.BindingOrTamper"/> for everything after that.
     /// </summary>
     public static string Open(string sealedText, PasswordPrivateKey key, PasswordBinding binding)
     {

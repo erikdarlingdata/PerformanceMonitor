@@ -178,6 +178,96 @@ VALUES ($1, $2, $3, $4, $5, $9, $8, TRUE,
         Assert.Equal(1950 + 75, page.WindowTotalExecTimeMs);
     }
 
+    private static readonly Guid SleepFingerprint = new("12392000-0000-0000-0000-000000000001");
+    private static readonly Guid AppFingerprint = new("12392000-0000-0000-0000-000000000002");
+    private static readonly Guid OtherServiceFingerprint = new("12392000-0000-0000-0000-000000000003");
+    private static readonly Guid LookalikeFingerprint = new("12392000-0000-0000-0000-000000000004");
+
+    private static Task StampFingerprintAsync(NpgsqlConnection connection, CancellationToken ct, long queryId, Guid fingerprint) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_statement_text SET statement_fingerprint = $1 WHERE server_id = $2 AND queryid = $3",
+            fingerprint, ServerId, queryId);
+
+    /// <summary>
+    /// #12392: the fingerprint grouping leaves the sampler's sleep out of its list, its window total and its no-fingerprint total, as the default
+    /// grouping does (#12088). Another service statement stays, flagged. The look-alike carries no fingerprint, so only the no-fingerprint total holds it.
+    /// </summary>
+    [Fact]
+    public async Task FingerprintGrouping_LeavesTheSamplerSleepOutOfTheListAndTheTotals_AndKeepsOtherServiceStatements()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12392 tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await SeedAsync(connection, ct);
+        await StampFingerprintAsync(connection, ct, SleepQueryId, SleepFingerprint);
+        await StampFingerprintAsync(connection, ct, AppQueryId, AppFingerprint);
+        await StampFingerprintAsync(connection, ct, OtherServiceQueryId, OtherServiceFingerprint);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var page = await DarlingPgStatementReader.GetPgTopFingerprintsPageAsync(dataSource, ServerId, WindowStart, WindowEnd, 10, ct);
+
+        /* No sleep row, and its 90 000 ms is in neither total: 3 x (400 + 200 + 50), of which the unfingerprinted look-alike is 3 x 50. */
+        Assert.DoesNotContain(page.Rows, r => r.StatementFingerprint == SleepFingerprint.ToString());
+        Assert.Equal(
+            new[] { OtherServiceFingerprint.ToString(), AppFingerprint.ToString() },
+            page.Rows.Select(r => r.StatementFingerprint).ToArray());
+        Assert.Equal(1950, page.WindowTotalExecTimeMs);
+        Assert.Equal(150, page.NoFingerprintExecTimeMs);
+
+        /* The other service statement is still there and flagged; the application statement is not. */
+        Assert.True(page.Rows.Single(r => r.StatementFingerprint == OtherServiceFingerprint.ToString()).IsServiceStatement);
+        Assert.False(page.Rows.Single(r => r.StatementFingerprint == AppFingerprint.ToString()).IsServiceStatement);
+    }
+
+    /// <summary>
+    /// #12392: on a one-database server both groupings share one denominator and give each statement the same figure, so a share does not
+    /// change when the grouping does. The default grouping is unchanged: it is the reference here.
+    /// </summary>
+    [Fact]
+    public async Task FingerprintGrouping_AgreesWithTheDefaultGrouping_OnTheWindowTotalAndEachStatement()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12392 tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await SeedAsync(connection, ct);
+        var fingerprints = new Dictionary<long, Guid>
+        {
+            [SleepQueryId] = SleepFingerprint,
+            [AppQueryId] = AppFingerprint,
+            [OtherServiceQueryId] = OtherServiceFingerprint,
+            [LookalikeQueryId] = LookalikeFingerprint,
+        };
+        foreach (var (queryId, fingerprint) in fingerprints)
+        {
+            await StampFingerprintAsync(connection, ct, queryId, fingerprint);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var byFingerprint = await DarlingPgStatementReader.GetPgTopFingerprintsPageAsync(dataSource, ServerId, WindowStart, WindowEnd, 10, ct);
+        var byQuery = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, WindowStart, WindowEnd, 10, ct);
+
+        Assert.Equal(1950, byQuery.WindowTotalExecTimeMs);
+        Assert.Equal(byQuery.WindowTotalExecTimeMs, byFingerprint.WindowTotalExecTimeMs);
+        Assert.Equal(0, byFingerprint.NoFingerprintExecTimeMs);
+        Assert.Equal(byQuery.Rows.Count, byFingerprint.Rows.Count);
+        foreach (var row in byFingerprint.Rows)
+        {
+            var queryId = fingerprints.Single(f => f.Value.ToString() == row.StatementFingerprint).Key;
+            var reference = byQuery.Rows.Single(r => r.QueryId == queryId);
+            Assert.Equal(reference.TotalExecTimeMs, row.TotalExecTimeMs);
+            Assert.Equal(reference.IsServiceStatement, row.IsServiceStatement);
+        }
+    }
+
     [Theory]
     [InlineData("pg_stmt_exec_time_ms", 1950.0)]
     [InlineData("pg_stmt_calls", 45.0)]

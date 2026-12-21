@@ -18,39 +18,31 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Opens the PostgreSQL connection of a login the service signs in as for one action (#10242): the remediation login and the hypothetical-index
-/// login. An open that fails with a transport error is opened once more inside the same connect budget. It lives in this assembly because both
-/// callers reference it, and the service names the remediation assembly in only two classes (#7109). It also holds the one test of a sign-in rule
-/// refusal (<see cref="IsSignInRuleRefusal"/>) both callers use.
-/// <para>A sign-in that is reset before the server's last sign-in message is read loses the server's reply, and the reply can be the answer the
-/// caller reports, such as a refusal of CONNECT on a database the login may not open. Npgsql tries once more on its own (it drops GSS encryption
-/// and signs in again), so an open fails with that transport error only when both of its attempts lose the reply. The second open here covers that
-/// case. It repeats only the sign-in: the remediation open runs no statement. The check's data source runs one read of search_path per physical
-/// connection (its physical-connection initializer), which runs again on the second open, is read-only, and is bounded by the open's own token
-/// (<see cref="CurrentOpenToken"/>).</para>
-/// <para>The connect budget is the connection's <c>Timeout</c>, counted from the start of the first open. The first open runs under the caller's
-/// token and Npgsql's own connect timeout, as an unwrapped open does, and the check's initializer statement inside it is bounded by that token
-/// and by its command timeout. The second open gets what is left of the budget: it runs under a token that ends at the budget, which ends the
-/// connect, the TLS handshake, the sign-in reads and the initializer statement. Npgsql reads the server's answer to the request for TLS (and to
-/// the request for GSS encryption) under its connect timeout only, which no token ends. The entry point that takes a connection string
-/// (<see cref="OpenAsync(string, ILogger, TimeProvider, CancellationToken)"/>) makes the connection and owns it, and runs the second open with
-/// that timeout set to the seconds left, rounded up, so those two reads end by the budget, or up to just under a second past it (5.5 s left
-/// gives a timeout of 6 s, and 200 ms left gives 1 s). It builds the second open's string from the
-/// string it was given and never reads one back from the connection, because Npgsql drops the password from the string of a connection once it
-/// has been opened. The entry point that takes a connection a data source made (<see cref="OpenAsync(NpgsqlConnection, ILogger, TimeProvider, CancellationToken)"/>)
-/// cannot give it another connection string without losing the data source's physical-connection initializer, so there the second open keeps the
-/// data source's own timeout for those two reads: a server that accepts the second open and never answers the request for TLS ends it one full
-/// connect timeout after it starts, which is up to the budget plus that timeout after the first open started. Whichever ends the second open,
-/// the call reports the first error.</para>
+/// Opens the PostgreSQL connection of a login the service signs in as for one action (#10242): the remediation login and the hypothetical-index login. An open
+/// that fails with a transport error is opened once more inside the same connect budget. It lives in this assembly because both callers reference it and the
+/// service names the remediation assembly in only two classes (#7109). It also holds the sign-in rule refusal test (<see cref="IsSignInRuleRefusal"/>).
+/// <para>A sign-in reset before the server's last sign-in message is read loses the server's reply, which can be the answer the caller reports, such as a
+/// refusal of CONNECT. Npgsql retries once on its own (dropping GSS encryption), so an open fails with that transport error only when both attempts lose the
+/// reply. The second open here repeats only the sign-in. The check's data source runs one read of search_path per physical connection (its initializer),
+/// which runs again, is read-only, and is bounded by the open's own token (<see cref="CurrentOpenToken"/>).</para>
+/// <para>The connect budget is the connection's <c>Timeout</c>, counted from the start of the first open. The first open runs under the caller's token and
+/// Npgsql's connect timeout. The second runs under a token that ends at the budget, which ends the connect, TLS handshake, sign-in reads and initializer
+/// statement. Npgsql reads the answer to the TLS and GSS requests under its connect timeout only, which no token ends. So the entry point that takes a
+/// connection string (<see cref="OpenAsync(string, ILogger, TimeProvider, CancellationToken)"/>) sets the second open's timeout to the seconds left, rounded
+/// up (5.5 s left gives 6 s), so those reads end by the budget or just under a second past it. It builds that string from the one it was given, because
+/// Npgsql drops the password from a connection's string once opened. The entry point that takes a data source's connection
+/// (<see cref="OpenAsync(NpgsqlConnection, ILogger, TimeProvider, CancellationToken)"/>) cannot change the string without losing the initializer, so its
+/// second open keeps the data source's timeout: a server that never answers the TLS request ends it up to the budget plus one connect timeout after the first
+/// open started. Whichever ends the second open, the call reports the first error.</para>
 /// </summary>
 public static class PostgresConnectionOpen
 {
     private static readonly AsyncLocal<CancellationToken> s_openToken = new();
 
     /// <summary>
-    /// The cancellation token of the open that <see cref="OpenAsync(NpgsqlConnection, CancellationToken)"/> is running on this flow, which is the
-    /// caller's token for the first open and the budget's for the second. It is <see cref="CancellationToken.None"/> outside such an open. A
-    /// physical-connection initializer runs inside the open and has no token of its own, so it runs its statement under this one.
+    /// The cancellation token of the open that <see cref="OpenAsync(NpgsqlConnection, CancellationToken)"/> is running on this flow: the caller's token for the
+    /// first open and the budget's for the second, <see cref="CancellationToken.None"/> outside an open. A physical-connection initializer has no token of its
+    /// own, so it runs its statement under this one.
     /// </summary>
     public static CancellationToken CurrentOpenToken => s_openToken.Value;
 
@@ -62,15 +54,13 @@ public static class PostgresConnectionOpen
         OpenAsync(connection, null, null, ct);
 
     /// <summary>
-    /// Opens <paramref name="connection"/>, a connection a data source made (the check's), and keeps the data source's own connect timeout for the
-    /// second open, so its physical-connection initializer stays part of it. The rules of the first open, of the second open and of the error that
-    /// is reported are those of <see cref="OpenAsync(string, ILogger, TimeProvider, CancellationToken)"/>, which describes them. This entry never
-    /// replaces the connection's string, so a connection a caller made from a connection string signs in on the second open with the settings
-    /// it was made with, never with a string read back from it, and keeps its connect timeout: only the entry that takes a string retimes.
+    /// Opens <paramref name="connection"/>, a connection a data source made (the check's), and keeps the data source's connect timeout for the second open so its
+    /// physical-connection initializer stays part of it. The rules are those of <see cref="OpenAsync(string, ILogger, TimeProvider, CancellationToken)"/>. This
+    /// entry never replaces the connection's string, so only the entry that takes a string retimes.
     /// </summary>
     /// <param name="connection">The connection to open. The caller owns it.</param>
     /// <param name="logger">Receives the warning for a first error that the second open got past. Null for none.</param>
-    /// <param name="clock">The clock the budget is measured on and its end is timed by. Null for the system clock; a test passes its own so it never waits.</param>
+    /// <param name="clock">The clock the budget is measured on and its end is timed by. Null for the system clock, a test passes its own so it never waits.</param>
     /// <param name="ct">The caller's cancellation.</param>
     public static Task OpenAsync(NpgsqlConnection connection, ILogger? logger, TimeProvider? clock, CancellationToken ct)
     {
@@ -79,32 +69,25 @@ public static class PostgresConnectionOpen
     }
 
     /// <summary>
-    /// Makes a connection from <paramref name="connectionString"/>, opens it, and returns it open (the caller owns and disposes it; a connection
-    /// whose open fails is disposed here). When the first open fails with a transport error (see <see cref="IsTransportFailure"/>) and the
-    /// connection's connect budget (its <c>Timeout</c>, counted from the start of the first open) is not used up, it opens the same connection
-    /// once more, and the second open ends when what is left of the budget ends: when that end is a cancellation (bare, or wrapped by Npgsql) or
-    /// Npgsql's own connect timeout, the first error is the one thrown. Any other failure of the second open is the one thrown, however late it
-    /// arrives, so a server's own answer (a <see cref="PostgresException"/>) or a sign-in rule refusal reaches the caller as it is, and a second
-    /// lost reply is reported as the lost connection it is. A caller's cancellation is never retried and is the cancellation that reaches the
-    /// caller. When the second open succeeds, the first error is logged once as a warning with the server it was for. The second open runs with its
-    /// connect <c>Timeout</c> set to the seconds left of the budget, rounded up, so Npgsql's reads of the answers to the requests for encryption,
-    /// which no token ends, end by the budget (or up to just under a second past it). The shortened timeout is in the string of this connection
-    /// only, never in the caller's string, and it stays on the connection for its life, so <c>ConnectionTimeout</c> and a reopen of the same
-    /// object read it. Nothing in the product reads <c>ConnectionTimeout</c> after the open, and after the open Npgsql reads a connection's timeout
-    /// in one place only: the connect of the cancel request it sends for a command that is cancelled or times out. That connect is bounded by it
-    /// too, at most the caller's timeout and at least one second, so when the first open spent most of the budget, the connection this entry
-    /// returns has a short timeout for its life and so does every cancel request connect it makes. A cancel request that does not connect in time
-    /// is swallowed, and Npgsql then cancels on the client side instead: that breaks the connection and does not ask the server to stop the
-    /// statement. The string of the second open is made from
-    /// <paramref name="connectionString"/>, which holds the password, and not read back from the connection. This entry is for a monitored
-    /// target's login only (the remediation login's string), never for the store: it makes its connection from the string it is given and
-    /// pins nothing, where every store connection pins its session time zone to UTC. The connection is made by
-    /// <see cref="PostgresTlsChainPolicy.CreateConnection"/>, so both opens run the chain policy: the callback is a property of the connection,
-    /// and the retimed string the second open sets does not clear it.
+    /// Makes a connection from <paramref name="connectionString"/>, opens it, and returns it open (the caller owns it, and a connection whose open fails is
+    /// disposed here). When the first open fails with a transport error (see <see cref="IsTransportFailure"/>) and the connect budget (its <c>Timeout</c> from the
+    /// start of the first open) is not used up, it opens once more. When the second open ends because the budget did (a cancellation, bare or wrapped by Npgsql,
+    /// or Npgsql's connect timeout), the first error is thrown. Any other second failure is thrown, so a server's answer (<see cref="PostgresException"/>) or a
+    /// sign-in rule refusal reaches the caller as it is. A caller's cancellation is never retried. When the second open succeeds the first error is logged once
+    /// as a warning with the server.
+    ///
+    /// The second open's connect <c>Timeout</c> is the seconds left of the budget, rounded up, so Npgsql's reads of the encryption answers end by the budget.
+    /// It is set in this connection's string only and stays for its life. After the open, Npgsql reads a connection's timeout in one place only: the connect of
+    /// the cancel request for a command that is cancelled or times out. So when the first open spent most of the budget, that connect is also bounded short (at
+    /// least one second). A cancel request that does not connect in time is swallowed and Npgsql cancels client side, which breaks the connection and does not
+    /// stop the statement. The second string is made from <paramref name="connectionString"/>, which holds the password, never read back from the connection.
+    /// This entry is for a monitored target's login only (the remediation login), never the store: it pins nothing, where every store connection pins its session
+    /// time zone to UTC. <see cref="PostgresTlsChainPolicy.CreateConnection"/> makes the connection, so both opens run the chain policy, a property of the
+    /// connection that the retimed string does not clear.
     /// </summary>
     /// <param name="connectionString">The connection string to open, as the caller built it.</param>
     /// <param name="logger">Receives the warning for a first error that the second open got past. Null for none.</param>
-    /// <param name="clock">The clock the budget is measured on and its end is timed by. Null for the system clock; a test passes its own so it never waits.</param>
+    /// <param name="clock">The clock the budget is measured on and its end is timed by. Null for the system clock, a test passes its own so it never waits.</param>
     /// <param name="ct">The caller's cancellation.</param>
     public static async Task<NpgsqlConnection> OpenAsync(string connectionString, ILogger? logger, TimeProvider? clock, CancellationToken ct)
     {
@@ -187,17 +170,15 @@ public static class PostgresConnectionOpen
     }
 
     /// <summary>
-    /// <paramref name="connectionString"/> with its connect <c>Timeout</c> set to <paramref name="remaining"/> in whole seconds, rounded up, and every
-    /// other key as it was. <paramref name="remaining"/> is above zero (the one caller has already ended the call when it is not), and the ceiling of
-    /// a positive number of seconds is at least one, so the result is never the zero that means no timeout.
+    /// <paramref name="connectionString"/> with its connect <c>Timeout</c> set to <paramref name="remaining"/> in whole seconds, rounded up, so the result is never
+    /// the zero that means no timeout. <paramref name="remaining"/> is above zero (the one caller has already ended the call when it is not).
     /// </summary>
     internal static string WithTimeout(string connectionString, TimeSpan remaining) =>
         new NpgsqlConnectionStringBuilder(connectionString) { Timeout = (int)Math.Ceiling(remaining.TotalSeconds) }.ConnectionString;
 
     /// <summary>
-    /// The host and port of the connection string of <paramref name="connection"/>. <see cref="NpgsqlConnection.Host"/> and
-    /// <see cref="NpgsqlConnection.Port"/> are empty and 0 until a connection has been made, so they cannot name the server of an open that
-    /// failed. Only these two values leave the method, so no password and no other key reaches a log.
+    /// The host and port of the connection string of <paramref name="connection"/>. <see cref="NpgsqlConnection.Host"/> and <see cref="NpgsqlConnection.Port"/>
+    /// are empty and 0 until a connection has been made. Only these two values leave the method, so no password reaches a log.
     /// </summary>
     private static string ServerOf(NpgsqlConnection connection)
     {
@@ -206,9 +187,8 @@ public static class PostgresConnectionOpen
     }
 
     /// <summary>
-    /// True when the second open ended because the budget did: a cancellation (the budget's token, bare or wrapped by Npgsql) or Npgsql's own
-    /// connect timeout. A server's answer (a <see cref="PostgresException"/>) and a refusal Npgsql raises by itself are not the budget's end, however
-    /// late they arrive.
+    /// True when the second open ended because the budget did: a cancellation (the budget's token, bare or wrapped by Npgsql) or Npgsql's connect timeout.
+    /// A server's answer (<see cref="PostgresException"/>) and a refusal Npgsql raises by itself are not the budget's end, however late they arrive.
     /// </summary>
     private static bool IsBudgetEnd(Exception ex)
     {
@@ -224,14 +204,12 @@ public static class PostgresConnectionOpen
     }
 
     /// <summary>
-    /// True for an open that failed because the connection was lost after it was made: an <see cref="NpgsqlException"/> that is not the server's own
-    /// answer (a <see cref="PostgresException"/>) and whose cause chain holds an <see cref="IOException"/> or a <see cref="SocketException"/> of the
-    /// reset family (reset, aborted, network reset, shut down, disconnecting). The chain is read from the outside in and the first cause that is
-    /// one of those, or a timeout or a cancellation, decides. An <see cref="IOException"/> is a lost connection even when it wraps a socket
-    /// timeout, because a read or a write on a connection that exists went silent. A timeout or a cancellation only wins when it comes before an
-    /// <see cref="IOException"/> in the chain. A refused or unreachable connect, a failed name lookup and a socket that timed out with no
-    /// <see cref="IOException"/> around it never made a connection that could lose a reply, so a second open would fail the same way and they are
-    /// not one. A sign-in rule refusal raised by Npgsql itself has no cause, so it is not one either.
+    /// True for an open that failed because the connection was lost after it was made: an <see cref="NpgsqlException"/> that is not the server's own answer
+    /// (<see cref="PostgresException"/>) and whose cause chain, read outside in, first holds an <see cref="IOException"/> or a <see cref="SocketException"/> of the
+    /// reset family (reset, aborted, network reset, shut down, disconnecting). An <see cref="IOException"/> counts even around a socket timeout, because a read
+    /// or write on a connection that exists went silent. A timeout or cancellation wins only when it comes before an <see cref="IOException"/>. A refused or
+    /// unreachable connect, a failed name lookup and a bare socket timeout never made a connection that could lose a reply, so a second open would fail the same
+    /// way. A sign-in rule refusal raised by Npgsql has no cause and is not one.
     /// </summary>
     internal static bool IsTransportFailure(NpgsqlException ex)
     {
@@ -252,11 +230,9 @@ public static class PostgresConnectionOpen
     }
 
     /// <summary>
-    /// Npgsql's own refusals of a sign-in the connection string rules out: the server asked for a method other than SCRAM-SHA-256
-    /// (<c>RequireAuth</c>), offered SCRAM without channel binding when it is required (<c>ChannelBinding=Require</c>), or answered the request
-    /// for TLS with no, which is what a server without TLS does. Npgsql raises each as a plain <see cref="NpgsqlException"/> with no cause, so the
-    /// text is what tells them apart from other connection failures. A server's own answer (a <see cref="PostgresException"/>) is never one. The
-    /// remediation open and the hypothetical-index check's open both use this test.
+    /// Npgsql's own refusals of a sign-in the connection string rules out: a method other than SCRAM-SHA-256 (<c>RequireAuth</c>), SCRAM without channel binding
+    /// when required (<c>ChannelBinding=Require</c>), or TLS answered with no. Npgsql raises each as a plain <see cref="NpgsqlException"/> with no cause, so the
+    /// text tells them apart. A <see cref="PostgresException"/> is never one. The remediation open and the hypothetical-index check's open both use this.
     /// </summary>
     public static bool IsSignInRuleRefusal(NpgsqlException ex) =>
         ex is not PostgresException

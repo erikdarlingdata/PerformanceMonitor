@@ -65,23 +65,17 @@ public sealed record MemoryGrantEfficiencyDto(
     long ForcedGrants);
 
 /// <summary>
-/// One day of a per-day read: the calendar day its row is labelled with, and the half-open range [<paramref name="StartUtc"/>,
-/// <paramref name="EndUtc"/>) of naive-UTC instants it holds. Adjacent buckets share a bound, so every sample lands in exactly one day.
-/// <see cref="DarlingFinOpsUtilizationReader.UtcDays"/> builds UTC days on their midnights; the Viewer builds the selected time
-/// display's days, whose bounds are the UTC instants that zone's midnights fall on.
+/// One day of a per-day read: the label <paramref name="Day"/> and the half-open range [<paramref name="StartUtc"/>, <paramref name="EndUtc"/>)
+/// of naive-UTC instants it holds. Adjacent buckets share a bound, so every sample lands in exactly one day.
+/// <see cref="DarlingFinOpsUtilizationReader.UtcDays"/> builds UTC days, the Viewer builds the selected time display's days.
 /// </summary>
 public readonly record struct DayBucket(DateTime Day, DateTime StartUtc, DateTime EndUtc);
 
 /// <summary>
-/// The FinOps Utilization reads (utilization efficiency, 7-day provisioning trend, memory-grant efficiency) as plain
-/// DTOs with naive-UTC times, shared by the viewer and any other reader of the store. The DuckDB→PG rewrite of
-/// Lite's <c>LocalDataService.FinOps.Utilization.cs</c> is near-verbatim (positional <c>$1/$2</c> params,
-/// PERCENTILE_CONT, <c>CAST(... AS DECIMAL(p,s))</c>, and <c>LEFT JOIN ... ON true</c> all run identically on PG); the
-/// ONE substantive change is that Lite's <c>server_info</c> CTE reads <c>v_server_properties</c>, which Darling has no
-/// view for, so it reads the collected <c>server_properties</c> base table directly (bare name resolves through the
-/// connection's Search Path). SQL kept in <c>public const</c> so tests pin it. The two per-day reads bucket by a days table
-/// the caller passes (<see cref="DayBucket"/>): UTC days for a caller with no display, such as the MCP tools, and the selected
-/// time display's days for the Viewer.
+/// The FinOps Utilization reads (utilization efficiency, 7-day provisioning trend, memory-grant efficiency) as plain DTOs with naive-UTC times.
+/// The SQL is Lite's <c>LocalDataService.FinOps.Utilization.cs</c> in PostgreSQL form, except that Lite's <c>server_info</c> CTE reads <c>v_server_properties</c>,
+/// which Darling has no view for, so it reads the <c>server_properties</c> base table (bare name, resolved through the Search Path).
+/// The two per-day reads bucket by a days table the caller passes (<see cref="DayBucket"/>): UTC days for a caller with no display, the selected time display's days for the Viewer.
 /// </summary>
 public static class DarlingFinOpsUtilizationReader
 {
@@ -256,9 +250,8 @@ LEFT JOIN (
 ORDER BY c.day";
 
     /// <summary>
-    /// Memory-grant vs used efficiency per day from resource-semaphore snapshots (Optimization sub-tab).
-    /// $1 server_id, $2 cutoff (naive UTC), $3 the days' labels (date[]), $4 their starts and $5 their ends (timestamp[], naive UTC,
-    /// half-open): one element per <see cref="DayBucket"/>.
+    /// Memory-grant vs used efficiency per day from resource-semaphore snapshots (Optimization sub-tab). $1 server_id, $2 cutoff (naive UTC),
+    /// $3 the days' labels (date[]), $4 their starts and $5 their ends (timestamp[], naive UTC, half-open), one element per <see cref="DayBucket"/>.
     /// </summary>
     public const string MemoryGrantEfficiencySql = @"
 WITH days AS (
@@ -351,9 +344,8 @@ ORDER BY d.day";
     }
 
     /// <summary>
-    /// The 7-day daily provisioning classification trend, oldest day first, each row a UTC calendar day: the day a caller with no
-    /// display, such as the MCP tools, names. The days are the seven of <see cref="ProvisioningTrendWindow"/>: the six whole UTC
-    /// days before today and today so far.
+    /// The 7-day daily provisioning classification trend, oldest day first, each row a UTC calendar day (for a caller with no display, such as the MCP tools).
+    /// The days are the seven of <see cref="ProvisioningTrendWindow"/>: the six whole UTC days before today and today so far.
     /// </summary>
     public static Task<List<ProvisioningTrendDto>> GetProvisioningTrendAsync(
         NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
@@ -364,11 +356,9 @@ ORDER BY d.day";
     }
 
     /// <summary>
-    /// The daily provisioning classification trend of the samples at or after <paramref name="fromUtc"/>, oldest day first, each row
-    /// one of <paramref name="days"/>: the samples inside its bounds, labelled with its Day. The Viewer passes the selected time
-    /// display's days, so a row reads in the same clock as every other time on its page. The read keeps the newest
-    /// <see cref="ProvisioningTrendWindow.Days"/> of the days, so it never returns more rows than that, and marks a row partial
-    /// when its day has not ended on the wall clock: that day is judged on the hours so far.
+    /// The daily provisioning classification trend of the samples at or after <paramref name="fromUtc"/>, oldest day first, one row per
+    /// <paramref name="days"/> entry (samples inside its bounds, labelled with its Day). The Viewer passes the selected time display's days.
+    /// It keeps the newest <see cref="ProvisioningTrendWindow.Days"/> days and marks a row partial when its day has not ended on the wall clock.
     /// </summary>
     public static async Task<List<ProvisioningTrendDto>> GetProvisioningTrendAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime fromUtc, IReadOnlyList<DayBucket> days, int commandTimeoutSeconds,
@@ -527,11 +517,9 @@ AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: regular semaphore only, a
     }
 
     /// <summary>
-    /// <paramref name="days"/>, with days appended until the last one ends after <paramref name="latest"/>, the window's newest
-    /// sample. The caller builds its days through its own clock, and a sample stamped at or after the last day's end, which the
-    /// store's host writes when the caller's clock trails it, would otherwise match no day and leave the read's rows. Each appended
-    /// day starts where the last one ends and runs a day; one with no sample adds no row, since every per-day read takes its rows
-    /// from the samples.
+    /// <paramref name="days"/> with days appended until the last one ends after <paramref name="latest"/>, the window's newest sample (#8503).
+    /// A sample stamped at or after the last day's end (the store's host clock ahead of the caller's) would otherwise match no day.
+    /// Each appended day starts where the last ends and runs a day. A day with no sample adds no row.
     /// </summary>
     internal static IReadOnlyList<DayBucket> DaysThrough(IReadOnlyList<DayBucket> days, DateTime latest)
     {

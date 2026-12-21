@@ -13,10 +13,9 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12233: the lookback every sampled-wait read takes its base row from. A series the collector writes only when its tally moved has no row at the
-/// window's first capture K1 (<c>first_at</c> of the first-capture CTE) unless it moved there, so its base is its newest row in
-/// [K1 - 120 minutes, K1]; a dense history holds its row at K1. Text fragments spliced into the reads of <c>DarlingPgWaitSamplingReader</c> and
-/// the alert adapter's poison statements read, which join the first-capture CTE as <c>first_snapshot</c> ahead of them.
+/// #12233: the lookback every sampled-wait read takes its base row from. A series written only when its tally moved has no row at the window's
+/// first capture K1 unless it moved there, so its base is its newest row in [K1 - 120 minutes, K1]. Spliced into <c>DarlingPgWaitSamplingReader</c>
+/// and the alert adapter's poison statements, which join the first-capture CTE as <c>first_snapshot</c>.
 /// </summary>
 public static class PgWaitSamplingLookback
 {
@@ -43,9 +42,8 @@ public static class PgWaitSamplingLookback
         """;
 
     /// <summary>
-    /// A shared fragment (<see cref="Cte"/>, <see cref="ScanFrom"/>, the reader's first-capture CTE) renumbered to a statement's own parameters: its
-    /// <c>$1</c> (server), <c>$2</c> (the window's start) and <c>$3</c> (its end) become <paramref name="server"/>, <paramref name="start"/> and
-    /// <paramref name="end"/> in one pass. With no end parameter the window has no upper bound and the first-capture CTE drops it.
+    /// Renumbers a shared fragment's <c>$1</c> (server), <c>$2</c> (window start) and <c>$3</c> (window end) to <paramref name="server"/>,
+    /// <paramref name="start"/> and <paramref name="end"/>. With no end parameter the first-capture CTE drops its upper bound.
     /// </summary>
     public static string Bind(string fragment, int server, int start, int? end)
     {

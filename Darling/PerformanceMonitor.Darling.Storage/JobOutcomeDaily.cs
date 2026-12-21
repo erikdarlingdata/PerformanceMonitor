@@ -20,39 +20,24 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The per-(server, job, server-local day) summary of <c>collect.job_history</c>'s successful job-outcome rows (<c>step_id = 0 AND
-/// run_status = 1</c>) that the Job History read's <c>job_stats</c> (a job's average successful duration and its last success) reads
-/// whole days from (#9110). Without it that average decompresses every compressed <c>job_history</c> chunk of the window.
-///
-/// <para><b>Three tables.</b> <c>job_outcome_daily</c>: <c>run_day</c> is <c>run_datetime::date</c>, the day on the monitored server's own
-/// clock. <c>success_count</c> counts the rows whose <c>run_duration_seconds</c> is not NULL and <c>success_duration_sum</c> sums those
-/// durations, so <c>sum::numeric / NULLIF(count, 0)</c> over any set of days is <c>AVG(run_duration_seconds)</c> over the same rows.
-/// <c>last_success_run_local</c> is the newest <c>run_datetime</c> of every row of the day, a NULL-duration row included.
-/// <c>job_outcome_daily_days</c>: per (server, <c>run_day</c>), <c>max_collection_time</c> (timestamptz at UTC), the newest
-/// <c>collection_time</c> of any row ever added to that day. <c>job_outcome_daily_watermark</c>: per server, <c>collected_through</c>
-/// (timestamptz at UTC) and <c>gc_before</c> (a date, NULL until a retention pass has run): the newest first-day-kept the retention pass has
-/// used, so every day before it may have been deleted from the rollup, and a day at or after it is whole.</para>
-///
-/// <para><b>The invariant.</b> Every qualifying <c>job_history</c> row of a server whose <c>collection_time</c> (naive UTC) is at or before
-/// that server's <c>collected_through</c> is counted in the rollup exactly once, and no row above it is counted. A reader takes the rollup
-/// for whole days plus the raw rows with <c>collection_time</c> above the watermark, and reads a day's late rows (a row whose run day is
-/// older than its collection) from <c>job_history</c> between the day's start and <c>max_collection_time</c>. Compare with
-/// <c>(w.collected_through AT TIME ZONE 'UTC')</c> against <c>collection_time</c> so the session time zone cannot move the comparison.</para>
-///
-/// <para><b>The tick.</b> The rollup is built by <c>collection_time</c>, the column the chunks are partitioned on, and never by re-reading a
-/// run day. Per server, <see cref="StepAsync"/> aggregates the rows with <c>collection_time</c> in <c>(W_old, W_new]</c>, where
-/// <c>W_new = least(W_old + 1 day, now - 1 hour)</c>, adds them into the rollup and moves the watermark to <c>W_new</c>, in one
-/// transaction. The hour covers a collector transaction that commits after the tick with an earlier <c>collection_time</c>. A server with no
-/// watermark starts at its oldest <c>collection_time</c> and works forward a day at a time, oldest first, so the watermark only moves
-/// forward. A tick runs rounds of one step per server until nothing is due, <see cref="MaxStepsPerTick"/> steps or
-/// <see cref="MaxTickDuration"/> have passed. Retention deletes the days more than <see cref="GcMarginDays"/> before job_history's retention
-/// edge from the rollup and the days table, and moves <c>gc_before</c> of every watermark row up to that first day kept in the same
-/// transaction (it never moves back, so a retention that was lowered and raised again does not make the deleted days look whole). The
-/// watermark row stays.</para>
-///
-/// <para><b>Retention and the reader (#9110).</b> The raw rows go by <c>collection_time</c> (a chunk at a time, or a time-sliced delete), the
-/// rollup by run day, so the two can disagree about a day near the window's start. The margin keeps the window's partial first day, whatever
-/// the server's UTC offset. The reader takes a server's summary only when <c>gc_before</c> is not past the window's first day and the window
-/// starts no earlier than the oldest <c>collection_time</c> that job_history's retention is sure to keep; otherwise it reads that server raw.</para>
+/// run_status = 1</c>) that the Job History read's <c>job_stats</c> reads whole days from (#9110), so the average duration does not
+/// decompress every compressed chunk of the window.
+/// <para><c>run_day</c> is <c>run_datetime::date</c> on the monitored server's clock. <c>sum::numeric / NULLIF(count, 0)</c> over days
+/// equals <c>AVG(run_duration_seconds)</c> because <c>success_count</c> counts only non-NULL durations. <c>last_success_run_local</c>
+/// includes NULL-duration rows. <c>job_outcome_daily_days</c> holds the newest <c>collection_time</c> per day.
+/// <c>job_outcome_daily_watermark</c> holds <c>collected_through</c> and <c>gc_before</c>, the first day retention keeps (NULL until a
+/// retention pass has run).</para>
+/// <para>Invariant: every qualifying row at or before a server's <c>collected_through</c> is counted exactly once and none above it.
+/// A reader takes the rollup for whole days plus raw rows above the watermark, and reads a day's late rows from <c>job_history</c>
+/// up to <c>max_collection_time</c>. Compare against <c>(w.collected_through AT TIME ZONE 'UTC')</c> so the session time zone cannot
+/// move the comparison.</para>
+/// <para>The rollup is built by <c>collection_time</c>, the chunk partition column. <see cref="StepAsync"/> aggregates
+/// <c>(W_old, W_new]</c> per server, <c>W_new = least(W_old + 1 day, now - 1 hour)</c> (the hour covers a collector transaction that
+/// commits late with an earlier <c>collection_time</c>), and moves the watermark in one transaction. Retention deletes days more
+/// than <see cref="GcMarginDays"/> before the edge and moves <c>gc_before</c> up in the same transaction, never back.</para>
+/// <para>Raw rows go by <c>collection_time</c> and the rollup by run day, so they can disagree near the window start. The reader
+/// takes a server's summary only when <c>gc_before</c> is not past the window's first day and the window starts no earlier than the
+/// oldest <c>collection_time</c> retention is sure to keep, and otherwise reads that server raw.</para>
 /// </summary>
 public static class JobOutcomeDaily
 {
@@ -110,9 +95,8 @@ ALTER TABLE collect.job_outcome_daily_watermark ADD COLUMN IF NOT EXISTS gc_befo
     public static readonly TimeSpan MinAdvance = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// The most steps one tick runs: high enough that <see cref="MaxTickDuration"/> is the bound that holds (#9110). A step reads one
-    /// server-day of <c>collection_time</c> and is cheap: on a seeded 19.3M-row, 172-chunk store the whole backfill took 20,576
-    /// steps in 35 s (median 0.7 ms a step). A cap of 60 would have taken about 14 days of hourly ticks to catch that store up.
+    /// The most steps one tick runs, high enough that <see cref="MaxTickDuration"/> is the bound that holds (#9110). A step is cheap:
+    /// a 19.3M-row store backfilled in 20,576 steps in 35 s. A cap of 60 would take about 14 days of hourly ticks.
     /// </summary>
     public const int MaxStepsPerTick = 100_000;
 
@@ -133,10 +117,9 @@ ALTER TABLE collect.job_outcome_daily_watermark ADD COLUMN IF NOT EXISTS gc_befo
     internal const string DatabaseNowSql = "SELECT now()";
 
     /// <summary>
-    /// The steps due, oldest watermark first. $1 now (timestamptz), $2 the cap, $3 <see cref="Margin"/>, $4 <see cref="StepSpan"/>, $5
-    /// <see cref="MinAdvance"/>. Enabled servers only. <c>w_old</c> is the watermark; for a server with none it is the instant just before its
-    /// oldest <c>collection_time</c>, or the margin behind now when it holds no row (it then gets a watermark with nothing to add). A server
-    /// with a watermark is due when <c>w_new</c> is at least $5 past it.
+    /// The steps due, oldest watermark first. $1 now, $2 the cap, $3 <see cref="Margin"/>, $4 <see cref="StepSpan"/>, $5
+    /// <see cref="MinAdvance"/>. Enabled servers only. <c>w_old</c> is the watermark, or for a server with none the instant before its
+    /// oldest <c>collection_time</c> (the margin behind now when it has no row).
     /// </summary>
     internal const string PlanSql = @"
 SELECT s.server_id, s.w_old, least(s.w_old + $4, $1 - $3) AS w_new
@@ -156,10 +139,9 @@ ORDER BY s.w_old, s.server_id
 LIMIT $2;";
 
     /// <summary>
-    /// Adds the rows with <c>collection_time</c> in <c>($2, $3]</c> (timestamptz, read at UTC) to the rollup and the days table, and returns the
-    /// number of rollup rows touched. $1 server_id. The range is two <c>collection_time</c> bounds, so a chunk outside it is never read.
-    /// A job with no id has no key to roll up under and a row with no <c>run_datetime</c> has no day; neither can match the read's per-job,
-    /// per-window predicates either.
+    /// Adds the rows with <c>collection_time</c> in <c>($2, $3]</c> to the rollup and the days table and returns the rollup rows
+    /// touched. $1 server_id. A job with no id or a row with no <c>run_datetime</c> has no key to roll up under and cannot match
+    /// the read's predicates either.
     /// </summary>
     internal const string StepSql = @"
 WITH src AS MATERIALIZED
@@ -206,9 +188,9 @@ ON CONFLICT (server_id) DO UPDATE
 SET collected_through = GREATEST(collect.job_outcome_daily_watermark.collected_through, EXCLUDED.collected_through);";
 
     /// <summary>
-    /// Removes the days table's rows before the first day kept and returns their keys. $1 the first day kept (<see cref="GcFirstDayKept"/>). The rollup rows go key by key with
-    /// <see cref="GcRolledSql"/> in the same transaction: the days table is one row a day per server, the rollup one per job as well, and a
-    /// delete on the rollup with its own predicate cannot use its key (the shape <c>QueryStoreTopDaily</c> took in #5507).
+    /// Removes the days table's rows before $1 (<see cref="GcFirstDayKept"/>) and returns their keys. The rollup rows go key by key
+    /// with <see cref="GcRolledSql"/> in the same transaction, because a delete on the rollup by its own predicate cannot use its
+    /// key (the shape <c>QueryStoreTopDaily</c> hit in #5507).
     /// </summary>
     internal const string GcDaysSql = @"
 DELETE FROM collect.job_outcome_daily_days
@@ -239,9 +221,8 @@ SET gc_before = GREATEST(COALESCE(gc_before, $1::date), $1::date);";
     internal static DateOnly RetentionEdge(DateTime nowUtc, int retentionDays) => DateOnly.FromDateTime(nowUtc.Date.AddDays(-retentionDays));
 
     /// <summary>
-    /// How many days before the retention edge retention still keeps (#9110). The window's first day is the day of <c>since + the server's UTC
-    /// offset</c>, which is up to 14 hours before the UTC day of the edge and so one day earlier at most, and the edge itself moves with the UTC
-    /// hour; two days keep that first day whole at any offset.
+    /// Days before the retention edge that retention still keeps (#9110). The window's first day can be one day earlier than the
+    /// edge's UTC day (offsets reach 14 hours), and the edge moves with the UTC hour, so two days keep it whole.
     /// </summary>
     internal const int GcMarginDays = 2;
 
@@ -349,9 +330,9 @@ SET gc_before = GREATEST(COALESCE(gc_before, $1::date), $1::date);";
     }
 
     /// <summary>
-    /// One maintenance tick: read job_history's retention, remove expired days, then run rounds of one step per due server until nothing is due,
-    /// <see cref="MaxStepsPerTick"/> steps have run or <see cref="MaxTickDuration"/> has passed. "Now" is <paramref name="nowUtc"/> when given
-    /// and the database clock otherwise. A step that fails is logged (naming the server) and the next tick plans it again.
+    /// One maintenance tick: read job_history's retention, remove expired days, then run rounds of one step per due server until
+    /// nothing is due, <see cref="MaxStepsPerTick"/> steps have run or <see cref="MaxTickDuration"/> has passed. A failed step is
+    /// logged and planned again next tick.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime? nowUtc, ILogger logger, CancellationToken cancellationToken)
