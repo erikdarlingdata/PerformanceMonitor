@@ -29,12 +29,7 @@ public sealed class CollectorContext
     public static readonly IReadOnlyDictionary<string, string> NoState =
         new Dictionary<string, string>(StringComparer.Ordinal);
 
-    /// <summary>
-    /// The empty <see cref="Measurements"/> — what a host passes for a run that never reached a
-    /// definition's read at all (the <c>AppliesTo</c> early-out, an enumeration that listed nothing, a
-    /// cycle the wall-clock budget abandoned). Named rather than an inline empty array so those sites read
-    /// as a deliberate "this run measured nothing" instead of a value somebody forgot.
-    /// </summary>
+    /// <summary>The empty <see cref="Measurements"/> a host passes for a run that never reached a definition's read (the <c>AppliesTo</c> early-out, an empty enumeration, a cycle the wall-clock budget abandoned).</summary>
     public static readonly IReadOnlyList<CollectorMeasurement> NoMeasurements =
         Array.Empty<CollectorMeasurement>();
 
@@ -51,65 +46,47 @@ public sealed class CollectorContext
     public CollectorTargetInfo Target { get; init; } = new();
 
     /// <summary>
-    /// The most recent already-collected value of the definition's <c>WatermarkColumn</c>, fetched
-    /// by the host from ITS store (Lite: DuckDB; Darling: Postgres) before the query is built.
-    /// Null when the definition declares no watermark or nothing was collected yet.
-    /// Settable (not init-only) for one host mutation: definitions with a
-    /// <c>PerDatabaseWatermarkColumn</c> get this re-fetched per database inside the Azure
-    /// per-database loop, right before each per-database <c>BuildQuery</c>, and per item inside the
-    /// enumeration loop, right before each <c>BuildPerItemQuery</c> (see
-    /// <see cref="CurrentDatabaseName"/> and <see cref="EnumerationProbeResult"/> for the other
-    /// mid-cycle mutations).
+    /// The most recent already-collected value of the definition's <c>WatermarkColumn</c>, fetched by the host from its store
+    /// before the query is built. Null when the definition declares no watermark or nothing was collected yet. Settable because
+    /// the host re-fetches it per database inside the Azure per-database loop (for a <c>PerDatabaseWatermarkColumn</c>) and per
+    /// item inside the enumeration loop (see <see cref="CurrentDatabaseName"/> and <see cref="EnumerationProbeResult"/>).
     /// </summary>
     public DateTime? Watermark { get; set; }
 
     /// <summary>
-    /// How far back an event collector (blocked process reports, long query completions, system_health
-    /// events) reads when <see cref="Watermark"/> is null: on its first run, and on a run whose watermark read
-    /// failed. Such a run can store again an event the store already holds, so Lite's event reads look this
-    /// far back before a window's start to find the first copy (<c>StoredEventCopies</c>). The collectors and
-    /// that read share this one value, so the read always looks back at least as far as a collector does.
+    /// How far back an event collector (blocked process reports, long query completions, system_health events) reads when
+    /// <see cref="Watermark"/> is null: on its first run, and on a run whose watermark read failed. Such a run can store again an
+    /// event the store already holds, so Lite's event reads look this far back before a window's start to find the first copy
+    /// (<c>StoredEventCopies</c>). The collectors and that read share this one value.
     /// </summary>
     public static readonly TimeSpan EventFallbackWindow = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// Which of the definition's two watermark columns <see cref="Watermark"/> was read from (#3778): true
-    /// when the host resolved it from <c>UtcWatermarkColumn</c> (the store held at least one row with the UTC
-    /// twin, so the value is a UTC instant), false when it came from <c>WatermarkColumn</c> — which for the one
-    /// definition that declares both means a LOCAL wall-clock stamp off pre-rung rows, and for every other
-    /// definition means what it always meant, because they declare no UTC twin and the host never sets this.
-    /// False whenever <see cref="Watermark"/> is null.
+    /// Which of the definition's two watermark columns <see cref="Watermark"/> was read from (#3778): true when the host resolved
+    /// it from <c>UtcWatermarkColumn</c> (a UTC instant), false when it came from <c>WatermarkColumn</c>, which for the one
+    /// definition that declares both is a LOCAL wall-clock stamp off pre-rung rows. False whenever <see cref="Watermark"/> is null.
     ///
-    /// <para>The point of carrying the frame rather than the value alone: a definition that dedups client-side
-    /// compares each row's stamp against the watermark, and a comparison across frames is exactly the lie the
-    /// V134 rung retired. With the frame stated, <c>CpuUtilizationCollector.ReadAsync</c> compares the row's
-    /// UTC twin against a UTC watermark and its local stamp against a local one — so the first post-upgrade
-    /// run (no UTC value stored yet) dedups local-to-local exactly as it did before, and every later run dedups
-    /// UTC-to-UTC, which is the comparison that survives the autumn fall-back hour.</para>
+    /// <para>A definition that dedups client-side must not compare stamps across frames (V134).
+    /// <c>CpuUtilizationCollector.ReadAsync</c> compares the UTC twin against a UTC watermark and the local stamp against a local
+    /// one, so the autumn fall-back hour dedups correctly.</para>
     ///
-    /// <para>Init-only, unlike <see cref="Watermark"/>, and that asymmetry is a stated boundary: the per-database
-    /// and per-item refreshes that mutate <see cref="Watermark"/> mid-cycle read the declared column alone and
-    /// would leave this flag stale if a definition ever declared a UTC twin together with a
-    /// <c>PerDatabaseWatermarkColumn</c>. None does, and <c>CpuUtilizationCollectorDefinitionTests</c> pins
-    /// that; the day one does, those refreshes have to carry the pair and this becomes settable with them.</para>
+    /// <para>Init-only, unlike <see cref="Watermark"/>: the per-database and per-item refreshes read the declared column alone and
+    /// would leave this flag stale for a definition that declared a UTC twin with a <c>PerDatabaseWatermarkColumn</c>. None
+    /// does (<c>CpuUtilizationCollectorDefinitionTests</c>). Such a definition needs the refreshes to carry the pair.</para>
     /// </summary>
     public bool WatermarkFromUtcColumn { get; init; }
 
     /// <summary>
-    /// The database the host's Azure per-database loop is currently reading, set per iteration
-    /// (null outside that loop — single-connection runs and non-Azure targets). The XE collectors
-    /// use it as the authoritative <c>database_name</c> for rows read on this path: a
-    /// database-scoped session only ever captures its own database, so the connection's database IS
-    /// the ring buffer's database — while the value parsed from the event XML can be missing
-    /// (older graph shapes), and a row with a null database_name could never advance its
-    /// database's watermark, re-inserting every cycle until it aged out of the ring buffer.
+    /// The database the host's Azure per-database loop is currently reading, set per iteration (null outside that loop). The XE
+    /// collectors use it as the authoritative <c>database_name</c>: a database-scoped session only captures its own database,
+    /// and a row with a null database_name never advances its database's watermark, so it would re-insert every cycle until it
+    /// aged out of the ring buffer.
     /// </summary>
     public string? CurrentDatabaseName { get; set; }
 
     /// <summary>
-    /// The ring-buffer <c>max_events_limit</c> the host's setting asks for (#8146). The loss note flags a session whose
-    /// own limit is below it, because a session keeps the limit it was created with. The host sets it from its
-    /// <c>xeRingBufferMaxEvents</c> / <c>xe_ring_buffer_max_events</c> setting; unset is <see cref="RingBufferTarget.DefaultMaxEvents"/>.
+    /// The ring-buffer <c>max_events_limit</c> the host's setting asks for (#8146). The loss note flags a session whose own limit
+    /// is below it, because a session keeps the limit it was created with. Unset is <see cref="RingBufferTarget.DefaultMaxEvents"/>.
     /// </summary>
     public long RingBufferMaxEvents { get; init; } = RingBufferTarget.DefaultMaxEvents;
 
@@ -120,26 +97,23 @@ public sealed class CollectorContext
     public bool AzureRegistrationIsLogicalServer { get; init; }
 
     /// <summary>
-    /// Extension name to the schema it was created in, read from <c>pg_catalog.pg_extension</c> on the connection
-    /// that is about to run the query (#6143). Null until the host has read it; the per-database path reads it again
-    /// for each database, because an extension is created per database.
+    /// Extension name to the schema it was created in, read from <c>pg_catalog.pg_extension</c> on the connection about to run the
+    /// query (#6143). Null until the host has read it. The per-database path reads it again per database.
     /// </summary>
     public IReadOnlyDictionary<string, string>? PgExtensionSchemas { get; set; }
 
     /// <summary>
-    /// Extension name to its <c>pg_extension.extversion</c>, read in the same catalog read as
-    /// <see cref="PgExtensionSchemas"/> (#6206). Null until the host has read it; an extension that is not created in
-    /// this database has no entry. A collector whose columns depend on the extension's catalog version (the stock
-    /// <c>pg_stat_statements</c> view renamed its time columns at 1.8) picks its query from this, and falls back to the
-    /// server major when it is not there.
+    /// Extension name to its <c>pg_extension.extversion</c>, read with <see cref="PgExtensionSchemas"/> (#6206). Null until read,
+    /// and an extension not created in this database has no entry. A collector whose columns depend on the catalog version (the
+    /// stock <c>pg_stat_statements</c> view renamed its time columns at 1.8) picks its query from this, and falls back to the
+    /// server major when it is missing.
     /// </summary>
     public IReadOnlyDictionary<string, string>? PgExtensionVersions { get; set; }
 
     /// <summary>
-    /// Names of functions that <c>pg_buffercache</c> owns, read from <c>pg_proc</c> and <c>pg_depend</c> in the same catalog
-    /// read as <see cref="PgExtensionSchemas"/> (#9508). Null until the host has read it. The extension's catalog version
-    /// is not the test: a function is only usable when <c>pg_proc</c> shows it, and a query that names a missing function
-    /// fails at parse time, so the choice has to be made before the query is built.
+    /// Names of functions that <c>pg_buffercache</c> owns, read from <c>pg_proc</c> and <c>pg_depend</c> with
+    /// <see cref="PgExtensionSchemas"/> (#9508). Null until read. A query that names a missing function fails at parse time, so
+    /// the choice is made from <c>pg_proc</c> before the query is built, not from the extension's catalog version.
     /// </summary>
     public IReadOnlySet<string>? PgExtensionMemberFunctions { get; set; }
 
@@ -147,11 +121,7 @@ public sealed class CollectorContext
     public bool PgExtensionHasFunction(string functionName) =>
         PgExtensionMemberFunctions is not null && PgExtensionMemberFunctions.Contains(functionName);
 
-    /// <summary>
-    /// The pool-size cap for <c>pg_buffer_usage</c>, in buffers, when a caller needs a different one (#9508). Null is the
-    /// collector's own <see cref="PgBufferUsageCollector.PoolCapBuffers"/>. A test drives the gate with a small cap here
-    /// instead of building a 16 GB pool.
-    /// </summary>
+    /// <summary>The pool-size cap for <c>pg_buffer_usage</c>, in buffers (#9508). Null is <see cref="PgBufferUsageCollector.PoolCapBuffers"/>. A test uses a small cap instead of building a 16 GB pool.</summary>
     public long? PgBufferUsagePoolCapBuffers { get; set; }
 
     /// <summary>The <c>extversion</c> of <paramref name="extensionName"/> in the connected database, or null when not read or not created.</summary>
@@ -159,16 +129,12 @@ public sealed class CollectorContext
         PgExtensionVersions is not null && PgExtensionVersions.TryGetValue(extensionName, out var version) ? version : null;
 
     /// <summary>
-    /// The schema of <paramref name="extensionName"/>, quoted as an identifier, for collector SQL to name the
-    /// extension's objects with (#6143). Monitoring connections pin search_path to pg_catalog, so an extension object
-    /// named without its schema would not resolve. An extension the host did not find (not created in this
-    /// database) gives <c>pg_catalog</c>, never <c>public</c>: only a superuser can create an object there, so a
-    /// same-named function or view another role put in <c>public</c> is never reached. A collector that declares the
-    /// extension (<see cref="ICollectorSchemaInfo.RequiredPgExtensions"/>) and reads it does not get that far: once the
-    /// host's catalog read has succeeded, it records the missing-extension outcome itself and does not send the query
-    /// (#6888), because the failed query would put an ERROR line in the monitored server's log. The <c>pg_catalog</c>
-    /// answer is what a query that is sent anyway would name. The host does not guess when the lookup itself fails:
-    /// that run fails instead.
+    /// The schema of <paramref name="extensionName"/>, quoted as an identifier, for collector SQL to name the extension's objects
+    /// with (#6143). Monitoring connections pin search_path to pg_catalog, so an unqualified extension object would not resolve.
+    /// An extension the host did not find gives <c>pg_catalog</c>, never <c>public</c>, because another role's same-named
+    /// function or view in <c>public</c> must not be reached. A collector that declares the extension
+    /// (<see cref="ICollectorSchemaInfo.RequiredPgExtensions"/>) does not get that far: it records the missing-extension outcome
+    /// itself (#6888), because the failed query would put an ERROR line in the monitored server's log. A failed lookup fails the run.
     /// </summary>
     public string PgExtensionSchema(string extensionName) =>
         PgExtensionSchemas is not null && PgExtensionSchemas.TryGetValue(extensionName, out var schema)
@@ -186,9 +152,9 @@ public sealed class CollectorContext
     };
 
     /// <summary>
-    /// Function name to the schema it was found in (#6143), for the Aurora built-ins in
-    /// <see cref="AuroraFunctionNames"/>. The host fills it only from <see cref="ChoosePgFunctionSchemas"/>, so every
-    /// value is <c>pg_catalog</c> or the schema pg_stat_statements was created in. Null until the host has read it.
+    /// Function name to the schema it was found in (#6143), for the Aurora built-ins in <see cref="AuroraFunctionNames"/>. Filled
+    /// only from <see cref="ChoosePgFunctionSchemas"/>, so every value is <c>pg_catalog</c> or the schema pg_stat_statements was
+    /// created in. Null until the host has read it.
     /// </summary>
     public IReadOnlyDictionary<string, string>? PgFunctionSchemas { get; set; }
 
@@ -206,9 +172,8 @@ public sealed class CollectorContext
             : "pg_catalog";
 
     /// <summary>
-    /// The one Aurora function the pg_stat_statements extension itself ships (#6143), and the argument types the
-    /// collector calls it with. It is the only one that can live outside <c>pg_catalog</c>: in the schema the extension
-    /// was created in, as a member of the extension. Every other Aurora built-in is in <c>pg_catalog</c> or nowhere.
+    /// The one Aurora function the pg_stat_statements extension ships (#6143), and the argument types the collector calls it with.
+    /// It is the only Aurora built-in that can live outside <c>pg_catalog</c>: in the schema the extension was created in.
     /// </summary>
     public const string StatementsExtensionAuroraFunction = "aurora_stat_statements";
 
@@ -219,12 +184,11 @@ public sealed class CollectorContext
     public const string StatementsExtensionAuroraFunctionArguments = "boolean";
 
     /// <summary>
-    /// Picks the schema for each function from the (function, schema) rows <c>pg_catalog.pg_proc</c> returned
-    /// (#6143). <c>pg_catalog</c> is accepted for every function, and wins when a function is in both.
-    /// <paramref name="statementsExtensionSchema"/> (the schema pg_stat_statements was created in, null when it is not
-    /// created) is accepted only for <see cref="StatementsExtensionAuroraFunction"/>; the host's query returns that row
-    /// only when the function is a member of the extension. A row in any other schema, or for any other function in
-    /// the extension's schema, is ignored, whatever the query that produced it said.
+    /// Picks the schema for each function from the (function, schema) rows <c>pg_catalog.pg_proc</c> returned (#6143).
+    /// <c>pg_catalog</c> is accepted for every function and wins when a function is in both.
+    /// <paramref name="statementsExtensionSchema"/> (null when pg_stat_statements is not created) is accepted only for
+    /// <see cref="StatementsExtensionAuroraFunction"/>. A row in any other schema, or for another function in the extension's
+    /// schema, is ignored whatever the query said.
     /// </summary>
     public static IReadOnlyDictionary<string, string> ChoosePgFunctionSchemas(
         IEnumerable<(string Function, string Schema)> rows, string? statementsExtensionSchema)
@@ -250,84 +214,65 @@ public sealed class CollectorContext
     }
 
     /// <summary>
-    /// The most recent already-collected value of the definition's <c>NumericWatermarkColumn</c>,
-    /// fetched by the host from ITS store (Lite: DuckDB; Darling: Postgres) before the query is
-    /// built — the numeric (bigint) twin of <see cref="Watermark"/>, for collectors that dedup on a
-    /// monotonic identity/sequence column rather than a timestamp (job_history's
-    /// <c>sysjobhistory.instance_id</c>, a unique monotonic IDENTITY bigint that survives server-side
-    /// purges). Null when the definition declares no numeric watermark or nothing was collected yet.
-    /// Purely additive: the timestamp <see cref="Watermark"/> path is unchanged and every existing
-    /// collector leaves this null.
+    /// The most recent already-collected value of the definition's <c>NumericWatermarkColumn</c>, fetched by the host from its
+    /// store before the query is built: the numeric (bigint) twin of <see cref="Watermark"/>, for collectors that dedup on a
+    /// monotonic identity column rather than a timestamp (job_history's <c>sysjobhistory.instance_id</c>, which survives
+    /// server-side purges). Null when the definition declares none or nothing was collected yet.
     /// </summary>
     public long? NumericWatermark { get; init; }
 
     /// <summary>
-    /// Set by the host ONLY when the definition's <c>WatermarkColumn</c> came back null (the hot store is
-    /// empty): true when a prior SUCCESS row for this collector+server exists in the host's collection_log.
-    /// Lets a definition whose all-history first-run fallback would re-scan source data already aged out of
-    /// the hot store (default_trace_events re-reading .trc files whose events are in Lite's parquet archive,
-    /// which <c>v_default_trace_events</c> UNIONs without dedup) tell a TRUE first run (no prior success →
-    /// collect all history) from a hot store merely emptied by retention/archival (prior success → a
-    /// BOUNDED recent window, never all-history). False in the common case — the host computes it only when
-    /// the watermark is null, and only default_trace_events and job_history consult it.
+    /// Set by the host ONLY when the definition's <c>WatermarkColumn</c> came back null (the hot store is empty): true when a
+    /// prior SUCCESS row for this collector and server exists in collection_log. It tells a TRUE first run (collect all history)
+    /// from a hot store emptied by retention or archival (a BOUNDED recent window), so default_trace_events does not re-read .trc
+    /// files whose events are in Lite's parquet archive, which <c>v_default_trace_events</c> UNIONs without dedup. Only
+    /// default_trace_events and job_history consult it.
     /// </summary>
     public bool HasCollectedBefore { get; init; }
 
     /// <summary>
-    /// The per-server collector state the host loaded from ITS store (Lite: DuckDB; Darling: Postgres)
-    /// for the keys this definition declared in <c>StateKeys</c> — the sibling of <see cref="Watermark"/>
-    /// for state no MAX() over the collected rows can produce. Empty when the definition declares no
-    /// keys (every collector but default_trace_events), when nothing has been stored yet, or when the
-    /// state read failed: a definition MUST treat "absent" as its documented conservative path, because
-    /// absent is what a first run, a restarted host, and a broken store all look like.
+    /// The per-server collector state the host loaded from its store for the keys this definition declared in <c>StateKeys</c>,
+    /// the sibling of <see cref="Watermark"/> for state no MAX() over the collected rows can produce. Empty when the definition
+    /// declares no keys, nothing is stored yet, or the state read failed, so a definition MUST treat "absent" as its conservative
+    /// path: a first run, a restarted host and a broken store all look like that.
     /// </summary>
     public IReadOnlyDictionary<string, string> State { get; init; } = NoState;
 
     /// <summary>
-    /// State the definition wants persisted for the NEXT cycle, written during this cycle (typically in
-    /// <c>ReadAsync</c>, from a value the query itself returned) and upserted by the host once the cycle
-    /// completes — so a cycle that collected zero rows still records what it observed. Nothing is written
-    /// for a cycle that threw: the next run then re-reads the older state and takes its conservative
-    /// path, which is the safe direction. One of the context members the definition writes back to the
-    /// host (the others are <see cref="PerItemTextBudgetExceeded"/> with its
-    /// <see cref="PerItemTextBytesShipped"/>/<see cref="PerItemShippedBoundary"/> companions, and
-    /// <see cref="CatchupClampApplied"/>).
+    /// State the definition wants persisted for the NEXT cycle, written during this cycle (typically in <c>ReadAsync</c>, from a
+    /// value the query returned) and upserted by the host once the cycle completes, so a cycle that collected zero rows still
+    /// records what it observed. Nothing is written for a cycle that threw, and the next run takes its conservative path. The
+    /// other context members a definition writes back are <see cref="PerItemTextBudgetExceeded"/> with
+    /// <see cref="PerItemTextBytesShipped"/>/<see cref="PerItemShippedBoundary"/>, and <see cref="CatchupClampApplied"/>.
     /// </summary>
     public Dictionary<string, string> PendingState { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// State a definition stages for the ITEM it is reading right now (one database of a per-database run,
-    /// or the single item of a server-scoped one), keyed exactly like <see cref="PendingState"/>.
+    /// State a definition stages for the ITEM it is reading right now (one database of a per-database run, or the single item of a
+    /// server-scoped one), keyed like <see cref="PendingState"/>.
     ///
-    /// <para><b>The rule: state a definition stages here is saved only if this item's rows were written.</b>
-    /// The host lands it into <see cref="PendingState"/> from the item's completion point, after the item's
-    /// read AND write both succeeded, and drops it when the item's read, a later result set or the write
-    /// throws. A definition that records how far it has read (a cursor, a ring-buffer position) must stage
-    /// it here, never in <see cref="PendingState"/> directly: the per-database loops tolerate one item's
-    /// failure and save <see cref="PendingState"/> as long as a sibling succeeded, so a value written
-    /// straight there would advance past rows no one stored and the next run would never read them again.</para>
+    /// <para><b>Saved only if this item's rows were written.</b> The host lands it into <see cref="PendingState"/> after the
+    /// item's read AND write both succeed and drops it when either throws. A definition that records how far it has read (a cursor,
+    /// a ring-buffer position) must stage it here, never in <see cref="PendingState"/>: the per-database loops save
+    /// <see cref="PendingState"/> as long as a sibling succeeded, so a value written there would advance past rows no one stored.</para>
     ///
-    /// <para>The host clears it before each item's read, so one item's staged state cannot leak into a
-    /// sibling's landing. Landing and dropping go through <see cref="LandStagedItemState"/> and
+    /// <para>The host clears it before each item's read. Landing and dropping go through <see cref="LandStagedItemState"/> and
     /// <see cref="DropStagedItemState"/>.</para>
     /// </summary>
     public Dictionary<string, string> StagedItemState { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #8146: measurements a definition records for the ITEM it is reading right now, held with
-    /// <see cref="StagedItemState"/> and under the same rule: they reach <see cref="Measurements"/> only when the
-    /// host lands the item, and are discarded when it drops it. For a count that describes the same span as a
-    /// staged position (the ring-buffer loss since the staged prior): a database whose write fails keeps its
-    /// prior, so the next run counts those events again, and they must not also stay on this run's note.
-    /// Every other measurement goes through <see cref="Measure"/> as before.
+    /// #8146: measurements a definition records for the ITEM it is reading right now, under the rule of <see cref="StagedItemState"/>:
+    /// they reach <see cref="Measurements"/> only when the host lands the item. For a count that describes the same span as a
+    /// staged position (the ring-buffer loss since the staged prior): a database whose write fails keeps its prior, so the next
+    /// run counts those events again and they must not also stay on this run's note. Other measurements go through <see cref="Measure"/>.
     /// </summary>
     public StagedMeasurements StagedItemMeasurements { get; } = new();
 
     /// <summary>
     /// #8146: the long-query definition's request to recreate this install's own session for the ITEM it is reading
-    /// (<see cref="LongQuerySessionRecreate.StageWhenBelowSetting"/>), held under the same rule as <see cref="StagedItemState"/>:
-    /// it reaches <see cref="SessionRecreates"/> only when the host lands the item, so the session is never dropped before
-    /// the events it held were written.
+    /// (<see cref="LongQuerySessionRecreate.StageWhenBelowSetting"/>), under the rule of <see cref="StagedItemState"/>: it reaches
+    /// <see cref="SessionRecreates"/> only when the host lands the item, so the session is not dropped before its events were written.
     /// </summary>
     public LongQuerySessionRecreateRequest? StagedItemSessionRecreate { get; set; }
 
@@ -384,23 +329,14 @@ public sealed class CollectorContext
     }
 
     /// <summary>
-    /// The labelled COUNTS this definition measured on the target during the round trip it had already
-    /// made, rendered onto this run's <c>collection_log.error_message</c> by whichever host is running it
-    /// (#3161). Empty for every collector that measures nothing, which leaves the column NULL exactly as
-    /// before. Written through <see cref="Measure"/>; the other context members a definition writes back to
-    /// the host are <see cref="PendingState"/>, <see cref="PerItemTextBudgetExceeded"/> and
+    /// The labelled COUNTS this definition measured during the round trip it had already made, rendered onto this run's
+    /// <c>collection_log.error_message</c> by the host (#3161). Written through <see cref="Measure"/>. The other context members a
+    /// definition writes back are <see cref="PendingState"/>, <see cref="PerItemTextBudgetExceeded"/> and
     /// <see cref="CatchupClampApplied"/>.
     ///
-    /// <para><b>What this is for.</b> A definition previously had NO channel into that column - every value
-    /// <c>CollectorRunResult.Note</c> took was runner-authored - so a collector that could work out why it
-    /// returned nothing had nowhere to put it, and the run recorded SUCCESS with a NULL note. Five issues in
-    /// a row were that shape (#3030, #3109, #3114, #3153, #3154) and each had to be repaired at READ time,
-    /// because read time was the only seam that existed.</para>
-    ///
-    /// <para><b>Counts, never verdicts</b> - see <see cref="CollectorMeasurement"/> for why the value's type
-    /// is what enforces that rather than a convention. A stored conclusion is a stale gate the moment an
-    /// operator acts on it, which is the failure <c>CollectorRuntimePrecondition</c> (#2546) exists to
-    /// prevent; a stored count stays true and lets the read derive the verdict fresh on every call.</para>
+    /// <para><b>Counts, never verdicts</b> (see <see cref="CollectorMeasurement"/>). A stored conclusion is a stale gate the
+    /// moment an operator acts on it, the failure <c>CollectorRuntimePrecondition</c> (#2546) exists to prevent. A stored count
+    /// stays true and the read derives the verdict fresh.</para>
     /// </summary>
     public IReadOnlyList<CollectorMeasurement> Measurements
     {
@@ -414,24 +350,20 @@ public sealed class CollectorContext
     private readonly List<CollectorMeasurement> _measurements = new();
 
     /// <summary>
-    /// Records that this definition measured <paramref name="value"/> of <paramref name="label"/> - the only
-    /// supported way to add to <see cref="Measurements"/>.
+    /// Records that this definition measured <paramref name="value"/> of <paramref name="label"/>, the only supported way to add to
+    /// <see cref="Measurements"/>.
     ///
-    /// <para><b>A repeated label ACCUMULATES rather than appending a second entry</b>, because these are
-    /// counts and one context serves the whole cycle: the per-database and per-item loops call
-    /// <c>ReadAsync</c>/<c>ReadItemAsync</c> once each against this same object, so a definition measures
-    /// its own slice and the cycle reports the sum without every collector remembering to hold its own
-    /// totals. Appending instead would render <c>events_read=3 events_read=0 events_read=11</c>, which is
-    /// not a count of anything.</para>
+    /// <para>A repeated label ACCUMULATES, because one context serves the whole cycle: the per-database and per-item loops call
+    /// <c>ReadAsync</c>/<c>ReadItemAsync</c> against this same object, and appending would render
+    /// <c>events_read=3 events_read=0 events_read=11</c>, which is not a count of anything.</para>
     ///
-    /// <para>Throws on a label <see cref="CollectorMeasurementNote.IsValidLabel"/> rejects. Labels are
-    /// first-party constants in definition source, so that is a build-and-test-time failure rather than
-    /// anything a monitored server can cause - and <c>CollectorMeasurementSeamTests.EveryMeasurementLabelInTheCollectorsIsLegal</c> walks the source
-    /// so it cannot reach a release either. The renderer counts rejects instead of throwing, for a list some
-    /// caller assembled by hand.</para>
-    /// </summary>
+    /// <para>Throws on a label <see cref="CollectorMeasurementNote.IsValidLabel"/> rejects. Labels are first-party constants, and
+    /// <c>CollectorMeasurementSeamTests.EveryMeasurementLabelInTheCollectorsIsLegal</c> walks the source. The renderer counts
+    /// rejects instead of throwing, for a list assembled by hand.</para>
+    ///
     /// <para>Counts are non-negative by convention: nothing emits a negative, and the health read's detector
     /// (<c>CollectorHealthClassifier.HasMeasurements</c>) does not accept a leading <c>-</c>.</para>
+    /// </summary>
     /// <exception cref="ArgumentException">The label is not a legal count name.</exception>
     public void Measure(string label, long value)
     {
@@ -450,10 +382,9 @@ public sealed class CollectorContext
     }
 
     /// <summary>
-    /// Records <paramref name="value"/> under <paramref name="label"/>, keeping the LARGER of it and any value already
-    /// recorded. For a figure that is a span or a level rather than a count (#8146: the loss window and the event limit
-    /// across the databases of one run), where <see cref="Measure"/>'s sum would report a span nobody waited. Same label
-    /// rules as <see cref="Measure"/>.
+    /// Records <paramref name="value"/> under <paramref name="label"/>, keeping the LARGER of it and any value already recorded.
+    /// For a span or a level rather than a count (#8146: the loss window and the event limit across the databases of one run),
+    /// where <see cref="Measure"/>'s sum would report a span nobody waited. Same label rules as <see cref="Measure"/>.
     /// </summary>
     /// <exception cref="ArgumentException">The label is not a legal count name.</exception>
     public void MeasureMax(string label, long value)
@@ -511,18 +442,14 @@ public sealed class CollectorContext
     private readonly List<ScrubTally> _scrubSessions = new();
     private readonly object _scrubGate = new();
 
-    /// <summary>
-    /// Test seam (#5459): makes the session <see cref="BeginStatementScrub"/> hands out, so a test can pin a budget that
-    /// cannot run out on a slow runner, or one that is already spent, instead of the wall-clock 15 seconds. Production
-    /// never sets it, so every read gets the usual <c>new Session()</c>.
-    /// </summary>
+    /// <summary>Test seam (#5459): makes the session <see cref="BeginStatementScrub"/> hands out, so a test can pin a budget that cannot run out on a slow runner or one already spent. Production never sets it.</summary>
     internal Func<SensitiveStatements.Session>? ScrubSessionFactory { get; set; }
 
     /// <summary>
-    /// Starts the statement filter's session for ONE read call (#4348). A collector wraps each statement or plan
-    /// string with the session at the line where the string first enters a row; the session judges under one
-    /// 15-second budget that every string of the call shares (the limit is per session, not per string). The context adds every session's counters into the four <c>statement_scrub_*</c>
-    /// measurements, written only when the cycle judged a value (a cycle that read no statement text carries none).
+    /// Starts the statement filter's session for ONE read call (#4348). A collector wraps each statement or plan string with the
+    /// session where the string first enters a row, and every string of the call shares the session's 15-second budget. The
+    /// context adds each session's counters into the four <c>statement_scrub_*</c> measurements, written only when the cycle
+    /// judged a value.
     /// </summary>
     public SensitiveStatements.Session BeginStatementScrub()
     {
@@ -593,48 +520,39 @@ public sealed class CollectorContext
     public IReadOnlyList<string> ExcludedDatabases { get; init; } = System.Array.Empty<string>();
 
     /// <summary>
-    /// The per-collector database ALLOW-LIST (#3477), already resolved through the schedule row's
-    /// layering (per-server &gt; fleet-wide &gt; unscoped) by the host — empty means UNSCOPED: every
-    /// database the server enumerates, exactly today's behavior. Non-empty means only the named
-    /// databases, spliced into the same enumerations <see cref="ExcludedDatabases"/> rides via
-    /// <see cref="DatabaseScopeFilter"/>, so the exclusion still wins and the effective set is
-    /// scoped-in minus excluded. Lite never sets this (its schedule store carries no scope column),
-    /// so every Lite query stays byte-identical to the unscoped form.
+    /// The per-collector database ALLOW-LIST (#3477), resolved by the host through the schedule row's layering (per-server over
+    /// fleet-wide over unscoped). Empty means UNSCOPED: every database the server enumerates. Non-empty means only the named
+    /// databases, spliced into the enumerations <see cref="ExcludedDatabases"/> rides via <see cref="DatabaseScopeFilter"/>, so
+    /// the exclusion still wins. Lite never sets it, because its schedule store has no scope column.
     /// </summary>
     public IReadOnlyList<string> DatabaseScope { get; init; } = System.Array.Empty<string>();
 
     /// <summary>
-    /// When true, the query_stats and query_store collectors capture the execution plan text into
-    /// their plan column (query_stats.query_plan_xml / query_store_stats.query_plan_text); when
-    /// false they leave it NULL and the generated SQL is byte-identical to the no-plan form.
-    /// Default false: Lite deliberately never captures plans (they blew out DuckDB/parquet) and
-    /// never sets this flag. Darling sets it true — PostgreSQL TOAST compresses the plan text
-    /// transparently. This is the shared-collector equivalent of the full Dashboard's per-collector
-    /// <c>config.collection_schedule.collect_plan</c> flag (install/08_collect_query_stats.sql,
-    /// install/09_collect_query_store.sql).
+    /// When true, the query_stats and query_store collectors capture the execution plan text into their plan column
+    /// (query_stats.query_plan_xml / query_store_stats.query_plan_text). When false they leave it NULL and the SQL is the no-plan
+    /// form. Lite never sets it, because plans blew out DuckDB and parquet. Darling sets it, because PostgreSQL TOAST compresses
+    /// the plan text. It matches the full Dashboard's per-collector <c>config.collection_schedule.collect_plan</c> flag
+    /// (install/08_collect_query_stats.sql, install/09_collect_query_store.sql).
     /// </summary>
     public bool CapturePlanXml { get; init; }
 
     /// <summary>
-    /// #5158: when true (and <see cref="CapturePlanXml"/> is on), <c>query_stats</c> leaves the plan out of
-    /// its main query, so the SELECT is the same no-plan form Lite ships and ordinals 44/45 do not exist.
-    /// <c>procedure_stats</c> does the same at module grain (offsets 0, -1; its plan ordinals are 27/28) and
-    /// adds three identity columns at 27-29 in their place; its fetch is <c>ProcedureStatsCollector.BuildPlanFetchQuery</c>.
-    /// The host then fetches plan XML in a second target query, <c>QueryStatsCollector.BuildPlanFetchQuery</c>,
-    /// for only the statement plans it has not already committed. Inline capture renders and ships about
-    /// 200 plans every run whether or not the store holds them (one large store: 54 GB/h rendered and
-    /// 29 GB/h shipped against 1.1 GB/h of distinct plans). Default false: every collector's SQL and
-    /// behavior are unchanged until a host sets it.
+    /// #5158: when true (and <see cref="CapturePlanXml"/> is on), <c>query_stats</c> leaves the plan out of its main query, so the
+    /// SELECT is the no-plan form Lite ships and ordinals 44/45 do not exist. <c>procedure_stats</c> does the same at module grain
+    /// (its plan ordinals are 27/28) and adds three identity columns at 27-29 in their place, and its fetch is
+    /// <c>ProcedureStatsCollector.BuildPlanFetchQuery</c>. The host then fetches plan XML in a second target query,
+    /// <c>QueryStatsCollector.BuildPlanFetchQuery</c>, for only the plans it has not committed. Inline capture renders and ships
+    /// about 200 plans every run whether or not the store holds them.
     /// </summary>
     public bool DeferPlanXmlFetch { get; init; }
 
     /// <summary>
     /// #7419: when true, <c>query_stats</c> returns NULL for <c>query_text</c> in its main query, and the host reads the text of
-    /// the kept rows it holds no digest for in a second target query, <c>QueryStatsCollector.BuildTextFetchQuery</c>. The
-    /// main query still applies <c>sys.dm_exec_sql_text</c>, because the collector's own-statement filter and the host object
-    /// name read it, so what the host saves is the <c>SUBSTRING</c> and the transfer of text for rows the store already knows.
-    /// A host that sets it must set <c>Row.QueryText</c> or <c>Row.KnownTextDigest</c> on every row it wants stored with a text.
-    /// Default false, so Lite, which stores the text on every row, keeps its read and its SQL byte for byte.
+    /// the kept rows it holds no digest for in a second target query, <c>QueryStatsCollector.BuildTextFetchQuery</c>. The main
+    /// query still applies <c>sys.dm_exec_sql_text</c>, because the own-statement filter and the host object name read it, so
+    /// what the host saves is the <c>SUBSTRING</c> and the transfer of text for rows the store already knows. A host that sets it
+    /// must set <c>Row.QueryText</c> or <c>Row.KnownTextDigest</c> on every row it wants stored with a text. Lite stores the text
+    /// on every row and leaves it false.
     /// </summary>
     public bool DeferTextFetch { get; init; }
 
