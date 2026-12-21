@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -101,7 +100,6 @@ FROM generate_series(1, 3) AS s, generate_series(1, 300) AS q, generate_series(1
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 100 });
         var json = (string)(await command.ExecuteScalarAsync(ct))!;
         var read = StatsRowsRead(JsonDocument.Parse(json).RootElement[0].GetProperty("Plan"));
-        await File.WriteAllTextAsync("probe12409.txt", $"stats rows read {read}, open hour rows {openHourRows}, 4 hour tail rows {tailRows}", ct);
 
         /* The target server's rollup is built to the open hour, so the raw arm reads that hour for it (own) and for the fleet (seg), about 1.3 open hours of rows
            in all. Reading the whole 4 hour tail for either arm is at least 4 times the open hour. */
@@ -379,11 +377,9 @@ CROSS JOIN LATERAL (
         var ownKeys = await CountAsync(store, keys + " AND server_id = 1 GROUP BY 1, 2, 3, 4, 5) AS k", ct);
         var fleetKeys = await CountAsync(store, keys + " GROUP BY 1, 2, 3, 4, 5) AS k", ct);
         var allowed = ownKeys + fleetKeys + 2;
-        var textRows = 2L * 3 * QueriesPerFingerprint;
 
         var (oldRows, oldBlocks) = await TextReadByAsync(store, OldSlowerDatabaseFleetRowsSql, SlowerParameters(), ct);
         var (newRows, newBlocks) = await TextReadByAsync(store, PgStatementFingerprintHourly.SlowerDatabaseFleetRowsSql, SlowerParameters(), ct);
-        await File.WriteAllTextAsync("probe12409-text.txt", $"text rows read old {oldRows} new {newRows}, blocks old {oldBlocks} new {newBlocks}, own keys {ownKeys}, fleet keys {fleetKeys}, text rows {textRows}", ct);
 
         Assert.True(newRows <= allowed, $"the statement read {newRows} text rows for {ownKeys} own and {fleetKeys} fleet stats keys (old statement: {oldRows} rows, {oldBlocks} blocks; new: {newBlocks} blocks)");
         Assert.True(oldRows > allowed, $"the old statement read {oldRows} text rows, no more than the {allowed} the keys need, so this data does not tell the two apart");
