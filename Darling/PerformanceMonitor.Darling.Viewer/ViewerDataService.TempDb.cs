@@ -208,9 +208,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The newest tempdb collection in the window, as far as the log holder goes (#8881): the row the chart's last point comes from, read
-    /// beside the chart so the screen can say who holds the oldest open tempdb transaction. Null when the window has no collection. The
-    /// holder columns are NULL below 50 percent of the log used. $1 server_id, $2/$3 the window (naive UTC).
+    /// The newest tempdb collection in the window, for the log holder (#8881). Null when the window has no collection.
+    /// The holder columns are NULL below 50 percent of the log used. $1 server_id, $2/$3 the window (naive UTC).
     /// </summary>
     public const string TempDbLogHolderSql = """
         SELECT
@@ -255,12 +254,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// tempdb per-file I/O-latency points for one server over the window, file- then bucket-ordered, for
-    /// the tempdb tab's file-I/O chart.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget, exactly like
-    /// <see cref="GetFileIoLatencyTrendAsync"/> — see its remarks for the width and singleton-stamping
-    /// rules, which this read shares verbatim (<paramref name="endUtc"/> replaces the old start-only
-    /// window so the SQL can bucket on a known width).</para>
+    /// tempdb per-file I/O-latency points over the window, file- then bucket-ordered (#4234). Buckets and stamps
+    /// singletons exactly like <see cref="GetFileIoLatencyTrendAsync"/>, see its remarks.
     /// </summary>
     public async Task<List<TempDbFileIoSample>> GetTempDbFileIoTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

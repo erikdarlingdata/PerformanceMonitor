@@ -22,9 +22,8 @@ public sealed record ViewerDatabaseProtectionRow(
     string CheckDbSource = "", string CheckDbOptions = "", string? CheckDbNote = null, string? LogBackupNote = null);
 
 /// <summary>
-/// The words of the Database Protection tab (#6873), as functions of <see cref="ViewerDatabaseProtectionRead"/>. They match the Health Checks
-/// panels on the web: the same age text, the state words with their underscores read as spaces, the platform label as the reader gives it,
-/// and the same order, overdue databases first. The judgement is <see cref="DatabaseProtectionBands"/>'s, never made here.
+/// The words of the Database Protection tab (#6873), as functions of <see cref="ViewerDatabaseProtectionRead"/>, matching the web
+/// Health Checks panels. The judgement is <see cref="DatabaseProtectionBands"/>'s, never made here.
 /// </summary>
 public static class ViewerDatabaseProtectionText
 {
@@ -40,11 +39,9 @@ public static class ViewerDatabaseProtectionText
     private const string Dash = "-";
 
     /// <summary>
-    /// The status line: the summary sentence and when the newest capture was taken. The capture time is stored naive UTC and is stamped
-    /// to the second with its zone's label on the same clock as the tab's "Last refreshed" stamp (#8576), through
-    /// <see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string, TimeDisplayMode)"/>: this machine's zone in Local mode, UTC in
-    /// every other mode, so the Server Time setting reads UTC here as it does beside it. It used to read the server's own offset
-    /// ("UTC-05:00") next to a refresh stamp in UTC, so one tab showed two clocks.
+    /// The status line: the summary sentence and the newest capture time (stored naive UTC), stamped through
+    /// <see cref="ViewerTimeHelper.FormatFleetWide(DateTime, string, TimeDisplayMode)"/> so it reads on the same clock as the
+    /// tab's "Last refreshed" stamp (#8576).
     /// </summary>
     public static string StatusLine(ViewerDatabaseProtectionRead read)
     {
@@ -122,9 +119,8 @@ public static class ViewerDatabaseProtectionText
     }
 
     /// <summary>
-    /// #8865 (R12): the server-level note, in the web Error log tile's words, and null when there is nothing to act on: <c>refused, grant VIEW SERVER STATE</c>,
-    /// <c>failed: message</c>, <c>skipped archives ...</c> or <c>N unparsed lines</c>. A healthy read, an old capture and a platform that is not read give null.
-    /// The values repeat on every row of a capture, so the first fact speaks for the server.
+    /// #8865: the server-level note in the web Error log tile's words, or null when there is nothing to act on. The values repeat
+    /// on every row of a capture, so the first fact speaks for the server.
     /// </summary>
     public static string? ErrorLogNote(ViewerDatabaseProtectionRead read)
     {
