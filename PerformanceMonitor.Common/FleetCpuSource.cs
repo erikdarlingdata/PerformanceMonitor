@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+
 namespace PerformanceMonitor.Common;
 
 /// <summary>
@@ -33,7 +35,8 @@ public enum FleetCpuSource
     /// <c>cpu_utilization</c> collector has not landed a sample yet (or has stopped), or an Aurora target
     /// whose Performance Insights ingest is not producing points. Something to go and look at
     /// (<c>get_collection_health</c>). It is the default arm on purpose: a card assembled by a path that
-    /// sets neither reading reads as "nothing was read", never as a measurement.</summary>
+    /// sets neither reading reads as "nothing was read", never as a measurement. A target whose Performance
+    /// Insights is off reads <see cref="PerformanceInsightsOff"/> instead (#12431).</summary>
     NotCollected,
 
     /// <summary>SQL Server's <c>SCHEDULER_MONITOR</c> ring buffer — <c>100 - SystemIdle</c>, published as
@@ -82,6 +85,11 @@ public enum FleetCpuSource
     /// (<c>edit_server</c> <c>azure_resource_id</c>, or the Azure resource id in the add-server dialog). Unlike <see cref="NoSourceForEngine"/>
     /// this is something an operator can change, so a consumer says to set the resource id and does not send anyone to collection health.</summary>
     PreconditionAzureResourceId,
+
+    /// <summary>An Aurora or RDS PostgreSQL target whose Performance Insights is off (#12431): its <c>pg_cpu_utilization</c> collector bands
+    /// <c>EXTENSION_MISSING</c>, the named skip it records when Performance Insights is not enabled on the instance. It is a setting on the
+    /// target, not a collection gap, so a consumer says to turn Performance Insights on and does not send anyone to collection health.</summary>
+    PerformanceInsightsOff,
 }
 
 /// <summary>
@@ -117,6 +125,8 @@ public static class FleetCpuProvenance
     /// <param name="hostCpuPercent">A self-hosted target's host CPU from <c>pg_host_stats</c> (#12100), or null.</param>
     /// <param name="isAzurePostgres">Whether the store says the target is an Azure flexible server (#12299).</param>
     /// <param name="hasAzureResourceId">Whether an Azure resource id is stored for it. Without one the Azure Monitor read cannot run.</param>
+    /// <param name="cpuCollectorBand">The target's <c>pg_cpu_utilization</c> collector band, or null (#12431). <c>EXTENSION_MISSING</c> with no reading names
+    /// Performance Insights off, and any other band keeps <see cref="FleetCpuSource.NotCollected"/>, a real gap.</param>
     public static FleetCpuSource ClassifyCpuSource(
         double? ringBufferCpuPercent,
         double? instanceCpuPercent,
@@ -124,7 +134,8 @@ public static class FleetCpuProvenance
         bool isAurora,
         double? hostCpuPercent = null,
         bool isAzurePostgres = false,
-        bool hasAzureResourceId = false)
+        bool hasAzureResourceId = false,
+        string? cpuCollectorBand = null)
     {
         if (ringBufferCpuPercent.HasValue)
         {
@@ -156,6 +167,13 @@ public static class FleetCpuProvenance
         if (hostCpuPercent.HasValue && isPostgres)
         {
             return FleetCpuSource.HostStats;
+        }
+
+        /* #12431: no reading and the collector's own band says Performance Insights is off, a setting on the target and not a collection gap. */
+        if (isPostgres && !isAzurePostgres
+            && string.Equals(cpuCollectorBand, CollectorHealthClassifier.ExtensionMissing, StringComparison.Ordinal))
+        {
+            return FleetCpuSource.PerformanceInsightsOff;
         }
 
         return isPostgres && !isAurora

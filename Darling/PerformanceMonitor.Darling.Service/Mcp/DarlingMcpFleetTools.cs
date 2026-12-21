@@ -43,8 +43,8 @@ public sealed class DarlingMcpFleetTools
         "fleet rollup (band counts, cross-server totals, worst-first ranking). Blocking/deadlock counts window " +
         "hours_back (default 1) ending now; collector-health fields use a separate scan, not hours_back. " +
         "cpu_source explains a missing total_cpu_percent: NotCollected is a real gap (get_collection_health); " +
-        "HostStats (self-hosted PostgreSQL, system_stats) fills it; NoSourceForEngine is structural. PostgreSQL " +
-        "buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
+        "PerformanceInsightsOff is a setup state; HostStats (self-hosted PostgreSQL, system_stats) fills it; " +
+        "NoSourceForEngine is structural. PostgreSQL buffer_pool_mb and threads are always null. <<GUIDE>> " +
         "Gets the whole fleet's health at a glance: one pre-banded card per monitored server (CPU, memory, " +
         "blocking, deadlocks, worker threads, and collector health, each with a Healthy/Warning/Critical band), " +
         "plus a rollup, counts by band, cross-server blocking and deadlock totals, and a worst-first 'needs " +
@@ -64,7 +64,9 @@ public sealed class DarlingMcpFleetTools
         "(a source that applies here produced no current reading, check get_collection_health), or " +
         "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), " +
         "AzureMonitor (an Azure flexible server's cpu_percent from Azure Monitor, read by the stored Azure resource id), " +
-        "PreconditionAzureResourceId (an Azure flexible server with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), or " +
+        "PreconditionAzureResourceId (an Azure flexible server with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), " +
+        "PerformanceInsightsOff (an Aurora or RDS PostgreSQL target whose Performance Insights is off, so its pg_cpu_utilization collector reads EXTENSION_MISSING: " +
+        "turn Performance Insights on, it is a setting on the target and not a collection gap), or " +
         "NoSourceForEngine (a PostgreSQL target not known to be Aurora with no host reading, INCLUDING plain RDS for PostgreSQL: " +
         "PostgreSQL exposes no instance-CPU counter, the Performance Insights ingest is gated to Aurora, and RDS cannot install " +
         "system_stats; on a self-hosted target get_pg_host_stats names the CREATE EXTENSION or GRANT that is missing). A PostgreSQL target's " +

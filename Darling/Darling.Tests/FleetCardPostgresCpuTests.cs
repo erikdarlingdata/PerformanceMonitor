@@ -55,7 +55,8 @@ public sealed class FleetCardPostgresCpuTests
         double? ringBufferOtherCpu = null,
         double? instanceCpu = null,
         double? acuUtilization = null,
-        double? maxConfiguredAcu = null) =>
+        double? maxConfiguredAcu = null,
+        string? cpuCollectorBand = null) =>
         DarlingFleetReader.BuildCard(
             new DarlingFleetReader.FleetServerRow(1, "pg-1", "pg-1", null, engineKind, false),
             new DarlingFleetReader.CpuRow(ringBufferSqlCpu, ringBufferOtherCpu),
@@ -67,7 +68,7 @@ public sealed class FleetCardPostgresCpuTests
             default,
             default,
             Now.AddSeconds(-30),
-            default,
+            new DarlingFleetReader.CollectorCounts(0, 0, 0, 0, CpuBand: cpuCollectorBand),
             null,
             Now,
             /* #3368: a real one-hour window and the shipped tiers, so these CPU-arm cards band their
@@ -81,7 +82,8 @@ public sealed class FleetCardPostgresCpuTests
         double? ringBufferOtherCpu = null,
         double? instanceCpu = null,
         double? acuUtilization = null,
-        double? maxConfiguredAcu = null)
+        double? maxConfiguredAcu = null,
+        string? cpuCollectorBand = null)
     {
         var card = new ServerSummaryItem
         {
@@ -95,6 +97,7 @@ public sealed class FleetCardPostgresCpuTests
             IsPostgres = MonitoredEngineKind.IsPostgres(engineKind),
             IsAurora = MonitoredEngineKind.IsAurora(engineKind),
             LastCollectionTime = Now.AddSeconds(-30),
+            CpuCollectorBand = cpuCollectorBand,
         };
         card.ApplyFreshness(Now);
         return card;
@@ -218,6 +221,26 @@ public sealed class FleetCardPostgresCpuTests
     {
         Assert.Equal(expected, Card(engineKind, sqlCpu, otherCpu, instanceCpu).CpuSource);
         Assert.Equal(expected, ViewerCard(engineKind, sqlCpu, otherCpu, instanceCpu).CpuSource);
+    }
+
+    /// <summary>
+    /// #12431: a PostgreSQL target with no reading whose CPU collector bands EXTENSION_MISSING (Performance Insights off) reads its own
+    /// source, a setup state, on both cards, plain RDS included. Another collector band, or none, keeps the real-gap arm, and a SQL
+    /// Server never reads it.
+    /// </summary>
+    [Theory]
+    [InlineData(MonitoredEngineKind.AuroraPostgres, CollectorHealthClassifier.ExtensionMissing, FleetCpuSource.PerformanceInsightsOff)]
+    [InlineData(MonitoredEngineKind.Postgres, CollectorHealthClassifier.ExtensionMissing, FleetCpuSource.PerformanceInsightsOff)]
+    [InlineData(MonitoredEngineKind.AuroraPostgres, CollectorHealthClassifier.Failing, FleetCpuSource.NotCollected)]
+    [InlineData(MonitoredEngineKind.AuroraPostgres, CollectorHealthClassifier.Stale, FleetCpuSource.NotCollected)]
+    [InlineData(MonitoredEngineKind.AuroraPostgres, null, FleetCpuSource.NotCollected)]
+    [InlineData(MonitoredEngineKind.Postgres, CollectorHealthClassifier.Failing, FleetCpuSource.NoSourceForEngine)]
+    [InlineData(MonitoredEngineKind.SqlServer, CollectorHealthClassifier.ExtensionMissing, FleetCpuSource.NotCollected)]
+    public void APerformanceInsightsOffTarget_ReadsItsOwnCpuSource_AndARealGapKeepsNotCollected(
+        string engineKind, string? cpuCollectorBand, FleetCpuSource expected)
+    {
+        Assert.Equal(expected, Card(engineKind, cpuCollectorBand: cpuCollectorBand).CpuSource);
+        Assert.Equal(expected, ViewerCard(engineKind, cpuCollectorBand: cpuCollectorBand).CpuSource);
     }
 
     /// <summary>

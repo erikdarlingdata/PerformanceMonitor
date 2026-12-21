@@ -358,7 +358,7 @@ CROSS JOIN LATERAL
                 }
             }
 
-            var (healthy, warning, failing, notCollected, noPermission, total, deadlockBand, pgDeadlockBand) =
+            var (healthy, warning, failing, notCollected, noPermission, total, deadlockBand, pgDeadlockBand, cpuBand) =
                 await GetCollectorHealthCountsAsync(id, cancellationToken);
 
             cards[id] = new ServerSummaryItem
@@ -403,6 +403,7 @@ CROSS JOIN LATERAL
                 CollectorCount = total,
                 DeadlockCollectorBand = deadlockBand,
                 PgDeadlockCollectorBand = pgDeadlockBand,
+                CpuCollectorBand = cpuBand,
                 LastCollectionTime = lastCollections.TryGetValue(id, out var lastCollection) ? lastCollection : null,
             };
         }

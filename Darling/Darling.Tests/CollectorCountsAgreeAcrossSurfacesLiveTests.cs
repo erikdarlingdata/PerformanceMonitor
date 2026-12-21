@@ -126,8 +126,8 @@ VALUES (6828001, $1, $2, $3, 'Edition', '15.0.2000.5', 'RTM', 3, $4::boolean)", 
             /* The Viewer's Overview card counts, the number its Healthy / Warning / Failing text is built from. */
             var cardRead = typeof(ViewerDataService).GetMethod("GetCollectorHealthCountsAsync", BindingFlags.NonPublic | BindingFlags.Instance)
                 ?? throw new InvalidOperationException("GetCollectorHealthCountsAsync not found");
-            var (healthy, warning, failing, notCollected, noPermission, total, _, _) =
-                await (Task<(int, int, int, int, int, int, string?, string?)>)cardRead.Invoke(viewer, [ServerId, ct])!;
+            var (healthy, warning, failing, notCollected, noPermission, total, _, _, _) =
+                await (Task<(int, int, int, int, int, int, string?, string?, string?)>)cardRead.Invoke(viewer, [ServerId, ct])!;
             Assert.Equal(mcp, new CollectorHealthClassifier.BandTally(healthy, warning, failing, notCollected, noPermission, total));
 
             bodySucceeded = true;
