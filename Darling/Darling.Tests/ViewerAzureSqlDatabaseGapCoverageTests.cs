@@ -792,7 +792,7 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
     /// <summary>
     /// The collector half orders by the hypertable's time dimension, so the newest chunk answers first. collection_log has no
     /// primary key and no index on log_id, so an order by log_id reads the server's whole retained history on every call. The
-    /// two indexes the comment on the read names are checked on a migrated store by StoreMetricsPlainTableCensusLiveTests.
+    /// two indexes the comment on the read names are checked on a migrated store by CollectionLogIndexesLiveTests.
     /// </summary>
     [Fact]
     public void CollectorLastRunSql_OrdersTheCollectorHalfByTheTimeDimension()
