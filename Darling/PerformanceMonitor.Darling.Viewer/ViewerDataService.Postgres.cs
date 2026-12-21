@@ -288,7 +288,7 @@ public sealed partial class ViewerDataService
 
     private static readonly VacuumReadFailureLogGate VacuumReadFailureGate = new();
 
-    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per hour (#12514).</summary>
+    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per <see cref="VacuumReadFailureLogGate.MinGap"/> (#12514).</summary>
     internal static void LogSkippedVacuumSource(
         VacuumReadFailureLogGate gate, int serverId, DateTime nowUtc, string what, Exception ex, bool readFailed,
         Action<string, string> warn, Action<string, string> debug)
@@ -299,7 +299,7 @@ public sealed partial class ViewerDataService
         }
         else if (gate.IsDue(serverId, nowUtc))
         {
-            warn("Vacuum", $"{what} (server {serverId}), logged once per server per hour: {ex.GetType().Name}: {ex.Message}");
+            warn("Vacuum", $"{what} (server {serverId}), further failed reads for this server are not logged for a while: {ViewerRefreshFailure.Chain(ex)}");
         }
     }
 

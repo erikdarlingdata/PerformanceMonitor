@@ -7,7 +7,10 @@
  */
 
 using System;
+using System.IO;
+using System.Threading;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -54,5 +57,44 @@ public sealed class VacuumReadFailureLogTests
 
         DarlingMcpPgAutovacuumTools.LogSkippedSource(logger, gate, 2, Start.AddMinutes(1), "source", failure, readFailed: true);
         Assert.Equal(2, logger.CountAtLevel(LogLevel.Warning));
+    }
+
+    [Fact]
+    public void AReadThatFaultsOnACancelledCall_IsAnExpectedSkip_AndLogsNoWarning()
+    {
+        var faults = new Exception[]
+        {
+            new ObjectDisposedException("data source"),
+            new NpgsqlException("Exception while reading from stream", new IOException("closed")),
+            new PostgresException("terminating connection due to administrator command", "FATAL", "FATAL", "57P01"),
+        };
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        foreach (var fault in faults)
+        {
+            var gate = new VacuumReadFailureLogGate();
+            var logger = new CapturingTestLogger();
+
+            var failedWhileCancelled = DarlingPgVacuumAdvice.IsFailedRead(fault, missingTableIsExpected: false, cancelled.Token);
+            DarlingMcpPgAutovacuumTools.LogSkippedSource(logger, gate, 1, Start, "source", fault, failedWhileCancelled);
+            Assert.Equal(0, logger.CountAtLevel(LogLevel.Warning));
+            Assert.Equal(1, logger.CountAtLevel(LogLevel.Debug));
+
+            var failedWhileLive = DarlingPgVacuumAdvice.IsFailedRead(fault, missingTableIsExpected: false, CancellationToken.None);
+            DarlingMcpPgAutovacuumTools.LogSkippedSource(logger, gate, 1, Start, "source", fault, failedWhileLive);
+            Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+        }
+    }
+
+    [Fact]
+    public void AMissingTable_IsAnExpectedSkip_OnlyWhereTheCallerSaysTheStoreMayBeBelowTheRung()
+    {
+        var missing = new PostgresException("relation does not exist", "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
+        var otherFault = new PostgresException("column does not exist", "ERROR", "ERROR", PostgresErrorCodes.UndefinedColumn);
+
+        Assert.False(DarlingPgVacuumAdvice.IsFailedRead(missing, missingTableIsExpected: true, CancellationToken.None));
+        Assert.True(DarlingPgVacuumAdvice.IsFailedRead(missing, missingTableIsExpected: false, CancellationToken.None));
+        Assert.True(DarlingPgVacuumAdvice.IsFailedRead(otherFault, missingTableIsExpected: true, CancellationToken.None));
     }
 }

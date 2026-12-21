@@ -41,6 +41,13 @@ public static class DarlingPgVacuumAdvice
     /// <summary>A store below the rung that made the table has no such table (SQLSTATE 42P01), which is an expected skip and not a failed read (#12514).</summary>
     private static bool IsMissingTable(Exception ex) => ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable };
 
+    /// <summary>
+    /// Whether the exception of a skipped source is a failed read (#12514). A cancelled call can fault as a driver or disposed-source exception
+    /// and not as a cancellation, so it is an expected skip, and so is a missing table when <paramref name="missingTableIsExpected"/> is set.
+    /// </summary>
+    internal static bool IsFailedRead(Exception ex, bool missingTableIsExpected, CancellationToken cancellationToken) =>
+        !cancellationToken.IsCancellationRequested && !(missingTableIsExpected && IsMissingTable(ex));
+
     private const string EngineSql = @"
 SELECT engine_kind, is_aws_rds, is_aws_rds_web_or_express
 FROM servers
@@ -69,7 +76,7 @@ WHERE server_id = $1";
     /// The stored table samples, the table's autovacuum log runs, wraparound ages, worker saturation and worker progress samples turned into advice by
     /// <see cref="PgVacuumRecommendations"/>. Advice only: nothing here runs. A source the store cannot read (a store without the worker table, no
     /// config snapshot) leaves its items out and the result's basis says which. <paramref name="skipped"/> hears each skipped source with its exception
-    /// and whether the read failed (true) or the store simply has no such table (false, #12514).
+    /// and whether the read failed (true) or is an expected skip (false, #12514): a store without the table, or a cancelled call (<see cref="IsFailedRead"/>).
     /// </summary>
     public static async Task<Section> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end,
@@ -107,7 +114,7 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            skipped?.Invoke("the autovacuum log runs could not be read for the recommendations", ex, true);
+            skipped?.Invoke("the autovacuum log runs could not be read for the recommendations", ex, IsFailedRead(ex, false, cancellationToken));
             runsByTable.Clear();
             logReadFailed = true;
         }
@@ -161,7 +168,7 @@ WHERE server_id = $1";
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    skipped?.Invoke("the autovacuum log runs could not be read for the freeze advice", ex, true);
+                    skipped?.Invoke("the autovacuum log runs could not be read for the freeze advice", ex, IsFailedRead(ex, false, cancellationToken));
                     runAt.Clear();
                 }
             }
@@ -194,7 +201,7 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            skipped?.Invoke("the wraparound ages could not be read for the recommendations", ex, true);
+            skipped?.Invoke("the wraparound ages could not be read for the recommendations", ex, IsFailedRead(ex, true, cancellationToken));
             databaseAges = null;
         }
 
@@ -234,7 +241,7 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            skipped?.Invoke("the autovacuum worker samples could not be read for the recommendations", ex, !IsMissingTable(ex));
+            skipped?.Invoke("the autovacuum worker samples could not be read for the recommendations", ex, IsFailedRead(ex, true, cancellationToken));
             server = null;
             indexPhase = null;
         }
