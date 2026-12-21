@@ -22,6 +22,7 @@ namespace Darling.Tests;
 /// #12480 against a live SQL Server: a blocking session that uses MARS has several sys.dm_exec_connections rows (the physical
 /// connection plus one logical row per MARS session) and several sys.dm_exec_requests rows (one per open reader), all under one
 /// session_id. The blocking snapshot must still return ONE row per waiting task, with the real wait and not a multiple of it.
+/// The waiter can use MARS too: its row names the blocked statement and database, not those of another open request.
 /// Gated on <c>DARLING_TEST_SQL</c> (optional <c>DARLING_TEST_SQL_USER</c> and <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it
 /// skips where the runner has no SQL Server, and on <c>DARLING_TEST_SQL_READONLY=1</c>. It creates and drops one scratch table in tempdb.
 /// </summary>
@@ -90,11 +91,19 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
     }
 
     [Fact]
-    public async Task BlockerWithMarsAndOpenReaders_SnapshotReturnsOneRowForTheWaitingTask()
+    public Task BlockerWithMarsAndOpenReaders_SnapshotReturnsOneRowForTheWaitingTask() => RunScenarioAsync(waiterMars: false);
+
+    /* #12480 review: the waiter is a MARS session too. Its open reader (another statement, another database) started before the
+       blocked SELECT, so the oldest-request fallback would pick the reader. The row must still name the blocked SELECT. */
+    [Fact]
+    public Task WaiterWithMarsAndOpenReader_SnapshotNamesTheBlockedStatement() => RunScenarioAsync(waiterMars: true);
+
+    private static async Task RunScenarioAsync(bool waiterMars)
     {
         var blockerConnectionString = ConnectionString(mars: true);
         var plainConnectionString = ConnectionString(mars: false);
-        Assert.SkipWhen(blockerConnectionString is null || plainConnectionString is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the MARS blocking live test; DARLING_TEST_SQL_READONLY=1 skips it.");
+        var waiterConnectionString = ConnectionString(mars: waiterMars);
+        Assert.SkipWhen(blockerConnectionString is null || plainConnectionString is null || waiterConnectionString is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the MARS blocking live test; DARLING_TEST_SQL_READONLY=1 skips it.");
         var ct = TestContext.Current.CancellationToken;
         var table = "tempdb.dbo.pm12480_" + Guid.NewGuid().ToString("N")[..8];
         var tableCreated = false;
@@ -108,7 +117,7 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
         try
         {
             blocker = new SqlConnection(blockerConnectionString);
-            waiter = new SqlConnection(plainConnectionString);
+            waiter = new SqlConnection(waiterConnectionString);
             observer = new SqlConnection(plainConnectionString);
             await blocker.OpenAsync(ct);
             await waiter.OpenAsync(ct);
@@ -135,6 +144,16 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
             }
 
             var waiterSpid = await ScalarIntAsync(waiter, "SELECT @@SPID;", ct);
+
+            if (waiterMars)
+            {
+                /* A reader the test never consumes, in another database, so the waiter has a second request that is not the blocked one. */
+                var waiterReader = new SqlCommand(
+                    "USE msdb; SELECT TOP (200000) a.object_id, b.object_id, REPLICATE(CONVERT(nvarchar(max), N'x'), 400) AS filler FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;",
+                    waiter) { CommandTimeout = 120 };
+                readerCommands.Add(waiterReader);
+                readers.Add(await waiterReader.ExecuteReaderAsync(ct));
+            }
 
             /* The setup must reproduce the multiplication, or the assertions below would pass on old code. */
             var connectionRows = await ScalarIntAsync(observer, "SELECT COUNT(*) FROM sys.dm_exec_connections WHERE session_id = " + blockerSpid + ";", ct);
@@ -170,6 +189,17 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
 
             /* One wait, not a multiple: the waiter has been blocked no longer than the time since it started. */
             Assert.True(pair.Sum(r => r.WaitTimeMs) <= elapsedMs + 1000, "the summed wait " + pair.Sum(r => r.WaitTimeMs) + " ms is more than the " + elapsedMs + " ms the waiter has been blocked");
+
+            if (waiterMars)
+            {
+                var waiterRequests = await ScalarIntAsync(observer, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = " + waiterSpid + ";", ct);
+                Assert.True(waiterRequests > 1, "the MARS waiter has one sys.dm_exec_requests row, so the test would not cover a waiter with several requests");
+
+                /* The blocked SELECT, in the connection's database, not the open reader's statement or its database. */
+                Assert.Contains("SELECT v FROM " + table, pair[0].BlockedSqlText, StringComparison.Ordinal);
+                Assert.DoesNotContain("CROSS JOIN", pair[0].BlockedSqlText, StringComparison.Ordinal);
+                Assert.Equal("master", pair[0].DatabaseName);
+            }
 
             /* The blocking side still reads its session fields. */
             Assert.Equal("pm-12480-mars-live-test", pair[0].BlockingClientApp);

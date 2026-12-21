@@ -150,11 +150,8 @@ SELECT /* PerformanceMonitorLite */
 FROM sys.dm_os_waiting_tasks AS wt
 JOIN sys.dm_exec_sessions AS ses_b
   ON ses_b.session_id = wt.session_id
-/* #12480: a MARS session has several requests (one per open reader) and several sys.dm_exec_connections rows (the
-   physical connection plus one logical row per MARS session), all under one session_id. A join on session_id alone
-   returned the same waiting task once per row, and the summed wait came out as a multiple of the real one. Each
-   side takes exactly one row. The waiting request is the one whose task is waiting: sys.dm_os_tasks maps the waiting
-   task_address to its request_id. A request that no task matches (a task already gone) falls back to the oldest. */
+/* #12480: a MARS session has several requests and sys.dm_exec_connections rows under one session_id, so each side takes
+   one row. The waiting request is the one sys.dm_os_tasks maps from waiting_task_address; if no task matches, the oldest. */
 OUTER APPLY
 (
     SELECT TOP (1)
