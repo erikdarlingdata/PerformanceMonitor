@@ -2305,7 +2305,7 @@ public sealed class DarlingWebHostService : BackgroundService
     /// <para>The signature covers the whole prefix before the final dot. Signing only the expiry would leave the subject
     /// unauthenticated, so any cookie holder could rewrite it to another subject. The signature is always the last
     /// segment, so a 3-segment cookie cannot be replayed as a 2-segment one without forging the HMAC.</para>
-    /// <para>The subjectless form is unchanged from before per-user identity, so existing cookies keep validating.</para>
+    /// <para>A subjectless cookie validates without a subject slot, so cookies minted without one keep validating.</para>
     /// </summary>
     /// <param name="subject">The authenticated principal, or null/empty for the shared-token seat.</param>
     /// <exception cref="ArgumentException"><paramref name="subject"/> exceeds
