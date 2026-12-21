@@ -25,8 +25,8 @@ namespace Darling.Tests;
 /* #1776 own-store: each test seeds its own scratch database, so nothing here shares rows with another test. */
 /// <summary>
 /// #12465 (gated, DARLING_TEST_PG): the store reads behind the setup state a Performance Insights collector reaches after old errors (#12407).
-/// The run counts come out of <c>collection_log</c> through the real reads, so a read that stopped counting a status (a yielded run here)
-/// fails this class where the tests that build the counts in C# do not.
+/// The run counts come out of <c>collection_log</c> through the real reads, so a read that stopped counting a status (a yielded, skipped,
+/// session-missing, refused, abandoned or empty-status run) fails this class where the tests that build the counts in C# do not.
 /// </summary>
 public sealed class SetupStateAfterErrorsLiveTests
 {
@@ -34,6 +34,17 @@ public sealed class SetupStateAfterErrorsLiveTests
     private const string PgCpu = "pg_cpu_utilization";
     private const string PgWaitInsights = "pg_wait_insights";
     private const string SkipText = "Performance Insights is not turned on for this instance";
+
+    /* Every other status a run can carry. One of them in the window keeps the ordinary ladder, so the band changes if a read stops counting it. */
+    private static readonly (string Label, string Status)[] OtherStatuses =
+    [
+        ("yielded", "YIELDED"),
+        ("skipped", "SKIPPED"),
+        ("session-missing", CollectorRuntimePrecondition.CaptureSessionMissingStatus),
+        ("refused", CollectorRuntimePrecondition.DegradedStatus),
+        ("abandoned", "ABANDONED"),
+        ("empty-status", string.Empty),
+    ];
 
     private static Task RunAsync(
         NpgsqlConnection connection, int serverId, string serverName, string collector, string status, double hoursAgo, string? message, CancellationToken ct) =>
@@ -81,13 +92,13 @@ VALUES ($1, $2, $2, TRUE, $3, 16, FALSE, $4, $4);", connection);
 
     /// <summary>
     /// #12465: a window of old errors and EXTENSION_MISSING runs is the setup state on the one-server row and the fleet liveness form. One
-    /// yielded run in the same window keeps the ordinary ladder, which reads FAILING on both, so the run counts the store reads carry
-    /// every status in the window, the yielded one included.
+    /// run of any other status in the same window (yielded, skipped, session-missing, refused, abandoned or empty-status, each on its own
+    /// server) keeps the ordinary ladder, which reads FAILING on both, so the run counts the store reads carry every status in the window.
     /// </summary>
     [Theory]
     [InlineData(PgCpu)]
     [InlineData(PgWaitInsights)]
-    public async Task PerformanceInsightsCollector_OldErrorsThenExtensionMissing_OneYieldedRunKeepsTheStoreReadsFailing(string collector)
+    public async Task PerformanceInsightsCollector_OldErrorsThenExtensionMissing_OneOtherRunKeepsTheStoreReadsFailing(string collector)
     {
         var ct = TestContext.Current.CancellationToken;
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -99,29 +110,36 @@ VALUES ($1, $2, $2, TRUE, $3, 16, FALSE, $4, $4);", connection);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         const string setup = "pi-setup";
-        const string yielded = "pi-yielded";
         var setupId = await RegisterAsync(connection, setup, ct);
-        var yieldedId = await RegisterAsync(connection, yielded, ct);
-
         await SeedOldErrorsThenExtensionMissingAsync(connection, setupId, setup, collector, ct);
-        await SeedOldErrorsThenExtensionMissingAsync(connection, yieldedId, yielded, collector, ct);
 
-        /* One yielded run after the last error, with EXTENSION_MISSING runs on both sides of it. */
-        await RunAsync(connection, yieldedId, yielded, collector, "YIELDED", 30, null, ct);
+        /* One run of the status after the last error, with EXTENSION_MISSING runs on both sides of it. */
+        foreach (var (label, status) in OtherStatuses)
+        {
+            var name = $"pi-{label}";
+            var id = await RegisterAsync(connection, name, ct);
+            await SeedOldErrorsThenExtensionMissingAsync(connection, id, name, collector, ct);
+            await RunAsync(connection, id, name, collector, status, 30, null, ct);
+        }
 
         var fleet = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(dataSource, "*", collector_name: collector, cancellationToken: ct)).RootElement;
         var fleetRows = fleet.GetProperty("servers").EnumerateArray().ToDictionary(s => s.GetProperty("server_name").GetString()!);
 
         var setupOne = await OneServerRowAsync(dataSource, setup, collector, ct);
-        var yieldedOne = await OneServerRowAsync(dataSource, yielded, collector, ct);
-
         Assert.Equal(CollectorHealthClassifier.ExtensionMissing, setupOne.GetProperty("status").GetString());
         Assert.Equal("needs_setup", fleetRows[setup].GetProperty("outcome").GetString());
 
-        Assert.Equal(CollectorHealthClassifier.Failing, yieldedOne.GetProperty("status").GetString());
-        Assert.Equal("failing", fleetRows[yielded].GetProperty("outcome").GetString());
+        foreach (var (label, _) in OtherStatuses)
+        {
+            var name = $"pi-{label}";
+            var oneStatus = (await OneServerRowAsync(dataSource, name, collector, ct)).GetProperty("status").GetString();
+            var outcome = fleetRows[name].GetProperty("outcome").GetString();
+
+            Assert.True(oneStatus == CollectorHealthClassifier.Failing, $"one-server row with a {label} run: expected FAILING, got {oneStatus}");
+            Assert.True(outcome == "failing", $"fleet liveness form with a {label} run: expected failing, got {outcome}");
+        }
 
         Assert.Equal(1, fleet.GetProperty("servers_needing_setup").GetInt32());
-        Assert.Equal(1, fleet.GetProperty("servers_failing").GetInt32());
+        Assert.Equal(OtherStatuses.Length, fleet.GetProperty("servers_failing").GetInt32());
     }
 }
