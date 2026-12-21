@@ -38,6 +38,16 @@ public static class DarlingPgVacuumAdvice
             ? $"{r.OwnerSchema}.{r.OwnerTable}"
             : $"{r.SchemaName}.{r.RelationName}";
 
+    /// <summary>A store below the rung that made the table has no such table (SQLSTATE 42P01), which is an expected skip and not a failed read (#12514).</summary>
+    private static bool IsMissingTable(Exception ex) => ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable };
+
+    /// <summary>
+    /// Whether the exception of a skipped source is a failed read (#12514). A cancelled call can fault as a driver or disposed-source exception
+    /// and not as a cancellation, so it is an expected skip, and so is a missing table when <paramref name="missingTableIsExpected"/> is set.
+    /// </summary>
+    internal static bool IsFailedRead(Exception ex, bool missingTableIsExpected, CancellationToken cancellationToken) =>
+        !cancellationToken.IsCancellationRequested && !(missingTableIsExpected && IsMissingTable(ex));
+
     private const string EngineSql = @"
 SELECT engine_kind, is_aws_rds, is_aws_rds_web_or_express
 FROM servers
@@ -65,11 +75,12 @@ WHERE server_id = $1";
     /// <summary>
     /// The stored table samples, the table's autovacuum log runs, wraparound ages, worker saturation and worker progress samples turned into advice by
     /// <see cref="PgVacuumRecommendations"/>. Advice only: nothing here runs. A source the store cannot read (a store without the worker table, no
-    /// config snapshot) leaves its items out and the result's basis says which. <paramref name="debug"/> hears each skipped source.
+    /// config snapshot) leaves its items out and the result's basis says which. <paramref name="skipped"/> hears each skipped source with its exception
+    /// and whether the read failed (true) or is an expected skip (false, #12514): a store without the table, or a cancelled call (<see cref="IsFailedRead"/>).
     /// </summary>
     public static async Task<Section> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end,
-        Func<CancellationToken, Task<EngineFacts>> readEngine, Action<string, Exception>? debug, CancellationToken cancellationToken)
+        Func<CancellationToken, Task<EngineFacts>> readEngine, Action<string, Exception, bool>? skipped, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(readEngine);
@@ -103,7 +114,7 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            debug?.Invoke("the autovacuum log runs could not be read for the recommendations", ex);
+            skipped?.Invoke("the autovacuum log runs could not be read for the recommendations", ex, IsFailedRead(ex, false, cancellationToken));
             runsByTable.Clear();
             logReadFailed = true;
         }
@@ -127,11 +138,14 @@ WHERE server_id = $1";
 
         var wraparound = new List<PgVacuumRecommendations.WraparoundBasis>();
         List<PgVacuumRecommendations.DatabaseAgeBasis>? databaseAges = null;
+        /* A missing table (42P01) is an expected skip only on a read of a table a newer rung made: pg_wraparound_tables (V378) here (#12514). */
+        var onRungTable = false;
         try
         {
             var databases = (await DarlingPgWraparoundReader.GetPgWraparoundAsync(postgres, serverId, start, end, includeCleared: false, cancellationToken: cancellationToken))
                 .Where(r => r.IsCurrent).ToList();
             var freeze = databases.ToDictionary(r => r.DatabaseName, r => r.AutovacuumFreezeMaxAge, StringComparer.Ordinal);
+            onRungTable = true;
             var listRows = await DarlingPgWraparoundTablesReader.ReadAsync(postgres, serverId, start, end, null, cancellationToken);
             var due = listRows
                 .Where(r => r.XidAge is { } age && r.DatabaseName is { } db && freeze.TryGetValue(db, out var max) && PgFreezeState.IsDue(age, max) && r.IsTemp != true)
@@ -157,7 +171,7 @@ WHERE server_id = $1";
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    debug?.Invoke("the autovacuum log runs could not be read for the freeze advice", ex);
+                    skipped?.Invoke("the autovacuum log runs could not be read for the freeze advice", ex, IsFailedRead(ex, false, cancellationToken));
                     runAt.Clear();
                 }
             }
@@ -190,13 +204,15 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            debug?.Invoke("the wraparound ages could not be read for the recommendations", ex);
+            skipped?.Invoke("the wraparound ages could not be read for the recommendations", ex, IsFailedRead(ex, onRungTable, cancellationToken));
             databaseAges = null;
         }
 
         PgVacuumRecommendations.ServerBasis? server = null;
         List<PgVacuumRecommendations.IndexPhaseBasis>? indexPhase = null;
         var rdsSettings = false;
+        /* pg_autovacuum_workers (V379) is the rung table here, pg_server_config is not (#12514). */
+        onRungTable = true;
         try
         {
             var window = await DarlingPgAutovacuumWorkersReader.ReadWindowAsync(postgres, serverId, start, end, cancellationToken);
@@ -204,6 +220,7 @@ WHERE server_id = $1";
             if (readable > 0)
             {
                 long? maxWorkers = null, costLimit = null;
+                onRungTable = false;
                 foreach (var row in await DarlingPgServerConfigReader.GetCurrentConfigAsync(postgres, serverId, 2000, cancellationToken))
                 {
                     /* RDS for PostgreSQL has no engine kind of its own (it is "postgres", like a self-hosted server), and its endpoint is not stored. Its
@@ -223,6 +240,7 @@ WHERE server_id = $1";
                 }
 
                 server = new PgVacuumRecommendations.ServerBasis(readable, window.SaturatedSamples, maxWorkers, costLimit);
+                onRungTable = true;
                 indexPhase = (await DarlingPgVacuumAdviceReader.ReadIndexPhaseAsync(postgres, serverId, start, end, cancellationToken))
                     .Select(r => new PgVacuumRecommendations.IndexPhaseBasis(r.DatabaseName, r.Relation, r.Samples, r.IndexPhaseSamples))
                     .ToList();
@@ -230,7 +248,7 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            debug?.Invoke("the autovacuum worker samples could not be read for the recommendations", ex);
+            skipped?.Invoke("the autovacuum worker samples could not be read for the recommendations", ex, IsFailedRead(ex, onRungTable, cancellationToken));
             server = null;
             indexPhase = null;
         }
