@@ -18,12 +18,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// Reads <see cref="CollectorRunFacts"/> for one collector from <c>v_collection_log</c> (#5633 items 3 and 19): the
-/// "did the collector run, and how often" evidence an empty read needs before it may say WHY it is empty. The words
-/// live in <c>PerformanceMonitor.Common.CollectorRunFacts</c>, shared with Lite; this class only fetches the numbers.
-///
-/// <para>Asked only on an empty path, so it adds no cost to a read that has data. A read that fails is NOT turned into
-/// a quiet "no runs": the exception goes to the tool's own catch, which answers <c>error</c>. The old text it replaces
-/// ("fewer than two cycles") was a false claim on a healthy server, and an <c>error</c> is at least a true one.</para>
+/// evidence an empty read needs before it says why it is empty. The words live in <c>PerformanceMonitor.Common.CollectorRunFacts</c>,
+/// shared with Lite. Asked only on an empty path. A failed read is not turned into a quiet "no runs": the exception goes to
+/// the tool's own catch, which answers <c>error</c>.
 /// </summary>
 internal static class DarlingCollectorRunFactsReader
 {

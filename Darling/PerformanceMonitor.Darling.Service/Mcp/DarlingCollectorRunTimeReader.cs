@@ -19,11 +19,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #4938: what <c>get_collection_health</c> shows for a collector that has a run time. <see cref="RunAt"/> is the
-/// run time as 24-hour <c>HH:MM</c> on the monitored server's clock. <see cref="NextRunUtc"/> is when the collector
-/// is next due, UTC, or null when the collector is disabled (it has a run time but nothing is scheduled).
-/// <see cref="SkippedDayNote"/> is set only when a day was skipped: the collector has not run for longer than its
-/// stale line allows, and its next slot is still ahead (see <see cref="DarlingCollectorRunTimeReader.SkippedDayNoteFor"/>).
+/// #4938: what <c>get_collection_health</c> shows for a collector that has a run time. <see cref="RunAt"/> is 24-hour
+/// <c>HH:MM</c> on the monitored server's clock. <see cref="NextRunUtc"/> is null when the collector is disabled.
+/// <see cref="SkippedDayNote"/> is set only when a day was skipped (see <see cref="DarlingCollectorRunTimeReader.SkippedDayNoteFor"/>).
 /// </summary>
 internal sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUtc, string? SkippedDayNote = null)
 {
@@ -32,20 +30,14 @@ internal sealed record CollectorRunTimeReading(string RunAt, DateTime? NextRunUt
 }
 
 /// <summary>
-/// #4938: reads which collectors on one server have a run time and when each is next due, for the health tool. It
-/// resolves the schedule the way the service does (<see cref="StoreConfigProvider.ResolveSchedule"/>: the server's row,
-/// then the fleet row, then the default, with a run time refused on an interval that is not a whole number of days),
-/// and it asks <see cref="CollectorRunTime.NextDue"/> for the due time, so the answer here is the one the worker acts on.
+/// #4938: reads which collectors on one server have a run time and when each is next due, for the health tool. Resolves the
+/// schedule as the service does (<see cref="StoreConfigProvider.ResolveSchedule"/>) and asks <see cref="CollectorRunTime.NextDue"/>
+/// for the due time, so the answer is the one the worker acts on.
 ///
-/// <para><b>A run counts the way the worker's connect-time read counts it.</b> The worker seeds each collector from its
-/// newest <c>collection_log</c> row of ANY status (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>), looking back
-/// no further than <see cref="DarlingWorker.WatermarkFloorLookback"/>. The health row's <c>LastRunTime</c> is that same
-/// newest row of any status, so it is used here, with the same floor: an older run reads as never run, exactly as it does
-/// for the worker.</para>
+/// <para>A run counts as the worker's connect-time read counts it: the newest <c>collection_log</c> row of any status
+/// (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>), no further back than <see cref="DarlingWorker.WatermarkFloorLookback"/>.</para>
 ///
-/// <para><b>Nothing here is memoized or banded.</b> The health rows are held for a minute; the schedule is read fresh on
-/// every call, so a run time that was just set shows at once. The health band is read from the shipped cadence and never
-/// sees any of this.</para>
+/// <para>Nothing is memoized: the health rows are held for a minute, but the schedule is read fresh so a just-set run time shows at once.</para>
 /// </summary>
 internal static class DarlingCollectorRunTimeReader
 {
@@ -78,9 +70,7 @@ internal static class DarlingCollectorRunTimeReader
 
     /// <summary>
     /// The run time and next due time of every collector in <paramref name="rows"/> that has a run time on this server.
-    /// A server with no run time anywhere costs the two small reads: the clock is read only when a run time exists. The run
-    /// times are layered onto the schedule rows by <see cref="StoreConfigProvider.MergeRunTimes"/>, the service's own merge. A
-    /// store below V160 has no run-time table, which is no run times, so the 42P01 is answered with none.
+    /// The clock is read only when a run time exists. A store below V160 has no run-time table, so 42P01 answers none.
     /// </summary>
     public static async Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorHealth> rows, DateTime nowUtc,
@@ -115,11 +105,9 @@ internal static class DarlingCollectorRunTimeReader
         return Compute(serverId, layered, rows, clock.ToUtc, nowUtc);
     }
 
-    /// <summary>The fleet's and this server's run-time rows. A store below V160 has no such table, and that is "no run times"
-    /// (every collector had none before the table existed), so the 42P01 is answered with an empty list. A role that may not
-    /// read the table (42501, an mcp role provisioned before the grant existed) is answered the same way, with one warning,
-    /// so the health tool never fails as a whole for a missing optional layer; any other failure propagates. The state code,
-    /// not the message text, is matched: lc_messages is not always English.</summary>
+    /// <summary>The fleet's and this server's run-time rows. A store below V160 (42P01) or a role that may not read the table
+    /// (42501, one warning) answers an empty list. Any other failure propagates. Matches the state code, not the message text:
+    /// lc_messages is not always English.</summary>
     internal static Task<IReadOnlyList<RunTimeOverride>> ReadRunTimesAsync(
         NpgsqlDataSource postgres, int? serverId, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken cancellationToken) =>
         ReadRunTimesAsync(
@@ -183,9 +171,8 @@ internal static class DarlingCollectorRunTimeReader
     }
 
     /// <summary>
-    /// Pure: the readings for the collectors that have a run time. A collector the catalog does not know, or one with no
-    /// run time once the layers and the whole-day rule are applied, has no entry. <paramref name="localToUtc"/> is the
-    /// server clock's conversion, or <see cref="CollectorRunTime.LocalIsUtc"/> while no clock is known.
+    /// Pure: the readings for the collectors that have a run time. <paramref name="localToUtc"/> is the server clock's conversion,
+    /// or <see cref="CollectorRunTime.LocalIsUtc"/> while no clock is known.
     /// </summary>
     internal static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
         int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorHealth> rows,
@@ -227,17 +214,12 @@ internal static class DarlingCollectorRunTimeReader
     }
 
     /// <summary>
-    /// The note a row carries when a day was skipped (#4938). A run time skips a day that could not start inside its
-    /// 60-minute grace and never replays it, so the gap to the next slot can be longer than the shipped cadence allows,
-    /// and the collector crosses its stale line before that slot arrives. The band is right to say so, because a day WAS
-    /// missed; the note says why the band reads that way and when the next run is.
+    /// The note a row carries when a day was skipped (#4938). A run time skips a day that could not start inside its 60-minute
+    /// grace and never replays it, so the collector can cross its stale line before the next slot. The note says why the band
+    /// reads that way and when the next run is.
     ///
-    /// <para>It needs all of: a last run (any status, as the worker counts it) older than the stale line the band reads
-    /// from the shipped cadence; older than the longest gap between two on-time runs, one interval plus the grace and an
-    /// hour for a daylight-saving change, so a collector whose shipped cadence is shorter than its run-time interval does
-    /// not read as skipped on an ordinary day; and a next run that is still ahead. A collector that is due now will run
-    /// in a moment, so it has no note. The note is never a band input: <see cref="CollectorHealth.HealthStatus"/> does
-    /// not see it.</para>
+    /// <para>Needs a last run (any status) older than the stale line, older than one interval plus the grace and an hour for
+    /// daylight saving, and a next run still ahead. The note is never a band input.</para>
     /// </summary>
     internal static string? SkippedDayNoteFor(CollectorHealth row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc)
     {

@@ -25,11 +25,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// The command plane's part of approving an action proposal from the Viewer (#7109). The Viewer is an administrator path: it names no
-/// person, so <see cref="ProposalApprover.Administrator"/> approves only on a route that allows single-person approval, and the press API
-/// refuses it on a two-person route. Three commands, all run in the service as the store owner:
-/// <c>read_action_proposals</c> (the list, with whether this path may approve each one and whether nobody can), <c>proposal_first_press</c>
-/// and <c>proposal_confirm</c> (the two presses, each calling <see cref="ActionProposalPress"/>).
+/// The command plane's part of approving an action proposal from the Viewer (#7109). The Viewer is an administrator path that names no person, so
+/// <see cref="ProposalApprover.Administrator"/> approves only on a route that allows single-person approval, and the press API refuses it on a
+/// two-person route. Three commands, all run as the store owner: <c>read_action_proposals</c> (the list, with whether this path may approve each one
+/// and whether nobody can), <c>proposal_first_press</c> and <c>proposal_confirm</c> (each calling <see cref="ActionProposalPress"/>).
 /// </summary>
 internal static class ProposalCommands
 {
@@ -104,9 +103,9 @@ internal static class ProposalCommands
     }
 
     /// <summary>
-    /// The proposals, newest first (of one request, or of every request), each with what this path may do: <c>can_approve_here</c> is true
-    /// for a pending proposal on a route that allows single-person approval, and <c>nobody_can_approve</c> is the store's check. A
-    /// two-person route's entry carries the web link when a base URL is set. A <c>statement</c> member follows <paramref name="dataDetail"/>.
+    /// The proposals, newest first (of one request, or of every request), each with what this path may do: <c>can_approve_here</c> is true for a
+    /// pending proposal on a route that allows single-person approval, and <c>nobody_can_approve</c> is the store's check. A two-person route's entry
+    /// carries the web link when a base URL is set. A <c>statement</c> member follows <paramref name="dataDetail"/>.
     /// </summary>
     internal static async Task<CommandOutcome> ReadAsync(NpgsqlDataSource owner, ILogger? logger, Guid? requestId, int? serverId,
         McpDataDetail dataDetail, string? webBaseUrl, CancellationToken cancellationToken)
@@ -189,9 +188,8 @@ internal static class ProposalCommands
     }
 
     /// <summary>
-    /// Applies <c>mcp.dataDetail</c> to a proposal's target or facts through the same masker the web page uses: every statement-class value
-    /// (<see cref="McpDataDetailKeys"/>: <c>statement</c>, <c>module_or_batch</c>, <c>hints</c>, <c>definition</c> and the rest) is shown at
-    /// <c>full</c>, has its literals masked at <c>maskLiterals</c>, and is left out at <c>metadataOnly</c>.
+    /// Applies <c>mcp.dataDetail</c> to a proposal's target or facts through the masker the web page uses: every statement-class value
+    /// (<see cref="McpDataDetailKeys"/>) is shown at <c>full</c>, has its literals masked at <c>maskLiterals</c>, and is left out at <c>metadataOnly</c>.
     /// </summary>
     internal static JsonNode? MaskedJson(JsonNode? node, McpDataDetailMasker masker) =>
         node is null ? null : JsonNode.Parse(masker.Json(node.ToJsonString()));

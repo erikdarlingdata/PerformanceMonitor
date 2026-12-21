@@ -18,11 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// How often a collector runs on one server, for the sentences a tool writes about it ("this collector runs hourly, so a server
-/// registered in the last hour has not reached its first collection"). The cadence is the effective one: the server's own
-/// schedule override, else the fleet-wide one, else the shipped default, through the same
-/// <see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes"/> the health reads use, so a tool never states the
-/// shipped default as fact for a server whose schedule was changed.
+/// How often a collector runs on one server, for the sentences a tool writes about it. The effective cadence: the server's
+/// own override, else the fleet-wide one, else the shipped default, via <see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes"/>.
 /// </summary>
 internal static class DarlingCollectorCadence
 {

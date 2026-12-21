@@ -12,10 +12,9 @@ using Microsoft.AspNetCore.Http;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Keeps the address of the connection itself in <see cref="HttpContext.Items"/>, ahead of the
-/// forwarded-headers middleware that replaces <c>RemoteIpAddress</c> with the forwarded client. Only that
-/// connection address can be loopback for the <c>allowFrom</c> exemption
-/// (<see cref="DarlingWebHostService.IsLoopbackConnection"/>). It decides nothing about a request.
+/// Keeps the address of the connection itself in <see cref="HttpContext.Items"/>, ahead of the forwarded-headers middleware
+/// that replaces <c>RemoteIpAddress</c> with the forwarded client. Only the connection address can be loopback for the
+/// <c>allowFrom</c> exemption (<see cref="DarlingWebHostService.IsLoopbackConnection"/>).
 /// </summary>
 internal sealed class DarlingConnectionAddressStamp
 {

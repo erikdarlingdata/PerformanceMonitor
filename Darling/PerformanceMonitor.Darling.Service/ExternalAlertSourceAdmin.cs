@@ -20,20 +20,19 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// The work behind the four external alert source verbs (<c>--add-alert-source</c>, <c>--rotate-alert-source</c>,
 /// <c>--remove-alert-source</c>, <c>--list-alert-sources</c>, #5654). A source is a registry row in
-/// <c>config.external_alert_source</c> plus one database login of its own; the login can do one thing, call
+/// <c>config.external_alert_source</c> plus one database login of its own. The login can only call
 /// <c>config.submit_external_alert</c>, and the function names the source from the login, so no source can use another's name.
 ///
-/// <para><b>Runs as the store owner</b>, on an open connection the caller supplies, so a live test drives the same code the verb
-/// does. The grants are not written here: the login is created and registered, and then the provisioning step that runs on every
-/// start (<see cref="DarlingManagedRoles.BuildExternalAlertSourceRolesSql"/>) is run once, so the verb and the service cannot
+/// <para>Runs as the store owner on an open connection the caller supplies. The grants are not written here: the login is
+/// created and registered, then the provisioning step that runs on every start
+/// (<see cref="DarlingManagedRoles.BuildExternalAlertSourceRolesSql"/>) is run once, so the verb and the service cannot
 /// disagree about what a source login may hold.</para>
 ///
-/// <para><b>The password is never a statement.</b> It is generated here, turned into a SCRAM-SHA-256 verifier
-/// (<see cref="ScramSha256Verifier"/>, the rule <see cref="DarlingManagedRoles.BuildProvisioningSql"/> follows), and only the
-/// verifier is sent to the server, so no log or statistics view that records statement text can capture it. The caller prints the
-/// password once, inside a connection string, and nothing keeps it.</para>
+/// <para>The password is never a statement. It is generated here, turned into a SCRAM-SHA-256 verifier
+/// (<see cref="ScramSha256Verifier"/>), and only the verifier is sent to the server, so no log or statistics view that records
+/// statement text can capture it. The caller prints the password once, inside a connection string.</para>
 ///
-/// <para><b>An owner without CREATEROLE</b> (a bring-your-own store whose owner is not a superuser) cannot make, change or drop a
+/// <para>An owner without CREATEROLE (a bring-your-own store whose owner is not a superuser) cannot make, change or drop a
 /// login. The verbs then change the registry only, and return the statements a database administrator runs for the login.</para>
 /// </summary>
 internal static class ExternalAlertSourceAdmin
@@ -59,7 +58,7 @@ internal static class ExternalAlertSourceAdmin
 
         /// <summary>
         /// The owner cannot make, change or drop the login (it lacks CREATEROLE, or the server refused the step:
-        /// <see cref="Result.DbaReason"/> says why). Nothing of the login was changed; add and remove changed the registry, rotate
+        /// <see cref="Result.DbaReason"/> says why). Nothing of the login was changed. Add and remove changed the registry, rotate
         /// changed nothing. <see cref="Result.DbaSql"/> holds what a database administrator runs.
         /// </summary>
         NeedsDbaSql,
@@ -130,9 +129,9 @@ internal static class ExternalAlertSourceAdmin
     public const string RootCertificatePlaceholder = "<path to the CA certificate that signed the store server certificate>";
 
     /// <summary>
-    /// The connection string for a source on another machine, for a store Darling does not manage (#5654): where the store is (from the
-    /// owner's string), the source's login and password, and <c>SSL Mode=VerifyFull</c> with a <c>Root Certificate</c> placeholder for the
-    /// CA certificate that signed the store server's certificate. Nothing else of the owner's string is carried.
+    /// The connection string for a source on another machine, for a store Darling does not manage (#5654): where the store is,
+    /// the source's login and password, and <c>SSL Mode=VerifyFull</c> with a <c>Root Certificate</c> placeholder for the CA
+    /// that signed the store server's certificate. Nothing else of the owner's string is carried.
     /// </summary>
     public static string BuildRemoteSourceConnectionString(string ownerConnectionString, string roleName, string password)
     {
@@ -290,8 +289,8 @@ internal static class ExternalAlertSourceAdmin
 
     /// <summary>
     /// Removes a source: the registry row first (the function refuses an unregistered login at once), the queued alerts and
-    /// firing state with it (the foreign keys cascade), then the login. The alert history the source already wrote stays.
-    /// A login that does not carry the marker comment is not dropped.
+    /// firing state with it (the foreign keys cascade), then the login. The alert history the source wrote stays. A login without
+    /// the marker comment is not dropped.
     /// </summary>
     public static async Task<Result> RemoveAsync(NpgsqlConnection owner, string name, CancellationToken ct)
     {
@@ -411,10 +410,10 @@ ORDER BY s.source_id", owner);
     }
 
     /// <summary>
-    /// The statements a database administrator runs to make a source's login when the store owner cannot (the verifier is the only
-    /// secret in them, and it is not a password). They end with the membership in <see cref="DarlingManagedRoles.AlertSourceGroupRoleName"/>
-    /// that the provisioning step grants (WITH INHERIT FALSE, SET FALSE from PostgreSQL 16, which <paramref name="serverMajorVersion"/>
-    /// decides); <c>tools/provision-roles.sql</c> makes the group.
+    /// The statements a database administrator runs to make a source's login when the store owner cannot. The verifier is the only
+    /// secret in them, and it is not a password. They end with the membership in
+    /// <see cref="DarlingManagedRoles.AlertSourceGroupRoleName"/> that the provisioning step grants (WITH INHERIT FALSE, SET FALSE
+    /// from PostgreSQL 16, decided by <paramref name="serverMajorVersion"/>). <c>tools/provision-roles.sql</c> makes the group.
     /// </summary>
     internal static string BuildAddSqlForDba(string role, string verifier, string database, int serverMajorVersion)
     {
@@ -430,9 +429,9 @@ ORDER BY s.source_id", owner);
     }
 
     /// <summary>
-    /// The statements a database administrator runs to give a source's login a new password when the store owner cannot or may
-    /// not (#5654): the guards of <see cref="DbaStatementTextGuardSql"/>, the ALTER ROLE that carries the verifier, then the
-    /// statement that ends the sessions the login already holds.
+    /// The statements a database administrator runs to give a source's login a new password when the store owner cannot (#5654):
+    /// the guards of <see cref="DbaStatementTextGuardSql"/>, the ALTER ROLE that carries the verifier, then the statement that
+    /// ends the login's open sessions.
     /// </summary>
     internal static string BuildRotateSqlForDba(string role, string verifier) =>
         string.Join(Environment.NewLine, DbaStatementTextGuardSql, $"ALTER ROLE {Quote(role)} PASSWORD '{verifier}';", BuildEndSessionsSqlForDba(role));
@@ -465,8 +464,8 @@ ORDER BY s.source_id", owner);
 
     /// <summary>
     /// The settings through which the server log records a statement's text, and the value that stops it: the list step 0 of
-    /// <c>tools/provision-roles.sql</c> sets before its own password statements (#5654). log_min_error_statement goes to panic
-    /// so a statement that fails is not written with its text.
+    /// <c>tools/provision-roles.sql</c> sets (#5654). log_min_error_statement goes to panic so a failed statement is not written
+    /// with its text.
     /// </summary>
     internal static readonly (string Setting, string Value)[] ServerLogSettings =
     [
@@ -482,8 +481,8 @@ ORDER BY s.source_id", owner);
     ];
 
     /// <summary>
-    /// A DO block that sets each of <paramref name="settings"/>, for the transaction when <paramref name="local"/> is true and
-    /// for the session otherwise, and passes over one this role may not change or this server does not have, as step 0 of
+    /// A DO block that sets each of <paramref name="settings"/>, for the transaction when <paramref name="local"/> is true and for
+    /// the session otherwise, and passes over one this role may not change or this server does not have, as step 0 of
     /// <c>tools/provision-roles.sql</c> does (#5654).
     /// </summary>
     internal static string BuildSettingsBlockSql(IEnumerable<(string Setting, string Value)> settings, bool local) =>
@@ -503,10 +502,10 @@ ORDER BY s.source_id", owner);
         + "END $settings$";
 
     /// <summary>
-    /// What begins every statement list printed for a database administrator that carries a verifier (#5654), built as step 0
-    /// of <c>tools/provision-roles.sql</c> is: utility statement tracking off for the session, the server log settings of
-    /// <see cref="ServerLogSettings"/> off where that role may change them, and a guard that raises an error while tracking is
-    /// still on, so the password statement after it is not recorded.
+    /// What begins every statement list printed for a database administrator that carries a verifier (#5654), as step 0 of
+    /// <c>tools/provision-roles.sql</c>: utility statement tracking off for the session, the <see cref="ServerLogSettings"/> off
+    /// where that role may change them, and a guard that raises an error while tracking is still on, so the password statement is
+    /// not recorded.
     /// </summary>
     internal static readonly string DbaStatementTextGuardSql = string.Join(Environment.NewLine,
         "-- Run these in one session, in this order, and stop at the first error: the first four keep the password statement out of the statement statistics and the server log.",
@@ -549,11 +548,11 @@ WHERE CASE s.name
       END";
 
     /// <summary>
-    /// Turns utility statement tracking and the server log's statement text off for the rest of <paramref name="transaction"/>,
-    /// as step 0 of <c>tools/provision-roles.sql</c> does, before the CREATE ROLE or ALTER ROLE that carries a verifier (#5654).
-    /// A setting this owner may not change (PGC_SUSET without a GRANT SET) stays as it is. TrackingOn names the tracking settings
-    /// still on: the caller then sends no password statement, as the script stops. LoggingOn names the log settings that still
-    /// write the statement to the server log, which the result reports, as the script's WARNING does.
+    /// Turns utility statement tracking and the server log's statement text off for the rest of
+    /// <paramref name="transaction"/>, as step 0 of <c>tools/provision-roles.sql</c> does, before the CREATE ROLE or ALTER ROLE
+    /// that carries a verifier (#5654). A setting this owner may not change (PGC_SUSET without a GRANT SET) stays as it is.
+    /// TrackingOn names the tracking settings still on, and the caller then sends no password statement. LoggingOn names the log
+    /// settings that still write the statement to the server log, which the result reports.
     /// </summary>
     private static async Task<(string? TrackingOn, string? LoggingOn)> GuardStatementTextAsync(
         NpgsqlConnection owner, NpgsqlTransaction transaction, CancellationToken ct)
@@ -571,9 +570,9 @@ WHERE CASE s.name
         + "so the statement that sets the login's password would be recorded with its verifier. No password statement was sent.";
 
     /// <summary>
-    /// <see cref="EndSessionsAsync"/> after a verb's commit (#5654): a failure there is returned as text that says the change is
-    /// in effect, which step did not run, and the statement to run, so the caller still reports the committed result (and its
-    /// one-time password).
+    /// <see cref="EndSessionsAsync"/> after a verb's commit (#5654). A failure is returned as text that says the change is in
+    /// effect, which step did not run, and the statement to run, so the caller still reports the committed result and its
+    /// one-time password.
     /// </summary>
     private static async Task<(long? Ended, string? DbaSql, string? Failure)> EndSessionsAfterCommitAsync(
         NpgsqlConnection owner, string predicate, object key, string dbaSql, string role, CancellationToken ct)
@@ -614,8 +613,8 @@ WHERE CASE s.name
 
     /// <summary>
     /// Begins a verb's transaction with <c>search_path</c> set to <c>pg_catalog, pg_temp</c> for that transaction (#5654). The
-    /// verbs run as the store owner, so no function or relation another role created in a schema on the session's path can
-    /// stand in for a catalog one, in this file's statements or in the shared provisioning step the add verb runs.
+    /// verbs run as the store owner, so no function or relation another role created in a schema on the session's path can stand
+    /// in for a catalog one.
     /// </summary>
     private static async Task<NpgsqlTransaction> BeginOwnerTransactionAsync(NpgsqlConnection owner, CancellationToken ct)
     {

@@ -16,8 +16,7 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One memory reading for the launch guard (#1556, #5479): the figure, the limit it is measured against, and
-/// which metric and which limit those are, so a log line can say what was actually compared.
+/// One memory reading for the launch guard (#1556, #5479): the figure, the limit it is measured against, and which metric and limit those are.
 /// </summary>
 /// <param name="Bytes">The process's current figure under <paramref name="Metric"/>.</param>
 /// <param name="LimitBytes">What the figure is measured against; the guard's line is
@@ -27,22 +26,16 @@ namespace PerformanceMonitor.Darling.Service;
 internal readonly record struct LaunchMemoryReading(long Bytes, long LimitBytes, string Metric, string LimitSource);
 
 /// <summary>
-/// The memory launch guard's state (#1556), and its release rule (#5479). Once per sweep pass the worker asks
-/// <see cref="MayLaunch"/> whether it may start NEW collection bodies. Over the line the answer is no and the
-/// in-flight bodies drain, but a drained process allocates nothing, so no garbage collection ever runs to give the
-/// memory back, and a guard that only waited for the figure to fall held one fleet for 25 hours. So the guard does
-/// the releasing itself: when the figure is over the line it runs a decommitting full collection (at most once a
-/// minute) and measures again in the same pass. A crossing the collection clears is no hold at all and logs nothing
-/// Critical. A figure still over after the collection holds new launches off, with one Critical per episode that
-/// names the figure after the collection, and the collection repeats at most once a minute while the hold lasts; a
-/// crossing the one-a-minute limit kept from collecting holds quietly until the next collection is due. A hold ends
-/// the pass the figure is under the line. The guard has no other release path and no forced release: memory that is
-/// still over after the collection keeps the hold, and the stopped-collection alerts report the stop.
+/// The memory launch guard's state (#1556) and release rule (#5479). Once per sweep pass the worker asks <see cref="MayLaunch"/> whether it may
+/// start new collection bodies. Over the line the answer is no and in-flight bodies drain, but a drained process allocates nothing, so no GC runs
+/// to give memory back, and a guard that only waited held one fleet for 25 hours. So over the line the guard runs a decommitting full collection
+/// (at most once a minute) and measures again in the same pass. A crossing the collection clears is no hold and logs no Critical. A figure still
+/// over holds launches off, with one Critical per episode naming the figure after the collection. A hold ends the pass the figure is under the line,
+/// with no other release path: the stopped-collection alerts report the stop.
 /// </summary>
 /// <remarks>
-/// The sampler, the collection and the clock are injected so a test drives every branch without real memory.
-/// The clock is monotonic on purpose: a wall clock stepped backwards would otherwise stop the once-a-minute
-/// collection and the five-minute warning for as long as the step.
+/// The sampler, collection and clock are injected so a test drives every branch. The clock is monotonic so a wall clock stepped backwards cannot
+/// stop the once-a-minute collection and the five-minute warning.
 /// </remarks>
 internal sealed class LaunchMemoryGuard
 {
@@ -116,10 +109,9 @@ internal sealed class LaunchMemoryGuard
             logger);
 
     /// <summary>
-    /// Windows (and anything that is not Linux): committed private bytes against the GC's available-memory budget.
-    /// Private bytes are the metric that matched the field incident, a 13GB commit-limit blowout the GC heap alone
-    /// did not show; on Windows they are the commit charge, which is what the commit limit kills on. The GC's
-    /// budget is the machine's physical memory or the job or container limit.
+    /// Windows (and anything that is not Linux): committed private bytes against the GC's available-memory budget. Private bytes are the metric
+    /// that matched the field incident, a 13GB commit-limit blowout the GC heap alone did not show, and on Windows they are the commit charge the
+    /// commit limit kills on. The GC's budget is the machine's physical memory or the job or container limit.
     /// </summary>
     private static LaunchMemoryReading SampleWindowsPrivateBytes()
     {
@@ -140,12 +132,9 @@ internal sealed class LaunchMemoryGuard
         => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
     /// <summary>
-    /// Whether the fleet sweep may launch NEW collection bodies this pass, and the guard's whole state machine. Over
-    /// the line it runs the collection first (at most once a minute; the first one after start is never skipped) and
-    /// holds only if the figure is still over, so a crossing the collection clears costs one Information line and no
-    /// Critical (#5479). Once a collection has left the figure over it logs one Critical per episode, then a Warning
-    /// every five minutes while it holds, and the release (an Information line). A pass that is under the line and not
-    /// holding logs nothing.
+    /// Whether the fleet sweep may launch new collection bodies this pass, and the guard's whole state machine. Over the line it runs the collection
+    /// first (at most once a minute, and the first after start is never skipped) and holds only if the figure is still over (#5479). A hold logs one
+    /// Critical per episode, then a Warning every five minutes, then an Information line on release. A pass under the line and not holding logs nothing.
     /// </summary>
     /// <param name="inFlightBodies">How many collection bodies are still running, for the hold warning.</param>
     internal bool MayLaunch(int inFlightBodies)
@@ -311,13 +300,11 @@ internal sealed class LaunchMemoryGuard
 }
 
 /// <summary>
-/// The Linux launch-guard sampler (#5479): the process's RESIDENT memory (<c>VmRSS</c> in
-/// <c>/proc/self/status</c>) against the limit that actually kills the process, the cgroup memory limit when one is
-/// set and total RAM otherwise. The old Linux figure was <c>Process.PrivateMemorySize64</c>, which the runtime reads
-/// as <c>VmData</c>: every private writable mapping, resident or not. In the field incident it read 1426MB while
-/// the container's resident memory was about 810MB and its limit 2Gi, so the guard paused collection far from any
-/// kill. The limit is read once, on the first sample (it does not change while the process runs); the figure on
-/// every sample. A read that fails falls back to <c>Process.WorkingSet64</c> against the GC's budget, logged once.
+/// The Linux launch-guard sampler (#5479): the process's resident memory (<c>VmRSS</c> in <c>/proc/self/status</c>) against the limit that kills
+/// the process, the cgroup memory limit when set and total RAM otherwise. <c>Process.PrivateMemorySize64</c> reads as <c>VmData</c> (every private
+/// writable mapping, resident or not): in the field it read 1426MB while resident memory was about 810MB against a 2Gi limit, so the guard paused
+/// collection far from any kill. The limit is read once, on the first sample, and the figure on every sample. A failed read falls back to
+/// <c>Process.WorkingSet64</c> against the GC's budget, logged once.
 /// </summary>
 internal sealed class LinuxLaunchMemorySampler
 {

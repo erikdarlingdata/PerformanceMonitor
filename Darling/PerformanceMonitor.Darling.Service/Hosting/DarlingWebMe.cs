@@ -17,11 +17,10 @@ namespace PerformanceMonitor.Darling.Service.Hosting;
 internal static class DarlingWebMe
 {
     /// <param name="seat">The calling session's seat.</param>
-    /// <param name="oidcRoleMapping">Whether the OIDC sign-in configured on this host has a role mapping; null when none is configured.
-    /// Reported as <c>role_mapping</c> for an OIDC session only: a null <c>granted_by</c> alone cannot say "no mapping", because a sign-in
-    /// without an owner key carries no grant.</param>
-    /// <param name="personalTokensServed">Whether this host serves personal MCP tokens: a store with the feature on, never a front door. The page
-    /// shows its token list only when this is true and the session is an OIDC one or an administrator's.</param>
+    /// <param name="oidcRoleMapping">Whether the OIDC sign-in has a role mapping; null when none is configured.
+    /// Reported as <c>role_mapping</c> for an OIDC session only, because a null <c>granted_by</c> cannot say "no mapping".</param>
+    /// <param name="personalTokensServed">Whether this host serves personal MCP tokens. The page shows its token list only when this is true
+    /// and the session is an OIDC one or an administrator's.</param>
     internal static JsonObject Describe(DarlingWebSeat seat, bool? oidcRoleMapping, bool personalTokensServed)
     {
         var method = seat.GroupId is not null ? "managed_group"

@@ -23,18 +23,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal sealed record AgentMuteRulesSetting(bool Allowed);
 
 /// <summary>
-/// #7414: an agent token writes a mute or digest rule with no investigation claim. A digest may name one server or all servers and any
-/// metric, the same scope an operator has. A mute names one server by id and a metric that is not one of the service's own alerts
-/// (<see cref="MuteScopeRefusal"/>), the claim path's own scope rule, so leaving out <c>agent_action</c> never widens what a mute can
-/// silence (#8473). The price is a bound on what the rule can do: the rule left behind must expire in the future
-/// and at most <see cref="MaxExpiryDays"/> days ahead, a <c>reason</c> is required, and the write and its agent change journal row (the
-/// agent, the reason, the rule before and after) commit in one transaction, so a refused or failed write leaves nothing.
-/// <para>
-/// Only the investigations arm gets here (<see cref="Applies"/>): a call with the writes arm is an operator's write and never reaches
-/// this class, and a policy with neither arm is still refused <c>not_served</c> by the gate. A call that carries an <c>agent_action</c>
-/// is the claim path (<see cref="DarlingMcpAgentActions"/>), unchanged. The repeat schedule and <c>starts_at</c> refusals are the claim
-/// path's own, on every verb here.
-/// </para>
+/// #7414: an agent token writes a mute or digest rule with no investigation claim. A digest may name one server or all and any metric.
+/// A mute names one server by id and a metric that is not one of the service's own alerts (<see cref="MuteScopeRefusal"/>), the claim
+/// path's own scope rule, so omitting <c>agent_action</c> never widens what a mute can silence (#8473). The rule must expire in the future
+/// and at most <see cref="MaxExpiryDays"/> days ahead, a <c>reason</c> is required, and the write and its agent change journal row commit
+/// in one transaction.
+/// <para>Only the investigations arm gets here (<see cref="Applies"/>). A call with an <c>agent_action</c> is the claim path
+/// (<see cref="DarlingMcpAgentActions"/>), and the repeat schedule and <c>starts_at</c> refusals are its own, on every verb here.</para>
 /// </summary>
 internal static class DarlingMcpAgentMuteDirect
 {
@@ -42,9 +37,8 @@ internal static class DarlingMcpAgentMuteDirect
     internal const int MaxExpiryDays = 7;
 
     /// <summary>
-    /// How far back the same-match check looks (#7414): twice the lifetime, so a match an agent made is off for as long as it was on and the
-    /// same match cannot be made again the moment the old one expires. An agent gets at most <see cref="MaxExpiryDays"/> days on and
-    /// <see cref="MaxExpiryDays"/> days off per match. An operator can make a longer rule.
+    /// How far back the same-match check looks (#7414): twice the lifetime, so the same match cannot be made again the moment the
+    /// old one expires. An agent gets at most <see cref="MaxExpiryDays"/> days on and as many off per match.
     /// </summary>
     internal const int RepeatLookbackDays = MaxExpiryDays * 2;
 
@@ -68,11 +62,9 @@ internal static class DarlingMcpAgentMuteDirect
     internal const int MaxChangesChars = 8192;
 
     /// <summary>
-    /// Direct-path writes per agent per hour (#8473: counted by the journal actor, so one agent's writes never use up another's). A real
-    /// storm needs a few rules: say three create calls, a couple of updates to narrow them and a delete when it ends, about ten writes,
-    /// and a rule made twice because the first guess was wrong stays far under this. Twenty leaves that headroom twice over and still
-    /// holds one runaway agent to 20 rows an hour. The service-wide worst case is that many for each agent token and the legacy token
-    /// together, so how long a change stays on the 200 row Agent changes list depends on how many agent tokens the operator has issued.
+    /// Direct-path writes per agent per hour (#8473: counted by the journal actor, so one agent's writes never use up another's).
+    /// A real storm needs about ten writes, so 20 leaves headroom twice over and holds one runaway agent to 20 rows an hour.
+    /// The service-wide worst case is that many per agent token plus the legacy token, against the 200 row Agent changes list.
     /// </summary>
     internal const int MaxWritesPerHour = 20;
 
@@ -102,10 +94,10 @@ internal static class DarlingMcpAgentMuteDirect
             : null;
 
     /// <summary>
-    /// The renewal bound (#7414): 7 days is a lifetime, counted from the rule's <c>created_at_utc</c>, not a window that slides. An agent's
-    /// update may shorten the expiry, or leave it, but may not move it later than the creation time plus <see cref="MaxExpiryDays"/> days (or
-    /// remove it). Shortening is judged against the stored expiry, so an operator's older or open-ended rule can be cut short but never
-    /// extended by an agent. Null when the update is allowed.
+    /// The renewal bound (#7414): 7 days is a lifetime counted from the rule's <c>created_at_utc</c>, not a sliding window. An agent's update
+    /// may shorten the expiry or leave it, but not move it past creation plus <see cref="MaxExpiryDays"/> days or remove it.
+    /// Shortening is judged against the stored expiry, so an operator's older or open-ended rule can be cut short, never extended.
+    /// Null when the update is allowed.
     /// </summary>
     internal static AgentActionRefusal? LifetimeRefusal(MuteRule before, MuteRule after)
     {
@@ -131,10 +123,9 @@ internal static class DarlingMcpAgentMuteDirect
     internal static string AgentIdOf(DarlingAgentActionSeat seat) => seat.Policy.AgentTokenName ?? InvestigationToolCore.LegacyTokenAgent;
 
     /// <summary>
-    /// The expiry bound, judged on the instant the rule would carry after the write. UTC throughout: <paramref name="nowUtc"/> is the service
-    /// clock, and an instant sent with an offset has already been converted to UTC by the parse. Null when it is inside
-    /// (<paramref name="nowUtc"/>, <paramref name="nowUtc"/> + <see cref="MaxExpiryDays"/> days]. A stored expiry comes back from PostgreSQL at
-    /// microsecond precision, which can only round it by half a microsecond, never past the instant it was created to be within.
+    /// The expiry bound on the instant the rule would carry after the write, in UTC. Null when it is inside
+    /// (<paramref name="nowUtc"/>, <paramref name="nowUtc"/> + <see cref="MaxExpiryDays"/> days]. A stored expiry comes back from
+    /// PostgreSQL at microsecond precision, which rounds it by half a microsecond at most.
     /// </summary>
     internal static AgentActionRefusal? ExpiryRefusal(DateTime? expiresAtUtc, DateTime nowUtc)
     {
@@ -189,10 +180,10 @@ internal static class DarlingMcpAgentMuteDirect
     private static string Refusal(AgentActionRefusal refusal) => DarlingAgentActionGate.RefusalAnswer(refusal);
 
     /// <summary>
-    /// Opens the transaction a write and its journal row share, on the store owner's connection (the journal keeps its rows to the owner; a
-    /// test host with no owner uses the tool's own source), and checks the service's agent switch in it. <paramref name="body"/> answers the
-    /// tool's JSON and returns the journal row it wants (null for no row: a refusal, or a write that changed nothing); the row is written
-    /// and the transaction committed here only when the answer says the rule changed. Any exception leaves the transaction uncommitted.
+    /// Opens the transaction a write and its journal row share, on the store owner's connection (a test host with no owner uses the
+    /// tool's own source), and checks the service's agent switch in it. <paramref name="body"/> answers the tool's JSON and returns
+    /// the journal row it wants (null for none). The row is written and the transaction committed only when the rule changed.
+    /// Any exception leaves the transaction uncommitted.
     /// </summary>
     private static async Task<string> InTransactionAsync(DarlingAgentActionSeat seat, NpgsqlDataSource postgres, string tool, string agentId,
         string reason, DateTime now, Func<NpgsqlConnection, NpgsqlTransaction, Task<(string Answer, MuteRule? Before, MuteRule? After)>> body,
@@ -233,9 +224,9 @@ internal static class DarlingMcpAgentMuteDirect
 
     /// <summary>
     /// The checks that need no connection, for an agent's direct write (#7414, #9485): <c>mcp.allowAgentMuteRules</c> is on, and the host has
-    /// published the store owner's source (#8473: the journal row is the owner's alone, so until the worker has connected the answer is a
-    /// refusal and not an error from the insert; a seat with no owner source at all, a test host, writes on the tool's own source). The mute
-    /// rule verbs and the change window tools share it, each with its own message.
+    /// published the store owner's source (#8473: the journal row is the owner's alone, so before the worker connects the answer is a
+    /// refusal and not an insert error). A seat with no owner source, a test host, writes on the tool's own source.
+    /// The mute rule verbs and the change window tools share it, each with its own message.
     /// </summary>
     internal static AgentActionRefusal? SeatRefusal(DarlingAgentActionSeat seat, string offMessage, string noOwnerMessage)
     {
@@ -247,9 +238,9 @@ internal static class DarlingMcpAgentMuteDirect
     }
 
     /// <summary>
-    /// The checks that read the store, run in the write's own transaction (#7414, #8473, #9485): the service's agent switch, which this takes
-    /// <c>FOR NO KEY UPDATE</c> so every direct write waits its turn, then the agent's hourly cap. The cap counts journal rows by actor, so
-    /// the mute rule verbs and the change window tools count against ONE cap per agent: twenty direct writes an hour in all, not twenty of each.
+    /// The checks that read the store, in the write's own transaction (#7414, #8473, #9485): the service's agent switch, taken
+    /// <c>FOR NO KEY UPDATE</c> so every direct write waits its turn, then the agent's hourly cap. The cap counts journal rows by actor,
+    /// so the mute rule verbs and the change window tools share ONE cap per agent.
     /// </summary>
     internal static async Task<AgentActionRefusal?> GuardAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DateTime now,
         string agentId, string rateMessage, CancellationToken ct)
@@ -302,9 +293,9 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// The store ids and lower-cased display names that stand for the rule's server, so one server named by id and then by name is one match.
-    /// An id-keyed rule gives its id and that server's display name. A name-keyed rule gives its name and the ids of every server with that display
-    /// name (the name an alert's server is matched by). Both are empty for a rule on all servers.
+    /// The store ids and lower-cased display names that stand for the rule's server, so one server named by id and then by name is one
+    /// match. An id-keyed rule gives its id and display name. A name-keyed rule gives its name and the ids of every server with that
+    /// display name. Both are empty for a rule on all servers.
     /// </summary>
     private static async Task<(string[] Ids, string[] Names)> ServerIdentityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         MuteRule rule, CancellationToken ct)
@@ -332,12 +323,11 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// Whether an agent made a rule with this match (server, metric, action) in the last <see cref="RepeatLookbackDays"/> days, or changed a rule
-    /// onto it, read from the agent change journal so a rule since deleted or expired still counts. A create row counts by its after image, and
-    /// so does an update row, so a rule moved onto a match counts as a rule made on that match. Without it, delete then create again, or
-    /// making a rule on one metric and updating it onto another, gives the same match a fresh 7 days every time. One server by id and by name is
-    /// one match (<see cref="ServerIdentityAsync"/>). It does NOT stop a different match (another metric, a server instead of all servers, or
-    /// digest instead of mute), nor an operator re-creating the rule: each of those is a different rule, still bounded, journaled and rate limited.
+    /// Whether an agent made a rule with this match (server, metric, action) in the last <see cref="RepeatLookbackDays"/> days, or changed
+    /// a rule onto it. Read from the agent change journal so a deleted or expired rule still counts, by the after image of a create or
+    /// update row. Without it, delete then create again, or updating a rule onto another metric, gives the same match a fresh 7 days.
+    /// One server by id and by name is one match (<see cref="ServerIdentityAsync"/>). A different match (another metric, a server instead
+    /// of all servers, digest instead of mute) or an operator re-creating the rule is a different rule, still bounded, journaled and rate limited.
     /// </summary>
     private static async Task<bool> MadeRecentlyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, MuteRule rule, DateTime now, CancellationToken ct)
     {

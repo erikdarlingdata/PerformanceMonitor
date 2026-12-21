@@ -21,20 +21,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the health MCP tools (<see cref="DarlingMcpHealthTools"/>) — the one-shot per-server
-/// summary (get_server_summary) and the daily health rollup (get_daily_summary). Both reproduce the viewer's
-/// proven reads (<c>ViewerDataService.Overview.cs</c> / <c>.DailySummary.cs</c>, themselves Lite's
-/// <c>GetServerSummaryAsync</c> / <c>GetDailySummaryAsync</c> ported to Postgres) rather than referencing them —
-/// the MCP host is in the Service assembly and cannot reference the WPF Viewer (the viewer's
-/// <c>ServerSummaryItem</c> carries WPF brushes; only the raw metric reads are lifted here). All STORED reads
-/// (no live monitored-server hit).
-///
-/// <para>The server-summary read is the CPU + memory + blocking + deadlock + last-collection subset the
-/// same-named Lite tool exposes: latest SQL CPU, latest total server memory, blocking count in the last hour
-/// (XE blocked-process reports, falling back to the always-on DMV snapshot when the XE count is zero), deadlock
-/// count in the last hour, and the newest collection time. The daily-summary read is the viewer's full
-/// <c>DailySummaryRangeSql</c>; the composite health band is computed by the SHARED
-/// <see cref="DailyHealthBandCalculator"/> so it bands identically to Lite and the Darling viewer.</para>
+/// Service-side reads for <see cref="DarlingMcpHealthTools"/> (get_server_summary, get_daily_summary), all from the store.
+/// They reproduce the viewer's reads rather than reference them: the MCP host cannot reference the WPF Viewer.
+/// The band comes from the shared <see cref="DailyHealthBandCalculator"/>.
 /// </summary>
 internal static class DarlingHealthReader
 {
@@ -61,15 +50,10 @@ internal static class DarlingHealthReader
             CpuPercent is null && MemoryMb is null && LastCollectionTime is null;
     }
 
-    /// <summary>Latest SQL-process CPU for one server (newest ring-buffer sample). $1 server_id.
-    /// Same shape and same reasoning as <c>DarlingWorker.LatestCpuSql</c>: ordered on the hypertable's
-    /// <c>collection_time</c> partition column so ordered ChunkAppend stops at the newest chunk, with
-    /// <c>sample_time</c> as the within-batch tiebreak, and no predicate on <c>sample_time</c>, because it is
-    /// the monitored server's local wall clock. $2 now (naive UTC), $3 the freshness floor in minutes: the read
-    /// is cut off on <c>collection_time</c> at now minus the larger of the floor and twice this server's
-    /// <c>cpu_utilization</c> interval (<see cref="CpuReadingFreshnessSql"/>), so a collector that stopped days ago
-    /// answers with no CPU figure, as the fleet card does (#7196). The answer still carries the reading's own
-    /// <c>collection_time</c> when there is one.</summary>
+    /// <summary>Latest SQL-process CPU for one server. $1 server_id, $2 now (naive UTC), $3 the freshness floor in minutes.
+    /// Ordered on <c>collection_time</c> so ordered ChunkAppend stops at the newest chunk, with no predicate on
+    /// <c>sample_time</c> (the monitored server's local clock). A collector that stopped days ago answers no CPU figure (#7196,
+    /// <see cref="CpuReadingFreshnessSql"/>).</summary>
     public static readonly string ServerSummaryCpuSql = $@"
 SELECT sqlserver_cpu_utilization, collection_time
 FROM v_cpu_utilization_stats
@@ -87,13 +71,10 @@ WHERE server_id = $1
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /// <summary>Blocking counts in the window from both sources — XE blocked-process reports and the always-on
-    /// DMV snapshot; the caller applies Lite's XE-preferred, DMV-fallback rule. $1 server_id, $2 window start,
-    /// $3 the <see cref="EventWindowFloor"/> for $2 — the partition-column bound the event window cannot supply
-    /// (#3895, the fleet card's <c>DarlingFleetReader.FleetBlockingSql</c> carries the same one), so the counts
-    /// open the window's chunks rather than every retained one.</summary>
-    /// <remarks>#5644 W1: both counts are WAITS, not report rows (<see cref="BlockingWaits.WaitsCteSql"/>, the
-    /// definition the alert engine, the analysis fact and the fleet tile share), so the summary agrees with the tile.</remarks>
+    /// <summary>Blocking counts in the window from XE blocked-process reports and the always-on DMV snapshot, and the caller prefers XE.
+    /// $1 server_id, $2 window start, $3 the <see cref="EventWindowFloor"/> for $2, the partition-column bound that opens only
+    /// the window's chunks (#3895).</summary>
+    /// <remarks>#5644: both counts are WAITS (<see cref="BlockingWaits.WaitsCteSql"/>), so the summary agrees with the fleet tile.</remarks>
     public static readonly string ServerSummaryBlockingSql = @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
@@ -112,20 +93,10 @@ SELECT
 SELECT COUNT(*) FROM v_deadlocks WHERE server_id = $1 AND deadlock_time >= $2 AND collection_time >= $3";
 
     /// <summary>
-    /// Newest successful collection time across all collectors for one server. $1 server_id. #8464: only a
-    /// <c>SUCCESS</c> row counts (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>). Every attempt writes a row, a failed
-    /// one included, so a read over every row moved <c>last_collection</c> forward on each failed attempt, and a dark server
-    /// read fresh.
-    ///
-    /// <para><b>#3976: <c>ORDER BY collection_time DESC LIMIT 1</c>, not <c>MAX(collection_time)</c>.</b> Same
-    /// answer — <c>ExecuteScalarAsync</c> reads null identically whether MAX found no matching row or LIMIT 1
-    /// returned none — but a bound cannot make the MAX form cheap: <c>collection_log</c> keeps 60 days, so any
-    /// bound wide enough to keep the answer identical is the retention horizon itself, and every retained
-    /// chunk falls inside it. The same per-server LATERAL/ordered-descent shape
-    /// <c>ViewerDataService.ServerFreshnessSql</c> already carries for the SAME table (#3895) and
-    /// <c>DarlingDataReader.ServerListSql</c> and <c>ViewerDataService.ServerSummaryLastCollectionSql</c> now
-    /// carry too (#3976) — an ordered per-chunk descent that stops at the newest chunk with a row, which a
-    /// plan built to prove a MAX over the whole retained history cannot do regardless of any WHERE clause.</para>
+    /// Newest successful collection time for one server. $1 server_id. #8464: only a <c>SUCCESS</c> row counts
+    /// (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>), or a failed attempt would make a dark server read fresh.
+    /// #3976: <c>ORDER BY collection_time DESC LIMIT 1</c>, not <c>MAX</c>. The ordered per-chunk descent stops at the newest chunk
+    /// with a row, and <c>collection_log</c> keeps 60 days so no bound makes MAX cheap.
     /// </summary>
     public const string ServerSummaryLastCollectionSql = $@"
 SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {CollectionRunSql.SuccessfulCollectorRun} ORDER BY collection_time DESC LIMIT 1";
@@ -135,17 +106,11 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     public const int ServerSummaryCountsWindowHours = 1;
 
     /// <summary>
-    /// One server's one-shot health summary — the viewer's <c>GetServerSummaryAsync</c> reduced to the subset
-    /// the same-named Lite tool serves. Blocking / deadlock counts use a one-hour window (Lite's window); CPU
-    /// and memory take the newest snapshot, each carrying its own <c>collection_time</c> (#3541 A10) — the
-    /// payload used to publish ONE clock (<c>last_collection</c>, the newest collection of ANY collector) beside
-    /// two figures it did not stamp, so a CPU row from a collector that died yesterday read as current
-    /// because the collection log was fresh from the collectors still running.
-    /// <para><b>An Azure master counts its own events once.</b> When <paramref name="separatelyMonitored"/> names
-    /// databases of the server that are monitored as their own targets, the blocking and deadlock counts skip those
-    /// databases' events, with the same resolver and the same scoped reads the fleet card uses
-    /// (<see cref="DarlingFleetReader.ReadAzureMasterScopedCountsAsync"/>), so this tool and the card agree. The
-    /// extended-event-first, DMV-fallback rule is unchanged. A failed lookup keeps the unscoped counts and logs.</para>
+    /// One server's one-shot health summary, the viewer's <c>GetServerSummaryAsync</c> reduced to the subset the same-named Lite
+    /// tool serves. Blocking and deadlock counts use a one-hour window. CPU and memory each carry their own <c>collection_time</c> (#3541).
+    /// <para>When <paramref name="separatelyMonitored"/> names databases monitored as their own targets, the counts skip
+    /// those databases' events as the fleet card does (<see cref="DarlingFleetReader.ReadAzureMasterScopedCountsAsync"/>).
+    /// A failed lookup keeps the unscoped counts and logs.</para>
     /// </summary>
     public static async Task<ServerSummaryReadResult> GetServerSummaryAsync(
         NpgsqlDataSource postgres, int serverId,
@@ -264,16 +229,10 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
 
     /* ═══════════════════════════ daily summary ═══════════════════════════ */
 
-    /// <summary>One day's rolled-up signals plus the shared composite health band. Structurally a subset of the
-    /// viewer's <c>DailySummaryRow</c>; the band comes from the SHARED <see cref="DailyHealthBandCalculator"/>.
-    ///
-    /// <para><see cref="UniqueQueries"/> is <c>long?</c> since #3653 A6: <c>null</c> is "not carried at this
-    /// tier" — the rollup that answers the window never materialized this server's day while the rollup's
-    /// source still holds the day's rows (<see cref="DailySummarySql"/>, the routed <c>queries</c> CTE's third
-    /// member) — and is NOT the same day as one with 0 distinct queries. The band never read this count
-    /// (<see cref="DailyHealthSignals"/> has no member for it), so a NULL moves no verdict; what it moves is
-    /// the wire (<c>unique_queries: null</c>) and the range read's <c>days_missing</c>. Raw-tier rows and
-    /// Lite's rows never carry a NULL here: raw is the source itself.</para></summary>
+    /// <summary>One day's rolled-up signals plus the shared composite health band.
+    /// <para><see cref="UniqueQueries"/> is <c>long?</c> (#3653): <c>null</c> means the rollup never materialized this server's day
+    /// while its source still holds the rows, which is not the same as 0 distinct queries. The band never reads it.
+    /// It surfaces as <c>unique_queries: null</c> and in the range read's <c>days_missing</c>.</para></summary>
     public sealed record DailySummaryReadRow(
         DateTime SummaryDate, decimal TotalWaitTimeSec, string TopWaitType, long? UniqueQueries, long DeadlockCount,
         long BlockingEvents, long HighCpuEvents, long CollectionErrors, long MemoryPressureEvents,
@@ -301,10 +260,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         public long CollectionRuns { get; init; }
 
         /// <summary>
-        /// Whether this row's counts are a measurement or the shape retention left behind (#3541 A9) — see
-        /// <see cref="DailySummaryDataState"/>. Stamped by the range reader from the day, the run count and the
-        /// store's retention horizon; the default is Collected so a row constructed without a reader (the
-        /// tests' hand-built rows, the fleet sweep's) bands as it always did.
+        /// Whether this row's counts are a measurement or the shape retention left behind (#3541), see
+        /// <see cref="DailySummaryDataState"/>. Defaults to Collected for hand-built rows.
         /// </summary>
         public DailySummaryDataState DataState { get; init; } = DailySummaryDataState.Collected;
 
@@ -358,9 +315,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     }
 
     /// <summary>
-    /// The daily-summary aggregate SQL — single definition in <see cref="DailySummarySql"/>, shared with the
-    /// viewer's Performance Calendar. This was a hand-copied literal described as "verbatim" with nothing
-    /// enforcing it, so the calendar and this MCP tool could silently answer the same day differently (#1661).
+    /// The daily-summary aggregate SQL, one definition in <see cref="DailySummarySql"/> shared with the viewer's Performance
+    /// Calendar so the two cannot answer the same day differently (#1661).
     /// </summary>
     public static readonly string DailySummaryRangeSql = DailySummarySql.RangeSql;
 
@@ -371,13 +327,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     public sealed record DailySummaryRangeReadResult(List<DailySummaryReadRow> Rows, DateTime RetentionHorizon, int ShortestRetentionDays)
     {
         /// <summary>
-        /// The days in <see cref="Rows"/> whose query count the routed tier did NOT carry (#3653 A6) — every row
-        /// with <see cref="DailySummaryReadRow.UniqueQueries"/> <c>null</c>, oldest first, as UTC dates. Derived
-        /// from the rows rather than read separately so the list and the NULLs cannot disagree: a day is here
-        /// exactly when its cell is NULL, and the SQL produces that NULL from one witness (the rollup holds no
-        /// row for the server's day while the rollup's source still does). Empty on the raw tier by
-        /// construction, and on every rollup-tier window whose days the rollup carried. The wire spells it
-        /// <c>days_missing[]</c> on both daily tools.
+        /// The days in <see cref="Rows"/> whose query count the routed tier did not carry (#3653), oldest first, as UTC dates.
+        /// Derived from the NULL cells so the list and the NULLs cannot disagree. Spelled <c>days_missing[]</c> on the wire.
         /// </summary>
         public IReadOnlyList<DateTime> DaysMissing => Rows
             .Where(row => row.UniqueQueries is null)
@@ -386,43 +337,26 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     }
 
     /// <summary>
-    /// The collectors whose tables the daily aggregate reads as SIGNALS, by their schedule names — the
-    /// sources whose retention decides the horizon (#3541 A9). The collection log and the alert log are the
-    /// other two spine members; they are constants on <see cref="DarlingRetention"/> and are folded in by
-    /// <see cref="ShortestSignalRetentionDays"/>. <c>query_stats</c> is included even though old windows route
-    /// its CTE to a rollup with its own longer retention: the horizon is a floor over EVERY signal, and the
-    /// rollup keeps only the query count, not the band's inputs.
-    /// <para>#3653: the list, the fleet-override SQL and the shortest-retention arithmetic live on
-    /// <see cref="DailySummaryHorizon"/> in Storage, where the viewer's Performance Calendar — which reads the
-    /// same aggregate but cannot see this assembly — computes the SAME horizon. These members keep this reader's
-    /// names as aliases so the tool and its tests read as before; the definitions are one.</para>
+    /// The collectors whose tables the daily aggregate reads as signals, by schedule name. Their retention decides the horizon
+    /// (#3541). <c>query_stats</c> is included although old windows route it to a longer-lived rollup, because the rollup keeps
+    /// only the query count, not the band's inputs. Defined on <see cref="DailySummaryHorizon"/> (#3653) so the viewer
+    /// computes the same horizon.
     /// </summary>
     internal static readonly string[] DailySummarySignalCollectors = DailySummaryHorizon.SignalCollectors;
 
     /// <summary>
-    /// The FLEET-WIDE retention overrides (<c>server_id</c> NULL) for the signal collectors — the same rows
-    /// <c>StoreConfigProvider.ResolveFleetRetentionDays</c> layers over <c>CollectorScheduleDefaults</c> for
-    /// the purge itself, so the horizon this reader publishes is the horizon the purge actually enforces
-    /// rather than the shipped default. A per-server override cannot apply to a shared-table purge, which is
-    /// why only fleet rows are read. $1 the collector names. Single definition in
-    /// <see cref="DailySummaryHorizon.FleetRetentionOverridesSql"/> (#3653).
+    /// The fleet-wide retention overrides (<c>server_id</c> NULL) for the signal collectors, so the horizon is the one the purge
+    /// enforces. A per-server override cannot apply to a shared-table purge. $1 the collector names.
+    /// Defined in <see cref="DailySummaryHorizon.FleetRetentionOverridesSql"/> (#3653).
     /// </summary>
     public const string FleetRetentionOverridesSql = DailySummaryHorizon.FleetRetentionOverridesSql;
 
     /// <summary>
-    /// The shortest effective retention among the daily aggregate's sources, in days — the number the
-    /// horizon is measured back from. Pure: <paramref name="fleetOverrideDays"/> is the collector →
-    /// retention_days map the store holds (empty on an untouched store).
-    ///
-    /// <para>The signal collectors resolve through <see cref="StoreConfigProvider.ResolveFleetRetentionDays"/>
-    /// so an operator-shortened or -lengthened retention moves the horizon with it, with the same floor the
-    /// purge applies to the two baseline-serving raw tables (<see cref="BaselineMath.BaselineWindowDays"/> for
-    /// <c>cpu_utilization</c>). The collection log and the alert log are folded in at their constants; on a
-    /// default store they are the LONGER horizons (60 and 90 days), which is exactly why a spine row can
-    /// outlive its signals and why the shortest one is the horizon.</para>
-    /// <para>#3653: the arithmetic is <see cref="DailySummaryHorizon.ShortestSignalRetentionDays(Func{string, int}, int)"/>;
-    /// this wrapper feeds it the purge's own resolver over the service's override rows and the baseline floor,
-    /// which is what makes the horizon this tool publishes the horizon the purge enforces.</para>
+    /// The shortest effective retention among the daily aggregate's sources, in days, the number the horizon is measured back from.
+    /// <paramref name="fleetOverrideDays"/> is the collector to retention_days map the store holds. The collection log and the alert
+    /// log are folded in at their constants (60 and 90 days on a default store), so the shortest one is the horizon.
+    /// #3653: feeds <see cref="DailySummaryHorizon.ShortestSignalRetentionDays(Func{string, int}, int)"/> the purge's own resolver
+    /// and the baseline floor (<see cref="BaselineMath.BaselineWindowDays"/>), so this horizon is the one the purge enforces.
     /// </summary>
     internal static int ShortestSignalRetentionDays(IReadOnlyList<ScheduleOverride> fleetOverrides)
         => DailySummaryHorizon.ShortestSignalRetentionDays(
@@ -445,21 +379,15 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         return overrides;
     }
 
-    /// <summary>#4232: ONE cache for every store this reader serves — <c>get_daily_summary_range</c> shares it
-    /// between the web viewer's <c>/api/read</c> mirror and MCP clients, because both paths call this same
-    /// method. Keyed inside <see cref="DailySummaryRangeCache{TRow}"/> by (store, server, range, routed
-    /// statement), where the store is <see cref="DailySummaryRangeCache.StoreKeyFor"/>: the host, port and database
-    /// a data source reaches, compared by value. Two pools over one store share a block, and distinct stores
-    /// (including a live test's own <c>ScratchPostgres</c> database) never collide, because they name another database.</summary>
+    /// <summary>#4232: one cache for every store this reader serves, shared by the web viewer's <c>/api/read</c> mirror and MCP clients.
+    /// Keyed by (store, server, range, routed statement), where the store is <see cref="DailySummaryRangeCache.StoreKeyFor"/>
+    /// (host, port and database compared by value).</summary>
     internal static DailySummaryRangeCache<DailySummaryReadRow> RangeCache { get; private set; } = new();
 
-    /// <summary>#4232: test-only reset for <see cref="RangeCache"/>. This cache is by design stale for a closed day -- a row that lands late for
-    /// a closed day (an outage catch-up, a backfill) shows once the block expires (the next UTC day boundary plus
-    /// ClosedGrace, #6809), not immediately (the #4232 ruling). A day before the retention horizon is re-read after
-    /// <see cref="DailySummaryRangeCache{TRow}.SubHorizonTtl"/> instead, so a purge shows within the hour. A live test that mutates a closed day's rows and reads the same
-    /// server/range again through the same store object is testing THAT contract, not a product bug, unless it
-    /// calls this between the mutation and the re-read to force the re-read to hit the store. Never call this
-    /// from product code -- only <c>Darling.Tests</c> can even see it (Service's own <c>InternalsVisibleTo</c>).</summary>
+    /// <summary>#4232: test-only reset for <see cref="RangeCache"/>. A closed day's block is stale by design until it expires
+    /// (next UTC day boundary plus ClosedGrace, #6809), and a day before the retention horizon is re-read after
+    /// <see cref="DailySummaryRangeCache{TRow}.SubHorizonTtl"/>. A live test that mutates a closed day and re-reads through the
+    /// same store must call this in between. Never call it from product code.</summary>
     internal static void ResetRangeCacheForTests()
     {
         RangeCache = new();
@@ -484,13 +412,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
 
     /// <summary>One <see cref="DailySummaryReadRow"/> per collected day in the half-open [fromDate, toDate)
     /// window (the viewer's <c>GetDailySummaryRangeAsync</c>).
-    ///
-    /// <para>#1661: routes to the same retention tier the viewer's calendar does. This matters beyond
-    /// correctness — the calendar and this MCP tool answer the same question, so if only one routed they would
-    /// report different query counts for the same day and there would be no way to tell which was right.</para>
-    ///
-    /// <para>#3541 A9: returns the rows AND the retention horizon they were judged against — see
-    /// <see cref="DailySummaryRangeReadResult"/> and the horizon note in the body.</para>
+    /// <para>#1661: routes to the same retention tier the viewer's calendar does, so both report the same query counts for a day.</para>
+    /// <para>#3541: returns the rows and the retention horizon they were judged against, see <see cref="DailySummaryRangeReadResult"/>.</para>
     /// </summary>
     public static async Task<DailySummaryRangeReadResult> GetDailySummaryRangeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime fromDate, DateTime toDate,
@@ -677,25 +600,13 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
     }
 
     /// <summary>
-    /// The daily-summary signals for one server over an EXACT half-open window — the fleet sweep's
-    /// per-server read (#3466 lane 2), which is <see cref="GetDailySummaryRangeAsync"/> minus two
-    /// choices that are the calendar's contract rather than the SQL's: the <c>.Date</c> truncation
-    /// (a sweep span is sub-day and starts at the previous sweep's instant, not midnight) and the
-    /// rollup-tier gate (a sweep span ends at "now" and is capped at one day by
-    /// <c>FleetSweepCadence.IntervalMinutesCeiling</c>, so it always sits inside the 4-day raw window
-    /// and the raw tier is correct by construction rather than by routing).
-    ///
-    /// <para>The statement is <see cref="DailySummarySql.RangeSql"/> itself — the ONE aggregate the
-    /// calendar, <c>get_daily_summary</c> and now the sweep all band from, so the sweep's verdicts and
-    /// the day surfaces cannot disagree about the same signals. The SQL buckets by UTC day, so a span
-    /// crossing midnight returns one row per day touched; the caller sums the rows, which is exact
-    /// because every COUNT is additive over the same half-open window — and takes the MAX of the one
-    /// magnitude, the peak block wait (#3539 A2), which is exact for the same reason.</para>
-    ///
-    /// <para><b>Throws on a store fault, deliberately</b> — the engine-read posture
-    /// (<c>FleetSweepStore.GetLatestSweepAsync</c>'s reasoning): the sweep's caller must render a
-    /// failed read as a dead instrument, never as a quiet server, and only a raised fault lets it
-    /// tell those apart.</para>
+    /// The daily-summary signals for one server over an exact half-open window, the fleet sweep's per-server read (#3466).
+    /// <see cref="GetDailySummaryRangeAsync"/> without the <c>.Date</c> truncation (a sweep span is sub-day) and without the
+    /// rollup-tier gate (a sweep span ends now and is capped at one day, so it always sits in the raw tier).
+    /// The statement is <see cref="DailySummarySql.RangeSql"/>, so the sweep bands from the same aggregate as the calendar.
+    /// It buckets by UTC day, so a span crossing midnight returns one row per day. The caller sums the counts and takes
+    /// the MAX of the peak block wait (#3539).
+    /// <para>Throws on a store fault, so the caller can render a failed read as a dead instrument and not a quiet server.</para>
     /// </summary>
     public static async Task<List<DailySummaryReadRow>> GetWindowSignalsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime fromUtc, DateTime toUtc,

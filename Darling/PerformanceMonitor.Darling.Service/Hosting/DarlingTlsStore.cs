@@ -16,23 +16,19 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// The <c>store</c> form of a listener's <c>tls</c> block (#7718): a certificate read from a Windows certificate
-/// store instead of a file. A domain certificate from an internal CA is usually enrolled straight into
-/// <c>LocalMachine\My</c> with a private key that is not exportable, so no PFX can be made from it.
+/// The <c>store</c> form of a listener's <c>tls</c> block (#7718): a certificate read from a Windows certificate store. A domain
+/// certificate from an internal CA is usually enrolled into <c>LocalMachine\My</c> with a non-exportable key, so no PFX can be made.
 ///
-/// <para><b>Split like the rest of the TLS code.</b> <see cref="Select"/> is PURE over a list of certificates: the
-/// whole choice (thumbprint match, newest valid certificate for a name, every refusal) pins in a unit test with
-/// self-signed certificates and no machine store. <see cref="ReadStore"/> and <see cref="ProbePrivateKey"/> are the
-/// effectful members, and <see cref="Load"/> joins the three with the same fail-closed contract as the file forms:
-/// it throws <see cref="InvalidOperationException"/> naming the setting, and the caller turns that into the
-/// loopback-only degrade with one Critical line.</para>
+/// <para><see cref="Select"/> is pure over a list of certificates, so the whole choice is unit-testable with self-signed
+/// certificates. <see cref="ReadStore"/> and <see cref="ProbePrivateKey"/> are effectful and <see cref="Load"/> joins them with the
+/// file forms' fail-closed contract: it throws <see cref="InvalidOperationException"/> naming the setting, and the caller degrades
+/// to loopback-only with one Critical line.</para>
 ///
-/// <para><b>Read once, at start.</b> A renewed certificate is picked up at the next service start. The expiry
-/// self-alerts catch a start that was missed, because the certificate this loads is published to them like a
-/// file's. The store is opened read-only and is never written.</para>
+/// <para>The store is read once at start, read-only, so a renewed certificate is picked up at the next start. The expiry
+/// self-alerts catch a missed start.</para>
 ///
-/// <para><b>No key material is read, logged or exported here.</b> The key is only proved usable by signing one
-/// byte with it; the messages carry the thumbprint, the subject and the account name, never a key.</para>
+/// <para>No key material is read, logged or exported: the key is proved usable by signing one byte, and messages carry only the
+/// thumbprint, subject and account name.</para>
 /// </summary>
 internal static class DarlingTlsStore
 {
@@ -42,9 +38,8 @@ internal static class DarlingTlsStore
     internal const string DefaultStoreName = "My";
 
     /// <summary>
-    /// A thumbprint with its separators removed and its case folded away. Certificate snap-ins show a thumbprint in
-    /// groups separated by spaces, and copying it from the Details tab brings an invisible left-to-right mark along,
-    /// so whitespace and the two directional marks are dropped.
+    /// A thumbprint with separators removed and case folded. Certificate snap-ins show spaces between groups, and copying from the
+    /// Details tab brings an invisible left-to-right mark, so whitespace and the two directional marks are dropped.
     /// </summary>
     internal static string NormalizeThumbprint(string text)
     {
@@ -88,18 +83,17 @@ internal static class DarlingTlsStore
     }
 
     /// <summary>
-    /// PURE: the certificate the block names, out of <paramref name="candidates"/>. Throws
-    /// <see cref="InvalidOperationException"/> (naming the setting and the store) when nothing qualifies, or, for a
-    /// thumbprint, when it is ambiguous. The caller owns every candidate, the returned one included.
+    /// Pure: the certificate the block names, out of <paramref name="candidates"/>. Throws <see cref="InvalidOperationException"/>
+    /// (naming the setting and the store) when nothing qualifies or, for a thumbprint, when it is ambiguous. The caller owns every
+    /// candidate, the returned one included.
     ///
-    /// <para><b>Thumbprint:</b> an exact match after <see cref="NormalizeThumbprint"/>. Its lifetime is deliberately
-    /// NOT judged here: an expired or not-yet-valid certificate has to reach the shared lifetime gate, which refuses
-    /// it and publishes its dates so the expiry self-alert fires. It must hold a private key.</para>
+    /// <para><b>Thumbprint:</b> an exact match after <see cref="NormalizeThumbprint"/>, with a private key. Its lifetime is not
+    /// judged here: an expired or not-yet-valid certificate must reach the shared lifetime gate, which refuses it and publishes its
+    /// dates so the expiry self-alert fires.</para>
     ///
-    /// <para><b>Subject:</b> a DNS name. Of the certificates that carry it as a dNSName SAN (never the common name),
-    /// those valid at <paramref name="nowUtc"/> with the Server Authentication usage and a private key qualify, and the
-    /// newest by <c>NotBefore</c> wins. Two certificates with the same <c>NotBefore</c> are separated by the later
-    /// <c>NotAfter</c>, then by thumbprint, so the answer never depends on store order.</para>
+    /// <para><b>Subject:</b> a DNS name. Certificates that carry it as a dNSName SAN (never the common name), valid at
+    /// <paramref name="nowUtc"/>, with the Server Authentication usage and a private key qualify, and the newest by
+    /// <c>NotBefore</c> wins. A tie goes to the later <c>NotAfter</c>, then thumbprint, so the answer never depends on store order.</para>
     /// </summary>
     internal static X509Certificate2 Select(
         IReadOnlyList<X509Certificate2> candidates,
@@ -109,12 +103,11 @@ internal static class DarlingTlsStore
         => SelectAll(candidates, store, nowUtc, section).Ordered[0];
 
     /// <summary>
-    /// <see cref="Select"/>'s whole answer (#7865): every certificate that qualifies, in the order to try them. A
-    /// thumbprint names one certificate, so the list holds that one and the loader never falls back from an exact pin.
-    /// A subject lists every qualifying certificate newest first, by the rule <see cref="Select"/> documents, so the
-    /// loader can serve the next one when the newest one's key cannot be opened. Never empty: nothing qualifying throws.
-    /// <c>UnreadableSan</c> counts the certificates whose Subject Alternative Name could not be read and were skipped,
-    /// so the loader can tell the operator a damaged certificate sits in the store even when another one is served.
+    /// <see cref="Select"/>'s whole answer (#7865): every qualifying certificate, in the order to try them. A thumbprint names one
+    /// certificate, so the loader never falls back from an exact pin. A subject lists them newest first so the loader can serve the
+    /// next one when the newest one's key cannot be opened. Never empty: nothing qualifying throws. <c>UnreadableSan</c> counts the
+    /// certificates skipped because their Subject Alternative Name could not be read, so the loader can name a damaged certificate
+    /// even when another is served.
     /// </summary>
     internal static (IReadOnlyList<X509Certificate2> Ordered, int UnreadableSan) SelectAll(
         IReadOnlyList<X509Certificate2> candidates,
@@ -289,10 +282,9 @@ internal static class DarlingTlsStore
     }
 
     /// <summary>
-    /// Proves the private key opens for the signing a TLS handshake does: signs one byte and discards it. Returns the
-    /// reason it could not, or null. <c>HasPrivateKey</c> alone only says a key is associated: a service account with
-    /// no read access to a machine key still reports it, and the failure would then surface at the first handshake,
-    /// at runtime, which is the one place nobody reads. Touches no key bytes.
+    /// Proves the private key opens for the signing a TLS handshake does: signs one byte and discards it. Returns the reason it could
+    /// not, or null. <c>HasPrivateKey</c> alone only says a key is associated: a service account with no read access to a machine
+    /// key still reports it, and the failure would surface at the first handshake. Touches no key bytes.
     /// </summary>
     internal static Exception? ProbePrivateKey(X509Certificate2 certificate)
     {
@@ -333,10 +325,10 @@ internal static class DarlingTlsStore
         => Load(store, section, ReadStore, ProbePrivateKey, ServiceAccount, DateTimeOffset.UtcNow);
 
     /// <summary>
-    /// Reads the store, selects the certificates, serves the first whose key opens (#7865). Every seam is a parameter so a test supplies
-    /// self-signed certificates, a key that will not open, and a clock. Throws
-    /// <see cref="InvalidOperationException"/> on every failure and disposes everything it read before it does; on
-    /// success every certificate but the selected one is disposed and the selected one is the caller's.
+    /// Reads the store, selects the certificates and serves the first whose key opens (#7865). Every seam is a parameter so a test
+    /// supplies self-signed certificates, a key that will not open and a clock. Throws <see cref="InvalidOperationException"/> on every
+    /// failure and disposes everything it read first. On success every certificate but the selected one is disposed and the selected
+    /// one is the caller's.
     /// </summary>
     internal static DarlingWebTls.LoadedCertificate Load(
         WebTlsStoreConfig store,

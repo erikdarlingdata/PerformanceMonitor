@@ -15,28 +15,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the latch / spinlock contention MCP tools
-/// (<see cref="DarlingMcpLatchSpinlockTools"/>) — the SAME collected data the Dashboard's
-/// <c>McpLatchSpinlockTools</c> and the viewer's <c>ViewerDataService.LatchSpinlock</c> read, adapted here
-/// so the MCP host never references the WPF viewer project. Both are STORED reads (no live monitored-server
-/// hit) keyed by <c>server_id</c> and windowed on the naive-UTC <c>collection_time</c>.
-///
-/// <para>
-/// Darling's <c>latch_stats</c> / <c>spinlock_stats</c> collectors are cumulative-counter delta collectors
-/// (like wait_stats) that store the last interval's <c>delta_*</c> beside the measured
-/// <c>sample_interval_seconds</c> it accrued over (V127, #3540 — before which the per-second rate could only
-/// be derived from the per-class <c>LAG</c> interval, the truncate-then-diff epoch idiom the viewer's trend
-/// reads use, and that derivation remains the fallback for pre-V127 rows). Each read aggregates the window
-/// per class into one row (the top N by total delta wait time / total delta collisions), carrying the latest
-/// interval's per-second rate and last delta; the rate is null when the latest interval was unknowable (a
-/// stored 0: first sighting, counter reset, gap past the policy) rather than the 0.00 a restart used to read
-/// as. The Dashboard's <c>severity</c> / <c>latch_description</c>
-/// / <c>recommendation</c> and <c>spinlock_description</c> are NOT stored columns — they are the Dashboard
-/// view's own CASE derivations (deterministic functions of <c>latch_class</c> / <c>spinlock_name</c> and the
-/// latest delta), reproduced VERBATIM as pure static helpers here so the tools serve the FULL Dashboard result
-/// shape without inventing any data. Every SQL string is a public const so Darling.Tests can pin the dialect
-/// + columns without a live Postgres.
-/// </para>
+/// Service-side reads for the latch and spinlock MCP tools (<see cref="DarlingMcpLatchSpinlockTools"/>), the same data as the
+/// Dashboard's <c>McpLatchSpinlockTools</c> and the viewer's <c>ViewerDataService.LatchSpinlock</c>, adapted so the MCP host
+/// never references the WPF viewer project. Stored reads by <c>server_id</c>, windowed on naive-UTC <c>collection_time</c>.
+/// <para>The collectors store the last interval's <c>delta_*</c> beside its <c>sample_interval_seconds</c> (V127, #3540), and the
+/// per-class <c>LAG</c> interval remains the fallback for earlier rows. Each read aggregates the window per class (top N) and
+/// carries the latest interval's per-second rate and last delta. The rate is null when that interval was unknowable (a stored 0:
+/// first sighting, counter reset, gap past the policy).</para>
+/// <para>The Dashboard's <c>severity</c>, <c>latch_description</c>, <c>recommendation</c> and <c>spinlock_description</c> are not
+/// stored columns. They are the view's own CASE derivations, reproduced as pure static helpers here. Every SQL string is a public
+/// const so Darling.Tests can pin it without a live Postgres.</para>
 /// </summary>
 internal static class DarlingLatchSpinlockReader
 {
@@ -63,13 +51,10 @@ internal static class DarlingLatchSpinlockReader
     /* ─────────────────────────── latch stats (top N over the window) ─────────────────────────── */
 
     /// <summary>
-    /// The top-N latch classes over the window, one row per class — mirroring the Dashboard's
-    /// <c>get_latch_stats</c> per-class aggregation (SUM of the last interval's deltas, top by total delta
-    /// wait time). The per-second rate comes from the latest interval's stored <c>sample_interval_seconds</c>
-    /// (the per-class <c>LAG</c> interval only for pre-V127 rows), the same idiom the viewer's
-    /// <c>LatchTrendSql</c> uses; null when that interval was unknowable. <c>latest_delta_wait_time_ms</c>
-    /// feeds the reproduced severity CASE. Runs on the
-    /// <c>v_latch_stats</c> passthrough view. $1 server_id, $2 window start, $3 window end (naive UTC), $4 top.
+    /// The top-N latch classes over the window, one row per class (the Dashboard's <c>get_latch_stats</c> aggregation: SUM of the
+    /// last interval's deltas, top by total delta wait time). The per-second rate comes from the latest interval's stored
+    /// <c>sample_interval_seconds</c> (the per-class <c>LAG</c> interval for pre-V127 rows), null when unknowable.
+    /// <c>latest_delta_wait_time_ms</c> feeds the severity CASE. On <c>v_latch_stats</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 top.
     /// </summary>
     public const string LatchStatsTopNSql = """
         WITH windowed AS
@@ -161,17 +146,12 @@ internal static class DarlingLatchSpinlockReader
     /* ─────────────────────────── spinlock stats (top N over the window) ─────────────────────────── */
 
     /// <summary>
-    /// The top-N spinlocks over the window, one row per spinlock — the collision analog of
-    /// <see cref="LatchStatsTopNSql"/>, mirroring the Dashboard's <c>get_spinlock_stats</c> per-name
-    /// aggregation (top by total delta collisions). Per-second collision/spin rates from the latest interval's
-    /// stored <c>sample_interval_seconds</c> (the gap to the previous in-window row of the name for pre-V127 rows),
-    /// null when unknowable,
-    /// with that interval itself as <c>latest_interval_seconds</c> — the latch query's own line (#3541 A10),
-    /// so a caller reading a null <c>collisions_per_second</c> sees WHY beside it rather than inferring it
-    /// (#3653 A16). Runs on <c>v_spinlock_stats</c>. $1 server_id, $2 start, $3 end (naive UTC), $4 top.
-    /// <para>#5495: the window is read once, by a hash aggregate, and the newest row of each of the top-N names
-    /// is then fetched by its (server_id, collection_time) index key. The earlier shape window-sorted every
-    /// row of the window to find that one row per name, which took 3-5 s for a 7-day window.</para>
+    /// The top-N spinlocks over the window, the collision analog of <see cref="LatchStatsTopNSql"/> (top by total delta collisions).
+    /// Per-second rates come from the latest interval's stored <c>sample_interval_seconds</c> (the gap to the previous in-window row
+    /// for pre-V127 rows), null when unknowable, with that interval as <c>latest_interval_seconds</c> so a caller sees why
+    /// (#3541, #3653). On <c>v_spinlock_stats</c>. $1 server_id, $2 start, $3 end (naive UTC), $4 top.
+    /// <para>#5495: the window is read once by a hash aggregate and the newest row of each top-N name is fetched by its
+    /// (server_id, collection_time) index key. Window-sorting every row took 3-5 s for a 7-day window.</para>
     /// </summary>
     public const string SpinlockStatsTopNSql = """
         WITH agg AS
