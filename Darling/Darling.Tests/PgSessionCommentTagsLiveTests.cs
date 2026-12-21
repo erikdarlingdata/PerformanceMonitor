@@ -213,7 +213,7 @@ public sealed class PgSessionCommentTagsLiveTests
             return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
         }
 
-        var huge = "/* app:billing */ SELECT " + string.Join(", ", Enumerable.Range(0, 1200).Select(i => "col" + i))
+        var huge = "/* app:billing */ SELECT " + string.Join(", ", Enumerable.Range(0, 2000).Select(i => "col" + i))
             + " FROM invoices /*controller='orders',route='%2Fcart'*/;";
         Assert.True(huge.Length > 10_000);
         var (head, tail) = await ReturnedAsync(huge);
