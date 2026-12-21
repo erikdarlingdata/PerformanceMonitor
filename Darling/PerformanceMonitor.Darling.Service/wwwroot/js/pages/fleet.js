@@ -325,13 +325,52 @@ function rememberSectionHeight(store, body) {
   writeStored(SECTION_HEIGHTS_KEY, JSON.stringify({ ...heights, [store]: { h: Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX), c } }));
 }
 
-/** Drops `store`'s kept height, so the next visit starts it on the plain loading strip. */
+/** Drops `store`'s kept height, so the next visit starts it on the strip its server count sizes (the plain strip with no count). */
 function forgetSectionHeight(store) {
   const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
   if (!kept || typeof kept !== "object" || Array.isArray(kept) || kept[store] === undefined) return;
   const heights = { ...kept };
   delete heights[store];
   writeStored(SECTION_HEIGHTS_KEY, JSON.stringify(heights));
+}
+
+/* #12567: a store with no kept height holds what its server count lays out to: the roll-up, then the rows its cards fill at the grid's column
+   count, each as tall as a card measures in the page's own CSS. The probe is a roll-up and one card with the tallest standard band (the store
+   list names no engine), in the first section's body for the measurement and gone before the next paint. */
+const PROBE_FLEET = {
+  total_servers: 1, healthy_count: 1, warning_count: 0, critical_count: 0, offline_count: 0, total_blocking_events: 0, total_deadlocks: 0,
+  deadlock_coverage: { servers_total: 1, servers_read: 1, note: "" },
+};
+
+/** The rows `count` cards fill at `columns`, or 0 when the count is not a number of one or more (a missing, zero or garbage count). */
+function cardRows(count, columns) {
+  const n = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 0;
+  return n >= 1 && columns >= 1 ? Math.ceil(n / columns) : 0;
+}
+
+/** The height from the top of a section's body to its first card (the roll-up and its margin) and one card's height, measured in `body`'s own
+ *  layout. Null when nothing measures. */
+function measureSectionParts(body) {
+  const head = rollup(PROBE_FLEET);
+  const card = el("div", { class: "server-card" }, [
+    el("div", { class: "head" }, [el("span", { class: "dot" }), el("span", { class: "title", text: "\u00a0" })]),
+    el("div", { class: "status-line", text: "\u00a0" }),
+    metricBandsPending(null),
+  ]);
+  const grid = el("div", { class: "grid server-grid" }, [card]);
+  const probe = el("div", { "aria-hidden": "true" }, [head, grid]);
+  body.appendChild(probe);
+  const top = grid.offsetTop - head.offsetTop;
+  const cardHeight = card.offsetHeight;
+  body.removeChild(probe);
+  return top > 0 && cardHeight > 0 ? { top, cardHeight } : null;
+}
+
+/** The height a loading section of `count` servers holds at `columns`, capped like a kept height. 0 when the count or the measure gives nothing. */
+function estimatedSectionHeight(count, columns, parts) {
+  const rows = cardRows(count, columns);
+  if (!rows || !parts) return 0;
+  return Math.min(Math.round(parts.top + rows * parts.cardHeight + (rows - 1) * GRID_GAP_PX), MAX_SECTION_HEIGHT_PX);
 }
 
 /**
@@ -350,7 +389,8 @@ async function renderStoreFleets(main, isPoll) {
     return;
   }
   const parts = currentFirst(listed, (s) => s.name, current).map((st) => {
-    const body = el("div", { class: "fleet-store-body" }, [loadingStrip("Loading " + st.name + "…")]);
+    const strip = loadingStrip("Loading " + st.name + "…");
+    const body = el("div", { class: "fleet-store-body" }, [strip]);
     const isCurrent = st.name === current;
     const head = el("h3", { class: "section-title fleet-store-head" + (isCurrent ? " current" : ""), "aria-current": isCurrent ? "true" : null }, [
       el("span", { class: "dot " + healthBandClass(st.health) }),
@@ -361,7 +401,7 @@ async function renderStoreFleets(main, isPoll) {
       st.service_build ? el("span", { class: "fleet-store-build muted", text: st.service_build }) : null,
       st.server_count != null ? el("span", { class: "muted", text: st.server_count + " server" + (st.server_count === 1 ? "" : "s") }) : null,
     ]);
-    return { st, body, section: el("section", { class: "fleet-store", dataset: { store: st.name } }, [head, body]) };
+    return { st, body, strip, section: el("section", { class: "fleet-store", dataset: { store: st.name } }, [head, body]) };
   });
   /* #6933: a poll over the same stores in the same order keeps each section's body on screen and swaps it when that store's read
      returns. A store whose read fails keeps what it showed, with the error above it. */
@@ -376,9 +416,17 @@ async function renderStoreFleets(main, isPoll) {
     showPage(main, "fleet-stores", [pageHead(null), ...parts.map((x) => x.section)]);
     /* #12487: the column count needs the bodies in the page. */
     const columns = gridColumns(parts[0].body);
+    let measured;
     parts.forEach((x) => {
       const kept = rememberedSectionHeight(x.st.name, columns);
-      if (kept) x.body.style.minHeight = kept + "px";
+      if (kept) {
+        x.body.style.minHeight = kept + "px";
+        return;
+      }
+      if (!cardRows(x.st.server_count, columns)) return;
+      if (measured === undefined) measured = measureSectionParts(parts[0].body);
+      const h = estimatedSectionHeight(x.st.server_count, columns, measured);
+      if (h) x.strip.style.minHeight = h + "px";
     });
   }
 

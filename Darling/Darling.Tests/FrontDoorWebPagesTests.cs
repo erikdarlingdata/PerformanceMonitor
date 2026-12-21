@@ -432,6 +432,117 @@ public sealed class FrontDoorWebPagesTests
         Assert.Equal(r.GetProperty("columns").GetInt32(), stored.GetProperty("use2").GetProperty("c").GetInt32());
     }
 
+    /// <summary>#12567: a first visit has nothing kept, so a section still loading holds what its server count lays out to: the roll-up, then
+    /// the rows its cards fill at the grid's column count, each as tall as a card measures. The same count takes more rows at a narrower width.</summary>
+    [Fact]
+    public void TheFleetPage_HoldsAFirstVisitSectionAtTheRowsItsServerCountFillsAtTheGridsColumnCount()
+    {
+        var r = Run("fleetFirstVisitHolds");
+        var card = r.GetProperty("probeCard").GetInt32();
+        var oneRow = r.GetProperty("probeTop").GetInt32() + card;
+        Assert.NotEqual(r.GetProperty("columns").GetInt32(), r.GetProperty("narrowColumns").GetInt32());
+        static int[] Held(JsonElement visit) => visit.GetProperty("loading").EnumerateArray().Select(s => s.GetProperty("stripPx").GetInt32()).ToArray();
+
+        // one card, a full row of cards, a row and one more, two rows and one more: the roll-up and the first row, then a row more each time
+        var rows = Held(r.GetProperty("rows"));
+        Assert.Equal(oneRow, rows[0]);
+        Assert.Equal(oneRow, rows[1]);
+        var pitch = rows[2] - rows[0];
+        Assert.True(pitch >= card, "a row is at least a card tall");
+        Assert.Equal(pitch, rows[3] - rows[2]);
+
+        // a row and one more cards fill two rows at the wide width, and so do a narrow row and one more at the narrow width. Fewer cards fit one
+        // row at the wide width and take two at the narrow one
+        var wide = Held(r.GetProperty("wide"));
+        var narrow = Held(r.GetProperty("narrow"));
+        Assert.Equal(oneRow + pitch, wide[0]);
+        Assert.Equal(oneRow, wide[1]);
+        Assert.Equal(wide[0], narrow[1]);
+        Assert.True(narrow[0] >= narrow[1]);
+    }
+
+    /// <summary>#12567: a store whose server count is zero, missing, negative or not a number keeps the plain loading strip, a count far past the
+    /// cap holds the cap, and the probe the page measures with is gone before it draws.</summary>
+    [Fact]
+    public void TheFleetPage_KeepsThePlainStripForAStoreWithNoUsableServerCount_CapsAHugeOne_AndLeavesNoProbeBehind()
+    {
+        var r = Run("fleetFirstVisitHolds");
+        var unusable = r.GetProperty("unusable");
+        var sections = unusable.GetProperty("loading").EnumerateArray().ToArray();
+
+        // a count of 4, then zero, missing, negative and a string, then one far past the cap
+        Assert.True(sections[0].GetProperty("stripPx").GetInt32() > 0);
+        Assert.All(sections.Skip(1).Take(4), s => Assert.Equal("", s.GetProperty("strip").GetString()));
+        Assert.Equal(r.GetProperty("cap").GetInt32(), sections[5].GetProperty("stripPx").GetInt32());
+
+        // every section still shows its one loading line, none holds a height of its own, and no probe is left in the page
+        Assert.All(sections, s => Assert.Equal(1, s.GetProperty("loading").GetInt32()));
+        Assert.All(sections, s => Assert.Equal("", s.GetProperty("minHeight").GetString()));
+        Assert.Equal(0, unusable.GetProperty("probes").GetInt32());
+    }
+
+    /// <summary>#12567: a kept height still wins over the estimate. A store with nothing kept, or a height kept at another column count, holds
+    /// the estimate for its server count.</summary>
+    [Fact]
+    public void TheFleetPage_PrefersAKeptHeightToTheServerCountEstimate()
+    {
+        var r = Run("fleetFirstVisitKept");
+        var none = r.GetProperty("none").EnumerateArray().ToArray();
+        var some = r.GetProperty("some").EnumerateArray().ToArray();
+
+        // nothing kept: every store holds its estimate on the loading strip and none holds a body height
+        Assert.All(none, s => Assert.True(s.GetProperty("stripPx").GetInt32() > 0));
+        Assert.All(none, s => Assert.Equal("", s.GetProperty("minHeight").GetString()));
+
+        // the store with a height kept at this column count holds it on its body and no estimate. The store with none, and the store whose
+        // height was kept at another column count, hold the estimate
+        Assert.Equal("640px", some[0].GetProperty("minHeight").GetString());
+        Assert.Equal(0, some[0].GetProperty("stripPx").GetInt32());
+        foreach (var i in new[] { 1, 2 })
+        {
+            Assert.Equal("", some[i].GetProperty("minHeight").GetString());
+            Assert.Equal(none[i].GetProperty("stripPx").GetInt32(), some[i].GetProperty("stripPx").GetInt32());
+        }
+    }
+
+    /// <summary>#12567: on a first visit the stores answer one at a time. Whichever answers first, the sections end in the drawn order with the
+    /// same content, and a section still loading holds the height its server count sized it to while the others answer.</summary>
+    [Fact]
+    public void TheFleetPage_OnAFirstVisit_EndsInTheSameOrderWithTheSameContent_WhicheverStoreAnswersFirst_AndHoldsTheSectionsStillLoading()
+    {
+        var r = Run("fleetFirstVisitOrder");
+        var drawn = r.GetProperty("drawn");
+        var reversed = r.GetProperty("reversed");
+
+        // the picked store is drawn first, in both visits, and the two visits start and end alike
+        Assert.Equal(new[] { "use2", "use1", "use3" }, drawn.GetProperty("final").EnumerateArray().Select(s => s.GetProperty("store").GetString()).ToArray());
+        Assert.Equal(drawn.GetProperty("final").GetRawText(), reversed.GetProperty("final").GetRawText());
+        Assert.Equal(drawn.GetProperty("start").GetRawText(), reversed.GetProperty("start").GetRawText());
+
+        // every store starts on a strip its server count sized, and the larger count holds the taller strip
+        var start = drawn.GetProperty("start").EnumerateArray().ToDictionary(s => s.GetProperty("store").GetString()!, s => s.GetProperty("stripPx").GetInt32());
+        Assert.All(start.Values, h => Assert.True(h > 0));
+        Assert.True(start["use3"] > start["use1"] && start["use1"] > start["use2"]);
+
+        foreach (var visit in new[] { drawn, reversed })
+        {
+            var steps = visit.GetProperty("steps").EnumerateArray().ToArray();
+            Assert.Equal(3, steps.Length);
+            for (var i = 0; i < steps.Length; i++)
+            {
+                // step i has i + 1 stores answered: those hold no strip, the ones still loading hold what they started with
+                var sections = steps[i].EnumerateArray().ToArray();
+                Assert.Equal(new[] { "use2", "use1", "use3" }, sections.Select(s => s.GetProperty("store").GetString()!).ToArray());
+                Assert.Equal(i + 1, sections.Count(s => s.GetProperty("loading").GetInt32() == 0));
+                foreach (var s in sections)
+                {
+                    var stillLoading = s.GetProperty("loading").GetInt32() == 1;
+                    Assert.Equal(stillLoading ? start[s.GetProperty("store").GetString()!] : 0, s.GetProperty("stripPx").GetInt32());
+                }
+            }
+        }
+    }
+
     [Fact]
     public void TheSidebar_ListsThePickedStoreFirst_MarkedCurrent_AndTheOtherStoreStillDraws()
     {
