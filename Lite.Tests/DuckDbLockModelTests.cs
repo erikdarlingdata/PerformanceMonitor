@@ -22,13 +22,7 @@ namespace Lite.Tests;
 /// The resolution is that they are answers to two different questions — the read lock excludes
 /// MAINTENANCE, the write lock additionally excludes OTHER WRITERS OF THE SAME ROWS — and the axis
 /// belongs to DuckDB's optimistic concurrency control rather than to anything in
-/// <c>DuckDbInitializer</c>. These tests pin the two facts that rule rests on, and pin that it is
-/// stated where a caller will actually find it.</para>
-///
-/// <para>Only one of the three can be red on <c>dev</c>, and that is honest rather than a gap: the
-/// other two pin properties that are ALREADY TRUE and whose value is that they announce when they stop
-/// being true. A test for a fact is a tripwire, not a regression test, and writing one that fails today
-/// would mean breaking the thing first.</para>
+/// <c>DuckDbInitializer</c>. These tests pin the two facts that rule rests on.</para>
 /// </summary>
 public sealed class DuckDbLockModelTests
 {
