@@ -26,8 +26,8 @@ namespace Lite.Tests;
 ///
 /// <para>That pin closed ONE instance: <c>Darling/PerformanceMonitor.Darling.Service</c> belongs only to the
 /// <c>darling</c> path filter, so a Darling-only PR skipped the Lite suite that scans it. #2830 then hit the
-/// same class twice more — <c>Lite.Tests/QueryStoreSliceTieBreakSourceTests.cs</c> reads DARLING'S counterpart
-/// guard as source and asserts on the site total declared there, and raising that total 12 -> 18 fired
+/// same class twice more — <c>Lite.Tests/QueryStoreSliceTieBreakSourceTests.cs</c> read DARLING'S counterpart
+/// guard as source and asserted on the site total declared there, and raising that total 12 -> 18 fired
 /// <c>darling</c> but not <c>lite</c>. Six checks green, merged, and the nightly on the merge commit failed
 /// what the PR could not run. <c>dev</c> was red for ~20 minutes.</para>
 ///
