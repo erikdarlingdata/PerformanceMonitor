@@ -159,6 +159,31 @@ UPDATE config_notification_routes
 
     public const string DeleteSql = "DELETE FROM config_notification_routes WHERE route_id = $1 AND agent_level IS NULL";
 
+    /// <summary>#12401: the newest alert time per metric name, one read for every name at once. The router compares a route's match to
+    /// an alert's metric without regard to case, so the names and the stored metric are lower-cased on both sides and the result is
+    /// keyed without regard to case. A name no retained alert carries is absent.</summary>
+    public const string LastSeenByMetricSql = @"
+SELECT lower(metric_name), max(alert_time)
+FROM config_alert_log
+WHERE lower(metric_name) = ANY($1)
+GROUP BY lower(metric_name)";
+
+    public async Task<IReadOnlyDictionary<string, DateTime>> LoadLastSeenByMetricAsync(
+        IReadOnlyCollection<string> metricNames, CancellationToken cancellationToken = default)
+    {
+        var seen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        await using var command = _dataSource.CreateCommand(LastSeenByMetricSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter { Value = metricNames.Select(m => m.ToLowerInvariant()).ToArray() });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            seen[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+        }
+
+        return seen;
+    }
+
     public async Task<IReadOnlyList<RouteSummary>> LoadSummariesAsync(CancellationToken cancellationToken = default)
     {
         var routes = new List<RouteSummary>();

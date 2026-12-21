@@ -308,6 +308,36 @@ AND   metric_name IN ({string.Join(", ", metrics.Select((_, i) => "$" + (i + 3 +
         }
     }
 
+    /// <summary>#12401: the newest alert time per metric name, one read for every name at once, over the live table and the archive
+    /// (<c>v_config_alert_log</c>). The router compares a route's match to an alert's metric without regard to case, so both sides
+    /// are lower-cased and the result is keyed without regard to case. A name no retained alert carries is absent.</summary>
+    public async Task<IReadOnlyDictionary<string, DateTime>> GetAlertMetricLastSeenAsync(IReadOnlyCollection<string> metricNames)
+    {
+        var seen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        if (metricNames.Count == 0)
+            return seen;
+
+        using var connection = await OpenConnectionAsync();
+        using var command = connection.CreateCommand();
+        var placeholders = new List<string>();
+        foreach (var name in metricNames)
+        {
+            placeholders.Add("$" + (placeholders.Count + 1).ToString(CultureInfo.InvariantCulture));
+            command.Parameters.Add(new DuckDBParameter { Value = name.ToLowerInvariant() });
+        }
+
+        command.CommandText = @"
+SELECT lower(metric_name), MAX(alert_time)
+FROM v_config_alert_log
+WHERE lower(metric_name) IN (" + string.Join(", ", placeholders) + @")
+GROUP BY lower(metric_name)";
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            seen[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+
+        return seen;
+    }
+
     /// <summary>
     /// How many dismissed rows the window (and optional server scope) holds — the rows the default
     /// <see cref="GetAlertHistoryAsync"/> hides. The count is what turns "dismissed rows are excluded" from a
