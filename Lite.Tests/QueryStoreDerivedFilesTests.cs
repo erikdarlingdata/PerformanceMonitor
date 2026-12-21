@@ -26,6 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// is checked against the archive it follows: a rewritten source leaves an unmatched file, a deleted source an orphan, and a
 /// crash a temp, and one reconcile pass fixes each.
 /// </summary>
+[Collection("CollectionResetGate")] /* #12556: an archive pass that finds the process-wide archive lock taken exports nothing */
 public sealed class QueryStoreDerivedFilesTests : IDisposable
 {
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);

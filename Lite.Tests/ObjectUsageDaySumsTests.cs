@@ -28,6 +28,7 @@ namespace PerformanceMonitorLite.Tests;
 /// tests seed a store whose days sit in the hot table and in a parquet archive file, build the sums, and hold the reply of the read that takes
 /// them to the reply of the read that scans every snapshot, for each window and database, as a whole (every list and field, in a canonical order).
 /// </summary>
+[Collection("CollectionResetGate")] /* #12556: an archive pass that finds the process-wide archive lock taken exports nothing */
 public sealed class ObjectUsageDaySumsTests : IDisposable
 {
     private const int ServerId = 4250;
