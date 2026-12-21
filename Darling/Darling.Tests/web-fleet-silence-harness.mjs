@@ -228,7 +228,7 @@ try {
           links: all(main, (n) => n.className === "attention-link").map((n) => ({ text: n.textContent, role: n.attrs.role || null, tabindex: n.attrs.tabindex || null })),
           emptyLine: text(all(main, (n) => n.className === "muted" && n.textContent.startsWith("No servers"))[0]),
           groupHeaders: all(main, (n) => n.className === "tag-group-header").length,
-          storageKeys: [...mem.keys()].sort(),
+          storage: [...mem.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([k, v]) => k + "=" + v),
         };
       };
 

@@ -14,6 +14,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Viewer;
@@ -22,14 +23,9 @@ using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// #2437 / #2424: the fleet page's "+N more need attention" line leads to a needs-attention filter over the card grid.
-///
-/// <para>The count and the filter are one predicate: <c>BuildRollup</c> counts the cards whose server-computed band is not Healthy, and the page
-/// filters on that same band. Those tests run the rollup arithmetic here and run the shipped <c>fleet.js</c> under Node
-/// (<c>web-fleet-silence-harness.mjs</c>, its <c>drive</c> scenario) against the rollup exactly as the service serializes it, then read back what
-/// the grid and the notice show after each reader action. Skipped when Node is not installed.</para>
-/// </summary>
+/// <summary>#2437 / #2424: the fleet page's "+N more need attention" line leads to a needs-attention filter. These tests run the rollup arithmetic here
+/// and the shipped <c>fleet.js</c> under Node (<c>web-fleet-silence-harness.mjs</c>, <c>drive</c>) against the rollup as the service serializes it,
+/// except two scenarios that serve a constructed reply, and read back the grid and notice after each reader action. Skipped without Node.</summary>
 public sealed class FleetPageAttentionFilterTests
 {
     private static readonly DateTime Now = new(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
@@ -69,7 +65,7 @@ public sealed class FleetPageAttentionFilterTests
         Assert.DoesNotContain("hot", Titles(states[1]));
     }
 
-    /// <summary>The ranking cap is what creates the overflow, so the number the link carries is the number the reduction produced.</summary>
+    /// <summary>The link carries the count the service sent. The reply's count is raised past anything the cards imply, so a page that counted them again shows a different number.</summary>
     [Fact]
     public void TheOverflowCount_IsTheServersOwn()
     {
@@ -79,10 +75,13 @@ public sealed class FleetPageAttentionFilterTests
         Assert.Equal(5, rollup.WorstServers.Count);
         Assert.Equal(47, rollup.AdditionalProblemCount);
 
-        if (!Drive(cards, "[]", out var states)) return;
+        var served = cards.Count + 1000;
+        if (!Drive(cards, "[]", out var states, additionalProblemCount: served)) return;
 
         var overflow = Assert.Single(states[0].GetProperty("links").EnumerateArray(), l => l.GetProperty("text").GetString()!.StartsWith('+'));
-        Assert.Contains(rollup.AdditionalProblemCount.ToString(CultureInfo.InvariantCulture), overflow.GetProperty("text").GetString());
+        var text = overflow.GetProperty("text").GetString();
+        Assert.Contains(served.ToString(CultureInfo.InvariantCulture), text);
+        Assert.DoesNotContain(rollup.AdditionalProblemCount.ToString(CultureInfo.InvariantCulture), text);
     }
 
     /// <summary>
@@ -148,11 +147,11 @@ public sealed class FleetPageAttentionFilterTests
 
         var several = Notice(states[2]);
         Assert.Contains("matching server", several);
-        Assert.Contains("6", several);
+        Assert.Contains(" 6 matching server", several);
 
         var single = Notice(states[3]);
         Assert.Contains("matching server", single);
-        Assert.Contains("1", single);
+        Assert.Contains(" 1 matching server", single);
     }
 
     /// <summary>
@@ -197,10 +196,11 @@ public sealed class FleetPageAttentionFilterTests
         AssertFilterOn(states[4], problems);
         AssertFilterOff(states[5], cards);
 
-        var keys = states[0].GetProperty("storageKeys").EnumerateArray().Select(k => k.GetString()).ToArray();
+        /* Every stored key with its value, so a page that writes the flag under any key, on first render or on a toggle, changes this list. */
+        var stored = Storage(states[0]);
         for (var i = 1; i < states.GetArrayLength(); i++)
         {
-            Assert.Equal(keys, states[i].GetProperty("storageKeys").EnumerateArray().Select(k => k.GetString()).ToArray());
+            Assert.Equal(stored, Storage(states[i]));
         }
     }
 
@@ -297,6 +297,8 @@ public sealed class FleetPageAttentionFilterTests
 
     private static string? Notice(JsonElement state) => state.GetProperty("notice").GetString();
 
+    private static string[] Storage(JsonElement state) => state.GetProperty("storage").EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+
     private static string[] NoticeClasses(JsonElement state) =>
         (state.GetProperty("noticeClass").GetString() ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
@@ -360,15 +362,25 @@ public sealed class FleetPageAttentionFilterTests
 
     /// <summary>Runs the fleet page's <c>drive</c> scenario over the cards (the rollup as the service serializes it, or the bare card list) and
     /// returns the page's state before the first step and after each one.</summary>
-    private static bool Drive(List<FleetServerCard> cards, string steps, out JsonElement states, bool tagged = false, bool dropCards = false, bool wholeRollup = true)
+    private static bool Drive(List<FleetServerCard> cards, string steps, out JsonElement states, bool tagged = false, bool dropCards = false, bool wholeRollup = true,
+        int? additionalProblemCount = null)
     {
         states = default;
         var file = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(file, wholeRollup
+            var json = wholeRollup
                 ? JsonSerializer.Serialize(Rollup(cards), DarlingFleetReader.JsonOptions)
-                : JsonSerializer.Serialize(cards, DarlingFleetReader.JsonOptions));
+                : JsonSerializer.Serialize(cards, DarlingFleetReader.JsonOptions);
+            if (additionalProblemCount is { } served)
+            {
+                var node = JsonNode.Parse(json)!.AsObject();
+                Assert.True(node.ContainsKey("additional_problem_count"));
+                node["additional_problem_count"] = served;
+                json = node.ToJsonString();
+            }
+
+            File.WriteAllText(file, json);
 
             var env = new Dictionary<string, string>
             {
