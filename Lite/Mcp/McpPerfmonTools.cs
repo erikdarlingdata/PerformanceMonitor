@@ -165,9 +165,7 @@ public sealed class McpPerfmonTools
     }
 
     /// <summary>
-    /// True when the caller asked for Page Life Expectancy by any common spelling. Matches the full
-    /// counter name (case-insensitive) or an exact "PLE" — but not "PLE" as a substring, so counters
-    /// like "samples" don't false-positive.
+    /// True for the full counter name (case-insensitive) or an exact "PLE", not "PLE" as a substring, so counters like "samples" do not match.
     /// </summary>
     private static bool IsPageLifeExpectancy(string counterName) =>
         counterName.Contains("page life expectancy", StringComparison.OrdinalIgnoreCase) ||

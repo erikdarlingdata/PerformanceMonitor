@@ -15,19 +15,16 @@ using System.Threading;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #11654: what stood between a read and the store lock while it waited. The read lock wait of an MCP call (#9195) was a number
-/// with no name on it, and the hold watchdog (#5731) names a holder only past 5 s. A first call that waited 2 s behind three 700 ms
-/// holds logged the 2 s and named nothing.
+/// #11654: what stood between a read and the store lock while it waited, so the read lock wait of an MCP call (#9195) can name its blockers
+/// (the hold watchdog, #5731, names a holder only past 5 s).
 ///
-/// <para>Every write hold that ends, and every park of a queued writer that ends, leaves one immutable span here, in a ring
-/// of the newest few hundred. A reader that waited longer than <see cref="AttributionFloor"/> asks, with the clock times its wait ran
-/// between, which spans overlapped it, and gets its wait split among their members. A reader that waited across two holds gets both.
-/// A hold still open when the reader asks (a cancelled wait) comes from the holder registry. Writers write the ring with one
-/// <see cref="Interlocked"/> increment and one <see cref="Volatile"/> store of an immutable record, and readers only read, so the
-/// read path takes no lock.</para>
+/// <para>Every write hold and every queued-writer park that ends leaves one immutable span in a ring of the newest spans. A reader that waited
+/// longer than <see cref="AttributionFloor"/> asks which spans overlapped its wait and gets the wait split among their members. A hold still open
+/// when it asks (a cancelled wait) comes from the holder registry. The ring takes one <see cref="Interlocked"/> increment and one
+/// <see cref="Volatile"/> store of an immutable record, so the read path takes no lock.</para>
 ///
-/// <para>A hold wins over a queued writer where they overlap, since the reader is behind the hold first. A writer that
-/// polls for the lock without parking (#7256) lets readers pass, so only its hold counts, not its wait.</para>
+/// <para>A hold wins over a queued writer where they overlap, since the reader is behind the hold first. A writer that polls for the lock
+/// without parking (#7256) lets readers pass, so only its hold counts.</para>
 /// </summary>
 internal static class StoreLockWaitHistory
 {
@@ -62,10 +59,9 @@ internal static class StoreLockWaitHistory
         => Volatile.Write(ref s_ring[(int)(Interlocked.Increment(ref s_next) & (RingSize - 1))], span);
 
     /// <summary>
-    /// Splits the wait that ran from <paramref name="waitStart"/> to <paramref name="waitEnd"/> (stopwatch timestamps) among the
-    /// holds and queued writers that overlapped it. Each instant of the wait goes to one span, the hold before the queued
-    /// writer, then the earliest start, so the figures add up to no more than the wait. Empty when the wait was within
-    /// <see cref="AttributionFloor"/> or nothing overlapped it.
+    /// Splits the wait from <paramref name="waitStart"/> to <paramref name="waitEnd"/> (stopwatch timestamps) among the holds and queued writers
+    /// that overlapped it. Each instant goes to one span (the hold before the queued writer, then the earliest start), so the figures add up to
+    /// no more than the wait. Empty when the wait was within <see cref="AttributionFloor"/> or nothing overlapped it.
     /// </summary>
     internal static Dictionary<string, long> Attribute(long waitStart, long waitEnd)
     {

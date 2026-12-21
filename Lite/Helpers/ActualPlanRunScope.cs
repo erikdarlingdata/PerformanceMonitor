@@ -11,11 +11,9 @@ using System.Threading;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Owns the cancellation of a server tab's "Get Actual Plan" re-run. The re-run has no command timeout
-/// (#7181), so the only thing that stops it on the monitored server is its token. The tab cancels through
-/// <see cref="CancelForClose"/> when it is closed or its server is removed, which also lets the late
-/// completion see <see cref="IsClosed"/> and skip the message box or plan tab it would otherwise raise for a
-/// tab that no longer exists. <see cref="Cancel"/> is the Cancel button: the tab stays open and says so.
+/// Owns the cancellation of a server tab's "Get Actual Plan" re-run. The re-run has no command timeout (#7181), so its token is the only thing that stops it on the monitored server.
+/// <see cref="CancelForClose"/> (tab closed or server removed) also lets the late completion see <see cref="IsClosed"/> and skip the message box or plan tab.
+/// <see cref="Cancel"/> is the Cancel button: the tab stays open.
 /// </summary>
 internal sealed class ActualPlanRunScope
 {

@@ -16,9 +16,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The ADR persistent version store MCP surface (#2029) — Lite's twin of Darling's
-/// <c>DarlingMcpPvsTools</c>, over the existing <see cref="LocalDataService"/> FinOps PVS reads (the same
-/// newest-collection snapshot the grid shows and the #2018 top-5 trend the chart draws).
+/// The ADR persistent version store MCP tool (#2029), Lite's twin of Darling's <c>DarlingMcpPvsTools</c>, over the
+/// <see cref="LocalDataService"/> FinOps PVS reads.
 /// </summary>
 [McpServerToolType]
 public sealed class McpPvsTools
@@ -34,11 +33,9 @@ public sealed class McpPvsTools
         GetPvsStats(dataService, serverManager, server_name, trend_hours_back, database_name, McpResponseBudget.DefaultBytes);
 
     /// <summary>
-    /// The answer the MCP tool gives. #10097: with a <paramref name="responseByteBudget"/> (the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/>) a trend over that size keeps its newest collection times for every chosen database,
-    /// so the points left off are the oldest ones, and says so in <c>budget_truncated</c> and <c>budget_note</c>. Null is no budget. Darling's
-    /// twin (<c>DarlingMcpPvsTools.GetPvsStats</c>) cuts the same way and words the note the same way. The tool is the only caller: no
-    /// web or desktop surface reads this answer, the FinOps tab reads <see cref="LocalDataService"/> directly and draws every point.
+    /// The answer the MCP tool gives. #10097: with a <paramref name="responseByteBudget"/> a trend over that size keeps its newest
+    /// collection times for every chosen database and says so in <c>budget_truncated</c> and <c>budget_note</c>. Null is no budget.
+    /// Darling's twin (<c>DarlingMcpPvsTools.GetPvsStats</c>) cuts and words the note the same way. The tool is the only caller.
     /// </summary>
     internal static async Task<string> GetPvsStats(
         LocalDataService dataService,
@@ -219,10 +216,9 @@ public sealed class McpPvsTools
             .ToList();
 
     /// <summary>
-    /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097), the same words as Darling's <c>DarlingMcpPvsTools.TrendCutRemedy</c>:
-    /// the first point the reply starts at (the oldest points are the ones left off), then the two calls that narrow it. The trend looks back from
-    /// <paramref name="nowUtc"/> and takes no window end, so the points before the first one returned are read one database at a time with
-    /// <c>database_name</c>, and <c>trend_hours_back</c> set to the span the reply covers, rounded up to a whole hour so the window still starts at or before the first point, reads the same points.
+    /// The sentence a trend budget cut ends its <c>budget_note</c> with (#10097), the same words as Darling's
+    /// <c>DarlingMcpPvsTools.TrendCutRemedy</c>. The trend looks back from <paramref name="nowUtc"/> and takes no window end, so it
+    /// names <c>database_name</c> and a <c>trend_hours_back</c> rounded up to a whole hour so the window starts at or before the first point.
     /// </summary>
     internal static string TrendCutRemedy(int trendHoursBack, DateTime nowUtc, DateTime firstKept)
     {
@@ -232,9 +228,8 @@ public sealed class McpPvsTools
     }
 
     /// <summary>
-    /// Why <c>pct_of_database</c> is null, when it is (#3541 A12): the numerator was not measured, or the
-    /// denominator was absent or zero. Null when the percent is defined — including a defined 0.00 — so the
-    /// healthy row carries no note. Darling's twin words it identically.
+    /// Why <c>pct_of_database</c> is null (#3541 A12): the numerator was not measured, or the denominator was absent or zero.
+    /// Null when the percent is defined, including 0.00. Darling's twin words it identically.
     /// </summary>
     internal static string? PctReason(bool pvsMeasured, decimal? databaseDataSizeMb)
     {

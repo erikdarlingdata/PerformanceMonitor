@@ -1,11 +1,8 @@
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// How an empty answer names the databases a read was limited to (#5244 PR3). Darling's twin is
-/// <c>DatabaseFilter.Describe()</c>: the name for one database, "the chosen databases" for two or more, nothing for all, and
-/// its empty-answer sentences are built from those words. Lite's MCP tools take ONE <c>database_name</c> today, so the
-/// many-name branch has no tool caller yet; it exists so a later multi-name Lite read says what Darling says, and a test pins
-/// both apps to the same words.
+/// How an empty answer names the databases a read was limited to (#5244 PR3). Darling's twin is <c>DatabaseFilter.Describe()</c>.
+/// Lite's tools take one <c>database_name</c>, so the many-name branch has no tool caller yet, and a test pins both apps to the same words.
 /// </summary>
 internal static class McpDatabaseSelection
 {
@@ -20,8 +17,7 @@ internal static class McpDatabaseSelection
 
     /// <summary>
     /// How a sentence names the databases a storage read was asked about: null for every database, <c>database 'X'</c> for one
-    /// and "the chosen databases" for two or more (Darling's <c>DarlingMcpObjectStatsTools.DescribeScope</c>). Never a verdict
-    /// about a database the read did not look at.
+    /// and "the chosen databases" for two or more (Darling's <c>DarlingMcpObjectStatsTools.DescribeScope</c>).
     /// </summary>
     internal static string? Scope(IReadOnlyList<string>? names) =>
         names == null || names.Count == 0 ? null

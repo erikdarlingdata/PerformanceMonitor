@@ -14,11 +14,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// <c>find_tools</c> (#9388): searches the tools this request can call. Darling's <c>DarlingMcpToolSearchTools</c> is the
-/// twin, same name, same description, same parameters (D6 lockstep). It searches the collection the request's own
-/// <c>tools/list</c> serves and <c>tools/call</c> dispatches over: <c>McpServer.ServerOptions.ToolCollection</c>, which holds
-/// the tools after the write policy and the investigation policy narrowed it. It never reads the registration catalog, which
-/// would name tools this caller cannot call. It reads no collected data and no monitored server.
+/// <c>find_tools</c> (#9388): searches the tools this request can call. Darling's <c>DarlingMcpToolSearchTools</c> is the twin (D6).
+/// It searches <c>McpServer.ServerOptions.ToolCollection</c>, the collection <c>tools/list</c> serves and <c>tools/call</c> dispatches
+/// over after the write and investigation policies narrowed it, never the registration catalog, which would name tools this caller
+/// cannot call. It reads no collected data and no monitored server.
 /// </summary>
 [McpServerToolType]
 public sealed class McpToolSearchTools

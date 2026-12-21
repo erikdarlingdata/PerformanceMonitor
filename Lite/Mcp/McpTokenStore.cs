@@ -48,11 +48,10 @@ internal sealed class CredentialManagerMcpTokenVault : IMcpTokenVault
 }
 
 /// <summary>
-/// Lite's MCP token. Once the MCP server is on, every request carries <c>Authorization: Bearer &lt;token&gt;</c>, like Darling's.
-/// The token is made the first time the server starts with none (this includes the first start after an upgrade with MCP already
-/// on) and is kept in Windows Credential Manager for the signed-in user, never in a Lite file (the MCP client keeps its own
-/// copy in its config). An entry that cannot be read is never
-/// replaced: the start is refused with the reason, because a new token would silently break every client that holds the old one.
+/// Lite's MCP token. Once the MCP server is on, every request carries <c>Authorization: Bearer &lt;token&gt;</c>, like Darling's. The token
+/// is made the first time the server starts with none and is kept in Windows Credential Manager for the signed-in user, never in a Lite
+/// file. An entry that cannot be read is never replaced: the start is refused with the reason, because a new token would silently break
+/// every client that holds the old one.
 /// </summary>
 internal sealed class McpTokenStore
 {
@@ -69,9 +68,8 @@ internal sealed class McpTokenStore
     internal const int MinimumDistinctTokenCharacters = McpTokenFloor.MinimumDistinctCharacters;
 
     /// <summary>
-    /// True when <paramref name="token"/> is usable for the write and investigation tools: it clears <see cref="McpTokenFloor"/>,
-    /// the one rule Darling's <c>DarlingHostBinding.DescribeTokenProblem</c> also decides by, so the two apps serve the write and
-    /// investigation tools behind the same floor.
+    /// True when <paramref name="token"/> is usable for the write and investigation tools: it clears <see cref="McpTokenFloor"/>, the rule
+    /// Darling's <c>DarlingHostBinding.DescribeTokenProblem</c> also decides by.
     /// </summary>
     internal static bool IsUsableToken(string? token) => McpTokenFloor.Clears(token);
 

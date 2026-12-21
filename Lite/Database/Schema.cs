@@ -4,17 +4,8 @@ using System.Linq;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// DuckDB table schema definitions.
-///
-/// <para>The 35 COLLECTOR tables (wait_stats, query_stats, index_object_stats, …) are NOT hand-written
-/// here anymore — their DDL is GENERATED from the shared <see cref="PerformanceMonitor.Collectors.CollectorCatalog"/>
-/// by <see cref="DuckDbSchemaGenerator"/>, the DuckDB analog of Darling's <c>PgSchemaGenerator</c>, so a
-/// collector column change lands in one place and can never silently drift from Darling's store. The
-/// generated DDL is proven byte-for-byte storage-equivalent to the former hand-written tables by
-/// <c>DuckDbSchemaEquivalenceTests</c>.</para>
-///
-/// <para>The tables below are the NON-collector tables (registry, schedule, log, and the alert /
-/// coordination surface). They are not in the collector catalog, so they stay hand-written.</para>
+/// DuckDB table schema definitions. Collector tables are generated from <see cref="PerformanceMonitor.Collectors.CollectorCatalog"/>
+/// by <see cref="DuckDbSchemaGenerator"/>. The tables here are the non-collector ones (registry, schedule, log, alert and coordination).
 /// </summary>
 public static class Schema
 {
@@ -65,10 +56,9 @@ CREATE TABLE IF NOT EXISTS collection_log (
 )";
 
     /// <summary>
-    /// #9423, #9424: one row per MCP tool call that took over the slow-call threshold. Not archived to Parquet: the table holds
-    /// at most <c>LocalDataService.McpSlowCallMaxRows</c> rows and none older than <c>LocalDataService.McpSlowCallRetentionDays</c>
-    /// days, trimmed by the write that adds a row, so it stays small. It is not in the 512 MB reset's preserved list, so a reset clears it.
-    /// Argument values are never stored: only the window (hours_back) when the call has one, and the server name the call or its reply carries.
+    /// #9423, #9424: one row per MCP tool call over the slow-call threshold. Not archived: the write that adds a row trims to
+    /// <c>LocalDataService.McpSlowCallMaxRows</c> rows and <c>McpSlowCallRetentionDays</c> days, and the 512 MB reset does not preserve it.
+    /// Argument values are never stored, only hours_back and the server name.
     /// </summary>
     public const string CreateMcpSlowCallsTable = @"
 CREATE TABLE IF NOT EXISTS mcp_slow_calls (
@@ -92,10 +82,9 @@ CREATE TABLE IF NOT EXISTS mcp_slow_calls (
 )";
 
     /// <summary>
-    /// #9596 (v87, twinning Darling's V299 tables): the persisted object usage chain <c>get_object_usage</c> reads instead of every index row
-    /// of every snapshot in its window. One row per (server, database, snapshot): the chain step's facts. Derived from <c>index_object_stats</c>
-    /// by <c>ObjectUsageChainBuilder</c> and never archived: it holds one row per snapshot, so it stays small, and a 512 MB reset that clears it
-    /// costs a background rebuild from the archive and a full-fold read until that finishes. Columns as Darling's <c>collect.object_usage_snapshots</c>.
+    /// #9596 (v87, twinning Darling's V299): the persisted object usage chain <c>get_object_usage</c> reads, one row per (server, database, snapshot),
+    /// derived from <c>index_object_stats</c> by <c>ObjectUsageChainBuilder</c>. Not archived: a 512 MB reset clears it and a background rebuild
+    /// from the archive refills it, with full-fold reads until then.
     /// </summary>
     public const string CreateObjectUsageSnapshotsTable = @"
 CREATE TABLE IF NOT EXISTS object_usage_snapshots (
@@ -159,10 +148,8 @@ CREATE TABLE IF NOT EXISTS object_usage_runs (
     }
 
     /// <summary>
-    /// The hot newest-row-per-interval tables (v89, #9994 part 2): <c>qs_interval_newest</c> (the newest Regular row of every key of
-    /// query_store_stats plus its bounds), <c>qs_interval_pending</c> (the rows committed since the last refresh) and
-    /// <c>qs_interval_state</c> (one row: ready). Typed from query_store_stats itself, so a derived row has the source's types, and
-    /// created empty. No index: Lite avoids ART indexes. Yielded after the collector tables, which they read their types from.
+    /// The hot newest-row-per-interval tables (v89, #9994 part 2): <c>qs_interval_newest</c>, <c>qs_interval_pending</c> and <c>qs_interval_state</c>.
+    /// Typed from query_store_stats, created empty, no ART index, and yielded after the collector tables they read their types from.
     /// </summary>
     public static IEnumerable<string> QueryStoreIntervalNewestTableStatements()
     {
@@ -533,9 +520,8 @@ CREATE TABLE IF NOT EXISTS notification_routes (
          local-zone, so the store binds every time. Request and claim ids are UUID, as in Darling. */
 
     /// <summary>
-    /// One investigation request per server and alert family while its alerts keep firing (a sliding 30-minute grouping window, capped at 4 hours), with its state, the current
-    /// claim and its lease, the claim count, the expiry and the brief composed at claim. Mirrors Darling's
-    /// <c>config.investigation_requests</c>.
+    /// One investigation request per server and alert family while its alerts keep firing (sliding 30-minute window, capped at 4 hours).
+    /// Mirrors Darling's <c>config.investigation_requests</c>.
     /// </summary>
     public const string CreateInvestigationRequestsTable = @"
 CREATE TABLE IF NOT EXISTS investigation_requests (
@@ -576,9 +562,8 @@ CREATE TABLE IF NOT EXISTS investigation_requests (
 )";
 
     /// <summary>
-    /// One row per alert that opened or joined a request, and per incident dedup key of that alert, with the alert's
-    /// facts (value, threshold, muted, detail, context). Mirrors Darling's <c>config.investigation_request_alerts</c>
-    /// (V184 plus V188).
+    /// One row per alert that opened or joined a request, and per incident dedup key of that alert.
+    /// Mirrors Darling's <c>config.investigation_request_alerts</c> (V184, V188).
     /// </summary>
     public const string CreateInvestigationRequestAlertsTable = @"
 CREATE TABLE IF NOT EXISTS investigation_request_alerts (
@@ -662,9 +647,8 @@ CREATE TABLE IF NOT EXISTS investigation_notes (
 )";
 
     /// <summary>
-    /// The free-text environment profile an agent reads, per server, per tag or fleet-wide (both scopes NULL). One
-    /// profile per scope is the store's rule (DuckDB has no expression unique index). Mirrors Darling's
-    /// <c>config.agent_environment_profiles</c>.
+    /// The free-text environment profile an agent reads, per server, per tag or fleet-wide (both scopes NULL).
+    /// One profile per scope is a store rule (DuckDB has no expression unique index). Mirrors <c>config.agent_environment_profiles</c>.
     /// </summary>
     public const string CreateAgentEnvironmentProfilesTable = @"
 CREATE TABLE IF NOT EXISTS agent_environment_profiles (
@@ -677,11 +661,8 @@ CREATE TABLE IF NOT EXISTS agent_environment_profiles (
 )";
 
     /// <summary>
-    /// One frozen evidence section per request and section name (v72, #6010). Mirrors Darling's
-    /// <c>config.investigation_evidence</c> (V193). A section is <c>pending</c>, then <c>ready</c> or <c>not_collected</c>,
-    /// and the store never rewrites it after that. No identity, no foreign key and no CHECK on the content size, as the tables
-    /// above: the ids are max + 1 under the write lock, retention deletes the rows with their requests, and the capture holds
-    /// the content to the report evidence's cap.
+    /// One frozen evidence section per request and section name (v72, #6010). Mirrors <c>config.investigation_evidence</c> (V193).
+    /// No identity, foreign key or content CHECK: ids are max + 1 under the write lock, retention deletes rows with their requests, and capture caps the content.
     /// </summary>
     public const string CreateInvestigationEvidenceTable = @"
 CREATE TABLE IF NOT EXISTS investigation_evidence (
@@ -697,10 +678,8 @@ CREATE TABLE IF NOT EXISTS investigation_evidence (
 )";
 
     /// <summary>
-    /// The dated corrections the agent that submitted a report added to it after its request closed (v91, #10245). Mirrors Darling's
-    /// <c>config.investigation_report_corrections</c> (V332). Append-only: the store only inserts, and the report row beside it never changes.
-    /// No foreign key, as the tables above (DuckDB has no ON DELETE CASCADE): the ids are max + 1 under the write lock and retention
-    /// deletes a request's corrections before its report. The CHECK holds the text to <c>InvestigationRules.MaxReportCorrectionChars</c>.
+    /// The dated corrections added to a report after its request closed (v91, #10245). Mirrors <c>config.investigation_report_corrections</c> (V332).
+    /// Append-only. No foreign key (DuckDB has no ON DELETE CASCADE): ids are max + 1 under the write lock and retention deletes corrections before their report.
     /// </summary>
     public const string CreateInvestigationReportCorrectionsTable = @"
 CREATE TABLE IF NOT EXISTS investigation_report_corrections (
@@ -726,10 +705,7 @@ CREATE TABLE IF NOT EXISTS investigation_report_corrections (
     }
 
     /// <summary>
-    /// All table creation statements: the hand-written non-collector tables, then one table per
-    /// collector in <see cref="PerformanceMonitor.Collectors.CollectorCatalog"/>, generated by
-    /// <see cref="DuckDbSchemaGenerator"/>. Order is immaterial — every statement is
-    /// <c>CREATE TABLE IF NOT EXISTS</c> and the tables have no inter-table dependencies.
+    /// All table creation statements. Order is immaterial: every statement is <c>CREATE TABLE IF NOT EXISTS</c> and the tables are independent.
     /// </summary>
     public static IEnumerable<string> GetAllTableStatements()
     {
@@ -779,11 +755,6 @@ CREATE TABLE IF NOT EXISTS investigation_report_corrections (
         }
     }
 
-    /// <summary>
-    /// All index creation statements: the hand-written non-collector indexes (collection_log,
-    /// dismissed_archive_alerts) plus one generated index per catalog collector (server_config and
-    /// database_config have none).
-    /// </summary>
     public static IEnumerable<string> GetAllIndexStatements()
     {
         yield return CreateCollectionLogIndex;

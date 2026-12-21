@@ -4,15 +4,14 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The one rule that refuses Windows authentication over a connection whose server identity is not verified (#9640), the twin of Darling's
-/// <c>DarlingUnverifiedWindowsAuthScreen</c>. Windows authentication presents the Windows account Lite runs as to whatever host the caller names. A tool
-/// call that names a host and says <c>trust_server_certificate</c> true, or <c>encrypt_mode</c> Optional, gives the connection nothing that proves the
-/// host is the server meant, so <c>add_servers</c> and <c>edit_server</c> refuse the combination BEFORE any connection test, unless the operator has set
-/// <see cref="Setting"/> in settings.json (<see cref="McpSettings.AllowWindowsAuthOverUnverifiedTls"/>, default off).
+/// The rule that refuses Windows authentication over a connection whose server identity is not verified (#9640), the twin of Darling's
+/// <c>DarlingUnverifiedWindowsAuthScreen</c>. Windows authentication presents the account Lite runs as to whatever host the caller names,
+/// so <c>add_servers</c> and <c>edit_server</c> refuse <c>trust_server_certificate</c> true or <c>encrypt_mode</c> Optional before any
+/// connection test, unless the operator set <see cref="Setting"/> (<see cref="McpSettings.AllowWindowsAuthOverUnverifiedTls"/>, default off).
 ///
-/// <para>"Windows authentication" is the connector's own definition (<see cref="ServerConnection.ApplyAuthentication"/>): the mode that sets integrated
-/// security, which in Lite is <see cref="AuthenticationTypes.Windows"/> only. "Not verified" is <c>TrustServerCertificate</c>, or an <c>EncryptMode</c> of
-/// Optional, the only mode the connector does not map to Mandatory or Strict.</para>
+/// <para>Windows authentication is the mode that sets integrated security (<see cref="ServerConnection.ApplyAuthentication"/>), in Lite
+/// <see cref="AuthenticationTypes.Windows"/> only. Not verified is <c>TrustServerCertificate</c>, or an <c>EncryptMode</c> of Optional,
+/// the only mode the connector does not map to Mandatory or Strict.</para>
 /// </summary>
 internal static class McpUnverifiedWindowsAuthScreen
 {
