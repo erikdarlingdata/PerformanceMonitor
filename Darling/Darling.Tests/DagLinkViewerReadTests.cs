@@ -20,6 +20,9 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the live fact mints its own scratch database through ScratchPostgres and never touches another test's rows,
+   so it is deliberately NOT [Collection("live-postgres")]. */
+
 /// <summary>
 /// #12342: the distributed availability group grid on the viewer's AG tab. The projection (<see cref="DagLinkTopology"/>) is pure and is
 /// driven over fixture rows: a DAG as the global primary sees it (its own group and the forwarder's), as the forwarder sees it (its own
