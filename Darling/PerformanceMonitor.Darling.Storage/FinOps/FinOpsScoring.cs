@@ -37,10 +37,8 @@ public static class FinOpsHealthCalculator
     }
 
     /// <summary>
-    /// The overall score: CPU 40%, memory 30%, storage 30%. A null <paramref name="cpu"/> means the window held no CPU
-    /// sample: there is nothing to score, and scoring the 0 it reads as would be a full 100 made from nothing. The term is
-    /// then left out, not scored as zero and not scored as a default, and memory and storage keep their weights over their
-    /// own total (30:30 over 60).
+    /// The overall score: CPU 40%, memory 30%, storage 30%. A null <paramref name="cpu"/> means the window held no CPU sample, and scoring the 0 it reads as would give a
+    /// full 100 made from nothing. The term is left out and memory and storage keep their weights over their own total (30:30 over 60).
     /// </summary>
     public static int Overall(int? cpu, int memory, int storage)
     {

@@ -17,29 +17,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5373: reads the database_id to database_name history a severe error is resolved against, so the Darling MCP
-/// tool and the desktop viewer's Severe Errors tab (both reference this project) resolve an id to the name it carried
-/// at the error's own time, with the one query. SQL Server reuses the id of a dropped database, so the server's
-/// LATEST map names the wrong database for an old error. The rule itself lives in <see cref="DatabaseNameHistory"/>.
+/// #5373: reads the database_id to database_name history a severe error is resolved against, so the MCP tool and the desktop
+/// viewer's Severe Errors tab resolve an id to the name it carried at the error's own time. SQL Server reuses the id of a dropped
+/// database, so the latest map names the wrong database for an old error. The rule lives in <see cref="DatabaseNameHistory"/>.
 /// </summary>
 public static class DatabaseNameHistoryReader
 {
     /// <summary>
-    /// The id-to-name change points, from the collected size snapshots (<c>database_size_stats</c> is the only
-    /// collected table carrying BOTH database_id and database_name for every online DB), limited to the errors' own
-    /// time range, in one query.
+    /// The id-to-name change points from the size snapshots (<c>database_size_stats</c> is the only collected table with both
+    /// database_id and database_name for every online database), limited to the errors' time range, in one query.
     /// <para><c>floor_snap</c> is the newest snapshot at or before the first error (a backward walk of the
-    /// <c>(server_id, collection_time)</c> index that stops at its first row), <c>snap</c> is every snapshot from
-    /// there to the last error, and <c>runs</c> keeps the rows where an id's name differs from its previous snapshot
-    /// (ties on one instant break by name, so the result is fixed).</para>
-    /// <para>The floor snapshot is server-wide, so an id missing from it (an offline, suspect or excluded database is
-    /// not collected) gets <c>before_floor</c>: its newest row before the floor, for every such id in ONE pass. The
-    /// last arm covers an id with NO row up to the last error: its oldest row after it, also one pass over only the
-    /// ids still unfound.</para>
-    /// <para>Both extra arms are bounded by <see cref="DatabaseNameHistory.LookbackDays"/> on the time index
-    /// (<c>before_floor</c> back from the floor, <c>after_range</c> forward from the last error): an id that is never
-    /// collected (an excluded database, id 32767) must not make every refresh scan the whole history. When one id has two
-    /// names at one instant, the larger name in ordinal order wins in every arm.</para>
+    /// <c>(server_id, collection_time)</c> index), <c>snap</c> is every snapshot from there to the last error, and <c>runs</c>
+    /// keeps the rows where an id's name differs from its previous snapshot (ties on one instant break by name).</para>
+    /// <para>An id missing from the floor snapshot (offline, suspect or excluded) gets <c>before_floor</c>, its newest row before the
+    /// floor. An id with no row up to the last error gets <c>after_range</c>, its oldest row after it. Both are bounded by
+    /// <see cref="DatabaseNameHistory.LookbackDays"/>, so an id that is never collected (id 32767) cannot make every refresh scan the
+    /// whole history. At one instant the larger name in ordinal order wins in every arm.</para>
     /// $1 server_id, $2 first error time, $3 last error time, $4 the int[] of database ids the errors carry,
     /// $5 the look-back interval.
     /// </summary>
@@ -115,9 +108,8 @@ public static class DatabaseNameHistoryReader
         """;
 
     /// <summary>
-    /// The newest row per requested id, for an error with no time (it is named by its id's newest name). Read only
-    /// when such an error is shown, in one pass over the last <see cref="DatabaseNameHistory.LookbackDays"/> days.
-    /// $1 server_id, $2 the int[] of database ids, $3 the oldest time to look at.
+    /// The newest row per requested id, for an error with no time. Read only when such an error is shown, in one pass over the last
+    /// <see cref="DatabaseNameHistory.LookbackDays"/> days. $1 server_id, $2 the int[] of database ids, $3 the oldest time to look at.
     /// </summary>
     public const string NewestSql = """
         SELECT DISTINCT ON (database_id) database_id, database_name, collection_time
@@ -130,9 +122,8 @@ public static class DatabaseNameHistoryReader
         """;
 
     /// <summary>
-    /// Loads the history for the severe errors with the given (database id, time) pairs. No real id to resolve returns
-    /// <see cref="DatabaseNameHistory.Empty"/> without touching the store. An error with no time is resolved to its
-    /// id's newest name, which takes one more read, made only when such an error is shown.
+    /// Loads the history for the severe errors with the given (database id, time) pairs. No real id returns
+    /// <see cref="DatabaseNameHistory.Empty"/> without touching the store. An error with no time takes one more read.
     /// </summary>
     public static async Task<DatabaseNameHistory> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<(int? DatabaseId, DateTime? EventTime)> errors,
