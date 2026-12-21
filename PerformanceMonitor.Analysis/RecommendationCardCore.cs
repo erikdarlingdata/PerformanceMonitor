@@ -14,9 +14,9 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The three severity bands a Recommendations card shows (#10486). The ordinals match Lite's
-/// <c>LiteRecommendationSeverity</c> and the Viewer's <c>RecommendationSeverity</c> (Info &lt; Warning &lt; Critical), so each app
-/// casts the band onto its own enum and a descending sort on either matches a descending sort on severity.
+/// The three severity bands a Recommendations card shows (#10486). Ordinals match Lite's <c>LiteRecommendationSeverity</c> and
+/// the Viewer's <c>RecommendationSeverity</c> (Info &lt; Warning &lt; Critical), so a descending sort on either is a
+/// descending sort on severity.
 /// </summary>
 public enum RecommendationSeverityBand
 {
@@ -26,11 +26,9 @@ public enum RecommendationSeverityBand
 }
 
 /// <summary>
-/// What a Recommendations card shows, for Lite's card and the Darling Viewer's card alike (#10486): the severity label and glyph,
-/// the title, the database line, the advice, the copy-fix text, the "Not paged" line and the Ask-AI prompt with its window. Each
-/// app's card wraps one of these and adds only what is its own (the Viewer's deep link). Pure: no WPF, no store, no clock of its
-/// own, so a card's text is unit-testable. The static members are the parts both apps compute the same way before a card exists:
-/// the severity band, the advice composition, the co-fired line, the incident header and the two default state messages.
+/// What a Recommendations card shows, for Lite's card and the Darling Viewer's card alike (#10486). Pure: no WPF, no store, no
+/// clock. The static members are the parts both apps compute the same way before a card exists: the severity band, advice
+/// composition, co-fired line, incident header and the two default state messages.
 /// </summary>
 public sealed class RecommendationCardCore
 {
@@ -69,18 +67,12 @@ public sealed class RecommendationCardCore
     /// <param name="database">The affected database, or null or empty for a server-scoped finding.</param>
     /// <param name="adviceText">The advice prose, or null.</param>
     /// <param name="copyPasteSql">The copy-paste fix, or null.</param>
-    /// <param name="notPagedReason">
-    /// #3712: the routing gate's reason this finding was kept off email, the webhooks and the tray, or null when it paged, was below
-    /// the notify floor, or no routing was judged.
-    /// </param>
+    /// <param name="notPagedReason">#3712: the routing gate's reason this finding was kept off email, the webhooks and the tray, or null.</param>
     /// <param name="serverName">The monitored server's name, for the Ask-AI prompt.</param>
     /// <param name="windowStartUtc">UTC start of the finding's window, or null.</param>
     /// <param name="windowEndUtc">UTC end of the finding's window, or null.</param>
     /// <param name="serverClock">The monitored server's clock (#4766), for the Ask-AI window. Null reads the window in UTC.</param>
-    /// <param name="notPagedRouteAssumed">
-    /// #10486: true when the uncorroborated route behind <paramref name="notPagedReason"/> was the shipped default the reader took,
-    /// not a value it read. The line then says so.
-    /// </param>
+    /// <param name="notPagedRouteAssumed">#10486: true when the route behind <paramref name="notPagedReason"/> was the shipped default, not a value read.</param>
     public RecommendationCardCore(
         RecommendationSeverityBand severity, string title, string? database, string? adviceText, string? copyPasteSql,
         string? notPagedReason, string serverName, DateTime? windowStartUtc, DateTime? windowEndUtc, ServerClock? serverClock = null,

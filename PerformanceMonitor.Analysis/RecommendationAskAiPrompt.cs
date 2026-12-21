@@ -36,9 +36,8 @@ public static class RecommendationAskAiPrompt
     }
 
     /// <summary>
-    /// Text that sits inside the prompt's double quotes (#6389): a headline can carry an object name from the monitored server, so a
-    /// double quote becomes a single quote and a control character or line break becomes a space. The quoted text then stays on one
-    /// line and ends where the prompt closes it.
+    /// Text inside the prompt's double quotes (#6389): a headline can carry an object name from the monitored server, so a double
+    /// quote becomes a single quote and a control character or line break becomes a space.
     /// </summary>
     private static string QuotedText(string? text)
     {
@@ -64,9 +63,9 @@ public static class RecommendationAskAiPrompt
     }
 
     /// <summary>
-    /// The window of a finding that carries none: the two hours before <paramref name="utcNow"/>, each end shown on
-    /// <paramref name="serverClock"/> (#4766). The two hours are real hours: taking the server's "now" and subtracting two hours
-    /// from that wall-clock time spans one real hour too few across a spring-forward change.
+    /// The window of a finding that carries none: the two hours before <paramref name="utcNow"/>, each end on
+    /// <paramref name="serverClock"/> (#4766). They are real hours: subtracting two hours from the server's wall-clock now spans
+    /// one real hour too few across a spring-forward change.
     /// </summary>
     public static (DateTime From, DateTime To) FallbackWindow(ServerClock serverClock, DateTime utcNow)
     {

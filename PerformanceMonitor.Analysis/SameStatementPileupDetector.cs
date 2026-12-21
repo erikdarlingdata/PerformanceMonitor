@@ -16,95 +16,48 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Detects a SAME-STATEMENT PILEUP in one active-query snapshot: N concurrent sessions on one
-/// statement IN ONE DATABASE, all past a floor of elapsed time, at least one suspended on an
-/// IO-class wait, where the same statement's recent snapshots in that database show sub-second
-/// in-flight observations. That combination is the live signature of a parameterized plan flipping
-/// to an IO-heavy shape — every caller shares the plan, so every tenant inherits it at once and the
-/// copies pile up on PAGEIOLATCH while the statement's own recent history says it has no business
-/// running for seconds (#3467). The database is part of the predicate because it is part of the
-/// mechanism: a compiled-plan cache entry is keyed per database, so "every caller shares one flipped
-/// plan" is only true within one (#3474 — the grouping remarks on <see cref="Evaluate"/> carry the
-/// measured evidence).
+/// Detects a same-statement pileup in one active-query snapshot: N concurrent sessions on one statement in one database, all
+/// past an elapsed floor, at least one suspended on an IO-class wait, where the statement's recent snapshots in that database
+/// show sub-second in-flight observations. That combination is the live signature of a parameterized plan flipping to an
+/// IO-heavy shape: every caller shares the plan, so every tenant inherits it at once and the copies pile up on PAGEIOLATCH
+/// (#3467). The database is part of the predicate because a compiled-plan cache entry is keyed per database, so "every caller
+/// shares one flipped plan" holds only within one (#3474, see <see cref="Evaluate"/>).
 ///
-/// <para><b>Why this exists as its own detector instead of a scheduled-analysis fact.</b> The measured
-/// incident (#3467, 2026-09-15, one production store class on a multi-tenant server) ran ~90 seconds
-/// end to end and self-cleared: three concurrent copies of one statement — 29.1 s / 28.3 s / 27.7 s
-/// elapsed, two suspended on PAGEIOLATCH_SH, 287K logical reads on the leader — while the same
-/// statement's snapshot 3.5 minutes earlier showed 54 ms / 8.2K reads. Sixteen executions across ten
-/// tenants died at the client's 30-second command timeout. The scheduled pass produced correct
-/// anomalies 21 minutes later, every one capped below notify_severity; the finding that could notify
-/// (PLAN_REGRESSION) keys off query_store data that landed ~28 minutes after the damage. This detector
-/// runs against the snapshot the collectors had already written WHILE the incident was still alive, so
-/// it is evaluated per collection sweep (Darling: the 30-second alert-sweep cadence; Lite: the
-/// one-minute collection loop), not on the 5–360-minute analysis interval.</para>
+/// <para><b>Why a detector and not a scheduled-analysis fact.</b> The episode self-clears in about 90 seconds, while the
+/// scheduled pass runs minutes later with anomalies capped below notify_severity, and PLAN_REGRESSION keys off query_store data
+/// that lands later still (#3467). This detector runs against the snapshot the collectors already wrote while the incident is
+/// alive, so it is evaluated per collection sweep (Darling: the 30-second alert sweep, Lite: the one-minute collection loop).</para>
 ///
-/// <para><b>Query Store independence is a requirement, not a preference.</b> On at least one production
-/// store class the Query Store readers are deliberately disabled (#2296), so anything keyed on
-/// query_store identity is blind exactly where this finding was needed. Everything here — the trigger,
-/// the baseline, the statement identity, the incident fingerprint — is computed from the active-query
-/// snapshot collector alone (<c>query_snapshots</c>, sourced from sys.dm_exec_requests), whose
-/// <c>query_hash</c> is the DMV's own statement hash, not a Query Store artifact. Query-store-derived
-/// findings (PLAN_REGRESSION, the #2138 force-plan bot) remain follow-on enrichment where QS happens
-/// to be readable — never the trigger. <c>SameStatementPileupSourceCensusTests</c> pins this from
-/// source for the detector and both SKUs' readers.</para>
+/// <para><b>Query Store independence is a requirement.</b> Query Store readers are deliberately disabled on some stores (#2296),
+/// so anything keyed on query_store identity is blind there. The trigger, baseline, statement identity and incident fingerprint
+/// come from the active-query snapshot alone (<c>query_snapshots</c>, from sys.dm_exec_requests), whose <c>query_hash</c> is the
+/// DMV's own statement hash. Query-store-derived findings (PLAN_REGRESSION, the #2138 force-plan bot) stay follow-on enrichment,
+/// never the trigger. <c>SameStatementPileupSourceCensusTests</c> pins this from source.</para>
 ///
-/// <para><b>Where the thresholds come from.</b> Fleet distributions pulled 2026-09-15 from the Darling
-/// store's active-query snapshots: four production servers × 24 hours, ~4,160 snapshot instants.
-/// Same-statement concurrent groups: 484 at n ≥ 2, 103 at n ≥ 3 — but only FOUR n ≥ 3 groups had every
-/// session past 10 s, and three of the four were routine batch shapes (a sync job at n = 5 / 13 s, a
-/// permission rebuild at n = 3, a nightly catalog scan at n = 3 / 24 s) that fail BOTH the IO-wait gate
-/// (zero IO-class waits) and the baseline gate (no in-window observation, or priors already slow). The
-/// fourth was the measured incident. Those distributions were measured under the detector's original
-/// SERVER-WIDE grouping predicate; the predicate is per-database now (#3474), and the derived numbers
-/// carry over without a re-pull because the scoping is a PARTITION of the old groups, never a
-/// widening: every server-wide group either survives intact (all of its rows in one database) or
-/// splits into smaller per-database groups, each facing the same session floor, elapsed floor, IO
-/// gate, and baseline gate with fewer rows behind it — so every gate is strictly HARDER to pass under
-/// the scoped predicate, and a derivation that was conservative server-wide stays conservative
-/// per-database. The measured incident itself was single-database, evidence-checked against the
-/// store's own snapshot rows on #3474 (all three convoy sessions in one tenant database — the "ten
-/// tenants" of the incident narrative are application-level tenants inside it, sharing exactly one
-/// parameterized plan), so its group, its 2.08 severity, and the four-instants-in-four-server-days
-/// specificity claim are unchanged. Each constant's derivation is stated on the constant, in the unit
-/// the gate compares (#3463's lesson), and the calibration is pinned by
-/// <c>SameStatementPileupDetectorTests</c>.</para>
+/// <para><b>Thresholds.</b> Each constant states its derivation in the unit the gate compares (#3463), and
+/// <c>SameStatementPileupDetectorTests</c> pins the calibration. The per-database grouping (#3474) partitions the earlier
+/// server-wide groups and never widens them, so every gate is strictly harder to pass and the server-wide derivation stays
+/// conservative.</para>
 ///
-/// <para><b>What this cannot see: an episode whose own onset poisons its baseline.</b> The baseline
-/// gate reads the statement's prior in-flight observations, and the collector can make the episode
-/// itself one of them. If the FIRST sample of an episode lands while the sessions are between the
-/// sub-second ceiling and the elapsed floor — 1–10 s in — that instant correctly produces nothing
-/// (the floor gate), and its rows then sit in the 45-minute lookback as multi-second priors: every
-/// later instant of the same episode fails the sub-second ceiling against them, and the episode
-/// never fires at all. The failure direction is quiet — a missed page, never a false one — and the
-/// exposure is sampling phase: at the one-minute collection cadence the first sample lands in that
-/// band when the collector's phase offset from episode start does, a 9-second span of a 60-second
-/// cycle — roughly 9-in-60 on the measured 90-second shape (under ~1 s the onset rows are themselves
-/// sub-second and reinforce the baseline; past 10 s the first sample fires directly). Accepted, for
-/// now, deliberately: both repairs are gate changes — excluding an episode's own onset rows from its
-/// baseline, or pricing the pack on the qualifying subset past the floor — and each carries edges of
-/// its own (an onset exclusion has to decide how much of the recent window IS the episode, which is
-/// this same phase problem moved one gate over; the qualifying subset needs the fleet calibration
-/// re-derived under the new predicate), so neither ships ahead of a measured miss to calibrate
-/// against. The recurrence watch is the instrument that would produce one: episodes fold onto a
-/// statement-scoped incident id, so a statement whose trail holds fired episodes alongside
-/// snapshot-visible pileups that produced no finding is the reopen shape, and the miss's own rows
-/// price which repair to take. <c>SameStatementPileupDetectorTests</c> pins the poisoned sequence as
-/// the accepted behavior, counterfactual included.</para>
+/// <para><b>What this cannot see: an episode whose own onset poisons its baseline.</b> If the first sample of an episode lands
+/// while the sessions are between the sub-second ceiling and the elapsed floor (1 to 10 s in), that instant correctly produces
+/// nothing, and its rows then sit in the lookback as multi-second priors. Every later instant of the episode fails the
+/// sub-second ceiling against them, so the episode never fires. The failure is quiet (a missed page, never a false one) and
+/// depends on sampling phase. Both repairs (excluding the episode's own onset rows from the baseline, pricing the pack on the
+/// qualifying subset) are gate changes with edges of their own, so neither ships ahead of a measured miss. A statement whose
+/// trail holds fired episodes beside snapshot-visible pileups with no finding is the shape to reopen on.
+/// <c>SameStatementPileupDetectorTests</c> pins the poisoned sequence as accepted behavior.</para>
 /// </summary>
 public static class SameStatementPileupDetector
 {
     /// <summary>
-    /// One active-query snapshot row, as both SKUs' readers project it from <c>query_snapshots</c>.
-    /// <paramref name="ElapsedMs"/> is the row's <c>total_elapsed_time_ms</c> — the in-flight elapsed
-    /// at the instant the snapshot was taken, which is what both the pileup floor and the sub-second
-    /// baseline compare (an observation, not a completed-execution duration).
-    /// <paramref name="PreviewText"/> (#5320) is the statement text the finding PRINTS: the reader judged the
-    /// whole statement with the sensitive-statement filter, then cut it. It is a required parameter, so a reader
-    /// cannot forget it. <paramref name="QueryText"/> stays the reader's raw cut, which is only ever hashed (the
-    /// null-hash identity surrogate) or searched (the sp_server_diagnostics noise filter) and is never shown. A
-    /// null <paramref name="PreviewText"/> prints nothing (the finding fails closed; it never falls back to the
-    /// raw cut).
+    /// One active-query snapshot row, as both SKUs' readers project it from <c>query_snapshots</c>. <paramref name="ElapsedMs"/> is
+    /// the row's <c>total_elapsed_time_ms</c>, the in-flight elapsed at the snapshot instant, which both the pileup floor and the
+    /// sub-second baseline compare (an observation, not a completed duration). <paramref name="PreviewText"/> (#5320) is the
+    /// statement text the finding prints: the reader judged the whole statement with the sensitive-statement filter, then cut it.
+    /// It is required so a reader cannot forget it. <paramref name="QueryText"/> is the reader's raw cut, only hashed (the null-hash
+    /// surrogate) or searched (the sp_server_diagnostics noise filter), never shown. A null <paramref name="PreviewText"/> prints
+    /// nothing: the finding fails closed.
     /// </summary>
     public sealed record SnapshotRow(
         DateTime CollectionTime,
@@ -131,45 +84,31 @@ public static class SameStatementPileupDetector
     public const string RootFactKey = "SAME_STATEMENT_PILEUP";
 
     /// <summary>
-    /// Concurrent sessions on ONE statement, at one snapshot instant, before a pileup exists: 3.
-    /// From the fleet pull (four servers × 24 h): n ≥ 2 same-statement groups number 484 and include
-    /// routine paired workloads — scheduled-job pairs, two-lane ETL, an index-maintenance pair — while
-    /// n ≥ 3 past the elapsed floor numbered four in four server-days. Three concurrent copies is also
-    /// where the incident's mechanism starts to show: a flipped SHARED plan drags every caller at once,
-    /// which is precisely what two coincidentally-slow sessions do not prove. A two-session pileup
-    /// therefore produces NO finding at any severity — the issue's "two-session brief pileup must not
-    /// notify" holds by construction, not by arithmetic.
+    /// Concurrent sessions on one statement at one snapshot instant before a pileup exists. Two-session groups are routine paired
+    /// workloads (scheduled-job pairs, two-lane ETL, index-maintenance pairs), while three concurrent copies is where a flipped
+    /// shared plan starts to show, because it drags every caller at once. A two-session pileup produces no finding at any severity.
     /// </summary>
     public const int MinConcurrentSessions = 3;
 
     /// <summary>
-    /// Elapsed-time floor, in milliseconds, that EVERY session in the group must have passed: 10 000.
-    /// The measured incident's victims died at the client's 30-second command timeout; a 10 s floor
-    /// pages while they are still alive. Below it the fleet data is noisy: the 5–10 s bucket at n ≥ 3
-    /// holds routine permission-cache rebuilds (observed at 6.7 s), and the measured incident cleared
-    /// this floor with 2.7× headroom (min elapsed 27 703 ms).
+    /// Elapsed-time floor, in milliseconds, that every session in the group must have passed. The incident's victims died at the
+    /// client's 30-second command timeout, so 10 s pages while they are still alive. Below it the data is noisy: routine
+    /// permission-cache rebuilds show at 5 to 10 s with three sessions.
     /// </summary>
     public const long MinElapsedMs = 10_000;
 
     /// <summary>
-    /// Sessions in the group that must currently show an IO-class wait: 1. The mechanism gate — the
-    /// pileup shape this rung prices is an IO-saturating plan, so the pack piles up suspended on
-    /// PAGEIOLATCH. One, not two, because page-IO waits are millisecond-scale (the incident's two
-    /// suspended sessions showed wait_time_ms = 5): sessions bounce between suspended and runnable, so
-    /// demanding two SIMULTANEOUSLY suspended makes the gate a coin flip on sampling phase. The
-    /// measured incident showed two; requiring one keeps the mechanism evidence without betting the
-    /// page on which instant the collector sampled. Specificity is carried by the conjunction — on the
-    /// fleet data the full predicate fired exactly once in four server-days, and that firing was the
-    /// incident.
+    /// Sessions in the group that must currently show an IO-class wait. The mechanism gate: the pileup shape is an IO-saturating
+    /// plan, so the pack piles up suspended on PAGEIOLATCH. One, not two, because page-IO waits are millisecond-scale and sessions
+    /// bounce between suspended and runnable, so demanding two at once makes the gate a coin flip on sampling phase. Specificity
+    /// comes from the conjunction of gates.
     /// </summary>
     public const int MinIoWaitSessions = 1;
 
     /// <summary>
-    /// Wait types that count as IO-class for <see cref="MinIoWaitSessions"/>. PAGEIOLATCH covers the
-    /// measured shape (data pages read under a plan doing ~35× the reads); the completion and log
-    /// waits cover the same mechanism surfacing on other IO paths. Deliberately NOT included:
-    /// BACKUPIO/BACKUPTHREAD (a backup convoy is not a plan flip, and long-elapsed backup statements
-    /// are ordinary).
+    /// Wait types that count as IO-class for <see cref="MinIoWaitSessions"/>. PAGEIOLATCH covers data pages read under a plan doing
+    /// many more reads, and the completion and log waits cover the same mechanism on other IO paths. BACKUPIO/BACKUPTHREAD are
+    /// excluded: a backup convoy is not a plan flip, and long backup statements are ordinary.
     /// </summary>
     public static readonly string[] IoClassWaitPrefixes =
     {
@@ -177,56 +116,33 @@ public static class SameStatementPileupDetector
     };
 
     /// <summary>
-    /// How far back, in minutes, the sub-second baseline looks: 45. The window has to be long enough
-    /// to catch a fast statement in flight at the ~1-minute snapshot cadence — the incident statement
-    /// was observed at 54 ms three and a half minutes before the pileup — and short enough that the
-    /// window self-clears after an episode: a fired pileup leaves 27+ second observations in the
-    /// window, so the same statement cannot re-fire until they age out. That quiet period is
-    /// deliberate and roughly matches the analysis-notify cooldown's floor (30 minutes); the measured
-    /// recurrence class (#3467's episode two, ~2h40m later per the issue) sits well outside it.
+    /// How far back, in minutes, the sub-second baseline looks. Long enough to catch a fast statement in flight at the ~1-minute
+    /// snapshot cadence, short enough that the window self-clears after an episode: a fired pileup leaves multi-second observations
+    /// in it, so the same statement cannot re-fire until they age out. That quiet period roughly matches the analysis-notify
+    /// cooldown's floor (30 minutes).
     /// </summary>
     public const int BaselineLookbackMinutes = 45;
 
     /// <summary>
-    /// The baseline ceiling, in milliseconds of observed in-flight elapsed: 1 000. "Recent snapshots
-    /// show sub-second executions" is the issue's own wording, and the measured statement's in-window
-    /// observation was 54 ms — 18× under the ceiling. Every prior observation in the lookback must sit
-    /// under it: a single recent multi-second observation means the statement was ALREADY slow, and
-    /// that is long_running_query's beat (or an ordinary slow query's), not a flip.
+    /// The baseline ceiling, in milliseconds of observed in-flight elapsed. Every prior observation in the lookback must sit under
+    /// it: a recent multi-second observation means the statement was already slow, which is long_running_query's beat, not a flip.
     /// </summary>
     public const long SubSecondBaselineCeilingMs = 1_000;
 
     /// <summary>
-    /// Prior in-window observations required before the baseline claim means anything: 1. A statement
-    /// never seen before the pileup has no "normally sub-second" to betray — the fleet pull's loudest
-    /// counterexample (a sync job at n = 5, all past 13 s) had ZERO prior observations and is excluded
-    /// by exactly this gate. One observation is thin evidence on its own; it is load-bearing only in
-    /// conjunction with the session, elapsed, and IO gates, and the conjunction measured clean.
+    /// Prior in-window observations required before the baseline claim means anything. A statement never seen before the pileup has
+    /// no "normally sub-second" to betray, so a never-seen batch job is excluded by this gate. One observation is thin evidence
+    /// alone and is load-bearing only together with the session, elapsed and IO gates.
     /// </summary>
     public const int MinBaselineObservations = 1;
 
     /// <summary>
-    /// Severity divisor, in SESSION-SECONDS per severity point: 40. Severity is
-    /// (sessions × min-elapsed-seconds) / 40, capped at <see cref="SeverityCap"/> — the #3462
-    /// principle (magnitude, not presence) priced in the unit the notify gate compares (severity,
-    /// 0–2 band; the gate is ≥ 1.5). Calibration, stated in that unit and to the figures the
-    /// arithmetic actually produces (#3463 — a calibration claim stated in a rounded unit is not the
-    /// claim the gate evaluates):
-    /// <list type="bullet">
-    /// <item>the measured incident — 3 sessions × 27.703 s = 83.109 session-seconds — scores
-    /// <b>2.0777</b> before the cap: 0.578 severity points of headroom above the 1.5 gate, and it
-    /// clears the gate even if two of its three sessions are discounted to the 10-second floor
-    /// (3 × 20 s would be exactly 1.5);</item>
-    /// <item>the minimum firing shape — 3 × 10 s = 30 session-seconds — scores <b>0.75</b>, half the
-    /// notify gate: a visible, persisted, drill-downable finding that does NOT page;</item>
-    /// <item>notify-eligibility begins at exactly <b>60 session-seconds</b> (3 × 20 s, 4 × 15 s,
-    /// 6 × 10 s) — three concurrent copies each past two-thirds of the measured victims' 30-second
-    /// client timeout;</item>
-    /// <item>the cap is reached at 80 session-seconds, so the measured incident saturates it — which
-    /// is deliberate: past "three tenants' worth of callers stuck for half a minute each" the
-    /// operator response does not change with the arithmetic.</item>
-    /// </list>
-    /// <c>SameStatementPileupDetectorTests</c> pins every point above.
+    /// Severity divisor, in session-seconds per severity point. Severity is (sessions x min-elapsed-seconds) / divisor, capped at
+    /// <see cref="SeverityCap"/>: magnitude, not presence (#3462), priced in the unit the notify gate compares (0 to 2 band, gate
+    /// 1.5, #3463). The measured incident (3 sessions x 27.703 s = 83.109 session-seconds) scores 2.0777 before the cap, so it
+    /// clears the gate even with two sessions discounted to the 10-second floor. The minimum firing shape (3 x 10 s) scores 0.75: a
+    /// persisted finding that does not page. Notify-eligibility begins at 60 session-seconds (3 x 20 s, 4 x 15 s, 6 x 10 s). Past
+    /// the cap the operator response does not change. <c>SameStatementPileupDetectorTests</c> pins every point.
     /// </summary>
     public const double SessionSecondsPerSeverityPoint = 40.0;
 
@@ -234,30 +150,25 @@ public static class SameStatementPileupDetector
     public const double SeverityCap = 2.0;
 
     /// <summary>
-    /// A snapshot older than this, in minutes, is not evaluated: 10 — the same staleness rule the
-    /// long-running-query alert applies to the same table (#1812's shape: a collector outage must not
-    /// hold a level-triggered evaluation on frozen rows).
+    /// A snapshot older than this, in minutes, is not evaluated: the staleness rule of the long-running-query alert on the same
+    /// table (#1812), so a collector outage cannot hold a level-triggered evaluation on frozen rows.
     /// </summary>
     public const int StaleSnapshotCutoffMinutes = 10;
 
     /// <summary>
-    /// The row cap of one window read, 50,000: about 900 qualifying sessions a snapshot across the 55-minute window the
-    /// sweep reads at a one-minute cadence, past what a busy server sustains and well short of what a runaway snapshot
-    /// would cost in statement text (2,000 blocked sessions a minute over that window is 110,000 rows). A tripwire, not a
-    /// working bound. Both SKUs' readers bind one row more than this as the read's LIMIT, so a read that returns more than
-    /// the cap was cut by it, and one of exactly the cap is a whole window; a cut read asks <see cref="ReachesBaselineFloor"/>
-    /// whether its rows still cover the baseline the finding would state, and drops the extra row when they do (#8157).
+    /// The row cap of one window read: a tripwire, not a working bound, set past what a busy server sustains and well short of what
+    /// a runaway snapshot would cost in statement text. Both SKUs' readers bind one row more than this as the read's LIMIT, so a
+    /// read that returns more than the cap was cut by it, and one of exactly the cap is a whole window. A cut read asks
+    /// <see cref="ReachesBaselineFloor"/> whether its rows still cover the baseline, and drops the extra row when they do (#8157).
     /// </summary>
     public const int WindowRowCap = 50_000;
 
     /// <summary>
-    /// Whether <paramref name="rows"/> reach back from their newest instant past the baseline floor <see cref="Evaluate"/>
-    /// draws, <see cref="BaselineLookbackMinutes"/> behind it. A window reader that filled its row cap asks this before it
-    /// hands the rows on (#8157): a capped read that stopped short of the floor would have the finding state a baseline it
-    /// never read, so the sweep skips the evaluation instead. The floor is strict. A cap over newest-first rows cuts
-    /// mid-snapshot, and the baseline keeps the floor instant itself, so rows whose oldest sits exactly on the floor may be
-    /// a partial snapshot inside the baseline; only a row past the floor proves every baseline instant was read whole. A
-    /// cap that filled with the floor already passed changes nothing. No rows reach nothing.
+    /// Whether <paramref name="rows"/> reach back from their newest instant past the baseline floor <see cref="Evaluate"/> draws,
+    /// <see cref="BaselineLookbackMinutes"/> behind it. A reader that filled its row cap asks this first (#8157): a capped read that
+    /// stopped short of the floor would have the finding state a baseline it never read, so the sweep skips the evaluation. The
+    /// floor is strict: a cap over newest-first rows cuts mid-snapshot, so rows whose oldest sits exactly on the floor may be a
+    /// partial snapshot, and only a row past the floor proves every baseline instant was read whole. No rows reach nothing.
     /// </summary>
     public static bool ReachesBaselineFloor(IReadOnlyList<SnapshotRow> rows)
     {
@@ -276,29 +187,18 @@ public static class SameStatementPileupDetector
     private const int StatementPreviewChars = 300;
 
     /// <summary>
-    /// Evaluates the newest snapshot instant in <paramref name="rows"/> against the pileup predicate.
-    /// <paramref name="rows"/> must cover the newest instant PLUS the baseline lookback behind it —
-    /// both SKUs' readers pull exactly that window. Returns one detection per piled-up statement
-    /// (almost always zero or one). Pure and clock-driven by <paramref name="utcNow"/> so the
-    /// measured incident replays verbatim in tests.
-    ///
-    /// <para>Rows are grouped by (database, statement identity): <see cref="DatabaseScope"/> paired
-    /// with <see cref="StatementIdentity"/> — <c>query_hash</c> (the DMV's statement hash, shared
-    /// across sessions running the same parameterized statement) with a text-hash surrogate for the
-    /// rare null-hash row. The database is part of the key because it is part of the claim: a
-    /// compiled-plan cache entry is keyed per database, so textually-identical SQL in two tenant
-    /// databases shares a query_hash by construction and shares NO plan — a cross-database group
-    /// would count sessions that never touched the plan the finding blames (#3474). Two sessions on
-    /// the same statement in one database are two rows with one group key and two session_ids at one
-    /// collection_time.</para>
-    ///
-    /// <para><b>Clock basis</b>: <c>CollectionTime</c> arrives as NAIVE UTC — both SKUs' collector
-    /// runners stamp a batch with <c>DateTime.UtcNow</c> and store it in an offset-less column — so it
-    /// is compared directly against <paramref name="utcNow"/> here, which is the same convention the
-    /// long-running-query alert applies to this table. Every row in one collector batch carries the
-    /// IDENTICAL stamp (it is taken once per sweep, not per row), which is what makes equality on
-    /// <c>CollectionTime</c> a sound definition of "one snapshot instant" rather than a tolerance
-    /// window.</para>
+    /// Evaluates the newest snapshot instant in <paramref name="rows"/> against the pileup predicate. <paramref name="rows"/> must
+    /// cover the newest instant plus the baseline lookback behind it. Returns one detection per piled-up statement (almost always
+    /// zero or one). Pure and clock-driven by <paramref name="utcNow"/> so tests replay incidents.
+    /// <para>Rows are grouped by (database, statement identity): <see cref="DatabaseScope"/> with <see cref="StatementIdentity"/>,
+    /// <c>query_hash</c> (shared across sessions running the same parameterized statement) with a text-hash surrogate for the rare
+    /// null-hash row. The database is in the key because a compiled-plan cache entry is keyed per database, so identical SQL in two
+    /// tenant databases shares a query_hash and no plan, and a cross-database group would count sessions that never touched the
+    /// plan the finding blames (#3474).</para>
+    /// <para><b>Clock basis</b>: <c>CollectionTime</c> arrives as naive UTC (both SKUs' collector runners stamp a batch with
+    /// <c>DateTime.UtcNow</c> into an offset-less column) and is compared directly against <paramref name="utcNow"/>, as the
+    /// long-running-query alert does. Every row in one batch carries the identical stamp, so equality on <c>CollectionTime</c>
+    /// defines one snapshot instant without a tolerance window.</para>
     /// </summary>
     public static List<Detection> Evaluate(
         string serverName, IReadOnlyList<SnapshotRow> rows, DateTime utcNow)
@@ -419,22 +319,18 @@ public static class SameStatementPileupDetector
     }
 
     /// <summary>
-    /// The severity arithmetic, exposed for the calibration pins: sessions × the pack's minimum
-    /// elapsed (seconds), divided by <see cref="SessionSecondsPerSeverityPoint"/>, capped at
-    /// <see cref="SeverityCap"/>. #3462's magnitude principle: three sessions stuck for 30 seconds
-    /// each is a different event from three stuck for ten, and the severity says so.
+    /// The severity arithmetic, exposed for the calibration pins: sessions x the pack's minimum elapsed seconds, divided by
+    /// <see cref="SessionSecondsPerSeverityPoint"/>, capped at <see cref="SeverityCap"/>. Three sessions stuck 30 seconds each is a
+    /// different event from three stuck ten (#3462).
     /// </summary>
     public static double ComputeSeverity(int sessions, long minElapsedMs) =>
         Math.Min(SeverityCap, sessions * (minElapsedMs / 1000.0) / SessionSecondsPerSeverityPoint);
 
     /// <summary>
-    /// The statement-scoped incident fingerprint: the <see cref="IncidentId"/> recipe (server | root
-    /// key | database, SHA256, first 16 hex chars) extended with the statement identity, so episode
-    /// two of the SAME statement folds onto episode one's incident trail instead of reading as a
-    /// fresh surprise — the treatment every alert family already has, and the stable trigger token
-    /// #2138's force-plan bot will want. Statement identity is the DMV query_hash (never Query Store
-    /// identity — see the class remarks), so the fingerprint survives plan churn, restarts, and QS
-    /// resets by construction.
+    /// The statement-scoped incident fingerprint: the <see cref="IncidentId"/> recipe (server | root key | database, SHA256, first
+    /// 16 hex chars) extended with the statement identity, so a second episode of the same statement folds onto the first one's
+    /// incident trail, and the stable trigger token #2138's force-plan bot wants. The identity is the DMV query_hash (never Query
+    /// Store identity), so the fingerprint survives plan churn, restarts and QS resets.
     /// </summary>
     public static string ComputeIncidentId(string serverName, string? databaseName, string statementIdentity)
     {
@@ -443,55 +339,32 @@ public static class SameStatementPileupDetector
     }
 
     /// <summary>
-    /// The database half of the group key: the row's <c>database_name</c> as the DMV reported it,
-    /// trimmed, with null and whitespace folded to one empty scope (a request the DMV could not
-    /// attribute still groups with its identity-mates rather than fragmenting per row). No case
-    /// folding and no aliasing beyond the trim: the collector projects the engine's own name for the
-    /// database, which is stable across rows from one server, and any further normalization here
-    /// would be a second spelling of the value <see cref="ComputeIncidentId"/> folds on.
-    ///
-    /// <para><b>The tempdb rule.</b> A row the DMV attributes to tempdb scopes to tempdb — its own
-    /// (tempdb, statement) group, its baseline drawn only from tempdb-attributed history. The shape
-    /// is measured, not hypothetical: the day before the incident a 16.5 s copy of the incident
-    /// statement was recorded with tempdb as its database context (#3474). The mechanics: the DMV's
-    /// database_id is the SESSION's execution context, and joining a #temp table does not move it —
-    /// the row reads tempdb because the session's context genuinely was tempdb, with the statement
-    /// reaching other databases' tables by three-part names. And that grounds this scoping in
-    /// plan-cache semantics rather than mere honesty about the DMV: compiled-plan cache entries are
-    /// keyed by the context database's dbid, so tempdb-context copies of a statement share a
-    /// tempdb-keyed plan AMONG THEMSELVES — the (tempdb, statement) group is the same
-    /// one-shared-plan story every other group tells. Reattributing such a row to the tenant
-    /// database whose tables it read is deliberately NOT attempted, for two reasons that compound:
-    /// the reattributed row would blame a plan that is not the one convoying — the tenant-keyed
-    /// cache entry is a different plan from the tempdb-keyed one actually running — and it would
-    /// plant multi-second rows in the tenant database's history, poisoning exactly the per-database
-    /// baseline this scoping exists to keep clean, which then suppresses that database's next real
-    /// pileup, and that failure direction is quiet. The correct grouping's cost is bounded and
-    /// visible instead: a pileup whose copies split between tempdb context and tenant context fires
-    /// only if one of the partitions clears the session floor on its own — and by the keying above,
-    /// those partitions really are running different plans.</para>
+    /// The database half of the group key: the row's <c>database_name</c> as the DMV reported it, trimmed, with null and whitespace
+    /// folded to one empty scope (a request the DMV could not attribute still groups with its identity-mates). No case folding or
+    /// aliasing beyond the trim, which would be a second spelling of the value <see cref="ComputeIncidentId"/> folds on.
+    /// <para><b>The tempdb rule.</b> A row the DMV attributes to tempdb scopes to tempdb: its own (tempdb, statement) group, with its
+    /// baseline drawn only from tempdb-attributed history (#3474). The DMV's database_id is the session's execution context, and
+    /// joining a #temp table does not move it. Compiled-plan cache entries are keyed by the context database's dbid, so tempdb-context
+    /// copies share a tempdb-keyed plan among themselves. Reattributing such a row to the tenant database whose tables it read is
+    /// deliberately not attempted: it would blame a plan that is not the one convoying, and plant multi-second rows in the tenant's
+    /// history, poisoning its per-database baseline and quietly suppressing that database's next real pileup. A pileup split between
+    /// tempdb and tenant context fires only if one partition clears the session floor alone, and those partitions really run
+    /// different plans.</para>
     /// </summary>
     public static string DatabaseScope(SnapshotRow row) =>
         string.IsNullOrWhiteSpace(row.DatabaseName) ? string.Empty : row.DatabaseName.Trim();
 
     /// <summary>
-    /// The statement identity a pileup groups and fingerprints on: the row's <c>query_hash</c> when
-    /// it is a usable hash (the sys.dm_exec_requests statement hash — identical across sessions running the same
-    /// parameterized statement, and independent of Query Store), else a text-hash surrogate over the
-    /// whitespace-normalized statement prefix. The surrogate exists for the rare null-hash row; it is
-    /// honest about its reach (readers cap the projected text, so two distinct giant statements
-    /// sharing a prefix could collide) and the conjunction of gates keeps that from mattering: a
-    /// collision still has to pass the elapsed floor, the IO gate, and the sub-second baseline.
-    /// <para>#4348: a null-hash row whose text is the withheld marker has NO identity (null, and
-    /// <see cref="Evaluate"/> leaves it out). The marker is what a collector stores for any statement it
-    /// withheld, so a text hash over it would put every withheld statement in one group and fire a pileup
-    /// on statements that have nothing in common.</para>
-    /// <para>#5711 / #5758: an all-zero hash (<c>0x0000000000000000</c>) is "the engine did not say", not a query: the
-    /// DMV reports it for requests with no statement hash (BACKUP, DBCC, some maintenance commands), and keying
-    /// on it pooled every such request in one database into one "statement". It takes the null-hash path, and
-    /// a row with no text has no identity (null) rather than a shared <c>text:empty</c> group. The rule has ONE
-    /// definition, <c>QueryHashIdentity.Identity</c> in PerformanceMonitor.Common, which this method calls; that
-    /// definition also returns null for the withheld marker (#4348), so no marker check lives here.</para>
+    /// The statement identity a pileup groups and fingerprints on: the row's <c>query_hash</c> when usable (the sys.dm_exec_requests
+    /// statement hash, identical across sessions running the same parameterized statement, independent of Query Store), else a
+    /// text-hash surrogate over the whitespace-normalized statement prefix. Readers cap the projected text, so two distinct giant
+    /// statements sharing a prefix could collide, and the conjunction of gates (elapsed floor, IO gate, sub-second baseline) keeps
+    /// that from mattering.
+    /// <para>#4348 / #5711 / #5758: the rule has one definition, <c>QueryHashIdentity.Identity</c> in PerformanceMonitor.Common,
+    /// which this method calls. It returns null (and <see cref="Evaluate"/> leaves the row out) for a null-hash row whose text is the
+    /// withheld marker, which would pool every withheld statement into one group, and for a row with no text. An all-zero hash
+    /// (<c>0x0000000000000000</c>) means the engine did not say (BACKUP, DBCC, some maintenance commands) and takes the null-hash
+    /// path.</para>
     /// </summary>
     public static string? StatementIdentity(SnapshotRow row) =>
         QueryHashIdentity.Identity(row.QueryHash, row.QueryText);
@@ -619,12 +492,10 @@ public static class SameStatementPileupDetector
     }
 
     /// <summary>
-    /// Freezes the value-stated advice into StoryText, so every surface — e-mail, webhook, MCP, both
-    /// viewers' cards — quotes the numbers the detector measured rather than folklore. Serialized
-    /// through <see cref="FactAdvice.SerializeForStoryText"/> rather than a local JSON shape, so this
-    /// finding cannot drift from the {h,i,r} contract <see cref="FactAdvice.TryReadStoryText"/> reads
-    /// back; the static <see cref="FactAdvice"/> block for <see cref="RootFactKey"/> remains the
-    /// fallback for rows persisted without it.
+    /// Freezes the value-stated advice into StoryText, so every surface quotes the numbers the detector measured. Serialized through
+    /// <see cref="FactAdvice.SerializeForStoryText"/> so it cannot drift from the {h,i,r} contract
+    /// <see cref="FactAdvice.TryReadStoryText"/> reads back. The static <see cref="FactAdvice"/> block for
+    /// <see cref="RootFactKey"/> is the fallback for rows persisted without it.
     /// </summary>
     private static string FreezeAdvice(
         int sessions,
@@ -662,11 +533,9 @@ public static class SameStatementPileupDetector
     }
 
     /// <summary>
-    /// Noise rows the pileup must never count: the system health session (sp_server_diagnostics runs
-    /// for days and is always "one statement"), deliberate waits (WAITFOR convoys are scheduling, not
-    /// pileups), and backup workers (long-elapsed by design; BACKUPIO is likewise excluded from the
-    /// IO-class set). Mirrors the long-running-query alert's opt-out filters on the same table, applied
-    /// here in shared code so both SKUs' readers stay thin and one test pins the behavior.
+    /// Noise rows the pileup must never count: the system health session (sp_server_diagnostics runs for days and is always one
+    /// statement), deliberate waits (WAITFOR convoys are scheduling), and backup workers (long-elapsed by design). Mirrors the
+    /// long-running-query alert's opt-out filters on the same table, in shared code so both SKUs' readers stay thin.
     /// </summary>
     private static bool IsNoise(SnapshotRow row)
     {

@@ -14,14 +14,15 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #12362 part A: the vacuum advice <c>get_pg_autovacuum_health</c> carries, built from data the store already holds (the table samples, the
-/// wraparound ages, the autovacuum worker samples). Pure: rows in, recommendations out, so every rule is testable without a store.
-/// Advice only. The product never runs a statement it prints, and each recommendation that has a statement carries its text.
-/// <para>A table gets advice only when it fell behind (dead tuples above its own trigger point in at least <see cref="MinBehindSamples"/> samples)
-/// and holds at least <see cref="MinLiveTuples"/> live rows. The per-table setting is sized from the live rows, and is printed only when it
-/// would make autovacuum start EARLIER than the table's current trigger: on a table of 10,000 to about 50,000 rows the server default
-/// already triggers below the sized target, and printing the target there would slow autovacuum down on a table that is already behind.</para>
-/// <para>unmeasured: the sizing constants are the issue's rulings, not measured, and have not been checked on very large tables.</para>
+/// #12362 part A: the vacuum advice <c>get_pg_autovacuum_health</c> carries, built from data the store already holds
+/// (table samples, wraparound ages, autovacuum worker samples). Pure: rows in, recommendations out. Advice only: the
+/// product never runs a statement it prints, and each recommendation with a statement carries its text.
+/// <para>A table gets advice only when it fell behind (dead tuples above its own trigger point in at least
+/// <see cref="MinBehindSamples"/> samples) and holds at least <see cref="MinLiveTuples"/> live rows. The per-table
+/// setting is sized from the live rows and printed only when it makes autovacuum start earlier than the table's
+/// current trigger: on a table of 10,000 to about 50,000 rows the server default already triggers below the sized
+/// target, and printing it would slow autovacuum down.</para>
+/// <para>unmeasured: the sizing constants are the issue's rulings and have not been checked on very large tables.</para>
 /// </summary>
 public static class PgVacuumRecommendations
 {
