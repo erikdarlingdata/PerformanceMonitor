@@ -21,12 +21,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// The deadlock, blocking and regression evidence families (#6002, #5632 Phase C C6). Each read takes the store's collected
-/// rows only and COPIES what it keeps into the frozen section: the section never points at a collected row, so it outlives the
-/// row's retention (a deadlock on a temporary table keeps the temporary object's name after the graph row ages out).
-/// Collected text sits under the keys <c>mcp.dataDetail</c> masks when the evidence is served: statements under
-/// <c>sql_text</c>, <c>statement_text</c> and <c>input_buffer</c>, logins and hosts under their own keys, report XML by shape,
-/// and compiled values under <c>compiled_value</c>.
+/// The deadlock, blocking and regression evidence families (#6002, #5632 Phase C). Each read takes the store's collected rows only and copies
+/// what it keeps into the frozen section, so the section outlives the row's retention (a deadlock on a temporary table keeps the temporary
+/// object's name after the graph row ages out). Collected text sits under the keys <c>mcp.dataDetail</c> masks when the evidence is served:
+/// <c>sql_text</c>, <c>statement_text</c>, <c>input_buffer</c>, logins and hosts under their own keys, report XML by shape, and
+/// <c>compiled_value</c>.
 /// </summary>
 public sealed partial class InvestigationEvidenceCapture
 {
@@ -84,11 +83,10 @@ WHERE server_id = $1
 ORDER BY event_time DESC, wait_time_ms DESC
 LIMIT 500";
 
-    /// <summary>The statements a set of (sql handle, statement offsets) triples name, newest per triple, from the store's
-    /// <c>query_stats</c>, which keeps each statement's own text with its handle and offsets. One read for every head blocker
-    /// of a capture (#6002 review: one lookup per head was up to ten reads on an unindexed handle). $1 server, $2 the handles as
-    /// the collector writes them (<c>CONVERT(varchar, sql_handle, 1)</c>), $3 and $4 the offsets, aligned with $2, $5 the floor
-    /// on <c>collection_time</c>.</summary>
+    /// <summary>The statements a set of (sql handle, statement offsets) triples name, newest per triple, from the store's <c>query_stats</c>.
+    /// One read for every head blocker of a capture (#6002: one lookup per head was up to ten reads on an unindexed handle). $1 server, $2 the
+    /// handles as the collector writes them (<c>CONVERT(varchar, sql_handle, 1)</c>), $3 and $4 the offsets aligned with $2, $5 the floor on
+    /// <c>collection_time</c>.</summary>
     internal const string StatementsByOffsetSql = @"
 SELECT DISTINCT ON (q.sql_handle, q.statement_start_offset, q.statement_end_offset)
        q.sql_handle, q.statement_start_offset, q.statement_end_offset, q.query_text
@@ -104,13 +102,11 @@ WHERE q.server_id = $1
 ORDER BY q.sql_handle, q.statement_start_offset, q.statement_end_offset, q.collection_time DESC";
 
     /// <summary>
-    /// The regression targets (#6002): per query, its newest plan against its cheapest plan over <see cref="RegressionLookback"/>,
-    /// kept when the newest costs at least <see cref="RegressionFactor"/> times the cheapest per call, as the PLAN_REGRESSION
-    /// detector compares them. The interval dedup is the detector's (latest collection per interval). A plan is a query_plan_hash
-    /// (#10260): a plan_id that carries two hashes is two plans with their own costs, a hash with fewer than 25 executions or
-    /// none is never compared, and the pair is two different hashes. Each side names the plan_id of its hash group that no other
-    /// hash group holds, the one of the hash's newest row. A target that has not run since the window start is KEPT, with
-    /// <c>window_executions</c> 0, and the capture marks it <c>stopped_running</c>.
+    /// The regression targets (#6002): per query, its newest plan against its cheapest over <see cref="RegressionLookback"/>, kept when the newest
+    /// costs at least <see cref="RegressionFactor"/> times the cheapest per call, as the PLAN_REGRESSION detector compares them. A plan is a
+    /// query_plan_hash (#10260): a plan_id carrying two hashes is two plans, a hash with fewer than 25 executions or none is never compared, and the
+    /// pair is two different hashes. Each side names the plan_id of its hash group that no other hash group holds, the one of the hash's newest row.
+    /// A target that has not run since the window start is kept with <c>window_executions</c> 0, and the capture marks it <c>stopped_running</c>.
     /// $1 server, $2 the lookback start, $3 the window start, $4 the window end, $5 the factor, $6 the row cap.
     /// </summary>
     internal const string RegressionTargetsSql = @"
@@ -223,14 +219,12 @@ ORDER BY p.bad_cpu_per_exec_us / p.good_cpu_per_exec_us DESC, p.database_name, p
 LIMIT $6";
 
     /// <summary>
-    /// <c>deadlocks</c>: each deadlock in the window with its parties (from the shared graph parser) and the objects and
-    /// indexes its resources name, read from the graph at capture and COPIED into the row. A temporary object's generated name
-    /// (<c>#orders_____…</c>) is kept as the graph spells it. The whole graph goes through the statement filter (#4348) before
-    /// it is parsed or any statement is cut, so a cut can never hide a statement the filter would name. A deadlock keeps
-    /// <see cref="DeadlockPartiesMax"/> parties and <see cref="DeadlockObjectsMax"/> objects, with counts of the rest. A graph
-    /// the filter withholds whole (#9873: its read budget ran out, or it could not be read safely) has no parties or objects
-    /// and carries <c>graph_withheld</c> with the reason, so a row with no parties is never read as a deadlock that had none;
-    /// the time, database and victim id come from the row's own columns.
+    /// <c>deadlocks</c>: each deadlock in the window with its parties (from the shared graph parser) and the objects and indexes its resources
+    /// name, read from the graph at capture and copied into the row. A temporary object's generated name (<c>#orders_____…</c>) is kept as the graph
+    /// spells it. The whole graph goes through the statement filter (#4348) before it is parsed or any statement is cut, so a cut can never hide a
+    /// statement the filter would name. Parties and objects are capped at <see cref="DeadlockPartiesMax"/> and <see cref="DeadlockObjectsMax"/>, with
+    /// counts of the rest. A graph the filter withholds whole (#9873) has no parties or objects and carries <c>graph_withheld</c> with the reason, so
+    /// a row with no parties is never read as a deadlock that had none. Time, database and victim id come from the row's own columns.
     /// </summary>
     private async Task<List<JsonObject>> ReadDeadlocksAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -387,9 +381,8 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// <c>blocking_chains</c>: one row per blocked and blocking pair in the window (its longest wait), longest wait first, each
-    /// with the head of its chain. Each row's report XML is returned beside the rows, aligned with them, for
-    /// <see cref="FitReportXml"/> to fill in once the rows have their place under the cap.
+    /// <c>blocking_chains</c>: one row per blocked and blocking pair in the window (its longest wait), longest wait first, each with the head of
+    /// its chain. Each row's report XML is returned beside the rows, aligned, for <see cref="FitReportXml"/> to fill in under the cap.
     /// </summary>
     private async Task<SectionRead> ReadBlockingChainsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -427,15 +420,13 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// The <c>blocking_chains</c> content (#6002): the rows are placed first, by <see cref="Fit"/> with no report XML, and each kept
-    /// row's report XML then takes what is left of <see cref="MaxSectionBytes"/>, in row order (longest wait first). A report that
-    /// does not fit whole is cut at the cap and its row says <c>report_xml_truncated: true</c>; once the cap is spent, or when what is
-    /// left is shorter than <see cref="MinReportXmlChars"/>, the report is cut to nothing and says so. A report is never left out
-    /// silently and never cut at a fixed length. A cut report no
-    /// longer parses as XML, so under <c>maskLiterals</c> or <c>metadataOnly</c> the masker withholds it whole.
-    /// <para>#6002 review: every row with a report first takes its floor, <c>report_xml: ""</c> and <c>report_xml_truncated:
-    /// true</c>, so a report placed earlier can never leave a later row's flag over the cap (the store refuses the whole write
-    /// then). When the floors themselves do not fit, rows come off the tail, counted in <c>rows_dropped</c>.</para>
+    /// The <c>blocking_chains</c> content (#6002): rows are placed first by <see cref="Fit"/> with no report XML, and each kept row's report XML
+    /// then takes what is left of <see cref="MaxSectionBytes"/>, in row order. A report that does not fit whole is cut at the cap and its row says
+    /// <c>report_xml_truncated: true</c>. Once the cap is spent, or what is left is under <see cref="MinReportXmlChars"/>, it is cut to nothing and says so.
+    /// A cut report no longer parses as XML, so under <c>maskLiterals</c> or <c>metadataOnly</c> the masker withholds it whole.
+    /// <para>Every row with a report first takes its floor (<c>report_xml: ""</c>, <c>report_xml_truncated: true</c>), so a report placed earlier can
+    /// never leave a later row's flag over the cap (the store refuses the whole write then). When the floors do not fit, rows come off the tail,
+    /// counted in <c>rows_dropped</c>.</para>
     /// </summary>
     internal static string FitReportXml(DateTime from, DateTime to, List<JsonObject> rows, IReadOnlyList<string?> reportXml)
     {
@@ -489,9 +480,8 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// The fewest characters a cut <c>report_xml</c> keeps (#8090): an opening element's worth. When the longest prefix that fits
-    /// under <see cref="MaxSectionBytes"/> is shorter, <see cref="FitReportXml"/> stores <c>""</c> with <c>report_xml_truncated:
-    /// true</c>, the shape a report with no room at all already takes, rather than a fragment nothing can parse.
+    /// The fewest characters a cut <c>report_xml</c> keeps (#8090). When the longest prefix under <see cref="MaxSectionBytes"/> is shorter,
+    /// <see cref="FitReportXml"/> stores <c>""</c> with <c>report_xml_truncated: true</c> rather than a fragment nothing can parse.
     /// </summary>
     internal const int MinReportXmlChars = 64;
 
@@ -515,13 +505,11 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// <c>head_blocker</c>: each session at the head of a chain in the window (a blocking session no report shows blocked),
-    /// most sessions blocked first, from its newest report. Its statement comes from the blocking process's top execution
-    /// frame: the frame's sql handle and statement offsets are looked up in the store's <c>query_stats</c>, and the
-    /// statement found there is <c>statement_source</c> <c>exact</c>. A report has no statement TEXT in its frames (the
-    /// blocked-process report carries only the handle and offsets, checked on a SQL Server 2019 capture for #6002), and a
-    /// sleeping blocker has no frame at all, so when there is no frame or no stored statement matches it the input buffer is
-    /// kept and the source is <c>inferred</c>: never a procedure header passed off as the statement.
+    /// <c>head_blocker</c>: each session at the head of a chain in the window (a blocking session no report shows blocked), most sessions blocked
+    /// first, from its newest report. The statement comes from the blocking process's top execution frame: its sql handle and statement offsets are
+    /// looked up in the store's <c>query_stats</c>, and a match is <c>statement_source</c> <c>exact</c>. A blocked-process report has no statement
+    /// text in its frames (only handle and offsets, checked on SQL Server 2019 for #6002), and a sleeping blocker has no frame, so with no frame
+    /// or no match the input buffer is kept and the source is <c>inferred</c>.
     /// </summary>
     private async Task<List<JsonObject>> ReadHeadBlockersAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -645,12 +633,11 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// <c>regression_targets</c>: the targets of <see cref="RegressionTargetsSql"/>, each with its good (cheapest) and bad
-    /// (newest) plan by id and hash, never XML, and both plans' parameter compiled values (<see cref="PlanInputComparison.CompiledValues"/>,
-    /// the one stored copy) under <c>compiled_value</c>. A target that has not run since the window start is kept and marked
-    /// <c>stopped_running</c>. A plan the store no longer holds, or cannot be read, has <c>compiled</c> null. A side whose stored plan names another
-    /// plan hash than the side's (the store holds the newest plan behind a plan_id, #10260) has <c>compiled</c> null and <c>good_plan_hash_moved</c>
-    /// or <c>bad_plan_hash_moved</c> true.
+    /// <c>regression_targets</c>: the targets of <see cref="RegressionTargetsSql"/>, each with its good (cheapest) and bad (newest) plan by id and
+    /// hash, never XML, and both plans' parameter compiled values (<see cref="PlanInputComparison.CompiledValues"/>) under <c>compiled_value</c>.
+    /// A target that has not run since the window start is marked <c>stopped_running</c>. A plan the store no longer holds, or cannot read, has
+    /// <c>compiled</c> null. A side whose stored plan names another hash than the side's (the store holds the newest plan behind a plan_id, #10260)
+    /// has <c>compiled</c> null and <c>good_plan_hash_moved</c> or <c>bad_plan_hash_moved</c> true.
     /// </summary>
     private async Task<List<JsonObject>> ReadRegressionTargetsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -710,9 +697,8 @@ LIMIT $6";
 
     /// <summary>
     /// <paramref name="sql"/>'s rows (<paramref name="bind"/> adds its parameters), read in a transaction that raises work_mem to 64MB first
-    /// (<see cref="CollectionHealthRollupSupport.FleetReadWorkMemSql"/>): the regression read hashes and sorts every Query Store interval row
-    /// of its lookback, which outgrows the default work_mem and spills to disk. Raise-only: a session already at 64MB or more (a store tuned
-    /// above it) keeps its own value. The setting is local, so it ends with the transaction and never reaches the pooled connection.
+    /// (<see cref="CollectionHealthRollupSupport.FleetReadWorkMemSql"/>), because the regression read hashes and sorts every Query Store interval
+    /// row of its lookback and spills to disk at the default. Raise-only, and local to the transaction so it never reaches the pooled connection.
     /// </summary>
     internal static async Task<List<JsonObject>> ReadRowsWithCollectorWorkMemAsync(
         NpgsqlConnection connection, string sql, Action<NpgsqlCommand> bind, CancellationToken cancellationToken)
@@ -751,9 +737,9 @@ LIMIT $6";
     }
 
     /// <summary>
-    /// True when a plan's XML names a plan hash (a statement's <c>QueryPlanHash</c> attribute) and none of them is <paramref name="sideHash"/>, compared case-insensitively (#10260).
-    /// A plan with no hash attribute, one that does not parse and a side with no hash are unknown, not moved: the XML is read as before. It is the shared
-    /// <see cref="PlanInputComparison.IsComparedPlan"/> with no map hash, negated, which the fact's input check also calls, so the two cannot read a plan's hash apart.
+    /// True when a plan's XML names a plan hash (a statement's <c>QueryPlanHash</c> attribute) and none of them is <paramref name="sideHash"/>,
+    /// compared case-insensitively (#10260). A plan with no hash attribute, one that does not parse and a side with no hash are unknown, not moved.
+    /// It is <see cref="PlanInputComparison.IsComparedPlan"/> with no map hash, negated, which the fact's input check also calls.
     /// </summary>
     internal static bool PlanXmlNamesOnlyOtherHashes(string? planXml, string? sideHash) =>
         !string.IsNullOrWhiteSpace(sideHash) && !PlanInputComparison.IsComparedPlan(planXml, mapHash: null, sideHash);
@@ -848,9 +834,8 @@ ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
 LIMIT 10";
 
     /// <summary>
-    /// <c>tempdb</c> (#10352): freezes the tempdb capacity/log timeline from <c>v_tempdb_stats</c>, distinct historical log
-    /// holders in the window (gated by #9247), and active tempdb-using queries from <c>v_query_snapshots</c>. One summary
-    /// row; an empty list when none of the three reads found any rows in the window.
+    /// <c>tempdb</c> (#10352): freezes the tempdb capacity/log timeline from <c>v_tempdb_stats</c>, distinct historical log holders in the window
+    /// (gated by #9247), and active tempdb-using queries from <c>v_query_snapshots</c>. One summary row, or an empty list when none of the three found rows.
     /// </summary>
     private async Task<List<JsonObject>> ReadTempDbAsync(
         int serverId, DateTime from, DateTime to, CancellationToken cancellationToken, IReadOnlyList<string>? collectorsNotRun = null)
@@ -938,11 +923,10 @@ LIMIT 10";
         _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
     };
 
-    /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c>
-    /// if the envelope would otherwise exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or
-    /// <c>timeline_dropped</c> (#10367). <paramref name="collectorsNotRun"/> is the list <see cref="Fit"/> writes as
-    /// <c>collectors_not_run</c> around this row: the fit check counts that key's bytes too, so <see cref="Fit"/> never has
-    /// to drop the only row for them (#10519).</summary>
+    /// <summary>Builds the <c>tempdb</c> section row and trims from the tail of <c>active_queries</c> then <c>timeline</c> if the envelope would
+    /// exceed <see cref="MaxSectionBytes"/>. A trim writes <c>active_queries_dropped</c> or <c>timeline_dropped</c> (#10367).
+    /// <paramref name="collectorsNotRun"/> is the list <see cref="Fit"/> writes as <c>collectors_not_run</c> around this row. The fit check counts
+    /// that key's bytes too, so <see cref="Fit"/> never has to drop the only row for them (#10519).</summary>
     internal static JsonObject FitTempDbRow(
         DateTime from, DateTime to, List<JsonObject> timeline, List<JsonObject> holders, List<JsonObject> queries,
         IReadOnlyList<string>? collectorsNotRun = null)
@@ -1001,11 +985,10 @@ LIMIT 10";
 
     /// <summary>
     /// <c>client_timeouts</c> (#6553): the blocks <c>get_client_timeouts</c> answers for the window, from the same shared statements
-    /// (<see cref="AttentionWindowSql"/>, bounded: <c>collection_time &gt; from</c> and <c>&lt;= to</c>): the exact <c>count</c> of the
-    /// window's event_counter rows, the <c>sampled_events</c> behind the lists, and the <c>top_client_apps</c>, <c>top_hosts</c>,
-    /// <c>top_databases</c> and <c>top_statements</c> (a sample text each, cut to <see cref="ClientTimeoutStatementMaxChars"/>).
-    /// One row. A window with no count and no sampled event is a true negative: an empty list. The lists are sampled events, a
-    /// subset, so they say who was timing out and never how many; <c>count</c> is the exact figure.
+    /// (<see cref="AttentionWindowSql"/>, bounded: <c>collection_time &gt; from</c> and <c>&lt;= to</c>): the exact <c>count</c> of the window's
+    /// event_counter rows, the <c>sampled_events</c> behind the lists, and the <c>top_client_apps</c>, <c>top_hosts</c>, <c>top_databases</c> and
+    /// <c>top_statements</c> (a sample text each, cut to <see cref="ClientTimeoutStatementMaxChars"/>). One row, or an empty list for a window with no
+    /// count and no sampled event. The lists are samples and say who was timing out, never how many.
     /// </summary>
     private async Task<List<JsonObject>> ReadClientTimeoutsAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {

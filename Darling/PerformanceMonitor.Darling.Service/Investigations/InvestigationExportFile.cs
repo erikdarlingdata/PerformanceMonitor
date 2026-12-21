@@ -17,10 +17,9 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 internal static class InvestigationExportFile
 {
     /// <summary>
-    /// Creates <paramref name="path"/>, which must not exist, for writing. <see cref="FileMode.CreateNew"/> fails on anything already
-    /// there (a file or a link) instead of writing through it. On Windows the file carries the hardened ACL the credential files
-    /// carry from its first moment (<see cref="DarlingFileSecurity.CreateHardenedFile"/>: the operators who may read darling.json);
-    /// elsewhere its mode is owner read and write (<see cref="DarlingManagedRoles.OwnerOnlyFile"/>).
+    /// Creates <paramref name="path"/>, which must not exist, for writing. <see cref="FileMode.CreateNew"/> fails on anything already there
+    /// (a file or a link) instead of writing through it. On Windows the file carries the hardened ACL the credential files carry from its first
+    /// moment (<see cref="DarlingFileSecurity.CreateHardenedFile"/>), elsewhere owner read and write (<see cref="DarlingManagedRoles.OwnerOnlyFile"/>).
     /// </summary>
     internal static FileStream CreateOwnerOnly(string path)
     {
@@ -44,11 +43,10 @@ internal static class InvestigationExportFile
         : "the current user only";
 
     /// <summary>
-    /// Creates the web download's work file in <paramref name="folder"/> (the service's own data folder, never the system temp folder),
-    /// opened ONCE for write and read: the cases are written, the handle is rewound and the same handle is sent, so nothing reopens
-    /// the file by name. On Windows the system deletes it when the handle closes, even after a crash
-    /// (<see cref="FileOptions.DeleteOnClose"/>); elsewhere the name is removed right after the create, so no name is left to find.
-    /// Same hardened ACL or owner-only mode as <see cref="CreateOwnerOnly"/>. #6236.
+    /// Creates the web download's work file in <paramref name="folder"/> (the service's own data folder, never the system temp folder), opened
+    /// once for write and read: the cases are written, the handle is rewound and the same handle is sent, so nothing reopens the file by name.
+    /// On Windows the system deletes it when the handle closes, even after a crash (<see cref="FileOptions.DeleteOnClose"/>). Elsewhere the name
+    /// is removed right after the create. Same ACL or mode as <see cref="CreateOwnerOnly"/>. #6236.
     /// </summary>
     internal static FileStream CreateScratch(string folder)
     {

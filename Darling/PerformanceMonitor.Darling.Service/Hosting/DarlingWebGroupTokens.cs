@@ -19,9 +19,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// Opens owner-only managed credentials outside the web read pool. A snapshot is only a sign-in
-/// candidate list: current database state is checked again before issuing or accepting a cookie.
-/// The host supervisor refreshes it; no endpoint can obtain the plaintext values.
+/// Opens owner-only managed credentials outside the web read pool. A snapshot is only a sign-in candidate list:
+/// current database state is checked again before a cookie is issued or accepted. No endpoint can obtain the plaintext values.
 /// </summary>
 internal sealed class DarlingWebGroupTokens : IDisposable
 {

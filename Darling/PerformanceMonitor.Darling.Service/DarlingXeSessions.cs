@@ -22,37 +22,28 @@ using PerformanceMonitor.Darling.Service.Targets;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Creates and starts the app-managed XE sessions the deadlock, blocked-process and attention (client
-/// timeout, #5640) collectors read — ported from Lite's Ensure* lifecycle (session names come from the shared
-/// definitions so the reader and this lifecycle can never disagree). Server-scoped sessions on
-/// on-prem/MI/RDS; on Azure SQL DB a database-scoped session in EVERY monitored database (#1535
-/// — a single session only ever captured the connection's own database), matching the
-/// collectors' per-database ring-buffer reads. The blocked-process threshold sp_configure
-/// bootstrap self-guards for platforms without sp_configure (AWS RDS). Ensure failures are
-/// logged and tolerated — the collectors read zero rows until the session exists (#1251 benign
-/// "already present" errors are success once the session passes the reader-visibility check),
-/// and the SESSION_MISSING classification + Capture Down self-alert own the capture-is-down
-/// story. Runs once per connect: a database created mid-run gets its sessions at the next
-/// reconnect (its reads tolerate the missing session as zero rows until then).
+/// Creates and starts the app-managed XE sessions the deadlock, blocked-process and attention (client timeout, #5640)
+/// collectors read. Session names come from the shared definitions so the reader and this lifecycle cannot disagree.
+/// Sessions are server-scoped on on-prem, MI and RDS, and database-scoped in every monitored database on Azure SQL DB
+/// (#1535). The blocked-process threshold bootstrap guards itself for platforms without sp_configure (AWS RDS). Ensure
+/// failures are logged and tolerated, since the collectors read zero rows until the session exists (#1251). A database
+/// created mid-run gets its sessions at the next reconnect.
 ///
-/// <para>The opt-in long-query completion session (<see cref="ReconcileLongQueryCompletionsAsync"/>) is
-/// the exception to "logged and tolerated" since #3754: its ensure failures are ACCOUNTED and handed back
-/// to the worker, because that collector has no self-alert of its own and a tolerated-and-forgotten
-/// ensure failure left its runs recording SUCCESS on a server where the session existed nowhere.</para>
+/// <para>The opt-in long-query completion session (<see cref="ReconcileLongQueryCompletionsAsync"/>) is the exception: its
+/// ensure failures are accounted and handed back to the worker, because that collector has no self-alert (#3754).</para>
 /// </summary>
 public static class DarlingXeSessions
 {
     /// <summary>
-    /// A client-timeout session the login was refused (#5640, H2): the message the run records on its PERMISSIONS row. Only a
-    /// permission denial is carried. Any other failure leaves the session absent, and the read of an absent session records
-    /// SESSION_MISSING, which is right for a capture that broke.
+    /// A client-timeout session the login was refused (#5640): the message the run records on its PERMISSIONS row. Only a
+    /// permission denial is carried. Any other failure leaves the session absent and the read records SESSION_MISSING.
     /// </summary>
     public sealed record AttentionEnsureFault(string Message);
 
     /// <summary>
-    /// The fault a failed client-timeout ensure leaves for the run, or null when the failure was not a permission denial. The
-    /// login lacks ALTER ANY EVENT SESSION (CREATE ANY DATABASE EVENT SESSION on Azure SQL Database): a least-privilege choice an
-    /// operator is entitled to make (#1823), so the run records PERMISSIONS (#5378) and no Capture Down fires for it.
+    /// The fault a failed client-timeout ensure leaves for the run, or null when the failure was not a permission denial. A
+    /// login without ALTER ANY EVENT SESSION is a least-privilege choice (#1823), so the run records PERMISSIONS (#5378) and no
+    /// Capture Down fires.
     /// </summary>
     internal static AttentionEnsureFault? AttentionFaultFor(Exception ex, string? sessionName = null) =>
         ErrorNumbersOf(ex).Any(SqlServerPermissionErrors.IsPermissionDenied)
@@ -61,27 +52,25 @@ public static class DarlingXeSessions
             : null;
 
     /// <summary>
-    /// A deadlock or blocked-process session whose ensure failed (#6893): the message the run records, and whether the failure was a
-    /// permission denial (the run records PERMISSIONS and no Capture Down fires) or anything else (the run records SESSION_MISSING).
-    /// Either way the run does not read the absent session: the join to the session views returns no rows for it, which a run records
-    /// as a SUCCESS with zero rows, the same as a quiet server.
+    /// A deadlock or blocked-process session whose ensure failed (#6893): the message the run records, and whether it was a
+    /// permission denial (PERMISSIONS, no Capture Down) or anything else (SESSION_MISSING). The run does not read the absent
+    /// session, because the join to the session views would record a SUCCESS with zero rows.
     /// </summary>
     public sealed record XeEnsureFailure(string Message, bool IsPermission)
     {
         /// <summary>
-        /// #8528: what the server itself said when the ensure failed: the exception's message alone, without the sentence about
-        /// Azure SQL Database's session limits that <see cref="AlwaysOnXeSessions.DescribeFailure"/> adds for the log and the run
-        /// row. <see cref="Message"/> is the service's own sentence with that text at its end. The Capture Down detail quotes this
-        /// and nothing else after "The server said:". Null when the failure was built without the server's text.
+        /// #8528: what the server itself said when the ensure failed, without the sentence about Azure SQL Database's session
+        /// limits that <see cref="AlwaysOnXeSessions.DescribeFailure"/> adds. The Capture Down detail quotes only this after "The
+        /// server said:". Null when the failure was built without the server's text.
         /// </summary>
         public string? ServerText { get; init; }
     }
 
     /// <summary>
-    /// What the last ensure left for the deadlock and blocked-process runs (#6893), replaced by every ensure so a later success clears it.
-    /// <see cref="Deadlock"/> and <see cref="BlockedProcess"/> are set when the session exists nowhere the collector would read. The
-    /// partial notes are set on Azure SQL Database when the create failed in some databases and not in others: the survivors' read is
-    /// real, and the note names the databases it does not cover, so a zero cannot pass for a quiet server (the #3754 behaviour).
+    /// What the last ensure left for the deadlock and blocked-process runs (#6893), replaced by every ensure so a later success
+    /// clears it. <see cref="Deadlock"/> and <see cref="BlockedProcess"/> are set when the session exists nowhere the
+    /// collector would read. The partial notes are set on Azure SQL Database when the create failed in only some databases, and
+    /// name the databases the read does not cover, so a zero cannot pass for a quiet server (#3754).
     /// </summary>
     public sealed class CaptureEnsureOutcome
     {
@@ -97,16 +86,14 @@ public static class DarlingXeSessions
         public string? AttentionPartialNote { get; set; }
 
         /// <summary>
-        /// #8528: the client-timeout session's ensure failure, a permission denial or any other, with what the server said. Read only by
-        /// the Capture Down self-alert's detail: the run's own gate stays the permission fault alone (<see cref="AttentionEnsureFault"/>),
-        /// so a session that failed for another reason is still read, and the read records what it finds.
+        /// #8528: the client-timeout session's ensure failure, with what the server said. Read only by the Capture Down detail. The
+        /// run's own gate stays the permission fault alone (<see cref="AttentionEnsureFault"/>).
         /// </summary>
         public XeEnsureFailure? Attention { get; set; }
 
         /// <summary>
-        /// #8528: the collectors (by collector name) whose session this ensure found stopped or absent and started, or created. A restart
-        /// or a failover leaves the sessions stopped, and a run that read one before this ensure recorded SESSION_MISSING: that row is
-        /// from before the start, so the Capture Down self-alert holds its verdict for these collectors until each reads again.
+        /// #8528: the collectors whose session this ensure started or created. A restart or failover leaves sessions stopped, and a
+        /// run before this ensure recorded SESSION_MISSING, so the Capture Down self-alert holds its verdict until each reads again.
         /// </summary>
         public HashSet<string> Started { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -119,10 +106,10 @@ public static class DarlingXeSessions
         };
 
         /// <summary>
-        /// True when the deadlock ensure of an on-premises, Managed Instance or RDS server failed with a transient error (a timeout, a
-        /// dropped connection). That is not a fault for the run: the session may well be running, so the run reads it as it did before
-        /// #6893, and the worker asks again after <see cref="TransientRetryInterval"/> instead of waiting out the hour. Per capture,
-        /// because the two ensures fail independently (#7164).
+        /// True when the deadlock ensure of an on-premises, Managed Instance or RDS server failed with a transient error (a
+        /// timeout, a dropped connection). That says nothing about the session, so the worker asks again after
+        /// <see cref="TransientRetryInterval"/> instead of waiting an hour. Per capture, because the ensures fail independently
+        /// (#7164).
         /// </summary>
         public bool DeadlockTransient { get; set; }
 
@@ -145,9 +132,8 @@ public static class DarlingXeSessions
             : string.Equals(collectorName, AttentionCollector.Instance.Name, StringComparison.OrdinalIgnoreCase) && AttentionTransient;
 
         /// <summary>
-        /// #7164: a transient failure says nothing about the session, so it must not erase what an earlier ensure really found. For
-        /// each capture whose ensure failed transiently, keeps the fault the previous outcome stored; a capture that ensured cleanly
-        /// keeps its own result, so a success still clears an old fault.
+        /// #7164: a transient failure says nothing about the session, so it must not erase what an earlier ensure found. Keeps the
+        /// previous fault for each capture whose ensure failed transiently. A capture that ensured cleanly keeps its own result.
         /// </summary>
         public void CarryForwardTransient(CaptureEnsureOutcome? previous)
         {
@@ -183,9 +169,9 @@ public static class DarlingXeSessions
     public const int MaxTransientOpenFailures = 3;
 
     /// <summary>
-    /// Whether a failed on-premises ensure is a blip that says nothing about the session (#7164): a command timeout (-2) or a dropped
-    /// or refused connection, as <see cref="SqlErrorClassification.IsTransient"/> reads them, or a transport exception the driver
-    /// did not wrap in a SqlException. A permission denial is never transient.
+    /// Whether a failed on-premises ensure is a blip that says nothing about the session (#7164): a command timeout (-2), a
+    /// dropped or refused connection (<see cref="SqlErrorClassification.IsTransient"/>), or a transport exception the driver did
+    /// not wrap in a SqlException. A permission denial is never transient.
     /// </summary>
     internal static bool IsTransientEnsureFailure(Exception ex)
     {
@@ -212,9 +198,9 @@ public static class DarlingXeSessions
     }
 
     /// <summary>
-    /// What an on-premises deadlock or blocked-process ensure failure leaves for the run (#7164): a transient failure only marks the
-    /// outcome so the ensure is asked again soon, any other failure is the fault the run records (#6893). Returns the fault, or null when
-    /// the failure was transient.
+    /// What an on-premises deadlock or blocked-process ensure failure leaves for the run (#7164): a transient failure only marks
+    /// the outcome so the ensure is asked again soon, any other failure is the fault the run records (#6893). Returns the fault,
+    /// or null when the failure was transient.
     /// </summary>
     internal static XeEnsureFailure? RecordOnPremCaptureFault(CaptureEnsureOutcome? outcome, bool deadlock, Exception ex)
     {
@@ -252,11 +238,9 @@ public static class DarlingXeSessions
     }
 
     /// <summary>
-    /// #8528: what a failed server-scoped client-timeout ensure leaves on the outcome for the Capture Down detail. A transient failure
-    /// (a timeout of the probe, a dropped connection) only marks <see cref="CaptureEnsureOutcome.AttentionTransient"/>: it says nothing
-    /// about the session, so it is not a session the service "could not start". A permission denial keeps the run's PERMISSIONS
-    /// message, any other failure the same sentence the other two captures get, and both carry the server's own text beside it.
-    /// Returns true when the failure was transient.
+    /// #8528: what a failed server-scoped client-timeout ensure leaves on the outcome for the Capture Down detail. A transient
+    /// failure only marks <see cref="CaptureEnsureOutcome.AttentionTransient"/>. A permission denial keeps the run's PERMISSIONS
+    /// message, any other failure the same sentence the other captures get. Returns true when the failure was transient.
     /// </summary>
     internal static bool RecordOnPremAttentionFailure(CaptureEnsureOutcome? outcome, AttentionEnsureFault? permissionFault, Exception ex)
     {
@@ -300,9 +284,8 @@ public static class DarlingXeSessions
         : ServerSessionState.Running;
 
     /// <summary>
-    /// #8528: the step the three server-scoped ensures (deadlock, blocked process, client timeouts) share after their probe, and the
-    /// one place that says whether the ensure changed the session. True when it started a stopped session or created an absent one,
-    /// after the statement returned without error; false when the session was running. A statement that throws reports nothing.
+    /// #8528: the step the three server-scoped ensures share after their probe. True when it started a stopped session or
+    /// created an absent one, false when the session was running. A statement that throws reports nothing.
     /// <see cref="EnsureAllAsync"/> records a true on <see cref="CaptureEnsureOutcome.Started"/>.
     /// </summary>
     internal static async Task<bool> StartOrCreateServerSessionAsync(ServerSessionState state, Func<Task> start, Func<Task> create)
@@ -349,9 +332,8 @@ public static class DarlingXeSessions
 
     /// <summary>
     /// Ensures the always-on sessions. Returns the permission fault of the client-timeout session, or null (#5640). With
-    /// <paramref name="attentionEnabled"/> false the client-timeout session is neither created nor started, and nothing is
-    /// dropped: the collector is off, and the session captures statement text, so it is not brought back for a server that does not
-    /// read it. The deadlock and blocked-process sessions are ensured either way.
+    /// <paramref name="attentionEnabled"/> false the client-timeout session is neither created nor started, because it
+    /// captures statement text and the collector is off. The deadlock and blocked-process sessions are ensured either way.
     /// </summary>
     public static async Task<AttentionEnsureFault?> EnsureAllAsync(
         ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, CancellationToken cancellationToken, bool attentionEnabled = true,
@@ -532,11 +514,9 @@ public static class DarlingXeSessions
     }
 
     /// <summary>
-    /// Azure SQL DB: one database-scoped session pair per monitored database (#1535), using the
-    /// runner's shared database list (master enumeration + fallback + ExcludedDatabases) and
-    /// per-database connections. Master is skipped — database-scoped sessions can't be created in
-    /// logical master. Failure isolation is per database AND per capture: one broken database (or
-    /// one broken session) never blocks the rest.
+    /// Azure SQL DB: one database-scoped session pair per monitored database (#1535), over the runner's shared database list.
+    /// Master is skipped, since database-scoped sessions cannot be created there. Failure isolation is per database and per
+    /// capture.
     /// </summary>
     private static async Task<AttentionEnsureFault?> EnsureDatabaseScopedAsync(
         ServerRuntime server, DarlingCollectorRunner runner, ILogger? logger, bool attentionEnabled, CaptureEnsureOutcome? outcome,
@@ -716,9 +696,9 @@ public static class DarlingXeSessions
     }
 
     /// <summary>
-    /// #6893: how one capture's create went across the monitored databases. A session that exists in no database the collector would
-    /// read is a fault for the run (PERMISSIONS when every refusal was a denial, otherwise SESSION_MISSING with the first refusal's
-    /// message). A session missing from only some is a partial note on the run, in the wording every other partial loss uses.
+    /// #6893: how one capture's create went across the monitored databases. A session in no database the collector would read
+    /// is a fault for the run (PERMISSIONS when every refusal was a denial, otherwise SESSION_MISSING with the first refusal's
+    /// message). A session missing from only some is a partial note on the run.
     /// </summary>
     private sealed class CaptureTally
     {
@@ -915,11 +895,10 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// The client-timeout session (#5640), server-scoped, through the shared builder (<see cref="AlwaysOnXeSessions.BuildAttentionServerCreateSql"/>):
-    /// start it when it exists but is not running, create and start it when it does not exist, and replace it when a session of
-    /// that name has another definition (L4). Gated on the attention collector being enabled for the server by the caller
-    /// (<see cref="EnsureAllAsync"/>): the session captures statement text, so it is not brought back for a server that does not
-    /// read it. Turning the collector on again ensures it at the next sweep.
+    /// The client-timeout session (#5640), server-scoped, through <see cref="AlwaysOnXeSessions.BuildAttentionServerCreateSql"/>:
+    /// start it when stopped, create and start it when absent, and replace it when a session of that name has another
+    /// definition. The caller gates it on the attention collector being enabled (<see cref="EnsureAllAsync"/>), because the
+    /// session captures statement text.
     /// </summary>
     /// <returns>True when it started a stopped session or created one (#8528); false when the session was running, or was left with another definition.</returns>
     private static async Task<bool> EnsureAttentionOnPremAsync(SqlConnection connection, ServerRuntime server, string sessionName, ILogger? logger, CancellationToken cancellationToken)
@@ -991,39 +970,24 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// Reconciles the OPT-IN long-query completion XE session (#1496) to the collector's enabled flag —
-    /// Erik's dedicated switch, default OFF. ENABLED: create/start the session (server-scoped on
-    /// on-prem/MI/RDS; database-scoped in every monitored database on Azure SQL DB, #1535). DISABLED:
-    /// DROP the session on the monitored server(s) — the server-side session is the actual busy-server
-    /// cost, so merely skipping collection is not enough. Unlike <see cref="EnsureAllAsync"/> (which is
-    /// unconditional create-only, run once per connect), this is called from the per-server sweep and
-    /// its lifecycle FOLLOWS the flag both ways; the DarlingWorker state-tracks the last-applied value so
-    /// this only opens a connection when the desired state actually changes. Failures propagate to the
-    /// caller (the worker logs + leaves the applied state unchanged so the next sweep retries).
+    /// Reconciles the opt-in long-query completion XE session (#1496) to the collector's enabled flag, default off. Enabled:
+    /// create and start it (server-scoped on on-prem, MI and RDS, database-scoped in every monitored database on Azure SQL DB,
+    /// #1535). Disabled: drop it, because the session is the busy-server cost and skipping collection is not enough. Unlike
+    /// <see cref="EnsureAllAsync"/>, the lifecycle follows the flag both ways, and the worker opens a connection only when the
+    /// desired state changes. Failures propagate to the worker, which leaves the applied state unchanged so the next sweep retries.
     ///
-    /// <para><b>Returns the run-record note the reconcile owes the collector (#3754), or null.</b> On Azure
-    /// SQL DB the session is per database, so "reconciled" has a middle state a server-scoped session
-    /// cannot have: created in SOME monitored databases and refused in others. Before #3754 the Azure arm
-    /// caught every per-database failure, logged it, and returned as if it had succeeded — so the worker
-    /// latched the state as applied and never retried, and the collector's run then read the databases
-    /// whose session did not exist, found nothing (the tolerant ring-buffer read returns zero rows for an
-    /// absent session, by design), and recorded SUCCESS. On the issue's server that was EVERY database,
-    /// every sweep: the CREATE was rejected in each one and <c>get_collection_health</c> reported the
-    /// collector HEALTHY. Now: every database refused THROWS the first failure, exactly as the
-    /// server-scoped arm has always thrown its one CREATE failure and as the runners' per-database loops
-    /// throw when all databases fail (#2623), so the worker does not latch and the run is classified
-    /// <c>SESSION_MISSING</c>; some databases refused returns the #2623 partial note naming them, which the
-    /// worker merges onto the run's row. Null is the clean reconcile, and the disabled (DROP) arm's answer.
-    /// A drop failure is not a capture outage, so it is not scored; on Azure SQL DB it throws
-    /// <see cref="LongQueryTraceDropException"/> after every database was tried, and on every other engine the drop of the
-    /// server's session throws it too, and the worker retries it with a cap, as Lite does.</para>
-    /// <para><paramref name="pass"/>: which part runs (<see cref="LongQueryTracePass"/>). It changes only the Azure
-    /// SQL DB arm, because the server-scoped arm has no drop while enabled.</para>
-    /// <para><paramref name="createFailureWarned"/>: a create that already logged its failure at Warning (#4964). The
-    /// Azure arm then logs the create side's failures at Debug, so a create that fails on every sweep warns once.</para>
+    /// <para>Returns the run-record note the reconcile owes the collector (#3754), or null. On Azure SQL DB the session is per
+    /// database, so a create can succeed in some databases and be refused in others. When every database refuses, the first
+    /// failure is thrown so the worker does not latch the state and the run is classified <c>SESSION_MISSING</c>. When some
+    /// refuse, the #2623 partial note names them. Null is a clean reconcile and the disabled arm's answer. A drop failure is not
+    /// a capture outage and is not scored. On Azure it throws <see cref="LongQueryTraceDropException"/> after every database
+    /// was tried, and on other engines the drop throws it too, and the worker retries with a cap.</para>
+    /// <para><paramref name="pass"/>: which part runs (<see cref="LongQueryTracePass"/>). It changes only the Azure arm.</para>
+    /// <para><paramref name="createFailureWarned"/>: a create that already logged its failure at Warning (#4964). The Azure arm
+    /// then logs the create side's failures at Debug.</para>
     /// <para><paramref name="instanceGuard"/>: for a server's own session (every engine but Azure SQL Database), says whether
-    /// another registration of this install keeps the trace on the same instance (#4961). It is called only when the trace is
-    /// off and the drop is about to run, and a positive match leaves the session in place. Null means no registration keeps it.</para>
+    /// another registration of this install keeps the trace on the same instance (#4961). A match leaves the session in place.
+    /// Null means no registration keeps it.</para>
     /// <para><paramref name="outcome"/>: what the reconcile leaves for the worker beyond the note
     /// (<see cref="LongQueryTraceReconcileOutcome"/>, #4961). Null when the caller reads none.</para>
     /// </summary>
@@ -1135,9 +1099,8 @@ WHERE ses.name = @session_name;", connection))
         new SqlConnectionStringBuilder(connectionString).ApplicationIntent == ApplicationIntent.ReadOnly;
 
     /// <summary>
-    /// The registration's own connection string with the read-only intent forced off (#4961): the connection a session's
-    /// definition is created and dropped over. A session cannot be created or dropped over a read-only connection, and a
-    /// definition made on the primary replicates to the replicas.
+    /// The registration's own connection string with the read-only intent forced off (#4961). A session cannot be created or
+    /// dropped over a read-only connection, and a definition made on the primary replicates to the replicas.
     /// </summary>
     internal static string WithoutReadOnlyIntent(string connectionString)
     {
@@ -1147,11 +1110,9 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// The steps one Azure SQL Database database's drop takes for a registration, in order, with the connection string each
-    /// one opens (#4961). A session that runs on a read-only replica is stopped over a connection to that replica, and only
-    /// then dropped over a connection to the primary: so a registration with read-only intent stops it over its own
-    /// connection and drops it over one without the intent, and every other registration drops it once over its own. Pure,
-    /// so the production drop and the test seam read the same plan.
+    /// The steps one Azure SQL Database database's drop takes for a registration, in order, with the connection string each one
+    /// opens (#4961). A session that runs on a read-only replica is stopped over a connection to that replica, then dropped over
+    /// one to the primary. Pure, so the production drop and the test seam read the same plan.
     /// </summary>
     internal static IReadOnlyList<(LongQueryTraceStep Step, string ConnectionString)> LongQueryTraceDropStepsFor(string ownConnectionString)
     {
@@ -1193,9 +1154,9 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// The messages of the SQL errors a failure carries, in the order the server sent them: its own and those of the exceptions it
+    /// The messages of the SQL errors a failure carries, in the order the server sent them, including those of the exceptions it
     /// wraps. A SqlException's Message joins them with line breaks, so the blocked process threshold refusal line names each one
-    /// from here (#9818). The shared project has no SqlClient, so each app reads them off its own exception.
+    /// from here (#9818). The shared project has no SqlClient.
     /// </summary>
     internal static List<string> ErrorMessagesOf(Exception? ex)
     {
@@ -1219,20 +1180,16 @@ WHERE ses.name = @session_name;", connection))
         LongQueryTraceDatabases.IsEventSessionNotVisible(ErrorNumbersOf(ex));
 
     /// <summary>
-    /// The Azure SQL Database create for a registration with read-only intent in one database (#4961). Over its own
-    /// connection, one batch reads whether the definition is visible on its replica, whether the session runs there, and the
-    /// legacy probe. The definition is created over a connection without the intent only when the replica shows none: a
-    /// session cannot be created on a read-only replica, and the definition replicates from the primary. The session is
-    /// started over the registration's own connection when it does not run there, because run state is per replica. So a
-    /// cycle where the definition exists and the session runs opens only the registration's own connection. A test replaces
-    /// each step's open and work, and what the check reads (<see cref="DarlingCollectorRunner.LongQueryTraceReplicaStateForTests"/>).
-    /// <para>The replica may not show the primary's definition yet, one this cycle created or one already there (#8146: the
-    /// recreate's, before its follow-up create pass). A start it then refuses with
-    /// <see cref="LongQueryTraceDatabases.EventSessionNotVisibleErrorNumber"/> is logged at Debug and records no fault: the
-    /// next sweep checks again and starts the session. That grace lasts <see cref="LongQueryTraceDatabases.RetryInterval"/> from
-    /// the first such refusal (<see cref="DarlingCollectorRunner.LongQueryStartRefusalWithinGrace"/>); after it the refusal is a
-    /// failure, and a start that succeeds or a replica that shows the definition ends it. Any other refusal, and the same
-    /// refusal after a definition the replica already showed, is a failure like any other.</para>
+    /// The Azure SQL Database create for a registration with read-only intent in one database (#4961). Over its own connection,
+    /// one batch reads whether the definition is visible on its replica, whether the session runs there, and the legacy probe.
+    /// The definition is created over a connection without the intent only when the replica shows none, because the definition
+    /// replicates from the primary. The session is started over the registration's own connection when it does not run there,
+    /// because run state is per replica.
+    /// <para>The replica may not show the primary's definition yet (#8146). A start it refuses with
+    /// <see cref="LongQueryTraceDatabases.EventSessionNotVisibleErrorNumber"/> is logged at Debug and records no fault for
+    /// <see cref="LongQueryTraceDatabases.RetryInterval"/> from the first such refusal
+    /// (<see cref="DarlingCollectorRunner.LongQueryStartRefusalWithinGrace"/>). After that, or after a definition the replica
+    /// already showed, it is a failure.</para>
     /// </summary>
     /// <returns>True when that start was refused and left for the next sweep.</returns>
     private static async Task<bool> EnsureLongQueryCompletionsReadOnlyIntentAsync(
@@ -1378,9 +1335,9 @@ SELECT /* PerformanceMonitorDarling */
     }
 
     /// <summary>
-    /// A test's stand-in for one create or start statement of the Azure per-database ensure: the step handed to
-    /// <see cref="DarlingCollectorRunner.LongQueryTraceStepOverrideForTests"/> with the connection string it would open. Its
-    /// failure is marked like the statement's (<see cref="MarkLongQueryAzureFailure"/>).
+    /// A test's stand-in for one create or start statement of the Azure per-database ensure
+    /// (<see cref="DarlingCollectorRunner.LongQueryTraceStepOverrideForTests"/>). Its failure is marked like the statement's
+    /// (<see cref="MarkLongQueryAzureFailure"/>).
     /// </summary>
     private static async Task RunLongQueryTraceStepAsync(
         Func<ServerRuntime, string, string, LongQueryTraceStep, string, CancellationToken, Task> step,
@@ -1462,11 +1419,10 @@ END;", connection);
     }
 
     /// <summary>
-    /// #4961: marks the failure of one create or start of the long-query session in an Azure SQL Database, so the failure line,
-    /// the all-refused rethrow's message and the fault the run records carry the caps sentence
-    /// (<see cref="AlwaysOnXeSessions.AzureCapsSentence"/>), as the deadlock and blocked-process sessions' do. The engine's
-    /// "already there" is no failure, and a read-only database's refusal says its own reason, so neither is marked. Called only
-    /// on the Azure SQL Database arm: no cap limits the server-scoped session of any other engine.
+    /// #4961: marks the failure of one create or start of the long-query session in an Azure SQL Database so it carries the caps
+    /// sentence (<see cref="AlwaysOnXeSessions.AzureCapsSentence"/>), as the deadlock and blocked-process sessions' do. "Already
+    /// there" is no failure, and a read-only database's refusal says its own reason, so neither is marked. No cap limits the
+    /// server-scoped session of any other engine.
     /// </summary>
     private static void MarkLongQueryAzureFailure(Exception ex)
     {
@@ -1493,10 +1449,9 @@ END;", connection);
     }
 
     /// <summary>
-    /// Drops the server-scoped long-query session, on every engine but Azure SQL Database. A failure, the connection's
-    /// included, throws <see cref="LongQueryTraceDropException"/> (<see cref="LongQueryTraceDropException.ForServer"/>) like
-    /// the Azure arm's drops do, so the worker's cap applies to it (#4964). Left as it was, it reached the worker's general
-    /// catch, which warns on every sweep with no end while the trace is off.
+    /// Drops the server-scoped long-query session, on every engine but Azure SQL Database. A failure, the connection's included,
+    /// throws <see cref="LongQueryTraceDropException"/> (<see cref="LongQueryTraceDropException.ForServer"/>) so the worker's
+    /// cap applies (#4964).
     /// </summary>
     private static async Task DropLongQueryCompletionsOnServerAsync(ServerRuntime server, DarlingCollectorRunner runner, string sessionName, CancellationToken cancellationToken)
     {
@@ -1594,24 +1549,19 @@ SELECT /* PerformanceMonitorDarling */
 
     /// <summary>
     /// The Azure SQL DB arm: one database-scoped session per monitored database, in the databases
-    /// <see cref="LongQueryTraceDatabases.Plan"/> names (shared with Lite). ENABLED: created in each monitored
-    /// database, then dropped from each listed database outside that set. DISABLED: dropped from every listed
-    /// database, exclusions and scope included. Neither touches a database monitored as its own server, and neither
-    /// drops the session from a database where another registration of the server keeps it
-    /// (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>). Returns the #2623 partial note when the ENABLE was refused in some databases, throws the first failure
-    /// when it was refused in all of them, and returns null otherwise — see
-    /// <see cref="ReconcileLongQueryCompletionsAsync"/> for why the middle state exists only here and what each
-    /// answer makes the worker do (#3754). A failed listing throws too. A failed drop throws
-    /// <see cref="LongQueryTraceDropException"/> after every database was tried, carrying the partial note, so
-    /// the worker retries it up to <see cref="LongQueryTraceDatabases.DropAttemptCap"/> times in a row, then once an
-    /// hour. A <see cref="LongQueryTracePass.CreateOnly"/> pass stops after the create side.
-    /// <para>The create side has no cap on its attempts, on purpose. Its listing failure rethrows as it is, so the worker
-    /// leaves the trace unapplied and a login that cannot read master on a logical server retries the create on every
-    /// sweep: the fault is recorded again, and the run reads <c>SESSION_MISSING</c>. The CREATE path where every database
-    /// refuses has the same cadence. What is capped is the log: the first failed pass logs its lines at Warning, and the
-    /// passes after it log them at Debug (<paramref name="createFailureWarned"/>, #4964) until a create succeeds or the
-    /// server reconnects. The drop side has its own cap, because its failures, the listing included, arrive as
-    /// <see cref="LongQueryTraceDropException"/>.</para>
+    /// <see cref="LongQueryTraceDatabases.Plan"/> names (shared with Lite). Enabled: created in each monitored database, then
+    /// dropped from each listed database outside that set. Disabled: dropped from every listed database. Neither touches a
+    /// database monitored as its own server or one where another registration keeps the session
+    /// (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>). Returns the #2623 partial note when the create was refused in some
+    /// databases, throws the first failure when refused in all, and returns null otherwise (#3754, see
+    /// <see cref="ReconcileLongQueryCompletionsAsync"/>). A failed listing throws too. A failed drop throws
+    /// <see cref="LongQueryTraceDropException"/> after every database was tried, and the worker retries up to
+    /// <see cref="LongQueryTraceDatabases.DropAttemptCap"/> times in a row, then hourly. A
+    /// <see cref="LongQueryTracePass.CreateOnly"/> pass stops after the create side.
+    /// <para>The create side has no attempt cap on purpose: its listing failure rethrows, so a login that cannot read master on
+    /// a logical server retries on every sweep and the run reads <c>SESSION_MISSING</c>. Only the log is capped: the first failed
+    /// pass logs at Warning and later ones at Debug (<paramref name="createFailureWarned"/>, #4964) until a create succeeds or
+    /// the server reconnects.</para>
     /// </summary>
     private static async Task<string?> ReconcileLongQueryCompletionsAzureAsync(
         ServerRuntime server,
@@ -1874,9 +1824,8 @@ SELECT /* PerformanceMonitorDarling */
     }
 
     /// <summary>
-    /// Drops the session in each database, tries every one, and logs a warning that names each database where the
-    /// drop failed (<see cref="LongQueryTraceDatabases.DropEachAsync"/>). The hourly attempt after the cap logs it at
-    /// Debug instead.
+    /// Drops the session in each database, tries every one, and logs a warning naming each database where the drop failed
+    /// (<see cref="LongQueryTraceDatabases.DropEachAsync"/>). The hourly attempt after the cap logs at Debug.
     /// </summary>
     private static Task DropLongQueryTraceInEachAsync(ServerRuntime server, DarlingCollectorRunner runner, string sessionName, IReadOnlyList<string> databases, string? createNote, bool afterTheCap, ILogger? logger, CancellationToken cancellationToken) =>
         LongQueryTraceDatabases.DropEachAsync(
@@ -1997,9 +1946,9 @@ END;", connection);
     }
 
     /// <summary>
-    /// Ensures the server-scoped session, on every engine but Azure SQL Database: creates it when it is missing (with
-    /// <see cref="DarlingCollectorRunner.RingBufferMaxEvents"/>) and starts it when it is stopped. The reconcile's create and
-    /// the #8146 recreate both run it.
+    /// Ensures the server-scoped session, on every engine but Azure SQL Database: creates it when missing (with
+    /// <see cref="DarlingCollectorRunner.RingBufferMaxEvents"/>) and starts it when stopped. The reconcile and the #8146
+    /// recreate both run it.
     /// </summary>
     private static async Task EnsureLongQueryCompletionsOnServerAsync(ServerRuntime server, DarlingCollectorRunner runner, string sessionName, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -2029,9 +1978,8 @@ END;", connection);
 
     /// <summary>
     /// Ensures the session in one Azure SQL Database database. Returns true when, for a registration with read-only intent, the
-    /// primary holds the definition and the replica, which does not show it yet, refused the start within the grace window
-    /// (<see cref="LongQueryTraceReconcileOutcome.StartPending"/>). The
-    /// reconcile's per-database create and the #8146 recreate both run it.
+    /// replica refused the start within the grace window (<see cref="LongQueryTraceReconcileOutcome.StartPending"/>). The
+    /// reconcile and the #8146 recreate both run it.
     /// </summary>
     private static async Task<bool> EnsureLongQueryCompletionsInDatabaseAsync(
         ServerRuntime server, DarlingCollectorRunner runner, string databaseName, string sessionName, ILogger? logger, CancellationToken cancellationToken)
@@ -2082,22 +2030,17 @@ END;", connection);
     /// <summary>
     /// #8146: recreates this install's own long-query session where the run's read found its <c>max_events_limit</c> below
     /// <see cref="DarlingCollectorRunner.RingBufferMaxEvents"/> (<see cref="CollectorContext.SessionRecreates"/>). The runner
-    /// calls it after the run's rows and state are stored, so the events the session held are kept. The drop and the create
-    /// are the reconcile's own: the server's session on every engine but Azure SQL Database, the database's session there
-    /// (stopped on its replica first for a registration with read-only intent), then the create with the setting and the
-    /// start. Only the own long-query session is named here; the shared deadlock and blocked-process sessions are never
-    /// dropped or altered.
+    /// calls it after the run's rows and state are stored, so the events the session held are kept. The shared deadlock and
+    /// blocked-process sessions are never dropped or altered.
     ///
     /// <para>On Azure SQL Database only a database on the long-query create list is recreated
-    /// (<see cref="LongQuerySessionRecreate.IsOnCreateList"/>): an older own session in a database left off the list is left
-    /// alone.</para>
+    /// (<see cref="LongQuerySessionRecreate.IsOnCreateList"/>).</para>
     ///
     /// <para>A completed attempt is final for its server, database and setting value for the life of the process, so an engine
-    /// that refuses or ignores the option is not recreated again; a failed one is tried again after an hour
-    /// (<see cref="LongQuerySessionRecreateThrottle"/>). A failure is logged at Warning and never fails the run: the session is
-    /// either still there as it was, or missing. A failure, and a start the replica refused, ask the worker for its create pass
-    /// (<see cref="LongQueryTracePass.CreateOnly"/>) on the next collection sweep (<see cref="DarlingCollectorRunner.RequestLongQueryCreatePass"/>),
-    /// which creates a missing session with the setting and starts a stopped one, instead of leaving it to the hourly pass.</para>
+    /// that refuses or ignores the option is not retried. A failed one is tried again after an hour
+    /// (<see cref="LongQuerySessionRecreateThrottle"/>). A failure is logged at Warning and never fails the run. A failure, and
+    /// a start the replica refused, request the worker's create pass (<see cref="LongQueryTracePass.CreateOnly"/>) on the next
+    /// sweep (<see cref="DarlingCollectorRunner.RequestLongQueryCreatePass"/>).</para>
     /// </summary>
     internal static async Task RecreateLongQuerySessionsBelowSettingAsync(
         ServerRuntime server, DarlingCollectorRunner runner, IReadOnlyList<LongQuerySessionRecreateRequest> requests, ILogger? logger, CancellationToken cancellationToken)
@@ -2187,10 +2130,9 @@ END;", connection);
     }
 
     /// <summary>
-    /// True when every error is a benign "the session is already there" extended-events error:
-    /// 25631 (already exists) or 25705 (already started) — on Azure SQL DB the XE existence
-    /// catalogs are visibility-scoped per principal, so CREATE/START can report these even when
-    /// the pre-check came back empty; they confirm the session is up (#1251, verbatim from Lite).
+    /// True when every error is a benign "already there" extended-events error: 25631 (already exists) or 25705 (already
+    /// started). On Azure SQL DB the XE catalogs are visibility-scoped per principal, so CREATE or START can report these even
+    /// when the pre-check came back empty (#1251).
     /// </summary>
     internal static bool IsBenignXeSessionAlreadyPresent(SqlException ex)
     {
@@ -2212,11 +2154,11 @@ END;", connection);
 }
 
 /// <summary>
-/// What one long-query reconcile leaves for the worker beyond its note (<see cref="DarlingXeSessions.ReconcileLongQueryCompletionsAsync"/>, #4961).
-/// <see cref="StartPending"/> is set when, for a registration with read-only intent, the primary holds the session's definition
-/// (this reconcile created it, or it was already there) and the replica refused the start because it does not show it yet,
-/// within an hour of the first such refusal (#8146). The worker then leaves its latch where it was, so the next sweep tries
-/// again instead of waiting for the hourly create pass.
+/// What one long-query reconcile leaves for the worker beyond its note
+/// (<see cref="DarlingXeSessions.ReconcileLongQueryCompletionsAsync"/>, #4961). <see cref="StartPending"/> is set when, for
+/// a registration with read-only intent, the replica refused the start because it does not show the primary's definition
+/// yet, within an hour of the first such refusal (#8146). The worker then leaves its latch where it was, so the next sweep
+/// tries again.
 /// </summary>
 public sealed class LongQueryTraceReconcileOutcome
 {
