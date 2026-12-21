@@ -18,35 +18,26 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The "View Cached Plan" surfaces (headless-plan live-plan wave): the piece Darling's stored-plan-only viewer
-/// had to drop when it lost Lite's direct SqlClient path. The viewer never touches SQL Server, but the SERVICE
-/// holds a live runtime connection to every monitored server, so these hand a handle to the service over the
-/// Stage-2 command channel (<see cref="ViewerDataService.FetchLivePlanAsync"/> → a <c>fetch_plan</c> command)
-/// and display the plan the service reads back from the target's live plan cache in the SAME
-/// <see cref="OpenPlanTab"/> host the stored plans use. Two keys, matching what the store rows carry:
+/// The "View Cached Plan" surfaces. The SERVICE holds the live connection to the monitored server, so these hand a handle
+/// to it over the command channel (<see cref="ViewerDataService.FetchLivePlanAsync"/>, a <c>fetch_plan</c> command) and open
+/// the plan it reads from the live plan cache in <see cref="OpenPlanTab"/>. Two keys:
 /// <list type="bullet">
-///   <item>the query / procedure grids' <c>plan_handle</c> — the currently-cached plan for a row, DISTINCT from
-///   the (possibly older) plan the collector stored;</item>
-///   <item>a deadlock-graph process's or a blocked-process-report frame's <c>sql_handle</c> + statement offsets
-///   — this is what lets a user open the plan for ANY process in the graph (the deadlocker, a blocker), not
-///   just the one best-effort victim plan the collector happened to stash.</item>
+///   <item>the query / procedure grids' <c>plan_handle</c>, the plan currently cached, which can differ from the stored one;</item>
+///   <item>a deadlock-graph process's or blocked-process-report frame's <c>sql_handle</c> + statement offsets, which opens the
+///   plan for any process in the graph and not just the stored victim plan.</item>
 /// </list>
 ///
-/// <para>Each fetch enqueues a command, which is a config write, so a read-only <c>viewer</c> seat cannot do it
-/// (consistent with Pause / Snapshot) — the handlers short-circuit with an explanation, and the enqueue's
-/// <see cref="ViewerReadOnlyException"/> is the belt-and-braces backstop. A spinner ("Fetching live plan…") runs
-/// in the Plan Viewer while the command is polled; the loading overlay's Cancel button cancels the poll. The
-/// "get the ACTUAL plan by re-executing the query" (SET STATISTICS XML) variant is deliberately NOT here — it
-/// has side effects and belongs behind Apply Fix's informed-consent gate.</para>
+/// <para>Each fetch enqueues a command, which is a config write, so a read-only <c>viewer</c> seat is refused, with
+/// <see cref="ViewerReadOnlyException"/> as the backstop. The ACTUAL plan (re-executing the query with SET STATISTICS XML) is
+/// not offered here because it has side effects and belongs behind Apply Fix's informed-consent gate.</para>
 /// </summary>
 public partial class ViewerServerTab
 {
     // ── Query / Procedure grids: fetch the currently-cached plan by plan_handle ──
 
     /// <summary>
-    /// "View Cached Plan" on a Top Queries / Top Procedures row — fetches the plan CURRENTLY in the server's plan
-    /// cache by the row's plan_handle (distinct from the collector's stored plan, which "View Plan" opens). Gated
-    /// in XAML on the row's <c>HasLivePlanHandle</c>, so it only fires for a row that carries a plan_handle.
+    /// "View Cached Plan" on a Top Queries / Top Procedures row: fetches the plan CURRENTLY in the plan cache by plan_handle.
+    /// Gated in XAML on the row's <c>HasLivePlanHandle</c>.
     /// </summary>
     private async void FetchLiveQueryPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -84,10 +75,8 @@ public partial class ViewerServerTab
     // ── Deadlock grid: fetch the live plan for THIS process (any process in the graph) by its sql_handle ──
 
     /// <summary>
-    /// "View Cached Plan (This Process)" on a deadlock row — fetches the live plan for the RIGHT-CLICKED process
-    /// (victim OR deadlocker) by the sql_handle in its deadlock-graph executionStack, closing Lite's "any
-    /// process, not just the stored victim" gap. Tries the process-level handle then each frame top-down (Lite's
-    /// order), first cached plan wins.
+    /// "View Cached Plan (This Process)" on a deadlock row: fetches the live plan for the right-clicked process by the
+    /// sql_handle in its executionStack. Tries the process-level handle then each frame top-down, first cached plan wins.
     /// </summary>
     private async void FetchDeadlockProcessLivePlan_Click(object sender, RoutedEventArgs e)
     {
@@ -126,10 +115,8 @@ public partial class ViewerServerTab
         => await FetchBlockedProcessLivePlanAsync(sender, blockingSide: true);
 
     /// <summary>
-    /// "View Blocked/Blocking Cached Plan" on a blocked-process-report row — fetches the live plan for the blocked
-    /// or blocking process by the sql_handle in its executionStack frames. Gated in XAML on the row's
-    /// <c>HasReportXml</c>, so a DMV-snapshot fallback row (no report XML → no sql_handle) shows the items
-    /// disabled rather than shown-and-empty.
+    /// "View Blocked/Blocking Cached Plan" on a blocked-process-report row: fetches the live plan by the sql_handle in its
+    /// executionStack frames. Gated in XAML on the row's <c>HasReportXml</c>, because a DMV-snapshot fallback row has no sql_handle.
     /// </summary>
     private async Task FetchBlockedProcessLivePlanAsync(object sender, bool blockingSide)
     {
@@ -154,9 +141,8 @@ public partial class ViewerServerTab
     // ── Shared fetch/display flow ──
 
     /// <summary>
-    /// Fetches ONE plan by plan_handle and opens it. Gates read-only, shows the "Fetching live plan…" spinner,
-    /// polls the command (cancelable via the overlay's Cancel button), and either opens the plan or shows the
-    /// service's not-in-cache / failure / timeout message.
+    /// Fetches ONE plan by plan_handle and opens it, or shows the service's not-in-cache, failure or timeout message.
+    /// The poll is cancelable from the overlay's Cancel button.
     /// </summary>
     private async Task FetchAndOpenLivePlanAsync(string argsJson, string label, string? queryText)
     {
@@ -194,10 +180,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Fetches by sql_handle across a process's candidate frames (process-level handle, then executionStack
-    /// frames top-down), opening the FIRST that is still cached — mirroring Lite's per-frame walk, but each
-    /// frame is one <c>fetch_plan</c> command round-trip. A "not connected" hard failure stops the walk; an
-    /// evicted frame moves on to the next.
+    /// Fetches by sql_handle across a process's candidate frames (process-level handle, then executionStack frames top-down)
+    /// and opens the FIRST that is still cached. Each frame is one <c>fetch_plan</c> round trip. A "not connected" hard failure
+    /// stops the walk, and an evicted frame moves on to the next.
     /// </summary>
     private async Task FetchAndOpenBySqlHandleFramesAsync(
         IReadOnlyList<(string SqlHandle, int StmtStart, int StmtEnd)> frames,
@@ -287,8 +272,7 @@ public partial class ViewerServerTab
             "dynamic SQL or a system context: SQL Server records a zero handle there and the plan can't be recovered.");
 
     /// <summary>
-    /// True (and shows an explanation) when the current seat is read-only: fetching a live plan enqueues a
-    /// command, which a read-only <c>viewer</c> seat cannot do (same rule as Pause / per-server toggles).
+    /// True (and shows an explanation) when the seat is read-only, because fetching a live plan enqueues a command.
     /// <paramref name="force"/> shows the message even if IsReadOnly went stale (the enqueue already threw).
     /// </summary>
     private bool BlockedByReadOnlySeat(bool force = false)

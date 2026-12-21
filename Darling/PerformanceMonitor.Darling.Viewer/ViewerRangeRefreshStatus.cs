@@ -11,13 +11,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #8549: what the status bar says between a pick in the toolbar's time range picker and the data of the picked range landing.
-/// The picker names the new range the moment it is picked, but a slow tab (Query Store by Duration over 30 days read for half a
-/// minute) keeps showing the old range's grid and slicer until its read returns. Worse, a pick made while an earlier refresh was
-/// still reading is only queued (<c>_refreshRequested</c>): the in-flight load finished the OLD window, painted it and stamped
-/// "refreshed", and the picked window's own read began after that. So the header read "Past 30 days" over a 24 hour grid with a
-/// fresh "refreshed" stamp. The status now says the picked range is loading from the pick on, and a load that has another
-/// refresh queued behind it does not stamp itself as refreshed.
+/// #8549: the status bar text between a time range pick and the picked range's data landing. A pick made during a
+/// refresh is only queued (<c>_refreshRequested</c>), so the in-flight load paints the old window. The status says the
+/// picked range is loading, and a load with another refresh queued behind it does not stamp itself "refreshed".
 /// </summary>
 public static class ViewerRangeRefreshStatus
 {

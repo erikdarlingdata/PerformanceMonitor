@@ -19,17 +19,13 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries → Active Queries sub-tab (W1f-2): the <c>ActiveQueriesSlicer</c> + <c>QuerySnapshotsGrid</c>
-/// of captured running-query snapshots, copied from Lite's <c>ServerTab</c> (Slicers / Grids / Refresh
-/// partials) with reads rewired to <see cref="ViewerDataService"/> Postgres. The grid loads every stored
-/// snapshot over the toolbar's settable window (newest first); dragging the slicer re-reads the grid over the
-/// selection, and sorting the grid re-labels the slicer's aggregate curve (Lite's <c>QuerySnapshotsGrid_Sorting</c>).
-/// Two deliberate deviations from Lite:
-///   (1) The "Latest Snapshot" button (Lite's "Live Snapshot") no longer queries the monitored server —
-///       per Erik's decision the viewer reads only stored data, so it re-reads the newest persisted
-///       snapshot batch (<see cref="ViewerDataService.GetLatestQuerySnapshotBatchAsync"/>).
-///   (2) The Estimated / Actual plan buttons open the stored plan through the <see cref="OpenPlanTab"/>
-///       partial hook (the plan-host wave supplies the body) rather than Lite's save-to-file.
+/// The Queries Active Queries sub-tab: <c>ActiveQueriesSlicer</c> and <c>QuerySnapshotsGrid</c> of captured running-query
+/// snapshots, copied from Lite's <c>ServerTab</c> with reads on <see cref="ViewerDataService"/>. The grid loads every stored
+/// snapshot over the toolbar window (newest first). Dragging the slicer re-reads the grid over the selection, and sorting
+/// re-labels the slicer's curve. Two deviations from Lite:
+///   (1) "Latest Snapshot" does not query the monitored server, the viewer reads only stored data, so it re-reads the newest
+///       batch (<see cref="ViewerDataService.GetLatestQuerySnapshotBatchAsync"/>).
+///   (2) Estimated and Actual plan buttons open the stored plan through <see cref="OpenPlanTab"/> rather than save to file.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -173,12 +169,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// "Latest Snapshot" button (Stage 3b) — asks the Darling service to CAPTURE a fresh snapshot NOW via a
-    /// <c>snapshot_now</c> command, then re-reads the newest stored batch to show it. This restores Lite's
-    /// "Live Snapshot" intent (a capture on demand) through the command plane rather than a direct hit on the
-    /// monitored server. <c>snapshot_now</c> runs even while the service is paused (explicit operator intent —
-    /// the service honors it), so the button stays enabled while paused. A read-only seat cannot command the
-    /// service, so it degrades to simply re-reading the most recent stored batch (the pre-3b behavior).
+    /// "Latest Snapshot" button: asks the service to capture a fresh snapshot via a <c>snapshot_now</c> command, then re-reads
+    /// the newest stored batch. <c>snapshot_now</c> runs even while the service is paused (explicit operator intent), so the
+    /// button stays enabled. A read-only seat cannot command the service and only re-reads the latest stored batch.
     /// </summary>
     private async void LatestSnapshot_Click(object sender, RoutedEventArgs e)
     {
@@ -281,12 +274,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// In-row-first / fetch-fallback plan open for one Active-Queries snapshot row (#4239). The live "Current
-    /// Active Queries" grid's rows already carry their plan XML in-row (<see cref="ViewerQuerySnapshotRow.QueryPlan"/>
-    /// / <see cref="ViewerQuerySnapshotRow.LiveQueryPlan"/>, set straight from the live DMV read) — that row
-    /// was never persisted at that exact collection_time, so a keyed store fetch would find nothing for it.
-    /// The stored QuerySnapshotsGrid's rows carry only the has-plan flags, so those fetch on demand by the
-    /// row's natural key. Mirrors <see cref="ViewPlan_Click"/>'s loading-overlay / cancellation pattern.
+    /// Plan open for one Active Queries snapshot row (#4239): in-row first, store fetch as fallback. Live grid rows carry
+    /// plan XML in-row (<see cref="ViewerQuerySnapshotRow.QueryPlan"/>, <see cref="ViewerQuerySnapshotRow.LiveQueryPlan"/>)
+    /// and were never persisted at that collection_time, so a keyed fetch finds nothing. Stored grid rows carry only
+    /// has-plan flags and fetch by natural key. Follows <see cref="ViewPlan_Click"/>'s overlay and cancellation pattern.
     /// </summary>
     private async Task OpenSnapshotPlanAsync(bool live, ViewerQuerySnapshotRow row)
     {
@@ -330,15 +321,11 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Deep-link entry from the aggregate Recommendations tab's "Open in Active Queries" button: navigate
-    /// this (possibly freshly-opened) server tab straight to Active Queries scoped to a finding's window.
-    /// The shell opens/focuses the tab first (its existing per-server-tab path); this then points the
-    /// process-wide time helper at THIS server's clock (so the grid/indicator render in the tab's own
-    /// time), sets a one-shot window <see cref="_pendingActiveQueriesWindow">shield</see> so the concurrent
-    /// tab-activation refresh loads the SAME narrow window (race-free — see the field comment), builds the
-    /// indicator, then reuses the shared <see cref="NavigateToActiveQueriesForWindowAsync"/> the within-tab
-    /// drills use. The raw UTC window comes from the card (the finding's own range, or #1409's ±30-minute
-    /// band around a degenerate point).
+    /// Deep link from the Recommendations tab's "Open in Active Queries": navigates this server tab to Active Queries scoped to
+    /// a finding's window. Points the process-wide time helper at this server's clock, sets a one-shot
+    /// <see cref="_pendingActiveQueriesWindow">shield</see> so the concurrent tab-activation refresh loads the same narrow
+    /// window, builds the indicator, then reuses <see cref="NavigateToActiveQueriesForWindowAsync"/>. The UTC window is the
+    /// finding's range, or #1409's 30-minute band either side of a point.
     /// </summary>
     internal async Task DeepLinkToActiveQueriesAsync(DateTime fromUtc, DateTime toUtc)
     {
@@ -353,12 +340,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Switches to the Active Queries sub-tab and loads the grid + slicer for a narrow window — the target
-    /// of the heatmap drill-down. The suppress flag skips the sub-tab auto-refresh so it doesn't clobber
-    /// this filtered read (Lite's SelectActiveQueriesForDrillDown). The slicer window is padded ±1h so the
-    /// hourly buckets still overlap a narrow drill window (Lite's LoadActiveQueriesSlicerAsync padding). The
-    /// "Showing since" banner is set for the drill window too, as every other read of this grid sets it for the
-    /// window it draws (#4953); left alone it would keep describing the last range read.
+    /// Switches to Active Queries and loads the grid and slicer for a narrow window, the heatmap drill-down target. The
+    /// suppress flag skips the sub-tab auto-refresh so it does not clobber this read. The slicer window is padded one hour
+    /// each side so hourly buckets still overlap. The "Showing since" banner is set for the drill window as every read of
+    /// this grid does (#4953).
     /// </summary>
     private async Task NavigateToActiveQueriesForWindowAsync(DateTime fromUtc, DateTime toUtc, string indicator, ViewerLoadTimer? timer = null)
     {

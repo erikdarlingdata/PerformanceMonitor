@@ -13,27 +13,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #4234: TTL memoization for the Wait Stats and Perfmon picker's name-list reads (<c>DistinctWaitTypesSql</c>,
-/// <c>DistinctPerfmonCountersSql</c>), each a full-window <c>DISTINCT</c> that used to run on every 1-minute
-/// auto-refresh (measured 2,079 ms cold for the Perfmon picker over a 7-day window on a production store). A
-/// server's set of collected names barely moves inside its own window, so this caches the list per (server,
-/// window length) for <see cref="Ttl"/> and lets a refresh inside that window reuse it — window LENGTH, not
-/// bounds, because a sliding preset's start/end both move every tick while the length stays constant, and
-/// keying on the moving bounds would never hit.
-///
-/// <para><b>The key is (server, length) alone, but a hit ALSO needs the cached window's END to still be
-/// recent.</b> Keying on length alone let a stale entry answer for a window it never fetched: a user viewing
-/// this week's 7-day range, then switching to a custom 7-day range from last month, got THIS WEEK's list
-/// under last month's window, because both windows share one length-keyed slot. A hit now requires the
-/// cached <see cref="Entry.WindowEndUtc"/> to sit within <see cref="Ttl"/> of the requested end — the same
-/// freshness distance the fetch timestamp already checks, applied to the window itself rather than the wall
-/// clock, and checked BOTH directions (<c>Duration()</c>) since a custom range can move the end either way,
-/// not just forward like a sliding preset's auto-refresh does.</para>
-///
-/// <para><paramref name="nowUtc"/>-style clock parameters throughout are the seam
-/// <see cref="PerformanceMonitor.Darling.Storage.QueryStoreProbeCache"/> already uses: the caller's wall clock
-/// by default, an injected time in a test, so a live test can fast-forward past the TTL without a real
-/// 15-minute sleep.</para>
+/// #4234: TTL cache for the Wait Stats and Perfmon pickers' DISTINCT name lists, keyed by (server, window length).
+/// Length rather than bounds, because a sliding preset moves both bounds every tick. A hit also needs the cached
+/// window's end within <see cref="Ttl"/> of the requested end in either direction, so a custom range of the same
+/// length does not get another window's list. Clock parameters are injectable, as in
+/// <see cref="PerformanceMonitor.Darling.Storage.QueryStoreProbeCache"/>.
 /// </summary>
 internal sealed class ViewerNameListCache
 {

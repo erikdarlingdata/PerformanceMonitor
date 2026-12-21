@@ -20,14 +20,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One point on a selected wait type's trend line, with both picker metrics computed IN SQL: the
-/// per-second wait rate (this interval's <c>delta_wait_time_ms</c> divided by the seconds it accrued
-/// over — the row's stored <c>sample_interval_seconds</c>, or for pre-V127 rows the seconds since the
-/// previous collection via a per-type <c>LAG</c> window; a row whose interval is unknowable is not a
-/// point, #3540) and the average ms per wait (delta wait
-/// time divided by delta waiting tasks). Signal-wait per second rides along for parity with Lite's
-/// row shape though the picker's metric combo exposes only the other two. Copied from Lite's
-/// <c>WaitStatsTrendPoint</c> (LocalDataService.WaitStats.cs).
+/// One point on a selected wait type's trend line. The per-second rate divides this interval's <c>delta_wait_time_ms</c>
+/// by the row's <c>sample_interval_seconds</c>, or for pre-V127 rows by the seconds since the previous collection
+/// (<c>LAG</c> per type). A row whose interval is unknowable is not a point (#3540). Shape matches Lite's <c>WaitStatsTrendPoint</c>.
 /// </summary>
 public sealed record WaitStatsTrendPoint(
     DateTime CollectionTime,
@@ -41,17 +36,11 @@ public sealed partial class ViewerDataService
     private readonly ViewerNameListCache _distinctWaitTypesCache = new();
 
     /// <summary>
-    /// The wait-type picker's population read — Lite's <c>GetDistinctWaitTypesAsync</c> ported to
-    /// Postgres verbatim (runs against the <c>v_wait_stats</c> passthrough view, the Darling-analysis
-    /// convention): every wait_type collected for the server over the window, ranked by total delta
-    /// wait time descending so the picker sees the heaviest types first (the checked-to-top order and
-    /// the "Top Waits" fill both lean on it). Lite's per-user IgnoredWaitTypes exclusion clause is
-    /// deliberately DROPPED — the viewer has no per-user ignore config to share.
-    /// <para>A wait stored under two spellings is one name with its summed total. Four wait names were stored with
-    /// the trailing space <c>sys.dm_os_wait_stats</c> reports before the collector began trimming them (#4884), and a
-    /// store upgraded across that change holds both spellings. The read sums per stored spelling first, the same
-    /// aggregation as before, then merges the spellings on <c>rtrim(wait_type)</c>: one <c>rtrim</c> per group, not
-    /// per row. The picker hands the clean name to <see cref="WaitTrendsSql"/>, which matches both.</para>
+    /// The wait-type picker's population: every wait_type collected over the window, heaviest total delta wait first
+    /// (the picker's checked-to-top order and "Top Waits" fill rely on it). Reads the <c>v_wait_stats</c> view.
+    /// <para>A wait stored under two spellings is one name (#4884): older stores hold a trailing-space spelling.
+    /// The read sums per stored spelling, then merges on <c>rtrim(wait_type)</c> so the <c>rtrim</c> runs once per group.
+    /// <see cref="WaitTrendsSql"/> matches both spellings.</para>
     /// $1 server_id, $2 window start, $3 window end (all naive UTC).
     /// </summary>
     public const string DistinctWaitTypesSql = """
@@ -74,43 +63,18 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Lite's batched <c>GetWaitStatsTrendsByTypesAsync</c> body, ported to Postgres verbatim: the
-    /// per-second trend for ALL selected wait types in ONE query, grouped by type. The <c>LAG</c>
-    /// window is partitioned by wait_type so each type's per-second rate is computed independently,
-    /// and the interval seconds come from the truncate-then-diff epoch idiom already proven
-    /// value-identical between DuckDB and Postgres. The <c>wait_type IN (...)</c> list is built
-    /// dynamically from <c>$4</c> onward (server_id/start/end take <c>$1</c>/<c>$2</c>/<c>$3</c>),
-    /// exactly like Lite; a caller passing <paramref name="waitTypeCount"/> = 0 is a bug the
-    /// <see cref="GetWaitStatsTrendsByTypesAsync"/> guard prevents.
-    /// <para>
-    /// #4234: BUCKETED (the per-collection read this replaced kept every row, up to 170,020 for 20 wait types
-    /// over 7 days — the issue's measured number). Same raw CTE, same three-state interval and "unrated
-    /// collection contributes to neither sum" rule as before; new is the <c>rated</c> CTE and the final
-    /// GROUP BY on <c>date_bin</c>, generalizing <c>DarlingDataReader.WaitTrendBucketedSql</c> (the MCP
-    /// <c>get_wait_trend</c> twin, #3960 — one wait type at a time) to <paramref name="waitTypeCount"/> types
-    /// in one query, the shape this read has always used. A bucket's rate is its summed wait over its summed
-    /// rated seconds — time-weighted, never an average of per-collection rates — and a bucket with no rated
-    /// collection is dropped (<c>HAVING</c>), same as the per-collection read always dropped that collection.
-    /// <c>avg_ms_per_wait</c> has no MCP twin to mirror (that tool publishes only the two per-second rates);
-    /// it follows the same summed-numerator-over-summed-denominator rule, guarded against a bucket whose
-    /// rated collections all logged zero waiting tasks — Postgres raises <c>division_by_zero</c> there rather
-    /// than returning NULL, so the guard is explicit, matching the per-collection read's own "0, not NULL"
-    /// answer for that case. The width is appended as its OWN trailing parameter, after the dynamic
-    /// <c>wait_type IN (...)</c> list, so that list's existing <c>$4..</c> numbering does not shift. Neither
-    /// wait-stats chart series plots a peak, so unlike the MCP twin there is no peak column.
-    /// </para>
-    /// <para>A wait stored under two spellings is one series (#4884). Before the collector began trimming wait
-    /// names, four were stored with the trailing space <c>sys.dm_os_wait_stats</c> reports, so a store upgraded across
-    /// that change holds both. The <c>IN</c> list names each requested wait twice, as <c>$n</c> and
-    /// <c>$n || ' '</c>, and keeps <c>wait_type</c> bare so the filter reads the column as stored. Everything after
-    /// the filter keys on <c>rtrim(wait_type)</c>: the <c>LAG</c> partition, so the first clean row's interval runs
-    /// from the last spaced one, and the bucket grouping, so both spellings sum into one point.</para>
-    /// <para>#4234 review (item 3): <c>first_collection_time</c> (<c>MIN(collection_time)</c>, every row in
-    /// <c>rated</c> — rated or not, mirroring <c>DurationTrendRouting.BuildBucketedRawTrendSql</c>'s own
-    /// column of the same name) and <c>collection_count</c> (<c>COUNT(*)</c> over that same population) ride
-    /// along so the caller can tell a true singleton bucket — one physical collection, rated or not, landed
-    /// in it — from one the bucketing actually merged. <c>GetWaitStatsTrendsByTypesAsync</c> uses
-    /// <c>collection_count</c> to decide.</para>
+    /// The per-second trend for all selected wait types in one query, bucketed per type (#4234). The <c>LAG</c> window
+    /// is partitioned by wait_type. The <c>wait_type IN (...)</c> list takes <c>$4</c> onward and the bucket width is the
+    /// last parameter, so the list's numbering does not shift. <paramref name="waitTypeCount"/> = 0 is a bug
+    /// <see cref="GetWaitStatsTrendsByTypesAsync"/> guards.
+    /// <para>A bucket's rate is its summed wait over its summed rated seconds, never an average of per-collection rates,
+    /// and a bucket with no rated collection is dropped (<c>HAVING</c>). <c>avg_ms_per_wait</c> follows the same rule and
+    /// is guarded explicitly because Postgres raises <c>division_by_zero</c> when every rated collection logged zero waiting
+    /// tasks. Twin: <c>DarlingDataReader.WaitTrendBucketedSql</c> (#3960).</para>
+    /// <para>A wait stored under two spellings is one series (#4884). The <c>IN</c> list names each wait as <c>$n</c> and
+    /// <c>$n || ' '</c>, and the <c>LAG</c> partition and bucket grouping key on <c>rtrim(wait_type)</c>.</para>
+    /// <para><c>first_collection_time</c> and <c>collection_count</c> (over every row in <c>rated</c>) let the caller tell a
+    /// singleton bucket from a merged one, see <c>GetWaitStatsTrendsByTypesAsync</c>.</para>
     /// $1 server_id, $2/$3 window (naive UTC), $4.. wait types, last $ the bucket width in minutes.
     /// </summary>
     public static string WaitTrendsSql(int waitTypeCount)
@@ -170,13 +134,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The distinct wait types collected for one server in the window, ranked by total delta wait
-    /// time descending — feeds the picker's population + default-selection.
-    /// <para>#4234: memoized through <see cref="_distinctWaitTypesCache"/> — keyed on (server, window length)
-    /// for <see cref="ViewerNameListCache.Ttl"/>, so the full-window DISTINCT behind this runs at most once
-    /// per 15 minutes rather than on every 1-minute auto-refresh (measured 2,079 ms cold on the Perfmon twin
-    /// of this read over 7 days). <paramref name="nowUtc"/> is the cache's clock seam — null uses the wall
-    /// clock; a test passes an explicit time to fast-forward past the TTL without sleeping.</para>
+    /// The distinct wait types collected in the window, heaviest total delta wait first, for the picker's population and default selection.
+    /// <para>#4234: memoized in <see cref="_distinctWaitTypesCache"/> keyed on (server, window length) for
+    /// <see cref="ViewerNameListCache.Ttl"/>, so the full-window DISTINCT does not run on every auto-refresh.
+    /// <paramref name="nowUtc"/> is the cache's clock seam, null uses the wall clock.</para>
     /// </summary>
     public async Task<List<string>> GetDistinctWaitTypesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? nowUtc = null, CancellationToken cancellationToken = default)
@@ -212,24 +173,13 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The per-second (and avg-per-wait) trend for every selected wait type in one query, grouped by
-    /// type. Empty selection returns an empty map without touching the store.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES — the ruling's own
-    /// wording, not the MCP convention of dividing one shared budget across every line a call draws — so the
-    /// pin is rows ≤ budget × series count; <c>seriesCount</c> is therefore always 1 into
-    /// <see cref="TrendBuckets.AutoMinutes"/>.</para>
-    /// <para>#4234 review (item 3): "when the budget covers every collection in the window, the chart gets
-    /// the raw points unchanged" — including the TIMESTAMP, not only the value. A bucket's SUM/AVG over its
-    /// one collection already equals that collection's own value at any width, but <c>bucket_start</c> is a
-    /// <c>date_bin</c> grid line, not a collection the store held, so stamping every point there (as the
-    /// always-bucketed MCP twins do at every width) would still change a raw point's timestamp even when
-    /// nothing was merged. This buffers every row's <c>collection_count</c> from <see cref="WaitTrendsSql"/>
-    /// and, only when EVERY bucket the whole call returned holds exactly one physical collection — the
-    /// literal reading of "every collection in the window" — stamps each point at its bucket's
-    /// <c>first_collection_time</c> instead of <c>bucket_start</c>, which for a singleton bucket is that one
-    /// collection's own raw time. A single merged bucket anywhere in the call (any wait type, any bucket)
-    /// keeps <c>bucket_start</c> throughout, matching what the MCP twins always serve, rather than a chart
-    /// with some points on the grid and others off it.</para>
+    /// The per-second (and avg-per-wait) trend for every selected wait type in one query, grouped by type.
+    /// An empty selection returns an empty map without a store read.
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series, so <c>seriesCount</c> into
+    /// <see cref="TrendBuckets.AutoMinutes"/> is always 1.</para>
+    /// <para>When every bucket in the call holds exactly one collection (<c>collection_count</c> from <see cref="WaitTrendsSql"/>),
+    /// each point is stamped at its <c>first_collection_time</c>, so a raw point keeps its own timestamp. One merged bucket
+    /// anywhere keeps <c>bucket_start</c> throughout, like the MCP twins.</para>
     /// </summary>
     public async Task<Dictionary<string, List<WaitStatsTrendPoint>>> GetWaitStatsTrendsByTypesAsync(
         int serverId, List<string> waitTypes, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

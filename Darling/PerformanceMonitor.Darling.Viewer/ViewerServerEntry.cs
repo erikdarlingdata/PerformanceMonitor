@@ -15,24 +15,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One monitored-server DEFINITION in the viewer's own registry — the Darling analog of Lite's
-/// <see cref="T:PerformanceMonitorLite.Models.ServerConnection"/>, ported for the viewer's Add / Manage /
-/// Edit surfaces (persisted by <see cref="ViewerServerStore"/> to viewer-servers.json).
+/// One monitored-server definition in the viewer's registry, the analog of Lite's
+/// <see cref="T:PerformanceMonitorLite.Models.ServerConnection"/>, persisted by <see cref="ViewerServerStore"/> to
+/// viewer-servers.json. A declarative record: the viewer never connects to monitored SQL Servers, so there is no
+/// connection-string builder. The service reads darling.json, so honoring an edited server there is separate wiring.
+/// Favorites are the one field the viewer acts on (sidebar stars and pins).
 ///
-/// <para><b>Persistence adaptation (matching the #1402 Settings port).</b> In Lite a
-/// <c>ServerConnection</c> both configures the app's in-process collector AND builds the live SqlClient
-/// connection string. The Darling viewer never connects to monitored SQL Servers (it reads only the
-/// Postgres store — see the README), so this is a pure DECLARATIVE record: the same operator-facing
-/// fields, but with no connection-string builder and no SqlClient dependency. The viewer persists these
-/// faithfully so the Add/Manage/Edit UI is complete and survives a restart; making the running SERVICE
-/// honor an added/edited server (it reads darling.json and registers servers into the store) is a
-/// separate wiring concern flagged in the PR. Favorites are the one field the viewer acts on today —
-/// the sidebar stars + pins them.</para>
-///
-/// <para>Secrets (the SQL password and the service-principal client secret) are NOT stored here — like
-/// Lite, they go to Windows Credential Manager, keyed by <see cref="Id"/>, via
-/// <see cref="ViewerServerStore"/>. The optional Entra UPN is a non-secret hint and IS persisted here
-/// (a small viewer adaptation of Lite, which parked it in the credential store).</para>
+/// <para>Secrets (the SQL password, the service-principal client secret) go to Windows Credential Manager keyed by
+/// <see cref="Id"/> via <see cref="ViewerServerStore"/>. The optional Entra UPN is a non-secret hint persisted here.</para>
 /// </summary>
 public sealed class ViewerServerEntry
 {
@@ -44,10 +34,8 @@ public sealed class ViewerServerEntry
     public string AuthenticationType { get; set; } = AuthenticationTypes.Windows;
 
     /// <summary>
-    /// Id of a shared <see cref="ViewerCredentialProfile"/> (from <see cref="ViewerProfileStore"/>) this
-    /// server references, or null for inline per-server auth. When set, the profile supplies the identity
-    /// (the Darling service resolves it at connect time) and no per-server secret is stored — mirroring
-    /// Lite's <c>ServerConnection.CredentialProfileId</c>.
+    /// Id of a shared <see cref="ViewerCredentialProfile"/> this server references, or null for inline auth. When set the
+    /// profile supplies the identity (the service resolves it at connect) and no per-server secret is stored.
     /// </summary>
     public string? CredentialProfileId { get; set; }
 
@@ -96,10 +84,9 @@ public sealed class ViewerServerEntry
     public List<string> ExcludedDatabases { get; set; } = new();
 
     /// <summary>
-    /// #1319: the per-server global database FILTER (display-only). When non-empty, database-scoped views
-    /// (query grids, blocking, per-DB config, trends/slicers/heatmap) show only these databases; empty =
-    /// "All". Distinct from <see cref="ExcludedDatabases"/> (collector-side "don't COLLECT"); this changes
-    /// only what the viewer displays. Persisted per-server in viewer-servers.json so a subset stays sticky.
+    /// #1319: the per-server database filter (display-only). When non-empty, database-scoped views show only these
+    /// databases, empty is "All". Distinct from <see cref="ExcludedDatabases"/> (collector-side), this changes only what
+    /// the viewer displays.
     /// </summary>
     public List<string> ViewFilterDatabases { get; set; } = new();
 

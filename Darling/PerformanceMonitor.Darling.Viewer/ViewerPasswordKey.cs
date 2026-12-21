@@ -133,9 +133,8 @@ public sealed partial class ViewerPasswordSealer(PasswordPublicKey key)
 }
 
 /// <summary>
-/// Keeps the last sealed value of a dialog so a connection test and the save that follows it store the same text: the
-/// password is sealed once for its settings, and sealed again only when the password, the settings or the key change.
-/// Holds a hash of the password, never the password.
+/// Keeps the last sealed value so a connection test and the following save store the same text. Resealed only when the
+/// password, settings or key change. Holds a hash of the password, never the password.
 /// </summary>
 public sealed class ViewerSealCache
 {
@@ -189,9 +188,8 @@ public sealed record ViewerPasswordKeyChange(
     string SavedDisplay, string NewDisplay, PasswordPublicKey NewKey, string SavedFingerprint = "", string NewFingerprint = "");
 
 /// <summary>
-/// The viewer's read of the key it seals passwords with (#5366). A password is sealed only when the store publishes a
-/// current key whose id is the id of its own public part, the service reports its key as <c>ok</c>, and the key is the
-/// one this viewer saved for the store (or the operator trusted the new one).
+/// The viewer's read of the password sealing key (#5366). A password is sealed only when the store publishes a current
+/// key whose id is the id of its own public part, the service reports it <c>ok</c>, and this viewer saved or trusted it.
 /// </summary>
 public static class ViewerPasswordKey
 {
@@ -247,9 +245,9 @@ public static class ViewerPasswordKey
         + "If it was not, check it against the 'Password key' line in the service log before entering any passwords.";
 
     /// <summary>
-    /// Weighs the published key and the service state, then the saved key for <paramref name="storeId"/>. With no saved
-    /// key the new one is saved and the first-connect sentence is returned as the notice. With a different saved key
-    /// nothing is saved: <see cref="ViewerPasswordKeyDecision.Change"/> says what to ask the operator.
+    /// Weighs the published key and service state, then the saved key for <paramref name="storeId"/>. No saved key:
+    /// the new one is saved and the first-connect notice returned. A different saved key: nothing is saved and
+    /// <see cref="ViewerPasswordKeyDecision.Change"/> says what to ask.
     /// </summary>
     public static ViewerPasswordKeyDecision Evaluate(
         PublishedPasswordKey? key, PasswordKeyServiceState? state, string storeId, ViewerPasswordKeyPins pins)
@@ -332,11 +330,9 @@ public static class ViewerPasswordKey
     }
 
     /// <summary>
-    /// Reads the key the store publishes and decides whether this viewer may seal with it. A changed key shows
-    /// <see cref="PasswordKeyChangedDialog"/> over <paramref name="owner"/>: trusting it replaces the saved key and the
-    /// save goes on, declining refuses with the changed-key sentence. A null <paramref name="owner"/> means there is no
-    /// window to ask in: a changed key is refused with the changed-key sentence and no dialog is shown. A read-only
-    /// connection never reads the key tables.
+    /// Reads the published key and decides whether this viewer may seal with it. A changed key shows
+    /// <see cref="PasswordKeyChangedDialog"/> over <paramref name="owner"/>: trusting saves it, declining refuses.
+    /// A null <paramref name="owner"/> refuses a changed key without a dialog. A read-only connection never reads the key tables.
     /// </summary>
     public static async Task<ViewerSealKeyResult> GetSealKeyAsync(
         ViewerDataService data, Window? owner, CancellationToken ct = default)
@@ -378,9 +374,8 @@ public static class ViewerPasswordKey
     }
 
     /// <summary>
-    /// Turns a decision into the answer for the caller. A changed key is put to <paramref name="ask"/> only when
-    /// <paramref name="canAsk"/> is true; trusting it saves the new key (and refuses when that cannot be saved), declining
-    /// or having no one to ask refuses with the changed-key sentence.
+    /// Turns a decision into the caller's answer. A changed key goes to <paramref name="ask"/> only when
+    /// <paramref name="canAsk"/> is true. Trusting saves it (refusing if the save fails), declining or no one to ask refuses.
     /// </summary>
     internal static ViewerSealKeyResult Resolve(
         ViewerPasswordKeyDecision decision, string storeId, ViewerPasswordKeyPins pins, bool canAsk,
@@ -407,9 +402,8 @@ public static class ViewerPasswordKey
     }
 
     /// <summary>
-    /// The check on connect: saves the store's key the first time it is seen and returns the notice to show. A changed key
-    /// shows nothing here; the save of a password asks. Returns null for a read-only connection, a store without a healthy
-    /// key, or a key already saved. Never throws.
+    /// The on-connect check: saves the store's key the first time it is seen and returns the notice. A changed key
+    /// shows nothing here, the password save asks. Null for a read-only connection, no healthy key, or a saved key. Never throws.
     /// </summary>
     public static async Task<string?> CheckOnConnectAsync(ViewerDataService data, CancellationToken ct = default)
     {

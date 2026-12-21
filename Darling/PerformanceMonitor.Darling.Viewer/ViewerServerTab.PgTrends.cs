@@ -21,12 +21,10 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The four PostgreSQL trend charts (#6385): the web's Database Trend, Query Duration Trend, Wait Trend and I/O
-/// Trend, as charts. The reads are <see cref="ViewerDataService"/>'s <c>GetPg*TrendAsync</c>, which run the same
-/// <c>DarlingPgTrendReader</c> the MCP tools and the web run, on the same subject (the window's busiest) and the
-/// same bucket width. Charts are built into the hosts the XAML declares the first time a tab loads, with the
-/// shared theme, hover tooltips, copy/save menu, and the toolbar's time-zone display; an empty window says why
-/// in the note above the host, the way the grids' notes do.
+/// The four PostgreSQL trend charts (#6385): Database Trend, Query Duration Trend, Wait Trend and I/O Trend. The reads are
+/// <see cref="ViewerDataService"/>'s <c>GetPg*TrendAsync</c>, which run the same <c>DarlingPgTrendReader</c> as the MCP tools and
+/// the web, on the same subject (the window's busiest) and bucket width. Charts are built into the XAML hosts on first load,
+/// and an empty window says why in the note above the host.
 /// </summary>
 public partial class ViewerServerTab
 {

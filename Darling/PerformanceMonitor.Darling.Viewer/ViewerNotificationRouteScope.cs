@@ -31,11 +31,10 @@ public sealed record RouteScopeOption(RouteScopeKind Kind, int? Id, string Label
 }
 
 /// <summary>
-/// The three inputs the shared <see cref="NotificationRouteScopeExpander"/> needs, as the viewer reads them through its own
-/// connection (#5750): the registry servers (id and display name), the tag tree and the server-to-tag map. The service reads the same
-/// three tables (<c>StoreConfigProvider.ReadRouteScopeInputsAsync</c>); the viewer cannot call that, because it does not reference
-/// the service project. <see cref="TagsReadable"/> is false when the tag tables could not be read, and the status column then says
-/// so for a tag route instead of calling it orphaned or OK.
+/// The inputs the shared <see cref="NotificationRouteScopeExpander"/> needs, read through the viewer's connection (#5750):
+/// servers, the tag tree and the server-to-tag map. The viewer does not reference the service project, so it cannot
+/// call <c>StoreConfigProvider.ReadRouteScopeInputsAsync</c>. <see cref="TagsReadable"/> is false when the tag tables
+/// could not be read.
 /// </summary>
 public sealed record ViewerRouteScopeInputs(
     IReadOnlyList<(int Id, string Name)> Servers,
@@ -49,9 +48,8 @@ public sealed record ViewerRouteScopeInputs(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Reads the expander's three inputs through the viewer's connection (#5750). A failed server read propagates, as the
-    /// service's does. A failed tag read is caught and reported as <see cref="ViewerRouteScopeInputs.TagsReadable"/> = false, so a
-    /// tag route is shown as not active instead of being called orphaned for a transient failure.
+    /// Reads the expander's inputs (#5750). A failed server read propagates. A failed tag read sets
+    /// <see cref="ViewerRouteScopeInputs.TagsReadable"/> false, so a tag route is not called orphaned for a transient failure.
     /// </summary>
     public async Task<ViewerRouteScopeInputs> GetNotificationRouteScopeInputsAsync(CancellationToken cancellationToken = default)
     {
@@ -73,9 +71,8 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// The window-free logic behind the viewer's Notification Routes window and edit dialog (#5750), the twin of Lite's
-/// <c>NotificationRouteUi</c>: the scope picker's options, the Scope and Status text, and the rule that the every-metric match needs a
-/// scope. The words match Lite's, so the two products read the same.
+/// Window-free logic for the Notification Routes window and edit dialog (#5750), the twin of Lite's
+/// <c>NotificationRouteUi</c>: scope picker options, Scope and Status text, and the every-metric-needs-a-scope rule.
 /// </summary>
 public static class ViewerNotificationRouteScope
 {
@@ -204,10 +201,9 @@ public static class ViewerNotificationRouteScope
     }
 
     /// <summary>
-    /// The Status column. Orphan status comes from the shared <see cref="NotificationRouteScopeExpander"/> on the inputs dispatch
-    /// uses: a route whose server or tag no longer exists matches nothing. A tag route whose tag data could not be read, or any
-    /// scoped route when the inputs could not be read at all, is not active and never reads "OK" (dispatch matches nothing for it
-    /// either, and no one can tell it is orphaned). <paramref name="expanded"/> is the expander's output for this route.
+    /// The Status column. A route whose server or tag does not exist is orphaned (shared
+    /// <see cref="NotificationRouteScopeExpander"/>). A tag route with unreadable tag data, or a scoped route with no
+    /// inputs, is not active and never reads "OK". <paramref name="expanded"/> is the expander's output for this route.
     /// </summary>
     public static string StatusText(NotificationRouteRow route, NotificationRoute? expanded, ViewerRouteScopeInputs? inputs)
     {
