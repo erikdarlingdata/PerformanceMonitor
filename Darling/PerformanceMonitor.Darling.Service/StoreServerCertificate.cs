@@ -21,19 +21,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9430: the server certificate the monitoring store presents to TLS clients, for <c>get_store_host</c>. Today a person compares
-/// fingerprints by hand with <c>openssl s_client</c>.
-///
-/// <para>Two sources, and the answer says which. On a managed store the service makes the certificate itself
-/// (<see cref="DarlingManagedPostgres"/>), so it reads <c>server.crt</c> from the folder beside the data directory, the file PostgreSQL
-/// serves (<c>managed_file</c>). On a store the service does not manage it connects as a client and takes the certificate the store
-/// presents in the TLS handshake, through Npgsql's validation callback (<c>tls_handshake</c>). The handshake needs no password: the
-/// certificate arrives before sign-in. When the store's <c>ssl</c> setting is off, the answer is <c>off</c> and nothing else is read.</para>
-///
-/// <para>The root is the self-signed certificate the server certificate chains to (#9908). The chain is followed only through the
-/// certificates in the chain file and the <c>root.crt</c> beside it (managed), or the certificates the store sends in the handshake, and
-/// each link's signature is checked here. A self-signed certificate that did not issue the chain is not reported, and a certificate that
-/// is its own root has none to report.</para>
+/// #9430: the server certificate the monitoring store presents to TLS clients, for <c>get_store_host</c>.
+/// <para>A managed store (<see cref="DarlingManagedPostgres"/>) is read from <c>server.crt</c> beside the data directory (<c>managed_file</c>).
+/// Any other store is read from the TLS handshake through Npgsql's validation callback (<c>tls_handshake</c>), which needs no password.
+/// With the store's <c>ssl</c> setting off the answer is <c>off</c>.</para>
+/// <para>The root (#9908) is the self-signed certificate the server certificate chains to, followed only through the chain file, the
+/// <c>root.crt</c> beside it, or the certificates sent in the handshake, with each signature checked here. A self-signed certificate
+/// that did not issue the chain is not reported.</para>
 /// </summary>
 internal static class StoreServerCertificate
 {
@@ -75,8 +69,7 @@ internal static class StoreServerCertificate
 
     /// <summary>
     /// Runs <paramref name="read"/> under its own <paramref name="timeout"/>, linked to <paramref name="cancellationToken"/>. A failure to reach the
-    /// store, or the timeout elapsing while the caller is still waiting, answers <c>unavailable</c> so the rest of the profile returns. The caller
-    /// cancelling still throws.
+    /// store, or the timeout elapsing while the caller waits, answers <c>unavailable</c>. The caller cancelling still throws.
     /// </summary>
     internal static async Task<Report> ReadBoundedAsync(Func<CancellationToken, Task<Report>> read, TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -116,10 +109,8 @@ internal static class StoreServerCertificate
 
     /// <summary>
     /// #9908: the self-signed certificate <paramref name="server"/> chains to through <paramref name="candidates"/>, or null. Each link is
-    /// checked here, by issuer name and by verifying the signature with the issuer's public key. No chain engine, certificate store,
-    /// download or revocation check takes part, so the answer is the same on every machine. The candidates are tried in fingerprint order,
-    /// so the order they arrive in does not change the answer, and the nearest root wins. A self-signed candidate that did not issue the
-    /// chain is not reported, and a server certificate that is its own root has none to report.
+    /// checked by issuer name and signature, with no chain engine, certificate store, download or revocation check, so the answer is the
+    /// same on every machine. Candidates are tried in fingerprint order, so arrival order does not change the answer.
     /// </summary>
     internal static X509Certificate2? FindIssuingRoot(X509Certificate2 server, IEnumerable<X509Certificate2> candidates)
     {
@@ -162,9 +153,8 @@ internal static class StoreServerCertificate
     }
 
     /// <summary>
-    /// True when <paramref name="issuer"/> issued <paramref name="certificate"/>: the certificate's issuer name is the issuer's subject name
-    /// and its signature verifies with the issuer's public key. RSA (PKCS #1 v1.5) and ECDSA signatures over SHA-256, SHA-384 or SHA-512
-    /// are checked. A link signed any other way is not checked, so it does not count and that chain reports no root.
+    /// True when <paramref name="issuer"/> issued <paramref name="certificate"/>: the issuer name matches and the signature verifies with the
+    /// issuer's public key. RSA (PKCS #1 v1.5) and ECDSA over SHA-256, SHA-384 or SHA-512 are checked. Any other signature does not count.
     /// </summary>
     private static bool IsIssuedBy(X509Certificate2 certificate, X509Certificate2 issuer)
     {
@@ -217,10 +207,9 @@ internal static class StoreServerCertificate
     }
 
     /// <summary>
-    /// A managed store's certificate, read from the files the service wrote. <paramref name="certPath"/> holds the leaf first, then the CA
-    /// when there is one. <paramref name="rootPath"/> is the distributable root beside it, read when the chain file does not hold the root
-    /// that issued the chain. The root is the one <see cref="FindIssuingRoot"/> reaches from the leaf through both files' certificates. A file
-    /// that is missing or is not a certificate answers <c>unavailable</c> with a sentence that names the file, never its contents.
+    /// A managed store's certificate, read from the files the service wrote. <paramref name="certPath"/> holds the leaf first, then the CA when
+    /// there is one. <paramref name="rootPath"/> is read when the chain file does not hold the issuing root. A file that is missing or is not a
+    /// certificate answers <c>unavailable</c> with a sentence that names the file, never its contents.
     /// </summary>
     internal static Report FromManagedFiles(string certPath, string rootPath)
     {
@@ -257,19 +246,16 @@ internal static class StoreServerCertificate
     }
 
     /// <summary>
-    /// A store's certificate as it presents it. Connects with <see cref="SslMode.Require"/> and takes the certificate from Npgsql's validation
-    /// callback, which runs during the TLS handshake, before Npgsql sends its startup message. The callback keeps the certificate and then
-    /// returns false, so the handshake ends there: no startup message (user name, database) and no password is ever sent, and the store sees
-    /// a failed TLS handshake, not a failed sign-in. It is reading what the store presents, not deciding whether to trust it.
+    /// A store's certificate as it presents it. Takes it from Npgsql's validation callback during the TLS handshake (<see cref="SslMode.Require"/>)
+    /// and returns false, so the handshake ends before any startup message or password is sent. It reads what the store presents and does not
+    /// decide whether to trust it.
     /// </summary>
     internal static Task<Report> FromHandshakeAsync(string connectionString, CancellationToken cancellationToken) =>
         FromHandshakeAsync(connectionString, FromPresented, HandshakeTimeout, cancellationToken);
 
     /// <summary>
-    /// <see cref="FromHandshakeAsync(string, CancellationToken)"/> with <paramref name="present"/> turning what the validation callback
-    /// receives (the server certificate and the chain whose policy carries what the store sent) into the answer, and
-    /// <paramref name="handshakeTimeout"/> as the handshake's deadline. The service passes <see cref="FromPresented"/> and
-    /// <see cref="HandshakeTimeout"/>. A test passes its own callback to see what a real handshake hands it, and its own deadline (#10558).
+    /// <see cref="FromHandshakeAsync(string, CancellationToken)"/> with <paramref name="present"/> turning the validation callback's certificate
+    /// and chain into the answer, and <paramref name="handshakeTimeout"/> as the deadline. A test passes its own (#10558).
     /// </summary>
     internal static async Task<Report> FromHandshakeAsync(
         string connectionString, Func<X509Certificate?, X509Chain?, Report?> present, TimeSpan handshakeTimeout, CancellationToken cancellationToken)
@@ -340,14 +326,10 @@ internal static class StoreServerCertificate
     }
 
     /// <summary>
-    /// #9908: the answer for what a store sent in its handshake. <paramref name="certificate"/> is its server certificate and
-    /// <paramref name="presentedChain"/> is the chain SslStream hands the validation callback. The root is the one
-    /// <see cref="FindIssuingRoot"/> reaches from the server certificate through that chain's <c>ChainPolicy.ExtraStore</c>, which SslStream
-    /// fills with the certificates the store sent, on Windows and on Linux. <c>ChainElements</c> is not read: that is the chain this
-    /// machine's chain engine built, which can end in a root from this machine's certificate stores that the store never sent, and can
-    /// differ from one read of the same store to the next. So a store that sends only its own certificate, or that and its intermediates,
-    /// has no root in the answer, whatever this machine holds, and a self-signed certificate it sends that did not issue the chain is not
-    /// reported. Null when the store presented no certificate.
+    /// #9908: the answer for what a store sent in its handshake. The root is the one <see cref="FindIssuingRoot"/> reaches from
+    /// <paramref name="certificate"/> through <paramref name="presentedChain"/>'s <c>ChainPolicy.ExtraStore</c>, which SslStream fills with
+    /// the certificates the store sent. <c>ChainElements</c> is not read: this machine's chain engine built it, so it can end in a locally
+    /// trusted root the store never sent and can differ between reads. Null when the store presented no certificate.
     /// </summary>
     internal static Report? FromPresented(X509Certificate? certificate, X509Chain? presentedChain)
     {

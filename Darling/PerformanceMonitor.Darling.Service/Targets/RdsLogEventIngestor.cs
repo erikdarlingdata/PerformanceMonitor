@@ -20,33 +20,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores classified log events fetched from the RDS log API into <c>collect.pg_log_events</c> (#3601) —
-/// the managed-PostgreSQL half of the log-event pipeline, and <see cref="RdsDeadlockIngestor"/>'s sibling
-/// in every structural respect.
-///
-/// <para><b>Its own <see cref="RdsLogSource"/>, not a shared one</b>, for the deadlock ingestor's reason:
-/// the source keeps an in-memory resume marker per (instance, file), consumed on every read, so sharing
-/// one with the plan or deadlock ingestor would starve whichever ran second. Three ingestors, three
-/// markers, one API. Unifying them onto one read of the chunk and one classifier pass — which is what the
-/// pipeline makes possible for the first time — is the follow-up the classifier's header names; tonight
-/// the two existing ingestors are untouched and this one arrives beside them.</para>
-///
-/// <para><b>What it deliberately does NOT duplicate.</b> Assembly, classification, redaction and hashing
-/// are <see cref="PgLogEventClassifier"/>'s, the same parsers the <c>pg_read_file</c> route's
-/// <see cref="PgLogEventsCollector"/> runs, keyed with the same store key (#4004); this type hands it the chunk's
-/// text and gets rows. The WRITE
-/// goes through <c>PgCollectorRowWriter</c> and the collector's own definition, so column order and the
-/// COPY command are the collector's. The marker moves after the write and nowhere else (#3008).</para>
+/// Stores classified log events fetched from the RDS log API into <c>collect.pg_log_events</c> (#3601), the sibling of
+/// <see cref="RdsDeadlockIngestor"/>. It owns its <see cref="RdsLogSource"/> for the same reason (a shared resume marker
+/// would starve the ingestor that runs second). Assembly, classification, redaction and hashing are
+/// <see cref="PgLogEventClassifier"/>'s, keyed with the same store key as <see cref="PgLogEventsCollector"/> (#4004), and the
+/// write goes through <c>PgCollectorRowWriter</c>. The marker moves after the write and nowhere else (#3008).
 /// </summary>
 public sealed class RdsLogEventIngestor
 {
     /// <summary>
-    /// The <c>log_line_prefix</c> every RDS and Aurora PostgreSQL instance runs under: the engine's default
-    /// parameter group sets it, and unlike almost every other setting the RDS/Aurora documentation lists it
-    /// as NOT modifiable — there is no parameter to change it to anything else (#4501 round 2). That is what
-    /// makes passing it here safe: <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> already reads its
-    /// client fields as sitting BEFORE the pid, not after, so it returns "no check" for this exact string —
-    /// the correct answer, since there is no forgery surface to guard on this transport.
+    /// The <c>log_line_prefix</c> every RDS and Aurora PostgreSQL instance runs under. RDS documents it as NOT modifiable
+    /// (#4501), so <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> returns "no check" for it: its client fields sit before
+    /// the pid, and there is no forgery surface on this transport.
     /// </summary>
     internal const string DefaultLogLinePrefix = "%t:%r:%u@%d:[%p]:";
 
@@ -59,17 +44,12 @@ public sealed class RdsLogEventIngestor
     /// them in memory only (a test that does not need a store).</summary>
     private readonly RdsResumeStore? _resume;
 
-    /// <summary>
-    /// The csvlog partial-record carry (#4053 part c1), extracted (#4053 part c2) into
-    /// <see cref="RdsCsvlogCarryBook"/> at its original behaviour — this ingestor's own book, never shared
-    /// with another, for the reason <see cref="RdsLogSource"/>'s own marker remark gives.
-    /// </summary>
+    /// <summary>The csvlog partial-record carry (#4053 part c1, c2). This ingestor's own book, never shared (see <see cref="RdsLogSource"/>).</summary>
     private readonly RdsCsvlogCarryBook _csvCarry = new();
 
     /// <summary>
     /// The last stderr entry of a portion that RDS said had more pending, held for the next portion (#7186). The portion
-    /// call is consume-once, so an entry cut between its primary line and its DETAIL or STATEMENT line was stored without
-    /// them and the orphaned lines in the next portion were dropped. One book per ingestor, like the csvlog one.
+    /// call is consume-once, so an entry cut before its DETAIL or STATEMENT line would be stored without it.
     /// </summary>
     private readonly RdsDeadlockCarryBook _entryCarry = new();
 
@@ -97,19 +77,16 @@ public sealed class RdsLogEventIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means this transport does not apply
-    /// — it uses the <c>pg_read_file</c> route — and the outcome says so rather than reporting an empty log
-    /// (#3017).</param>
+    /// (the <c>pg_read_file</c> route is used) and the outcome says so rather than reporting an empty log (#3017).</param>
     /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone (#2993).
-    /// Propagated so the runner names the setting; the marker is not committed, so the window comes back
+    /// Propagated so the runner names the setting. The marker is not committed, so the window comes back
     /// once the setting is fixed.</exception>
-    /// <param name="pgLogUsesCsvlog">#4053 part c1: whether the target's <c>log_destination</c> includes
-    /// <c>csvlog</c>, read by the caller through <see cref="PgLogFormatCapability"/> on its own connection —
-    /// this ingestor reaches the log through the AWS API, not SQL, so it has no connection of its own to probe
-    /// with. True reads the newest <c>.csv</c> file through <see cref="PgServerLogCsvParser"/> instead of the
-    /// stderr file; false is today's stderr route, unchanged.</param>
+    /// <param name="pgLogUsesCsvlog">#4053 part c1: whether the target's <c>log_destination</c> includes <c>csvlog</c>,
+    /// read by the caller through <see cref="PgLogFormatCapability"/> because this ingestor has no SQL connection.
+    /// True reads the newest <c>.csv</c> file through <see cref="PgServerLogCsvParser"/> instead of the stderr file.</param>
     /// <param name="logErrorVerbosity">#12075: the target's server-wide <c>log_error_verbosity</c>, read by the caller through
-    /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/> beside <paramref name="pgLogUsesCsvlog"/>. The stderr route
-    /// reads a message's SQLSTATE front by it. Unknown (the default) keeps the reader's own rule.</param>
+    /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/>. The stderr route reads a message's SQLSTATE front by it.
+    /// Unknown (the default) keeps the reader's own rule.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,

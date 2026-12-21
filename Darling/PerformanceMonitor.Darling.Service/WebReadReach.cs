@@ -34,33 +34,29 @@ internal enum ReadShape
 /// the read's own validator enforces) and the collector whose cadence decides how many samples a short window holds.
 /// </summary>
 /// <param name="Shape">What the read returns.</param>
-/// <param name="MaxHours">The longest <c>hours</c> the read accepts; the web picker greys out anything longer.</param>
+/// <param name="MaxHours">The longest <c>hours</c> the read accepts. The web picker greys out anything longer.</param>
 /// <param name="Collector">The main collector id (a <see cref="CollectorScheduleDefaults"/> key), or null for a read
 /// that no collector feeds (analysis, alert history, the store's own self-monitoring).</param>
 internal sealed record ReadReach(ReadShape Shape, int MaxHours, string? Collector);
 
 /// <summary>
-/// The ONE table of how far back each windowed web read reaches and which collector feeds it (#5562, rulings R2 and R3).
+/// The ONE table of how far back each windowed web read reaches and which collector feeds it (#5562).
 ///
-/// <para><b>Why a table.</b> The picker on the server page offers presets from five minutes to a quarter, and it must
-/// grey out a period a tab cannot read, with the reason. The answer cannot live in the page: the read's validator is the
-/// authority, and a page that guessed would offer a window the read then refuses. So the validator of every read that
-/// reaches past a week takes its ceiling from here (<see cref="MaxHoursFor"/>), the catalog serves the same number as
-/// <c>max_hours</c> on the read's <c>hours</c> parameter, and a census (<c>WebReadReachTests</c>) fails when a windowed
-/// read is added without a row, so a new read cannot ship with no declared reach.</para>
+/// <para>The server page picker greys out a period a tab cannot read, and the read's validator is the authority, so the
+/// validator of every read that reaches past a week takes its ceiling from here (<see cref="MaxHoursFor"/>). The catalog
+/// serves the same number as <c>max_hours</c> on the read's <c>hours</c> parameter, and <c>WebReadReachTests</c> fails when
+/// a windowed read is added without a row.</para>
 ///
-/// <para><b>What reaches past seven days.</b> Only a BUCKETED trend read that routes through the hourly rollup the
-/// Custom Views way (<c>RetentionTierRouter</c>, <c>DurationTrendRouting</c>, <c>QueryStoreTrendRouting</c>): the
-/// query, procedure and Query Store duration trends, at <see cref="RollupTrendHours"/> (90 days, what the rollups
-/// keep). Their payload is whole-hour points, so 90 days is at most 2,160 of them. Lists and rankings stay at
-/// <see cref="McpHelpers.MaxHoursBack"/> even where they route through a rollup (a top-N over 90 days is a different
-/// payload, and the MCP ceiling rises for bucketed trends only); query text and plans are kept for a few days only
-/// (<c>RetentionTierRouter.ClampToTextHorizon</c>), and none of the three opted-in reads carries either.
-/// The raw-table bucketed trends reach <see cref="RawTrendHours"/> (30 days, the raw tables' default retention) once a
-/// timing run on a large store measured a month under 10 seconds (#5562 L4b); a trend not yet timed, or over a table
-/// that keeps less than 30 days on EITHER store type (plain PostgreSQL, or the raw tier a TimescaleDB store drops at four days), stays at 168 hours. Raising one is a one-line change to its row here, plus its
-/// validator call, and nothing else. Alert History is the one list that reaches past a week (ruling R8): its reach is
-/// the alert table's retention, <see cref="AlertHistoryHours"/>, and the read is capped by its row limit.</para>
+/// <para>Only a BUCKETED trend read that routes through the hourly rollup (<c>RetentionTierRouter</c>,
+/// <c>DurationTrendRouting</c>, <c>QueryStoreTrendRouting</c>) reaches past seven days: the query, procedure and Query Store
+/// duration trends, at <see cref="RollupTrendHours"/> (90 days, what the rollups keep, at most 2,160 whole-hour points).
+/// Lists and rankings stay at <see cref="McpHelpers.MaxHoursBack"/> even through a rollup, and query text and plans are kept
+/// for a few days only (<c>RetentionTierRouter.ClampToTextHorizon</c>). The raw-table bucketed trends reach
+/// <see cref="RawTrendHours"/> (30 days) once a timing run on a large store measured a month under 10 seconds (#5562 L4b).
+/// A trend not yet timed, or over a table that keeps less than 30 days on EITHER store type (plain PostgreSQL, or the raw
+/// tier a TimescaleDB store drops at four days), stays at 168 hours. Raising one is its row here plus its validator call.
+/// Alert History is the one list past a week: its reach is the alert table's retention, <see cref="AlertHistoryHours"/>, and
+/// its row limit caps it.</para>
 /// </summary>
 internal static class WebReadReach
 {
@@ -81,10 +77,10 @@ internal static class WebReadReach
     public const int AlertHistoryHours = 24 * DarlingRetentionHorizons.AlertHistoryRetentionDays;
 
     /// <summary>
-    /// A view of one read that reaches further than the read's own row (#5562 L4b): <c>get_finops</c> serves its other views
-    /// at <see cref="DefaultHours"/>, but its Storage Growth view takes up to 90 days of whole days, validated by
-    /// <see cref="Mcp.DarlingMcpFinOpsTools.MaxStorageGrowthHoursBack"/>. The catalog serves this as <c>view_max_hours</c> on the
-    /// read's <c>hours</c> param, and the page reads it from there, so the page, the catalog and the server share one number.
+    /// A view of one read that reaches further than the read's own row (#5562 L4b): <c>get_finops</c> serves its other views at
+    /// <see cref="DefaultHours"/>, but Storage Growth takes up to 90 days of whole days, validated by
+    /// <see cref="Mcp.DarlingMcpFinOpsTools.MaxStorageGrowthHoursBack"/>. The catalog serves it as <c>view_max_hours</c> on the
+    /// read's <c>hours</c> param, so the page, the catalog and the server share one number.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>> ViewMaxHours =
         new Dictionary<string, IReadOnlyDictionary<string, int>>(StringComparer.Ordinal)
@@ -256,8 +252,8 @@ internal static class WebReadReach
 
     /// <summary>
     /// The ceiling a read's validator passes to <see cref="McpHelpers.ValidateWindow(int, string?, int, out DateTime)"/>.
-    /// Throws for a read with no row: a validator that names a read the table does not know has drifted from the table,
-    /// and failing loudly beats quietly accepting 168 for a read the picker was told reaches further.
+    /// Throws for a read with no row: a validator naming a read the table does not know has drifted from it, and failing loudly
+    /// beats quietly accepting 168 for a read the picker was told reaches further.
     /// </summary>
     public static int MaxHoursFor(string read) =>
         All.TryGetValue(read, out var reach)
@@ -265,9 +261,9 @@ internal static class WebReadReach
             : throw new InvalidOperationException($"#5562: '{read}' has no row in WebReadReach.All.");
 
     /// <summary>
-    /// The collector's interval in minutes: <paramref name="overrides"/> (the schedule rows the store holds, per server
-    /// when <paramref name="serverId"/> is given, else only the fleet-wide row) over the shipped default. Null for a read
-    /// no collector feeds or a collector name the defaults do not know.
+    /// The collector's interval in minutes: <paramref name="overrides"/> (the store's schedule rows, per server when
+    /// <paramref name="serverId"/> is given, else only the fleet-wide row) over the shipped default. Null for a read no
+    /// collector feeds or a collector name the defaults do not know.
     /// </summary>
     public static int? CollectorIntervalMinutes(string? collector, int? serverId, IReadOnlyList<ScheduleOverride> overrides)
     {

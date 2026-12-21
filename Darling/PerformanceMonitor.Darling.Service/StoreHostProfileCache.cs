@@ -13,21 +13,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The 5-minute shared cache behind <c>get_store_host</c> (#4214 round-1 review, Medium 2): the store/settings
-/// facts <see cref="DarlingStoreHostProfile.GatherAsync"/> reads are a live <c>pg_settings</c> query plus a
-/// <c>pg_database_size</c> read whose cost scales with the store (measured 3,177 ms on a 225 GiB store — see
-/// <c>SerialLoopStoreSizeSourceTests</c>, #3199), so a burst of MCP calls should cost one live read, not one
-/// per call.
-///
-/// <para>One immutable <see cref="CacheEntry"/> behind a single <c>volatile</c> reference field, not a bare
-/// tuple field read without a lock: a tuple field is not read/written atomically and can tear under
-/// concurrent access, where a single reference assignment is atomic and <c>volatile</c> gives the needed
-/// cross-thread visibility for the lock-free fast path (a fresh hit never touches the gate).</para>
-///
-/// <para>A failed gather is never cached: <see cref="GetOrGatherAsync"/> only assigns <see cref="_entry"/>
-/// after <paramref name="gather"/> in <see cref="GetOrGatherAsync"/>'s own call returns successfully, and its
-/// <c>finally</c> always releases the gate, so a thrown exception leaves the next call free to try again
-/// rather than stuck behind a faulted cache.</para>
+/// The 5-minute shared cache behind <c>get_store_host</c>: <see cref="DarlingStoreHostProfile.GatherAsync"/> reads live
+/// <c>pg_settings</c> and <c>pg_database_size</c>, whose cost scales with the store (#3199), so a burst of MCP calls
+/// should cost one live read.
+/// <para>One immutable <see cref="CacheEntry"/> behind a single <c>volatile</c> reference: a tuple field can tear under
+/// concurrent access, and the lock-free fast path (a fresh hit never touches the gate) needs an atomic read.</para>
+/// <para>A failed gather is never cached: the entry is assigned only after <c>gather</c> returns and <c>finally</c>
+/// always releases the gate, so the next call can try again.</para>
 /// </summary>
 public sealed class StoreHostProfileCache : IDisposable
 {
@@ -53,16 +45,10 @@ public sealed class StoreHostProfileCache : IDisposable
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
     }
 
-    /// <summary>Returns the cached profile when it is still fresh; otherwise calls <paramref name="gather"/>
-    /// exactly once, even under concurrent callers, and caches the result. The connection <paramref
-    /// name="gather"/> needs is the caller's to open, INSIDE the delegate — a cache hit never calls
-    /// <paramref name="gather"/> at all, so a hit opens no connection.
-    ///
-    /// <para>Internal, not public (unlike the class itself and its constructor): <see cref="HostProfile"/> is
-    /// internal, so this method's signature can be no more accessible than that without CS0051. Every real
-    /// caller (<c>GetStoreHost</c>) and every test lives in this same assembly or
-    /// <c>Darling.Tests</c> (<c>InternalsVisibleTo</c>), so internal is not a reach restriction in
-    /// practice.</para></summary>
+    /// <summary>Returns the cached profile when fresh, otherwise calls <paramref name="gather"/> once, even under
+    /// concurrent callers, and caches the result. The caller opens the connection <paramref name="gather"/> needs inside
+    /// the delegate, so a hit opens none.
+    /// <para>Internal because <see cref="HostProfile"/> is internal (CS0051).</para></summary>
     internal async Task<(HostProfile Profile, DateTime GatheredAtUtc)> GetOrGatherAsync(
         Func<CancellationToken, Task<HostProfile>> gather, CancellationToken cancellationToken)
     {
@@ -104,11 +90,7 @@ public sealed class StoreHostProfileCache : IDisposable
         return entry is not null && _utcNow() - entry.GatheredAtUtc < _ttl ? entry : null;
     }
 
-    /// <summary>CA1001 (owns the disposable <see cref="_gate"/>) — mirrors <c>DarlingWebOidcClient</c>'s own
-    /// gate disposal. Safe for <see cref="Shared"/> despite two hosts (<c>DarlingMcpHostService</c>,
-    /// <c>DarlingWebEndpoints.cs</c>'s direct-call dispatch) both holding a reference to it: both register it
-    /// with the DI INSTANCE overload (<c>AddSingleton&lt;StoreHostProfileCache&gt;(Shared)</c>), and the
-    /// built-in container never disposes an instance it did not itself construct — so no container shutdown
-    /// disposes <see cref="Shared"/> out from under the other host.</summary>
+    /// <summary>CA1001 (owns the disposable <see cref="_gate"/>). Safe for <see cref="Shared"/> with two hosts holding it:
+    /// both register it as a DI instance, which the container never disposes.</summary>
     public void Dispose() => _gate.Dispose();
 }

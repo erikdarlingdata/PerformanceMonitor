@@ -19,9 +19,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store reads behind the "who drove it" tools (#6072): <c>get_cpu_by_database</c>, <c>get_load_by_caller</c> and <c>get_query_pileups</c>.
-/// All three are STORE-ONLY and read-only: they read what the collectors already wrote and never connect to the monitored server. Every command
-/// carries <see cref="McpCommandDeadlines.ReadSeconds"/>. Windows are naive UTC, bound through <see cref="DarlingMcpReadParameters"/>.
+/// The store reads behind the "who drove it" tools (#6072): <c>get_cpu_by_database</c>, <c>get_load_by_caller</c> and
+/// <c>get_query_pileups</c>. All three are store-only and read-only, and carry <see cref="McpCommandDeadlines.ReadSeconds"/>.
+/// Windows are naive UTC, bound through <see cref="DarlingMcpReadParameters"/>.
 /// </summary>
 internal static class DarlingWhoDroveItReader
 {
@@ -34,10 +34,10 @@ internal static class DarlingWhoDroveItReader
     internal sealed record DatabaseProcedureRow(string DatabaseName, double CpuUs, long Executions, string? TopProcedure, double? TopProcedureCpuUs);
 
     /// <summary>
-    /// CPU per database over the statement stats, grouped (database, query_hash) first and summed second, so a statement that ran
-    /// under several plans is one statement. $1 server_id, $2/$3 window (naive UTC), $4 cap on databases, $5 the hourly rollup's
-    /// materialisation ceiling (only when <paramref name="ceiling"/>). The server total is a window function over every database
-    /// BEFORE the cap, so a share is a share of the server and not of the page.
+    /// CPU per database over the statement stats, grouped (database, query_hash) first and summed second, so a statement
+    /// that ran under several plans is one statement. $1 server_id, $2/$3 window (naive UTC), $4 cap on databases, $5 the
+    /// hourly rollup's materialisation ceiling (only when <paramref name="ceiling"/>). The server total is a window
+    /// function over every database before the cap, so a share is a share of the server and not of the page.
     /// </summary>
     internal static string StatementCpuSql(bool hourly, bool ceiling, bool mid = false)
     {
@@ -225,14 +225,14 @@ internal static class DarlingWhoDroveItReader
     }
 
     /// <summary>
-    /// The newest raw text of each (database, hash) pair on the page (#11470, #11915). $1 server_id, $2/$3 window, $4 hashes, $5 databases (the pair's
-    /// database, '' for a NULL one). <c>probe</c> is the pairs, plus a NULL-database twin of an empty-name pair, because the page keys a NULL and an
-    /// empty database name together and the reader's dictionary keeps the later row (NULL sorts last). <c>winners</c> takes each probe's newest
-    /// text-bearing row, a row with inline text or whose digest has text in <c>query_text_dim</c> (a correlated primary key probe: the digest is the key, so the scalar subquery returns one row or none, and an EXISTS would be hashed over the whole dimension), by a backward scan of
-    /// idx_query_stats_server_hash_time (server_id, query_hash, collection_time DESC) with <c>LIMIT 1</c>, ordered <c>collection_time DESC,
-    /// collection_id DESC</c>: the cost follows the number of pairs, not the executions the hash has in the window. The final select then fetches the
-    /// inline text of each winner with one probe by (server, hash, time, id, database) and falls back to the dimension text of its digest. The final
-    /// <c>ORDER BY</c> is kept for the same dictionary reason.
+    /// The newest raw text of each (database, hash) pair on the page (#11470, #11915). $1 server_id, $2/$3 window,
+    /// $4 hashes, $5 databases ('' for a NULL one). <c>probe</c> is the pairs plus a NULL-database twin of an empty-name
+    /// pair, because the page keys NULL and empty together and the reader's dictionary keeps the later row (NULL sorts
+    /// last). <c>winners</c> takes each probe's newest text-bearing row (inline text, or a digest with text in
+    /// <c>query_text_dim</c>) by a backward scan of idx_query_stats_server_hash_time with <c>LIMIT 1</c>, so cost follows
+    /// the number of pairs, not the executions in the window. The digest test is a correlated primary key probe because
+    /// an EXISTS would be hashed over the whole dimension. The final select fetches each winner's inline text by one
+    /// probe, falling back to the dimension text. The final <c>ORDER BY</c> is kept for the same dictionary reason.
     /// </summary>
     internal const string StatementTextSql = """
         WITH probe AS (
@@ -292,13 +292,13 @@ internal static class DarlingWhoDroveItReader
     internal sealed record HourlyMid(DateTime From, DateTime To);
 
     /// <summary>
-    /// #11775: where the io hourly rollup <paramref name="view"/> can stand in for the raw rows of the whole hours of a raw window. Null (read raw
-    /// only) unless the rollup has a measured floor and a measured ceiling of its own and at least one whole hour lies between them. The rollup is
-    /// read for the hour boundaries <c>[From, To)</c>: <c>From</c> is the first hour boundary strictly after the window's start (a raw read counts
-    /// <c>(start, end]</c>, so a row exactly at an hour-aligned start is not in the window, and the bucket that begins there would hold it) or the
-    /// first hour boundary at or after the rollup's floor, whichever is later. <c>To</c> is the last hour boundary at or before the window's end and
-    /// the rollup's own ceiling, so a bucket the rollup has not built is left to the raw rows, and a raw row exactly at an hour-aligned end is in
-    /// the raw tail. The query rollup and the procedure rollup are built on their own schedules, one an hour apart, so each has its own ceiling.
+    /// #11775: where the io hourly rollup <paramref name="view"/> can stand in for the raw rows of the whole hours of a
+    /// raw window. Null (read raw only) unless the rollup has a measured floor and ceiling and at least one whole hour
+    /// lies between them. The rollup is read for hour boundaries <c>[From, To)</c>. <c>From</c> is the first hour boundary
+    /// strictly after the window's start (a raw read counts <c>(start, end]</c>) or at or after the rollup's floor,
+    /// whichever is later. <c>To</c> is the last hour boundary at or before the window's end and the rollup's ceiling, so
+    /// an unbuilt bucket and a raw row exactly at an hour-aligned end stay with the raw rows. The query and procedure
+    /// rollups are built an hour apart, so each has its own ceiling.
     /// </summary>
     internal static HourlyMid? PlanHourlyMid(RollupCoverage coverage, string view, DateTime startUtc, DateTime endUtc)
     {
@@ -318,9 +318,9 @@ internal static class DarlingWhoDroveItReader
         new(instant.Ticks - (instant.Ticks % TimeSpan.TicksPerHour), DateTimeKind.Unspecified);
 
     /// <summary>
-    /// #11775: the mid <see cref="PlanHourlyMid"/> plans, kept only when no hour in <c>[From, To)</c> is a hole for this server (the rollup lacks
-    /// a bucket where the raw rows hold this server's rows: a refresh that never ran over an hour). Null means the raw rows answer alone, as they
-    /// do without a rollup. <paramref name="view"/> is the one relation read, so no stitched read is involved.
+    /// #11775: the mid <see cref="PlanHourlyMid"/> plans, kept only when no hour in <c>[From, To)</c> is a hole for this
+    /// server (the rollup lacks a bucket where the raw rows hold this server's rows). Null means the raw rows answer
+    /// alone. <paramref name="view"/> is the one relation read, so no stitched read is involved.
     /// </summary>
     private static async Task<HourlyMid?> ChooseMidAsync(
         NpgsqlDataSource postgres, RollupCoverage? coverage, string view, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -356,10 +356,11 @@ internal static class DarlingWhoDroveItReader
     }
 
     /// <summary>
-    /// The databases ranked by statement CPU, the first <paramref name="limit"/> of them (pass the cap plus one to observe a cut). A raw read
-    /// (<paramref name="hourly"/> false) takes the whole hours of the window from the io hourly rollup when <paramref name="midCoverage"/> is given
-    /// and the rollup serves them (#11775), and its rows are the raw read's. <c>Mid</c> is the mid the read took, null when it read raw alone: the
-    /// tool's window-floor notice needs its first hour, because the rollup counts hours whose raw rows are gone (#11808). It is not in the reply.
+    /// The databases ranked by statement CPU, the first <paramref name="limit"/> of them (pass the cap plus one to observe
+    /// a cut). A raw read (<paramref name="hourly"/> false) takes the whole hours from the io hourly rollup when
+    /// <paramref name="midCoverage"/> is given and the rollup serves them (#11775). <c>Mid</c> is the mid taken, null when
+    /// read raw alone: the tool's window-floor notice needs its first hour, because the rollup counts hours whose raw rows
+    /// are gone (#11808). It is not in the reply.
     /// </summary>
     internal static async Task<(List<DatabaseCpuRow> Rows, HourlyMid? Mid)> ReadStatementCpuAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, bool hourly, DateTime? ceiling,
@@ -475,24 +476,23 @@ internal static class DarlingWhoDroveItReader
     internal sealed record CallerStatement(string QueryHash, long Samples, long Requests, double CpuMs, string? QueryText);
 
     /// <summary>
-    /// The active-query snapshots of the window grouped by (host_name, program_name, login_name), ranked by cpu_ms. $1 server_id,
-    /// $2/$3 window (naive UTC), $4 groups on the page, $5 statements per group. A sampled request carries its CUMULATIVE cpu_time_ms and
-    /// total_elapsed_time_ms at each capture, so each request is counted ONCE: its largest figure over its captures, and the groups sum those.
-    /// A request is a session_id plus its start, collection_time minus total_elapsed_time_ms (the table has no request start column), cut to
-    /// the second with date_trunc. The start is re-derived at every capture from two clocks, so it jitters by a few milliseconds: cutting to the
-    /// second keeps nearly every capture of one request together. A start that lands within that jitter of a second boundary can fall into two
-    /// buckets, and the request is then counted twice (an overcount of one request, never a loss), the price of a key with no request id.
-    /// A session that runs two requests one after the other has two starts, so they count as two. The figure is what the captures saw: a request
-    /// that began before the window or ran on after it counts only the captures inside, and one shorter than the capture interval may not be seen at all.
-    /// <c>elapsed_ms</c> is cut to the window at each capture (#8090): the lesser of the cumulative figure and the time from the window start to the
-    /// capture, so a request that began before the window counts only the elapsed inside it, never its whole lifetime (the start key is still
-    /// derived from the uncut figure). A request that runs several statements adds its figure to each statement's per-hash total, so the per-statement
-    /// figures can add up to more than the caller's. The WAITFOR shells get_active_queries drops are dropped here too, and so is the
-    /// sp_server_diagnostics session (#8090), the health-check request that runs for the life of the instance, matched as the long-running-query
-    /// alert matches it, on the wait type (it usually sits in SP_SERVER_DIAGNOSTICS_SLEEP) and on the statement text (it also does Extended Events
-    /// work, where the wait alone misses it): left in, its elapsed is days wide at every capture and takes the whole of <c>total_elapsed_ms</c>. The totals are window functions over every
-    /// group BEFORE the cap, so a share is a share of the window. Statement text is fetched in the same pass, for the top statements only.
-    /// Reads query_snapshots by (server_id, collection_time) range; no index is added.
+    /// The active-query snapshots of the window grouped by (host_name, program_name, login_name), ranked by cpu_ms. $1
+    /// server_id, $2/$3 window (naive UTC), $4 groups on the page, $5 statements per group. A sampled request carries its
+    /// cumulative cpu_time_ms and total_elapsed_time_ms at each capture, so each request counts once at its largest figure
+    /// and the groups sum those. A request is a session_id plus its start (collection_time minus total_elapsed_time_ms,
+    /// since the table has no request start column), cut to the second with date_trunc. The start jitters by a few
+    /// milliseconds between captures, so a start near a second boundary can land in two buckets and count twice, an
+    /// overcount of one request and never a loss. A session running two requests in turn counts two. A request that began
+    /// before the window or ran past it counts only the captures inside, and one shorter than the capture interval may not
+    /// be seen. <c>elapsed_ms</c> is cut to the window at each capture (#8090): the lesser of the cumulative figure and the
+    /// time from the window start, while the start key uses the uncut figure. A request running several statements adds its
+    /// figure to each statement's total, so statement figures can sum above the caller's. The WAITFOR shells
+    /// get_active_queries drops are dropped here too, and so is the sp_server_diagnostics session (#8090), matched as the
+    /// long-running-query alert matches it, on wait type (usually SP_SERVER_DIAGNOSTICS_SLEEP) and statement text (it also
+    /// does Extended Events work, where the wait alone misses it). It runs for the life of the instance and would take the
+    /// whole of <c>total_elapsed_ms</c>. The totals are window functions over every group before the cap, so a share is a
+    /// share of the window. Statement text is fetched in the same pass, for the top statements only. Reads query_snapshots
+    /// by (server_id, collection_time) range.
     /// </summary>
     internal const string LoadByCallerSql = $"""
         WITH snap AS MATERIALIZED (
@@ -635,9 +635,10 @@ internal static class DarlingWhoDroveItReader
         List<(string WaitType, long Sessions)> Waits);
 
     /// <summary>
-    /// The capture times where at least $4 distinct sessions ran the same non-NULL query_hash at once, most sessions first, newest first among
-    /// equals, $5 of them. $1 server_id, $2/$3 window. The waits of each pile-up come from the same rows, so the counts add up to its sessions
-    /// (a session with no wait has a NULL wait_type row). Reads query_snapshots by (server_id, collection_time) range; no index is added.
+    /// The capture times where at least $4 distinct sessions ran the same non-NULL query_hash at once, most sessions first,
+    /// newest first among equals, $5 of them. $1 server_id, $2/$3 window. The waits of each pile-up come from the same
+    /// rows, so the counts add up to its sessions (a session with no wait has a NULL wait_type row). Reads query_snapshots
+    /// by (server_id, collection_time) range.
     /// </summary>
     internal const string PileupsSql = $"""
         WITH snap AS MATERIALIZED (
@@ -708,9 +709,9 @@ internal static class DarlingWhoDroveItReader
         string? BlockingSql, string? Database);
 
     /// <summary>
-    /// For each time in $4 (<c>timestamp[]</c>), the DMV blocking snapshot nearest to it within $5 seconds, either side; ties go to the earlier
-    /// snapshot. $1 server_id. Returns (asked time, snapshot time). The probe is a range scan on (server_id, collection_time) over 2 x $3 seconds
-    /// per time, and the snapshot collector writes rows only while something is blocked.
+    /// For each time in $4 (<c>timestamp[]</c>), the DMV blocking snapshot nearest to it within $5 seconds either side,
+    /// ties to the earlier. $1 server_id. Returns (asked time, snapshot time). The probe is a range scan on
+    /// (server_id, collection_time) over 2 x $3 seconds per time, and the collector writes rows only while something is blocked.
     /// </summary>
     internal const string NearestBlockingSnapshotSql = """
         SELECT t.at AS asked, n.collection_time AS found
