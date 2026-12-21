@@ -15,9 +15,9 @@ using PerformanceMonitor.Analysis.PerfCast;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The saved projection guardrail's read (#10531, #10653), the one copy <c>get_headroom_projection</c> and the Viewer's PerfCast tab both
-/// read: one store read of the server's newest checked cpu_p95 hours across its saved projections that have a decision
-/// (<see cref="PerfCastProjectionCheckStore.ReadLastCpuChecksAsync"/>), judged by the pure <see cref="PerfCastGuardrail"/>.
+/// The saved projection guardrail's read (#10531, #10653), shared by <c>get_headroom_projection</c> and the Viewer's PerfCast tab: one read
+/// of the server's newest checked cpu_p95 hours across saved projections that have a decision
+/// (<see cref="PerfCastProjectionCheckStore.ReadLastCpuChecksAsync"/>), judged by <see cref="PerfCastGuardrail"/>.
 /// </summary>
 public static class PerfCastGuardrailRead
 {

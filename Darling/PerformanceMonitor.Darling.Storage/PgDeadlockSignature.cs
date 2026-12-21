@@ -18,17 +18,15 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7082: the pattern key of one PostgreSQL deadlock report, for the 30-day signature store
-/// (<c>config.investigation_signature_days</c>) and the alert's page-or-hold decision.
+/// #7082: the pattern key of one PostgreSQL deadlock report, for the 30-day signature store (<c>config.investigation_signature_days</c>)
+/// and the alert's page-or-hold decision.
 ///
-/// <para><b>Why not <c>deadlock_hash</c>.</b> That hash covers the timestamp and the pids, so it marks one report, not
-/// one pattern: the same two statements deadlocking twice carry two hashes.</para>
+/// <para>Not <c>deadlock_hash</c>: it covers the timestamp and the pids, so it marks one report, not one pattern.</para>
 ///
-/// <para><b>The key is the statement pair.</b> Every participant's statement from the report's graph
-/// (<see cref="PgDeadlockLogParser.ParseStatements"/>; the collector has already replaced the literals), whitespace
-/// collapsed, then sorted so two sessions swapping roles give the same key. When the graph holds no statement the key falls
-/// back to the lock shape: participant count, lock modes and resources. The key starts with <c>pg:</c> so it can never
-/// equal a SQL Server <c>dl1-</c> signature in the same table.</para>
+/// <para>The key is the statement pair: every participant's statement from the report's graph
+/// (<see cref="PgDeadlockLogParser.ParseStatements"/>, literals already replaced), whitespace collapsed, then sorted so two sessions
+/// swapping roles give the same key. With no statement in the graph the key falls back to the lock shape: participant count, lock modes and
+/// resources. The key starts with <c>pg:</c> so it can never equal a SQL Server <c>dl1-</c> signature in the same table.</para>
 /// </summary>
 public static class PgDeadlockSignature
 {

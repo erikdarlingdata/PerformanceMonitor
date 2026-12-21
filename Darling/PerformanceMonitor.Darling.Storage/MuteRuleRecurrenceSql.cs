@@ -14,26 +14,20 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The SQL form of a mute rule's recurring schedule (#7040), for every reader of <c>config.config_mute_rules</c> that decides
-/// "is this rule in force now" in SQL instead of through <c>MuteRule.IsInEffectAt</c>. It is the same test as
-/// <c>MuteRecurrence.IsInWindowAt</c>, including a zone the reader cannot resolve, which is outside the window and never an error
-/// (see <see cref="ZoneKnown"/>): convert now to the rule's zone (PostgreSQL's <c>AT TIME ZONE</c> takes the IANA id the store keeps),
-/// then a same-day window needs a listed day and start &lt;= time &lt; end, and a window that crosses midnight belongs to the day it starts
-/// (listed today and time &gt;= start, or listed yesterday and time &lt; end). Days are the <c>recur_days</c> bit mask, bit n = day of week n
-/// with Sunday = 0, which is what <c>EXTRACT(DOW ...)</c> returns; a NULL mask is every day.
+/// The SQL form of a mute rule's recurring schedule (#7040), for readers of <c>config.config_mute_rules</c> that decide "in force now" in SQL.
+/// Same test as <c>MuteRecurrence.IsInWindowAt</c>, including a zone it cannot resolve, which is outside the window and never an error (<see cref="ZoneKnown"/>).
+/// A same-day window needs a listed day and start &lt;= time &lt; end. A window crossing midnight belongs to the day it starts.
+/// Days are the <c>recur_days</c> bit mask, bit n = day of week n, Sunday = 0 (what <c>EXTRACT(DOW ...)</c> returns). A NULL mask is every day.
 /// </summary>
 public static class MuteRuleRecurrenceSql
 {
     /// <summary>
-    /// A boolean SQL expression, true when <paramref name="zoneExpression"/> (a text expression) names a time zone this PostgreSQL can
-    /// convert to, so <c>AT TIME ZONE</c> on it cannot raise <c>time zone not recognized</c>. Case-insensitive like <c>AT TIME ZONE</c>.
-    /// NULL for a NULL zone, which a caller reads as "not known".
+    /// A boolean SQL expression, true when <paramref name="zoneExpression"/> (a text expression) names a time zone this PostgreSQL can convert to,
+    /// so <c>AT TIME ZONE</c> cannot raise <c>time zone not recognized</c>. Case-insensitive. NULL for a NULL zone, which a caller reads as "not known".
     ///
-    /// <para>It parses the name as the zone of a <c>timestamptz</c> literal with <c>pg_input_is_valid</c> (PostgreSQL 16 and later, the
-    /// store is 17 or 18), which resolves it through the same tzdata <c>AT TIME ZONE</c> uses, in microseconds. The shape test keeps a
-    /// blank or a name with a space from reading as a zone. The set <c>pg_timezone_names</c> was measured and rejected: it reads every
-    /// zone file each time it is evaluated (about half a second on the Windows store), and a hashed or CTE copy of it is rebuilt for
-    /// every server row of the fleet statement.</para>
+    /// <para>Uses <c>pg_input_is_valid</c> (PostgreSQL 16 and later) on a <c>timestamptz</c> literal, which resolves through the same tzdata in microseconds.
+    /// The shape test keeps a blank or a name with a space from reading as a zone. <c>pg_timezone_names</c> was rejected: it reads every zone file per evaluation
+    /// (about half a second), and a hashed or CTE copy is rebuilt per server row of the fleet statement.</para>
     /// </summary>
     public static string ZoneKnown(string zoneExpression) =>
         $"(({zoneExpression}) <> '' AND ({zoneExpression}) NOT LIKE '% %' AND pg_input_is_valid('2000-01-01 00:00 ' || ({zoneExpression}), 'timestamptz'))";
@@ -61,12 +55,10 @@ public static class MuteRuleRecurrenceSql
     }
 
     /// <summary>
-    /// A boolean SQL expression, true when the rule aliased <paramref name="alias"/> has no schedule or is inside a window at
-    /// <paramref name="nowExpression"/> (a <c>timestamptz</c> expression). AND it with the rule's start and expiry tests.
-    /// A zone the store does not know (a newer IANA zone than the store's tzdata, a Windows id typed straight into the table) is
-    /// outside the window, as <c>MuteRecurrence.IsInWindowAt</c> reads a zone its host cannot resolve; without the guard one such row
-    /// would raise and fail the whole statement it sits in. CASE evaluates its branches in order, so the conversion is never reached
-    /// for such a row.
+    /// A boolean SQL expression, true when the rule aliased <paramref name="alias"/> has no schedule or is inside a window at <paramref name="nowExpression"/>
+    /// (a <c>timestamptz</c> expression). AND it with the rule's start and expiry tests.
+    /// A zone the store does not know (a newer IANA zone than the store's tzdata, a Windows id typed into the table) is outside the window,
+    /// or one such row would raise and fail the whole statement. CASE evaluates in order, so the conversion is never reached for it.
     /// </summary>
     public static string InWindow(string alias = "m", string nowExpression = "CURRENT_TIMESTAMP")
     {
