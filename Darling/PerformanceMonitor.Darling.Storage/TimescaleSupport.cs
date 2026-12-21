@@ -1463,6 +1463,23 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// </summary>
     public static readonly Version TimescaleNextStartSanitizedFrom = new(2, 26, 4);
 
+    /* The stuck-Running bound floor: a compression run on a single day-chunk of 1-minute-cadence data
+       finishes in seconds-to-minutes, so a run still 'Running' past this floor (when it dominates
+       2x the schedule interval) has hung. Kept generous so a genuinely long first-compression of a
+       large adopted store is not false-flagged; next_start = -infinity (the dominant failure mode) is
+       caught immediately regardless of this.
+
+       RAISED 2h -> 6h WITH THE TICK (#1778), and the floor is now the only thing holding this bound up.
+       The bound is max(2x schedule_interval, floor). While the interval was TimescaleDB's 12-hour default
+       the first term dominated at 24h and the floor never bound anything; shortening the tick to 1 hour
+       collapses that term to 2h, so without this the bound would silently tighten 24h -> 2h. That would be
+       a regression rather than a fix: the SAME field box that reported #1778 measured a query_stats
+       compression still running at 1h33m and characterized compressions as hours-long at ~16 MB/s, so a 2h
+       bound would start flagging legitimately-running compressions as stuck and the #1581 self-heal would
+       re-arm a job that was doing its job. 6h clears every legitimately long run observed in the field with
+       real headroom while still detecting a hung run four times sooner than the accidental 24h did. */
+    private static readonly TimeSpan s_stuckRunningFloor = TimeSpan.FromHours(6);
+
     /// <summary>
     /// How long <see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/> waits before it
     /// re-reads a job whose <c>-infinity</c> arm tripped, and requires the trip to persist (#3575). A pass with nothing to

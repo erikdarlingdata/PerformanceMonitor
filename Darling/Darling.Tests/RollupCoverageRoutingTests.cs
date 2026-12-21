@@ -597,10 +597,10 @@ public sealed class RollupCoverageRoutingTests
                 continue;
             }
 
-            /* TimescaleSupport.cs and its partial files (#12489) are the builder: HourlyRelationFor is DEFINED there, and its own method
+            /* TimescaleSupport.cs and the seven partials the #12489 split created are the builder: HourlyRelationFor is DEFINED there, and its own method
                body/XML doc necessarily says the name. Kept out of the scan entirely rather than pattern-
                matched around, because a definition site saying its own name is not a call site. */
-            if (Path.GetFileName(relative).StartsWith("TimescaleSupport.", StringComparison.OrdinalIgnoreCase))
+            if (IsTimescaleBuilderFile(relative))
             {
                 continue;
             }
@@ -674,8 +674,7 @@ public sealed class RollupCoverageRoutingTests
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root!, "Darling"), "*.cs", SearchOption.AllDirectories))
         {
             var relative = Path.GetRelativePath(root!, file);
-            if (IsExcludedFromScan(relative)
-                || Path.GetFileName(relative).StartsWith("TimescaleSupport.", StringComparison.OrdinalIgnoreCase))
+            if (IsExcludedFromScan(relative) || IsTimescaleBuilderFile(relative))
             {
                 continue;
             }
@@ -720,6 +719,25 @@ public sealed class RollupCoverageRoutingTests
             .Any(s => string.Equals(s, "bin", StringComparison.OrdinalIgnoreCase)
                       || string.Equals(s, "obj", StringComparison.OrdinalIgnoreCase)
                       || string.Equals(s, "Darling.Tests", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The builder: <c>TimescaleSupport.cs</c> and the seven partials the #12489 split created. Only these are kept out of
+    /// the two scans, so the older <c>TimescaleSupport.*.cs</c> partials are scanned as before the split.
+    /// </summary>
+    private static readonly HashSet<string> s_timescaleBuilderFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TimescaleSupport.cs",
+        "TimescaleSupport.Compression.cs",
+        "TimescaleSupport.BaselineAggregates.cs",
+        "TimescaleSupport.AggregateDefinitions.cs",
+        "TimescaleSupport.RefreshSchedule.cs",
+        "TimescaleSupport.Retention.cs",
+        "TimescaleSupport.RollupFloors.cs",
+        "TimescaleSupport.PolicyJobs.cs",
+    };
+
+    private static bool IsTimescaleBuilderFile(string relativePath) =>
+        s_timescaleBuilderFiles.Contains(Path.GetFileName(relativePath));
 
     /// <summary>
     /// <see cref="IsExcludedFromScan"/> reaches the same verdict for a path written with either separator.
