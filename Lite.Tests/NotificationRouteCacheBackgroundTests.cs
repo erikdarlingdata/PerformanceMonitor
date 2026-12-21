@@ -179,6 +179,32 @@ public sealed class NotificationRouteCacheBackgroundTests
         Assert.DoesNotContain(testThread, loadThreads);
     }
 
+    /* #12466: the background loop runs off the dispatcher by construction, so it loads whatever the UI check says. Current
+       answers a thread the check claims with the held routes and starts nothing (the loop already holds the flag), so a loop
+       that read Current on a pool thread the check called the UI thread spun there and never loaded. Here every thread reports
+       as the UI thread, the worst case of the tests' per-thread check and of a WPF Application another test created on a pool
+       thread. */
+    [Fact]
+    public async Task TheBackgroundLoad_StillLoads_WhenTheUiCheckClaimsEveryThread()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cache = new NotificationRouteCacheCore(isUiThread: () => true);
+        cache.Configure(() =>
+        {
+            entered.TrySetResult();
+            return new[] { Route(12) };
+        });
+
+        await WaitForEnteredAsync(entered, "The background load never ran.");
+        for (var i = 0; cache.BackgroundReloadRunning; i++)
+        {
+            Assert.True(i < 3000, "The background reload did not finish.");
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(12, cache.Current[0].RouteId);
+    }
+
     [Fact]
     public async Task AnAlertBeforeTheFirstLoad_WaitsForTheRoutes_InsteadOfReadingTheEmptyList()
     {
