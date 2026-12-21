@@ -21,29 +21,19 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store-log census reads for the MCP/web surface (#3021) — over what the hourly
-/// <see cref="StoreLogSweep"/> persisted from the store's OWN server log.
-///
-/// <para>Three reads, and the FIRST one is the point: the capture summary is the denominator. This source
-/// writes no <c>collection_log</c> row (it is not a catalog collector), so it cannot borrow the
-/// <c>get_pg_blocking</c> denominator from there and carries its own in
-/// <c>collect.store_log_captures</c> — without it, "no events" and "the sweep never ran" are the same
-/// absence of rows.</para>
-///
-/// <para>The class census then reports each class's window total beside its PER-HOUR MEDIAN and MAX over the
-/// same window, and no band. That is deliberate and it is the whole answer to the volume problem: ~1,100
-/// user-request cancels a day is the ordinary floor, so the useful question is never "are there cancels" but
-/// "is this hour like the others", and a median beside a count answers that in a form the reader compares
-/// rather than trusts. Banding it would put a colour on a healthy store and teach its owner to ignore the
-/// colour — #1852's reasoning, restated by <c>deadlock_coverage</c> (#3017) and followed here.</para>
+/// The store-log census reads for the MCP/web surface (#3021), over what the hourly <see cref="StoreLogSweep"/> persisted from the store's own server log.
+/// <para>Three reads, and the first is the point: the capture summary is the denominator. This source is not a catalog collector and writes no <c>collection_log</c> row,
+/// so it carries its own in <c>collect.store_log_captures</c>. Without it, "no events" and "the sweep never ran" are the same absence of rows.</para>
+/// <para>The class census reports each class's window total beside its per-hour median and max over the same window, with no band. About 1,100 user-request cancels a day
+/// is the ordinary floor, so the useful question is "is this hour like the others", which a median beside a count answers. A band would colour a healthy store and teach
+/// its owner to ignore the colour (#1852, restated by <c>deadlock_coverage</c>, #3017).</para>
 /// </summary>
 internal static class DarlingStoreLogReader
 {
     /// <summary>
-    /// The denominator. One row for the window: how many captures landed, over how many distinct hours, how
-    /// much they read, how much was still unread at the newest capture, how many discarded a resume marker
-    /// because the weekday ring truncated, and how many distinct retained messages were folded away by the
-    /// per-class budget. $1/$2 window (naive UTC).
+    /// The denominator. One row for the window: how many captures landed, over how many distinct hours, how much they read, how much was still unread at the newest
+    /// capture, how many discarded a resume marker because the weekday ring truncated, and how many distinct retained messages the per-class budget folded away.
+    /// $1/$2 window (naive UTC).
     /// </summary>
     public const string CaptureSummarySql = @"
 WITH windowed AS
@@ -100,16 +90,11 @@ FROM windowed AS w";
 
     /// <summary>
     /// One row per class: the window total, the severities it appeared at, and the per-hour distribution.
-    ///
-    /// <para>The distribution is computed over EVERY captured hour, not only the hours the class appeared
-    /// in — that is what <c>buckets</c> and the CROSS JOIN are for. A median taken over appearances alone
-    /// reads high by exactly the quiet hours it skipped, which for a class that fires in bursts (the convoy
-    /// signature) is the difference between "unusual" and "normal". The zero-filled grid is the honest
-    /// denominator, the same move the capture summary makes one level up.</para>
-    ///
-    /// <para><c>occurrences_last_hour</c> is the NEWEST CAPTURED hour rather than the last sixty minutes,
-    /// and is named for what it is: the sweep is hourly, so there is no finer bucket to report and
-    /// pretending otherwise would put a partial hour beside full ones. $1/$2 window (naive UTC).</para>
+    /// <para>The distribution covers every captured hour, not only the hours the class appeared in (<c>buckets</c> and the CROSS JOIN). A median over appearances alone
+    /// reads high by the quiet hours it skipped, which for a bursty class (the convoy signature) is the difference between "unusual" and "normal".
+    /// The zero-filled grid is the denominator, as in the capture summary.</para>
+    /// <para><c>occurrences_last_hour</c> is the newest captured hour, not the last sixty minutes: the sweep is hourly, so there is no finer bucket and
+    /// a partial hour beside full ones would mislead. $1/$2 window (naive UTC).</para>
     /// </summary>
     public const string ClassCensusSql = @"
 WITH buckets AS
@@ -170,29 +155,17 @@ GROUP BY g.event_class, s.severities
 ORDER BY sum(g.occurrences) DESC, g.event_class";
 
     /// <summary>
-    /// The retained entries — one row per distinct message, with the count of times it arrived and ONE
-    /// entry as the evidence. <c>message_text</c> is the message's GROUPING key (#3944,
-    /// <see cref="StoreLogClassifier.GroupingKeyOf"/>), so the same error for two values is one row; the tool
-    /// shows the sample's own message. $1/$2 window (naive UTC), $3 row cap.
-    ///
-    /// <para>The order ends on the grouping key, so it is total: rows that tie on capture and count keep one order
-    /// on every read, which is what lets an offset page through them (#8568).</para>
-    ///
-    /// <para>Inside one capture a WARNING or worse comes ahead of a LOG row, so a short page carries the errors and
-    /// not only the most repeated slow plans (#8813).</para>
-    ///
-    /// <para><c>total_groups</c> is every row the window holds, counted over the grouped set before the LIMIT cuts it,
-    /// so the page can say how much of the set it is (#8813).</para>
-    ///
-    /// <para>$4 is the <c>query_id</c> filter (#9435), or NULL for none. A slow plan's message ends in
-    /// <c>queryid=&lt;id&gt;</c> and that text is the only place the id is kept (the row has no column for it), so the
-    /// filter is one exact test of the message's tail on the plan class ($5, passed so this text names no class), in the WHERE ahead of the LIMIT: an id that
-    /// is a prefix or suffix of another statement's does not match it.</para>
-    ///
-    /// <para><c>message_text IS NOT NULL</c> is the whole predicate, and it is a structural test rather than
-    /// a class list: the sweep writes text only for the classes the classifier retains, so asking for rows
-    /// that HAVE text asks exactly the right population and cannot drift from the classifier's own decision
-    /// about which classes those are.</para>
+    /// The retained entries: one row per distinct message, with the count of times it arrived and one entry as the evidence. <c>message_text</c> is the message's
+    /// grouping key (#3944, <see cref="StoreLogClassifier.GroupingKeyOf"/>), so the same error for two values is one row, and the tool shows the sample's own message.
+    /// $1/$2 window (naive UTC), $3 row cap.
+    /// <para>The order ends on the grouping key, so it is total: rows that tie on capture and count keep one order on every read, which lets an offset page through them (#8568).</para>
+    /// <para>Inside one capture a WARNING or worse comes ahead of a LOG row, so a short page carries the errors and not only the most repeated slow plans (#8813).</para>
+    /// <para><c>total_groups</c> counts every row the window holds over the grouped set before the LIMIT, so the page can say how much of the set it is (#8813).</para>
+    /// <para>$4 is the <c>query_id</c> filter (#9435), or NULL for none. A slow plan's message ends in <c>queryid=&lt;id&gt;</c>, the only place the id is kept, so the
+    /// filter is one exact test of the message's tail on the plan class ($5, passed so this text names no class), in the WHERE ahead of the LIMIT. An id that is a prefix
+    /// or suffix of another statement's does not match it.</para>
+    /// <para><c>message_text IS NOT NULL</c> is the whole predicate. It is a structural test, not a class list: the sweep writes text only for the classes the classifier
+    /// retains, so it cannot drift from the classifier's decision.</para>
     /// </summary>
     public const string RetainedEventsSql = @"
 SELECT
@@ -451,15 +424,10 @@ LIMIT $3";
         [JsonPropertyName("classes")] public IReadOnlyList<ClassCensus> Classes { get; init; } = [];
 
         /// <summary>
-        /// Every class this build classifies into that did NOT occur in the window — so a class absent from
-        /// <see cref="Classes"/> is legible as a zero rather than as a class this build might not have.
-        ///
-        /// <para>That distinction is <c>target_has_user_databases</c>'s (#1852) one level over: the reader
-        /// needs to tell "nothing to report" from "not reported". It is also where the good news lives — zero
-        /// crash recoveries, zero data-integrity complaints and zero panics are the resting state of a
-        /// healthy store, and a payload that simply omitted them would make a reader go and check.</para>
-        ///
-        /// <para>DERIVED from the classifier's own class list rather than a second copy of it.</para>
+        /// Every class this build classifies into that did not occur in the window, so a class absent from <see cref="Classes"/> reads as a zero rather than as a class this
+        /// build might not have. It is <c>target_has_user_databases</c>'s distinction (#1852) one level over: "nothing to report" versus "not reported". Zero crash recoveries,
+        /// data-integrity complaints and panics are a healthy store's resting state, and omitting them would make a reader go and check.
+        /// <para>Derived from the classifier's own class list, not a second copy.</para>
         /// </summary>
         [JsonPropertyName("classes_not_seen")] public IReadOnlyList<AbsentClass> ClassesNotSeen { get; init; } = [];
 
@@ -500,8 +468,7 @@ LIMIT $3";
         [JsonPropertyName("budget_note")] public string? BudgetNote { get; init; }
 
         /// <summary>
-        /// The sentence, DERIVED from the counts above rather than assigned — <c>deadlock_coverage</c>'s
-        /// convention (#3017), for its reason: a settable note is a note that can be omitted, or can drift
+        /// The sentence, derived from the counts above rather than assigned (<c>deadlock_coverage</c>'s convention, #3017): a settable note can be omitted or drift
         /// from the numbers it describes.
         /// </summary>
         [JsonPropertyName("note")]
@@ -509,9 +476,8 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// The window's whole story in one paragraph: what was read, what the floor is, what was excluded and
-    /// under which name, and what is left to read. It names no verdict and applies no band — every number it
-    /// cites is beside it in the payload.
+    /// The window's whole story in one paragraph: what was read, what the floor is, what was excluded and under which name, and what is left to read.
+    /// It names no verdict and applies no band. Every number it cites is beside it in the payload.
     /// </summary>
     public static string BuildNote(StoreLogReport report)
     {
@@ -658,9 +624,8 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// The first characters of every kept sample line in the newest capture that kept any (#8904). The sweep parses no
-    /// timestamp, so the only log time the store holds is the one a kept entry carries at the front of its own line.
-    /// $1/$2 window (naive UTC).
+    /// The first characters of every kept sample line in the newest capture that kept any (#8904). The sweep parses no timestamp, so the only log time the store
+    /// holds is the one a kept entry carries at the front of its own line. $1/$2 window (naive UTC).
     /// </summary>
     public const string NewestSampleHeadsSql = @"
 WITH newest AS
@@ -795,11 +760,9 @@ WHERE e.sample_line IS NOT NULL";
         return rows;
     }
 
-    /// <summary>Reads the retained messages for the window: up to <paramref name="limit"/> rows after the first
-    /// <paramref name="offset"/> of the read's order. <c>Skipped</c> is how many rows the offset passed over, which is
-    /// less than the offset when the window holds fewer. <c>Total</c> is how many rows the window holds, so a page can say
-    /// it is a page (#8813); a row the read passes that has no text to show is left out of it, so it is exact whenever
-    /// the page reaches the end.</summary>
+    /// <summary>Reads the retained messages for the window: up to <paramref name="limit"/> rows after the first <paramref name="offset"/> of the read's order.
+    /// <c>Skipped</c> is how many rows the offset passed over, fewer than the offset when the window holds fewer. <c>Total</c> is how many rows the window holds,
+    /// so a page can say it is a page (#8813). A row with no text to show is left out of it, so it is exact whenever the page reaches the end.</summary>
     public static async Task<(List<RetainedEvent> Rows, int Skipped, int Total)> GetRetainedEventsAsync(
         NpgsqlDataSource postgres,
         DateTime windowStartUtc,
@@ -895,11 +858,9 @@ WHERE e.sample_line IS NOT NULL";
         return (rows, skipped, (int)Math.Max(0, Math.Min(int.MaxValue, total - emptied)));
     }
 
-    /// <summary>The tables that own TOAST relations, as <c>schema.table</c> (#8814). An autovacuum cancel's CONTEXT
-    /// names a TOAST relation by number only, with the database it lives in. This is the catalog read that tells a
-    /// reader which table it belongs to, and it answers only for the database the answer is read from: a relation the
-    /// log names under another database has no entry here, because this catalog cannot say what it is (#8822). A relation
-    /// dropped since is not in the map either. Columns: the relation as the log writes it, then its owner.</summary>
+    /// <summary>The tables that own TOAST relations, as <c>schema.table</c> (#8814). An autovacuum cancel's CONTEXT names a TOAST relation by number only, with its database.
+    /// This catalog read says which table it belongs to, and answers only for the database it is read from: a relation the log names under another database has no entry
+    /// (#8822), and neither does a relation dropped since. Columns: the relation as the log writes it, then its owner.</summary>
     public const string ToastOwnerSql = @"
 SELECT w.db || '.pg_toast.' || t.relname,
        format('%I.%I', n.nspname, o.relname)
@@ -931,14 +892,12 @@ WHERE w.db = current_database()";
     }
 
     /// <summary>
-    /// The way on from a retained page cut for the budget (#8568). The rows keep one order for a window, so an offset
-    /// past the rows returned reads on from the last of them, inside a capture as well as across captures: a smaller
-    /// limit or a shorter hours_back returns the head of the page again. The window has to stay where it is for the
-    /// offset to count the same rows, so the note holds as_of at the answer's own. The rows are newest capture first,
-    /// so an earlier window end reaches the older captures. Every message of one capture carries that capture's time
-    /// and the window includes its end, so when the rows kept are all from one capture a window ending there returns
-    /// them again: the offset is then the way on, ahead of the previews, which fit more of that capture's messages,
-    /// and a window that ends before it. With no row kept the offset has nothing to move past.
+    /// The way on from a retained page cut for the budget (#8568). The rows keep one order for a window, so an offset past the rows returned reads on from the last
+    /// of them, inside a capture as well as across captures. A smaller limit or a shorter hours_back returns the head of the page again. The window must stay put for the offset
+    /// to count the same rows, so the note holds as_of at the answer's own. Rows are newest capture first, so an earlier window end reaches older captures.
+    /// Every message of one capture carries that capture's time and the window includes its end, so when the rows kept are all from one capture a window ending there returns
+    /// them again: the offset is then the way on, ahead of the previews, which fit more of that capture's messages, and a window that ends before it.
+    /// With no row kept the offset has nothing to move past.
     /// </summary>
     public static string RetainedCutRemedy(IReadOnlyList<RetainedEvent> retained, int kept, bool fullText, int offset)
     {

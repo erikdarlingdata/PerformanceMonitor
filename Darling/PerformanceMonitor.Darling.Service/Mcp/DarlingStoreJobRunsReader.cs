@@ -21,18 +21,14 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// Each TimescaleDB background job run, read live from TimescaleDB's own history (#9440). TimescaleDB 2.15 and later keeps one row per run in
-/// <c>timescaledb_information.job_history</c>. This read adds no table and no collector: it asks that view the moment it is called.
-///
-/// <para><b>What the role can see is the point.</b> The view shows a row only to a member of the database owner's role or of the job's owner
-/// role, and the store's <c>mcp</c> and <c>viewer</c> roles are neither (see the note on <see cref="DarlingStoreMetricsReader.JobHistoryEvidenceSql"/>).
-/// A hidden run is not a short row, it is no row, so a role that cannot see a job's history gets an empty page for that job. The read therefore
-/// counts, with the view's own two tests, how many of the jobs it was asked about the role can read (<see cref="Access"/>), and the tool says
-/// "this role cannot read those jobs" rather than "no runs". That is the path for a store where <c>collect.store_job_runs</c> is not there
-/// (an older schema, or a role without EXECUTE on it). With the function, the read goes through it instead: it runs as the store owner, so the
-/// runs of every job come back, and it withholds only the error text from a caller TimescaleDB would not show it to (<see cref="Run.ErrorReadable"/>).</para>
-///
-/// <para><b>Successes are recorded only while <c>timescaledb.enable_job_execution_logging</c> is on.</b> A failed run is always recorded. The read
-/// reports the setting so an empty window or a window of only failures is not read as "nothing ran".</para>
+/// <c>timescaledb_information.job_history</c>. This read adds no table and no collector.
+/// <para>The view shows a row only to a member of the database owner's role or of the job's owner role, and the store's <c>mcp</c> and <c>viewer</c> roles are neither
+/// (see <see cref="DarlingStoreMetricsReader.JobHistoryEvidenceSql"/>). A hidden run is no row, not a short row, so the read counts with the view's own two tests how many of
+/// the asked jobs the role can read (<see cref="Access"/>), and the tool says "this role cannot read those jobs" rather than "no runs". That is the path for a store without
+/// <c>collect.store_job_runs</c> (an older schema, or a role without EXECUTE on it). With the function the read goes through it, as the store owner, so every job's runs come back and
+/// only the error text is withheld from a caller TimescaleDB would not show it to (<see cref="Run.ErrorReadable"/>).</para>
+/// <para>Successes are recorded only while <c>timescaledb.enable_job_execution_logging</c> is on. A failed run is always recorded. The read reports the setting
+/// so an empty window or one of only failures is not read as "nothing ran".</para>
 /// </summary>
 internal static class DarlingStoreJobRunsReader
 {
@@ -72,10 +68,9 @@ SELECT (SELECT min(h.start_time) FROM timescaledb_information.job_history AS h),
     internal const string LoggingSql = "SELECT pg_catalog.current_setting('timescaledb.enable_job_execution_logging', true)";
 
     /// <summary>
-    /// The runs, newest first. $1 and $2 bound the start time (timestamptz), $3 is the job kind (the procedure name, with or without its
-    /// <c>policy_</c> prefix), $4 the hypertable name and $5 the cap. Both filters are in the WHERE, so the cap never takes a run the filter
-    /// would have dropped. The hypertable comes from the job, so a run of a job TimescaleDB has since deleted has none and never matches a
-    /// hypertable filter.
+    /// The runs, newest first. $1 and $2 bound the start time (timestamptz), $3 is the job kind (the procedure name, with or without its <c>policy_</c> prefix),
+    /// $4 the hypertable name and $5 the cap. Both filters are in the WHERE, so the cap never takes a run the filter would have dropped. The hypertable comes from
+    /// the job, so a run of a job TimescaleDB has since deleted has none and never matches a hypertable filter.
     /// </summary>
     internal const string RunsSql = @"
 SELECT h.id, h.job_id, h.proc_schema, h.proc_name, j.hypertable_name,
