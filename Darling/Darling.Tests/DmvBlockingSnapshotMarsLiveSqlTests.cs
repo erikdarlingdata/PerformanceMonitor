@@ -25,13 +25,15 @@ namespace Darling.Tests;
 /// The waiter can use MARS too: its row names the blocked statement and database, not those of another open request.
 /// Gated on <c>DARLING_TEST_SQL</c> (optional <c>DARLING_TEST_SQL_USER</c> and <c>DARLING_TEST_SQL_PASSWORD</c> for SQL auth), so it
 /// skips where the runner has no SQL Server, and on <c>DARLING_TEST_SQL_READONLY=1</c>. It creates and drops one scratch table in tempdb.
+/// The table, the blocker and the waiter use the admin pair (<c>DARLING_TEST_SQL_ADMIN_USER</c> and <c>DARLING_TEST_SQL_ADMIN_PASSWORD</c>)
+/// when it is set, because the monitoring login cannot create a table. The snapshot always runs as <c>DARLING_TEST_SQL_USER</c>.
 /// </summary>
 [Trait("LiveSql", "leg")]
 public sealed class DmvBlockingSnapshotMarsLiveSqlTests
 {
     private const int OpenReaders = 5;
 
-    private static string? ConnectionString(bool mars)
+    private static string? ConnectionString(bool mars, bool admin)
     {
         var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
         if (string.IsNullOrEmpty(host) || Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1")
@@ -40,6 +42,13 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
         }
 
         var user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
+        var password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
+        if (admin && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER")))
+        {
+            user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER");
+            password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_PASSWORD");
+        }
+
         var builder = new SqlConnectionStringBuilder
         {
             DataSource = host,
@@ -55,7 +64,7 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
         if (!string.IsNullOrEmpty(user))
         {
             builder.UserID = user;
-            builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD") ?? string.Empty;
+            builder.Password = password ?? string.Empty;
         }
 
         return builder.ConnectionString;
@@ -100,15 +109,16 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
 
     private static async Task RunScenarioAsync(bool waiterMars)
     {
-        var blockerConnectionString = ConnectionString(mars: true);
-        var plainConnectionString = ConnectionString(mars: false);
-        var waiterConnectionString = ConnectionString(mars: waiterMars);
-        Assert.SkipWhen(blockerConnectionString is null || plainConnectionString is null || waiterConnectionString is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the MARS blocking live test; DARLING_TEST_SQL_READONLY=1 skips it.");
+        var blockerConnectionString = ConnectionString(mars: true, admin: true);
+        var waiterConnectionString = ConnectionString(mars: waiterMars, admin: true);
+        var setupConnectionString = ConnectionString(mars: false, admin: true);
+        var observerConnectionString = ConnectionString(mars: false, admin: false);
+        Assert.SkipWhen(blockerConnectionString is null || waiterConnectionString is null || setupConnectionString is null || observerConnectionString is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the MARS blocking live test; DARLING_TEST_SQL_READONLY=1 skips it.");
         var ct = TestContext.Current.CancellationToken;
         var table = "tempdb.dbo.pm12480_" + Guid.NewGuid().ToString("N")[..8];
         var tableCreated = false;
 
-        SqlConnection? blocker = null, waiter = null, observer = null;
+        SqlConnection? blocker = null, waiter = null, setup = null, observer = null;
         SqlTransaction? transaction = null;
         var readerCommands = new List<SqlCommand>();
         var readers = new List<SqlDataReader>();
@@ -118,12 +128,14 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
         {
             blocker = new SqlConnection(blockerConnectionString);
             waiter = new SqlConnection(waiterConnectionString);
-            observer = new SqlConnection(plainConnectionString);
+            setup = new SqlConnection(setupConnectionString);
+            observer = new SqlConnection(observerConnectionString);
             await blocker.OpenAsync(ct);
             await waiter.OpenAsync(ct);
+            await setup.OpenAsync(ct);
             await observer.OpenAsync(ct);
 
-            await RunAsync(observer, "CREATE TABLE " + table + " (id integer NOT NULL PRIMARY KEY, v integer NOT NULL); INSERT " + table + " (id, v) VALUES (1, 0);", ct);
+            await RunAsync(setup, "CREATE TABLE " + table + " (id integer NOT NULL PRIMARY KEY, v integer NOT NULL); INSERT " + table + " (id, v) VALUES (1, 0);", ct);
             tableCreated = true;
 
             /* An API transaction, because a transaction a MARS batch starts with T-SQL is rolled back when that batch ends. */
@@ -156,8 +168,8 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
             }
 
             /* The setup must reproduce the multiplication, or the assertions below would pass on old code. */
-            var connectionRows = await ScalarIntAsync(observer, "SELECT COUNT(*) FROM sys.dm_exec_connections WHERE session_id = " + blockerSpid + ";", ct);
-            var requestRows = await ScalarIntAsync(observer, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = " + blockerSpid + ";", ct);
+            var connectionRows = await ScalarIntAsync(setup, "SELECT COUNT(*) FROM sys.dm_exec_connections WHERE session_id = " + blockerSpid + ";", ct);
+            var requestRows = await ScalarIntAsync(setup, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = " + blockerSpid + ";", ct);
             Assert.True(connectionRows > 1, "the MARS blocker has one sys.dm_exec_connections row, so the test would not reproduce #12480");
             Assert.True(requestRows > 1, "the MARS blocker has one sys.dm_exec_requests row, so the test would not reproduce #12480");
 
@@ -192,7 +204,7 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
 
             if (waiterMars)
             {
-                var waiterRequests = await ScalarIntAsync(observer, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = " + waiterSpid + ";", ct);
+                var waiterRequests = await ScalarIntAsync(setup, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = " + waiterSpid + ";", ct);
                 Assert.True(waiterRequests > 1, "the MARS waiter has one sys.dm_exec_requests row, so the test would not cover a waiter with several requests");
 
                 /* The blocked SELECT, in the connection's database, not the open reader's statement or its database. */
@@ -253,12 +265,17 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
 
             if (observer is not null)
             {
+                await observer.DisposeAsync();
+            }
+
+            if (setup is not null)
+            {
                 if (tableCreated)
                 {
-                    await RunAsync(observer, "DROP TABLE " + table + ";", CancellationToken.None);
+                    await RunAsync(setup, "DROP TABLE " + table + ";", CancellationToken.None);
                 }
 
-                await observer.DisposeAsync();
+                await setup.DisposeAsync();
             }
         }
     }
