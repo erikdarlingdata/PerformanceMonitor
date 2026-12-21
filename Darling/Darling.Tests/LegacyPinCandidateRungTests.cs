@@ -72,8 +72,7 @@ public sealed class LegacyPinCandidateRungTests
         /* Both provisioning paths revoke and sweep the table. */
         foreach (var file in new[]
                  {
-                     PerformanceMonitor.Darling.Service.DarlingManagedRoles.BuildProvisioningSql(
-                         ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp, 15),
+                     RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs"),
                      RepoFile.ReadRepoFile("Darling", "tools", "provision-roles.sql"),
                  })
         {

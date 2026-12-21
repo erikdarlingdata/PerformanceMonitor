@@ -160,13 +160,6 @@ public sealed class ControlPlaneReloadDurabilityTests
     /// </summary>
     [Theory]
     [InlineData("DarlingManagedRoles.cs")]
-    [InlineData("DarlingManagedRoles.ComposeStore.cs")]
-    [InlineData("DarlingManagedRoles.ComposeTimeout.cs")]
-    [InlineData("DarlingManagedRoles.Credentials.cs")]
-    [InlineData("DarlingManagedRoles.Functions.cs")]
-    [InlineData("DarlingManagedRoles.Locking.cs")]
-    [InlineData("DarlingManagedRoles.ProvisioningSql.cs")]
-    [InlineData("DarlingManagedRoles.Rules.cs")]
     /* #3914: the compose store's provisioning entry and the hosts' login resolution live beside it, and
        swallowing a cancellation there would publish a verdict for a start that is shutting down. */
     [InlineData("DarlingStoreLogins.cs")]

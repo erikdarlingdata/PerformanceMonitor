@@ -422,6 +422,14 @@ public sealed class ExternalAlertSourceVerbTests
                 .ToArray();
             Assert.True(bare.Length == 0, "Called by a bare name: " + string.Join(", ", bare) + Environment.NewLine + text);
         }
+
+        /* The group read after the commit runs in its own transaction with the same search path as the verbs'. */
+        var roles = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
+        var read = roles[roles.IndexOf("ReadAlertSourceGroupExtrasAsync(NpgsqlConnection connection", StringComparison.Ordinal)..];
+        read = read[..read.IndexOf("return extras;", StringComparison.Ordinal)];
+        Assert.Contains("BeginTransactionAsync(ct)", read, StringComparison.Ordinal);
+        Assert.Contains("\"SET LOCAL search_path = pg_catalog, pg_temp\"", read, StringComparison.Ordinal);
+        Assert.Equal(3, Regex.Matches(read, @"new NpgsqlCommand\([^;]*connection, transaction\)").Count);
     }
 
     private static string RepoRoot()
