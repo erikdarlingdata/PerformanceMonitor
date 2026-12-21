@@ -73,7 +73,7 @@ public sealed class WebTileTruthsTests
         Assert.Equal(p.GetProperty("realSqlTiles").GetInt32(), p.GetProperty("sqlserver").GetProperty("tiles").GetInt32());
         Assert.Equal(p.GetProperty("realPgTiles").GetInt32(), p.GetProperty("postgres").GetProperty("tiles").GetInt32());
         Assert.Equal(p.GetProperty("realPgTiles").GetInt32(), p.GetProperty("unknown").GetProperty("tiles").GetInt32());
-        Assert.Equal(2, p.GetProperty("sqlserver").GetProperty("lastDetailLines").GetInt32());
+        Assert.Equal(2, p.GetProperty("sqlserver").GetProperty("collectorsDetailLines").GetInt32());
         Assert.Equal(1, p.GetProperty("reasonLines").GetInt32());
         Assert.True(p.GetProperty("held").GetBoolean());
     }

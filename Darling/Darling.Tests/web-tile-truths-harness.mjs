@@ -341,7 +341,7 @@ try {
      engine's standard band has, the Collectors tile's detail on two lines. Compared against the real bands of a standard card of each engine. */
   const bandShape = (root) => {
     const tilesOf = findAll(root, (n) => hasClass(n, "metric-chip"));
-    return { tiles: tilesOf.length, lastDetailLines: findAll(tilesOf[5], (n) => n.tag === "span" && n.textContent === "\u00a0").length };
+    return { tiles: tilesOf.length, collectorsDetailLines: findAll(findAll(tilesOf[5], (n) => hasClass(n, "detail"))[0], (n) => n.tag === "span").length };
   };
   const pending = {
     sqlserver: bandShape(fleet.metricBandsPending("sqlserver")),
