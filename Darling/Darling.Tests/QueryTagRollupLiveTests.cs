@@ -208,7 +208,7 @@ public sealed class QueryTagRollupLiveTests
     }
 
     /// <summary>#6860: a server whose display name differs from its connection key is named by the display name in the answer's
-    /// <c>server</c> field and in the not_collected sentence (#6179), not by the key, whether the caller asked by key or by display name.</summary>
+    /// <c>server</c> field (#6179), not by the key, whether the caller asked by key or by display name.</summary>
     [Fact]
     public async Task ADisplayNamedServer_IsAnsweredByItsDisplayName_NotItsConnectionKey()
     {
@@ -231,8 +231,10 @@ public sealed class QueryTagRollupLiveTests
             foreach (var asked in new[] { "srv-two", "Orders Reporting Postgres" })
             {
                 using var unmet = await ReadAsync(c, asked);
-                Assert.Equal("not_collected", unmet.RootElement.GetProperty("status").GetString());
-                Assert.Contains("Orders Reporting Postgres", unmet.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+                /* #12363: a PostgreSQL server is answered from its stored session samples, so it is empty (none in the window), not not_collected. */
+                Assert.Equal("empty", unmet.RootElement.GetProperty("status").GetString());
+                Assert.Equal("Orders Reporting Postgres", unmet.RootElement.GetProperty("server").GetString());
+                Assert.Equal("pg_active_sessions", Assert.Single(unmet.RootElement.GetProperty("sections").EnumerateArray()).GetProperty("section").GetString());
                 Assert.DoesNotContain("srv-two", unmet.RootElement.GetRawText(), StringComparison.Ordinal);
             }
         });
@@ -567,7 +569,8 @@ public sealed class QueryTagRollupLiveTests
             await CoverQueryStoreAsync(c, ServerOne);
 
             using var doc = await ReadAsync(c, null);
-            var sections = doc.RootElement.GetProperty("sections").EnumerateArray().ToList();
+            /* #12363: the PostgreSQL target has a section of its own beside the six SQL Server ones. */
+            var sections = doc.RootElement.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("section").GetString() != "pg_active_sessions").ToList();
             Assert.Equal(6, sections.Count);
             foreach (var section in sections)
             {
@@ -689,17 +692,20 @@ public sealed class QueryTagRollupLiveTests
         });
     }
 
-    /// <summary>#7374: a fleet of PostgreSQL servers only has nothing to read, so the whole answer is not_collected with the engine reason.</summary>
+    /// <summary>#12363: a fleet of PostgreSQL servers only reads its stored session samples, so with none in the window the answer is empty with
+    /// the PostgreSQL section alone, where it was not_collected with the engine reason when the six SQL Server sections were all there was.</summary>
     [Fact]
-    public async Task AFleetOfOnlyPostgresServers_AnswersNotCollected()
+    public async Task AFleetOfOnlyPostgresServers_AnswersTheSessionSectionAlone()
     {
         await WithStoreAsync(async c =>
         {
             await ExecAsync(c.Store, "UPDATE servers SET engine_kind = 'postgres'", c.Ct);
 
             using var doc = await ReadAsync(c, null);
-            Assert.Equal("not_collected", doc.RootElement.GetProperty("status").GetString());
-            Assert.Contains("srv-one", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            var only = Assert.Single(doc.RootElement.GetProperty("sections").EnumerateArray());
+            Assert.Equal("pg_active_sessions", only.GetProperty("section").GetString());
+            Assert.Equal("empty", only.GetProperty("status").GetString());
         });
     }
 

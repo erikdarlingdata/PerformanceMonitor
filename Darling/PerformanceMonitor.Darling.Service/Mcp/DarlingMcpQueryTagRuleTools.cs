@@ -18,6 +18,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Darling.Storage;
@@ -130,7 +131,8 @@ public sealed class DarlingMcpQueryTagRuleTools
         "what it would tag: how many keys the rule matches, how many of those a hand assignment or a rule that ranks ahead already holds (so the rule would not change them), " +
         "and up to 25 samples with the matched field and value. It uses the same matcher the tag map builder runs. A disabled saved rule is tested as if it were enabled. " +
         "A draft is tested as a new rule would rank: its priority, and last among equals. Sightings are what the collectors saw in the window; keys the collectors have not yet sighted are not tested. " +
-        "A sighting's last-seen stamp moves at most every 6 hours, so a window under 7 hours is widened to 7 and the answer says so.")]
+        "A sighting's last-seen stamp moves at most every 6 hours, so a window under 7 hours is widened to 7 and the answer says so. " +
+        "On a PostgreSQL server_id it tests against the stored session samples: application, login, host and database map to application_name, user, client address and database name; object, text and text_tag do not apply and answer not_applicable.")]
     public static Task<string> TestQueryTagRule(
         NpgsqlDataSource postgres,
         [Description("A saved rule to test (from list_query_tag_rules). Omit to test a draft built from field, pattern and tag_id.")] int? rule_id = null,
@@ -296,6 +298,99 @@ public sealed class DarlingMcpQueryTagRuleTools
         }
     }
 
+    /// <summary>
+    /// #12363: the dry run on a PostgreSQL target. The rule's field is mapped (<see cref="PgQueryTagRules"/>) and matched against the session
+    /// identities of the stored active-session samples. Counts are identities (application, user, client address, database) and the
+    /// samples they hold, never SQL Server keys.
+    /// </summary>
+    private static async Task<string> TestOnPostgresAsync(
+        QueryTagRuleStore store, QueryTagRule testRule, JsonObject ruleNode, IReadOnlyList<QueryTagRuleRow> allRules,
+        bool draft, int serverId, int windowHours, TimeProvider clock,
+        CancellationToken ct)
+    {
+        if (PgQueryTagRules.NotApplicableReason(testRule.Field) is { } reason)
+        {
+            return Serialize(new JsonObject
+            {
+                ["status"] = "not_applicable",
+                ["message"] = reason + " Nothing was tested.",
+                ["draft"] = draft,
+                ["rule"] = ruleNode,
+                ["server_id"] = serverId,
+                ["applies_to_postgres"] = false,
+            });
+        }
+
+        var until = clock.GetUtcNow().UtcDateTime;
+        var identities = await store.ReadPgSessionIdentitiesAsync(serverId, until.AddHours(-windowHours), until, ct);
+        var competing = allRules.Where(r => r.Id != testRule.Id).Select(r => r.ToRule()).ToList();
+        var withTest = competing.Append(testRule).ToList();
+        var alone = new[] { testRule };
+        long matchedIdentities = 0, matchedSamples = 0, wouldTagIdentities = 0, wouldTagSamples = 0, heldIdentities = 0;
+        var samples = new List<JsonNode?>();
+        var samplesTruncated = false;
+        foreach (var (identity, count) in identities)
+        {
+            if (PgQueryTagRules.Winner(serverId, identity, alone) is null)
+            {
+                continue;
+            }
+
+            matchedIdentities++;
+            matchedSamples += count;
+            // By rule, as the SQL Server arm: a higher-ranked rule that carries the same tag still holds the identity.
+            var wins = PgQueryTagRules.Winner(serverId, identity, withTest)?.Id == testRule.Id;
+            if (wins)
+            {
+                wouldTagIdentities++;
+                wouldTagSamples += count;
+            }
+            else
+            {
+                heldIdentities++;
+            }
+
+            if (samples.Count >= MaxSamples)
+            {
+                samplesTruncated = true;
+            }
+            else
+            {
+                samples.Add(new JsonObject
+                {
+                    ["application_name"] = identity.ApplicationName,
+                    ["username"] = identity.Username,
+                    ["client_addr"] = identity.ClientAddr,
+                    ["database_name"] = identity.DatabaseName,
+                    ["active_session_samples"] = count,
+                    ["outcome"] = wins ? "would_tag" : "held_by_higher_rule",
+                });
+            }
+        }
+
+        return Serialize(new JsonObject
+        {
+            ["status"] = identities.Count == 0 ? "empty" : "ok",
+            ["message"] = (identities.Count == 0
+                ? "No active session samples in the window, so there is nothing to test against."
+                : "Nothing was written. Saving the rule changes how the next get_resource_use_by_tag counts the PostgreSQL sessions."),
+            ["draft"] = draft,
+            ["rule"] = ruleNode,
+            ["server_id"] = serverId,
+            ["applies_to_postgres"] = true,
+            ["matches_against"] = "session identities (application_name, user, client address, database) of the stored active-session samples",
+            ["window_hours"] = windowHours,
+            ["identities_examined"] = identities.Count,
+            ["identities_matched"] = matchedIdentities,
+            ["samples_matched"] = matchedSamples,
+            ["would_tag_identities"] = wouldTagIdentities,
+            ["would_tag_samples"] = wouldTagSamples,
+            ["held_by_higher_rule"] = heldIdentities,
+            ["samples_truncated"] = samplesTruncated,
+            ["samples"] = new JsonArray(samples.ToArray()),
+        });
+    }
+
     internal static async Task<string> TestCore(
         QueryTagRuleStore store, int? ruleId, string? field, string? pattern, int? tagId, int priority, int? serverId, int windowHours,
         TimeProvider clock, CancellationToken ct = default)
@@ -308,7 +403,8 @@ public sealed class DarlingMcpQueryTagRuleTools
             }
 
             /* #9456: a re-sighted key's stamp moves at most every ReSightingRefreshWidth, so it can trail by that plus the backdate. A
-               shorter window would drop a key that is still being seen, so it is widened and the answer says so. */
+               shorter window would drop a key that is still being seen, so it is widened and the answer says so. The PostgreSQL arm
+               reads session samples, which carry no sighting stamp, so it keeps the requested hours (#12363). */
             var requestedHours = windowHours;
             windowHours = Math.Max(windowHours, QueryTagSightingWriter.MinTestWindowHours);
             var widenedNote = windowHours == requestedHours
@@ -363,6 +459,13 @@ public sealed class DarlingMcpQueryTagRuleTools
             if (serverId is int sid && (await store.FindRegisteredServerIdsAsync([sid], ct)).Count == 0)
             {
                 return UnknownServer(sid);
+            }
+
+            /* #12363: a PostgreSQL target is tested against its stored session samples, not SQL Server sightings. A rule field with no
+               PostgreSQL meaning says so instead of answering zero matches. */
+            if (serverId is int pgSid && MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(pgSid, ct)))
+            {
+                return await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, requestedHours, clock, ct);
             }
 
             var since = clock.GetUtcNow().AddHours(-windowHours);

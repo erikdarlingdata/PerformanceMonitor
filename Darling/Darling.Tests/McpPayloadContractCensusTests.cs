@@ -1588,6 +1588,8 @@ public sealed class McpPayloadContractCensusTests
             "#10531: get_saved_perfcast_projections lists at most MaxListed (50) saved PerfCast projections per server, newest first, beside projections_total, the server's whole count read with count(*) OVER (), so the cut is exact. The list answer carries it, beside marks_truncated and the page's own truncated, so the key is spelled <bound>_truncated"),
         ("databases_truncated", ["DarlingMcpFinOpsTools.IndexAnalysis.cs"],
             "get_finops index_analysis' per-database roll-up list is capped at MaxIndexAnalysisDatabases (13), beside the recommendation list's own truncated — two bounds in one payload, the second spelled <bound>_truncated"),
+        ("tables_truncated", ["DarlingMcpPgAutovacuumTools.cs"],
+            "#12362: get_pg_autovacuum_health's recommendations section names at most RecommendationTableCap (50) tables behind their triggers, worst first, observed off a cap + 1 fetch, beside the page's own truncated for the tables list - two bounds in one payload, the second spelled <bound>_truncated"),
         ("points_truncated", ["DarlingMcpQueryStoreHistoryTools.cs"],
             "#5234: get_query_store_query_history's per-interval points[] is capped at MaxPoints (150) and a byte budget, keeping the NEWEST points, observed off the fetched row count; plans[] is capped separately (plans_truncated) — two bounds in one payload, the second spelled <bound>_truncated"),
         ("plans_truncated", ["DarlingMcpQueryStoreHistoryTools.cs"],
