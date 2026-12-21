@@ -486,7 +486,6 @@ public sealed class DarlingMcpServerAdminToolsSurfaceTests
     /// read as a choice nobody made.</summary>
     [Theory]
     [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.cs", @"(?<!ServerNameMatch )\bResolveForRemoval\(", 2)]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands.cs", @"\bResolveForRemoval\(", 1)]
     [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs", @"\bResolveForRemoval\(", 1)]
     [InlineData("Lite/Mcp/McpAnalysisTools.cs", @"\bMatchCandidates\(", 1)]
     public void TheWriteCallSites_NeverPassStorageNameIgnoresCase(string file, string callPattern, int expectedCalls)

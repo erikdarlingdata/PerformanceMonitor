@@ -68,11 +68,7 @@ internal static class RepoFile
     /// read joined; every other file reads exactly as it sits on disk, because a pin that reads one file at a
     /// time (a per-file scan, a per-file count) must not see the same text twice. A later split adds its type
     /// name here, and to the matching set in <c>Lite.Tests/SplitRepoFile.cs</c>.</summary>
-    private static readonly string[] SplitTypes = ["DarlingCollectorRunner", "DarlingWebEndpoints", "DarlingWorker", "DarlingMcpAlertTools"];
-
-    /// <summary>Whether <paramref name="type"/> is in <see cref="SplitTypes"/>, for a scan that walks a folder and
-    /// reads such a type once, through its <c>&lt;Type&gt;.cs</c> file.</summary>
-    internal static bool IsSplitType(string type) => Array.IndexOf(SplitTypes, type) >= 0;
+    private static readonly string[] SplitTypes = ["AlertEngine", "DarlingCollectorRunner", "DarlingManagedPostgres", "DarlingManagedRoles", "DarlingMcpAlertTools", "DarlingMcpDataTools", "DarlingSelfAlertEvaluator", "DarlingWebEndpoints", "DarlingWorker"];
 
     /// <summary>The page modules split into one file per server-page tab (#7027): <c>pages/server-tabs.js</c> keeps the
     /// registry and the files in <c>pages/server-tabs/</c> hold the rest. A read of the main file comes back with
@@ -202,4 +198,8 @@ internal static class RepoFile
           + "path of RepoFile.cs, so it fails when the assembly was built from a source tree that is no "
           + "longer on disk.");
     }
+
+    /// <summary>Whether <paramref name="type"/> is in <see cref="SplitTypes"/>, for a scan that walks a folder and
+    /// reads such a type once, through its <c>&lt;Type&gt;.cs</c> file.</summary>
+    internal static bool IsSplitType(string type) => Array.IndexOf(SplitTypes, type) >= 0;
 }
