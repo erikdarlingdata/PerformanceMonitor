@@ -384,6 +384,9 @@ public sealed class QueryStoreTopMcpLiveTests
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
 
+        /* An interval long before the window: without history older than the purge margin the gate answers from raw. */
+        await SeedRankedGroupAsync(runner, 999, "SELECT 999", durationUs: 100, WindowStart.AddDays(-45), ct);
+
         var interval = WindowStart.AddDays(1).AddHours(2);
         for (var i = 0; i < waitfors; i++)
         {
