@@ -9,19 +9,15 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V356 (#11334): the Query Store plan fetch's pending set, on <c>collect.collection_log</c>, so collection health can show whether the fetch keeps up and how many plans
-/// the fetch rule leaves out by design.
+/// V356 (#11334): the Query Store plan fetch's pending set on <c>collect.collection_log</c>, so collection health shows whether the fetch keeps up and how
+/// many plans the fetch rule leaves out.
 ///
-/// <para><b>Columns</b>, all nullable <c>integer</c> with no default and no backfill, V110's shape. <c>plan_fetch_pending</c> is the plans that qualify for a fetch (the carried
-/// ranked debt plus the queued persistent plans) and were not fetched in the run. <c>plan_fetch_pending_oldest_s</c> is the age in seconds of the oldest of them from when it became owed
-/// (a persistent plan from the interval that made it qualify, #11365). <c>plan_fetch_left_out</c> is the unranked, unmapped plans tracked in the run that do not yet qualify. A row written before this rung, and a row of any other
-/// collector, holds NULL in all three: a NULL means no figure was recorded, and the read keeps it as null so an old row never reads as a plan fetch with nothing owed.</para>
+/// <para>Three nullable <c>integer</c> columns, no default and no backfill (V110's shape). <c>plan_fetch_pending</c> is the plans that qualify for a fetch
+/// and were not fetched in the run. <c>plan_fetch_pending_oldest_s</c> is the age in seconds of the oldest, from when it became owed (#11365).
+/// <c>plan_fetch_left_out</c> is the unranked, unmapped plans that do not yet qualify. NULL means no figure was recorded and the read keeps it null.</para>
 ///
-/// <para><b>The view refresh</b> follows the columns for the reason V110's does: Postgres freezes a view's <c>SELECT *</c> column list at CREATE, so without it
-/// <c>collect.v_collection_log</c> would keep serving the old column list on an upgraded store while a fresh store showed the new columns.</para>
-///
-/// <para><b>Rolling back.</b> An older build never names these columns, so rolling back past this rung needs no step and no README line: the columns are new, nullable
-/// and read by nothing else.</para>
+/// <para>The view refresh follows the columns as in V110: Postgres freezes a view's <c>SELECT *</c> list at CREATE, so without it
+/// <c>collect.v_collection_log</c> would serve the old columns on an upgraded store. An older build never names the columns.</para>
 /// </summary>
 public static class PlanFetchPending
 {

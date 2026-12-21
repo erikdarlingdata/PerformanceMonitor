@@ -21,31 +21,20 @@ using PerformanceMonitor.Analysis.ObjectReferences;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The per-day summary of which names Query Store statements referenced (V297, #8784 part 2): one row per (server, statement database,
-/// referenced database, schema, name, kind, day) with the executions of the statements that named it, so <c>get_object_usage</c> can say
-/// whether a view was used at all across a year without keeping a year of statement text.
+/// The per-day summary of which names Query Store statements referenced (V297, #8784 part 2): one row per (server, statement database, referenced database, schema, name, kind, day)
+/// with the executions of the statements that named it, so <c>get_object_usage</c> can say whether a view was used across a year without a year of statement text.
+/// <c>collect.query_store_text</c> is kept only as long as <c>query_store</c>'s retention. Like <see cref="ObjectExecutionsDaily"/>, this table is kept as long as <c>index_object_stats</c>
+/// by applying the retention <see cref="ObjectExecutionsDaily"/> has applied (grace period included), so module and view evidence reach back the same distance.
 ///
-/// <para><b>Why a table of its own.</b> Query Store statement text (<c>collect.query_store_text</c>) is kept about as long as
-/// <c>query_store</c>'s retention, 30 days by default, and the daily Query Store summary only ten. A decommissioning review needs a year. Like
-/// <see cref="ObjectExecutionsDaily"/>, this table keeps only what that question reads, for as long as <c>index_object_stats</c> is kept: it
-/// applies the retention <see cref="ObjectExecutionsDaily"/> has applied (its grace period for a shorter one included), so the module and the
-/// view evidence always reach back the same distance.</para>
+/// <para>Each statement (<c>query_id</c>) in <c>query_store_top_daily</c> for the (server, day), with executions summed over the day and its text from <c>query_store_text</c>, goes through
+/// <see cref="ObjectReferenceAggregator"/>: parsed with ScriptDom for the tables, views and table-valued functions it reads, local names (CTEs, aliases, temp tables) left out.
+/// A statement that does not parse is searched as text, whole words only, for the views the newest object list holds for its database. A statement with no stored text is counted, not looked into.
+/// <see cref="DatabaseDaysTable"/> holds per (server, database, day) how many statements were looked at, had no text and were unparsed, so the reader can say how much the evidence covers.</para>
 ///
-/// <para><b>Where a day comes from.</b> Each statement (<c>query_id</c>) in <c>query_store_top_daily</c> for the (server, day), with its
-/// executions summed over the day and its text from <c>query_store_text</c>, goes through <see cref="ObjectReferenceAggregator"/>: parsed with
-/// ScriptDom for the names it reads as tables, views and table-valued functions, its local names (CTEs, aliases, temp tables) left out. A
-/// statement that does not parse is searched as text, whole words only, for the views the newest object list holds for its database. A
-/// statement with no stored text is counted, not looked into. <see cref="DatabaseDaysTable"/> holds per (server, database, day) how many
-/// statements were looked at, with no text and unparsed, so the reader can say how much the evidence covers.</para>
-///
-/// <para><b>How it is kept.</b> <see cref="RunTickAsync"/> runs after <see cref="ObjectExecutionsDaily.RunTickAsync"/> on the same
-/// housekeeping tick. It builds every (server, day) whose Query Store summary was built since this table last built it, and builds a day
-/// once more when its summary is at pass 2 and this table built it before pass 2 could have run (see <see cref="PlanSql"/>: the build reads
-/// text and object lists the summary does not hold, and an unchanged pass 2 keeps the summary's <c>built_at</c>). It goes newest first, at
-/// most <see cref="MaxBuildsPerTick"/> a tick and no longer than <see cref="MaxTickDuration"/>, each in its own transaction with its built
-/// row. A build only ever adds, as <see cref="ObjectExecutionsDaily"/>'s copy does: a name already stored for the day keeps the larger count
-/// and the newer execution time, so a rebuild from a source whose text has since been pruned cannot take evidence away. Parsed statements are
-/// cached by a hash of their text across ticks (<see cref="ScanCache"/>), since the same statement comes back every day it runs.</para>
+/// <para><see cref="RunTickAsync"/> runs after <see cref="ObjectExecutionsDaily.RunTickAsync"/> on the housekeeping tick. It builds every (server, day) whose summary was built since this table built it,
+/// and a day once more when its summary is at pass 2 and this table built it before pass 2 could have run (see <see cref="PlanSql"/>). Newest first, at most
+/// <see cref="MaxBuildsPerTick"/> a tick and <see cref="MaxTickDuration"/>, each in its own transaction with its built row. A build only adds, as <see cref="ObjectExecutionsDaily"/>'s copy does:
+/// a stored name keeps the larger count and newer execution time. Parsed statements are cached by a hash of their text across ticks (<see cref="ScanCache"/>).</para>
 /// </summary>
 public static class ObjectReferencesDaily
 {
@@ -74,11 +63,9 @@ public static class ObjectReferencesDaily
     public static QueryTextScanCache ScanCache { get; } = new();
 
     /// <summary>
-    /// The three tables as the V297 rung runs them. Idempotent. The rung embeds this text, so editing it after it ships edits a shipped
-    /// rung: add a new rung instead. Plain tables on every store. The primary key serves the build's upsert and the read's same-database
-    /// arm; <c>idx_object_references_daily_cross_database</c>, partial on the rows that name another database, serves the read's
-    /// cross-database arm (#8784 review); <c>idx_object_references_daily_day</c> serves the retention delete. Needs no GRANT: the <c>collect</c> schema's blanket SELECT covers a
-    /// table a migration introduces.
+    /// The three tables as the V297 rung runs them. Idempotent. Plain tables on every store. The rung embeds this text: add a new rung, never edit this one.
+    /// The primary key serves the build's upsert and the read's same-database arm. <c>idx_object_references_daily_cross_database</c>, partial on rows that name another database,
+    /// serves the cross-database arm (#8784). <c>idx_object_references_daily_day</c> serves the retention delete. No GRANT needed: the <c>collect</c> schema's blanket SELECT covers a migration's new table.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS collect.object_references_daily
@@ -136,19 +123,13 @@ CREATE TABLE IF NOT EXISTS collect.object_references_daily_databases
         $"interval '{(long)Math.Ceiling(QueryStoreTopDaily.FinalBuildAfter.TotalMinutes)} minutes'";
 
     /// <summary>
-    /// The (server, day) builds due, newest first: every built Query Store summary day that this table has not built, that it built from an
-    /// older summary build, or that is at pass 2 and was last built before pass 2 could have run. $1 the retention edge (a date), $2 the cap.
+    /// The (server, day) builds due, newest first: every built Query Store summary day this table has not built, built from an older summary build, or at pass 2 and last built before pass 2 could have run.
+    /// $1 the retention edge (a date), $2 the cap.
     ///
-    /// <para><b>Why a day at pass 2 is built once more.</b> A build reads <c>collect.query_store_text</c>, for the statements it counts as
-    /// without text and the names it parses, and <c>collect.object_inventory</c>, for the views an unparsed statement is searched for. The
-    /// summary holds neither. Pass 2 of a day whose source did not change keeps the summary's <c>built_at</c>
-    /// (<see cref="QueryStoreTopDaily.MarkPassSql"/>), so <c>source_built_at &lt; built_at</c> does not plan it, and text stored or a view
-    /// listed after the build that followed pass 1 reaches this table only through another build. Pass 2 can run once the day's end plus
-    /// <see cref="QueryStoreTopDaily.FinalBuildAfter"/> has passed, so a build recorded before that instant ran before pass 2 could have.
-    /// That build is repeated once: the repeat is recorded at a time that has passed the instant (a tick runs after the pass 2 it follows),
-    /// so no tick plans the day a third time. A day first built at pass 2 is recorded after the instant and is built once. A day whose
-    /// pass 2 changed the summary has a newer <c>built_at</c>, which plans it through <c>source_built_at &lt; built_at</c>, and the build
-    /// that follows is recorded after the instant, so it is built once as well.</para>
+    /// <para>A build reads <c>collect.query_store_text</c> and <c>collect.object_inventory</c>, which the summary does not hold. Pass 2 of a day whose source did not change keeps the summary's
+    /// <c>built_at</c> (<see cref="QueryStoreTopDaily.MarkPassSql"/>), so <c>source_built_at &lt; built_at</c> does not plan it, and text or a view stored after the pass 1 build reaches this table only through another build.
+    /// Pass 2 can run once the day's end plus <see cref="QueryStoreTopDaily.FinalBuildAfter"/> has passed, so a build recorded before that instant is repeated once. The repeat is recorded after the instant,
+    /// so no tick plans the day a third time. A day first built at pass 2, or whose pass 2 changed the summary, is built once.</para>
     /// </summary>
     internal static readonly string PlanSql = $@"
 SELECT b.server_id, b.day, b.built_at
@@ -166,9 +147,8 @@ ORDER BY
 LIMIT $2;";
 
     /// <summary>
-    /// The views of every database of one server, from each database's newest object list: the names an unparsed statement's text is
-    /// searched for. $1 server_id. The anchor column comes third, as every newest-capture read projects it
-    /// (<c>McpPayloadContractCensusTests</c>); the build reads only the first two.
+    /// The views of every database of one server, from each database's newest object list: the names an unparsed statement's text is searched for. $1 server_id.
+    /// The anchor column comes third, as every newest-capture read projects it (<c>McpPayloadContractCensusTests</c>). The build reads only the first two.
     /// </summary>
     internal const string FallbackNamesSql = @"
 SELECT i.database_name, i.object_name, i.collection_time
@@ -209,24 +189,16 @@ GROUP BY
     q.query_sql_text;";
 
     /// <summary>
-    /// Upserts one (server, day)'s referenced names from parallel arrays. $1 server_id, $2 day, $3..$13 the columns. A name already stored
-    /// keeps the larger count and the newer execution time (PostgreSQL's GREATEST skips a NULL), and text_matched stays true only while
-    /// every build of the day found the name by the text search alone.
+    /// Upserts one (server, day)'s referenced names from parallel arrays. $1 server_id, $2 day, $3..$13 the columns. A name already stored keeps the larger count and the newer
+    /// execution time (GREATEST skips a NULL), and text_matched stays true only while every build of the day found the name by text search alone.
     ///
-    /// <para><b>The key is folded once, in the aggregator</b> (#8784 review). The referenced database, schema and name are stored as
-    /// <c>ObjectReferenceAggregator.FoldName</c> folded them, with no <c>lower()</c> here: one build merges <c>dbo.VSales</c> and
-    /// <c>dbo.vSales</c> into one row, and a case-sensitive key holding the spelling met first would let two builds of the same day leave two
-    /// rows and the read count that day twice. Folding in one place also means two names the aggregator keeps apart cannot fold to one key
-    /// here (PostgreSQL's <c>lower()</c> and .NET's case rules differ on a few letters, such as U+0130), which would make the upsert affect a
-    /// row twice and fail the build. The spelling as seen is kept beside the key ($12, $13) for display, the first build's spelling
-    /// winning, so a view guessed from the summary where no object list is kept is not reported under a lower-cased name that a
-    /// case-sensitive collation does not resolve.</para>
+    /// <para>The key is folded once, in the aggregator (#8784). The referenced database, schema and name are stored as <c>ObjectReferenceAggregator.FoldName</c> folded them, with no <c>lower()</c> here:
+    /// a case-sensitive key would let two builds of one day leave two rows for <c>dbo.VSales</c> and <c>dbo.vSales</c>, and PostgreSQL's <c>lower()</c> and .NET's case rules differ on a few letters (U+0130),
+    /// which would make the upsert affect a row twice and fail the build. The spelling as seen is kept beside the key ($12, $13) for display, the first build's winning.</para>
     ///
-    /// <para><b>The filter is before the insert.</b> A name whose stored row already holds what the merge below would leave is not selected,
-    /// so it is neither locked nor written (a <c>WHERE</c> on the <c>DO UPDATE</c> would still lock and log every conflicting row it
-    /// skips). Each name is probed by the primary key (<c>LEFT JOIN LATERAL ... OFFSET 0</c>) and passes when it has no stored row or when
-    /// the merged values, the same expressions the conflict arm applies, <c>IS DISTINCT FROM</c> the stored ones. The conflict arm stays as
-    /// the safety net for a writer that inserts the same name between the probe and the insert.</para>
+    /// <para>The filter is before the insert: a <c>WHERE</c> on the <c>DO UPDATE</c> would still lock and log every conflicting row it skips. Each name is probed by the primary key
+    /// (<c>LEFT JOIN LATERAL ... OFFSET 0</c>) and passes when it has no stored row or the merged values <c>IS DISTINCT FROM</c> the stored ones.
+    /// The conflict arm stays for a writer that inserts the same name between the probe and the insert.</para>
     /// </summary>
     internal const string UpsertReferencesSql = @"
 INSERT INTO collect.object_references_daily
@@ -266,18 +238,13 @@ SET execution_count = GREATEST(collect.object_references_daily.execution_count, 
     referenced_name_as_seen = COALESCE(collect.object_references_daily.referenced_name_as_seen, EXCLUDED.referenced_name_as_seen);";
 
     /// <summary>
-    /// Upserts one (server, day)'s database counts from parallel arrays. $1 server_id, $2 day, $3..$7 the columns. The larger
-    /// statement count stays, with the counts that came with it.
+    /// Upserts one (server, day)'s database counts from parallel arrays. $1 server_id, $2 day, $3..$7 the columns. The larger statement count stays, with the counts that came with it.
     ///
-    /// <para><b>An equal statement count still replaces the counts, so the comparison stays <c>&gt;=</c>.</b> The statement count is the
-    /// number of statements looked at, and it does not move when a day is built again from a source whose executions grew, whose text
-    /// has since been stored (fewer statements without text) or whose statements now parse differently. Those are the counts that come
-    /// with the statement count, and a build with an equal statement count is the only way they are corrected. A strict comparison would
-    /// freeze them at the first build of the day. What is skipped is a database whose stored row already equals the build's in every column.</para>
+    /// <para>An equal statement count still replaces the counts, so the comparison stays <c>&gt;=</c>: the statement count does not move when a day is rebuilt from a source whose executions grew,
+    /// whose text was since stored or whose statements now parse differently, and an equal-count build is the only way those counts are corrected. A database whose stored row equals the build's in every column is skipped.</para>
     ///
-    /// <para><b>The filter is before the insert</b> (see <see cref="UpsertReferencesSql"/>): a database passes when it has no stored row or
-    /// when its statement count is at least the stored one and some count differs from the stored row. The conflict arm keeps the same
-    /// <c>&gt;=</c> as the safety net for a concurrent writer.</para>
+    /// <para>The filter is before the insert (see <see cref="UpsertReferencesSql"/>): a database passes when it has no stored row or its statement count is at least the stored one and some count differs.
+    /// The conflict arm keeps the same <c>&gt;=</c> for a concurrent writer.</para>
     /// </summary>
     internal const string UpsertDatabasesSql = @"
 INSERT INTO collect.object_references_daily_databases

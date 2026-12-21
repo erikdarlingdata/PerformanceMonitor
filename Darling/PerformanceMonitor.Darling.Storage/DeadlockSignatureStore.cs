@@ -20,9 +20,9 @@ namespace PerformanceMonitor.Darling.Storage;
 public sealed record SignatureDayStats(string Signature, int Today, int Yesterday, int PriorWeek);
 
 /// <summary>
-/// #6005 (D13): the store half of the deadlock rollup, gate and digest. It reads and writes
-/// <c>config.investigation_signature_days</c> (V193, purged at 30 days) and journals the <c>deadlock_digest</c> event. It runs as
-/// the store owner in the service, so it needs no grant. Counts are read from the day rows only, never from graph XML.
+/// #6005 (D13): the store half of the deadlock rollup, gate and digest. It reads and writes <c>config.investigation_signature_days</c>
+/// (V193, purged at 30 days) and journals the <c>deadlock_digest</c> event, as the store owner. Counts come from the day rows only,
+/// never from graph XML.
 /// </summary>
 public sealed class DeadlockSignatureStore
 {
@@ -166,9 +166,9 @@ ORDER BY opened_at DESC LIMIT 1";
     }
 
     /// <summary>
-    /// Journals one <c>deadlock_digest</c> event for the server, attached to its newest blocking-family request (the request
-    /// gives the event its route; a journal event is read through its request). Answers 1 when written, 0 when
-    /// <paramref name="onceKey"/> already exists, and -1 when the server has no such request, in which case nothing is written.
+    /// Journals one <c>deadlock_digest</c> event for the server, attached to its newest blocking-family request (a journal event is
+    /// read through its request). Answers 1 when written, 0 when <paramref name="onceKey"/> already exists, and -1 when the server
+    /// has no such request, in which case nothing is written.
     /// </summary>
     public async Task<int> WriteDigestAsync(
         int serverId, DateTime nowUtc, string onceKey, string detailJson, CancellationToken cancellationToken)
@@ -221,9 +221,9 @@ VALUES ($1, $2, $3, $4, $5)
 RETURNING merge_id";
 
     /// <summary>
-    /// Why a merge of <paramref name="signature"/> into <paramref name="mergedInto"/> on the server is refused, or null when it may
-    /// go ahead. Merges are one level deep: the target must not itself be merged away, and the merged signature must not be a
-    /// target. Both signatures must have been counted (a day row inside the 30 days the rollup keeps).
+    /// Why a merge of <paramref name="signature"/> into <paramref name="mergedInto"/> is refused, or null when it may go ahead.
+    /// Merges are one level deep: the target must not itself be merged away and the merged signature must not be a target. Both must
+    /// have been counted (a day row inside the 30 days the rollup keeps).
     /// </summary>
     public static async Task<MergeProblem?> CheckMergeAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, string signature, string mergedInto,

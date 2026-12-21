@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V378 (#12133): <c>collect.pg_wraparound_tables</c>, the 20 relations with the oldest frozen transaction id or MultiXact id in each database, one capture an hour. A new
-/// empty table and its (server, time) index, nothing scanned and no existing table altered. An older build never reads or writes it, so a rollback reads nothing differently.
-/// The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload columns, which
+/// V378 (#12133): <c>collect.pg_wraparound_tables</c>, the relations with the oldest frozen transaction id or MultiXact id in each database. A new empty
+/// table and its (server, time) index. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
 /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgWraparoundTablesTable

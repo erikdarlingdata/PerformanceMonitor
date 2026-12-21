@@ -16,50 +16,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The fleet sweep's ONE wire shape (#3466, lane 3 of 4): the builders that turn
-/// <see cref="FleetSweepStore"/>'s rows into the JSON both presentation surfaces serve — the web
-/// feed's <c>/api/sweeps</c> routes here, and lane 4's <c>get_sweep_reports</c> MCP tool against the
-/// same builders. The store's reads stay row-shaped because the engine joins them relationally; the
-/// RENDER reshaping (documents embedded as objects rather than escaped strings, server names joined
-/// onto ledger rows, the hysteresis bars beside the counters they bound) happens once here, so the
-/// two surfaces cannot drift into different opinions about what a sweep looks like — the
-/// <c>DarlingWebEndpoints</c>/MCP zero-drift rule, applied to this feature's rows.
-///
-/// <para><b>The stored documents ride EMBEDDED, not re-escaped.</b> <c>report_json</c>,
-/// <c>instrument_liveness_json</c> and the evidence payloads are JSON the service itself wrote; a
-/// client that receives them as strings has to parse a document out of a document, and an agent
-/// reading <c>get_sweep_reports</c> would burn its window on escape characters. They are parsed here
-/// and embedded as objects (the <c>BuildFullRuleNode</c> definition-embedding precedent). A payload
-/// that does not parse — hand-fed test state, a truncated row — is carried VERBATIM as a string
-/// rather than dropped: a reader must see that the field held something unreadable, never an absence
-/// that looks deliberate.</para>
-///
-/// <para><b>The honesty rules are the engine's, restated on the wire.</b> Every run node carries the
-/// mute header (<c>alerts_enabled</c>) and the liveness verdict (<c>instruments_alive</c>)
-/// unconditionally — the spec requires the mute stated on every sweep, and quiet-is-not-clean applies
-/// to the render too. The detail shape carries <c>would_have_paged</c> whenever the sweep ran under
-/// master-off, INCLUDING empty: "muted, and nothing would have paged" is a statement the operator is
-/// owed, where an absent key reads as "nothing was checked". The EMBEDDED report obeys the same
-/// contract (#3478): documents persisted before the engine's storage gate carry a fabricated
-/// <c>would_have_paged: []</c> on alerts-on sweeps, immutably and for their whole retention, so
-/// <see cref="BuildRunNode"/> strips the key from the alerts-on embed — the render's copy, never the
-/// stored row — which also keeps the contract true against any future writer regression.</para>
-///
-/// <para><b>Tick-scale ids are JSON STRINGS on the wire (#3487).</b> A sweep id is
-/// <c>DateTime.UtcNow.Ticks</c>-scale (~6.4e17), roughly 70x past JavaScript's
-/// <c>Number.MAX_SAFE_INTEGER</c> (2^53), so a JSON number carrying one silently loses its low-order
-/// digits in any double-based client's <c>JSON.parse</c> — see <see cref="SweepIdString"/> for the
-/// measured arithmetic. Every id these builders emit rides as a string, and the two id fields inside
-/// the embedded stored report are converted on the freshly parsed copy (the #3478 render-rule shape,
-/// one paragraph up).</para>
+/// The fleet sweep's one wire shape (#3466): the builders that turn <see cref="FleetSweepStore"/>'s rows into the JSON both the web feed's <c>/api/sweeps</c> routes and the
+/// <c>get_sweep_reports</c> MCP tool serve, so the two surfaces cannot drift. The store's reads stay row-shaped because the engine joins them relationally.
+/// <para>Stored documents ride embedded as objects, not re-escaped strings: <c>report_json</c>, <c>instrument_liveness_json</c> and the evidence payloads are JSON the service wrote.
+/// A payload that does not parse is carried verbatim as a string rather than dropped, so a reader sees the field held something unreadable, never an absence that looks deliberate.</para>
+/// <para>Every run node carries the mute header (<c>alerts_enabled</c>) and the liveness verdict (<c>instruments_alive</c>) unconditionally. The detail shape carries
+/// <c>would_have_paged</c> whenever the sweep ran under master-off, including empty: "muted, and nothing would have paged" is a statement the operator is owed, where an absent
+/// key reads as "nothing was checked". Documents persisted before the engine's storage gate carry a fabricated <c>would_have_paged: []</c> on alerts-on sweeps (#3478),
+/// so <see cref="BuildRunNode"/> strips the key from the alerts-on embed (the render's copy, never the stored row).</para>
+/// <para>Tick-scale ids are JSON strings on the wire (#3487). A sweep id is <c>DateTime.UtcNow.Ticks</c>-scale, far past JavaScript's <c>Number.MAX_SAFE_INTEGER</c>, so a JSON number
+/// loses its low-order digits in any double-based client. See <see cref="SweepIdString"/>. The two id fields inside the embedded stored report are converted on the freshly parsed copy.</para>
 /// </summary>
 public static class FleetSweepPresentation
 {
     /// <summary>
-    /// The timeline payload: the runs inside the caller's span, newest first, each with its full
-    /// document embedded. Both bounds are echoed back so the client renders the window it was
-    /// actually served — the #2506 discipline's read-end: a response that does not say what window it
-    /// covers invites the caller to assume the one it asked for.
+    /// The timeline payload: the runs inside the caller's span, newest first, each with its full document embedded. Both bounds are echoed back (#2506)
+    /// so the client renders the window it was served, not the one it asked for.
     /// </summary>
     public static JsonObject BuildTimelineNode(
         IReadOnlyList<FleetSweepRun> runs, DateTime spanStartUtc, DateTime spanEndUtc)
@@ -82,11 +54,8 @@ public static class FleetSweepPresentation
     }
 
     /// <summary>
-    /// One run row on the wire: the header facts plus the document and liveness block embedded as
-    /// objects. The mute header and the liveness verdict are ALWAYS present — the two facts the spec
-    /// requires stated on every sweep, so no client has to know a rule about their absence. The
-    /// embedded report's <c>would_have_paged</c> obeys the class contract: absent on an alerts-on
-    /// sweep, stripped here (#3478) because legacy documents carry it fabricated.
+    /// One run row on the wire: the header facts plus the document and liveness block embedded as objects. The mute header and the liveness verdict are always present.
+    /// The embedded report's <c>would_have_paged</c> is absent on an alerts-on sweep, stripped here (#3478) because legacy documents carry it fabricated.
     /// </summary>
     public static JsonObject BuildRunNode(FleetSweepRun run)
     {
@@ -137,13 +106,9 @@ public static class FleetSweepPresentation
     }
 
     /// <summary>
-    /// One sweep in full: the run node plus its per-server verdicts and — whenever the sweep ran
-    /// under master-off — the would-have-paged ledger, with server NAMES joined from the verdicts the
-    /// same sweep wrote, because a ledger row keyed on a bare id would make the one table the
-    /// muted-mode contract exists for the one table an operator cannot read without a second lookup.
-    /// The key is present-and-empty on a muted sweep with nothing to report (that is a finding), and
-    /// ABSENT on an alerts-on sweep: the engine writes no ledger there, and an empty array would
-    /// claim a check that was never made.
+    /// One sweep in full: the run node plus its per-server verdicts and, whenever the sweep ran under master-off, the would-have-paged ledger with server names joined from the
+    /// verdicts the same sweep wrote, so an operator needs no second lookup. The key is present-and-empty on a muted sweep with nothing to report (that is a finding)
+    /// and absent on an alerts-on sweep: the engine writes no ledger there, and an empty array would claim a check that was never made.
     /// </summary>
     public static JsonObject BuildSweepDetailNode(
         FleetSweepRun run,
@@ -197,11 +162,8 @@ public static class FleetSweepPresentation
         return node;
     }
 
-    /// <summary>One verdict row: the band beside the previous band with the transition pre-computed
-    /// (<c>band_changed</c> — the diff is the feature's acceptance test, so the wire states it rather
-    /// than leaving every client to re-derive string equality), the reason exactly as stored (null on
-    /// a card that needs no defending), and the signals evidence embedded so a reader can disagree
-    /// with the band rather than believe it.</summary>
+    /// <summary>One verdict row: the band beside the previous band with the transition pre-computed (<c>band_changed</c>, so no client re-derives string equality),
+    /// the reason as stored (null on a card that needs no defending), and the signals evidence embedded so a reader can disagree with the band.</summary>
     public static JsonObject BuildVerdictNode(FleetSweepServerVerdict verdict)
     {
         ArgumentNullException.ThrowIfNull(verdict);
@@ -220,19 +182,11 @@ public static class FleetSweepPresentation
     }
 
     /// <summary>
-    /// The watch-item payload: each row with its full hysteresis position — the standing counters AND
-    /// the bars they count toward (<see cref="FleetSweepWatchStateMachine.EntryConsecutiveSweeps"/> /
-    /// <see cref="FleetSweepWatchStateMachine.ExitConsecutiveSweeps"/>, spliced from the machine's own
-    /// constants), because "1 consecutive miss" only means something beside "of 2 to close", and a
-    /// client that hardcoded the bars would silently mis-render the day they become per-item data
-    /// (the #3297 route the store doc reserves) — and each row NAMED (#3482), the detail node's own
-    /// rule one section over: the worklist is the one table an operator reads to see what is still
-    /// standing, and a row keyed on a bare id made it the one table on the page that could not name
-    /// its server. The names map is the caller's batch read
-    /// (<see cref="FleetSweepStore.GetSweepServerNamesAsync"/>); the <c>server</c> field is present
-    /// exactly when it means something — omitted on the fleet-scope sentinel (the fleet has no server
-    /// name, and emitting one would be a fabrication) and omitted when the id resolves to no retained
-    /// verdict row, where the client's "server N" fallback is the honest degrade.
+    /// The watch-item payload: each row with its hysteresis position, the standing counters and the bars they count toward
+    /// (<see cref="FleetSweepWatchStateMachine.EntryConsecutiveSweeps"/> / <see cref="FleetSweepWatchStateMachine.ExitConsecutiveSweeps"/>, from the machine's own constants),
+    /// because "1 consecutive miss" only means something beside "of 2 to close". Each row is named (#3482) from the caller's batch read
+    /// (<see cref="FleetSweepStore.GetSweepServerNamesAsync"/>). The <c>server</c> field is omitted on the fleet-scope sentinel (the fleet has no server name)
+    /// and when the id resolves to no retained verdict row, where the client's "server N" fallback is the honest degrade.
     /// </summary>
     public static JsonObject BuildWatchItemsNode(
         IReadOnlyList<FleetSweepWatchItem> items, IReadOnlyDictionary<int, string> serverNamesById)
@@ -290,26 +244,17 @@ public static class FleetSweepPresentation
     }
 
     /// <summary>
-    /// A tick-scale id spelled as a JSON STRING; null stays null, because "no previous sweep" is an
-    /// absence, not a spelling. The arithmetic that makes this load-bearing (#3487): sweep ids are
-    /// <c>DateTime.UtcNow.Ticks</c>-scale (~6.4e17), roughly 70x past JavaScript's
-    /// <c>Number.MAX_SAFE_INTEGER</c> (2^53 ≈ 9.0e15), so every JS consumer's <c>JSON.parse</c>
-    /// rounds a numeric one to the nearest representable double — ~128-tick granularity at this
-    /// magnitude, measured live on a production store: 639251940075451830 parsed to
-    /// 639251940075451800, and the drill-down fetched a neighbor that was never recorded. The INPUT
-    /// side was designed against exactly this double from day one (<c>get_sweep_reports</c> takes
-    /// <c>sweep_id</c> as a string with exact-parse-or-refuse — #2548's rule); this closes the
-    /// OUTPUT side, which had been handing every consumer a value already through the double.
+    /// A tick-scale id spelled as a JSON string, null staying null ("no previous sweep" is an absence). Sweep ids are <c>DateTime.UtcNow.Ticks</c>-scale (~6.4e17),
+    /// far past <c>Number.MAX_SAFE_INTEGER</c> (2^53), so a JS <c>JSON.parse</c> rounds a numeric one to the nearest double and the drill-down fetches a neighbor that was never recorded (#3487).
+    /// The input side takes <c>sweep_id</c> as a string with exact-parse-or-refuse (#2548).
     /// </summary>
     private static JsonValue? SweepIdString(long? id) =>
         id is null ? null : JsonValue.Create(id.Value.ToString(CultureInfo.InvariantCulture));
 
     /// <summary>
-    /// Re-spells one field of a freshly parsed embedded document from a JSON number to a JSON string
-    /// (<see cref="SweepIdString"/>'s contract, applied to a document this layer did not build). The
-    /// probe is deliberately narrow: an absent key stays absent, a null stays null, and a value that
-    /// is not a whole number the store's <c>bigint</c> could have produced — including one already a
-    /// string — is left exactly as stored, because this is a spelling rule, not a repair.
+    /// Re-spells one field of a freshly parsed embedded document from a JSON number to a JSON string (<see cref="SweepIdString"/>'s contract).
+    /// An absent key stays absent, a null stays null, and a value that is not a whole number the store's <c>bigint</c> could have produced, including a string, is left as stored:
+    /// this is a spelling rule, not a repair.
     /// </summary>
     private static void RestringTickScaleId(JsonObject document, string key)
     {
@@ -322,10 +267,8 @@ public static class FleetSweepPresentation
     }
 
     /// <summary>
-    /// A stored JSON payload embedded as a node, or — when it does not parse — carried verbatim as a
-    /// string. The service wrote every payload this touches, so the fallback arm is for hand-fed test
-    /// state and truncation, and it fails toward VISIBLE: a reader sees the field held something
-    /// unreadable rather than an absence that looks deliberate.
+    /// A stored JSON payload embedded as a node, or carried verbatim as a string when it does not parse (hand-fed test state or truncation),
+    /// so a reader sees the field held something unreadable rather than an absence that looks deliberate.
     /// </summary>
     internal static JsonNode? EmbedJson(string json)
     {

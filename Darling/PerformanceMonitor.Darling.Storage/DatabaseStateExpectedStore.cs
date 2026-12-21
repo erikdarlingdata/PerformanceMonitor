@@ -16,12 +16,10 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one copy of the SQL over <c>config.database_state_expected</c>, the per-(server, database) expected state the
-/// database-state alert compares the current state against (#6397). The Viewer's override editor and the MCP tools
-/// <c>get_database_state_expectations</c> / <c>set_database_state_expected</c> both run it; neither holds its own.
-/// Commands are built here and run by the caller, so the Viewer can route a write through its read-only-seat
-/// translation. Seed and heal mirror <c>DarlingAlertReadAdapter</c>'s, so the editor and the alert agree on what
-/// "expected" means (#2189).
+/// The one copy of the SQL over <c>config.database_state_expected</c>, the per-(server, database) expected state the database-state
+/// alert compares against (#6397). The Viewer's override editor and the MCP tools <c>get_database_state_expectations</c> and
+/// <c>set_database_state_expected</c> run it. Commands are built here and run by the caller, so the Viewer can route a write through
+/// its read-only-seat translation. Seed and heal mirror <c>DarlingAlertReadAdapter</c>'s (#2189).
 /// </summary>
 public static class DatabaseStateExpectedStore
 {
