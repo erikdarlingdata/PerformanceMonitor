@@ -36,8 +36,9 @@ public sealed class PgWriteStatsWalAvailabilityTests
     /// <summary>
     /// <paramref name="WithWal"/> plants real WAL counters, otherwise the WAL columns are NULL as on a server with no <c>pg_stat_wal</c>.
     /// <paramref name="CheckpointerReset"/> moves <c>checkpointer_stats_reset</c> half way through the window, so the read returns a NULL <c>checkpoints_timed</c>.
+    /// <paramref name="BlankFullPageImages"/> leaves <c>wal_fpi</c> NULL beside the other planted WAL counters (#12469).
     /// </summary>
-    private readonly record struct Target(string Name, string? EngineKind, int? Major, bool WithWal = false, bool CheckpointerReset = false);
+    private readonly record struct Target(string Name, string? EngineKind, int? Major, bool WithWal = false, bool CheckpointerReset = false, bool BlankFullPageImages = false);
 
     [Fact]
     public async Task AStockServerBelow14_SaysItHasNoWalView_AndNamesItsMajor_AgainstDevPostgres()
@@ -165,9 +166,11 @@ public sealed class PgWriteStatsWalAvailabilityTests
         var replies = await ReadWithRestartAsync(
             new Target("stock16", MonitoredEngineKind.Postgres, 16),
             new Target("stock16reset", MonitoredEngineKind.Postgres, 16, CheckpointerReset: true),
-            new Target("stock16walreset", MonitoredEngineKind.Postgres, 16, WithWal: true, CheckpointerReset: true));
+            new Target("stock16walreset", MonitoredEngineKind.Postgres, 16, WithWal: true, CheckpointerReset: true),
+            new Target("aurora16", MonitoredEngineKind.AuroraPostgres, 16),
+            new Target("aurora16reset", MonitoredEngineKind.AuroraPostgres, 16, CheckpointerReset: true));
 
-        foreach (var name in new[] { "stock16", "stock16reset", "stock16walreset" })
+        foreach (var name in new[] { "stock16", "stock16reset", "stock16walreset", "aurora16", "aurora16reset" })
         {
             Assert.True(replies[name].GetProperty("postmaster_restarted").GetBoolean(), name);
         }
@@ -175,14 +178,48 @@ public sealed class PgWriteStatsWalAvailabilityTests
         Assert.NotEqual(JsonValueKind.Null, replies["stock16"].GetProperty("checkpoints_timed").ValueKind);
         Assert.Equal(JsonValueKind.Null, replies["stock16reset"].GetProperty("checkpoints_timed").ValueKind);
         Assert.Equal(JsonValueKind.Null, replies["stock16walreset"].GetProperty("checkpoints_timed").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, replies["aurora16"].GetProperty("checkpoints_timed").ValueKind);
+        Assert.Equal(JsonValueKind.Null, replies["aurora16reset"].GetProperty("checkpoints_timed").ValueKind);
 
         /* The sentence that states the timed count is the last one of the note of the target that carries it. */
         var timedStated = LastSentenceOf(NoteOf(replies["stock16"]));
         Assert.DoesNotContain(timedStated, NoteOf(replies["stock16reset"]), StringComparison.Ordinal);
         Assert.DoesNotContain(timedStated, NoteOf(replies["stock16walreset"]), StringComparison.Ordinal);
 
+        /* An Aurora target states the timed count while its row carries it, and not once a checkpointer reset has blanked it. */
+        Assert.Contains(timedStated, NoteOf(replies["aurora16"]), StringComparison.Ordinal);
+        Assert.DoesNotContain(timedStated, NoteOf(replies["aurora16reset"]), StringComparison.Ordinal);
+
         /* The WAL figures are still stated for the target that carries them, so its note ends on a sentence the one without them does not. */
         Assert.NotEqual(LastSentenceOf(NoteOf(replies["stock16reset"])), LastSentenceOf(NoteOf(replies["stock16walreset"])));
+    }
+
+    [Fact]
+    public async Task ARestartNote_WithWalFiguresAndABlankTimedCount_StatesTheWalFiguresAndNoTimedCount_AgainstDevPostgres()
+    {
+        var replies = await ReadWithRestartAsync(
+            new Target("stock16walreset", MonitoredEngineKind.Postgres, 16, WithWal: true, CheckpointerReset: true),
+            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true),
+            new Target("stock16reset", MonitoredEngineKind.Postgres, 16, CheckpointerReset: true));
+
+        foreach (var name in new[] { "stock16walreset", "stock16wal", "stock16reset" })
+        {
+            Assert.True(replies[name].GetProperty("postmaster_restarted").GetBoolean(), name);
+        }
+
+        Assert.Equal(JsonValueKind.Null, replies["stock16walreset"].GetProperty("checkpoints_timed").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, replies["stock16walreset"].GetProperty("wal_bytes").ValueKind);
+
+        /* The row carries WAL figures and no timed count, so the note states the first and not the second. */
+        var note = NoteOf(replies["stock16walreset"]);
+        Assert.Contains("WAL figures", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("timed count", note, StringComparison.Ordinal);
+
+        /* The same phrases follow the figures on the other rows: both carried, and neither carried. */
+        Assert.Contains("WAL figures", NoteOf(replies["stock16wal"]), StringComparison.Ordinal);
+        Assert.Contains("timed count", NoteOf(replies["stock16wal"]), StringComparison.Ordinal);
+        Assert.DoesNotContain("WAL figures", NoteOf(replies["stock16reset"]), StringComparison.Ordinal);
+        Assert.DoesNotContain("timed count", NoteOf(replies["stock16reset"]), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -190,9 +227,10 @@ public sealed class PgWriteStatsWalAvailabilityTests
     {
         var replies = await ReadAsync(
             new Target("stock16", MonitoredEngineKind.Postgres, 16),
-            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true));
+            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true),
+            new Target("stock16nofpi", MonitoredEngineKind.Postgres, 16, WithWal: true, BlankFullPageImages: true));
 
-        foreach (var name in new[] { "stock16", "stock16wal" })
+        foreach (var name in new[] { "stock16", "stock16wal", "stock16nofpi" })
         {
             Assert.False(replies[name].GetProperty("postmaster_restarted").GetBoolean(), name);
         }
@@ -200,6 +238,12 @@ public sealed class PgWriteStatsWalAvailabilityTests
         Assert.Null(AvailabilityOf(replies["stock16"]));
         Assert.Contains("wal_fpi", NoteOf(replies["stock16wal"]), StringComparison.Ordinal);
         Assert.DoesNotContain("wal_fpi", NoteOf(replies["stock16"]), StringComparison.Ordinal);
+
+        /* A row with WAL records and bytes but no full-page images value makes no claim about full-page images. */
+        Assert.NotEqual(JsonValueKind.Null, replies["stock16nofpi"].GetProperty("wal_bytes").ValueKind);
+        Assert.Equal(JsonValueKind.Null, replies["stock16nofpi"].GetProperty("wal_fpi").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, replies["stock16wal"].GetProperty("wal_fpi").ValueKind);
+        Assert.DoesNotContain("wal_fpi", NoteOf(replies["stock16nofpi"]), StringComparison.Ordinal);
     }
 
     /* ───────────────────────── fixtures ───────────────────────── */
@@ -254,7 +298,7 @@ public sealed class PgWriteStatsWalAvailabilityTests
                 var serverName = NamePrefix + target.Name;
                 var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
                 await PgTargetFactCollectorTests.RegisterServerAsync(connection, serverId, serverName, target.EngineKind, target.Major, ct);
-                await PlantSeriesAsync(connection, serverId, serverName, seriesStart, minutes: 61, restartAtMinute: withRestart ? 30 : -1, target.WithWal, checkpointerResetAtMinute: target.CheckpointerReset ? 30 : -1, ct);
+                await PlantSeriesAsync(connection, serverId, serverName, seriesStart, minutes: 61, restartAtMinute: withRestart ? 30 : -1, target.WithWal, checkpointerResetAtMinute: target.CheckpointerReset ? 30 : -1, target.BlankFullPageImages, ct);
 
                 using var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, serverName, 1, as_of: asOf));
                 Assert.True(doc.RootElement.TryGetProperty("checkpoints_timed", out _), doc.RootElement.GetRawText());
@@ -279,7 +323,7 @@ public sealed class PgWriteStatsWalAvailabilityTests
     /// carry a postmaster start later than the rows before it, which is a restart between the two.
     /// </summary>
     private static async Task PlantSeriesAsync(
-        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, int restartAtMinute, bool withWal, int checkpointerResetAtMinute, CancellationToken ct)
+        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, int restartAtMinute, bool withWal, int checkpointerResetAtMinute, bool blankFullPageImages, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_write_stats
@@ -291,7 +335,7 @@ INSERT INTO pg_write_stats
 SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4,
        500 + n, 1000, 1500 + n, n * 1.0, n * 1.0, 0, CASE WHEN $10 >= 0 AND n >= $10 THEN $2 + ($10 * interval '1 minute') - interval '30 seconds' END,
        0, 0, 0, NULL, NULL, NULL,
-       CASE WHEN $9 THEN n * 10 END, CASE WHEN $9 THEN n END, CASE WHEN $9 THEN n * 1000.0 END, NULL, NULL, NULL, NULL, NULL, NULL,
+       CASE WHEN $9 THEN n * 10 END, CASE WHEN $9 AND NOT $11 THEN n END, CASE WHEN $9 THEN n * 1000.0 END, NULL, NULL, NULL, NULL, NULL, NULL,
        CASE WHEN $6 < 0 THEN NULL WHEN n >= $6 THEN $8 ELSE $7 END
 FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 4_000_000L);
@@ -304,6 +348,7 @@ FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(start.AddMinutes(restartAtMinute).AddSeconds(-30));
         command.Parameters.AddWithValue(withWal);
         command.Parameters.AddWithValue(checkpointerResetAtMinute);
+        command.Parameters.AddWithValue(blankFullPageImages);
         await command.ExecuteNonQueryAsync(ct);
     }
 

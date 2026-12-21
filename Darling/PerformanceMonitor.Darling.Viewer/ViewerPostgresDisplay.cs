@@ -1611,15 +1611,16 @@ internal static class PgDisplay
     /// The write stats panel's caption when nothing was reset (#12169). A stock PostgreSQL server reads requested against timed checkpoints
     /// as the max_wal_size signal. An Aurora server's checkpointer counters tick on a clock and carry no buffers, so its caption says that
     /// (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, the sentence the MCP tool also serves) and drops the two checkpoint-tuning sentences.
-    /// An unknown engine kind reads as stock.
+    /// An unknown engine kind reads as stock. <paramref name="fullPageImagesBlank"/> (the Full Page Images row has no value, #12469) leaves out the
+    /// full-page images sentence, which is a claim about a value the row does not carry.
     /// </summary>
-    internal static string WriteStatsCaption(string? engineKind) =>
+    internal static string WriteStatsCaption(string? engineKind, bool fullPageImagesBlank = false) =>
         "Change across the window, not the counters' cumulative levels. "
         + (MonitoredEngineKind.IsAurora(engineKind)
             ? PgWriteStatsText.AuroraCheckpointNote
               + " A blank value is a metric this server does not expose, which is not zero: Aurora does not implement pg_stat_wal, so every WAL figure is blank."
-            : "Requested checkpoints climbing against timed ones is the max_wal_size-too-small signal; full-page images "
-              + "spiking right after each checkpoint points at checkpoint_timeout instead."
+            : "Requested checkpoints climbing against timed ones is the max_wal_size-too-small signal"
+              + (fullPageImagesBlank ? "." : "; full-page images spiking right after each checkpoint points at checkpoint_timeout instead.")
               + " A blank value is a metric this PostgreSQL version does not expose, which is not zero.");
 
     /// <summary>
@@ -1645,6 +1646,14 @@ internal static class PgDisplay
             : "PostgreSQL RESTARTED inside this window: the shutdown checkpoint is counted as requested and its "
               + "own write, sync and buffer work lands in the same counters, so the checkpoint Requested, Write "
               + "Time, Sync Time and buffer figures are left blank rather than read as the workload's.";
+
+    /// <summary>
+    /// The write stats panel's note for a row: the reset caption when a family was reset, else the stock or Aurora caption, which leaves out its
+    /// full-page images sentence when the row's Full Page Images value is blank (#12469). A restart inside the window adds its own sentence (#3955).
+    /// </summary>
+    internal static string WriteStatsNote(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind) =>
+        (row.ResetDuringWindow ? WriteStatsResetCaption(engineKind) : WriteStatsCaption(engineKind, row.WalFpi is null))
+        + (row.PostmasterRestartedDuringWindow ? " " + WriteStatsRestartCaption(engineKind) : string.Empty);
 
     /// <summary>What a blank WAL row means on Aurora (#12169): the engine has no pg_stat_wal, whatever the PostgreSQL major.</summary>
     private const string AuroraWalBlankNote = "Blank on Aurora, which does not implement pg_stat_wal.";

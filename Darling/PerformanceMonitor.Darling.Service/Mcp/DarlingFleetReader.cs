@@ -1150,7 +1150,7 @@ AND   c.column_name IS NOT NULL";
         var totalCpu = FleetCpuProvenance.TotalNonIdleCpuPercent(cpuPercent, otherCpu, instanceCpuPercent ?? (isPostgres ? pgCpu.HostCpuPercent : null));
         var cpuSource = FleetCpuProvenance.ClassifyCpuSource(
             cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null,
-            MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId);
+            MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId, collectors.CpuBand);
         var cpuForAlert = totalCpu ?? cpuPercent;
         /* #12274: a plain RDS target has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
         var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora || pgCpu.HasCapacityHistory);
@@ -2552,7 +2552,12 @@ FROM (
                 : existing.PgDeadlockBand,
             tally.Warning,
             tally.NotCollected,
-            tally.NoPermission);
+            tally.NoPermission,
+            /* #12431: the CPU collector's band names why a PostgreSQL target has no reading (Performance Insights off, EXTENSION_MISSING). A
+               collector the engine does not run left old rows behind, so a gated one reads as no band, as the deadlock bands do. */
+            string.Equals(health.CollectorName, CollectorHealthClassifier.PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+                ? (engineGated ? null : status)
+                : existing.CpuBand);
     }
 
     /// <summary>
@@ -2759,7 +2764,7 @@ FROM (
     /// <para>It is not disjoint from <paramref name="Failing"/>, so never add the two. A regression's first day reads HEALTHY on the
     /// staleness ladder and the band floor moves it to WARNING, and by the second day it reads FAILING while still regressed. Counting off
     /// the band would go quiet as the regression got worse.</para></param>
-    internal readonly record struct CollectorCounts(int Healthy, int Failing, int Total, int Regressed, string? DeadlockBand = null, string? PgDeadlockBand = null, int Warning = 0, int NotCollected = 0, int NoPermission = 0);
+    internal readonly record struct CollectorCounts(int Healthy, int Failing, int Total, int Regressed, string? DeadlockBand = null, string? PgDeadlockBand = null, int Warning = 0, int NotCollected = 0, int NoPermission = 0, string? CpuBand = null);
 
     /// <summary>One completed 7-day collection-health scan (#3735): the per-server counts <see cref="ReadFailingCollectorCountsAsync"/>
     /// produced and the <c>nowUtc</c> the scan started with, which cut its <c>$1 = now - 7 days</c> window and anchors
