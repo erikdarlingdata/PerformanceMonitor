@@ -47,19 +47,16 @@ public static partial class DarlingWebEndpoints
         DarlingWebStoreWrites.Refused("change people, sign-ins or grants", managedStore, adminWritesOff: adminWritesOff);
 
     /// <summary>
-    /// The people directory routes (#7107). <c>GET /api/people</c> answers <c>{can_decide, signed_in_admin, sign_in_key}</c> to every session,
-    /// and adds <c>people_returned</c> and <c>people: [...]</c>, the people with each identity's external id (a web sign-in key or Slack ids),
-    /// only to an administrator: a signed-in admin or the shared web token (<see cref="DarlingWebSeat.IsSignedInAdmin"/>). Any other session
-    /// never reads the store here and sees no list. When that administrator's store login can decide, each person also carries
-    /// <c>has_history</c>, which the page reads to offer Delete (#8777); a login that cannot read the history leaves it out. <c>sign_in_key</c> is the requesting session's own owner key
-    /// (<see cref="PersonDirectoryCommands.WebIdentityOf"/>), or null for the shared web token, a reads-only session or an older cookie. It is
-    /// only ever the caller's own: it comes from the request's seat, never from the store.
-    /// <c>PUT /api/people/{command}</c>, with the command's args as the JSON body, runs one of the eight people writes through
-    /// <see cref="PersonDirectoryCommands.RunForWebSeatAsync"/>. It runs the checks of <c>PUT /api/servers/{id}/actions/{action}</c> in the same
-    /// order before the store is touched: 415 without <c>application/json</c>, 400 for a body that is not a JSON object, 403 unless the request is a
-    /// signed-in session that may edit (the shared web token is one, as on the switch route), 400 for a signed-in name that cannot be recorded,
-    /// 403 when the web's store login cannot decide (<see cref="AgentChangeUndo.CanDecideAsync"/>), and 503 before the owner connection is
-    /// published. The write runs on that owner connection and is journaled by <c>person:&lt;signed-in name&gt;</c>, surface <c>web</c>.
+    /// The people directory routes (#7107). <c>GET /api/people</c> answers <c>{can_decide, signed_in_admin, sign_in_key}</c> to every session
+    /// and adds <c>people_returned</c> and <c>people</c> (with each identity's external id) only for an administrator, a signed-in admin or
+    /// the shared web token (<see cref="DarlingWebSeat.IsSignedInAdmin"/>). Each person carries <c>has_history</c> when that login can decide
+    /// (#8777). <c>sign_in_key</c> is the caller's own owner key (<see cref="PersonDirectoryCommands.WebIdentityOf"/>) from the seat, never
+    /// the store, or null for the shared token, a reads-only session or an older cookie.
+    /// <c>PUT /api/people/{command}</c> runs one of the eight people writes through <see cref="PersonDirectoryCommands.RunForWebSeatAsync"/>,
+    /// with the checks of <c>PUT /api/servers/{id}/actions/{action}</c> in order before the store is touched: 415 without
+    /// <c>application/json</c>, 400 for a body that is not a JSON object, 403 unless a signed-in session may edit, 400 for a signed-in name
+    /// that cannot be recorded, 403 when the store login cannot decide (<see cref="AgentChangeUndo.CanDecideAsync"/>), 503 before the owner
+    /// connection is published. The write runs on that connection, journaled by <c>person:&lt;signed-in name&gt;</c>, surface <c>web</c>.
     /// </summary>
     internal static void MapPeople(WebApplication app, NpgsqlDataSource postgres, AgentChangeUndo changes, ILogger logger, StoreOwnerSource? ownerSource,
         bool managedStore = false, WebAdminArm? adminArm = null)

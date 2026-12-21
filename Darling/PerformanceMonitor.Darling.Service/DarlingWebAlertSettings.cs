@@ -15,11 +15,9 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The Daily Health Report settings write (#7041), mapped in <see cref="DarlingWebEndpoints"/> as
-/// <c>PUT /api/alert-settings/daily-report</c>. The body is the <c>daily_report</c> group of <c>get_alert_settings</c>
-/// (<c>enabled</c>, <c>send_at</c>, <c>time_zone</c>, <c>title</c>), and the write is <c>update_alert_settings</c>' own body
-/// (<see cref="DarlingMcpAlertTools.UpdateAlertSettings"/>) run on the writes arm, so the ranges and the time zone check are the
-/// tool's, not a second copy. A refused value answers 400 with the tool's sentence as it is.
+/// The Daily Health Report settings write (#7041), <c>PUT /api/alert-settings/daily-report</c>. The body is the <c>daily_report</c>
+/// group of <c>get_alert_settings</c>, run through <see cref="DarlingMcpAlertTools.UpdateAlertSettings"/> on the writes arm, so
+/// the ranges and time zone check are the tool's. A refused value answers 400 with the tool's sentence.
 /// </summary>
 internal static class DarlingWebAlertSettings
 {
@@ -60,9 +58,8 @@ internal static class DarlingWebAlertSettings
     ];
 
     /// <summary>
-    /// The Database Protection overdue ages (#7611), mapped as <c>PUT /api/alert-settings/database-protection</c>. The body is those
-    /// groups of <c>get_alert_settings</c> cut to the age field (<c>{"backup_overdue":{"threshold_hours":168}, ...}</c>), and the write is
-    /// <c>update_alert_settings</c>' own body, so the bounds are the tool's. The on/off boxes are not writable here.
+    /// The Database Protection overdue ages (#7611), <c>PUT /api/alert-settings/database-protection</c>. Only the age field of each
+    /// group is writable (<c>{"backup_overdue":{"threshold_hours":168}, ...}</c>), through <c>update_alert_settings</c>' bounds.
     /// </summary>
     internal static async Task<(int Status, JsonNode Body)> SaveDatabaseProtectionAsync(
         NpgsqlDataSource postgres, JsonObject body, bool managedStore = false, bool adminWritesOff = false)
