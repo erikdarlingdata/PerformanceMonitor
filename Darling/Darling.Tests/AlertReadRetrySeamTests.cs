@@ -510,8 +510,9 @@ public sealed class AlertReadRetrySeamTests
             Assert.Matches(new Regex(@"private\s+async\s+Task<.+?>\s+" + Regex.Escape(core) + @"\s*\("), stripped);
         }
 
-        /* The read NAMES the seam is given: twenty reads, one name shared on purpose. (#12489: the cross-check against the
-           engine's own catch-arm names read AlertEngine.cs by path, so it went with the split.) */
+        /* The read NAMES the seam is given must be the ones the engine's own catch arms record failures
+           under, or one read carries two names across the two counts and last_failure_read stops being
+           attributable. Derived from both sides rather than listed. */
         var seamNames = Regex.Matches(
                 source,
                 @"ExecuteWithOneRetryAsync\(\s*ct\s*=>[^;]*?,\s*serverKey,\s*""(?<name>[^""]+)""",
@@ -525,6 +526,19 @@ public sealed class AlertReadRetrySeamTests
            "client timeouts" catch arm, so both are counted under that name. Every other name stays one read. */
         Assert.Equal(new[] { "client timeouts" },
             seamNames.GroupBy(n => n, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToArray());
+
+        var engine = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs");
+        var engineNames = Regex.Matches(engine, @"RecordReadFailure\([^,]+,\s*""(?<name>[^""]+)""")
+            .Select(m => m.Groups["name"].Value)
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var name in seamNames)
+        {
+            Assert.True(
+                engineNames.Contains(name),
+                $"the retry seam records \"{name}\" but no AlertEngine catch arm records a failure under "
+                + "that name, so one read would carry two names across the retry and failure counts");
+        }
     }
 
     /// <summary>
