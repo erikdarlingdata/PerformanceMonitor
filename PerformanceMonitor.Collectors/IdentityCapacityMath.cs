@@ -11,10 +11,10 @@ using System.Numerics;
 
 namespace PerformanceMonitor.Collectors;
 
-/// <summary>How full one identity column is: values issued, values the column can issue, values left, and the percent between.</summary>
-/// <param name="Used">Values issued so far, counting the seed itself. 0 for a column with no row inserted yet.</param>
+/// <summary>How full one identity column is.</summary>
+/// <param name="Used">Values issued so far, counting the seed. 0 for a column with no row inserted yet.</param>
 /// <param name="Total">Values the column can issue from its seed to the end its increment moves toward.</param>
-/// <param name="Remaining"><c>Total - Used</c>: inserts left before the engine raises an arithmetic overflow.</param>
+/// <param name="Remaining"><c>Total - Used</c>: inserts left before an arithmetic overflow.</param>
 /// <param name="PercentUsed"><c>Used / Total * 100</c>, 0 to 100, to four decimals.</param>
 public readonly record struct IdentityCapacity(BigInteger Used, BigInteger Total, BigInteger Remaining, double PercentUsed);
 
@@ -24,25 +24,25 @@ public readonly record struct IdentityCapacity(BigInteger Used, BigInteger Total
 public readonly record struct IdentityBand(string Band, string? Reason);
 
 /// <summary>
-/// How fast a column is filling, from two stored samples of its last value: <see cref="StepsPerDay"/> identity values issued per day
-/// (one step is one increment, so it is in the same unit as <see cref="IdentityCapacity.Remaining"/>) and <see cref="DaysLeft"/>, the days
-/// until the values left are issued at that rate. 0 when the column is already full.
+/// How fast a column is filling, from two stored samples of its last value: <see cref="StepsPerDay"/> identity values
+/// issued per day (one step is one increment, the unit of <see cref="IdentityCapacity.Remaining"/>) and
+/// <see cref="DaysLeft"/>, the days until the values left are issued at that rate. 0 when the column is full.
 /// </summary>
 public readonly record struct IdentityExhaustion(double StepsPerDay, double DaysLeft);
 
 /// <summary>
-/// The identity capacity arithmetic for #6875 (<c>identity_capacity</c>), pure so the collector's top-20 filter and the later readers
-/// share one definition.
+/// The identity capacity arithmetic for #6875 (<c>identity_capacity</c>), pure so the collector's filter and the
+/// readers share one definition.
 ///
-/// <para><b>What counts as the end.</b> A column issues values from its SEED toward the end its INCREMENT moves to: the type's maximum for
-/// a positive increment, its minimum for a negative one. So an <c>int</c> seeded at 1 has 2,147,483,647 values, one seeded at
-/// -2,147,483,648 has 4,294,967,296, and a <c>smallint</c> counting down from -1 has 32,768. The percent is against that, not against the
-/// whole type range, because a seed already past the type's midpoint leaves less room than the type name suggests.</para>
+/// <para>A column issues values from its seed toward the end its increment moves to: the type's maximum for a positive
+/// increment, its minimum for a negative one. An <c>int</c> seeded at 1 has 2,147,483,647 values, one seeded at
+/// -2,147,483,648 has 4,294,967,296, and a <c>smallint</c> counting down from -1 has 32,768. The percent is against
+/// that and not the whole type range.</para>
 ///
-/// <para><b>No row yet.</b> <c>last_value</c> is NULL until the first insert: nothing is used, whatever the seed.</para>
+/// <para><c>last_value</c> is NULL until the first insert: nothing is used, whatever the seed.</para>
 ///
-/// <para><b>Types.</b> <c>tinyint</c> 0 to 255, <c>smallint</c>, <c>int</c> and <c>bigint</c> at their signed ranges, <c>decimal(p,0)</c> and
-/// <c>numeric(p,0)</c> from -(10^p - 1) to 10^p - 1. Any other type has no capacity here and returns null.</para>
+/// <para><c>tinyint</c> is 0 to 255, <c>smallint</c>, <c>int</c> and <c>bigint</c> are their signed ranges, and
+/// <c>decimal(p,0)</c> and <c>numeric(p,0)</c> are -(10^p - 1) to 10^p - 1. Any other type returns null.</para>
 /// </summary>
 public static class IdentityCapacityMath
 {
@@ -84,11 +84,11 @@ public static class IdentityCapacityMath
     public const string ReasonDays = "days";
 
     /// <summary>
-    /// The band of a column from BOTH grades, the worse one winning (#8818): the percent used against <paramref name="warningPercent"/> and
-    /// <paramref name="criticalPercent"/>, and the days left against <see cref="WarningDays"/> and <see cref="CriticalDays"/>. A column filling fast
-    /// is near the end whatever its percent: a 67 percent column with 16 days left is warning. A null <paramref name="daysLeft"/> (one sample, no
-    /// movement, a reseed) grades the percent alone. The reason is "percent" or "days", whichever set the band (percent when both did), and null
-    /// when the band is ok.
+    /// The band of a column from both grades, the worse one winning (#8818): the percent used against
+    /// <paramref name="warningPercent"/> and <paramref name="criticalPercent"/>, and the days left against
+    /// <see cref="WarningDays"/> and <see cref="CriticalDays"/>. A column filling fast is near the end whatever its
+    /// percent. A null <paramref name="daysLeft"/> (one sample, no movement, a reseed) grades the percent alone. The reason
+    /// is "percent" or "days" (percent when both set the band), and null when the band is ok.
     /// </summary>
     public static IdentityBand Grade(double percentUsed, double? daysLeft, double warningPercent = WarningPercent, double criticalPercent = CriticalPercent)
     {
@@ -155,9 +155,9 @@ public static class IdentityCapacityMath
     }
 
     /// <summary>
-    /// The capacity of one column, or null when the type has no capacity here or the increment is 0 (the engine does not allow it).
-    /// <paramref name="lastValue"/> NULL means no row has been inserted: nothing used. A <paramref name="lastValue"/> on the wrong side of
-    /// the seed (a reseed backwards) counts as nothing used, and one past the end counts as full.
+    /// The capacity of one column, or null when the type has no capacity here or the increment is 0.
+    /// A NULL <paramref name="lastValue"/> means nothing used. A value on the wrong side of the seed (a reseed backwards)
+    /// counts as nothing used, and one past the end counts as full.
     /// </summary>
     public static IdentityCapacity? Calculate(string? dataType, int precision, BigInteger seed, BigInteger increment, BigInteger? lastValue)
     {
@@ -197,15 +197,13 @@ public static class IdentityCapacityMath
     }
 
     /// <summary>
-    /// Days until the column is full, from two samples of <c>last_value</c> (#6875): <paramref name="oldValue"/> at <paramref name="oldTime"/>
-    /// and <paramref name="newValue"/> at <paramref name="newTime"/>. The rate is the values issued per day toward the end the increment moves
-    /// to, <c>(new - old) / |increment| / days</c>, and the days left are <see cref="IdentityCapacity.Remaining"/> at the newer sample over
-    /// that rate. The arithmetic is integer (<see cref="BigInteger"/>, to the tick) until the final division, so a
-    /// <c>decimal(38,0)</c> value is exact.
+    /// Days until the column is full, from two samples of <c>last_value</c> (#6875). The rate is the values issued per day
+    /// toward the end the increment moves to, <c>(new - old) / |increment| / days</c>, and the days left are
+    /// <see cref="IdentityCapacity.Remaining"/> at the newer sample over that rate. The arithmetic is integer
+    /// (<see cref="BigInteger"/>, to the tick) until the final division, so a <c>decimal(38,0)</c> value is exact.
     ///
-    /// <para>Null when there is nothing to divide: a missing sample, no time between the samples, a value that did not move (rate 0), one that
-    /// moved away from the end (the column was reseeded between the samples, or its increment is the other sign), or a type with no
-    /// capacity here.</para>
+    /// <para>Null when there is nothing to divide: a missing sample, no time between samples, a value that did not move,
+    /// one that moved away from the end (a reseed, or the other increment sign), or a type with no capacity.</para>
     /// </summary>
     public static IdentityExhaustion? EstimateExhaustion(
         string? dataType, int precision, BigInteger seed, BigInteger increment,

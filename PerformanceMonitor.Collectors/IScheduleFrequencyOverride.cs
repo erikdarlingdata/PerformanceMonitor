@@ -10,11 +10,10 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// #4999: the three columns of a <c>config.config_collector_schedules</c> override row that decide the interval a
-/// collector runs at. The service's <c>ScheduleOverride</c> and the viewer's <c>CollectorScheduleRow</c> both carry a
-/// row as a record of their own, and both implement this, so one rule
-/// (<see cref="CollectorScheduleDefaults.SelectScheduleOverrides{T}"/> and
-/// <see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes{T}"/>) picks the row and resolves the interval for
-/// the worker that schedules a collector and for every surface that judges it against that interval.
+/// collector runs at. The service's <c>ScheduleOverride</c> and the viewer's <c>CollectorScheduleRow</c> both implement
+/// this, so one rule (<see cref="CollectorScheduleDefaults.SelectScheduleOverrides{T}"/> and
+/// <see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes{T}"/>) picks the row and resolves the interval
+/// for the scheduling worker and every surface that judges a collector against it.
 /// </summary>
 public interface IScheduleFrequencyOverride
 {
