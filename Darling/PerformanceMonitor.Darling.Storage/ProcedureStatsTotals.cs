@@ -15,28 +15,26 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The per-collection totals of <c>collect.procedure_stats</c> (#5638, V176): one row per (server, collection, database)
-/// holding what the raw procedure duration trend sums from every row of that collection. A collection stores about 560 to 1,060
-/// rows per server (#5463), and the trend's per-collection CTE read all of them. The collector writes the totals in the same
-/// transaction as the rows (<see cref="ProcedureStatsTotalsWriter"/>) and the trend (<c>DurationTrendRouting.BuildBucketedRawTrendSql</c>)
-/// reads them instead. This class is the storage half: the table, the upsert and the retention predicate.
+/// holding what the raw procedure duration trend sums from every row of that collection (560 to 1,060 rows per server, #5463).
+/// The collector writes them in the rows' transaction (<see cref="ProcedureStatsTotalsWriter"/>) and the trend
+/// (<c>DurationTrendRouting.BuildBucketedRawTrendSql</c>) reads them instead. This class is the table, the upsert and the
+/// retention predicate.
 ///
 /// <para>Grain <c>(server_id, collection_time, database_name)</c>, per database because the Viewer's database filter sums only
-/// the chosen databases. Each measure is the aggregate the trend's CTE takes over the same rows, with the same types and no unit
-/// conversion: <c>total_elapsed_time</c> = SUM(delta_elapsed_time), <c>total_execution_count</c> = SUM(delta_execution_count),
+/// the chosen databases. Each measure is the aggregate the trend's CTE takes over the same rows with the same types:
+/// <c>total_elapsed_time</c> = SUM(delta_elapsed_time), <c>total_execution_count</c> = SUM(delta_execution_count),
 /// <c>row_count</c> = COUNT(*) (the filtered trend's <c>matched_rows</c>), <c>max_sample_interval_seconds</c> =
-/// MAX(sample_interval_seconds). The sums and the max are NULL when every row's value is NULL, so the three-state interval
-/// contract (#3540: 0 = restart, NULL = unknown, positive = measured) reads the same from here.</para>
+/// MAX(sample_interval_seconds). The sums and the max are NULL when every value is NULL, so the three-state interval contract
+/// (#3540: 0 = restart, NULL = unknown, positive = measured) reads the same from here.</para>
 ///
-/// <para><c>procedure_stats.database_name</c> is a nullable <c>text</c>, so the key is a unique index <c>NULLS NOT DISTINCT</c>
-/// (as V170, PostgreSQL 15 is the floor): the NULL database is one group, as GROUP BY makes it, and the writer's conflict target
-/// matches the index. A database filter (<c>database_name = ANY(...)</c>) treats the NULL group the same here as on the rows.</para>
+/// <para><c>procedure_stats.database_name</c> is nullable, so the key is a unique index <c>NULLS NOT DISTINCT</c> (as V170,
+/// PostgreSQL 15 is the floor): the NULL database is one group, as GROUP BY makes it, and the writer's conflict target matches
+/// the index.</para>
 ///
 /// <para>No backfill: a collection written before the rung has no totals row, and the read keeps reading the rows for it
 /// (stitched at the server's floor, <c>MIN(collection_time)</c> of this table).</para>
 ///
-/// <para>A plain table on both store kinds, about one row per database per collection against a thousand raw rows. Like the hour
-/// ledger (V164) and the PostgreSQL I/O rollup (V170) it is not a collector, is absent from <c>CollectorCatalog.All</c> and is not
-/// a hypertable. It sits in the <c>collect</c> schema, so the blanket SELECT and the owner's default privileges cover it.
+/// <para>A plain table on both store kinds, not a collector (absent from <c>CollectorCatalog.All</c>) and not a hypertable.
 /// Retention is <see cref="PrunePredicate"/>.</para>
 /// </summary>
 public static class ProcedureStatsTotals
@@ -72,19 +70,17 @@ CREATE INDEX IF NOT EXISTS ix_procedure_stats_totals_time ON collect.procedure_s
     /// <summary>
     /// Writes the totals of one collection: <c>$1</c> the server id, <c>$2</c> the collection's <c>collection_time</c> (naive UTC
     /// <c>timestamp</c>). It READS BACK the rows the store holds for that collection and upserts one row per database, so it is
-    /// exact and idempotent when a collection spans several batches or a batch is attempted again. The sums are cast to
-    /// <c>bigint</c> (SUM of a bigint is numeric). Run it on the COPY's own transaction, after the COPY and before the commit.
+    /// idempotent when a collection spans several batches or a batch is attempted again. The sums are cast to <c>bigint</c> (SUM of
+    /// a bigint is numeric). Run it on the COPY's transaction after the COPY and before the commit.
     ///
     /// <para>Only a changed row is written. The filter sits in the SELECT that feeds the INSERT, because a <c>WHERE</c> on
-    /// <c>DO UPDATE</c> still locks and WAL-logs the row it skips: a database whose stored row already holds the recomputed measures
-    /// (<c>IS NOT DISTINCT FROM</c> on every column) is not written. <see cref="GapFillSql"/> carries the same filter. The conflict
-    /// arm stays for a concurrent writer. The statement's row count is the rows written, not the databases computed.</para>
+    /// <c>DO UPDATE</c> still locks and WAL-logs the row it skips. <see cref="GapFillSql"/> carries the same filter. The conflict arm
+    /// stays for a concurrent writer. The row count is the rows written, not the databases computed.</para>
     ///
-    /// <para>Limited to the batch's databases (#5706): <c>$3</c> is the <c>text[]</c> of the non-NULL database names the batch wrote
-    /// and <c>$4</c> says whether it wrote a NULL database. A NULL <c>$3</c> reads the whole collection. On Azure SQL Database the
-    /// collector writes one batch per database at one <c>collection_time</c>, and a whole-collection read-back in each made the work
-    /// grow with the square of the database count. The NULL database matches only through <c>$4</c>, as <c>= ANY</c> never matches
-    /// a NULL.</para>
+    /// <para>Limited to the batch's databases (#5706): <c>$3</c> is the <c>text[]</c> of non-NULL database names the batch wrote and
+    /// <c>$4</c> says whether it wrote a NULL database. A NULL <c>$3</c> reads the whole collection. On Azure SQL Database the
+    /// collector writes one batch per database at one <c>collection_time</c>, and a whole-collection read-back in each grew with the
+    /// square of the database count. The NULL database matches only through <c>$4</c>, as <c>= ANY</c> never matches a NULL.</para>
     /// </summary>
     public const string UpsertSql = """
 WITH agg AS
@@ -136,14 +132,11 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
 
     /// <summary>
     /// The gap probe, run on the COPY's transaction before the rest of the gap fill (#5706): <c>$1</c> the server id, <c>$2</c> the
-    /// batch's <c>collection_time</c>. One row: the connection's current <c>statement_timeout</c> (to restore), the anchor (the
-    /// server's newest totals row at or before the batch, NULL when none), and whether a gap exists (a <c>procedure_stats</c> row of
-    /// the server strictly after the anchor and strictly before the batch). An <c>EXISTS</c> on the <c>(server_id, collection_time)</c>
-    /// index stops at its first row, so the normal batch pays this one statement: no savepoint, no timeout change, no gap statement.
-    /// The anchor is <c>&lt;= $2</c>: on Azure SQL Database every per-database batch of a cycle shares one <c>collection_time</c>, so
-    /// a batch whose gap fill failed has still committed a totals row at that time, and the next batch must see it as its anchor
-    /// (an empty range) instead of trying the same gap again. A re-attempt of a rolled back batch has no totals at that time, so it
-    /// still tries the gap.
+    /// batch's <c>collection_time</c>. One row: the connection's <c>statement_timeout</c> (to restore), the anchor (the server's newest
+    /// totals row at or before the batch), and whether a <c>procedure_stats</c> row exists strictly between anchor and batch. The
+    /// <c>EXISTS</c> stops at its first row, so the normal batch pays this one statement. The anchor is <c>&lt;= $2</c>: on Azure SQL
+    /// Database every per-database batch of a cycle shares one <c>collection_time</c>, so a batch whose gap fill failed has still
+    /// committed a totals row at that time, and the next batch must see it as its anchor instead of trying the same gap again.
     /// </summary>
     public const string GapProbeSql = """
 SELECT
@@ -226,15 +219,13 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
 
     /// <summary>
     /// The extra predicate of the retention sweep's one-day-slice DELETE (<c>DarlingRetention.TimeSlicedDeleteSql</c>; <c>$1</c> the
-    /// cutoff, <c>$2</c> the raw floor): a totals row is never purged before the <c>procedure_stats</c> rows of the same age. On a
-    /// plain store the two purge together at the raw collector's retention. On TimescaleDB raw chunks leave through a gated purge
-    /// that can hold them past the horizon, so the predicate also keeps every totals row at or after the oldest raw row. With no raw
-    /// rows left the floor is NULL and the cutoff alone decides.
+    /// cutoff, <c>$2</c> the raw floor): a totals row is never purged before the <c>procedure_stats</c> rows of the same age.
+    /// TimescaleDB raw chunks leave through a gated purge that can hold them past the horizon, so the predicate also keeps every
+    /// totals row at or after the oldest raw row. With no raw rows left the floor is NULL and the cutoff alone decides.
     ///
-    /// <para>The floor is a parameter measured once (#1815, #5706). A <c>(SELECT min(collection_time) FROM collect.procedure_stats)</c>
-    /// inside the predicate is expanded three times by the slice statement, which is three unbounded scans of the raw table per
-    /// DELETE, and on compressed chunks (no btree) the probe that timed out in the field for the digest floor.
-    /// <see cref="MeasureRawFloorAsync"/> reads it once before the DELETE.</para>
+    /// <para>The floor is a parameter measured once by <see cref="MeasureRawFloorAsync"/> (#1815, #5706). An inline
+    /// <c>(SELECT min(collection_time) ...)</c> is expanded three times by the slice statement, which is three unbounded scans per
+    /// DELETE, and on compressed chunks (no btree) the probe that timed out in the field for the digest floor.</para>
     /// </summary>
     public const string PrunePredicate = "collection_time < COALESCE($2::timestamp, $1)";
 

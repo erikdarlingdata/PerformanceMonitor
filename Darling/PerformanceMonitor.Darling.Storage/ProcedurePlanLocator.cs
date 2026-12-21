@@ -18,33 +18,29 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The procedure plan locator (#10442, V335): one row per (server, sql_handle) naming the newest <c>collect.procedure_stats</c>
-/// row that carries a plan, so the plan read by sql_handle is two key lookups (this table, then <c>query_plan_dim</c>)
-/// instead of a walk of every row of the server. <c>procedure_stats</c> has no index leading with <c>sql_handle</c>
-/// (#4247, #4954).
+/// row that carries a plan, so the plan read by sql_handle is two key lookups (this table, then <c>query_plan_dim</c>) instead of
+/// a walk of every row of the server. <c>procedure_stats</c> has no index leading with <c>sql_handle</c> (#4247, #4954).
 ///
 /// <para><c>collection_time</c> is when the plan was last seen (refreshed at least hourly while unchanged) and
 /// <c>query_plan_digest</c> is its <c>query_plan_dim</c> key. A NULL digest means the plan is inline in
 /// <c>procedure_stats.query_plan_xml</c> at that <c>collection_time</c> (rows written before #1767).</para>
 ///
-/// <para><see cref="TryWriteBatchAsync"/> runs one upsert per batch on the COPY's transaction, behind a savepoint. A failure is
-/// logged, never fails the batch, counts as lost after the commit attempt (<see cref="CountLostWrite"/>), and is healed by
-/// the catch-up the next hourly pass launches (<see cref="CatchUpAsync"/>). Until then the plan read walks procedure_stats.
-/// A handle is written only when its digest changed or its stored time is over <see cref="Heartbeat"/> older than the batch.
-/// Newest wins in every write order: the conflict arm updates only when the incoming <c>collection_time</c> is later.</para>
+/// <para><see cref="TryWriteBatchAsync"/> upserts once per batch behind a savepoint. A failure is logged, never fails the
+/// batch, counts as lost after the commit attempt (<see cref="CountLostWrite"/>) and is healed by the catch-up the next hourly
+/// pass launches (<see cref="CatchUpAsync"/>). Until then the plan read walks procedure_stats. A handle is written only when its
+/// digest changed or its stored time is over <see cref="Heartbeat"/> older than the batch, and the conflict arm updates only
+/// when the incoming <c>collection_time</c> is later.</para>
 ///
-/// <para><see cref="StateTable"/> holds one row. <c>high_water</c> is the instant up to which every procedure_stats row is
-/// in the locator, NULL until the first full catch-up finishes. <c>backfill_cursor</c> is the end of the last finished slice,
-/// so a catch-up cut by its budget resumes there. Each start catches up the rows from <c>high_water</c> less
-/// <see cref="CatchUpOverlap"/>, one chunk at a time, moving the mark as each chunk commits
-/// (<see cref="CatchUpAfterCollectorsStartAsync"/>, a background task, so no collector waits on it). That covers rows an
-/// older build wrote after a rollback and any failed locator write. The plan read uses the locator only once this process's
-/// catch-up has walked every slice with no write lost since and the mark is set (<see cref="IsCaughtUpAsync"/>). The hourly
-/// pass moves the mark to one hour ago under the same predicate (<see cref="NeedsCatchUp"/>, <see cref="AdvanceMarkAsync"/>)
-/// and, while it is true, launches the catch-up again.</para>
+/// <para><see cref="StateTable"/> holds one row. <c>high_water</c> is the instant up to which every procedure_stats row is in
+/// the locator, NULL until the first full catch-up finishes. <c>backfill_cursor</c> is the end of the last finished slice, so a
+/// cut catch-up resumes there. Each start catches up from <c>high_water</c> less <see cref="CatchUpOverlap"/> in the background
+/// (<see cref="CatchUpAfterCollectorsStartAsync"/>), covering rows an older build wrote after a rollback and failed locator
+/// writes. The plan read uses the locator only once this process's catch-up has walked every slice with no write lost since and
+/// the mark is set (<see cref="IsCaughtUpAsync"/>). The hourly pass moves the mark to one hour ago under the same predicate
+/// (<see cref="NeedsCatchUp"/>, <see cref="AdvanceMarkAsync"/>) and, while it is true, launches the catch-up again.</para>
 ///
-/// <para>A plain table on both store kinds, in the <c>collect</c> schema, so the blanket SELECT and default privileges cover
-/// it. The only index is the key, which no update changes, so with fillfactor 80 an update is HOT. Retention is
-/// <see cref="PrunePredicate"/>.</para>
+/// <para>A plain table on both store kinds, in the <c>collect</c> schema. The only index is the key, which no update changes, so
+/// with fillfactor 80 an update is HOT. Retention is <see cref="PrunePredicate"/>.</para>
 /// </summary>
 public static class ProcedurePlanLocator
 {
@@ -420,14 +416,12 @@ ORDER BY range_start
 
     /// <summary>
     /// The catch-up that <see cref="CatchUpAfterCollectorsStartAsync"/> runs after each start and at each hourly pass that finds
-    /// <see cref="NeedsCatchUp"/> true. With a mark it walks procedure_stats rows from the mark less <see cref="CatchUpOverlap"/>.
-    /// Without one it walks from <c>backfill_cursor</c>, or the oldest row, and sets the mark when the walk ends. One slice per
-    /// TimescaleDB chunk (one day on a plain table), each its own transaction (<see cref="CatchUpSliceAsync"/>), and the mark or
-    /// cursor moves as each commits, so a walk cut by <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes.
-    /// The mark never passes the walk's own start time, so a row an older build writes later is still ahead of it. A walk that
-    /// reaches its last slice sets <see cref="CaughtUpThisProcess"/> and heals the lost writes counted when it started
-    /// (<see cref="LostWriteOutstanding"/>). A first slice that alone outlasts the budget is logged with its bounds. Returns the
-    /// locator rows written.
+    /// <see cref="NeedsCatchUp"/> true. With a mark it walks rows from the mark less <see cref="CatchUpOverlap"/>. Without one it
+    /// walks from <c>backfill_cursor</c>, or the oldest row, and sets the mark when the walk ends. One slice per TimescaleDB chunk
+    /// (one day on a plain table), each its own transaction, with the mark or cursor moving as each commits, so a walk cut by
+    /// <paramref name="budgetSeconds"/> or <paramref name="sliceLimit"/> resumes. The mark never passes the walk's start time. A walk
+    /// that reaches its last slice sets <see cref="CaughtUpThisProcess"/> and heals the lost writes counted when it started. A first
+    /// slice that alone outlasts the budget is logged with its bounds. Returns the locator rows written.
     /// </summary>
     public static async Task<int> CatchUpAsync(
         NpgsqlConnection connection,

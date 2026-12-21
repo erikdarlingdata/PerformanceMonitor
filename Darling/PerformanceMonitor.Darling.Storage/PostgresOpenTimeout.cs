@@ -14,14 +14,10 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The one test for "this store open ran out of time" (#5016). Every timed-out open in Npgsql 10.0.3 carries a
-/// <see cref="TimeoutException"/> (or a <see cref="SocketError.TimedOut"/> socket error) somewhere in its chain: a startup
-/// read or write, the GSS step (two levels down), a spent budget shared with the retry without GSS, a TCP connect or DNS
-/// lookup, a pool wait, and the data source's first-time setup (a bare <see cref="TimeoutException"/>). No outer type or
-/// message says so, because "Exception while reading from stream" also covers a server reset, so the chain is walked as
-/// <see cref="PostgresTransportFault"/> walks it.
-/// A <see cref="PostgresException"/> (the backend answered), an <see cref="OperationCanceledException"/> (the driver turns
-/// its own timer's cancellation into a <see cref="TimeoutException"/> first) and every other failure (refused, reset,
-/// <see cref="System.IO.EndOfStreamException"/>, authentication, unresolved name) answer false.
+/// <see cref="TimeoutException"/> (or a <see cref="SocketError.TimedOut"/> socket error) somewhere in its chain, and no outer
+/// type or message says so, because "Exception while reading from stream" also covers a server reset. The chain is walked as
+/// <see cref="PostgresTransportFault"/> walks it. A <see cref="PostgresException"/>, an <see cref="OperationCanceledException"/>
+/// (the driver turns its own timer's cancellation into a <see cref="TimeoutException"/> first) and every other failure answer false.
 /// </summary>
 internal static class PostgresOpenTimeout
 {

@@ -20,15 +20,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// (<see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> with <c>procedureRowsByName</c>, and the WHERE of
 /// <see cref="DurationTrendRouting.BuildProcedureAvgCpuSql"/>). The third key is the expression the reads compare
 /// (<see cref="DurationTrendRouting.ProcedureFullNameSql"/>), so the planner matches the predicate to the key. Every other
-/// index leads on the server and time or the time alone, so without this one a read of one procedure fetches every row of the
-/// server in the window.
+/// index leads on the server and time or the time alone, so without this one a read of one procedure fetches every row of
+/// the server in the window.
 ///
 /// <para>#9280: the top-procedures mid route seeks each winner's rows through it on the uncompressed chunks
-/// (<c>DarlingDataReader.TopProceduresMidSeekWideSql</c>) and keeps its one-statement join where the index is missing.</para>
+/// (<c>DarlingDataReader.TopProceduresMidSeekWideSql</c>) and keeps its one-statement join where it is missing.</para>
 ///
-/// <para>A compressed chunk keeps no rows in a B-tree, so the index holds only the uncompressed chunks' rows and a read takes a
-/// compressed chunk through its batches. The service's start path builds it before the collectors start
-/// (<see cref="PgTableTuning.Statements"/>), and <see cref="IsPresentAsync"/> tells a reader whether the store has it.</para>
+/// <para>A compressed chunk keeps no rows in a B-tree, so the index holds only uncompressed chunks' rows. The service builds it
+/// before the collectors start (<see cref="PgTableTuning.Statements"/>), and <see cref="IsPresentAsync"/> tells a reader
+/// whether the store has it.</para>
 /// </summary>
 public static class ProcedureStatsNameIndex
 {

@@ -20,16 +20,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// (server, database, schema, object) written, so the panel reads the matching keys first and then reads
 /// <c>collect.procedure_stats</c> through <see cref="ProcedureStatsNameIndex"/>.
 ///
-/// <para>Catalog row: <c>first_seen</c> is the earliest stored <c>collection_time</c> of the name and <c>last_seen</c> its
-/// latest, moved forward only when it advances by more than an hour. A window reads the name when
+/// <para>Catalog row: <c>first_seen</c> is the earliest stored <c>collection_time</c> of the name, <c>last_seen</c> its latest,
+/// moved forward only when it advances by more than an hour. A window reads the name when
 /// <c>last_seen &gt;= start - 1 hour</c> and <c>first_seen &lt;= end</c>.</para>
 ///
-/// <para>Coverage row (per server): rows with a <c>collection_time</c> in [covered_from, covered_through] all have their
-/// catalog row. A batch moves <c>covered_through</c> to its time, and moves <c>covered_from</c> to its time when rows exist
-/// between the old <c>covered_through</c> and the batch (written by a build without the catalog) or when the batch holds a row
-/// the catalog cannot key (a NULL database_name, which an equality seek never matches). A server's first batch starts its
-/// coverage at its own time. The read takes the catalog route only for servers whose coverage holds over the whole window
-/// and reads every other server's rows with the plain object_name predicate.</para>
+/// <para>Coverage row (per server): rows with a <c>collection_time</c> in [covered_from, covered_through] all have their catalog
+/// row. A batch moves <c>covered_from</c> to its time when rows exist between the old <c>covered_through</c> and the batch (a
+/// build without the catalog wrote them) or when it holds a row the catalog cannot key (a NULL database_name). The read takes
+/// the catalog route only for servers whose coverage holds over the whole window, and reads the rest with the plain
+/// object_name predicate.</para>
 /// </summary>
 public static class ProcedureNameCatalog
 {
