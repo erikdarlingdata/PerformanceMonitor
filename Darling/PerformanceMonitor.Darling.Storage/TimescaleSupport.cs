@@ -5170,8 +5170,8 @@ WITH NO DATA";
     /// <para>Every other hourly refresh's recorded ceiling (<see cref="OtherHourlyRefreshObservedCeilingSeconds"/>)
     /// fits inside <see cref="CompressionPhaseGuardMinutes"/> and this one's does not (#3174). So this refresh
     /// gets a window no compression minute may enter, and the rest are occupied only for the guard band after
-    /// their start. TimescaleSupportTests asserts both halves. A ratio pin ("more than 4x") was wrong because
-    /// 896 s against 226.8 s is 3.95x.</para>
+    /// their start. TimescaleSupportTests asserts both halves, not a ratio: 896 s against 226.8 s is 3.95x, so a
+    /// "more than 4x" check would not hold.</para>
     /// </summary>
     public const string HeaviestHourlyRefreshView = QueryStoreStatsIntervalHourlyView;
 
