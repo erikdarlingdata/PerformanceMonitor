@@ -686,6 +686,9 @@ public sealed partial class DarlingWorker
     internal static bool PgHostIsRdsClusterEndpoint(string connectionString) =>
         RdsEndpoint.TryParse(new NpgsqlConnectionStringBuilder(connectionString).Host) is { Kind: not RdsEndpointKind.Instance };
 
+    /// <summary>
+    /// True when High CPU reads <c>pg_host_stats</c>: a target that is not Aurora, RDS or Azure (#12100, #12274).
+    /// </summary>
     internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) =>
         !target.IsAurora && !target.IsAwsRds && PgCpuSource(target) != FleetCpuSource.AzureMonitor;
 
