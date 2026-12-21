@@ -385,11 +385,51 @@ public sealed class FrontDoorWebPagesTests
         // the first visit has nothing kept, so both sections start on the plain strip
         Assert.All(r.GetProperty("first").EnumerateArray(), s => Assert.Equal("", s.GetProperty("minHeight").GetString()));
 
-        // 2 cards measure 1200, 400 cards measure past the cap
+        // 2 cards measure 1200, 400 cards measure past the cap, and each is kept with the page's column count
         var stored = r.GetProperty("stored");
-        Assert.Equal(1200, stored.GetProperty("use1").GetInt32());
-        Assert.Equal(cap, stored.GetProperty("use2").GetInt32());
+        Assert.Equal(1200, stored.GetProperty("use1").GetProperty("h").GetInt32());
+        Assert.Equal(cap, stored.GetProperty("use2").GetProperty("h").GetInt32());
+        Assert.Equal(r.GetProperty("columns").GetInt32(), stored.GetProperty("use1").GetProperty("c").GetInt32());
         Assert.Equal(new[] { "1200px", cap + "px" }, r.GetProperty("second").EnumerateArray().Select(s => s.GetProperty("minHeight").GetString()).ToArray());
+    }
+
+    /// <summary>#12487: a kept height replays only at the column count it was measured at. A height kept at another column count and a value
+    /// with no column count leave the strip plain, and a visit keeps the height at the width it measured.</summary>
+    [Fact]
+    public void TheFleetPage_ReplaysAKeptHeightOnlyAtTheColumnCountItWasMeasuredAt()
+    {
+        var r = Run("fleetSectionHeightsColumns");
+        Assert.NotEqual(r.GetProperty("wide").GetInt32(), r.GetProperty("narrow").GetInt32());
+        static string[] Held(JsonElement visit) => visit.EnumerateArray().Select(h => h.GetString()!).ToArray();
+
+        // kept at this column count, kept at another, a bare number, a height with no column count
+        Assert.Equal(new[] { "640px", "", "", "" }, Held(r.GetProperty("atWide")));
+        // the wide visit kept every store at the wide count, so a narrow visit starts them all on the plain strip
+        Assert.All(Held(r.GetProperty("atNarrow")), h => Assert.Equal("", h));
+        // and the narrow visit kept the narrow count, so the next narrow visit holds the height it measured (1 card measures 1100)
+        Assert.Equal(new[] { "1100px", "1100px", "1100px", "1100px" }, Held(r.GetProperty("atNarrowAgain")));
+    }
+
+    /// <summary>#12487: a store whose read fails off a poll ends on its error strip with no held height, and its kept height is dropped so the
+    /// next visit starts it on the plain strip. The store that answers keeps the height it measured.</summary>
+    [Fact]
+    public void TheFleetPage_DropsTheHeightKeptForAStoreWhoseReadFails_AndShowsItsErrorStrip()
+    {
+        var r = Run("fleetSectionFailure");
+        // both sections held what was kept for them while loading
+        Assert.Equal(new[] { "900px", "700px" }, r.GetProperty("loading").EnumerateArray().Select(s => s.GetProperty("minHeight").GetString()).ToArray());
+
+        var answered = r.GetProperty("answered").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "use1", "use2" }, answered.Select(s => s.GetProperty("store").GetString()).ToArray());
+        // neither holds a height once its read ended, and only the failed store shows an error strip
+        Assert.All(answered, s => Assert.Equal("", s.GetProperty("minHeight").GetString()));
+        Assert.Equal(new[] { 1, 0 }, answered.Select(s => s.GetProperty("errors").GetInt32()).ToArray());
+
+        // the failed store's kept height is gone and the answered store's is what it measured (1 card measures 1100)
+        var stored = r.GetProperty("stored");
+        Assert.False(stored.TryGetProperty("use1", out _));
+        Assert.Equal(1100, stored.GetProperty("use2").GetProperty("h").GetInt32());
+        Assert.Equal(r.GetProperty("columns").GetInt32(), stored.GetProperty("use2").GetProperty("c").GetInt32());
     }
 
     [Fact]

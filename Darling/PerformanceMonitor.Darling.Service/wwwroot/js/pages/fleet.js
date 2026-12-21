@@ -291,25 +291,47 @@ function silenceButton(c) {
   return btn;
 }
 
-/* #12487: a store section's body height from the last visit, kept per store in the page's own browser storage. A section still
-   loading holds that height, so a section that answers first is not moved when the sections above it arrive. */
+/* #12487: a store section's body height from the last visit, kept per store with the grid's column count in the page's own browser
+   storage. A section still loading holds that height when the column count is the same now, so a section that answers first is not
+   moved when the sections above it arrive. */
 const SECTION_HEIGHTS_KEY = "darling.fleet.sectionHeights";
 export const MAX_SECTION_HEIGHT_PX = 20000;
+/* The .server-grid track minimum and the .grid gap in app.css (1rem). */
+const GRID_MIN_PX = 380;
+const GRID_GAP_PX = 16;
 
-/** The kept height in pixels of `store`'s section, or 0 when none is kept or the kept value is not a positive number. */
-export function rememberedSectionHeight(store) {
+/** The columns the card grid has at `body`'s width, or 0 when the body has no width to measure. */
+export function gridColumns(body) {
+  const w = body.clientWidth;
+  return typeof w === "number" && w > 0 ? Math.max(1, Math.floor((w + GRID_GAP_PX) / (GRID_MIN_PX + GRID_GAP_PX))) : 0;
+}
+
+/** The kept height in pixels of `store`'s section at `columns`, or 0 when none is kept for that column count or the value is not a positive number. */
+export function rememberedSectionHeight(store, columns) {
+  if (!columns) return 0;
   const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
-  const h = kept && typeof kept === "object" ? kept[store] : null;
+  const v = kept && typeof kept === "object" ? kept[store] : null;
+  const h = v && typeof v === "object" && v.c === columns ? v.h : null;
   return typeof h === "number" && Number.isFinite(h) && h > 0 ? Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX) : 0;
 }
 
-/** Keeps the height `body` has now as `store`'s section height. A body with no measurable height keeps nothing. */
+/** Keeps the height `body` has now, with its column count, as `store`'s section height. A body with no measurable height or width keeps nothing. */
 function rememberSectionHeight(store, body) {
   const h = body.offsetHeight;
-  if (typeof h !== "number" || !(h > 0)) return;
+  const c = gridColumns(body);
+  if (typeof h !== "number" || !(h > 0) || !c) return;
   const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
   const heights = kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
-  writeStored(SECTION_HEIGHTS_KEY, JSON.stringify({ ...heights, [store]: Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX) }));
+  writeStored(SECTION_HEIGHTS_KEY, JSON.stringify({ ...heights, [store]: { h: Math.min(Math.round(h), MAX_SECTION_HEIGHT_PX), c } }));
+}
+
+/** Drops `store`'s kept height, so the next visit starts it on the plain loading strip. */
+function forgetSectionHeight(store) {
+  const kept = readStoredJson(SECTION_HEIGHTS_KEY, null);
+  if (!kept || typeof kept !== "object" || Array.isArray(kept) || kept[store] === undefined) return;
+  const heights = { ...kept };
+  delete heights[store];
+  writeStored(SECTION_HEIGHTS_KEY, JSON.stringify(heights));
 }
 
 /**
@@ -329,8 +351,6 @@ async function renderStoreFleets(main, isPoll) {
   }
   const parts = currentFirst(listed, (s) => s.name, current).map((st) => {
     const body = el("div", { class: "fleet-store-body" }, [loadingStrip("Loading " + st.name + "…")]);
-    const kept = rememberedSectionHeight(st.name);
-    if (kept) body.style.minHeight = kept + "px";
     const isCurrent = st.name === current;
     const head = el("h3", { class: "section-title fleet-store-head" + (isCurrent ? " current" : ""), "aria-current": isCurrent ? "true" : null }, [
       el("span", { class: "dot " + healthBandClass(st.health) }),
@@ -354,6 +374,12 @@ async function renderStoreFleets(main, isPoll) {
     });
   } else {
     showPage(main, "fleet-stores", [pageHead(null), ...parts.map((x) => x.section)]);
+    /* #12487: the column count needs the bodies in the page. */
+    const columns = gridColumns(parts[0].body);
+    parts.forEach((x) => {
+      const kept = rememberedSectionHeight(x.st.name, columns);
+      if (kept) x.body.style.minHeight = kept + "px";
+    });
   }
 
   await Promise.all(
@@ -361,7 +387,7 @@ async function renderStoreFleets(main, isPoll) {
       try {
         const res = await apiGetFleet(x.st.name);
         if (res.kind !== "data") {
-          showStoreFailure(x.body, inPlace, res.message || "This store's fleet could not be read.");
+          showStoreFailure(x.st.name, x.body, inPlace, res.message || "This store's fleet could not be read.");
           return;
         }
         keepScroll(() => {
@@ -370,17 +396,22 @@ async function renderStoreFleets(main, isPoll) {
         });
         rememberSectionHeight(x.st.name, x.body);
       } catch (e) {
-        showStoreFailure(x.body, inPlace, "This store's fleet could not be drawn: " + (e && e.message ? e.message : String(e)));
+        showStoreFailure(x.st.name, x.body, inPlace, "This store's fleet could not be drawn: " + (e && e.message ? e.message : String(e)));
       }
     })
   );
 }
 
-/** A store section whose read failed: its error replaces the loading line, or sits above the section's old content on a poll. */
-function showStoreFailure(body, inPlace, message) {
+/** A store section whose read failed: its error replaces the loading line, or sits above the section's old content on a poll.
+ *  Off a poll the kept height is dropped, as the error strip is not the height the store's section has once it answers. */
+function showStoreFailure(store, body, inPlace, message) {
   body.style.minHeight = "";
-  if (inPlace) noteRefreshError(body, message);
-  else mount(body, [errorStrip(message)]);
+  if (inPlace) {
+    noteRefreshError(body, message);
+  } else {
+    forgetSectionHeight(store);
+    mount(body, [errorStrip(message)]);
+  }
 }
 
 function storeFleetBody(d, store, own) {
