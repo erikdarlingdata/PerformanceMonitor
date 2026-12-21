@@ -18,15 +18,15 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12130: the increase of <c>pg_database_stats.checksum_failures</c> per database over the window. <c>$1</c> server_id,
-    /// <c>$2</c>/<c>$3</c> window (naive UTC). The differencing is <see cref="PgTargetDatabaseCountersSql"/>'s (per-series
-    /// <c>LAG</c> over the filled rows only, the explicit reset as <c>ROW_NUMBER() &gt; 1 AND stats_reset IS DISTINCT FROM LAG(stats_reset)</c>), with one
-    /// difference in policy: this is a COUNT of failures, not a rate, so the gap policy that drops a difference spanning a collector
-    /// outage does not apply (a failure counted between two samples happened inside the window), and a reset interval is dropped
-    /// rather than clamped, because a counter that restarted from zero and climbed past its old value would otherwise read as that
-    /// many failures. A NULL counter (PostgreSQL older than 12, or checksums off) on either side makes the difference NULL, which
-    /// the <c>raw_failures &gt; 0</c> test leaves out, so it never fires. A negative difference (a restart the timestamp cannot see)
-    /// is left out by the same test. <c>stats_reset_count</c> counts the reset intervals so the advice can say the figure may be low.
+    /// #12130: the increase of <c>pg_database_stats.checksum_failures</c> per database over the window. <c>$1</c>
+    /// server_id, <c>$2</c>/<c>$3</c> window (naive UTC). The differencing is <see cref="PgTargetDatabaseCountersSql"/>'s
+    /// (per-series <c>LAG</c> over the filled rows only, the reset as <c>ROW_NUMBER() &gt; 1 AND stats_reset IS DISTINCT
+    /// FROM LAG(stats_reset)</c>) with one policy difference. This is a count, not a rate, so a difference spanning a
+    /// collector outage is kept (a failure counted between two samples happened inside the window). A reset interval is
+    /// dropped rather than clamped, because a counter that restarted from zero and climbed past its old value would read
+    /// as that many failures. A NULL counter (PostgreSQL older than 12, or checksums off) makes the difference NULL and a
+    /// negative difference is a restart the timestamp cannot see, and <c>raw_failures &gt; 0</c> leaves both out.
+    /// <c>stats_reset_count</c> lets the advice say the figure may be low.
     /// </summary>
     public const string PgTargetChecksumFailuresSql = @"
 WITH differenced AS (
@@ -39,11 +39,10 @@ WITH differenced AS (
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   collection_time <= $3
-    /* V367 (#12053): the collector fills checksum_failures on one capture in fifteen minutes and writes NULL on the rest, and a
-       row stored before V367 has none. tup_returned is NULL on exactly those rows and on no filled row (every supported major
-       has it), so the LAG runs across filled rows only, as DarlingPgDatabaseReader.PgDatabaseCountersSql's does (#12130). Without
-       it every difference sees a NULL predecessor and the fact never fires. A filled row whose counter is NULL (PostgreSQL older
-       than 12, or checksums off) still makes its difference NULL. */
+    /* V367 (#12053): the collector fills checksum_failures on one capture in fifteen minutes and writes NULL on the rest,
+       and a row stored before V367 has none. tup_returned is NULL on exactly those rows and on no filled row, so the LAG
+       runs across filled rows only, as DarlingPgDatabaseReader.PgDatabaseCountersSql's does (#12130). Without it every
+       difference sees a NULL predecessor and the fact never fires. */
     AND   tup_returned IS NOT NULL
     WINDOW series AS (
         PARTITION BY database_name

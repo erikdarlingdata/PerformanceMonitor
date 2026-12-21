@@ -13,41 +13,31 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_sampled_wait_ms_per_sec</c> (lane 24 of #3691): stock PostgreSQL's all-types SAMPLED wait rate per
-    /// collection — <c>Δsample_count × profile_period_ms</c> summed over every (event_type, event, query_id) series
-    /// of the collection, CPU/Running excluded, over the milliseconds that collection's sampler was WATCHING —
-    /// the same quantity, from the same rows, under the same rules as the wait partial's stock read
-    /// (<c>PgTargetFactCollector.PgWaitSamplingSql</c>) and the sampled detector's window read
-    /// (<c>PgTargetAnomalyDetector.SampledWaitRateWindowSql</c>), so the number a window is judged against is the
-    /// number the facts state. Its OWN metric name, never <c>pg_wait_ms_per_sec</c>: a per-backend-sample count
-    /// quantised at the sampling period has a different noise distribution from the engine's measured microsecond
-    /// sum, and a bucket that pooled the two would be the unit error #3689 §5 refused (the reason v1 shipped this
-    /// arm empty).
+    /// <c>pg_sampled_wait_ms_per_sec</c>: stock PostgreSQL's all-types sampled wait rate per collection,
+    /// <c>Δsample_count × profile_period_ms</c> summed over every (event_type, event, query_id) series, CPU/Running
+    /// excluded, over the milliseconds the sampler was watching. It matches the wait partial's stock read
+    /// (<c>PgTargetFactCollector.PgWaitSamplingSql</c>) and the detector window read
+    /// (<c>PgTargetAnomalyDetector.SampledWaitRateWindowSql</c>). It has its own metric name, never
+    /// <c>pg_wait_ms_per_sec</c>, because a sample count quantised at the sampling period has a different noise
+    /// distribution from the engine's measured microsecond sum and pooling them is the unit error #3689 §5 refused.
     ///
-    /// <para><b>The denominator is <c>sampled_ms</c> (V133), and NULL is the whole interval.</b> The #3604 service
-    /// sampler watches 30 s of each 300 s cycle and stores <c>sampled_ms = 30000</c> on every row of a collection;
-    /// the <c>pg_wait_sampling</c> extension arm watches the whole interval and stores NULL; every pre-V133 row is
-    /// NULL and came from EITHER arm. So per collection the observed time is <c>coalesce(sampled_ms / 1000,
-    /// LAG interval)</c> — the honest rate on the sampler, lane 5's arithmetic on the extension arm and on history,
-    /// never a guessed 30 s. A window that straddles the V133 install therefore holds two kinds of collection: the
-    /// pre-install ones read ~10× LOW on the sampler arm. Stated here and on the fact (<c>sampled_ms_known</c>);
-    /// the bucket describes what the rows disclosed, and a rate the detector judges against it is read the same
-    /// way, so the two agree on the arithmetic even where the arithmetic was blind.</para>
+    /// <para>The denominator is <c>sampled_ms</c> (V133), and NULL means the whole interval. The #3604 service sampler
+    /// watches 30 s of each 300 s cycle and stores <c>sampled_ms = 30000</c> on every row of a collection. The
+    /// <c>pg_wait_sampling</c> extension arm watches the whole interval and stores NULL, as does every pre-V133 row. So the
+    /// observed time is <c>coalesce(sampled_ms / 1000, LAG interval)</c>, never a guessed 30 s. A window that straddles the
+    /// V133 install holds pre-install collections that read about 10× low on the sampler arm, and the detector reads its
+    /// window the same way, so the two agree (<c>sampled_ms_known</c> on the fact).</para>
     ///
-    /// <para><b>The differencing is the reader's.</b> Per series, per consecutive collection, <c>LAG(sample_count)</c>;
-    /// a count that went backwards is taken WHOLE (everything since the reset — <c>DarlingPgWaitSamplingReader</c>'s
-    /// rule, never <c>GREATEST</c>'s silent zero); a series is differenced from its newest row at or before the window's first collection,
-    /// within the lookback, and one with no such row is credited its whole count when it was not in the profile then and nothing at its
-    /// first row otherwise (#12055 and #12233, <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, the rule the facts and the tool use). The
-    /// window functions run after the <c>GROUP BY collection_time</c>, so the collection's own gap is the
-    /// <c>LAG</c> over the grouped collection times exactly as the Aurora arm derives it; the first collection has
-    /// no predecessor and drops out of <c>clean</c>. <c>::DOUBLE PRECISION</c> on the value (the io-arm rule).</para>
+    /// <para>The differencing is the reader's. Per series, <c>LAG(sample_count)</c> per consecutive collection. A count
+    /// that went backwards is taken whole, never <c>GREATEST</c>'s silent zero (<c>DarlingPgWaitSamplingReader</c>). A
+    /// series is differenced from its newest row at or before the window's first collection within the lookback. One with
+    /// no such row is credited its whole count when it was not in the profile then, and nothing at its first row otherwise
+    /// (#12055, #12233, <c>DarlingPgWaitSamplingReader.PrevCountSql</c>). The window functions run after the
+    /// <c>GROUP BY collection_time</c>, so the gap is the <c>LAG</c> over the grouped collection times. The first
+    /// collection has no predecessor and drops out of <c>clean</c>. <c>::DOUBLE PRECISION</c> on the value.</para>
     ///
-    /// <para>The arm ends in <c>clean(collection_time, v)</c> + the ONE <c>RobustTierScaffold</c>, so it inherits
-    /// the scaffold's bucket keying (and any local-clock keying #3653 gives the scaffold) with zero edits; window
-    /// bounds <c>&gt;= $2 AND &lt; $3</c>, <c>server_id = $1</c>, no bare <c>now()</c>. <c>pg_wait_sampling</c> joins
-    /// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> with this arm (D10): its 30-day schedule default
-    /// was the only thing covering the window, and it is user-editable.</para>
+    /// <para><c>pg_wait_sampling</c> is in <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> because its
+    /// user-editable 30-day schedule default was the only thing covering the window.</para>
     /// </summary>
     private static partial string? SampledWaitBaselineQuery() => @"
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
