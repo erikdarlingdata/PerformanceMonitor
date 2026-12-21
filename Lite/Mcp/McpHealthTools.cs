@@ -174,14 +174,9 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// #2484: the daily rollup across a SPAN of days — the Performance Calendar's month grid, which had no
-    /// read on either SKU.
-    ///
-    /// <para>A SIBLING of get_daily_summary rather than a wider version of it, and Darling's twin says the
-    /// same in more detail: the single-day tool returns a flat object of scalars, a range returns rows, and
-    /// one tool that returned either depending on whether a span argument arrived would make every consumer
-    /// branch on a parameter it may not have sent. They share the ONE aggregate underneath, which is what
-    /// stops them ever disagreeing about a day.</para>
+    /// #2484: the daily rollup across a span of days, the Performance Calendar's month grid. A sibling of get_daily_summary, not a wider
+    /// version: a single-day tool returns scalars and a range returns rows, and one tool returning either by argument would make every
+    /// consumer branch on it. Both share one aggregate, so they cannot disagree about a day.
     /// </summary>
     [McpServerTool(Name = "get_daily_summary_range"), Description("Gets one row per day over a span ending at as_of (default now), same per-day fields as get_daily_summary: health band, wait time (sec), queries, deadlocks, blocking, CPU, memory, errors, alerts. A day with ANY collection appears here even if quiet (Healthy), so a gap is a COLLECTION gap. status empty: no collected day in range but the server has history elsewhere; status unavailable: nothing was ever collected. Before retention_horizon: data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either; both health_band NoData, never Healthy. <<GUIDE>> Gets the daily health summary for a SPAN of days rather than one: one row per collected day, each with its composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events with the peak block wait, high-CPU samples, memory pressure, collection errors and actionable alert count. This is what the desktop viewer's Performance Calendar month grid draws, and it is the read to use when the question is WHICH day rather than how one day went: scan the bands, then call get_daily_summary for the day that stands out. A day on which anything at all was collected appears here even if every signal was quiet (that day is Healthy, not missing), so a gap in the returned days is a gap in COLLECTION: INSIDE RETENTION. The per-signal tables age out at the store's shortest retention while the collection log and alert log live longer, so retention_horizon is the oldest day every signal can still answer for; a returned day before it carries data_state=purged (no signal table holds it) or past_horizon (some still do, the purge has not reached it), health_band=NoData and a data_note, NEVER Healthy: a purged day's zeros are absences, and days_before_horizon counts both kinds. A day inside retention with no collector run recorded is data_state=no_run_record: it keeps its band (an alert-only day is Warning), with the caveat that the error share has no denominator. Purged and past_horizon rows carry no verdict The reply is held to the 32,768-byte response budget, whole days only, so a wide days_back can return fewer days than asked for: the newest days are kept, day_count is how many it lists, budget_truncated says days were left out, and budget_note names the as_of and days_back that read the older ones." + McpHelpers.UtcDayDescription)]
     public static async Task<string> GetDailySummaryRange(
@@ -898,8 +893,7 @@ public sealed class McpHealthTools
 
     /// <summary>
     /// #5735: runs the skipped-cycle read and returns null when it fails, so the caller can degrade the block instead of losing
-    /// the payload. Cancellation propagates (the caller asked to stop); every other failure is logged once and swallowed.
-    /// Field-for-field Darling's twin.
+    /// the payload. Cancellation propagates, every other failure is logged once and swallowed.
     /// </summary>
     internal static async Task<SkippedCycleSummary?> ReadSkippedCyclesOrNullAsync(Func<Task<SkippedCycleSummary>> read)
     {
@@ -917,10 +911,9 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// #5643: the <c>skipped_cycles</c> block of <c>get_collection_health</c>. A late collection cycle skipped the slots it ran
-    /// through; the loop logs one <c>collection_cycle</c>/<c>SKIPPED</c> row per server for it. Zero is a real answer (status ok,
-    /// count_24h 0, the rest null); the block is always present, so a missing field never reads as "none". A read that failed is
-    /// <paramref name="s"/> null: status unavailable and every figure null, never a zero. Same fields, same order as Darling's twin.
+    /// #5643: the <c>skipped_cycles</c> block of <c>get_collection_health</c>. Zero is a real answer (status ok, count_24h 0, the rest
+    /// null) and the block is always present. A failed read is <paramref name="s"/> null: status unavailable and every figure null,
+    /// never a zero. Same fields as Darling's twin.
     /// </summary>
     internal static object SkippedCyclesBlock(SkippedCycleSummary? s) => new
     {
@@ -978,11 +971,8 @@ public sealed class McpHealthTools
         McpResponseBudget.CollectionHealthCutRank(
             IsCollectionHealthCompactEligible(r), IsCollectionHealthExplainedZero(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
 
-    /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough
-    /// to confirm the collector is fine and cheap (it ran, stored what it should, and did not cost much)
-    /// without the ~30 fields a row with nothing to report does not need. <c>compact: true</c> is the caller's
-    /// signal that this row was shortened — a full row never carries the property, so its mere presence is
-    /// unambiguous without a second lookup against <c>full_detail</c>.</summary>
+    /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough to confirm the
+    /// collector is fine and cheap. <c>compact: true</c> marks a shortened row, a full row never carries the property.</summary>
     private static object CompactCollectionHealthRow(CollectorHealthRow r, CollectorRunTimeReading? runTime) => runTime is null
         ? new
         {
@@ -1012,18 +1002,11 @@ public sealed class McpHealthTools
             next_run_utc = runTime.NextRunUtcText,
         };
 
-    /// <summary>#4198: the shape a row that FAILS <see cref="IsCollectionHealthCompactEligible"/> gets by
-    /// default -- neither the full ~30-field shape nor <see cref="CompactCollectionHealthRow"/>'s "nothing to
-    /// report" seven. Previewing every free-text field alone could not clear the response budget on either
-    /// SKU's #4198 fixture (measured, not assumed), so the row itself is cut down to what says a collector is
-    /// wrong and since when. <c>partial_detail: true</c> is the caller's signal -- deliberately NOT
-    /// <c>compact</c>, whose meaning is "healthy, nothing to report": CollectionHealthPayloadBudgetLiveTests
-    /// and its Lite twin assert a row that needs a look never carries <c>compact</c>, specifically so a caller
-    /// scanning for <c>compact != true</c> never skips it, and reusing that marker here would defeat that check
-    /// silently. #5748: this row omits every key whose value is null, false or 0, so a missing key means exactly
-    /// that; the identity keys collector, status, partial_detail, total_runs and errors always stay. full_detail=true
-    /// restores every field named in the guide above, same as it does for a compact
-    /// row.</summary>
+    /// <summary>#4198: the shape a row that fails <see cref="IsCollectionHealthCompactEligible"/> gets by default, cut down to what
+    /// says a collector is wrong and since when. <c>partial_detail: true</c> marks it, deliberately not <c>compact</c>, which means
+    /// "healthy, nothing to report": a caller scanning for <c>compact != true</c> must never skip a row that needs a look
+    /// (CollectionHealthPayloadBudgetLiveTests). #5748: the row omits every key whose value is null, false or 0, except collector,
+    /// status, partial_detail, total_runs and errors. full_detail=true restores every field.</summary>
     internal static Dictionary<string, object?> PartialCollectionHealthRow(CollectorHealthRow r, CollectorRunTimeReading? runTime)
     {
         /* OutputFinding recomputes FormatOutputFinding's sentence on every access -- read it once rather than
@@ -1126,11 +1109,8 @@ public sealed class McpHealthTools
     /// does).</summary>
     private const int ErrorMessagePreviewLength = 500;
 
-    /// <summary>#4198: PartialCollectionHealthRow.output_finding's preview length -- shorter than
-    /// <see cref="ErrorMessagePreviewLength"/> because it previews a template sentence (FormatOutputFinding),
-    /// not a driver/engine error string, and because #4198 measured it as the single dominant cost on a fixture
-    /// where every row needs a look and the finding is populated on all of them (~600 B untruncated, on
-    /// average).</summary>
+    /// <summary>#4198: PartialCollectionHealthRow.output_finding's preview length, shorter than <see cref="ErrorMessagePreviewLength"/>
+    /// because it previews a template sentence and was the dominant cost on a fixture where every row needs a look.</summary>
     private const int OutputFindingPreviewLength = 200;
 
     [McpServerTool(Name = "get_collection_log"), Description("Raw per-run collector log: duration split into monitored-server and store-write time, rows, status, error. NEWEST FIRST by default; min_duration_ms flips it to SLOWEST FIRST, ranked by cost. hours_back is the ask; oldest/newest_returned_collection_time bound what you actually got, under a min_duration_ms floor that is the cost-ranked sample's age, not reach. Filters apply before the cap; truncated/run_count reflect matches. status is the failure filter: an unknown value is refused, never silently empty. get_collection_health is the rollup; this is the underlying runs. <<GUIDE>> Gets the RAW per-run collection log for a server, NEWEST FIRST by default and SLOWEST FIRST whenever min_duration_ms is supplied: one row per collector run with its total duration, the part spent querying the monitored server, the part spent writing to the local store, rows collected, status and any error. error_message is a preview by default (ErrorMessagePreviewLength characters, error_message_truncated marks a cut); full_text returns it whole. get_collection_health rolls these into a per-collector verdict; this is the underlying runs, which is what you need when the rollup says healthy and collection still looks wrong, or when you want to see what a collector was doing during a specific incident window. READ THE PAGE-SPAN FIELDS BEFORE CONCLUDING ANYTHING FROM THE ROWS. hours_back is the span you ASKED for; oldest_returned_collection_time and newest_returned_collection_time bound the page you GOT, and the row cap can make those wildly different: enough collectors writing often enough will satisfy a 24-hour request out of the last few seconds of activity. truncated says the cap bit; the two timestamps say what the page holds. THE TWO FIELDS MEAN DIFFERENT THINGS UNDER THE TWO ORDERINGS and the difference matters: under the default newest-first ordering the page is a contiguous slice of the window's tail, so oldest_returned_collection_time IS how far back this read reached; under a min_duration_ms floor the page is a cost-RANKED sample drawn from the whole window, so it tells you how old the slowest matching runs are and NOTHING about reach. Read order to know which you have. Neither field is a window floor: nothing here probes for the oldest row the window could have held. A read whose newest and oldest are seconds apart has told you nothing about the window you named, and raising limit does NOT fix it under the default ordering because the slow runs are not the recent ones: min_duration_ms is the knob for that, because supplying it ranks by duration instead of by time. All THREE filters are applied in SQL, BEFORE the cap, so truncated and run_count describe the MATCHING rows rather than the unfiltered window. order names which ordering you got, so a caller never has to infer it from the filters it sent. status IS THE FAILURE-HUNTING FILTER and the reason to reach for this tool during an incident: 'show me the failures' is the most common question asked of this log, and without it a caller pages the newest-first tail eyeballing status, which the page-span contract above explains cannot work, because the cap covers a fraction of the window and raising limit does not reach a failure that is not recent. Pass one of SUCCESS, SKIPPED, YIELDED, ABANDONED, ERROR, PERMISSIONS, EXTENSION_MISSING, SESSION_MISSING, WARNING (case-insensitive); an unknown value is REFUSED and the refusal names the whole set, rather than being applied as an equality filter that returns an empty page a caller would read as 'no failures'. get_collection_health is not this question's answer either: it carries one last_error per collector over a rollup, not the runs, their timestamps or their sequence, which is what says whether every collector failed at once or one collector failed all night. A status filter changes the page from a contiguous tail to a filtered one, so read the two page-span timestamps the same way you would under a duration floor. The filter you sent is echoed back as status_filter (not status, which on an empty result is the miss word instead), in the stored UPPERCASE spelling whatever case you sent. Two of those statuses are Darling-only in practice, EXTENSION_MISSING and WARNING are written by PostgreSQL collectors and the fleet-maintenance passes, neither of which exists on this SKU, and they are accepted rather than refused here so the vocabulary is ONE set on both products: a filter that matches nothing on this SKU is an honest empty answer, where a refusal would teach a caller the value does not exist. One precision on sql_duration_ms, which Darling's twin of this tool states at length: on the collectors that enumerate databases it is the driver's per-item stopwatch, which also wraps the per-database watermark refresh - a read against the LOCAL store, so a small part of it is not the monitored server. What does NOT apply here is the large part: this SKU never enables the deferred plan-XML or statement-text fetches, so none of the store probe or write-back that dominates Darling's figure for query_store is in this one, and there is nothing here to attribute. Five parameters carry more guidance than their 200-character cap allows; the rest of each below. collector_name: A name this server has never run returns the no-matches status rather than a quiet-window one. min_duration_ms: Applied in SQL before the cap. 0 is a real value: it admits every run and is how you ask for the whole window ranked by cost. A negative is refused. Omit for no floor and newest-first order. status: THE FAILURE FILTER, 'show me the failures' is what this log exists to answer, and paging the newest-first tail cannot reach a failure that is not recent. An unknown value is REFUSED, naming the accepted set, rather than applied as a filter that matches nothing. Omit for every status. server_name: Omitted, blank, or \"*\" reads the WHOLE FLEET (every enabled server's runs, merged and ranked together, each row carrying server_name) matching Darling's twin exactly (Lite has no (fleet) maintenance sentinel to protect). limit: Default McpResponseBudget.CollectionLogPerServerDefaultLimit (58) for one server, matching Darling's twin. The fleet-wide form (server_name omitted or \"*\") defaults instead to McpResponseBudget.CollectionLogFleetDefaultLimit, sized the same way; pass limit explicitly for more rows either way. read_source: a Query Store run that read a replica carries where its rows came from, for example \"replica 12, primary 2\"; absent on every other run." + McpHelpers.UtcStampsDescription)]
@@ -1408,11 +1388,9 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// The FLEET-WIDE form of <see cref="GetCollectionLog"/> (#4199), Darling's twin exactly: same
-    /// validations, same filters, same truncated/ordering contract, merged across every ENABLED server
-    /// instead of scoped to one, each row carrying which server it came from.
-    /// <para>#4966: no window-floor notice here. The one-server form says where THAT server's run log starts; this form
-    /// names no server and merges every enabled server's runs, so there is no single start to give.</para>
+    /// The fleet-wide form of <see cref="GetCollectionLog"/> (#4199), Darling's twin exactly, merged across every enabled server with
+    /// each row carrying its server.
+    /// <para>#4966: no window-floor notice here, since the form names no server and has no single start to give.</para>
     /// </summary>
     private static async Task<string> GetCollectionLogFleetAsync(
         LocalDataService dataService,
@@ -1641,17 +1619,13 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// #4966: the one window notice of <c>get_blocking_stats</c>, which reads two SEPARATE series in one answer: blocking
-    /// (the blocked process reports, with the always-on DMV blocking snapshots beside them) and deadlocks. Two rules, each
-    /// for what it joins. Inside the blocking series the floor is the EARLIER of the XE reports and the DMV snapshots
-    /// (<see cref="LocalDataService.EarlierCoverageFloor"/>, the grid's own also-covered rule): they measure the same thing,
-    /// so either one covering the window covers it. Between the two series the notice comes from the LATER floor
-    /// (<see cref="LocalDataService.LaterCoverageFloor"/>): they measure different things, and a series whose collector
-    /// started inside the window has an empty head that reads as "none happened" beside the other series' data, so the
-    /// other series being covered must not hide it. A null probe answer gives way to the other series' floor. Each probe
-    /// reads the column its series windows on (<c>event_time</c>, <c>deadlock_time</c>), so no row a bucket stands for is
-    /// older than its floor. A data answer over a window of 90 minutes or less starts no probe; an empty answer always
-    /// probes both.
+    /// #4966: the one window notice of <c>get_blocking_stats</c>, which reads two separate series, blocking (blocked process reports
+    /// and the DMV snapshots) and deadlocks. Inside the blocking series the floor is the earlier of the two
+    /// (<see cref="LocalDataService.EarlierCoverageFloor"/>), since either covering the window covers it. Between the series the notice
+    /// comes from the later floor (<see cref="LocalDataService.LaterCoverageFloor"/>): a series whose collector started inside the
+    /// window has an empty head that reads as "none happened", so the other series being covered must not hide it. A null probe
+    /// answer gives way to the other series' floor. Each probe reads the column its series windows on. A data answer over a window
+    /// of 90 minutes or less starts no probe, an empty answer always probes both.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> BlockingStatsWindowNoticeAsync(
         LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool emptyAnswer = false)
@@ -1792,15 +1766,10 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// The product version string for <c>get_collection_health</c>'s <c>service</c> block — this assembly's
-    /// informational version (the one <c>Directory.Build.props</c> declaration every project inherits), with
-    /// any SemVer <c>+build</c> metadata suffix stripped and the prerelease suffix KEPT, falling back to the
-    /// assembly version. The twin of Darling's <c>DarlingCliCommands.ProductVersion</c>, which lives in the
-    /// Darling service assembly this SKU does not reference — and it must stay these mechanics rather than
-    /// the nearest local helper, because <c>VersionText.Normalize</c> (the display form the server list
-    /// uses) collapses to Major.Minor.Build and would strip the nightly's prerelease stamp, which is exactly
-    /// the part that distinguishes one nightly from the next. Pure (reads this assembly's own attributes),
-    /// and internal so the pin reads the value rather than trusting this sentence.
+    /// The product version string for <c>get_collection_health</c>'s <c>service</c> block: the assembly's informational version with the
+    /// SemVer <c>+build</c> suffix stripped and the prerelease suffix kept, else the assembly version. Twin of Darling's
+    /// <c>DarlingCliCommands.ProductVersion</c>. Not <c>VersionText.Normalize</c>, which collapses to Major.Minor.Build and would
+    /// strip the nightly's prerelease stamp.
     /// </summary>
     internal static string ProductVersion()
     {
