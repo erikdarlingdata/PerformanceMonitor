@@ -296,9 +296,9 @@ function silenceButton(c) {
    moved when the sections above it arrive. */
 const SECTION_HEIGHTS_KEY = "darling.fleet.sectionHeights";
 export const MAX_SECTION_HEIGHT_PX = 20000;
-/* The .server-grid track minimum and the .grid gap in app.css (1rem). */
+/* The .server-grid track minimum and the .grid gap in app.css (1rem at the 14px root font size). */
 const GRID_MIN_PX = 380;
-const GRID_GAP_PX = 16;
+const GRID_GAP_PX = 14;
 
 /** The columns the card grid has at `body`'s width, or 0 when the body has no width to measure. */
 export function gridColumns(body) {
