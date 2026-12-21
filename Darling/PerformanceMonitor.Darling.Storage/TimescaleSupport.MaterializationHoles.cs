@@ -1412,16 +1412,10 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4716: the part of a seam chase range (<see cref="ChainedDailyRange"/>) that is still left to the older
-    /// chase once <see cref="RefreshDependentDailiesAsync"/> has refreshed some of the same days for the closed
-    /// range. That refresh force-refreshes every complete day the dependent daily already holds a bucket for; the
-    /// chase used to refresh those days a second time, and <see cref="MaterializationHoleRepairSummary.DailyBucketsChained"/>
-    /// counted them twice. The chase exists for the days the daily holds NO bucket for yet (retention arms
-    /// through the daily's coverage), so it keeps exactly those: the days of <paramref name="chase"/> minus the
-    /// days <paramref name="refreshed"/> names for <paramref name="successorDaily"/> (a pair for another daily,
-    /// or for a day outside <paramref name="chase"/>, changes nothing), as the contiguous whole-day ranges they
-    /// leave, oldest first. The days those ranges span are the days the chase refreshes and counts. Pure, so the
-    /// tests can walk it without a live store.
+    /// #4716: the part of a seam chase range (<see cref="ChainedDailyRange"/>) still left to the older chase after
+    /// <see cref="RefreshDependentDailiesAsync"/> refreshed some of the same days. Keeps the days of <paramref name="chase"/>
+    /// that <paramref name="refreshed"/> does not name for <paramref name="successorDaily"/>, as contiguous whole-day
+    /// ranges, oldest first. Pure.
     /// </summary>
     public static IReadOnlyList<(DateTime Start, DateTime End)> ChaseRangesAfterRefresh(
         (DateTime Start, DateTime End) chase, string successorDaily, IEnumerable<(string Daily, DateTime Day)> refreshed)
@@ -1467,13 +1461,8 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4716: the non-frozen DAILY rollups built directly on <paramref name="view"/> — <see cref="RollupViews"/>
-    /// rows whose <c>Source</c> is the view and whose width is a day, kept to <see cref="DailyAggregates"/> so a
-    /// frozen legacy daily (which the freeze forbids refreshing) never appears. Derived, never hand-listed.
-    /// <c>query_store_stats_interval_hourly</c> has two (corrected and interval); a daily's own dependents chain
-    /// on (<c>query_store_stats_interval_daily</c> feeds <c>query_store_stats_daygrain_daily</c>); an hourly
-    /// that reads another hourly (<c>query_store_stats_corrected_hourly</c>) is excluded by its width.
-    /// #10226: the io dailies are <see cref="DailyAggregates"/> members, so each one is its io hourly's dependent.
+    /// #4716: the non-frozen DAILY rollups built directly on <paramref name="view"/>, derived from <see cref="RollupViews"/>
+    /// and <see cref="DailyAggregates"/>. An hourly that reads another hourly is excluded by its width.
     /// </summary>
     public static IReadOnlyList<string> DependentDailiesOf(string view) =>
         RollupViews
@@ -1484,11 +1473,8 @@ ORDER BY c.bucket";
             .ToArray();
 
     /// <summary>
-    /// #4716: the whole days a just-closed repaired range <c>[repairedStart, repairedEnd)</c> touched and that are
-    /// COMPLETE at <paramref name="utcNow"/> — aligned out to whole days, oldest first, dropping any day whose end
-    /// is after <c>AlignDown(utcNow, 1 day)</c> (the day still filling belongs to the daily's own policy). No
-    /// clip to the daily policy's 4-day window: a complete day the daily already holds is refreshed wherever it
-    /// sits. Pure, so the tests can walk it without a live store.
+    /// #4716: the whole days a closed repaired range touched that are complete at <paramref name="utcNow"/>, oldest first.
+    /// Not clipped to the daily policy's window: a complete day the daily already holds is refreshed wherever it sits. Pure.
     /// </summary>
     public static IReadOnlyList<DateTime> CompleteDaysTouched(DateTime repairedStart, DateTime repairedEnd, DateTime utcNow)
     {
@@ -1524,20 +1510,13 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4716: after an hourly range closes, force-refresh the days of every dependent daily that already holds a
-    /// bucket for them. A hole repair invalidates the day above it, but the ordinary repair loop repaired only the
-    /// hourly and the daily chase ran only from the seam loop, so a day older than the daily policy's 4-day window
-    /// stayed partial — and became the only copy when the hourly aged out. Per dependent daily: the complete days
-    /// (<see cref="CompleteDaysTouched"/>) that have a MATERIALIZED row (<see cref="DailyRowExistsAsync"/>), oldest
-    /// first, at most <see cref="MaterializationHoleRepairCapBuckets"/> days for the daily tier per call, each with
-    /// <see cref="RollupBackfill.RepairAsync"/> (plain refresh where the engine has no forced form, SQLSTATE 42883).
-    /// A day with no row is left alone: the daily's own hole scan materializes it. The days refreshed chain on to
-    /// the daily's own dependents (interval_daily to daygrain_daily). Failure-isolated per daily — a throw is
-    /// logged at Warning and never fails the hourly repair whose range just closed. Returns the (daily, day) pairs
-    /// it refreshed, the dailies chained behind them included, each added once its refresh succeeded: the caller
-    /// counts them (<see cref="MaterializationHoleRepairSummary.DailyBucketsChained"/>) and hands them to the seam
-    /// chase (<see cref="ChaseRangesAfterRefresh"/>) so a day refreshed here is not refreshed or counted again
-    /// there.
+    /// #4716: after an hourly range closes, force-refreshes the complete days (<see cref="CompleteDaysTouched"/>) that each
+    /// dependent daily already holds a row for (<see cref="DailyRowExistsAsync"/>), oldest first, at most
+    /// <see cref="MaterializationHoleRepairCapBuckets"/> per daily, with <see cref="RollupBackfill.RepairAsync"/>. A day older
+    /// than the daily policy window is never refreshed again, so it would stay partial and become the only copy when the
+    /// hourly ages out. A day with no row is left to the daily's own hole scan. A throw is logged at Warning per daily and
+    /// never fails the hourly repair. Returns the (daily, day) pairs refreshed, chained dailies included, so the caller
+    /// counts them and the seam chase (<see cref="ChaseRangesAfterRefresh"/>) skips them.
     /// </summary>
     internal static async Task<IReadOnlyList<(string Daily, DateTime Day)>> RefreshDependentDailiesAsync(
         NpgsqlConnection connection, ILogger? logger, RefreshDisclosure disclosure, string closedView,
@@ -1639,12 +1618,9 @@ ORDER BY c.bucket";
     /* ─────────────── #4716: the one-time heal of daily days an earlier hourly repair left short ─────────────── */
 
     /// <summary>
-    /// #4716: the non-frozen dailies the one-time heal walks, each with the relation it is built on, in the
-    /// order they must be walked — every daily built on an HOURLY first, then every daily built on another
-    /// daily (<c>query_store_stats_daygrain_daily</c> reads <c>query_store_stats_interval_daily</c>), so a
-    /// source daily is whole before the daily above it is compared against it. Derived from
-    /// <see cref="DailyAggregates"/> and <see cref="RollupViews"/> (a frozen legacy daily is not in the first,
-    /// and a daily with no row in the second has no source to compare against), never hand-listed.
+    /// #4716: the non-frozen dailies the one-time heal walks, each with its source. Hourly-sourced dailies come first, so a
+    /// source daily is whole before the daily above it is compared. Derived from <see cref="DailyAggregates"/> and
+    /// <see cref="RollupViews"/>.
     /// </summary>
     public static IReadOnlyList<(string Daily, string Source)> PartialDailyHealOrder()
     {
@@ -1662,13 +1638,9 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4716: the COMPLETE days the one-time heal compares for one daily — from the day AFTER the source's
-    /// oldest materialized bucket (the day that bucket sits in may begin mid-day, or have lost its early hours
-    /// to the source's own retention, so it is not a whole day to hold the daily to) up to, NOT including,
-    /// <c>AlignDown(utcNow, 1 day)</c> minus the daily policy's own window (<see cref="DailyRefreshStartSpan"/>):
-    /// the days inside that window are the policy's to refresh, and the day still filling is not complete.
-    /// Oldest first. Empty when the source holds nothing yet. Pure, so the tests can walk both edges without a
-    /// live store.
+    /// #4716: the complete days the one-time heal compares for one daily. They start the day after the source's oldest
+    /// bucket (that day may begin mid-day) and end before <c>AlignDown(utcNow, 1 day)</c> minus the policy window
+    /// (<see cref="DailyRefreshStartSpan"/>). Oldest first, empty when the source holds nothing. Pure.
     /// </summary>
     public static IReadOnlyList<DateTime> PartialDailyHealDays(DateTime? sourceOldestBucket, DateTime utcNow)
     {
@@ -1688,23 +1660,17 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4716: whether one day of a daily is a partial day the heal should rebuild, from the two
-    /// <c>sum(sample_count)</c> totals (null where that side holds no row for the day). Refresh only when BOTH
-    /// sides hold rows and the daily holds FEWER samples than its source — a partial day is exactly missing
-    /// samples. A source with rows and no daily row is the hole scan's to close; a daily row with no source rows
-    /// is a day the source has already aged out, where the daily may be the only copy left; equal totals need
-    /// nothing; and a daily that holds MORE than its source is the same only-copy case (the source lost rows the
-    /// daily kept), which a refresh from that source would shrink — never done here.
+    /// #4716: whether a day is a partial day the heal should rebuild. True only when both sides hold rows and the daily holds
+    /// fewer samples than its source. A source row with no daily row is the hole scan's. A daily with no source rows, or more
+    /// samples than its source, may be the only copy, which a refresh would shrink.
     /// </summary>
     public static bool PartialDayNeedsRefresh(long? sourceSamples, long? dailySamples) =>
         sourceSamples.HasValue && dailySamples.HasValue && dailySamples.Value < sourceSamples.Value;
 
     /// <summary>
-    /// #4716: the two totals one day is judged on, in ONE statement, read off the MATERIALIZATION hypertables
-    /// (never the views — a real-time view shows rows that are not materialized) behind an <c>OFFSET 0</c> fence
-    /// like <see cref="DailyRowExistsAsync"/>'s. <c>$1</c> is the day, <c>$2</c> the day after. The daily side is
-    /// read first and the source side only when the daily holds a row for the day, so a day the daily has no
-    /// row for costs one bucket probe rather than a day's sum over the source.
+    /// #4716: the two totals one day is judged on, in one statement, read off the materialization hypertables (a real-time
+    /// view shows unmaterialized rows) behind an <c>OFFSET 0</c> fence like <see cref="DailyRowExistsAsync"/>'s. <c>$1</c> is
+    /// the day, <c>$2</c> the day after. The source is read only when the daily holds a row for the day.
     /// </summary>
     public static string PartialDailyDaySamplesSql((string Schema, string Name) source, (string Schema, string Name) daily)
     {
@@ -1725,30 +1691,21 @@ SELECT
 FROM d";
     }
 
-    /// <summary>What the heal did for one daily. <see cref="Available"/> is false when the daily or its source is
-    /// not a continuous aggregate on this store (nothing to compare, nothing failed, no marker to write).
-    /// <see cref="Completed"/> is true only when the whole walk and every refresh in it succeeded — the one
-    /// condition the caller may write the daily's marker on. <see cref="DaysChained"/> counts the days the
-    /// healed days were chained on to the daily's own dependents. <see cref="FailedDay"/> and
-    /// <see cref="FailureCode"/> name where and why a walk stopped.</summary>
+    /// <summary>What the heal did for one daily. <see cref="Available"/> is false when the daily or its source is not a
+    /// continuous aggregate on this store. <see cref="Completed"/> is true only when the whole walk and every refresh
+    /// succeeded, the condition for writing the marker. <see cref="FailedDay"/> and <see cref="FailureCode"/> name where
+    /// and why a walk stopped.</summary>
     public sealed record PartialDailyHealOutcome(
         bool Available, bool Completed, int DaysCompared, int DaysPartial, int DaysRefreshed, int DaysChained,
         DateTime? FailedDay = null, string? FailureCode = null);
 
     /// <summary>
-    /// #4716: the one-time heal of ONE daily. An hourly hole repair before #4716's fix left the day above it
-    /// partial in every daily that already held a bucket for that day, and a day older than the daily policy's
-    /// window is never refreshed again — so it stays short, and becomes the only copy when the hourly ages out.
-    /// This walks every complete day of <paramref name="daily"/> that is older than that window and newer than
-    /// the source's oldest materialized bucket (<see cref="PartialDailyHealDays"/>), compares the day's
-    /// <c>sum(sample_count)</c> on the two materializations (<see cref="PartialDailyDaySamplesSql"/>), and
-    /// rebuilds each day <see cref="PartialDayNeedsRefresh"/> names — one day per refresh, one at a time, with
-    /// <see cref="RollupBackfill.RepairAsync"/> (plain refresh where the engine has no forced form, SQLSTATE
-    /// 42883). The healed days chain on to the daily's own dependents (<see cref="RefreshDependentDailiesAsync"/>).
-    ///
-    /// <para><b>Failure stops this daily, never the caller.</b> Anything but cancellation is logged once at
-    /// Warning (the daily, the day, the SQLSTATE) and returned as an incomplete outcome: the caller writes no
-    /// marker, so the next start walks the daily again. Cancellation propagates.</para>
+    /// #4716: the one-time heal of ONE daily. A day older than the daily policy window is never refreshed again, so a day
+    /// left partial by an earlier hourly hole repair stays short and becomes the only copy when the hourly ages out. Walks
+    /// <see cref="PartialDailyHealDays"/>, compares sums with <see cref="PartialDailyDaySamplesSql"/>, rebuilds each day
+    /// <see cref="PartialDayNeedsRefresh"/> names with <see cref="RollupBackfill.RepairAsync"/>, and chains to the dependents
+    /// (<see cref="RefreshDependentDailiesAsync"/>). A failure other than cancellation is logged once at Warning and returned
+    /// as incomplete, so no marker is written and the next start walks the daily again.
     /// </summary>
     public static async Task<PartialDailyHealOutcome> HealPartialDailyAsync(
         NpgsqlConnection connection, ILogger? logger, RefreshDisclosure disclosure, string daily, string source,
@@ -1851,18 +1808,15 @@ FROM d";
     /* ─────────────── #6070: the days a daily's parent daily holds and the daily itself does not ─────────────── */
 
     /// <summary>
-    /// #6070: how many days one start may refresh per daily-parented daily. Its own number rather than
-    /// <see cref="MaterializationHoleRepairCapBuckets"/>: that cap is "one ordinary policy run's worth" (4 days),
-    /// and a daily-parented daily that never filled can be a dozen days short on the first start after the fix.
-    /// A day of the day-grain daily is about 600 rows at composer grain and reads one parent day, so a month is
-    /// cheap; anything past the cap is left for the next start, newest first, and the summary says how many.
+    /// #6070: days one start may refresh per daily-parented daily. Separate from
+    /// <see cref="MaterializationHoleRepairCapBuckets"/> because a daily-parented daily that never filled can be many days short
+    /// on the first start. Days past the cap are left for the next start, newest first.
     /// </summary>
     public const int DailyChildHoleRepairCapDays = 31;
 
     /// <summary>
-    /// #6070: the daily-parented dailies to scan, each with its parent daily — the pairs of
-    /// <see cref="PartialDailyHealOrder"/> whose source is itself a daily. Derived, never hand-listed
-    /// (today only <see cref="QueryStoreStatsDayGrainDailyView"/> over <see cref="QueryStoreStatsIntervalDailyView"/>).
+    /// #6070: the daily-parented dailies to scan with their parent: the <see cref="PartialDailyHealOrder"/> pairs whose source
+    /// is itself a daily. Derived, never hand-listed.
     /// </summary>
     public static IReadOnlyList<(string Daily, string Parent)> DailyChildHoleTargets() =>
         PartialDailyHealOrder()
@@ -1871,19 +1825,15 @@ FROM d";
             .ToArray();
 
     /// <summary>
-    /// #6070: the SQL behind the daily-child scan. The days (<c>bucket</c>) the PARENT daily's materialization holds
-    /// and the child's does not, newest first, <c>LIMIT</c>ed to <c>$3</c>: <c>$1</c> the oldest day to consider
-    /// (inclusive), <c>$2</c> the newest (inclusive; the caller passes the last COMPLETE day). Read off the
-    /// materialization hypertables, never the views (a real-time view shows rows that are not materialized), and
-    /// "the child has no bucket for the day" is a plain anti-join: every parent row maps to a child row, so a
-    /// materialized parent day with an empty child day is by construction a hole, never a day the source lacks.
+    /// #6070: the days the PARENT daily's materialization holds and the child's does not, newest first, <c>LIMIT</c>ed to
+    /// <c>$3</c>. <c>$1</c> is the oldest day (inclusive), <c>$2</c> the newest (inclusive, the last complete day). Reads the
+    /// materialization hypertables, never the views. A materialized parent day with an empty child day is a hole by
+    /// construction.
     ///
-    /// <para><b>One probe per day, never a scan of the parent.</b> The days come from <c>generate_series</c>
-    /// over <c>[$1, $2]</c> (both are daily bucket starts: <c>$1</c> is the parent's own <c>min(bucket)</c>, <c>$2</c>
-    /// is aligned down), and each day is an <c>EXISTS</c> on the parent and a <c>NOT EXISTS</c> on the child, both
-    /// on the bucket index, fenced with <c>OFFSET 0</c> like <see cref="LegacySuccessorHoleExistsSql"/>. A
-    /// <c>SELECT DISTINCT bucket</c> over the parent read every row of every day it holds (millions of rows on a
-    /// large store, compressed chunks decompressed) on every start.</para>
+    /// <para>One probe per day: <c>generate_series</c> over <c>[$1, $2]</c>, each day an <c>EXISTS</c> on the parent and a
+    /// <c>NOT EXISTS</c> on the child on the bucket index, fenced with <c>OFFSET 0</c> like
+    /// <see cref="LegacySuccessorHoleExistsSql"/>. A <c>SELECT DISTINCT bucket</c> over the parent reads every row of every
+    /// day, decompressing chunks.</para>
     /// </summary>
     public static string DailyChildHoleDaysSql((string Schema, string Name) parent, (string Schema, string Name) child)
     {
@@ -1905,17 +1855,12 @@ LIMIT $3";
         int DailiesScanned, int DaysFound, int DaysRefreshed, int Failures, bool DaysRemaining, TimeSpan Elapsed);
 
     /// <summary>
-    /// #6070: refreshes each day a daily-parented daily is missing although its parent daily has it, newest first,
-    /// at most <see cref="DailyChildHoleRepairCapDays"/> per daily, within the parent's materialized extent and only
-    /// for COMPLETE days (<paramref name="utcNow"/> aligned down to a day). This is the gap the
-    /// materialization-hole scan cannot see: a daily that has materialized NOTHING is skipped there ("the
-    /// backfill's case, not a hole"), and the partial-daily heal leaves "a source with rows and no daily row" to
-    /// that scan — so a daily-parented daily whose job always ran before its parent's (the cause #6070 fixes) stood
-    /// empty through both, and a day older than its policy window is never refreshed again.
+    /// #6070: refreshes each day a daily-parented daily lacks although its parent has it, newest first, at most
+    /// <see cref="DailyChildHoleRepairCapDays"/> per daily, within the parent's materialized extent and only for COMPLETE days
+    /// (<paramref name="utcNow"/> aligned down). The materialization-hole scan skips a daily that materialized nothing, and
+    /// the partial-daily heal leaves rows-without-a-daily-row days to that scan, so neither sees this gap.
     ///
-    /// <para>Each day uses the repair path the hole scan and the heal use: <see cref="RollupBackfill.RepairAsync"/>
-    /// (a forced refresh over the one day; plain refresh where the engine has no forced form, SQLSTATE 42883).
-    /// Failure-isolated per daily: a throw is one Warning and the next daily still runs; cancellation propagates.
+    /// <para>Repairs with <see cref="RollupBackfill.RepairAsync"/>. A throw is one Warning and the next daily still runs.
     /// A store without TimescaleDB, or where the pair is not a continuous aggregate, scans nothing.</para>
     /// </summary>
     public static async Task<DailyChildHoleRepairSummary> RepairDailyChildHolesAsync(
@@ -2022,12 +1967,9 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// #4300: how many hours of open legacy/successor seam still stand, across every legacy-paired target,
-    /// after a seam-only pass is cut short by its own budget — a cheap re-read (one span read, one raw-floor
-    /// read per target, the same two probes <see cref="RepairMaterializationTargetsAsync"/>'s own skip check
-    /// already makes), not a re-walk of the seam itself, so a caller can name a real count in a WARNING
-    /// without spending what the budget just cut off. A target whose seam is already closed (or one this
-    /// store never registered as a continuous aggregate) contributes zero.
+    /// #4300: how many hours of open legacy/successor seam still stand across every legacy-paired target after a seam-only
+    /// pass is cut short by its budget. A cheap re-read (one span read, one raw-floor read per target), not a re-walk. A
+    /// closed seam, or a target never registered as a continuous aggregate, contributes zero.
     /// </summary>
     public static async Task<int> CountOpenSeamHoursAsync(NpgsqlConnection connection, DateTime utcNow, CancellationToken cancellationToken)
     {
