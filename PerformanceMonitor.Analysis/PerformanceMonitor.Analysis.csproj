@@ -15,6 +15,8 @@
     <!-- #5758: the statement-identity rule for an unknown query hash (QueryHashIdentity) has one definition, in Common.
          Common references no project, so this edge cannot make a cycle. -->
     <ProjectReference Include="..\PerformanceMonitor.Common\PerformanceMonitor.Common.csproj" />
+    <!-- #12362: the vacuum recommendations quote table names with PgIdentifier, the one identifier rule. Collectors references only Common, so this edge makes no cycle. -->
+    <ProjectReference Include="..\PerformanceMonitor.Collectors\PerformanceMonitor.Collectors.csproj" />
   </ItemGroup>
 
   <ItemGroup>
