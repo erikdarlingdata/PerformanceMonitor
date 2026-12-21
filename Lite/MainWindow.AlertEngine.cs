@@ -585,6 +585,8 @@ public partial class MainWindow : Window
 
             foreach (var alert in dagAlerts)
             {
+                /* #12342: as for the AG alerts below, NoteSent opens the re-fire window on delivery, so the suppressed return above
+                   leaves a decided link alert to be decided again once the server is no longer acknowledged or silenced. */
                 var delivery = await SendAgAlert(serverId, serverName, alert);
                 _dagAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }

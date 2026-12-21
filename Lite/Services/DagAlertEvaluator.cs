@@ -27,7 +27,7 @@ namespace PerformanceMonitorLite.Services;
 /// interval, and a repeat of an alert no channel took is the failed-send retry (#4795), as for the AG alerts.</para>
 ///
 /// <para>The result is returned for the caller to deliver, as <see cref="AgAlertEvaluator"/> does; the caller hands each
-/// delivery's answer back through <see cref="NoteSent"/>. WPF-free and clock-injected for tests.</para>
+/// delivery's answer back through <see cref="NoteSent"/>, which is what opens the re-fire window (#2426). WPF-free and clock-injected for tests.</para>
 /// </summary>
 public sealed class DagAlertEvaluator
 {
@@ -80,7 +80,6 @@ public sealed class DagAlertEvaluator
                     var decision = Decide(_lastDisconnect, key, retryKey, disconnectRefire, now);
                     if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                     {
-                        _lastDisconnect[key] = now;
                         bool still = decision == ConnectionAlertDecision.StillDown;
                         int minutes = disconnectRefire is TimeSpan every && every > TimeSpan.Zero ? (int)every.TotalMinutes : 0;
                         alerts.Add(new AgAlert(
@@ -90,6 +89,7 @@ public sealed class DagAlertEvaluator
                             DagAlertPolicy.DisconnectDetail(link, DagAlertPolicy.DisconnectOpening(link, still, minutes)),
                             IsResolution: false,
                             Context: Context(link.DagName, link.MemberAgName),
+                            RefireStampKey: key,
                             RetryKey: retryKey));
                     }
                 }
@@ -115,7 +115,6 @@ public sealed class DagAlertEvaluator
                 var decision = Decide(_lastNotHealthy, key, retryKey, stateRefire, now);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
-                    _lastNotHealthy[key] = now;
                     alerts.Add(new AgAlert(
                         DagAlertPolicy.LinkNotHealthyMetric,
                         link.SynchronizationHealthDesc!,
@@ -123,6 +122,7 @@ public sealed class DagAlertEvaluator
                         DagAlertPolicy.NotHealthyDetail(link, decision == ConnectionAlertDecision.StillDown, Minutes(stateRefire)),
                         IsResolution: false,
                         Context: Context(link.DagName, link.MemberAgName),
+                        RefireStampKey: key,
                         RetryKey: retryKey));
                 }
             }
@@ -178,7 +178,6 @@ public sealed class DagAlertEvaluator
                 var decision = Decide(_lastLag, key, retryKey, stateRefire, now);
                 if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
                 {
-                    _lastLag[key] = now;
                     var reason = DagAlertPolicy.LagReason(worst, lagThresholdSeconds);
                     alerts.Add(new AgAlert(
                         DagAlertPolicy.LagMetric,
@@ -187,6 +186,7 @@ public sealed class DagAlertEvaluator
                         DagAlertPolicy.LagDetail(reason, decision == ConnectionAlertDecision.StillDown, Minutes(stateRefire)),
                         IsResolution: false,
                         Context: Context(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)),
+                        RefireStampKey: key,
                         RetryKey: retryKey));
                 }
             }
@@ -207,15 +207,31 @@ public sealed class DagAlertEvaluator
         return Stamp(alerts, serverId);
     }
 
-    /// <summary>Records a send's answer (#4795): when every channel failed the alert is held back until its retry is due, and the
-    /// next sweep decides it again. Resolution notices carry no retry key and are not retried.</summary>
+    /// <summary>Records a send's answer, the way <see cref="AgAlertEvaluator.NoteSent"/> does (#2426, #4795). The re-fire window of a
+    /// link alert opens HERE, on delivery, never when the alert is decided: an acknowledged or silenced server still evaluates every
+    /// sweep and sends nothing, and a window (or an "already announced" mark) taken by an alert nobody received would leave it
+    /// unannounced when the server comes back, with re-fire off for good. When every channel failed the window stays closed and the
+    /// alert is held back until its retry is due. Resolution notices carry no stamp key and are not retried.</summary>
     public void NoteSent(AgAlert alert, AlertDelivery? delivery, TimeSpan cap)
     {
-        if (alert.RetryKey is string retryKey)
+        if (alert.RetryKey is string retryKey && _retries.Record(retryKey, delivery, _utcNow(), cap))
         {
-            _retries.Record(retryKey, delivery, _utcNow(), cap);
+            return;
+        }
+
+        if (alert.RefireStampKey is string key && StampsFor(alert.MetricName) is { } stamps)
+        {
+            stamps[key] = _utcNow();
         }
     }
+
+    private Dictionary<string, DateTime>? StampsFor(string metric) => metric switch
+    {
+        DagAlertPolicy.LinkDisconnectedMetric => _lastDisconnect,
+        DagAlertPolicy.LinkNotHealthyMetric => _lastNotHealthy,
+        DagAlertPolicy.LagMetric => _lastLag,
+        _ => null,
+    };
 
     /// <summary>Releases the DAGs a removed server judged, so a surviving node takes over on its next sweep. The link state stays,
     /// because the DAG outlives any one of its monitored nodes.</summary>
@@ -230,6 +246,22 @@ public sealed class DagAlertEvaluator
     private ConnectionAlertDecision Decide(
         Dictionary<string, DateTime> stamps, string key, string retryKey, TimeSpan? refire, DateTime now)
     {
+        /* The stamp is the last DELIVERY (NoteSent), so a link with none is announced again on every sweep until a send gets
+           through. While a failed send waits for its retry (#4795) the due time alone governs, as AgAlertPolicy.DecideConnection
+           does: the stamp is old or absent and the re-fire window must not bring the alert back ahead of the failed-send delay. */
+        var retryDue = _retries.DueUtc(retryKey, now);
+        if (retryDue is not null)
+        {
+            return ConnectionAlertPolicy.Decide(
+                previousOnline: false,
+                online: false,
+                alertWhenAlreadyDownAtFirstSight: false,
+                refireInterval: null,
+                lastDownAlertUtc: null,
+                nowUtc: now,
+                retryDueUtc: retryDue);
+        }
+
         var hadStamp = LastFiredStamp.TryGet(stamps, key, now, out var last);
         return ConnectionAlertPolicy.Decide(
             previousOnline: !hadStamp,
@@ -237,8 +269,7 @@ public sealed class DagAlertEvaluator
             alertWhenAlreadyDownAtFirstSight: false,
             refireInterval: refire > TimeSpan.Zero ? refire : null,
             lastDownAlertUtc: hadStamp ? last : null,
-            nowUtc: now,
-            retryDueUtc: _retries.DueUtc(retryKey, now));
+            nowUtc: now);
     }
 
     private bool IsAuthoritative(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot)
