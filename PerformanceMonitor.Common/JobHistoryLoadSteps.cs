@@ -13,25 +13,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The sequencing of one Job History load (#5703), shared by the Darling viewer's tab and Lite's so the two keep the same order and
-/// the order is tested as behaviour. Pure — no WPF — so a test drives it with tasks it completes by hand.
-/// <para><b>The rows bind with no await after the last supersede check.</b> A load that waits on its read, then checks whether a
-/// newer load has claimed the tab, must bind in the same synchronous run. Round 1 put an <c>await</c> (the choices read) between the
-/// check and the bind, so a load that was current when it checked could be superseded while it waited and then bind its older rows
-/// over the newer load's. <see cref="BindWhenCurrentAsync{T}"/> is the one place that check and the bind sit together.</para>
-/// <para><b>The grid never waits on the choices.</b> The Server and Category choices that do not depend on the runs come from reads of
-/// their own. The grid binds first; <see cref="ApplyWhenCurrentAsync{T}"/> then takes the choices when they arrive, and only a load
-/// that is still current applies them (a stale load's choices may be for another window).</para>
+/// The sequencing of one Job History load (#5703), shared by the Darling viewer's tab and Lite's. Pure, no WPF, so a test
+/// drives it with tasks it completes by hand.
+/// <para><b>The rows bind with no await after the last supersede check.</b> An <c>await</c> between the check and the bind
+/// lets a load that was current when it checked be superseded while it waits, then bind its older rows over the newer load's.
+/// <see cref="BindWhenCurrentAsync{T}"/> is the one place the check and the bind sit together.</para>
+/// <para><b>The grid never waits on the choices.</b> The choices that do not depend on the runs come from reads of their own.
+/// The grid binds first, <see cref="ApplyWhenCurrentAsync{T}"/> takes the choices when they arrive, and only a load that is
+/// still current applies them (a stale load's choices may be for another window).</para>
 /// </summary>
 public static class JobHistoryLoadSteps
 {
     /// <summary>
-    /// Waits for the load's read, then — if no newer load has claimed the tab — runs <paramref name="bind"/> in the same synchronous
-    /// run: nothing awaits between the check and the bind. Returns false (and does not bind) for a superseded load.
+    /// Waits for the load's read, then, if no newer load has claimed the tab, runs <paramref name="bind"/> in the same
+    /// synchronous run. Returns false (and does not bind) for a superseded load.
     /// </summary>
-    /// <param name="read">The load's read.</param>
-    /// <param name="superseded">True when a newer load has claimed the tab (the tab's <c>_loads.Superseded</c>).</param>
-    /// <param name="bind">Puts the rows on the grid. Must not await.</param>
     public static async Task<bool> BindWhenCurrentAsync<T>(Task<T> read, Func<bool> superseded, Action<T> bind)
     {
         ArgumentNullException.ThrowIfNull(read);
@@ -49,8 +45,8 @@ public static class JobHistoryLoadSteps
     }
 
     /// <summary>
-    /// Waits for the choices read (null when this load did not start one) and applies it only if no newer load has claimed the tab by
-    /// the time it arrives. Call it after the grid has bound and do not await it before the rest of the load. Returns whether
+    /// Waits for the choices read (null when this load did not start one) and applies it only if no newer load has claimed the
+    /// tab by then. Call it after the grid has bound and do not await it before the rest of the load. Returns whether
     /// <paramref name="apply"/> ran.
     /// </summary>
     public static async Task<bool> ApplyWhenCurrentAsync<T>(Task<T>? choices, Func<bool> superseded, Action<T> apply)
@@ -75,11 +71,9 @@ public static class JobHistoryLoadSteps
 }
 
 /// <summary>
-/// Says when a failed choices read is written to the log (#5703): once for a window, not on every refresh. The tab retries a failed
-/// read on every load until it succeeds, so a store that is down for an hour would write a line per refresh. A success clears the
-/// source, so a failure after it logs again.
+/// Says when a failed choices read is written to the log (#5703): once for a window, not on every refresh, because the tab
+/// retries a failed read on every load. A success clears the source, so a failure after it logs again.
 /// </summary>
-/// <typeparam name="TKey">The window the read was for.</typeparam>
 public sealed class ChoicesFailureLogGate<TKey> where TKey : notnull
 {
     private readonly Dictionary<string, TKey> _logged = [];
@@ -111,13 +105,12 @@ public sealed class ChoicesFailureLogGate<TKey> where TKey : notnull
 
 /// <summary>
 /// What identifies the window and server the Job History choices were read for (#5703). The choices read is an uncapped DISTINCT
-/// over the fleet, so the tab reads it once per window and again only after a lifetime, not on every auto-refresh. The key must
-/// therefore stay the same across refreshes of one window and change when the window or the server changes:
+/// over the fleet, so the tab reads it once per window and again only after a lifetime. The key stays the same across refreshes
+/// of one window and changes when the window or the server changes:
 /// <list type="bullet">
 /// <item>A <b>relative</b> preset ("Past 24 hours") slides its start with now, so its identity is its length.</item>
-/// <item>A window with a <b>fixed start</b> (a calendar period such as Today or Month to Date, or "since X") is identified by that start.
-/// Its end is part of the key only when the window is not live: a live window's end is now, and keying on it (or on the span, which
-/// grows with it) would make the key new on every load and read the choices every time.</item>
+/// <item>A window with a <b>fixed start</b> (Today, Month to Date, "since X") is identified by that start. Its end is part of the
+/// key only when the window is not live: a live window's end is now, and keying on it would make the key new on every load.</item>
 /// <item>The <b>server</b> picked in the Server drop-down is part of the key: the Category read is that server's.</item>
 /// </list>
 /// </summary>
@@ -141,8 +134,7 @@ public readonly record struct JobHistoryChoicesKey(DateTime? StartUtc, TimeSpan?
 
 /// <summary>
 /// When the Job History choices are read again (#5703): when the window or server changed (a different
-/// <see cref="JobHistoryChoicesKey"/>) or after <c>lifetime</c> since the last read that fully succeeded. The clock is passed in, so
-/// a test drives several refreshes without waiting.
+/// <see cref="JobHistoryChoicesKey"/>) or after <c>lifetime</c> since the last read that fully succeeded. The clock is passed in.
 /// </summary>
 public sealed class JobHistoryChoicesFreshness
 {
@@ -167,17 +159,14 @@ public sealed class JobHistoryChoicesFreshness
 
 /// <summary>
 /// The Job History tab's category list, remembered per window and server for the session, with one read in flight per key (#8549).
-/// <para><b>Why a cache of results, not only a "read again after" clock.</b> <see cref="JobHistoryChoicesFreshness"/> remembers one
-/// key and is told a read succeeded only by a load that is still current when the read arrives. The category read is the slowest
-/// statement on a large store (several seconds, more on a first read), so a load that was superseded while it ran (a Status pick, a
-/// Refresh click, a range change) threw the answer away and left the next load to start the same read again; so did going back to a
-/// window already read. A field store logged five runs of it in an hour of light use. This cache keeps the answer for every key it has
-/// seen and hands every caller of a key that is still running the same task, so the store runs the read once per key per
-/// <c>lifetime</c>, whoever asks and however many loads come and go.</para>
-/// <para><b>What a cached list can miss.</b> A category that appears after the read is added to the drop-down anyway: the drop-down
-/// merges the categories of the runs the grid just read (<see cref="JobHistoryFilterChoices.MergeCategories"/>), and a new run is among the newest.
-/// What a cached list can still hold is a category whose last run has since left the window, which costs an empty grid for that pick,
-/// as the hour of slack in the read already can.</para>
+/// <para>The category read is the slowest statement on a large store, and <see cref="JobHistoryChoicesFreshness"/> is told a read
+/// succeeded only by a load still current when the read arrives. A load superseded while the read ran (a Status pick, a Refresh
+/// click, a range change), or going back to a window already read, would start the same read again. This cache keeps the answer
+/// for every key it has seen and hands every caller of a running key the same task, so the store runs the read once per key
+/// per <c>lifetime</c>.</para>
+/// <para>A category that appears after the read is still added to the drop-down by the merge of the runs the grid just read
+/// (<see cref="JobHistoryFilterChoices.MergeCategories"/>). A cached list can hold a category whose last run has left the
+/// window, which costs an empty grid for that pick.</para>
 /// <para>A read that failed is never kept: the next caller reads again.</para>
 /// </summary>
 public sealed class JobHistoryCategoryCache
@@ -206,9 +195,9 @@ public sealed class JobHistoryCategoryCache
     public int ReadsStarted { get; private set; }
 
     /// <summary>
-    /// The categories for <paramref name="key"/>: the finished answer if it is younger than the lifetime, the read already running for
-    /// the key if there is one, else a new read through <paramref name="read"/>. The caller must not change the returned list.
-    /// A read that throws faults the returned task, for every caller that was waiting on it, and is forgotten.
+    /// The categories for <paramref name="key"/>: the finished answer if younger than the lifetime, the read already running for
+    /// the key, else a new read through <paramref name="read"/>. The caller must not change the returned list.
+    /// A read that throws faults the returned task for every caller waiting on it and is forgotten.
     /// </summary>
     public Task<List<string>> GetAsync(JobHistoryChoicesKey key, DateTime nowUtc, Func<Task<List<string>>> read)
     {

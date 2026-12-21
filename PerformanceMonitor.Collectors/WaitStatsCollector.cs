@@ -15,24 +15,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Wait statistics from sys.dm_os_wait_stats. Extracted verbatim from Lite's
-/// RemoteCollectorService.WaitStats.cs (query text, ignored-wait filtering, delta groups/keys/gap
-/// policy, and payload order are the parity contract — WaitStatsCollectorDefinitionTests pins them).
+/// Wait statistics from sys.dm_os_wait_stats. Extracted verbatim from Lite's RemoteCollectorService.WaitStats.cs
+/// (WaitStatsCollectorDefinitionTests pins the query text, filtering, delta policy and payload order).
 ///
-/// <para><b>Also the FIRST identity-epoch carrier for SQL Server targets (#3653 A5).</b> Both hosts run a
-/// server's due collectors in <c>CollectorScheduleDefaults.All</c>'s declared order and this collector is
-/// first, so the instance identity (<c>sys.dm_os_sys_info.sqlserver_start_time</c>, <c>@@SERVERNAME</c>)
-/// rides here as a second result set — the same shape <see cref="CpuUtilizationCollector"/> carries — and
-/// <see cref="ReadAsync"/> hands it to <see cref="ServerEpoch.ObserveInstance"/> after the rows are read
-/// and BEFORE <see cref="WritePayload"/> subtracts any of them. That order is the whole point: a restart,
-/// failover or re-point is then forgotten before any SQL Server delta family — this one included — has
-/// subtracted from the dead instance's baseline, where the CPU carrier, tenth in the order, let five
-/// families fabricate one interval each first. The CPU carrier stays (an operator can disable this
-/// collector; see <see cref="ServerEpoch"/>'s remarks for how two observers make one forget). The DMV was
-/// already required — <c>sys.dm_os_wait_stats</c> and <c>sys.dm_os_sys_info</c> are both VIEW SERVER STATE
-/// — so this is no new permission and no new round trip; a login the first SELECT refuses never reaches the
-/// second. Not carried on Azure SQL DB, by #3694's ruling for the CPU carrier and so that the two carriers
-/// observe under one rule: the Azure batch is byte-for-byte the pre-#3653 text.</para>
+/// <para>The first identity-epoch carrier for SQL Server targets (#3653). The instance identity
+/// (<c>sqlserver_start_time</c>, <c>@@SERVERNAME</c>) rides as a second result set, and <see cref="ReadAsync"/> hands
+/// it to <see cref="ServerEpoch.ObserveInstance"/> before <see cref="WritePayload"/> subtracts any row, so a restart
+/// is forgotten before any delta family subtracts from the dead instance's baseline. The CPU carrier stays because an
+/// operator can disable this collector. Not carried on Azure SQL DB (#3694).</para>
 /// </summary>
 public sealed class WaitStatsCollector : CollectorDefinitionBase<WaitStatsCollector.Row>
 {
@@ -82,11 +72,8 @@ FROM sys.dm_os_sys_info AS dosi;";
         => new(context.Target.IsAzureSqlDb ? QueryText : QueryText + IdentityResultSetText);
 
     /// <summary>
-    /// The identity pair this collector persists per server (#3653 A5), under its own collector name — the
-    /// same two keys <see cref="CpuUtilizationCollector"/> declares, each carrier with its own prior. Declared
-    /// so both hosts read the prior before the run and write the observed one after it (#1962's wiring,
-    /// CollectorStateContractTests). One row per server per key, for the life of the server_id; the
-    /// previous-pair key is written only on an epoch.
+    /// The identity pair this collector persists per server (#3653), under its own collector name: the same two keys
+    /// <see cref="CpuUtilizationCollector"/> declares, each carrier with its own prior (#1962, CollectorStateContractTests).
     /// </summary>
     public override IReadOnlyList<string> StateKeys { get; } = new[]
     {
@@ -111,9 +98,8 @@ FROM sys.dm_os_sys_info AS dosi;";
     };
 
     /// <summary>
-    /// #4428: the delta group <see cref="DetectClear"/> reads baselines from to decide a clear —
-    /// <c>wait_time_ms</c>, because it is the family the field evidence measured (22% zero-interval rows on
-    /// the affected store) and the one <c>DBCC SQLPERF(..., CLEAR)</c> zeroes alongside the other two.
+    /// #4428: the delta group <see cref="DetectClear"/> reads baselines from: <c>wait_time_ms</c>, the family
+    /// <c>DBCC SQLPERF(..., CLEAR)</c> zeroes alongside the other two.
     /// </summary>
     internal const string ClearDetectionFamily = "wait_stats_time";
 
@@ -127,24 +113,16 @@ FROM sys.dm_os_sys_info AS dosi;";
     internal const int MinBaselinedTypesForClear = 20;
 
     /// <summary>
-    /// #4428: true when this pass looks like a server-wide <c>DBCC SQLPERF(..., CLEAR)</c> rather than
-    /// ordinary accrual or a few types' independent resets. BOTH must hold, and the test fails toward "not a
-    /// clear" on any ambiguity — a false positive here would rebase (and so, on the very next ordinary pass,
-    /// silently discard) baselines for hundreds of wait types that never reset at all:
+    /// #4428: true when this pass looks like a server-wide <c>DBCC SQLPERF(..., CLEAR)</c> rather than ordinary accrual.
+    /// Both must hold, and any ambiguity fails toward "not a clear" because a false positive silently discards
+    /// baselines for hundreds of wait types:
     ///
-    /// <para>(a) among wait types this calculator has a cached <c>wait_time_ms</c> baseline &gt; 0 for (a
-    /// peek — <see cref="ICollectorDeltaCalculator.PeekBaselines"/> — not an update), at least
-    /// <see cref="MinBaselinedTypesForClear"/> of them AND at least half read LOWER now than that baseline;</para>
+    /// <para>(a) among wait types with a cached <c>wait_time_ms</c> baseline &gt; 0 (a peek, not an update, via
+    /// <see cref="ICollectorDeltaCalculator.PeekBaselines"/>), at least <see cref="MinBaselinedTypesForClear"/> of them
+    /// and at least half read lower now;</para>
     ///
-    /// <para>(b) this pass's SUM of <c>wait_time_ms</c> across every row is LOWER than the SUM of every
-    /// cached baseline — a rise in the total (even with a majority of individual types reading lower, which
-    /// happens whenever a few heavy waits absorb the interval's growth) means the server kept accruing and
-    /// this is not a clear.</para>
-    ///
-    /// <para>On the field evidence this fires on: ~900 types with baselines, essentially all of them lower,
-    /// total lower. On ordinary accrual it does not: most types grow, and even where some shrink (a workload
-    /// shift moving load off one wait type onto another) the SUM keeps rising because idle time — the
-    /// biggest wait of all on a healthy server — dwarfs everything else and rarely shrinks on its own.</para>
+    /// <para>(b) this pass's SUM of <c>wait_time_ms</c> is lower than the SUM of every cached baseline. Idle time dwarfs
+    /// the rest and rarely shrinks, so ordinary accrual keeps the sum rising.</para>
     /// </summary>
     internal static bool DetectClear(IReadOnlyList<Row> rows, IReadOnlyDictionary<string, long> baselines)
     {
@@ -191,12 +169,10 @@ FROM sys.dm_os_sys_info AS dosi;";
     }
 
     /// <summary>
-    /// #4428: peeks this pass's <see cref="ClearDetectionFamily"/> baselines, decides via <see
-    /// cref="DetectClear"/>, and — on a clear — rebases <see cref="RebasedFamilies"/> to zero and records
-    /// the event. Called from <see cref="ReadAsync"/> BEFORE any row's delta is calculated, for the reason
-    /// documented there: once <see cref="WritePayload"/> starts subtracting per row, a verdict formed after
-    /// even one row has written would compare a mix of pre-clear and already-rebased baselines. Returns
-    /// whether a clear was detected and rebased, so a caller (or a test) can assert on it directly.
+    /// #4428: peeks this pass's <see cref="ClearDetectionFamily"/> baselines, decides via <see cref="DetectClear"/>, and
+    /// on a clear rebases <see cref="RebasedFamilies"/> to zero and records the event. Runs from <see cref="ReadAsync"/>
+    /// before any row's delta is calculated, so the verdict never compares pre-clear and rebased baselines. Returns
+    /// whether a clear was detected.
     /// </summary>
     internal static bool ObserveWaitStatsClear(IReadOnlyList<Row> rows, CollectorContext context)
     {

@@ -12,9 +12,9 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #8146: how an MCP answer carries the ring-buffer loss of its window. A data answer gets a top-level
-/// <c>ring_buffer_loss</c> key, an empty answer gets it inside <c>hints</c> beside the #4966 window keys, and a window that
-/// lost nothing gets no key at all (absent, never null). Shared by Lite and Darling so the two answers match.
+/// #8146: how an MCP answer carries the ring-buffer loss of its window. A data answer gets a top-level <c>ring_buffer_loss</c> key,
+/// an empty answer gets it inside <c>hints</c> beside the #4966 window keys, and a window that lost nothing gets no key (absent, never
+/// null). Shared by Lite and Darling.
 /// </summary>
 public static class RingBufferLossAnswer
 {
@@ -22,8 +22,7 @@ public static class RingBufferLossAnswer
 
     /// <summary>
     /// The clause an empty answer gives instead of its all-clear when the window lost events (REVIEW-TRAPS:39): collector runs that saw
-    /// nothing prove nothing about the events the ring buffer evicted or dropped before those runs read it. It follows "but ", and
-    /// both apps use this one text so their answers match.
+    /// nothing prove nothing about events the ring buffer evicted before those runs read it. It follows "but ". Both apps use this text.
     /// </summary>
     public const string LostEventsClaim =
         "the ring buffer lost events before they were collected (see hints.ring_buffer_loss), so the window is incomplete and finding nothing does not mean nothing happened";
@@ -96,9 +95,8 @@ public static class RingBufferLossAnswer
     }
 
     /// <summary>
-    /// An already-serialized status answer with <c>ring_buffer_loss</c> inside its <c>hints</c>: only an <c>empty</c> answer (or an
-    /// <c>unavailable</c> one that already carries hints) takes it; <c>not_collected</c>, <c>precondition</c>, an offline answer and any
-    /// data answer stay as they were. Lite writes its empty answers as strings, so this is its twin of <see cref="WithLoss"/>.
+    /// An already-serialized status answer with <c>ring_buffer_loss</c> inside its <c>hints</c>. Only an <c>empty</c> answer (or an
+    /// <c>unavailable</c> one that already carries hints) takes it. Lite writes its empty answers as strings, so this twins <see cref="WithLoss"/>.
     /// </summary>
     public static string AttachToHints(string answer, RingBufferLossNote.LossWindow? loss, bool databaseFiltered = false)
     {

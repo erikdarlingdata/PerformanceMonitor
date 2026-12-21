@@ -39,24 +39,21 @@ public enum McpDatabaseNameMatch
 /// The answer of <see cref="McpDatabaseNameResolver.Resolve"/>. <see cref="Name"/> is the name the read uses: the given one for
 /// <see cref="McpDatabaseNameMatch.Exact"/> and <see cref="McpDatabaseNameMatch.NotSeen"/>, the stored spelling for
 /// <see cref="McpDatabaseNameMatch.Resolved"/>, null otherwise. <see cref="Candidates"/> holds the stored spellings of an
-/// <see cref="McpDatabaseNameMatch.Ambiguous"/> name in ordinal order, and is empty otherwise.
+/// <see cref="McpDatabaseNameMatch.Ambiguous"/> name, ordinal order, else empty.
 /// </summary>
 public readonly record struct McpDatabaseNameResolution(McpDatabaseNameMatch Match, string? Name, IReadOnlyList<string> Candidates);
 
 /// <summary>
-/// #9065: the one rule for the <c>database_name</c> an MCP caller gives, on both SKUs. The reads compare a name with <c>=</c>, which
-/// is case-sensitive in the store, while the database names of a SQL Server follow a collation that almost always ignores case. So the
-/// name is resolved to its stored spelling before the read runs, by <see cref="McpDatabaseNameFilter"/>, and the read keeps its exact
-/// comparison.
+/// #9065: the one rule for the <c>database_name</c> an MCP caller gives, on both SKUs. The reads compare with <c>=</c>, which is
+/// case-sensitive in the store, while SQL Server database names usually follow a case-insensitive collation. The name is resolved
+/// to its stored spelling by <see cref="McpDatabaseNameFilter"/> before the read runs.
 ///
-/// <para>An exact match wins, so two names that differ only by case stay two databases to a caller who spells either one as stored. A
-/// name is never trimmed: a leading or trailing space is part of it. Only when nothing matches exactly is letter case ignored, and
-/// then only a single match is used; two or more are refused with the list, never guessed between.</para>
+/// <para>An exact match wins, so two names that differ only by case stay two databases. A name is never trimmed. Only when nothing
+/// matches exactly is case ignored, and then a single match is used: two or more are refused with the list.</para>
 ///
-/// <para>The names a host hands in are the newest list's, plus the given spelling itself when the host finds it on an earlier list
-/// in its look-back (Darling reads the hourly lists, Lite every list): a database renamed or recreated in another letter case keeps
-/// its history reachable under the spelling that history was stored with. A tool that changes state (<see cref="ChangesState"/>) is never handed another spelling: a case-only mismatch is refused
-/// with the stored one.</para>
+/// <para>A host hands in the newest list's names, plus the given spelling when it is on an earlier list in the host's look-back
+/// (Darling the hourly lists, Lite every list), so history stored under a renamed or recreated database's old case stays reachable.
+/// A tool that changes state (<see cref="ChangesState"/>) is never handed another spelling: a case-only mismatch is refused.</para>
 /// </summary>
 public static class McpDatabaseNameResolver
 {
@@ -131,9 +128,7 @@ public static class McpDatabaseNameResolver
 
     /// <summary>
     /// What an answer says when the server's database list holds no such name. It states only what the lookup compared and that the
-    /// name was not changed, so it is true beside rows too (a dropped database's history) and for a tool that trims the name itself.
-    /// The comparison is the store's <c>lower()</c> and then ordinal-ignore-case here, so the message claims no more than a simple
-    /// letter-case comparison.
+    /// name was left alone, so it is true beside rows too (a dropped database's history) and for a tool that trims the name itself.
     /// </summary>
     public static string NotSeenMessage(string given, DateTime? listTakenUtc = null) =>
         $"database_name '{given}' matched no name on this server's newest database list, exactly or by a simple letter-case comparison "
@@ -184,10 +179,9 @@ public static class McpDatabaseNameResolver
 
     /// <summary>
     /// Ends the served <c>database_name</c> description of a resolving tool with <see cref="MatchingSentence"/>, or with
-    /// <see cref="ExactOnlySentence"/> when the tool changes state, so the description a caller reads and what the filter does are
-    /// decided by the same two predicates, <see cref="Resolves"/> and <see cref="ChangesState"/>. Any other tool is left as it is.
-    /// Called where a tool is registered and again where a host's write policy stamps its annotations: the second call swaps the
-    /// sentence of a tool the stamp marked.
+    /// <see cref="ExactOnlySentence"/> when the tool changes state, so the description and the filter use the same two predicates
+    /// (<see cref="Resolves"/>, <see cref="ChangesState"/>). Called at tool registration and again when a host's write policy
+    /// stamps annotations, which swaps the sentence of a stamped tool.
     /// </summary>
     public static void DescribeMatching(Tool tool)
     {

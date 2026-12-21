@@ -13,11 +13,10 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The staleness note for a latest-snapshot Query Store read (<c>get_query_store_health</c>, the <c>automatic_tuning</c> block of
-/// <c>get_plan_corrections</c>). Those reads answer the newest capture whatever its age, and on a server whose Query Store collectors
-/// stopped (a role change to a readable secondary, a disabled schedule) the newest capture can be weeks old while the payload reads
-/// as current. The note is attached when the capture is older than <see cref="Threshold"/>, three hours: three cycles of a
-/// collector on the hourly schedule <c>query_store_health</c> ships with, so a cycle that ran late is not called stale. The
-/// note names the cadence the collector is scheduled at on the server, which the caller resolves.
+/// <c>get_plan_corrections</c>). Those reads answer the newest capture whatever its age, and when the Query Store collectors stopped
+/// (a role change to a readable secondary, a disabled schedule) that capture can be weeks old while the payload reads current. The note
+/// is attached when the capture is older than <see cref="Threshold"/>, three cycles of the hourly <c>query_store_health</c> schedule, so a
+/// late cycle is not called stale. It names the collector's scheduled cadence, which the caller resolves.
 /// </summary>
 public static class QueryStoreSnapshotStaleness
 {
@@ -29,12 +28,10 @@ public static class QueryStoreSnapshotStaleness
         first is null ? second : second is null ? first : first + " " + second;
 
     /// <summary>The note for a capture at <paramref name="capturedUtc"/> read at <paramref name="nowUtc"/>, or null while it is fresh.
-    /// <paramref name="collectorName"/> names the collector that writes it. <paramref name="collectorEnabled"/> is whether that
-    /// collector's schedule runs it on this server: a disabled collector takes no newer capture, and the note says that instead of
-    /// naming a cadence and sending the reader to look for a failed run. <paramref name="intervalMinutes"/> is the interval that
-    /// schedule runs it at on this server, which the note of an enabled collector names (<see cref="Cadence"/>).
-    /// <paramref name="stampField"/> is how the note names the capture's time in the reply that carries it (#8903: the field the reader
-    /// will find, <c>captured_at</c> on the health reads, the row's <c>as_of</c> on the plan-correction rows).</summary>
+    /// <paramref name="collectorName"/> names the collector. <paramref name="collectorEnabled"/> is whether its schedule runs on this server:
+    /// a disabled collector takes no newer capture, and the note says that instead of naming a cadence. <paramref name="intervalMinutes"/>
+    /// is the schedule's interval, named for an enabled collector (<see cref="Cadence"/>). <paramref name="stampField"/> names the capture's
+    /// time in the reply (#8903: <c>captured_at</c> on the health reads, the row's <c>as_of</c> on the plan-correction rows).</summary>
     public static string? Note(DateTime capturedUtc, DateTime nowUtc, string collectorName, bool collectorEnabled, int intervalMinutes, string stampField = "captured_at")
     {
         var age = nowUtc - capturedUtc;
@@ -52,10 +49,9 @@ public static class QueryStoreSnapshotStaleness
     }
 
     /// <summary>
-    /// #8541: the sentence a desktop Query Store panel adds over an empty window when the server's newest
-    /// <c>query_store_health</c> capture is older than <see cref="Threshold"/>, or null while it is fresh. It gives the reason
-    /// <see cref="Note"/> gives, the capture's age and whether the collector's schedule still takes one (and at what cadence), in
-    /// the words of a panel: the panel shows no capture and names no tool.
+    /// #8541: the sentence a desktop Query Store panel adds over an empty window when the server's newest <c>query_store_health</c>
+    /// capture is older than <see cref="Threshold"/>, or null while fresh. It gives <see cref="Note"/>'s reason in a panel's words: it
+    /// shows no capture and names no tool.
     /// </summary>
     public static string? PanelNote(DateTime capturedUtc, DateTime nowUtc, string collectorName, bool collectorEnabled, int intervalMinutes)
     {
@@ -69,9 +65,8 @@ public static class QueryStoreSnapshotStaleness
 
     /// <summary>
     /// #8576: the age cue a Query Store health row's Collected cell carries ("20 days 21 hours old"), or null while the row is current.
-    /// A row is current while it is no older than two cycles of its collector (<paramref name="intervalMinutes"/>, the interval the
-    /// collector's schedule runs at on the server), the margin the health bands give a cycle that ran late. An interval of zero or less
-    /// is unknown, so no cue.
+    /// A row is current within two cycles of its collector (<paramref name="intervalMinutes"/>, its schedule's interval), the margin the health
+    /// bands give a late cycle. An interval of zero or less is unknown, so no cue.
     /// </summary>
     public static string? AgeCue(DateTime capturedUtc, DateTime nowUtc, int intervalMinutes)
     {
@@ -81,18 +76,16 @@ public static class QueryStoreSnapshotStaleness
     }
 
     /// <summary>
-    /// The <c>unavailable</c> answer of <c>get_query_store_health</c> for a server the store holds no capture for, in both
-    /// products. It names the cadence <paramref name="collectorName"/> is scheduled at on the server
-    /// (<paramref name="intervalMinutes"/>, through <see cref="Cadence"/>).
+    /// The <c>unavailable</c> answer of <c>get_query_store_health</c> for a server with no capture, in both products. It names the cadence
+    /// <paramref name="collectorName"/> is scheduled at (<paramref name="intervalMinutes"/>, through <see cref="Cadence"/>).
     /// </summary>
     public static string NoCaptureMessage(string collectorName, int intervalMinutes) =>
         $"No Query Store health data available. The {collectorName} collector runs {Cadence(intervalMinutes)} (SQL Server 2016+); "
         + "a server with no rows either predates Query Store or has not completed a cycle yet.";
 
     /// <summary>
-    /// How a note words an interval in minutes after "runs": "hourly" for 60, "every minute" for 1, "every H hours" for other
-    /// whole hours, and "every N minutes" otherwise. An interval of zero or less is a collector with no recurring interval,
-    /// worded "on its own schedule".
+    /// How a note words an interval in minutes after "runs": "hourly" for 60, "every minute" for 1, "every H hours" for other whole
+    /// hours, "every N minutes" otherwise, and "on its own schedule" for zero or less (no recurring interval).
     /// </summary>
     public static string Cadence(int intervalMinutes)
     {
