@@ -13,22 +13,13 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Row models for the per-item execution-history drill-down windows — the viewer copies of Lite's
-/// <c>QueryStatsHistoryRow</c> / <c>ProcedureStatsHistoryRow</c> / <c>QueryStoreHistoryRow</c>
-/// (LocalDataService.QueryStats.cs / .QueryStore.cs). Numeric members stay in the store's units (microseconds
-/// for CPU/duration, KB for grants); the display properties convert, mirroring Lite's grid + metric chart.
-/// The one viewer adaptation is time display, and the three row types here do NOT agree on it.
-/// <see cref="CollectionTime"/> is the collector's naive-UTC capture time in all three and routes through
-/// <see cref="ViewerTimeHelper.ForDisplay"/>. The <c>sys.dm_exec_*</c> stamps in
-/// <see cref="ViewerQueryStatsHistoryRow"/> and <see cref="ViewerProcedureStatsHistoryRow"/>
-/// (creation / cached / last-execution) are the SQL server's own local time and convert through
-/// <see cref="ViewerDataService.FormatServerClock"/> — the same split every other viewer query row uses
-/// (see <see cref="ViewerQueryStatsRow"/>). <see cref="ViewerQueryStoreHistoryRow"/>'s first- and
-/// last-execution stamps are NOT in that family: Query Store returns <c>datetimeoffset</c> and
-/// <c>QueryStoreCollector</c> normalises them through <c>((DateTimeOffset)…).UtcDateTime</c> before
-/// storing, so they are naive UTC and convert through <see cref="ViewerTimeHelper.ForDisplay"/> like
-/// <see cref="CollectionTime"/>. Two of the three row types below take one renderer for those columns
-/// and the third takes the other; the store table decides it, not the column name and not the file.
+/// Row models for the per-item execution-history drill-down windows, the viewer copies of Lite's <c>QueryStatsHistoryRow</c>,
+/// <c>ProcedureStatsHistoryRow</c> and <c>QueryStoreHistoryRow</c>. Numeric members stay in the store's units (microseconds
+/// for CPU and duration, KB for grants). Time display differs by row type, and the store table decides it:
+/// <see cref="CollectionTime"/> and the Query Store first and last execution stamps (<c>datetimeoffset</c>, normalised to naive
+/// UTC by <c>QueryStoreCollector</c>) go through <see cref="ViewerTimeHelper.ForDisplay"/>, while the <c>sys.dm_exec_*</c>
+/// stamps of <see cref="ViewerQueryStatsHistoryRow"/> and <see cref="ViewerProcedureStatsHistoryRow"/> are the SQL server's
+/// local time and go through <see cref="ViewerDataService.FormatServerClock"/>.
 /// </summary>
 internal static class HistoryTime
 {
@@ -246,21 +237,11 @@ public sealed class ViewerQueryStoreHistoryRow
     public double TotalCpuMs => ExecutionCount * AvgCpuTimeMs;
 
     /// <summary>
-    /// #5306: the newest snapshot of each Query Store interval among <paramref name="rows"/> — Lite's
-    /// <c>QueryStoreHistoryRow.LatestPerInterval</c>.
-    ///
-    /// <para>The history grid lists EVERY stored snapshot on purpose (see <c>ViewerDataService.QueryStoreHistorySql</c>),
-    /// and query_store_stats rows are cumulative per interval: an interval the collector fetched N times is N rows with
-    /// a growing execution_count. Anything that ADDS those rows up counts the interval about N times, so a total takes
-    /// this first. The input is not changed: the window binds the same list to its grid.</para>
-    ///
-    /// <para>The interval identity and the "latest" order are the aggregate reads' in ViewerDataService (#1841, #1907).
-    /// The key is plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc and replica_role; the
-    /// survivor is the greatest collection_time, then the greatest execution_count (the #1907 tie-break, which picks
-    /// the flushed slice of an interval stored twice at one collection time). database_name and query_id are in those
-    /// reads' key too and are constant here, because the history read is scoped to one of each. A NULL part of the key
-    /// matches another NULL, as in the aggregate reads' partitioning, which is also how the rows collected before the
-    /// id was stored keep the first_execution_time proxy.</para>
+    /// #5306: the newest snapshot of each Query Store interval among <paramref name="rows"/> (Lite's
+    /// <c>QueryStoreHistoryRow.LatestPerInterval</c>). query_store_stats rows are cumulative per interval, so an interval fetched
+    /// N times is N rows and a total must take this first. The interval key and the latest order are the aggregate reads' in
+    /// <c>ViewerDataService</c> (#1841, #1907): the greatest collection_time, then the greatest execution_count. A NULL part of the
+    /// key matches another NULL. The input is not changed.
     /// </summary>
     public static IReadOnlyList<ViewerQueryStoreHistoryRow> LatestPerInterval(IEnumerable<ViewerQueryStoreHistoryRow> rows) =>
         rows
@@ -272,9 +253,8 @@ public sealed class ViewerQueryStoreHistoryRow
             .ToList();
 
     /// <summary>
-    /// #5306: the executions of the queries <paramref name="rows"/> hold, counting each interval once at its latest
-    /// snapshot (<see cref="LatestPerInterval"/>). The history window's summary line shows this as Total Executions;
-    /// adding <see cref="ExecutionCount"/> up over the grid's rows counted an interval collected N times about N times.
+    /// #5306: the executions of the queries <paramref name="rows"/> hold, counting each interval once at its latest snapshot
+    /// (<see cref="LatestPerInterval"/>).
     /// </summary>
     public static long TotalExecutions(IEnumerable<ViewerQueryStoreHistoryRow> rows) =>
         LatestPerInterval(rows).Sum(r => r.ExecutionCount);

@@ -13,9 +13,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The three Database Protection overdue ages (#7611) as the Settings window checks them. The bounds are the override registry's
-/// (<see cref="DarlingThresholdKeys"/>), the same ones <c>update_alert_settings</c> and the Threshold Overrides window enforce, so
-/// the window holds no second copy of them. A value outside its bounds is refused, never clamped.
+/// The three Database Protection overdue ages (#7611) as the Settings window checks them, with the bounds of
+/// <see cref="DarlingThresholdKeys"/>. A value outside its bounds is refused, never clamped.
 /// </summary>
 public static class ViewerDatabaseProtectionRules
 {
