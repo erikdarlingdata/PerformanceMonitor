@@ -137,10 +137,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The bucketed memory trend statement text (#4234), pulled out of <see cref="GetMemoryTrendAsync"/> so its
-    /// shape is checkable without a live DuckDB. $1 server_id, $2/$3 the UTC window (also the GREATEST clamp so
-    /// the first bucket never renders earlier than the window), $4 the bucket width in minutes. A NULL gauge
-    /// counts as 0 in the average, exactly as the per-collection read always counted it in C#.
+    /// The bucketed memory trend statement text (#4234), separate from <see cref="GetMemoryTrendAsync"/> so its shape is checkable
+    /// without DuckDB. $1 server_id, $2/$3 the UTC window (also the GREATEST clamp), $4 the bucket width in minutes. A NULL gauge
+    /// counts as 0 in the average.
     /// </summary>
     internal static string MemoryTrendSql => $@"
 WITH raw AS
@@ -169,14 +168,9 @@ GROUP BY 1
 ORDER BY 1";
 
     /// <summary>
-    /// Whether this server has EVER recorded a memory sample, ignoring any window.
-    /// <para>Lets an empty memory trend say WHICH kind of nothing it found. "No memory trend data" is true
-    /// both of a quiet window and of a server the collector has never touched, and those want opposite
-    /// responses — widen the window, versus go find out why collection is not running. Reads
-    /// <c>v_memory_stats</c>, the same source <see cref="GetMemoryTrendAsync"/> reads, so it can never
-    /// report "collected" for rows the trend cannot see. Darling's twin is
-    /// <c>DarlingTrendReader.HasAnyMemoryStatAsync</c>; the two must stay in step so a user moving between
-    /// the SKUs is not told a different story about the same state.</para>
+    /// Whether this server has ever recorded a memory sample, ignoring any window, so an empty trend can say which kind of nothing
+    /// it found: a quiet window (widen it) or a collector that never ran. Reads <c>v_memory_stats</c>, the trend's own source.
+    /// Darling's twin is <c>DarlingTrendReader.HasAnyMemoryStatAsync</c>.
     /// </summary>
     public async Task<bool> HasAnyMemoryStatAsync(int serverId)
     {
@@ -194,10 +188,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Gets the distinct memory clerk types collected for a server, ordered by total memory descending.
-    /// <para>Uncached: MCP shares no read with the clerk picker today, but this stays uncached on the same
-    /// footing as <see cref="GetDistinctWaitTypesAsync"/> so an MCP caller added later never sees a stale
-    /// answer. The picker's memoized entry point is <see cref="GetDistinctMemoryClerkTypesForPickerAsync"/>.</para>
+    /// Gets the distinct memory clerk types collected for a server, ordered by total memory descending. Uncached, as
+    /// <see cref="GetDistinctWaitTypesAsync"/> is. The picker's memoized entry point is
+    /// <see cref="GetDistinctMemoryClerkTypesForPickerAsync"/>.
     /// </summary>
     public async Task<List<string>> GetDistinctMemoryClerkTypesAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -230,14 +223,10 @@ ORDER BY SUM(memory_mb) DESC";
     }
 
     /// <summary>
-    /// Picker-only entry point for <see cref="GetDistinctMemoryClerkTypesAsync"/>: checks
-    /// <see cref="_distinctMemoryClerkTypesCache"/> first, falls back to the shared uncached read, then
-    /// memoizes it.
-    /// <para>#4234: keyed on (server, window length) for <see cref="LiteNameListCache.Ttl"/>, so the
-    /// full-window read behind this runs at most once per 15 minutes rather than on every 1-minute
-    /// auto-refresh. Only <c>ServerTab</c>'s clerk picker goes through this cache.
-    /// <paramref name="nowUtc"/> is the cache's clock seam — null uses the wall clock; a test passes an
-    /// explicit time to fast-forward past the TTL without sleeping.</para>
+    /// Picker-only entry point for <see cref="GetDistinctMemoryClerkTypesAsync"/>, memoized in
+    /// <see cref="_distinctMemoryClerkTypesCache"/>.
+    /// <para>#4234: keyed on (server, window length) for <see cref="LiteNameListCache.Ttl"/>, so the full-window read runs at most
+    /// once per 15 minutes. <paramref name="nowUtc"/> is the cache's clock seam: null uses the wall clock.</para>
     /// </summary>
     public async Task<List<string>> GetDistinctMemoryClerkTypesForPickerAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? nowUtc = null)
     {
@@ -257,9 +246,9 @@ ORDER BY SUM(memory_mb) DESC";
     }
 
     /// <summary>
-    /// The bucketed batched-trend statement text (#4234), pulled out of <see cref="GetMemoryClerkTrendsByTypesAsync"/>
-    /// so its shape (the bucket width in its own trailing parameter, after the dynamic <c>clerk_type IN (...)</c>
-    /// list so that list's numbering does not shift) is checkable without a live DuckDB.
+    /// The bucketed batched-trend statement text (#4234), separate from <see cref="GetMemoryClerkTrendsByTypesAsync"/> so its shape
+    /// is checkable without DuckDB. The bucket width is the trailing parameter, after the dynamic <c>clerk_type IN (...)</c> list,
+    /// so that list's numbering does not shift.
     /// </summary>
     internal static string MemoryClerkTrendsSql(int clerkTypeCount)
     {
@@ -282,17 +271,12 @@ ORDER BY clerk_type, 2";
     }
 
     /// <summary>
-    /// Batched sibling of the removed per-clerk loop: fetches the trend for ALL selected clerk types in ONE
-    /// query, grouped by clerk type.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES (<c>seriesCount</c>
-    /// always 1 into <see cref="TrendBuckets.AutoMinutes"/>, the ruling's own wording). A clerk's memory is a
-    /// GAUGE, not a counter, so a bucket's value is the plain average of the collections inside it — there is
-    /// no unrated-row concept here (#3540 only marks delta rows), so every row in the window counts and no
-    /// <c>HAVING</c> is needed to drop a bucket. When EVERY bucket the whole call returned holds exactly one
-    /// physical collection, each point is stamped at its bucket's raw <c>first_collection_time</c> instead of
-    /// the <c>time_bucket</c> grid line; a single merged bucket anywhere (any clerk type) keeps
-    /// <c>bucket_start</c> throughout — the same rule <see cref="WaitTrendsSql"/> and <c>PerfmonTrendsSql</c>
-    /// use.</para>
+    /// Fetches the trend for all selected clerk types in one query, grouped by clerk type.
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series (<c>seriesCount</c> always 1 into
+    /// <see cref="TrendBuckets.AutoMinutes"/>). A clerk's memory is a gauge, so a bucket is the plain average of its collections
+    /// and no <c>HAVING</c> drops a bucket. When every bucket the call returned holds exactly one collection, each point is
+    /// stamped at its raw <c>first_collection_time</c>, else at <c>bucket_start</c>, as <see cref="WaitTrendsSql"/> and
+    /// <c>PerfmonTrendsSql</c> do.</para>
     /// </summary>
     public async Task<Dictionary<string, List<MemoryClerkTrendPoint>>> GetMemoryClerkTrendsByTypesAsync(int serverId, List<string> clerkTypes, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -409,9 +393,8 @@ ORDER BY sample_time";
         IReadOnlyList<MemoryPressureNotificationCount> ByNotification, long ShownEvents = 0);
 
     /// <summary>
-    /// #9337: how many events (one per notification and one-second bucket, the unit the summary query counts in) the page's rows cover.
-    /// Rows can share an event, so the row count is not an event count and set against the window's event total it could exceed it
-    /// and print a negative "left out" figure. The page's rows are a subset of the window's, so this never exceeds the total.
+    /// #9337: how many events (one per notification and one-second bucket, the summary query's unit) the page's rows cover. Rows can
+    /// share an event, so the row count could exceed the window's event total and print a negative "left out" figure.
     /// </summary>
     public static long CountMemoryPressureEvents(IEnumerable<MemoryPressureEventRow> rows)
     {
@@ -422,10 +405,9 @@ ORDER BY sample_time";
     }
 
     /// <summary>
-    /// #7516: the newest <paramref name="limit"/> memory pressure events of the window, put back in time order, with the whole
-    /// window's counts per notification (and of the samples with either indicator at 2 or more, the bar the chart draws). A server
-    /// under pressure writes thousands of samples a day, so get_memory_pressure_events pages them. The page is fetched at limit + 1
-    /// so the extra row proves truncation. The chart's <see cref="GetMemoryPressureEventsAsync"/> still reads every row.
+    /// #7516: the newest <paramref name="limit"/> memory pressure events of the window in time order, with the whole window's counts
+    /// per notification (and of samples with either indicator at 2 or more, the bar the chart draws). Fetched at limit + 1 so the
+    /// extra row proves truncation. The chart's <see cref="GetMemoryPressureEventsAsync"/> still reads every row.
     /// </summary>
     public async Task<MemoryPressureEventsPage> GetMemoryPressureEventsPageAsync(int serverId, int hoursBack, int limit, DateTime? asOfUtc = null)
     {
