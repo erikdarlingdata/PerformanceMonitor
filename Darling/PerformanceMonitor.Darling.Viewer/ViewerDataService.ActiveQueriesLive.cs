@@ -15,21 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's typed wrapper over the Stage-2 <c>fetch_active_queries</c> command — the LIVE "what is running
-/// right now" snapshot the store-only viewer cannot read itself. The viewer holds no SqlClient connection to a
-/// monitored server, but the SERVICE keeps a live runtime connection to every one, so a "read this server's
-/// active queries now" request rides the SAME command channel <c>test_connect</c> / <c>snapshot_now</c> /
-/// <c>fetch_plan</c> use: the viewer enqueues a <c>fetch_active_queries</c> row, the service runs the SHARED
-/// Active Queries collector's DMV query on the target, and the viewer polls for the rows in <c>result_json</c>
-/// and renders them in the same grid shape as the stored Active Queries tab. This is the distinct LIVE,
-/// on-demand counterpart of the collector's stored hourly snapshot.
+/// The viewer's typed wrapper over the <c>fetch_active_queries</c> command: the LIVE "what is running now" snapshot the
+/// store-only viewer cannot read itself. The viewer enqueues a <c>fetch_active_queries</c> row on the same command channel as
+/// <c>test_connect</c> / <c>snapshot_now</c> / <c>fetch_plan</c>, the service runs the shared Active Queries collector's DMV query
+/// on the target, and the viewer polls for the rows in <c>result_json</c>.
 ///
-/// <para>Like every other command it is a WRITE (enqueue), so a read-only <c>viewer</c> seat throws
-/// <see cref="ViewerReadOnlyException"/> from the enqueue — correct, and consistent with Pause / Snapshot /
-/// fetch_plan: enqueuing a command is a config write a read-only seat cannot make. The command row is DELETED
-/// after its terminal result is read (like <c>test_connect</c> / <c>fetch_plan</c>): a live snapshot's rows —
-/// with inline plan XML — can be large and there is no reason to retain them in <c>config_command</c> once the
-/// viewer has them.</para>
+/// <para>Enqueue is a config write, so a read-only <c>viewer</c> seat throws <see cref="ViewerReadOnlyException"/>. The command
+/// row is DELETED after its terminal result is read, because the rows (with inline plan XML) can be large.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -38,10 +30,9 @@ public sealed partial class ViewerDataService
     public const string CommandFetchActiveQueries = "fetch_active_queries";
 
     /// <summary>The overall poll budget for a live active-queries fetch. Wider than a config write's
-    /// <see cref="DefaultCommandTimeout"/> because the service reads a live DMV snapshot (potentially many
-    /// running requests with inline plans), but the service caps the SQL read itself at
-    /// <c>DarlingWorker.ActiveQueriesFetchTimeoutSeconds</c> (~30s) — comfortably under this — so the viewer
-    /// sees the service's real "timed out" outcome rather than a poll miss.</summary>
+    /// <see cref="DefaultCommandTimeout"/> because the service reads a live DMV snapshot, but above the service's own SQL cap
+    /// (<c>DarlingWorker.ActiveQueriesFetchTimeoutSeconds</c>), so the viewer sees the service's real "timed out" outcome
+    /// rather than a poll miss.</summary>
     public static readonly TimeSpan ActiveQueriesLiveTimeout = TimeSpan.FromSeconds(60);
 
     private static readonly JsonSerializerOptions s_activeQueriesResultOptions = new()
@@ -50,11 +41,9 @@ public sealed partial class ViewerDataService
     };
 
     /// <summary>
-    /// Enqueues a <c>fetch_active_queries</c> for one server, polls for its terminal result, deletes the
-    /// (possibly large) command row, and maps the outcome to an <see cref="ActiveQueriesLiveResult"/>. A
-    /// read-only seat throws <see cref="ViewerReadOnlyException"/> from the enqueue (a read-only seat cannot
-    /// command the service). Returns <see cref="ActiveQueriesLiveStatus.TimedOut"/> when the service does not
-    /// report within the budget (the caller shows "still reading / try again").
+    /// Enqueues a <c>fetch_active_queries</c> for one server, polls for its terminal result, deletes the command row, and maps
+    /// the outcome to an <see cref="ActiveQueriesLiveResult"/>. A read-only seat throws <see cref="ViewerReadOnlyException"/>
+    /// from the enqueue. Returns <see cref="ActiveQueriesLiveStatus.TimedOut"/> when the service does not report within the budget.
     /// </summary>
     public async Task<ActiveQueriesLiveResult> RequestActiveQueriesLiveAsync(
         int serverId, CancellationToken cancellationToken = default)
@@ -79,10 +68,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Maps a polled command result to an <see cref="ActiveQueriesLiveResult"/> (pure — pinned by Darling.Tests):
-    /// a null poll → <see cref="ActiveQueriesLiveStatus.TimedOut"/>; a <c>succeeded</c> row → the running-request
-    /// rows parsed from <c>result_json</c> (an empty list when nothing is running); a <c>failed</c> row →
-    /// <see cref="ActiveQueriesLiveStatus.Failed"/> with the service's error / status message.
+    /// Maps a polled command result to an <see cref="ActiveQueriesLiveResult"/> (pure): a null poll is
+    /// <see cref="ActiveQueriesLiveStatus.TimedOut"/>, a <c>succeeded</c> row yields the rows in <c>result_json</c> (empty when
+    /// nothing runs), a <c>failed</c> row is <see cref="ActiveQueriesLiveStatus.Failed"/> with the service's message.
     /// </summary>
     public static ActiveQueriesLiveResult ParseActiveQueriesLiveResult(CommandResult? result)
     {
@@ -107,9 +95,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #7573: the live read runs the collector's own query, which no longer drops the monitor's other sessions, so the Current Active Queries list follows the
-    /// Active Queries page's Monitor statements switch: left out unless <paramref name="includeMonitor"/> asks, by the same program-name prefix rule
-    /// (<see cref="PerformanceMonitor.Common.MonitorApplicationNames"/>). A row with no program name is never hidden.
+    /// #7573: the live read runs the collector's own query, which keeps the monitor's other sessions, so the Current Active Queries
+    /// list follows the Active Queries page's Monitor statements switch: left out unless <paramref name="includeMonitor"/> asks, by
+    /// the same program-name prefix rule (<see cref="PerformanceMonitor.Common.MonitorApplicationNames"/>). A row with no program
+    /// name is never hidden.
     /// </summary>
     public static List<ViewerQuerySnapshotRow> LeaveOutMonitorRows(IReadOnlyList<ViewerQuerySnapshotRow> rows, bool includeMonitor)
     {
@@ -132,12 +121,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Parses the <c>fetch_active_queries</c> <c>result_json</c> (built by the service's
-    /// <c>ActiveQueriesLivePayload.Serialize</c>) into <see cref="ViewerQuerySnapshotRow"/>s — the SAME row model
-    /// the stored Active Queries grid binds, so the live and stored views render identically. Each row's
-    /// <see cref="ViewerQuerySnapshotRow.CollectionTime"/> is stamped from the payload's <c>fetchedAtUtc</c> (the
-    /// DMV row has no capture timestamp — the collector stamps it at store time; the live fetch stamps the fetch
-    /// time). Malformed / empty JSON degrades to an empty list, never throws.
+    /// Parses the <c>fetch_active_queries</c> <c>result_json</c> (from the service's <c>ActiveQueriesLivePayload.Serialize</c>) into
+    /// the same <see cref="ViewerQuerySnapshotRow"/> model the stored Active Queries grid binds. Each row's
+    /// <see cref="ViewerQuerySnapshotRow.CollectionTime"/> is the payload's <c>fetchedAtUtc</c>, since the DMV row has no capture
+    /// timestamp. Malformed or empty JSON gives an empty list and never throws.
     /// </summary>
     private static List<ViewerQuerySnapshotRow> DeserializeActiveQueriesRows(string? json)
     {

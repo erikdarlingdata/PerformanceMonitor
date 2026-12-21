@@ -21,25 +21,20 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane writes to <c>config.config_alert_settings</c> — the single-row (id=1) desired
-/// state for the shared alert engine's toggles/thresholds plus the scheduled-analysis cadence knobs the
-/// Stage-1 <c>StoreConfigProvider</c> reads and hot-swaps into the running service's
-/// <c>DarlingAlertSettings</c>/<c>AnalysisConfig</c> on every reload beacon. This is the Stage-3b rewire that
-/// replaces the severed <c>viewer-settings.json</c> alert block: saving the Settings window's Notifications +
-/// Automated-Analysis sections now drives the running service.
+/// The viewer's control-plane writes to <c>config.config_alert_settings</c>, the single-row (id=1) desired state for the shared
+/// alert engine's toggles and thresholds plus the scheduled-analysis cadence. The service's <c>StoreConfigProvider</c> hot-swaps
+/// it into <c>DarlingAlertSettings</c> / <c>AnalysisConfig</c> on each reload beacon, so saving the Settings window's
+/// Notifications and Automated-Analysis sections drives the running service.
 ///
-/// <para>Mirrors <see cref="MonitoredServerUpsertSql"/>/<see cref="GetMuteRulesAsync"/> discipline exactly:
-/// public-const SQL (so Darling.Tests pin the dialect + column parity with the service's
-/// <c>StoreConfigProvider.ReadAlertSettingsAsync</c> without a live Postgres), every value bound as a
-/// <c>$N</c> parameter, the write routed through <see cref="ExecuteWriteAsync"/> so a read-only <c>viewer</c>
-/// seat degrades to <see cref="ViewerReadOnlyException"/> (42501). The single global row is pinned to
-/// <c>id = 1</c>; <c>modified_at</c> is server-side naive-UTC. The bare table name resolves through the
-/// <c>collect,config,public</c> search_path to <c>config.config_alert_settings</c>.</para>
+/// <para>Follows <see cref="MonitoredServerUpsertSql"/> / <see cref="GetMuteRulesAsync"/>: public-const SQL (Darling.Tests pin the
+/// dialect and column parity with the service's <c>StoreConfigProvider.ReadAlertSettingsAsync</c> without a live Postgres), every
+/// value bound as a <c>$N</c> parameter, and the write routed through <see cref="ExecuteWriteAsync"/> so a read-only <c>viewer</c>
+/// seat gets <see cref="ViewerReadOnlyException"/> (42501). The row is pinned to <c>id = 1</c> and <c>modified_at</c> is
+/// server-side naive-UTC. The bare table name resolves through the <c>collect,config,public</c> search_path.</para>
 ///
-/// <para><b>cpu_mode.</b> The store carries the SERVICE's vocabulary — <c>"sql"</c> (SQL-process CPU) vs
-/// <c>"total"</c> (all non-idle CPU) — which the service compares case-insensitively against <c>"sql"</c>.
-/// The viewer's <see cref="AlertSettingsRow.CpuMode"/> holds that same store value; the Settings window maps
-/// its "Total"/"SqlOnly" combo to/from it (see <see cref="MapCpuModeToStore"/>).</para>
+/// <para>cpu_mode: the store carries the SERVICE's vocabulary, <c>"sql"</c> (SQL-process CPU) vs <c>"total"</c> (all non-idle
+/// CPU), compared case-insensitively against <c>"sql"</c>. <see cref="AlertSettingsRow.CpuMode"/> holds that store value and the
+/// Settings window maps its "Total"/"SqlOnly" combo through <see cref="MapCpuModeToStore"/>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -127,11 +122,10 @@ public sealed partial class ViewerDataService
     public const string AlertSettingsSelectSql =
         "SELECT " + AlertSettingsColumns + " FROM config_alert_settings WHERE id = 1";
 
-    /// <summary>Upserts the single global alert-settings row (Settings window Save). ON CONFLICT rewrites every
-    /// column and bumps <c>modified_at</c> (and, via the V17 statement trigger, <c>config_version</c> — the
-    /// service reloads on its next sweep). The bound parameters bind the columns in
-    /// <see cref="AlertSettingsColumns"/> order, and <c>ViewerControlPlaneStage3bTests</c> pins that every
-    /// position exists — so the count lives there rather than as a numeral here.</summary>
+    /// <summary>Upserts the single global alert-settings row (Settings window Save). ON CONFLICT rewrites every column and bumps
+    /// <c>modified_at</c> (and, via the V17 statement trigger, <c>config_version</c>, so the service reloads on its next sweep).
+    /// Parameters bind in <see cref="AlertSettingsColumns"/> order, and <c>ViewerControlPlaneStage3bTests</c> pins that every
+    /// position exists.</summary>
     public const string AlertSettingsUpsertSql = @"
 INSERT INTO config_alert_settings (id, " + AlertSettingsColumns + @", modified_at)
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
@@ -649,16 +643,12 @@ ON CONFLICT (id) DO UPDATE SET
 }
 
 /// <summary>
-/// A <c>config.config_alert_settings</c> row (the single id=1 global row) as the viewer authors + reads it —
-/// the desired-state twin of the service's <c>AlertsConfig</c> + <c>AnalysisConfig</c> the store hot-swaps in.
-/// Carries ONLY the columns the store (and hence the service) has, now INCLUDING the Summary/Per-event delivery
-/// mode + per-event cap (#1141/#1236, V18 — the service honors them at delivery time), the long-running-query
-/// read shape (max-results + the five noise filters, V20 — the service forwards them to the LRQ read), and the
-/// connection-change notify toggle (V20 — the service gates the Server-Unreachable/Restored edge on it). The
-/// remaining viewer-only alert fields the Settings window also edits (tray minimize, mute-rule default expiration,
-/// dismissal logging, analysis re-notify cooldown) are NOT service-honored config and stay viewer-local in
-/// <see cref="ViewerAppSettings"/>. Defaults mirror the V17/V18/V20 DDL (and Lite's <c>App.*</c>) member-for-member
-/// so <see cref="Defaults"/> equals a freshly-seeded row.
+/// A <c>config.config_alert_settings</c> row (the single id=1 row) as the viewer authors and reads it, the desired-state twin of
+/// the service's <c>AlertsConfig</c> + <c>AnalysisConfig</c>. It carries ONLY columns the store has: delivery mode and per-event
+/// cap (#1141/#1236, V18), the long-running-query read shape (V20) and the connection-change notify toggle (V20). The viewer-only
+/// fields the Settings window also edits (tray minimize, mute-rule default expiration, dismissal logging, analysis re-notify
+/// cooldown) are not service-honored and stay in <see cref="ViewerAppSettings"/>. Defaults mirror the V17/V18/V20 DDL (and
+/// Lite's <c>App.*</c>) so <see cref="Defaults"/> equals a freshly seeded row.
 /// </summary>
 public sealed class AlertSettingsRow
 {
@@ -691,13 +681,10 @@ public sealed class AlertSettingsRow
     /* #2107 (V55): the previously-hardcoded thresholds; defaults are the constants they replaced. */
     public int SelfDiskFreeWarnPercent { get; set; } = 10;
 
-    /// <summary>#3528 (V126): the Store Disk Pressure warning's GB floor — the percent above additionally
-    /// requires free space below this many GB before the alert fires (an AND qualifier, the PVS floor's
-    /// composition); 0 removes the floor. The default mirrors the V126 DDL default and the shipped constant
-    /// (<c>DarlingSelfAlertEvaluator.DiskFreeWarnFloorGb</c>) as a literal, like its percent sibling above:
-    /// the constant lives on the SERVICE assembly the viewer does not reference, and
-    /// <c>SelfDiskWarnGbFloorRungTests</c> pins the two equal so a moved shipped default cannot leave this
-    /// row seeding a floor no surface reports.</summary>
+    /// <summary>#3528 (V126): the Store Disk Pressure warning's GB floor. The percent also requires free space below this many GB
+    /// before the alert fires (an AND qualifier, like the PVS floor). 0 removes the floor. The default is a literal copy of
+    /// <c>DarlingSelfAlertEvaluator.DiskFreeWarnFloorGb</c>, which lives on the service assembly the viewer does not reference.
+    /// <c>SelfDiskWarnGbFloorRungTests</c> pins the two equal.</summary>
     public int SelfDiskFreeWarnGb { get; set; } = 50;
 
     /// <summary>#9000 (V276): the Store Growth alert's switch and its two daily growth floors in GB (the whole store, then one object). 0 removes a
@@ -869,12 +856,11 @@ public sealed class AlertSettingsRow
     /// window like <see cref="ExcludedDatabases"/>. Empty by default.</summary>
     public List<string> ExcludedVolumes { get; set; } = new();
 
-    /// <summary>#3653 (A5, Q5): the Long-Running Query opt-out knob's <c>program_name</c> PREFIXES — sessions whose
-    /// program name starts with one are NOT EVALUATED by the alert (case-insensitive, no wildcard grammar; the rule
-    /// is <c>LongRunningQueryExclusions</c> in the Alerting library, applied in the read ahead of its row cap).
-    /// Seeded with <c>SQLAgent - TSQL JobStep</c> from the production read; empty = evaluate every program. Stored as
-    /// <c>long_running_query_excluded_program_name_prefixes</c> (<c>text[]</c>, V135), edited as comma-separated text
-    /// on the Settings window like <see cref="ExcludedDatabases"/>.</summary>
+    /// <summary>#3653 (A5, Q5): the Long-Running Query opt-out knob's <c>program_name</c> PREFIXES. Sessions whose program name
+    /// starts with one are NOT EVALUATED (case-insensitive, no wildcards, rule <c>LongRunningQueryExclusions</c> applied in the read
+    /// ahead of its row cap). Seeded with <c>SQLAgent - TSQL JobStep</c>, empty evaluates every program. Stored as
+    /// <c>long_running_query_excluded_program_name_prefixes</c> (<c>text[]</c>, V135), edited as comma-separated text like
+    /// <see cref="ExcludedDatabases"/>.</summary>
     public List<string> LongRunningQueryExcludedProgramNamePrefixes { get; set; } = LongRunningQueryExclusions.DefaultProgramNamePrefixes.ToList();
 
     /// <summary>#3653 (A5, Q5): the knob's EXACT <c>login_name</c> arm (case-insensitive, whole name); a session is
@@ -883,15 +869,11 @@ public sealed class AlertSettingsRow
     /// <c>long_running_query_excluded_logins</c> (V135).</summary>
     public List<string> LongRunningQueryExcludedLogins { get; set; } = LongRunningQueryExclusions.DefaultLogins.ToList();
 
-    /// <summary>#3712 (V137): the uncorroborated-finding route knob's STORE half —
-    /// <c>config_alert_settings.analysis_uncorroborated_route</c>, nullable <c>text</c> under a CHECK admitting
-    /// <c>digest</c> / <c>page</c>. A TRI-STATE, which is why this is the one nullable member on the row: null is
-    /// "not set in the store; darling.json's <c>analysis.uncorroboratedRoute</c> governs" (what every store reads
-    /// after the V137 upgrade and what <see cref="Defaults"/> holds), and a non-null route WINS over the file in
-    /// the running service from its next reload beacon. The Settings window edits it as a three-way combo under
-    /// Automated Analysis (Digest / Page / Use the service's darling.json value); the bind normalises to the
-    /// lower-case wire spelling. The routing decision itself — what counts as corroborated — is unchanged; this
-    /// is only WHERE an operator sets the lone-fact arm.</summary>
+    /// <summary>#3712 (V137): the uncorroborated-finding route knob's STORE half, <c>config_alert_settings.analysis_uncorroborated_route</c>
+    /// (nullable <c>text</c>, CHECK admitting <c>digest</c> / <c>page</c>). A TRI-STATE, so the one nullable member on the row:
+    /// null means "not set in the store, darling.json's <c>analysis.uncorroboratedRoute</c> governs" (what <see cref="Defaults"/>
+    /// holds), and a non-null route WINS over the file from the service's next reload. The Settings window edits it as a three-way
+    /// combo and the bind normalises to the lower-case wire spelling.</summary>
     public string? AnalysisUncorroboratedRoute { get; set; }
     public bool AnalysisEnabled { get; set; } = true;
     public int AnalysisIntervalMinutes { get; set; } = 30;
