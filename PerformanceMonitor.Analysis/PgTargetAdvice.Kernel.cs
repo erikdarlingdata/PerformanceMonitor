@@ -14,15 +14,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the kernel-time family (filled by lane 28 of #3691). Value-stated from the facts — cores busy over the
-/// window (peak, mean, and against the routine when the anomaly carries one), the user/system split, the plan-CPU
-/// share, the statement that burned the most kernel time by <c>query_id</c>, and the burning-versus-waiting
-/// decomposition that says whether the box is out of CPU or the backends are parked — with the counter-objective
-/// named on every recommendation. Every block says the reading is <c>pg_stat_kcache</c>'s (per top-level statement,
-/// so background processes, nested and untracked work are outside it) and that no core count is known here, so a
-/// cores-busy figure is never a host CPU percent. No <c>CREATE INDEX</c> text anywhere (D8); durability settings are
-/// not a lever (D6). The <c>unavailable</c> shape gets its own card: on the measured fleet the extension does not
-/// exist, and "not measurable here, and why" must never read as "no CPU".
+/// Advice for the kernel-time family (#3691). Value-stated from the facts, with the counter-objective named on every
+/// recommendation. Every block says the reading is <c>pg_stat_kcache</c>'s (per top-level statement, so background,
+/// nested and untracked work are outside it) and that no core count is known, so cores busy is never a host CPU
+/// percent. No <c>CREATE INDEX</c> text, and durability settings are not a lever. The <c>unavailable</c> card says
+/// the extension is not measurable here, which must never read as "no CPU".
 /// </summary>
 public static partial class PgTargetAdvice
 {
@@ -53,9 +49,9 @@ public static partial class PgTargetAdvice
         };
 
     /// <summary>
-    /// Advice for <c>PG_TLS_CERT_EXPIRY</c> (#12189): the days left on the TLS certificate the target presents. When it passes <c>NotAfter</c>
-    /// every client that verifies the certificate fails to connect. The fix is a renewed certificate in the server's ssl_cert_file and a reload,
-    /// which PostgreSQL 10 and later does on SIGHUP without a restart.
+    /// Advice for <c>PG_TLS_CERT_EXPIRY</c> (#12189): days left on the TLS certificate. Past <c>NotAfter</c> every
+    /// client that verifies it fails to connect. PostgreSQL 10 and later re-reads the ssl files on SIGHUP, so the fix
+    /// is a renewed certificate and a reload, with no restart.
     /// </summary>
     private static AdviceBlock ComposeTlsCertificateExpiry(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -152,9 +148,9 @@ public static partial class PgTargetAdvice
     public const string HostMountsLowKey = "mounts_low";
 
     /// <summary>
-    /// Advice for <c>PG_HOST_MOUNT_LOW</c> (#12186): a mount of the host that is not the data directory's is running out of room. The mount is named with the
-    /// tablespaces known to live on it, and when none is known the finding says it is a mount on this server's host and the advice names a pg_wal or tablespace
-    /// volume as the usual cause. The bars are the data directory fact's and are chosen, not measured.
+    /// Advice for <c>PG_HOST_MOUNT_LOW</c> (#12186): a mount that is not the data directory's is running out of room.
+    /// When no tablespace is known on it, the advice names a pg_wal or tablespace volume as the usual cause. The bars
+    /// are the data directory fact's and are chosen, not measured.
     /// </summary>
     private static AdviceBlock ComposeHostMountLow(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -203,10 +199,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// <c>PG_CPU_BURN_CORES</c>: the context fact's own block — the window's cores busy (peak, mean), the user/system and
-    /// plan-CPU shares and the top statement, read off the fact and never assumed; or, in the <c>unavailable</c> shape,
-    /// which reason. Base 0, so this roots no card; reached by key through <c>get_analysis_facts</c> and
-    /// <see cref="Static"/>.
+    /// <c>PG_CPU_BURN_CORES</c>: cores busy (peak, mean), the user/system and plan-CPU shares and the top statement,
+    /// read off the fact. The <c>unavailable</c> shape says which reason. Base 0, so it roots no card and is reached
+    /// by key through <c>get_analysis_facts</c> and <see cref="Static"/>.
     /// </summary>
     private static AdviceBlock ComposeCpuBurnCores(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -285,10 +280,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// <c>PG_CPU_DECOMPOSITION</c>: burning versus waiting as shares of observed backend time, which side dominates, at
-    /// which evidence grade the wait side rests (measured deltas or a sampling estimate), and where to look next.
-    /// The informational base roots no card; the co-fire that lifts it to 0.6 is read off the fact's amplifier results
-    /// upstream, and the prose says which side's instrument to read regardless.
+    /// <c>PG_CPU_DECOMPOSITION</c>: burning versus waiting as shares of observed backend time, which side dominates and
+    /// whether the wait side rests on measured deltas or a sampling estimate. The informational base roots no card, and
+    /// the co-fire that lifts it to 0.6 is read upstream from the fact's amplifier results.
     /// </summary>
     private static AdviceBlock ComposeCpuDecomposition(IReadOnlyDictionary<string, Fact> facts)
     {

@@ -12,43 +12,23 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The vacuum chain (filled by lane 4 of #3542): <c>PG_WRAPAROUND_TREND</c>, <c>PG_AUTOVACUUM_BACKLOG</c> and
-/// <c>PG_XMIN_HOLD</c> as a MESH, with <c>CONFIG_PG_AUTOVACUUM_OFF</c> and <c>CONFIG_PG_MAINT_WORK_MEM</c> as
-/// config leaves under the backlog. The causal story §3.3 tells runs one way — a held horizon makes dead
-/// tuples unremovable, so the backlog cannot clear, so the forced anti-wraparound vacuum cannot advance
-/// <c>relfrozenxid</c> and the age climbs — and every edge's description states its hop in that story; but
-/// the edges are declared in BOTH directions between the three, for the reason the SQL Server CPU chain
-/// (<c>SOS_SCHEDULER_YIELD</c> ↔ <c>CXPACKET</c> ↔ <c>THREADPOOL</c>) is a mesh too.
+/// The vacuum chain: <c>PG_WRAPAROUND_TREND</c>, <c>PG_AUTOVACUUM_BACKLOG</c> and <c>PG_XMIN_HOLD</c> as a MESH, with
+/// <c>CONFIG_PG_AUTOVACUUM_OFF</c> and <c>CONFIG_PG_MAINT_WORK_MEM</c> as config leaves under the backlog.
 ///
-/// <para><b>Why a mesh, and what "one incident" means here.</b> The inference engine roots stories at the
-/// HIGHEST-severity fact first, walks from each node to the highest-severity active destination, and marks
-/// every node on a path consumed. Which of the three is highest after amplification is not fixed: each
-/// amplifies the others (a hold at the alert's Warning is lifted by the wraparound and backlog co-fires past
-/// a wraparound that only just crossed its setting), so a one-directional chain rooted at the wraparound
-/// would see the hold root FIRST, form a one-fact story, and leave the wraparound unable to reach it — three
-/// stories about one incident. That is exactly what executing the first draft's pins showed. With the mesh,
-/// whichever fact leads roots the story and the walk reaches the other two; the story PATH's order follows
-/// the severities (the same property the SQL Server mesh has), and every edge description reads correctly in
-/// either direction because it names the hop's mechanism, not "cause" or "effect".</para>
+/// <para>The mesh is declared in both directions because which of the three ranks highest after amplification is not
+/// fixed. A one-directional chain would root at the wrong one, form a one-fact story and leave the others unreachable,
+/// so one incident would become three cards. Edge descriptions name the hop's mechanism, not cause or effect.</para>
 ///
-/// <para><c>PG_XMIN_HOLD</c> → idle-in-transaction / slot xmin are v2 leaves; in v1 the hold fact carries
-/// <c>holder_source</c> metadata and the advice names the fix per source, so no edge is declared to a
-/// destination that cannot yet exist. The two <c>pg_config</c>-sourced leaves are one-directional (a server
-/// setting is never a root of this chain) and D5 holds for <c>maintenance_work_mem</c>: its own base stays
-/// under the story threshold and the backlog co-fire amplifier (<c>PgTargetScorer.Vacuum.cs</c>) is what
-/// lifts it. Every predicate reads the fact set only — a destination is followed when it fired; the bars
-/// live in <see cref="PgTargetScorer"/> with their lineage.</para>
+/// <para>No edge from <c>PG_XMIN_HOLD</c> to idle-in-transaction or slot xmin: the hold fact carries
+/// <c>holder_source</c> metadata and the advice names the fix per source. The two <c>pg_config</c>-sourced leaves are
+/// one-directional. <c>maintenance_work_mem</c> stays under the story threshold on its own base, and the backlog
+/// co-fire amplifier (<c>PgTargetScorer.Vacuum.cs</c>) lifts it. The bars live in <see cref="PgTargetScorer"/>.</para>
 ///
-/// <para><b><c>CONFIG_PG_AUTOVACUUM_DISABLED</c> (#3691 step 22) is the one config key in this chain that CAN
-/// root</b> — it is <c>pg_vacuum</c>-sourced, sits at 0.9 on its own, and exists only beside a backlog on the
-/// same table — so its edge with the backlog is declared in BOTH directions, gated on the two facts naming
-/// the SAME table (database and <c>schema.table</c>): when the backlog leads (its reloption amplifier lifts it
-/// to the cap, so in practice it does) the walk reaches the disabled card as the named cause; when the
-/// disabled card leads it reaches the backlog as the damage. The intersection gate is what keeps the edge
-/// honest — the backlog read ranks disabled tables first, so the two facts name the same table whenever
-/// both fire, but the graph does not ASSUME the read's ordering. <c>CONFIG_PG_AUTOVACUUM_OFF</c> ↔ the
-/// disabled card is declared both ways too: the launcher being off server-wide subsumes every per-table
-/// reloption, and the walk should carry both settings into one story from whichever end it enters.</para>
+/// <para><c>CONFIG_PG_AUTOVACUUM_DISABLED</c> (#3691) is the one config key here that can root (it is
+/// <c>pg_vacuum</c>-sourced and sits at 0.9), so its edge with the backlog runs both ways. Both are gated on naming
+/// the SAME table (database and <c>schema.table</c>), because the graph cannot assume the backlog read's ordering.
+/// <c>CONFIG_PG_AUTOVACUUM_OFF</c> ↔ the disabled card runs both ways too: the server-wide setting subsumes every
+/// per-table reloption.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

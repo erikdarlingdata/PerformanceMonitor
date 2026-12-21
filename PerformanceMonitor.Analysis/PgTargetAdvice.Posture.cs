@@ -12,26 +12,21 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the durability posture facts (filled by lane 8, #3542 step 8). Durability only: what the setting
-/// protects against, what is lost while it is off, and that the choice is the operator's policy. None of the
-/// optimisation vocabulary — the five words <c>PgTargetPostureIsolationTests</c> lists — appears anywhere in this
-/// file, comments included; that test pins it over the source text (D6). The block is the trade statement and the change mechanism; there
-/// is no "consider turning it off" arm to write, and review rejects any PR that adds one.
-///
-/// <para><b>Value-stated, or nothing.</b> A posture block without its fact cannot say what the setting IS, whether
-/// the platform owns it, or how old the snapshot is — and an Aurora-managed <c>fsync</c> rendered from a
-/// value-free template would read as an operator's choice. So <see cref="ComposePosture"/> returns
-/// <c>null</c> when the fact is absent, which also makes <see cref="PgTargetAdvice.Static"/> <c>null</c> for
-/// these keys: the story text is frozen at analysis time from the composed block, and a finding row without
-/// frozen text has no honest posture sentence to fall back to.</para>
-///
-/// <para><b>Change mechanism per setting, from <c>pg_settings.context</c> carried on the fact.</b> <c>fsync</c>
-/// and <c>full_page_writes</c> are <c>sighup</c>: <c>ALTER SYSTEM</c> then <c>pg_reload_conf()</c>, no restart.
-/// <c>synchronous_commit</c> is <c>user</c>: the server value is a default any session may override, so the
-/// block says so and that a reload reaches new sessions only. The fact's <c>requires_restart</c> and
-/// <c>pending_restart</c> are read rather than assumed, so a future major that moves a context changes the
-/// sentence without a code change.</para>
+/// Advice for the durability posture facts (#3542): what the setting protects against, what is lost while it is off,
+/// and that the choice is the operator's policy. None of the five words <c>PgTargetPostureIsolationTests</c> lists
+/// may appear in this file, comments included, because that test pins the source text. There is no "consider turning
+/// it off" arm, and review rejects a PR that adds one.
 /// </summary>
+/// <remarks>
+/// <see cref="ComposePosture"/> returns <c>null</c> when the fact is absent, which also makes
+/// <see cref="PgTargetAdvice.Static"/> <c>null</c> for these keys. Without the fact the block cannot say what the
+/// setting IS, whether the platform owns it (an Aurora-managed <c>fsync</c> would read as an operator's choice), or
+/// how old the snapshot is.
+/// The change mechanism comes from <c>pg_settings.context</c> on the fact. <c>fsync</c> and <c>full_page_writes</c>
+/// are <c>sighup</c>: <c>ALTER SYSTEM</c> then <c>pg_reload_conf()</c>. <c>synchronous_commit</c> is <c>user</c>, so
+/// the server value is a default any session may override and a reload reaches new sessions only.
+/// <c>requires_restart</c> and <c>pending_restart</c> are read, not assumed.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static partial AdviceBlock? ComposePosture(string key, IReadOnlyDictionary<string, Fact> factsByKey)
