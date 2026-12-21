@@ -14,10 +14,9 @@ namespace PerformanceMonitor.Darling.Storage;
 public static partial class CustomViewValidation
 {
     /// <summary>
-    /// The declared parameters of every read a v1 read panel may name (#6390 S5): read name to its parameters (name, and whether it is
-    /// required), in the order the Service's catalog (<c>DarlingWebEndpoints.CatalogDescriptors</c>) gives them. The Service validates
-    /// against its catalog through the <c>readParams</c> delegate; the Viewer has no catalog, so it validates against this table, and
-    /// a test pins every entry equal to the catalog's, so both surfaces give one refusal text.
+    /// The declared parameters of every read a v1 read panel may name (#6390 S5): read name to its parameters (name, and whether
+    /// required), in the order the Service's catalog (<c>DarlingWebEndpoints.CatalogDescriptors</c>) gives them. The Viewer has no catalog,
+    /// so it validates against this table, and a test pins every entry equal to the catalog's.
     /// </summary>
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<ReadPanelParam>> SharedReadParams =
         new Dictionary<string, IReadOnlyList<ReadPanelParam>>(StringComparer.Ordinal)

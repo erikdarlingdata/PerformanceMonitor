@@ -15,9 +15,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12132: reads the stored <c>pg_autovacuum_workers</c> samples for <c>get_pg_autovacuum_workers</c>. Three statements over one window: the workers of the newest
-/// sample, the window's sample counts (how many samples had every worker slot busy), and the longest runs, a run being one worker pid inside one transaction
-/// (<c>xact_start</c>), which is one table's vacuum.
+/// #12132: reads the stored <c>pg_autovacuum_workers</c> samples for <c>get_pg_autovacuum_workers</c>: the workers of the
+/// newest sample, the window's sample counts (samples with every worker slot busy), and the longest runs (one worker pid
+/// inside one <c>xact_start</c>, which is one table's vacuum).
 /// </summary>
 public static class DarlingPgAutovacuumWorkersReader
 {
@@ -48,12 +48,12 @@ public static class DarlingPgAutovacuumWorkersReader
     public const int LongestRunCount = 5;
 
     /// <summary>
-    /// #12132: the busy share of the <c>autovacuum_max_workers</c> slots per sample, as two CTEs (<c>samples</c>, then <c>per_capture</c>) to follow a <c>WITH</c>.
-    /// ONE copy, shared by the hourly trend below and the <c>ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT</c> read (<c>PgTargetAnomalyDetector.MaintenanceShapeWindowSql</c>),
-    /// so the two cannot disagree on what counts. A sample is every row with one <c>collection_time</c> (a sample with no worker is one NULL-pid row, share 0),
-    /// the share is <c>workers_running</c> over <c>max_workers</c> capped at 1, and a sample with <c>readable</c> false or no positive <c>max_workers</c> is left
-    /// out of <c>per_capture</c>, never read as zero. <c>samples</c> keeps every sample, so a caller can tell an hour with no readable sample from an idle one.
-    /// <c>$1</c> server_id, <c>$2</c> window start (inclusive), <c>$3</c> window end (inclusive).
+    /// #12132: the busy share of the <c>autovacuum_max_workers</c> slots per sample, as two CTEs (<c>samples</c>, then
+    /// <c>per_capture</c>) to follow a <c>WITH</c>. One copy, shared by the hourly trend and the
+    /// <c>ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT</c> read (<c>PgTargetAnomalyDetector.MaintenanceShapeWindowSql</c>) so they agree.
+    /// The share is <c>workers_running</c> over <c>max_workers</c> capped at 1. A sample with <c>readable</c> false or no positive
+    /// <c>max_workers</c> is left out of <c>per_capture</c>, never read as zero, while <c>samples</c> keeps every sample.
+    /// <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end (both inclusive).
     /// </summary>
     public const string BusyShareCtes = @"samples AS (
     SELECT collection_time,

@@ -18,26 +18,24 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One recorded change a watch names: what it was, when it happened and a key that never repeats for the same change.</summary>
-/// <param name="Key">Stable per change (kind, subject, capture time), so detecting the same change on a later pass records it once.</param>
-/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c>, <c>query_store_hint</c> (#6581), <c>restart</c> (#10253: the instance's start time moved, a resize riding in the description) or <c>resize</c> (#10253: memory or cores moved under the same start time).</param>
-/// <param name="ChangeTimeUtc">When the change is dated: the capture that first shows it, except a restart and a setting found across one, which are dated at the instance's start time (#10253).</param>
+/// <param name="Key">Stable per change (kind, subject, capture time), so the same change on a later pass records once.</param>
+/// <param name="Kind"><c>server_config</c>, <c>database_config</c>, <c>database_scoped_config</c>, <c>trace_flag</c>, <c>plan_force</c>, <c>query_store_hint</c> (#6581), <c>restart</c> (#10253, the instance's start time moved) or <c>resize</c> (#10253, memory or cores moved under the same start time).</param>
+/// <param name="ChangeTimeUtc">When the change is dated: the capture that first shows it, except a restart and a setting found across one, dated at the instance's start time (#10253).</param>
 /// <param name="Description">One line in words, for the investigation brief.</param>
 /// <param name="DatabaseName">The database a plan change belongs to, or null.</param>
-/// <param name="QueryId">The Query Store query a plan change belongs to, or null; a watch of plan or Query Store hint changes alone measures these queries.</param>
-/// <param name="PlanId">The Query Store plan a plan change forced or unforced, or null: the agent-only test (#6239 round 3, M1) matches an agent's action to a change by server, database and this plan id.</param>
+/// <param name="QueryId">The Query Store query a plan change belongs to, or null. A watch of plan or hint changes alone measures these queries.</param>
+/// <param name="PlanId">The Query Store plan a plan change forced or unforced, or null. The agent-only test (#6239) matches an agent's action to a change by server, database and this id.</param>
 public sealed record ChangeWatchChange(string Key, string Kind, DateTime ChangeTimeUtc, string Description, string? DatabaseName = null, long? QueryId = null, long? PlanId = null)
 {
     /// <summary>
-    /// #6550: how a <c>plan_force</c> change's plan was forced: <c>MANUAL</c>, <c>AUTO</c> (automatic plan correction), <c>NONE</c> or <c>unknown</c> (before
-    /// SQL Server 2017 or not captured); null for any other kind. It rides in <see cref="Description"/> (see <see cref="ChangeWatchPlanForcing"/>), so a stored
-    /// change carries it with no column of its own, and a change recorded before this existed reads as <c>unknown</c>.
+    /// #6550: how a <c>plan_force</c> change's plan was forced: <c>MANUAL</c>, <c>AUTO</c> (automatic plan correction), <c>NONE</c> or <c>unknown</c>
+    /// (before SQL Server 2017 or not captured). Null for any other kind. It rides in <see cref="Description"/> (see <see cref="ChangeWatchPlanForcing"/>).
     /// </summary>
     public string? PlanForcingType => string.Equals(Kind, "plan_force", StringComparison.Ordinal) ? ChangeWatchPlanForcing.Parse(Description) : null;
 
     /// <summary>
-    /// #10246: where a <c>query_store_hint</c> change came from, <c>CE feedback</c> (the engine's own cardinality estimation feedback) or <c>other</c>
-    /// (a person or tool), from the capture's <c>source_desc</c> (see <see cref="ChangeWatchHintSource"/>); <c>unknown</c> for a change recorded before this
-    /// existed, and null for any other kind.
+    /// #10246: where a <c>query_store_hint</c> change came from: <c>CE feedback</c> (the engine's cardinality estimation feedback) or <c>other</c>,
+    /// from the capture's <c>source_desc</c> (see <see cref="ChangeWatchHintSource"/>). <c>unknown</c> when not recorded, null for any other kind.
     /// </summary>
     public string? HintSource => string.Equals(Kind, "query_store_hint", StringComparison.Ordinal) ? ChangeWatchHintSource.Parse(Description) : null;
 
@@ -117,8 +115,7 @@ public static class ChangeWatchPlanForcing
 
     /// <summary>
     /// The forcing type a description names: the run of ASCII letters after its last <c>" [forcing type "</c>, through <see cref="Normalize"/>,
-    /// so <c>unknown</c> when it names none. The collector writes only ASCII forcing types. The applied-change suggestions read
-    /// (<c>PerfCastAppliedChangeStore.ReadPlanForceSuggestionsAsync</c>) takes the same token in SQL to leave out AUTO and NONE (#11188).
+    /// or <c>unknown</c>. <c>PerfCastAppliedChangeStore.ReadPlanForceSuggestionsAsync</c> takes the same token in SQL to leave out AUTO and NONE (#11188).
     /// </summary>
     public static string Parse(string? description)
     {
@@ -155,10 +152,9 @@ public sealed record ChangeWatchRow(
 public sealed record ChangeWatchRecordResult(Guid? WatchId, bool Deferred);
 
 /// <summary>
-/// #6234: the watch windows a recorded change opens. Every change opens a watch of <see cref="Window"/> for its server, or extends the
-/// server's open one (one open watch per server, a partial unique index), and the watch is a row, so a restart loses nothing: a watch
-/// whose window ended while the service was down is simply due on the next pass. A change is recorded once under its key
-/// (<c>change_watch_changes</c> primary key), so a pass that sees the same change again adds nothing.
+/// #6234: the watch windows a recorded change opens. A change opens a watch of <see cref="Window"/> for its server or extends the open one
+/// (one per server, a partial unique index). The watch is a row, so a watch that ended while the service was down is due on the next pass.
+/// A change is recorded once under its key (<c>change_watch_changes</c> primary key).
 /// </summary>
 public sealed class ChangeWatchStore
 {
@@ -194,8 +190,8 @@ public sealed class ChangeWatchStore
 
     /// <summary>
     /// V207 (#6234): <c>config.change_watches</c>, <c>config.change_watch_changes</c> and <c>config.investigation_requests.trigger_kind</c>
-    /// (<c>alert</c> by default, <c>change_watch</c> for a request a watch opened, which no alert ever joins). All additive and idempotent.
-    /// No GRANT: provisioning re-grants every <c>config</c> table. An older build ignores the new column and tables.
+    /// (<c>alert</c> by default, <c>change_watch</c> for a request a watch opened). Additive and idempotent. No GRANT: provisioning re-grants
+    /// every <c>config</c> table.
     /// </summary>
     public const string V207Sql = @"
 ALTER TABLE config.investigation_requests ADD COLUMN IF NOT EXISTS trigger_kind text NOT NULL DEFAULT 'alert';
@@ -298,18 +294,18 @@ CREATE INDEX IF NOT EXISTS idx_query_store_forced_plans_markers
     }
 
     /// <summary>
-    /// Records <paramref name="changes"/> for a server: the ones not recorded before open its watch or extend the open one, whose
-    /// window then ends <see cref="Window"/> after the latest change. Returns the watch id, or null when every change was already known.
-    /// One transaction under a per-server advisory lock.
+    /// Records <paramref name="changes"/> for a server: changes not recorded before open its watch or extend the open one, whose window
+    /// ends <see cref="Window"/> after the latest change. Returns the watch id, or null when every change was known. One transaction
+    /// under a per-server advisory lock.
     /// </summary>
     public async Task<Guid?> RecordChangesAsync(
         int serverId, string serverName, IReadOnlyList<ChangeWatchChange> changes, CancellationToken cancellationToken = default) =>
         (await RecordAsync(serverId, serverName, changes, cancellationToken)).WatchId;
 
     /// <summary>
-    /// <see cref="RecordChangesAsync"/> with the deferral spelled out. A change joins the server's open watch only when its time is at or before that
-    /// watch's window end (a watch whose window has ended is evaluated, never extended), and the window never runs past <see cref="MaxSpan"/> from the
-    /// watch's first change; a change that cannot join is deferred. A watch that is evaluating or closed no longer blocks a new one.
+    /// <see cref="RecordChangesAsync"/> with the deferral spelled out. A change joins the open watch only when its time is at or before the
+    /// watch's window end (an ended watch is evaluated, never extended), and the window never runs past <see cref="MaxSpan"/> from the
+    /// watch's first change. A change that cannot join is deferred. An evaluating or closed watch does not block a new one.
     /// </summary>
     public async Task<ChangeWatchRecordResult> RecordAsync(
         int serverId, string serverName, IReadOnlyList<ChangeWatchChange> changes, CancellationToken cancellationToken = default)
@@ -416,9 +412,9 @@ ON CONFLICT (server_id, change_key) DO NOTHING",
     }
 
     /// <summary>
-    /// #6234: the changes, oldest first, that a watch ending at <paramref name="windowEnds"/> takes in when they are recorded one at a time: a change joins
-    /// when it is at or before the window's end, and each one that joins moves the end to <see cref="Window"/> after it, never past <see cref="MaxSpan"/>
-    /// from the watch's first change. The first change that does not join, and every later one, is deferred.
+    /// #6234: the changes, oldest first, that a watch ending at <paramref name="windowEnds"/> takes in when recorded one at a time. A change
+    /// joins when at or before the window's end, and each join moves the end to <see cref="Window"/> after it, never past <see cref="MaxSpan"/>
+    /// from the first change. The first change that does not join, and every later one, is deferred.
     /// </summary>
     internal static List<ChangeWatchChange> Joining(IEnumerable<ChangeWatchChange> changes, DateTime windowEnds, DateTime firstChange)
     {
@@ -489,9 +485,8 @@ ON CONFLICT (server_id, source) DO UPDATE SET mark = greatest(config.change_watc
             new object?[] { Now(), Now() - StaleClaim }, 500, cancellationToken);
 
     /// <summary>
-    /// Takes a due watch for evaluation: one UPDATE from <c>open</c> to <c>evaluating</c> (or from an <c>evaluating</c> whose claim has gone stale), guarded
-    /// by the status it reads, with RETURNING. Null when another pass or instance holds it, so each watch is evaluated, and its request opened, by one.
-    /// Each claim counts one attempt (#6239 round 3, M2); the count is returned.
+    /// Takes a due watch for evaluation: one UPDATE from <c>open</c> (or a stale <c>evaluating</c>) to <c>evaluating</c>, guarded by the status
+    /// it reads. Null when another pass or instance holds it, so one evaluates each watch. Each claim counts one attempt (#6239), returned.
     /// </summary>
     public async Task<int?> ClaimAsync(Guid watchId, CancellationToken cancellationToken = default)
     {
@@ -506,10 +501,9 @@ RETURNING attempts", watchId, Now(), Now() - StaleClaim);
     }
 
     /// <summary>
-    /// #6239 round 3, M2: a claimed watch's evaluation, or its request open, failed. Below <see cref="MaxAttempts"/> attempts the watch stays claimed and is tried
-    /// again once the claim is stale (a transient error); at <see cref="MaxAttempts"/> it is closed as <see cref="StateFailed"/> with the error in its
-    /// <c>result_json</c>, so a permanent error (a read that always times out, a row that always throws) neither loops for ever nor stays in the table for ever.
-    /// True when this call closed it.
+    /// #6239: a claimed watch's evaluation or request open failed. Below <see cref="MaxAttempts"/> the watch stays claimed and is retried once
+    /// the claim is stale. At <see cref="MaxAttempts"/> it closes as <see cref="StateFailed"/> with the error in <c>result_json</c>, so a
+    /// permanent error neither loops nor stays for ever. True when this call closed it.
     /// </summary>
     public async Task<bool> FailAttemptAsync(Guid watchId, string error, CancellationToken cancellationToken = default)
     {
@@ -546,10 +540,9 @@ WHERE watch_id = $1 AND state = 'evaluating' AND attempts >= $4",
 
     /// <summary>
     /// #10246: the change window (#9485) that covered EVERY change of the watch, or null. A watch is judged an hour after its last change, so its
-    /// request opens after a window's tail even when the work it names was done inside the window, and the hold that looks only at the open time
-    /// misses it. Each change is tested the way <see cref="InvestigationChangeWindows.HeldWindowIdSql"/> tests an open time (the window covers
-    /// the change's server, <c>starts_at &lt; change_time &lt;= ends_at + tail</c>, not cleared before the change). When every change has a window, the
-    /// answer is the window of the newest change; one change outside every window, or a watch with no change, answers null.
+    /// request can open after a window's tail even when the work was done inside it, which a hold on the open time alone misses. Each change is
+    /// tested as <see cref="InvestigationChangeWindows.HeldWindowIdSql"/> tests an open time (<c>starts_at &lt; change_time &lt;= ends_at + tail</c>,
+    /// not cleared before the change). The answer is the window of the newest change when all have one, else null.
     /// </summary>
     public async Task<long?> WindowHoldingEveryChangeAsync(Guid watchId, CancellationToken cancellationToken = default)
     {
@@ -565,12 +558,10 @@ WHERE c.watch_id = $1", watchId);
 
     /// <summary>
     /// True when the watch has changes and every one is an agent's plan force or unforce made while it handled a change-watch request: an
-    /// <c>action_called</c> journal row of a <c>plan_force</c> or <c>plan_unforce</c> kind, by an agent, on a change-watch request of the change's server, whose
-    /// target is the change's database and plan (#6239 round 3, M1: matched by plan, not by time alone, so a person's change near an agent's unrelated one still
-    /// opens a request), up to <paramref name="reach"/> before the capture that saw the change (#6234: the forced-plans collector's capture gap limit on that
-    /// server, <c>the larger of 30 minutes and twice its frequency plus 5 minutes</c>, not a fixed 30 minutes: at a 60-minute frequency the capture that sees an agent's force comes up to an hour
-    /// after it, and a person's change is told apart from the agent's only if the window reaches the action). Such a watch is recorded and measured but opens no request, so an agent's fix
-    /// cannot start the next.
+    /// <c>action_called</c> journal row of kind <c>plan_force</c> or <c>plan_unforce</c>, on a change-watch request of the change's server,
+    /// targeting the change's database and plan (#6239: matched by plan, not by time alone), up to <paramref name="reach"/> before the capture
+    /// that saw the change (#6234: the forced-plans collector's capture gap, the larger of 30 minutes and twice its frequency plus 5 minutes, so
+    /// a person's change is told apart from the agent's). Such a watch is recorded and measured but opens no request.
     /// </summary>
     public async Task<bool> IsAgentOnlyAsync(Guid watchId, TimeSpan reach, CancellationToken cancellationToken = default)
     {
