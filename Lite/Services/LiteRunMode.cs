@@ -399,4 +399,7 @@ public sealed class HeadlessHandoffPrompts : IHandoffPrompts
 
     public void ShowMustCloseElevatedManually(string oldVersion) =>
         HeadlessUi.Skips($"the \"close the elevated instance\" notice (version {oldVersion} is running elevated; stop it, then start this one)");
+
+    public void ShowStillStarting(string oldVersion) =>
+        HeadlessUi.Skips($"the \"still starting\" notice (version {oldVersion} has not opened its upgrade listener; start this one again in a few seconds)");
 }

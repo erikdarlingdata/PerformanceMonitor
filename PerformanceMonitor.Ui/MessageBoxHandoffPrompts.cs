@@ -50,6 +50,14 @@ namespace PerformanceMonitor.Ui
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
 
+        public void ShowStillStarting(string oldVersion) =>
+            MessageBox.Show(
+                $"The running version ({oldVersion}) of {_appName} is still starting.\n\n" +
+                "Try again in a few seconds.",
+                $"{_appName} — Update",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+
         public void ShowMustCloseElevatedManually(string oldVersion) =>
             MessageBox.Show(
                 $"A previous version ({oldVersion}) of {_appName} is running with administrator " +

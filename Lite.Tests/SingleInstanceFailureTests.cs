@@ -21,6 +21,7 @@ public sealed class SingleInstanceFailureTests
         public bool ConfirmCloseAndContinue(string oldVersion, string newVersion) => false;
         public bool ConfirmRestartAsAdmin(string oldVersion) => false;
         public void ShowMustCloseElevatedManually(string oldVersion) { }
+        public void ShowStillStarting(string oldVersion) { }
         public Version? GetReleaseVersion(int pid) => null;
         public int? GetIntegrityLevel(int pid) => null;
         public int CurrentIntegrityLevel() => Win32ProcessInspector.IntegrityMedium;
@@ -204,6 +205,120 @@ public sealed class SingleInstanceFailureTests
         Assert.Equal(LiteStartupPlan.ExitInitFailed, code);
         Assert.Equal(dialogs, shown.Count);
         Assert.All(shown, text => Assert.Equal("the reason", text));
+    }
+}
+
+/// <summary>
+/// #12563: a Yes on the close prompt while the running older instance has not opened its upgrade listener yet. The new start
+/// does not kill it, says it is still starting, then surfaces it. A listener that exists takes the normal handoff.
+/// </summary>
+public sealed class SingleInstanceStillStartingTests
+{
+    private const int Session = 2;
+
+    private sealed class RecordingPrompts : IHandoffPrompts, IProcessInspector
+    {
+        public System.Collections.Generic.List<string> Events { get; } = new();
+
+        public bool ConfirmCloseAndContinue(string oldVersion, string newVersion)
+        {
+            Events.Add("confirm");
+            return true;
+        }
+
+        public bool ConfirmRestartAsAdmin(string oldVersion) => false;
+        public void ShowMustCloseElevatedManually(string oldVersion) { }
+        public void ShowStillStarting(string oldVersion) => Events.Add("still-starting");
+        public Version? GetReleaseVersion(int pid) => new Version(0, 0, 1);
+        public int? GetIntegrityLevel(int pid) => Win32ProcessInspector.IntegrityMedium;
+        public int CurrentIntegrityLevel() => Win32ProcessInspector.IntegrityMedium;
+        public bool CanElevateSameUser() => false;
+    }
+
+    /* The mutex is held by the running older instance: opened, not created, and free for the takeover to acquire once that
+       instance is gone. */
+    private static Mutex HeldByOlderInstance(string name, out bool createdNew)
+    {
+        createdNew = false;
+        return new Mutex(false, name);
+    }
+
+    private static Process StartPeer() =>
+        Process.Start(new ProcessStartInfo("ping", "-n 30 127.0.0.1")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+        })!;
+
+    private static SingleInstanceCoordinator Build(Process peer, RecordingPrompts prompts, string exitEventName, bool autoConfirm)
+    {
+        var unique = Guid.NewGuid().ToString("N");
+        return new SingleInstanceCoordinator(new SingleInstanceOptions
+        {
+            MutexName = $"SingleInstanceStillStartingTests_Mutex_{unique}",
+            ProcessName = peer.ProcessName,
+            ExitEventName = exitEventName,
+            SurfaceRunningInstance = () => prompts.Events.Add("surface"),
+            Prompts = prompts,
+            Inspector = prompts,
+            CreateMutex = HeldByOlderInstance,
+            AutoConfirm = autoConfirm,
+            CurrentSessionId = Session,
+            SessionIdOf = p => p.Id == peer.Id ? Session : null,
+        });
+    }
+
+    private static void KillQuietly(Process peer)
+    {
+        try { peer.Kill(); } catch (InvalidOperationException) { /* already exited */ }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderInstanceWithNoListener_IsNotKilled_TheUserIsToldItIsStillStarting_ThenItIsSurfaced(bool autoConfirm)
+    {
+        using var peer = StartPeer();
+        try
+        {
+            var prompts = new RecordingPrompts();
+            using var coordinator = Build(peer, prompts, "SingleInstanceStillStartingTests_Exit_" + Guid.NewGuid().ToString("N"), autoConfirm);
+
+            var owns = coordinator.TryBecomeOwner();
+
+            Assert.False(owns);
+            Assert.False(peer.HasExited);
+            Assert.Equal(
+                autoConfirm ? new[] { "still-starting", "surface" } : new[] { "confirm", "still-starting", "surface" },
+                prompts.Events);
+        }
+        finally
+        {
+            KillQuietly(peer);
+        }
+    }
+
+    [Fact]
+    public void AnOlderInstanceWithAListener_ExitsOnTheSignal_AndTheStillStartingMessageIsNeverRaised()
+    {
+        using var peer = StartPeer();
+        try
+        {
+            var prompts = new RecordingPrompts();
+            var eventName = "SingleInstanceStillStartingTests_Exit_" + Guid.NewGuid().ToString("N");
+            using var listener = new SingleInstanceSignal(eventName, () => KillQuietly(peer));
+            using var coordinator = Build(peer, prompts, eventName, autoConfirm: false);
+
+            var owns = coordinator.TryBecomeOwner();
+
+            Assert.True(owns);
+            Assert.Equal(new[] { "confirm" }, prompts.Events);
+        }
+        finally
+        {
+            KillQuietly(peer);
+        }
     }
 }
 

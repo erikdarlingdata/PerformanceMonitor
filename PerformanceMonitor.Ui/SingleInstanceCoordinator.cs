@@ -91,6 +91,9 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>Info-only: an elevated previous version must be closed from its tray icon.</summary>
         void ShowMustCloseElevatedManually(string oldVersion);
+
+        /// <summary>Info-only: the running version has not opened its upgrade listener yet (#12563), so it is not closed.</summary>
+        void ShowStillStarting(string oldVersion);
     }
 
     /// <summary>Per-app configuration for <see cref="SingleInstanceCoordinator"/>.</summary>
@@ -250,7 +253,7 @@ namespace PerformanceMonitor.Ui
                     case HandoffAction.TakeOver:
                         if (!_options.AutoConfirm && !_options.Prompts.ConfirmCloseAndContinue(oldText, newText))
                             return SurfaceAndExit();
-                        return TakeOverFrom(others) || SurfaceAndExit();
+                        return TakeOverFrom(others, oldText) || SurfaceAndExit();
 
                     case HandoffAction.IntegrityErrorWithRunas:
                         if (_options.Prompts.ConfirmRestartAsAdmin(oldText))
@@ -275,7 +278,7 @@ namespace PerformanceMonitor.Ui
             }
         }
 
-        private bool TakeOverFrom(List<Process> others)
+        private bool TakeOverFrom(List<Process> others, string oldText)
         {
             /* Ask the old instance(s) to shut down gracefully (it runs its real exit path: flush DuckDB,
                dispose tray, release the mutex). The shared exit event broadcasts to whoever is listening. */
@@ -288,7 +291,8 @@ namespace PerformanceMonitor.Ui
                 if (!delivered)
                 {
                     /* No listener existed → the old instance may be mid-startup (e.g. building the DuckDB
-                       schema). Killing then is riskier than a stale alert; bail to surface instead. */
+                       schema). Killing then is riskier than a stale alert; say so, then bail to surface (#12563). */
+                    _options.Prompts.ShowStillStarting(oldText);
                     return false;
                 }
 
