@@ -1012,31 +1012,22 @@ public sealed class OversizedPlanBacklogPins
 
            The sentinel earns its place beyond that invariant: below V121 the viewer's two stored-plan reads
            have no backlog to fall back to and the grids' presence flags read a column that does not exist. */
-        var viewer = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs");
+        Assert.Contains("table_name = 'oversized_plan_backlog'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        /* The probe asks the question, the caller reads the answer, the map has the parameter — three sites,
-           and a sentinel present at only some of them shifts every LATER ordinal onto the wrong column. The
-           two probe-site spellings are no longer end-anchored: `bool hasOversizedPlanBacklog = false)` and
-           `reader.GetBoolean(96));` each asserted this sentinel was the LAST one, which stopped being true
-           the moment V122 appended its own — a position within the signature, not its end, is what this
-           rung still owns. */
-        Assert.Contains("table_name = 'oversized_plan_backlog'", viewer, StringComparison.Ordinal);
-        Assert.Contains("bool hasOversizedPlanBacklog = false", viewer, StringComparison.Ordinal);
+        /* The sentinel's position is read from the parameter's name, so a sentinel appended above it moves nothing here.
+           A store that stopped at this rung has this sentinel and every one below it, and the map answers 121. The
+           same store without the sentinel answers 120, so the arm is not an unconditional return. */
+        var method = typeof(ViewerDataService)
+            .GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var parameters = method.GetParameters();
+        var ordinal = parameters.Single(p => p.Name == "hasOversizedPlanBacklog").Position;
 
-        /* Above V120's arm. Newest-first is the whole contract of that method; "the TOP arm" was V122's
-           claim to inherit, and PgAlertCountKnobRungTests holds it now. */
-        var v121 = viewer.IndexOf("if (hasOversizedPlanBacklog)", StringComparison.Ordinal);
-        var v120 = viewer.IndexOf("if (hasDeadlockRateBandKnobs)", StringComparison.Ordinal);
-        Assert.True(v121 >= 0, "the viewer has no V121 sentinel arm — a fully-migrated store would map to 120");
-        Assert.True(v120 >= 0, "the V120 arm is gone, so this pin is comparing against nothing");
-        Assert.True(v121 < v120, "the V121 arm sits below V120's, so a store at exactly this rung maps one rung low");
+        var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ordinal)).ToArray();
+        Assert.Equal(121, (int)method.Invoke(null, atThisRung)!);
 
-        /* The arm returns this rung's OWN number — the literal a demoted rung's test is allowed to carry
-           (its version, its probe ordinal, and the version its sentinel maps to). The `return
-           StorageVersion.SchemaVersion` spelling this pin used while V121 was the top rung is exactly the
-           claim that had to move: it stopped being satisfiable anywhere below the V122 arm the moment the
-           build's version bumped past this rung. */
-        Assert.Contains("return 121;", viewer[v121..], StringComparison.Ordinal);
+        var behind = (object[])atThisRung.Clone();
+        behind[ordinal] = false;
+        Assert.Equal(120, (int)method.Invoke(null, behind)!);
     }
 
     [Fact]
