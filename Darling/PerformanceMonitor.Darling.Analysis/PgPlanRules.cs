@@ -338,7 +338,7 @@ internal static class PgPlanRules
     }
 
     /* PGP07: a Seq Scan the Nested Loop runs once per outer row. Cost-only, so it also runs on a plan that was never analyzed. */
-    private static void InnerSeqScan(List<PgPlanNode> nodes, List<PgPlanFinding> findings, bool estimated)
+    private static void InnerSeqScan(List<PgPlanNode> nodes, List<PgPlanFinding> findings, bool estimatedPlan)
     {
         foreach (var node in nodes)
         {
@@ -349,7 +349,7 @@ internal static class PgPlanRules
 
             double loops;
             string basis;
-            if (!estimated && node.ActualLoops is { } measured)
+            if (!estimatedPlan && node.ActualLoops is { } measured)
             {
                 loops = measured;
                 basis = "measured";
@@ -366,7 +366,7 @@ internal static class PgPlanRules
             if (loops < InnerSeqScanMinLoops)
                 continue;
 
-            var time = estimated ? null : node.TotalTimeMs;
+            var time = estimatedPlan ? null : node.TotalTimeMs;
             var severity = time is { } t && t >= InnerSeqScanCriticalMs ? PlanWarningSeverity.Critical : PlanWarningSeverity.Warning;
             var timing = time is { } total ? $" for {N(total)} ms over every loop" : "";
             findings.Add(Finding(
