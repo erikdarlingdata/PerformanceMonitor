@@ -8,6 +8,7 @@
 //      Regressions) is as tall while its read is out as it is after the read answered with enough rows to fill its grid.
 //   3. A panel far above the view that never read (the lazy loader skips it) reads once the reader scrolls back up to it.
 //   4. On a revisit the header holds the height its band last drew, so the grid moves 2 px or less when a card with extra chips arrives (#12486).
+//   5. On a first visit the header holds the engine's usual room, so the grid moves 2 px or less when a SQL Server or a PostgreSQL card arrives (#12527).
 //
 // UI_SMOKE_CHANNEL picks the browser (default chrome). UI_LAYOUT_ROOT overrides the wwwroot folder (to compare against another checkout).
 import http from "node:http";
@@ -169,6 +170,51 @@ const browser = await chromium.launch({ channel, headless: true });
   check(Math.abs(before - after) <= 2, `revisit: grid offset before ${before} and after ${after} a card with extra chips`);
   await page.close();
   stub.close();
+}
+
+/* 5. A first visit holds the engine's usual room (#12527). Nothing is stored for the server, and each card carries the one extra chip its engine
+   usually draws. The SQL Server visit is a cold link. The PostgreSQL one starts on the fleet page, whose roll-up names the engine, as a click on the
+   sidebar does. */
+{
+  const firstVisits = [
+    {
+      engine: "SQL Server",
+      cardExtra: { database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "never", age_seconds: 1, text: "Sales checkdb has never run on this server, Sales full backup is overdue" }] },
+    },
+    {
+      engine: "PostgreSQL",
+      fromFleet: true,
+      cardExtra: {
+        is_postgres: true, engine_description: "PostgreSQL", total_cpu_percent: null, other_process_cpu_percent: null, total_threads: null, has_memory_pressure: null, memory_mb: null,
+        blocking_measured: true, blocking_captures: 60, pg_connections: 42, pg_max_connections: 100, pg_connection_percent: 42, pg_uptime_seconds: 90000,
+        pg_pending_restart_count: 2, pg_pending_restart_advisory: "Restart the server to apply shared_buffers and max_connections. Both were changed in the configuration file since the last start.",
+      },
+    },
+  ];
+  for (const { engine, fromFleet, cardExtra } of firstVisits) {
+    const stub = await startStub({ holdCard: !fromFleet, cardExtra });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const cardIn = () => page.waitForFunction(() => document.querySelector(".server-why .pending") === null && document.querySelector(".server-why .metric-bands") !== null, null, { timeout: 10000 });
+    const measure = () => page.evaluate(() => ({ grid: document.querySelector(".panel-grid").getBoundingClientRect().top, band: document.querySelector(".server-why").getBoundingClientRect().height }));
+    if (fromFleet) {
+      await page.goto(stub.url.replace(/#.*/, "#/fleet"));
+      await page.waitForSelector('a[href="#/server/SQL1"]', { state: "attached", timeout: 10000 });
+      stub.holdCardAgain();
+      await page.evaluate(() => { location.hash = "#/server/SQL1"; });
+    } else {
+      await page.goto(stub.url);
+    }
+    await page.waitForSelector(".server-why .pending", { state: "attached", timeout: 10000 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const before = await measure();
+    stub.releaseCard();
+    await cardIn();
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const after = await measure();
+    check(Math.abs(before.grid - after.grid) <= 2, `first visit, ${engine}: grid offset before ${before.grid} and after ${after.grid} the card (header ${before.band} and ${after.band} px)`);
+    await page.close();
+    stub.close();
+  }
 }
 
 await browser.close();

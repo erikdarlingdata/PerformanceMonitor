@@ -360,9 +360,12 @@ export function renderServer(main, server, tabId, opts) {
      named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band.
      The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
-  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server))]);
+  /* #12527: with no remembered height the placeholder holds the engine's usual extra chip too, and an engine nothing has named holds SQL Server's. */
+  const height = rememberedHeaderHeight(server);
+  const pendingEngine = height === null ? knownEngine || "sqlserver" : knownEngine;
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(pendingEngine, isRememberedReason(server), height === null)]);
   /* #12486: a tile detail that wraps makes the band taller than its tile count, so the slot's minimum is the height the server's last band drew. */
-  if (!lastCard.has(server)) holdHeaderHeight(whySlot, rememberedHeaderHeight(server));
+  if (!lastCard.has(server)) holdHeaderHeight(whySlot, height);
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -876,6 +879,12 @@ function unknownServerText(name, found) {
   const names = found.matches.slice(0, 5).map((c) => c.display_name || c.server_name);
   const more = found.matches.length > names.length ? " and " + (found.matches.length - names.length) + " more" : "";
   return "\"" + name + "\" matches " + found.matches.length + " monitored servers (" + names.join(", ") + more + "). Open one from the sidebar or the Fleet page.";
+}
+
+/** #12527: notes which of a fleet roll-up's servers are PostgreSQL, so a first visit from the sidebar or the fleet page holds that engine's
+ *  header room before the server's own card is in. */
+export function noteFleetEngines(cards) {
+  for (const card of cards || []) rememberEngine(cardRouteName(card), isPostgresTarget(card));
 }
 
 /* The server header's title, status dot, band badge, engine badge and the WHY beneath them, all from the card above.
