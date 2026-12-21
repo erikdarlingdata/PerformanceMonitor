@@ -23,27 +23,18 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The web dashboard's agent setup writes (#6264): the agent channel of a notification route (level, requests per hour and per day, lease and
-/// expiry minutes), the route's match, scope, enabled flag, resolution override and fallback, its deletion, and the environment profiles. The web
-/// stands level with the desktop Viewer here, and it shares the Viewer's code, not a copy: a route is saved and deleted by
-/// <see cref="NotificationRouteWriter"/> (the validation, the fallback check, the one transaction) and a profile by
-/// <see cref="InvestigationRequestStore.SaveProfileAsync"/> (the rules, the write and the <c>profile_saved</c> / <c>profile_removed</c> journal row).
-/// A person's change to a route's agent level, limits, scope or match writes a <c>route_agent_changed</c> journal row (before and after, the
-/// store's time), the same row the Viewer's save writes; the write is also logged with the seat that made it.
-/// <para>Who may write (#6274): only a signed-in admin (<see cref="Hosting.DarlingWebSeat.IsSignedInAdmin"/>). A dashboard with no sign-in
-/// registers no seat, and a request with no seat reads as the reads-only seat; it is refused 403 with
-/// <see cref="DarlingWebEndpoints.InvestigationWriteSignInMessage"/> and nothing is written. The routes in <see cref="DarlingWebEndpoints"/> are also born gated by the host's method
-/// gate (a read-only seat is refused every unsafe method), and the store decides the rest: a login with no write grant gets SQLSTATE 42501,
-/// answered 403 with a fixed sentence. The agent's token is the MCP listener's credential and is not a web credential, so it reaches none of
-/// these routes.</para>
-/// <para>No lost updates (#6274): an edit carries <c>expected_modified_at</c>, the route's <c>modified_at_utc</c> the page read. A route saved or
-/// removed by anyone since is refused 409 with <see cref="NotificationRouteWriter.ConflictText"/> and nothing is written.</para>
-/// <para>Destinations (the same fields the MCP route tools take, sealed by the same code): <c>teams_webhook_url</c>, <c>slack_webhook_url</c>,
-/// <c>generic_webhook_url</c> (absolute http or https URLs), <c>pagerduty_routing_key</c> and <c>email_recipients</c> (comma separated plain
-/// addresses). A webhook URL or key is sealed for the route (<see cref="DarlingMcpAlertTools.RouteSealer"/>, then
-/// <see cref="NotificationRouteWriter.SaveAsync"/>) and never answered: the page learns only whether each is saved, from the route read's
-/// <c>configured_channels</c>. A field left out, null or blank keeps what the route has; <c>-</c> removes it. A refused value is named by its
-/// field and never echoed.</para>
+/// The web agent setup writes (#6264): a notification route's agent channel, match, scope, enabled flag, resolution override,
+/// fallback and deletion, and the environment profiles. Routes save through <see cref="NotificationRouteWriter"/> and profiles
+/// through <see cref="InvestigationRequestStore.SaveProfileAsync"/>, the Viewer's own code.
+/// A change to a route's agent level, limits, scope or match writes a <c>route_agent_changed</c> journal row, as the Viewer does.
+/// <para>Only a signed-in admin (<see cref="Hosting.DarlingWebSeat.IsSignedInAdmin"/>) may write (#6274). Anyone else is refused 403
+/// with <see cref="DarlingWebEndpoints.InvestigationWriteSignInMessage"/>. A login with no write grant gets SQLSTATE 42501, answered
+/// 403 with a fixed sentence. The agent's token is not a web credential.</para>
+/// <para>An edit carries <c>expected_modified_at</c>. A route changed since is refused 409 with
+/// <see cref="NotificationRouteWriter.ConflictText"/> (#6274).</para>
+/// <para>Destination webhook URLs and the routing key are sealed (<see cref="DarlingMcpAlertTools.RouteSealer"/>, then
+/// <see cref="NotificationRouteWriter.SaveAsync"/>) and never answered, the page sees only <c>configured_channels</c>. A field left
+/// out, null or blank keeps the route's value, <c>-</c> removes it. A refused value is named by field and never echoed.</para>
 /// </summary>
 internal static class DarlingWebAgentSetup
 {

@@ -22,15 +22,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The threshold-overrides grid's routes (#5916 part 4), mapped in <see cref="DarlingWebEndpoints"/> (the statement census allows no other mapper file): <c>GET /api/threshold-overrides</c> lists every override with its server,
-/// the global value it replaces and who set it, and <c>PUT /api/threshold-overrides</c> sets or clears one. The write is the
-/// <c>set_alert_threshold_override</c> tool's own body (<see cref="DarlingMcpThresholdOverrideTools.SetAsync"/>) run on the writes
-/// arm, so the key registry, the bounds, the database scope and the store statement are the tool's, not a second copy. It answers as
-/// the pending-note decisions do (#5903): <c>application/json</c> required, born gated by the host's write gate (a read-only seat
-/// is refused every unsafe method), and 403 with <see cref="RefusedMessage"/> when the store login holds no write grant on the table
-/// (the <c>viewer</c> role of a managed or compose store, or a bring-your-own login that is not an admin one), 400 for a refused key,
-/// value or server, a fixed-sentence 500 for any other store failure. The change is stamped with the seat's
-/// <see cref="DarlingWebSeat.EditorPrincipal"/> as every web write is.
+/// The threshold-overrides routes (#5916 part 4), mapped in <see cref="DarlingWebEndpoints"/> (the statement census allows no other mapper
+/// file): <c>GET /api/threshold-overrides</c> lists every override and <c>PUT</c> sets or clears one. The write is
+/// <see cref="DarlingMcpThresholdOverrideTools.SetAsync"/> on the writes arm, so the key registry, bounds, database scope and statement are
+/// the tool's. As for the note decisions (#5903): <c>application/json</c> required, gated by the host's write gate, 403 with
+/// <see cref="RefusedMessage"/> when the store login holds no write grant (the <c>viewer</c> role, or a brought non-admin login), 400 for a
+/// refused key, value or server, a fixed-sentence 500 otherwise. The change is stamped with <see cref="DarlingWebSeat.EditorPrincipal"/>.
 /// </summary>
 internal static class DarlingWebThresholdOverrides
 {
@@ -120,9 +117,8 @@ internal static class DarlingWebThresholdOverrides
     }
 
     /// <summary>
-    /// One write: the tool's writes-arm body, its answer mapped to an HTTP status. The tool answers <c>precondition</c> when the
-    /// store login has no write grant (checked before any statement) or the store refuses for privilege (SQLSTATE 42501): both
-    /// are this route's 403. <c>refused</c> is a key, value, database or <c>set_by</c> the tool will not write: 400.
+    /// One write: the tool's writes-arm body with its answer mapped to a status. <c>precondition</c> (no write grant, checked before any
+    /// statement, or SQLSTATE 42501) is this route's 403. <c>refused</c> (a key, value, database or <c>set_by</c> the tool will not write) is 400.
     /// </summary>
     internal static async Task<(int Status, JsonNode Body)> ChangeAsync(
         NpgsqlDataSource postgres, ILogger logger, JsonObject body, string editor, CancellationToken ct, bool managedStore = false, bool adminWritesOff = false)

@@ -34,59 +34,33 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The web dashboard's HTTP API surface (#1562). <see cref="DarlingWebHostService"/> owns the host, the
-/// pipeline order, and the auth gate; this class owns the ROUTES. The two are split so the host (Builder 1's
-/// foundation) and the endpoints (Builder 2) evolve independently against the stable <see cref="MapAll"/> seam.
-///
-/// <para><b>The read surface.</b> <c>GET /api/read/{tool_name}</c> is 1:1 with the READ-ONLY MCP tool catalog:
-/// each endpoint calls the SAME public static tool method the MCP server exposes (the <c>[McpServerTool]</c>
-/// attributes are inert — the tool bodies are plain statics), so there is ZERO SQL / projection drift between the
-/// two surfaces. Query-string values bind to the tool's parameters (<c>server</c>/<c>server_name</c>,
-/// <c>hours</c>/<c>hours_back</c>, <c>as_of</c>, <c>top</c>, <c>limit</c>, ...); missing optional parameters fall back to the
-/// method's own defaults. The excluded tools are the ones that are not read-only-over-the-store:
-/// <c>analyze_server</c> (a live monitored-server touch), <c>mute_analysis_finding</c> (a write), and the
-/// <c>analyze_*_plan</c> compute family (phase 2). A reflection test pins the endpoint set == the tool catalog
-/// minus exactly those exclusions, so a future tool cannot be silently missed.</para>
-///
-/// <para><b>Response mapping.</b> The tools always return a string: a serialized JSON object/array for data (and
-/// for the <c>{"status", ...}</c> miss envelope), the <c>{"status":"error", ...}</c> envelope
-/// <c>McpHelpers.FormatError</c> builds when the body's try/catch caught an exception (#3653 Q11 — before that
-/// ruling the caught exception was a bare <c>"Error during ..."</c> string), the <c>{"status":"invalid", ...}</c>
-/// envelope <c>McpHelpers.Refusal</c> builds when the tool refuses the request as given (#3739 — before that
-/// ruling a refusal was the validator's bare sentence), or, rarely now, a bare string. The error envelope maps
-/// to 500; the refusal envelope maps to 400 and is passed through AS the body (<c>application/json</c>), the
-/// shape the mute-rule write routes have always given <c>invalid</c>; any other leading <c>{</c> or <c>[</c>
-/// passes through verbatim as <c>application/json</c> (200); any bare (non-JSON) string maps to 400. The two
-/// error arms answer <c>{"error": "..."}</c> with the SENTENCE — the envelope's <c>message</c>, not the
-/// envelope — so the web surface keeps the one error body it has always had and a web client that reads
-/// <c>.error</c> is not handed JSON inside a string. The mapping is where the PostgreSQL tools' failures, which
-/// were already the envelope and therefore passed through as 200, became the 500 they always were, and where
-/// nine PostgreSQL refusals that borrowed the <c>error</c> word — and so answered 500 for a bad <c>limit</c>
-/// between #3719 and #3739 — became the 400 they always deserved.</para>
-///
-/// <para><b>The pre-banded fleet.</b> <c>GET /api/fleet</c> and the <c>get_fleet_overview</c> MCP tool both read
-/// through <see cref="DarlingFleetReader"/> — the enriched per-server cards and the cross-server rollup, banded
-/// once by the shared <c>ServerHealthClassifier</c>. <c>GET /api/ag</c> and <c>get_ag_health</c> pair the same way
-/// over <see cref="DarlingAgReader"/> for the Availability Group topology (#991).</para>
+/// The web dashboard's HTTP API surface (#1562). <see cref="DarlingWebHostService"/> owns the host, pipeline order and auth gate, this
+/// class owns the routes, joined at the <see cref="MapAll"/> seam.
+/// <para><c>GET /api/read/{tool_name}</c> is 1:1 with the read-only MCP tool catalog. Each endpoint calls the same public static tool
+/// method the MCP server exposes (the <c>[McpServerTool]</c> attributes are inert), so SQL and projection cannot drift. Query values bind
+/// to the tool's parameters and a missing optional one takes the method's default. Excluded are the tools that are not read-only over
+/// the store: <c>analyze_server</c> (a live server touch), <c>mute_analysis_finding</c> (a write) and the <c>analyze_*_plan</c> family. A
+/// reflection test pins the endpoint set to the tool catalog minus those exclusions.</para>
+/// <para>Tools return a string. A serialized object or array passes through as <c>application/json</c> (200). The
+/// <c>{"status":"error", ...}</c> envelope <c>McpHelpers.FormatError</c> builds on a caught exception (#3653) maps to 500. The
+/// <c>{"status":"invalid", ...}</c> envelope <c>McpHelpers.Refusal</c> builds when a tool refuses the request (#3739) maps to 400 and is
+/// the body. Any bare string maps to 400. The two error arms answer <c>{"error": "..."}</c> with the envelope's <c>message</c>, so a client
+/// that reads <c>.error</c> is not handed JSON inside a string.</para>
+/// <para><c>GET /api/fleet</c> and <c>get_fleet_overview</c> both read through <see cref="DarlingFleetReader"/>, banded once by
+/// <c>ServerHealthClassifier</c>. <c>GET /api/ag</c> and <c>get_ag_health</c> pair the same way over <see cref="DarlingAgReader"/> (#991).</para>
 /// </summary>
 public static partial class DarlingWebEndpoints
 {
-    /// <summary>#4442, test-only: one extra <c>/api/read/*</c> dispatch entry a test can register so a
-    /// real <see cref="PostgresException"/> with SqlState 57014 travels through the SAME dispatch loop
-    /// every other route uses, rather than a hand-called <c>Record</c> standing in for the wiring. <c>internal</c>
-    /// and set ONLY from <c>Darling.Tests</c> (grep proves no production caller ever assigns it); null in every
-    /// production run, so <see cref="BuildReadDispatch"/> adds nothing extra unless a test opted in.
-    /// #4782: held per async flow, not process-wide. Only the async flow that set the entry (and what that flow
-    /// starts or awaits) sees it, so a test class running at the same time in another flow builds its own
-    /// dispatch without the extra route. A plain static was seen by all of them, and a test that compares the
-    /// dispatch keys with the Custom Views catalog failed on the route it did not expect.</summary>
+    /// <summary>#4442, test-only: one extra <c>/api/read/*</c> dispatch entry a test registers so a real <see cref="PostgresException"/>
+    /// with SqlState 57014 travels through the same dispatch loop as every other route. Set only from <c>Darling.Tests</c>, null in
+    /// production. #4782: held per async flow, because a plain static was seen by a concurrent test class, whose comparison of the
+    /// dispatch keys with the Custom Views catalog then failed on the extra route.</summary>
     private static readonly AsyncLocal<(string Name, ReadToolHandler Handler)?> s_testOnlyExtraDispatchEntry = new();
 
-    /// <summary>#7855, test-only: the statement sweep's budget for the <c>/api/read/*</c> bodies a <see cref="MapAll"/> call maps,
-    /// the seam <see cref="ToHttpResult"/> already has (#6341). A test that compares a route's body with its tool's and is not
-    /// about the filter hands in a budget over a fixed judge, so a CPU-starved run cannot spend the real judge's wall-clock budget
-    /// and make the sweep withhold values from a body that still answers 200. Read once when <see cref="MapAll"/> runs, held per
-    /// async flow like <see cref="s_testOnlyExtraDispatchEntry"/>; null in every production run, which keeps the shared judge's own budget.</summary>
+    /// <summary>#7855, test-only: the statement sweep's budget for the <c>/api/read/*</c> bodies a <see cref="MapAll"/> call maps (the
+    /// <see cref="ToHttpResult"/> seam, #6341). A test comparing a route's body with its tool's hands in a budget over a fixed judge, so a
+    /// CPU-starved run cannot exhaust the real judge's wall-clock budget and withhold values from a 200 body. Read once when
+    /// <see cref="MapAll"/> runs, held per async flow like <see cref="s_testOnlyExtraDispatchEntry"/>, null in production.</summary>
     internal static readonly AsyncLocal<SensitiveStatements.JudgeBudget?> TestOnlyReadSweepBudget = new();
 
     /// <summary>The test-only extra dispatch entry (#4442, #4782). Reads and writes the current async flow's
@@ -110,28 +84,16 @@ public static partial class DarlingWebEndpoints
         "get_alert_badge_summary",
     };
 
-    /// <summary>The tool names deliberately absent from the <c>/api/read/*</c> 1:1 read surface. <c>analyze_server</c>
-    /// makes a live monitored-server connection; <c>mute_analysis_finding</c> and <c>unmute_analysis_finding</c> (#6383) write; the <c>analyze_*_plan</c> family
-    /// is the compute-heavy plan-analysis phase-2 work; the Custom Views tools (#1599) are served by their OWN
-    /// richer web endpoints (<c>/api/views</c> CRUD + <c>/api/compose/run</c> + the <c>/api/catalog</c> compose
-    /// vocabulary that <c>describe_custom_view_catalog</c> mirrors), not a <c>/api/read/{tool}</c> query-string mirror;
-    /// the four mute-rule write verbs (<c>create_mute_rule</c> / <c>update_mute_rule</c> / <c>delete_mute_rule</c> /
-    /// <c>set_mute_rule_enabled</c>) are the Custom Views disposition since #3450 — served by their OWN dedicated
-    /// endpoints (<c>/api/mute-rules</c>, see <see cref="MapMuteRules"/>), never a query-string mirror of a write;
-    /// <c>update_alert_settings</c> WRITEs the alert config with no web surface at all, as do the two notification-route
-    /// writes (<c>set_notification_route_enabled</c> / <c>delete_notification_route</c>, #3598 — routes are authored in
-    /// the Viewer's Settings window, and the web host's <c>viewer</c> role holds no write on the routes table), and the server-onboarding tools
-    /// (<c>add_servers</c> / <c>remove_server</c>) WRITE the
-    /// monitored-server registry, so — like <c>mute_analysis_finding</c> — they have no read endpoint. The
-    /// custom-alert-rule tools (#3285) are the same disposition as the Custom Views tools: <c>create</c> /
-    /// <c>update</c> / <c>delete</c> write <c>config.custom_alert_rules</c> and <c>get</c> / <c>list</c> /
-    /// <c>validate_custom_alert_rule</c> read/validate against the compose catalog, none a <c>/api/read/{tool}</c>
-    /// mirror. <c>get_tool_guide</c> (#3898) reads no data at all: it serves the MCP tools' own reading guides out of
-    /// the registration-time catalog only the MCP host builds, so a web read of it has nothing to mirror.
-    /// <c>wait_for_investigation_requests</c> (#5822) is an agent's long poll: it holds the call up to 25 seconds waiting
-    /// for a request to open, which is no page read, and the web page reads the requests through
-    /// <c>list_investigation_requests</c>. <c>backtest_custom_alert_rule</c> (#5911) replays a rule over up to 7 days of
-    /// history in up to 2,880 queries and 60 seconds, which is no page read: it is served over MCP only.</summary>
+    /// <summary>The tool names deliberately absent from the <c>/api/read/*</c> 1:1 read surface. <c>analyze_server</c> connects live to a
+    /// monitored server. <c>mute_analysis_finding</c> and <c>unmute_analysis_finding</c> (#6383) write. The <c>analyze_*_plan</c> family is
+    /// compute-heavy. The Custom Views tools (#1599) and the custom-alert-rule tools (#3285) are served by their own endpoints
+    /// (<c>/api/views</c>, <c>/api/compose/run</c>, <c>/api/catalog</c>, <see cref="MapCustomAlerts"/>). The four mute-rule verbs (#3450)
+    /// have <see cref="MapMuteRules"/>. <c>update_alert_settings</c> and the two notification-route writes (#3598) have no web surface
+    /// because the web host's <c>viewer</c> role holds no write on those tables. <c>add_servers</c> and <c>remove_server</c> write the
+    /// registry. <c>get_tool_guide</c> (#3898) reads no data, it serves a catalog only the MCP host builds.
+    /// <c>wait_for_investigation_requests</c> (#5822) is an agent's long poll of up to 25 seconds, and the page uses
+    /// <c>list_investigation_requests</c>. <c>backtest_custom_alert_rule</c> (#5911) replays up to 7 days in up to 2,880 queries and 60
+    /// seconds, so it is MCP only.</summary>
     public static readonly IReadOnlySet<string> ExcludedToolNames = new HashSet<string>(StringComparer.Ordinal)
     {
         "analyze_server",
@@ -354,14 +316,10 @@ public static partial class DarlingWebEndpoints
     };
 
     /// <summary>
-    /// #4203: every read-only tool NOT yet converted to observe cancellation all the way to Npgsql — the
-    /// ratchet <c>WebReadCancellationPinTests</c> holds in both directions.
-    /// A name here may only be
-    /// REMOVED, on the PR that finishes threading its <see cref="ReadToolHandler"/> entry AND its
-    /// <c>[McpServerTool]</c> method's own <c>CancellationToken</c> parameter down to every store call — never
-    /// added, because every tool on the <c>/api/read/*</c> surface is in scope for the same fix and none is
-    /// meant to stay uncancellable. The list is now empty: every tool on the <c>/api/read/*</c> surface has been
-    /// converted, and #4203 is closed.
+    /// #4203: every read-only tool not yet converted to observe cancellation down to Npgsql, the ratchet
+    /// <c>WebReadCancellationPinTests</c> holds in both directions. A name may only be removed, on the PR that threads its
+    /// <see cref="ReadToolHandler"/> entry and its <c>[McpServerTool]</c> method's <c>CancellationToken</c> to every store call. It is
+    /// empty and stays so.
     /// </summary>
 internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -371,22 +329,19 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
     private const int DefaultFleetHours = 1;
 
     /// <summary>
-    /// What <c>GET /api/ping</c> answers, as an object rather than a literal (#2953). <c>HttpStatus</c> is not
-    /// serialized — it is the same verdict expressed in the one field a load balancer or uptime check reads
-    /// without parsing a body.
+    /// What <c>GET /api/ping</c> answers (#2953). <c>HttpStatus</c> is not serialized, it is the same verdict in the one field a load
+    /// balancer or uptime check reads without parsing a body.
     /// </summary>
     /// <param name="HttpStatus">200 while nothing is known to be wrong with collection, 503 once something is.</param>
     /// <param name="Status">The machine-readable state: <c>ok</c>, <c>starting</c>, <c>degraded</c> or <c>stopped</c>.</param>
-    /// <param name="Collecting">The same answer as one bit, for a check that wants no string comparison at all.</param>
-    /// <param name="Step">Which startup step failed (<c>configuration</c>, <c>managed_store</c>, <c>store</c>); omitted otherwise.</param>
-    /// <param name="Attempt">The retry in flight and the cap it counts against; both omitted outside <c>degraded</c>.</param>
-    /// <param name="Attempts">The attempt cap the retry budget allows; omitted once the fast budget is spent
-    /// and the service is retrying every 60 seconds with no cap (#4508), rather than showing a spent cap as if
-    /// it still bounded anything.</param>
-    /// <param name="Detail">The failure message, as the service's own log line reports it; omitted when there is none.</param>
-    /// <param name="SinceUtc">When this state began — collection start, or when the failure was last observed.</param>
-    /// <param name="Sustained">True once the step has spent its 120 s fast budget and retries with no cap (#4508); omitted otherwise.</param>
-    /// <param name="RetryEverySeconds">The sustained retry interval, <c>StartupFailureTriage.SustainedRetryDelay</c>; omitted outside that state.</param>
+    /// <param name="Collecting">The same answer as one bit.</param>
+    /// <param name="Step">Which startup step failed (<c>configuration</c>, <c>managed_store</c>, <c>store</c>), else omitted.</param>
+    /// <param name="Attempt">The retry in flight and the cap it counts against, both omitted outside <c>degraded</c>.</param>
+    /// <param name="Attempts">The attempt cap, omitted once the fast budget is spent and the service retries every 60 seconds with no cap (#4508).</param>
+    /// <param name="Detail">The failure message, as the service's own log line reports it, else omitted.</param>
+    /// <param name="SinceUtc">When this state began, collection start or the last observed failure.</param>
+    /// <param name="Sustained">True once the step has spent its 120 s fast budget and retries with no cap (#4508), else omitted.</param>
+    /// <param name="RetryEverySeconds">The sustained retry interval, <c>StartupFailureTriage.SustainedRetryDelay</c>, else omitted.</param>
     internal sealed record PingReport(
         [property: JsonIgnore] int HttpStatus,
         [property: JsonPropertyName("status")] string Status,
@@ -409,39 +364,19 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
     };
 
     /// <summary>
-    /// Turns the collector's published verdict into the ping response (#2953). Pure over the snapshot so the
-    /// whole four-state table is unit-pinned without a server or a store, exactly as
-    /// <c>DarlingWebHostService.DecideWebAction</c> pins the supervisor's.
-    ///
-    /// <para><b>The four states, and how an external monitor tells them apart.</b> The status CODE separates
-    /// "collection is not a known problem" from "collection is not running", because that is the only field a
-    /// load balancer or an uptime check reads without parsing JSON; the <c>status</c> string then separates the
-    /// four:</para>
+    /// Turns the collector's published verdict into the ping response (#2953). Pure over the snapshot so the four states are unit-pinned.
+    /// The status code separates "not a known problem" from "not running" because a load balancer reads only that.
     /// <list type="bullet">
-    /// <item><description><b>200 <c>ok</c></b> — the collection loop started. Byte-compatible with what this
-    /// route always answered for the healthy case, so an existing check that asserts <c>status: ok</c> keeps
-    /// passing and only stops passing when something is genuinely wrong.</description></item>
-    /// <item><description><b>200 <c>starting</c></b> — the worker has not reached a verdict yet. 200 rather than
-    /// 503 deliberately: this is the ordinary state for the first seconds of every service start, and a check
-    /// that alarmed here would alarm on every restart. It is bounded — the worker publishes one of the other
-    /// three, and a terminal stand-down publishes <c>stopped</c> before it returns, so this cannot be where a
-    /// dead collector comes to rest.</description></item>
-    /// <item><description><b>503 <c>degraded</c></b> — a collection-blocking startup step failed transiently and
-    /// is being retried. 503 because collection is not happening; self-clearing because the failure was
-    /// classified retryable, so within <c>StartupFailureTriage.RetryBudget</c> this becomes <c>ok</c> or
-    /// <c>stopped</c>.</description></item>
-    /// <item><description><b>503 <c>stopped</c></b> — a collection-blocking startup step failed terminally.
-    /// Collection does not start for the life of this process; <c>detail</c> carries what the critical log line
-    /// says, and the fix is to correct that and restart. This is the state the whole issue is about: it used to
-    /// answer <c>200 ok</c>.</description></item>
+    /// <item><description><b>200 <c>ok</c></b>: the collection loop started, byte-compatible with the old healthy answer.</description></item>
+    /// <item><description><b>200 <c>starting</c></b>: no verdict yet. 200 so a check does not alarm on every restart. The worker always
+    /// publishes one of the other three, and a stand-down publishes <c>stopped</c> first.</description></item>
+    /// <item><description><b>503 <c>degraded</c></b>: a collection-blocking startup step failed transiently and is retried, becoming
+    /// <c>ok</c> or <c>stopped</c> within <c>StartupFailureTriage.RetryBudget</c>.</description></item>
+    /// <item><description><b>503 <c>stopped</c></b>: a startup step failed terminally, collection does not start for the life of this
+    /// process, and <c>detail</c> carries the critical log line. This used to answer <c>200 ok</c>.</description></item>
     /// </list>
-    ///
-    /// <para><b>Why 503 and not 200-with-a-body.</b> The reporting failure is that automation was told the
-    /// service was fine — and automation reads the code. A body-only signal would leave every existing uptime
-    /// check exactly as wrong as it is now. The cost is that a load balancer health-checking this route pulls
-    /// the host from rotation during a store outage, which is the correct verdict for an API whose data all
-    /// comes from that store; the dashboard's static surface and its other routes are untouched, so a human can
-    /// still open the UI directly and read the reason out of this body.</para>
+    /// A body-only signal would leave uptime checks reading the code as fine. A load balancer pulls the host during a store outage, the
+    /// right verdict for an API whose data comes from that store, and the UI stays reachable to read the reason.
     /// </summary>
     internal static PingReport DescribePing(CollectorRuntimeState.Snapshot? snapshot)
     {
@@ -488,18 +423,13 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
         };
 
     /// <summary>
-    /// Maps the web dashboard's HTTP endpoints onto <paramref name="app"/>, reading from <paramref name="postgres"/>
-    /// (the VIEWER-role store pool). Called ONCE from the web host's pipeline, after the auth middleware and before
-    /// the static files. Every route lives under <c>/api/*</c> so the SPA's static surface never collides.
-    ///
-    /// <para><paramref name="logger"/> is the HOST SERVICE's logger — the seat every log-and-degrade route below
-    /// writes through. Deliberately NOT <c>app.Logger</c>: the host clears the dashboard app's logging providers
-    /// (both halves of that decision are stated at its ClearProviders site), so the app's own factory writes
-    /// nowhere, and a degradation line logged through it would vanish.</para>
-    ///
-    /// <para><paramref name="baselineCache"/> is the process's shared baseline tier (#3941) — the one the worker's passes
-    /// and the MCP host's analysis fill — so compare_analysis' banding here reads a series the store was already asked
-    /// for this analysis hour from memory. Null keeps the analysis service's baselines private to it.</para>
+    /// Maps the web dashboard's HTTP endpoints onto <paramref name="app"/>, reading from <paramref name="postgres"/> (the viewer-role
+    /// store pool). Called once from the web host's pipeline, after the auth middleware and before the static files. Every route is under
+    /// <c>/api/*</c>.
+    /// <para><paramref name="logger"/> is the host service's logger, not <c>app.Logger</c>: the host clears the app's logging providers,
+    /// so a degradation line logged through it would vanish.</para>
+    /// <para><paramref name="baselineCache"/> is the shared baseline tier (#3941) the worker's passes and the MCP host's analysis fill, so
+    /// compare_analysis reads this hour's series from memory. Null keeps the baselines private to the analysis service.</para>
     /// </summary>
     internal static void MapAll(WebApplication app, NpgsqlDataSource postgres, CollectorRuntimeState collector, ILogger logger, BaselineCache? baselineCache = null, PostgresConfig? postgresConfig = null, ReadLatencyAccumulator? readLatency = null, PerformanceMonitor.PlanAnalysis.AnalyzerConfig? analyzerConfig = null, MonitoredServerRegistryState? registryState = null, SlowReadLog? slowReads = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, McpDataDetail dataDetail = McpDataDetail.MetadataOnly, IPseudonymKeySource? pseudonymKeys = null, InvestigationExportGate? investigationExportGate = null, IPasswordKeyRing? passwordKeys = null, WebAdminArm? adminArm = null, bool allowWindowsAuthOverUnverifiedTls = false, NpgsqlDataSource? composeReadPostgres = null, bool? oidcRoleMapping = null, DarlingPersonalTokenSnapshot? personalTokenSnapshot = null, PersonalTokenSettings? personalTokens = null)
     {
