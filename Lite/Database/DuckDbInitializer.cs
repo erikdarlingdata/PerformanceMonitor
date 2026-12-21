@@ -24,21 +24,17 @@ public partial class DuckDbInitializer : IDisposable
     private readonly ILogger<DuckDbInitializer>? _logger;
 
     /// <summary>
-    /// The sentinel connection (#4262): one <see cref="DuckDBConnection"/> held open on <see cref="ConnectionString"/>
-    /// for the life of this instance. DuckDB.NET dedups connections by string onto one native handle, so every
-    /// <see cref="CreateConnection"/> attaches to it and skips DuckDB's full open/close cost.
-    ///
-    /// <para>While it is open, a fresh connection cannot see a file deleted out from under it: it gets the same cached
-    /// native handle. Every path that deletes, moves or replaces the database file or its <c>.wal</c> MUST call
-    /// <see cref="ReleaseSentinel"/> first and <see cref="ReopenSentinel"/> after, holding the write lock throughout.</para>
+    /// The sentinel connection (#4262): one <see cref="DuckDBConnection"/> held open on <see cref="ConnectionString"/>.
+    /// DuckDB.NET dedups connections by string onto one native handle, so every <see cref="CreateConnection"/> skips the open/close cost.
+    /// <para>While it is open, a fresh connection cannot see a file deleted out from under it. Every path that deletes, moves
+    /// or replaces the database file or its <c>.wal</c> MUST call <see cref="ReleaseSentinel"/> first and
+    /// <see cref="ReopenSentinel"/> after, holding the write lock throughout.</para>
     /// </summary>
     private DuckDBConnection? _sentinel;
 
     /// <summary>
-    /// Trims the sentinel's memory back down periodically (#4262). The sentinel keeps DuckDB's buffer pool resident
-    /// up to <c>memory_limit</c>. Self-rescheduling (<c>Change</c> at the end of each tick) so a slow cycle never
-    /// overlaps the next and touches <see cref="_sentinel"/> from two threads. Created in the constructor so
-    /// <see cref="Dispose"/> can always stop it.
+    /// Trims the sentinel's memory periodically (#4262). Self-rescheduling, so a slow cycle never overlaps the next and
+    /// touches <see cref="_sentinel"/> from two threads.
     /// </summary>
     private readonly Timer _trimTimer;
 
@@ -61,9 +57,8 @@ public partial class DuckDbInitializer : IDisposable
     internal int CompletedTrimCycleCount;
 
     /// <summary>
-    /// How long <see cref="RunMemoryTrimCycle"/>'s two lock tries wait. <see cref="TimeSpan.Zero"/> in production:
-    /// a busy lock skips the cycle. A test that must see a cycle complete sets a hang guard, because the store lock
-    /// is process-wide.
+    /// How long <see cref="RunMemoryTrimCycle"/>'s two lock tries wait. Zero in production, so a busy lock skips the cycle.
+    /// A test that must see a cycle complete sets a hang guard, because the store lock is process-wide.
     /// </summary>
     internal TimeSpan TrimLockWaitForTests = TimeSpan.Zero;
 
@@ -87,53 +82,24 @@ public partial class DuckDbInitializer : IDisposable
     internal static TimeSpan TrimInterval = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// Test-only hooks that hold a trim tick in flight past <see cref="Dispose"/>'s 1s wait (#4262). Both null in
-    /// production. <see cref="TestTrimTickEntered"/> is set when a tick starts. <see cref="TestTrimTickHoldGate"/> is
-    /// waited on before the tick returns.
+    /// Test-only hooks that hold a trim tick in flight past <see cref="Dispose"/>'s 1s wait (#4262). Null in production.
     /// </summary>
     internal static ManualResetEventSlim? TestTrimTickEntered;
     internal static ManualResetEventSlim? TestTrimTickHoldGate;
 
     /// <summary>
-    /// Coordinates every DuckDB caller in the process against MAINTENANCE (CHECKPOINT, the archive export and its
-    /// DELETEs, compaction, the in-place parquet swap, schema migration), which reorganizes the database file or the
-    /// paths under it. Read locks are shared. Write locks are exclusive and wait for every reader to drain.
+    /// Coordinates every DuckDB caller in the process against MAINTENANCE (CHECKPOINT, archive export and DELETEs,
+    /// compaction, in-place parquet swap, schema migration). Read locks are shared, write locks exclusive.
+    /// One lock for the process: Lite builds several <see cref="DuckDbInitializer"/> instances over the same file.
     ///
-    /// <para>One lock for the whole process: Lite constructs several <see cref="DuckDbInitializer"/> instances over
-    /// the same file (MainWindow, DatabaseStateOverridesWindow, DuckDbAlertHistoryStore).</para>
+    /// <para>The lock depends on what the caller must exclude, not on read versus write (#2463). Take READ when the file
+    /// only must not be reorganized under you (SELECT and INSERT alike). Take WRITE when you ARE the maintenance
+    /// (DuckDB 1.5.6 on Windows can cut the file short when a read runs beside a CHECKPOINT's truncate, duckdb#29206, #12041),
+    /// or when your statement can collide with another writer of the same rows: DuckDB's optimistic concurrency FAILS the
+    /// second writer (<c>Conflict on update!</c>) for an UPDATE, upsert or delete-then-reinsert. Appends of new rows do not.</para>
     ///
-    /// <para>Which lock a caller takes depends on what it must exclude, not on whether it reads or writes (#2463).
-    /// Take the READ lock when the file only must not be reorganized under you. That covers SELECT and INSERT
-    /// alike, and a held read lock blocks <c>EnterWriteLock</c>, which is the exclusion an append needs.</para>
-    ///
-    /// <para>Take the WRITE lock when (1) you ARE the maintenance (<c>ArchiveService</c>, this class's re-key,
-    /// <c>QueryStoreSliceRepairService</c>, and <c>RemoteCollectorService</c>'s post-collection CHECKPOINT, because
-    /// DuckDB 1.5.6 on Windows can cut the file short when a read runs beside the truncate that ends a CHECKPOINT,
-    /// duckdb#29206, #12041), or (2) your statement can COLLIDE with another writer of the same rows. DuckDB's
-    /// concurrency control is optimistic and FAILS the second writer instead of queueing it. An UPDATE, an upsert or
-    /// a delete-then-reinsert can lose that race. An append of new rows cannot.</para>
-    ///
-    /// <para>Measured on DuckDB.NET 1.5.5 with the two transactions interleaved while the first was uncommitted:</para>
-    ///
-    /// <list type="table">
-    /// <item><description>two APPENDS of brand-new rows: <b>both commit</b></description></item>
-    /// <item><description>a retention DELETE overlapping a disjoint append: <b>both commit</b></description></item>
-    /// <item><description>two UPDATEs of the same row: second fails, <c>Conflict on update!</c></description></item>
-    /// <item><description>two upserts of the same key: second fails, <c>Conflict on update!</c></description></item>
-    /// <item><description>two delete-all-then-reinsert compounds: second fails, <c>Conflict on tuple deletion!</c></description></item>
-    /// </list>
-    ///
-    /// <para>Two appends hold the write lock though clause (2) does not need it: <c>DuckDbAlertHistoryStore.RecordAlertAsync</c>
-    /// and <c>DuckDbMuteRuleStore.InsertAsync</c>. They match their siblings, and neither is hot.
-    /// <c>FindingStore.MuteStoryAsync</c> appends to <c>analysis_muted</c> under the read lock. <c>config_mute_rules</c> is
-    /// UPDATEd by an operator and DELETEd by a timer-driven expiry purge, so it needs the write lock.
-    /// <c>FindingStore.UnmuteStoryAsync</c> is a DELETE and takes the write lock for the same reason.</para>
-    ///
-    /// <para>The WAIT is a separate question. <c>AcquireWriteLock()</c> with no timeout waits behind an archival for
-    /// as long as it runs, which is fine for alert-sweep and mute-CRUD paths whose failures are caught and logged.
-    /// <c>LocalDataService.OpenWriteConnectionAsync</c> is on the path the UI thread awaits, so it passes
-    /// <c>LocalDataService.WriteLockBudget</c>, and #2208's maintenance block treats the timeout as "skip this cycle".
-    /// A new caller decides which of the two it is.</para>
+    /// <para>A write wait with no timeout waits behind an archival. UI-thread paths pass <c>LocalDataService.WriteLockBudget</c>
+    /// and treat the timeout as "skip this cycle" (#2208).</para>
     /// </summary>
     private static readonly ReaderWriterLockSlim s_dbLock = new(LockRecursionPolicy.NoRecursion);
 
@@ -227,22 +193,17 @@ public partial class DuckDbInitializer : IDisposable
     internal static Action? AfterDatabaseFilesDeletedForTests { get; set; }
 
     /// <summary>
-    /// Acquires a read lock on the database. Multiple readers can hold this concurrently.
-    /// Dispose the returned object to release the lock.
-    /// If the current thread already owns a read lock (e.g., leaked by an unhandled exception),
-    /// returns a no-op disposable to allow the operation to proceed.
+    /// Acquires a shared read lock. Dispose the returned object to release it. Returns a no-op disposable when the current
+    /// thread already owns a read lock (for example one leaked by an unhandled exception).
     /// </summary>
     public IDisposable AcquireReadLock(
         [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
         => AcquireReadLock(CancellationToken.None, holderMember, holderFile);
 
     /// <summary>
-    /// The same read lock, abandonable (#2443). Every store read on the analysis pass takes this lock before it opens
-    /// its connection, so a pass queued behind a long archival or compaction must be cancellable at the door.
-    ///
-    /// <para>A token, not a timeout: the right budget is the caller's remaining budget. <see cref="ReaderWriterLockSlim"/>
-    /// has no token overload, so the wait polls, and the interval is reached only under contention.
-    /// <see cref="CancellationToken.None"/> takes the uninterruptible path.</para>
+    /// The same read lock, abandonable (#2443): an analysis read queued behind a long archival or compaction must be
+    /// cancellable. <see cref="ReaderWriterLockSlim"/> has no token overload, so the wait polls.
+    /// <see cref="CancellationToken.None"/> takes the uninterruptible path.
     /// </summary>
     public IDisposable AcquireReadLock(
         CancellationToken cancellationToken,
@@ -304,12 +265,9 @@ public partial class DuckDbInitializer : IDisposable
     private static readonly TimeSpan ReadLockPollInterval = TimeSpan.FromMilliseconds(50);
 
     /// <summary>
-    /// The read lock for a caller that would rather have NO answer than wait: returns null if the lock is not free
-    /// within <paramref name="timeout"/>.
-    ///
-    /// <para>Exists for the status bar (#2594). Its size figure is cosmetic and is read on the dispatcher thread, so
-    /// waiting behind an archival would freeze the window. Skipping the lock instead would open a connection against
-    /// a file the reset path deletes.</para>
+    /// The read lock for a caller that would rather have NO answer than wait: null if not free within <paramref name="timeout"/>.
+    /// For the status bar (#2594): waiting would freeze the dispatcher, and skipping the lock would open a connection
+    /// against a file the reset path deletes.
     /// </summary>
     public IDisposable? TryAcquireReadLock(
         TimeSpan timeout, [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
@@ -338,9 +296,8 @@ public partial class DuckDbInitializer : IDisposable
     private static readonly TimeSpan StatusBarReadLockTimeout = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
-    /// <see cref="TryAcquireReadLock"/> for a wait long enough that a stop must be able to end it (#11410). An
-    /// uncancellable token takes the single timed wait. Otherwise the wait runs in <see cref="ReadLockPollInterval"/>
-    /// slices and checks the token between them.
+    /// <see cref="TryAcquireReadLock"/> for a wait long enough that a stop must be able to end it (#11410): it waits in
+    /// <see cref="ReadLockPollInterval"/> slices and checks the token between them.
     /// </summary>
     private IDisposable? TryAcquireReadLockCancellable(
         TimeSpan timeout, CancellationToken cancellationToken, [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
@@ -369,11 +326,9 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Acquires an exclusive write lock on the database. Blocks until all readers finish.
-    /// Dispose the returned object to release the lock.
-    /// When a timeout is specified, throws <see cref="TimeoutException"/> if the lock
-    /// cannot be acquired within the given duration (e.g., archival is in progress). A budgeted
-    /// wait polls first and parks only for its tail: <see cref="TryEnterWriteLockPollingFirst"/>.
+    /// Acquires an exclusive write lock, blocking until readers finish. With a timeout, throws <see cref="TimeoutException"/>
+    /// when it cannot be acquired in time. A budgeted wait polls first and parks only for its tail:
+    /// <see cref="TryEnterWriteLockPollingFirst"/>.
     /// </summary>
     public IDisposable AcquireWriteLock(
         TimeSpan? timeout = null, [CallerMemberName] string? holderMember = null, [CallerFilePath] string? holderFile = null)
@@ -404,21 +359,12 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// #7256: a budgeted writer's wait, in two parts. For all but the last <see cref="WriteLockParkTail"/> of its budget
-    /// it asks for the lock with no wait every <see cref="WriteLockPollInterval"/>. Only for that tail does it park in
-    /// <c>TryEnterWriteLock</c>.
-    ///
-    /// <para><see cref="ReaderWriterLockSlim"/> admits no new reader while a writer waits, so a writer parked for its
-    /// whole budget behind one long archive read stalls every tab read. A polling writer is not waiting as far as the
-    /// lock knows, so readers flow around it.</para>
-    ///
-    /// <para>The tail (<see cref="EffectiveWriteLockParkTail(TimeSpan)"/>) bounds starvation: a polling writer against
-    /// readers that never leave a gap never finds the lock free, while a parked one gets it once the readers in flight
-    /// finish. The deadline is unchanged. A writer whose budget runs out throws <see cref="StoreLockTimeoutException"/>,
-    /// which every budgeted caller treats as "skip this cycle".</para>
-    ///
-    /// <para>Returns the releaser, registered with the holder registry as soon as the lock is taken, or null when
-    /// the budget ran out.</para>
+    /// #7256: a budgeted writer's wait. It asks for the lock every <see cref="WriteLockPollInterval"/> until the last
+    /// <see cref="WriteLockParkTail"/> of its budget, then parks in <c>TryEnterWriteLock</c>.
+    /// <para><see cref="ReaderWriterLockSlim"/> admits no new reader while a writer waits, so a writer parked for its whole
+    /// budget behind one long read stalls every tab read. The parked tail (<see cref="EffectiveWriteLockParkTail(TimeSpan)"/>)
+    /// bounds starvation by readers that never leave a gap.</para>
+    /// <para>Returns the releaser, or null when the budget ran out.</para>
     /// </summary>
     private LockReleaser? TryEnterWriteLockPollingFirst(TimeSpan timeout, long waitStarted, string? holderMember, string? holderFile)
     {
@@ -511,14 +457,10 @@ public partial class DuckDbInitializer : IDisposable
         Volatile.Read(ref s_pollingWriters) > 0 || Volatile.Read(ref s_parkingWriters) > 0;
 
     /// <summary>
-    /// #10673: for a split read to call after it lets go of its read lock and before it asks for the next hold's. A
-    /// polling writer (<see cref="TryEnterWriteLockPollingFirst"/>) asks once per <see cref="WriteLockPollInterval"/>,
-    /// so a read that re-asks within a millisecond leaves it no gap, and the writer parks behind the next hold past its
-    /// budget. With a writer polling or parking, this wakes it and waits until it holds the lock or its park's wait has
-    /// returned, so the read's next ask queues behind it. A writer is counted from its first ask to the end of the park
-    /// wait with no gap between, because a gap at the end of the poll let a read take its next hold first. The wait ends
-    /// at the token or after <see cref="PollingWriterYieldBoundForTests"/> (two poll intervals in the product). With no
-    /// writer polling it returns at once.
+    /// #10673: a split read calls this between releasing its read lock and asking for the next hold. A read that re-asks
+    /// within a millisecond leaves a polling writer no gap, and the writer parks past its budget. With a writer polling or
+    /// parking this waits until it holds the lock or its park returned, bounded by the token or
+    /// <see cref="PollingWriterYieldBoundForTests"/>.
     /// </summary>
     internal async Task YieldToPollingWriterAsync(CancellationToken cancellationToken)
     {
@@ -557,23 +499,18 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// The last part of a budgeted writer's wait, spent parked as a waiting writer that holds new readers back (#7256).
-    /// One second is the floor: <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> lengthens it when reads hold the
-    /// lock longer (#9196). An instance value so a test can set it. A tail no shorter than the budget parks at once.
+    /// The last part of a budgeted writer's wait, parked so it holds new readers back (#7256).
+    /// <see cref="EffectiveWriteLockParkTail(TimeSpan)"/> lengthens it when reads hold longer (#9196).
     /// </summary>
     internal TimeSpan WriteLockParkTail { get; set; } = InitialWriteLockParkTail;
 
     internal static readonly TimeSpan DefaultWriteLockParkTail = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// #9196: the tail a budgeted writer really parks for. A parked writer gets the lock when the reads in flight
-    /// finish, so a tail shorter than such a read times the writer out. The tail is the longer of
-    /// <see cref="WriteLockParkTail"/> and <see cref="ReadHoldTailFactor"/> times the longest counted read hold seen
-    /// within <see cref="ReadHoldMemory"/>, capped at <see cref="MaxAdaptiveTailShare"/> of the budget so the writer
-    /// still polls first (#7256).
-    /// <para>A hold counts only when it is at most that cap. A longer read, such as an archive read of minutes,
-    /// cannot be outwaited inside the budget, and letting it move the tail would only hold tab reads back and still time
-    /// out. The holds are kept and each call filters them against its own budget.</para>
+    /// #9196: the tail a budgeted writer parks for. The longer of <see cref="WriteLockParkTail"/> and
+    /// <see cref="ReadHoldTailFactor"/> times the longest read hold seen within <see cref="ReadHoldMemory"/>, capped at
+    /// <see cref="MaxAdaptiveTailShare"/> of the budget so the writer still polls first (#7256).
+    /// A hold longer than the cap is ignored: it cannot be outwaited inside the budget and would only hold tab reads back.
     /// </summary>
     internal TimeSpan EffectiveWriteLockParkTail(TimeSpan timeout)
     {
@@ -591,9 +528,8 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// The least tail a budgeted writer with <paramref name="timeout"/> parks for: <see cref="WriteLockParkTail"/>, or
-    /// the whole budget when that is shorter. No read hold moves it, so a writer still polling when a hold ends has at
-    /// least this much budget left (#10330).
+    /// The least tail a budgeted writer parks for: <see cref="WriteLockParkTail"/>, or the whole budget when shorter.
+    /// No read hold moves it, so a writer still polling when a hold ends has at least this much budget left (#10330).
     /// </summary>
     internal TimeSpan ConfiguredWriteLockParkTail(TimeSpan timeout) => WriteLockParkTail < timeout ? WriteLockParkTail : timeout;
 
@@ -664,9 +600,8 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// The tail every new initializer starts with: <see cref="DefaultWriteLockParkTail"/> in the product. A test host whose
-    /// budgets bound the wait sets this once, before any initializer is built, so every budgeted writer parks at once
-    /// (#8490). A test of the shipped tail sets <see cref="WriteLockParkTail"/> on its own initializer.
+    /// The tail every new initializer starts with. A test host whose budgets bound the wait sets it once, before any
+    /// initializer is built (#8490).
     /// </summary>
     internal static TimeSpan InitialWriteLockParkTail { get; set; } = DefaultWriteLockParkTail;
 
@@ -684,18 +619,12 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// Releases the lock entry its constructor was handed.
-    ///
-    /// <para>Thread affinity is a latent hazard (#2463). <see cref="ReaderWriterLockSlim"/> throws
-    /// <see cref="SynchronizationLockException"/> from <c>ExitReadLock</c> on a thread that did not enter, and these
-    /// locks are held across <c>await</c>. It holds today because DuckDB.NET 1.5.5's async methods complete
-    /// synchronously, so the entering thread is the exiting thread.
-    /// <c>DuckDbLockModelTests.DuckDbAsyncStillCompletesOnTheCallingThread</c> is the tripwire: if it goes red after a
-    /// driver bump, start here.</para>
-    ///
-    /// <para>Do not add an <c>IsReadLockHeld</c> guard. On the wrong thread it is <c>false</c>, so the exit is skipped
-    /// and the entry is held forever, which wedges every maintenance operation (CHECKPOINT, archival, compaction). The
-    /// loud <see cref="SynchronizationLockException"/> is the better failure. The real fix would be a lock that is not
-    /// thread-affine, such as <c>SemaphoreSlim</c>.</para>
+    /// <para>Thread affinity is a latent hazard (#2463): <c>ExitReadLock</c> throws <see cref="SynchronizationLockException"/>
+    /// on a thread that did not enter, and these locks are held across <c>await</c>. It holds because DuckDB.NET 1.5.5's
+    /// async methods complete synchronously. <c>DuckDbLockModelTests.DuckDbAsyncStillCompletesOnTheCallingThread</c> is the
+    /// tripwire after a driver bump.</para>
+    /// <para>Do not add an <c>IsReadLockHeld</c> guard: on the wrong thread it is false, the exit is skipped and the entry
+    /// is held forever, which wedges every maintenance operation. The loud exception is the better failure.</para>
     /// </summary>
     private sealed class LockReleaser : IDisposable
     {
@@ -792,10 +721,9 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// Warns when the data folder's volume has less free space than the larger of <paramref name="compactionNeedBytes"/>
-    /// (the biggest merge the next compaction needs, 0 when unknown) and the database file's size (a CHECKPOINT can grow
-    /// the file by that much). Called at startup and once per archive pass (#5377). It warns when the volume enters the
-    /// low state, at most every <see cref="DataVolumeWarningRepeat"/> while it stays low, and logs one information line
-    /// on recovery. <paramref name="atStartup"/> always warns when low. Never throws. Returns whether it warned.
+    /// (0 when unknown) and the database file's size (#5377). Called at startup and once per archive pass. Repeats at most
+    /// every <see cref="DataVolumeWarningRepeat"/> while low and logs one line on recovery.
+    /// <paramref name="atStartup"/> always warns when low. Never throws. Returns whether it warned.
     /// </summary>
     internal bool WarnIfDataVolumeLow(long compactionNeedBytes, bool atStartup = false)
     {
@@ -883,14 +811,12 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Checks the sentinel's memory usage less the memory a trim cannot free (#8535) and, if that is over
-    /// <see cref="TrimThresholdBytes"/>, cycles <c>memory_limit</c> down to <see cref="TrimTargetMemoryLimit"/> and back
-    /// up to make DuckDB release cached pages (#4262). Internal so a test can call it without waiting on
-    /// <see cref="_trimTimer"/>.
+    /// Cycles <c>memory_limit</c> down to <see cref="TrimTargetMemoryLimit"/> and back up to make DuckDB release cached pages
+    /// when the sentinel's memory usage, less what a trim cannot free (#8535), is over <see cref="TrimThresholdBytes"/> (#4262).
+    /// Internal so a test can call it without waiting on <see cref="_trimTimer"/>.
     /// </summary>
     /// <param name="closedServerName">
-    /// Null for the timer's tick. A server tab close passes the closed server's name (#8535), which only tags the log
-    /// lines. The cycle never waits on a lock, so a busy store means the next tick takes the trim.
+    /// Null for the timer's tick. A server tab close passes the closed server's name (#8535), which only tags the log lines.
     /// </param>
     internal void RunMemoryTrimCycle(string? closedServerName = null)
     {
@@ -1069,15 +995,10 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Reads the sentinel's memory usage in bytes (#4262). Returns null if the read fails: a busy or torn connection is a
-    /// "skip this cycle", not an error.
-    ///
-    /// <para>The sum is cast to BIGINT in SQL. DuckDB promotes <c>SUM</c> over a <c>BIGINT</c> to <c>HUGEINT</c>, which
-    /// DuckDB.NET maps to <see cref="System.Numerics.BigInteger"/>, and that does not implement <see cref="IConvertible"/>,
-    /// so <see cref="Convert.ToDouble(object)"/> threw on every call and the cycle never ran.</para>
-    ///
-    /// <para>Internal so a test drives it against a real connection: a test of an isolated conversion helper passed
-    /// while the real read failed.</para>
+    /// Reads the sentinel's memory usage in bytes (#4262). Null when the read fails: a busy or torn connection is a "skip this cycle".
+    /// <para>The sum is cast to BIGINT in SQL: DuckDB promotes <c>SUM</c> over <c>BIGINT</c> to <c>HUGEINT</c>, which maps to
+    /// <see cref="System.Numerics.BigInteger"/>, which is not <see cref="IConvertible"/>, so <see cref="Convert.ToDouble(object)"/> throws.</para>
+    /// <para>Internal so a test drives it against a real connection.</para>
     /// </summary>
     internal double? ReadSentinelMemoryUsageBytes(DuckDBConnection connection)
     {
@@ -1121,8 +1042,7 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// Closes the sentinel (#4262) so the next open re-reads <c>_databasePath</c> from disk instead of reattaching to
-    /// DuckDB.NET's cached handle. Only safe under the write lock. A no-op if the sentinel was never opened or is
-    /// already closed.
+    /// DuckDB.NET's cached handle. Only safe under the write lock.
     /// </summary>
     private void ReleaseSentinel()
     {
@@ -1131,9 +1051,8 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Opens the sentinel (#4262) once the on-disk file reflects what callers should see: after
-    /// <see cref="InitializeCoreAsync"/> finishes creating tables (including any storage-version migration) or
-    /// rebuilding them for a reset. Must run before the write lock guarding that rebuild is released.
+    /// Opens the sentinel (#4262) once the on-disk file reflects what callers should see. Must run before the write lock
+    /// guarding that rebuild is released.
     /// </summary>
     private void ReopenSentinel()
     {
@@ -1143,13 +1062,11 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Closes the sentinel connection so the database file is free to move or delete at shutdown (#4262). Safe to call
-    /// more than once, and before the sentinel was ever opened.
-    ///
-    /// <para>Never throws and never waits unboundedly. It runs on the UI thread from <c>MainWindow_Closing</c>, so the
+    /// Closes the sentinel so the database file is free to move or delete at shutdown (#4262). Safe to call more than once.
+    /// <para>Never throws and never waits unboundedly: it runs on the UI thread from <c>MainWindow_Closing</c>, so the
     /// write-lock wait is bounded to <see cref="DisposeWriteLockTimeout"/>, and on a timeout the sentinel is released
-    /// anyway: a leaked handle would block the file from ever being deleted or moved. It calls <see cref="s_dbLock"/>
-    /// directly because <see cref="AcquireWriteLock"/> throws <see cref="TimeoutException"/> on timeout.</para>
+    /// anyway because a leaked handle blocks the file. It calls <see cref="s_dbLock"/> directly because
+    /// <see cref="AcquireWriteLock"/> throws on timeout.</para>
     /// </summary>
     public void Dispose()
     {
@@ -1242,7 +1159,6 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Moves the store's plan regression generation before a reset or the archive restore replaces its files (#9994), so a
     /// read by day between two holds ends at its next hold. Called before the write lock is taken.
-    /// <see cref="ResetDatabaseCoreAsync"/> and the caller's finally move it again (<see cref="ResumePlanRegressionReads"/>).
     /// </summary>
     internal void StopPlanRegressionReads() => PerformanceMonitorLite.Analysis.DuckDbFactCollector.PlanRegressionStore.Stop(this);
 
@@ -1250,10 +1166,8 @@ public partial class DuckDbInitializer : IDisposable
     internal void ResumePlanRegressionReads() => PerformanceMonitorLite.Analysis.DuckDbFactCollector.PlanRegressionStore.Resume(this);
 
     /// <summary>
-    /// Releases the sentinel without the write lock (#4262), for when this thread already holds the read lock or the
-    /// write lock wait timed out. Uses <see cref="Interlocked"/> because without the lock a plain check-then-dispose could
-    /// race a concurrent <see cref="ReopenSentinel"/> and dispose the wrong connection. It runs only at shutdown or on a
-    /// rare read-lock-held re-entry, and the residual race on <see cref="_sentinel"/> is accepted.
+    /// Releases the sentinel without the write lock (#4262), for when this thread holds the read lock or the write-lock wait
+    /// timed out. <see cref="Interlocked"/> avoids a check-then-dispose race with <see cref="ReopenSentinel"/>.
     /// </summary>
     private void ReleaseSentinelWithoutLock()
     {
@@ -1326,45 +1240,34 @@ public partial class DuckDbInitializer : IDisposable
     private static readonly HashSet<string> ArchiveViewDedupKeepsEarliest = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Gets the connection string for the DuckDB database.
-    /// - checkpoint_threshold=1GB: disables automatic WAL checkpoints, which stall collector writes for seconds.
-    ///   A manual CHECKPOINT runs between collection cycles.
-    /// - memory_limit=<see cref="MainConnectionMemoryLimit"/> (#5381): caps the resting buffer pool, which otherwise grows
-    ///   toward 80% of system RAM as the archive directory fills with parquet files (#933). ArchiveService raises it
-    ///   temporarily for parquet COPY, which needs headroom for a DuckDB pre-reservation.
-    /// - threads=<see cref="MainConnectionThreads"/> (#5381, #5457): bounds the per-thread buffers of a wide read.
-    /// - parquet_metadata_cache stays at DuckDB's default, off (#5377). It speeds the bind of a many-file union read, but
-    ///   it lives in the OBJECT_CACHE, which the buffer manager cannot evict and which counts against memory_limit. Once
-    ///   it passes the trim cycle's target, the trim's `SET memory_limit` fails with "could not free up enough memory".
-    ///   Compaction keeps the file count down instead.
-    /// - prefetch_all_parquet_files=true (#9362): DuckDB's default reads a local Parquet file one column chunk at a time,
-    ///   which is tens of thousands of small serial reads over the archive's small row groups (#5381). It is NOT in this
-    ///   string: the win-arm64 DuckDB library rejects the option at open and Lite would not start (#9553).
-    ///   <see cref="NewMainConnection"/> sets it with <c>SET</c> after every open. Only the main connection takes it.
+    /// The connection string. <c>checkpoint_threshold=1GB</c> disables automatic WAL checkpoints, which stall collector
+    /// writes (a manual CHECKPOINT runs between cycles). <c>memory_limit</c> (#5381) caps the buffer pool, which otherwise
+    /// grows toward 80% of RAM as the archive fills (#933), and ArchiveService raises it for parquet COPY. <c>threads</c>
+    /// (#5381, #5457) bounds the per-thread buffers of a wide read.
+    /// <para><c>parquet_metadata_cache</c> stays off (#5377): it lives in the non-evictable OBJECT_CACHE and counts against
+    /// <c>memory_limit</c>, so past the trim target the trim's <c>SET memory_limit</c> fails.
+    /// <c>prefetch_all_parquet_files</c> (#9362) is NOT in this string: the win-arm64 DuckDB library rejects it at open
+    /// (#9553), so <see cref="NewMainConnection"/> sets it with <c>SET</c> after every open.</para>
     /// </summary>
     public string ConnectionString =>
         $"Data Source={_databasePath};memory_limit={MainConnectionMemoryLimit};threads={MainConnectionThreads};checkpoint_threshold=1GB";
 
     /// <summary>
-    /// The main connection's resting <c>memory_limit</c> (#5381). Every place that puts the limit back after lowering or
-    /// raising it (the trim cycle, <c>ArchiveService.WithRaisedCopyMemoryLimit</c>) restores to THIS property, never a
-    /// literal. Compaction's own in-memory instance and the data importer's plain connection are separate DuckDB
-    /// instances and do not use it.
+    /// The main connection's resting <c>memory_limit</c> (#5381). Every place that restores the limit after lowering or
+    /// raising it (the trim cycle, <c>ArchiveService.WithRaisedCopyMemoryLimit</c>) restores to THIS property, never a literal.
     /// </summary>
     internal static string MainConnectionMemoryLimit => $"{ConfiguredMemoryLimitGb}GB";
 
     /// <summary>
     /// The user's DuckDB memory limit in whole GB (#5457), set once at startup from settings.json by
-    /// <c>DuckDbMemoryLimitSetting.LoadAtStartup</c>. Defaults to <see cref="DuckDbMemoryLimitSetting.DefaultGb"/>.
-    /// <c>memory_limit</c> belongs to a DuckDB instance, so a change in Settings takes effect at the next start.
+    /// <c>DuckDbMemoryLimitSetting.LoadAtStartup</c>. <c>memory_limit</c> belongs to a DuckDB instance, so a change in
+    /// Settings takes effect at the next start.
     /// </summary>
     internal static int ConfiguredMemoryLimitGb { get; set; } = Services.DuckDbMemoryLimitSetting.DefaultGb;
 
     /// <summary>
-    /// The main connection's <c>threads</c> (#5381, #5457), from <see cref="ThreadsFor"/>. Unset, DuckDB uses every core,
-    /// and each thread holds its own buffers, which ran wide reads out of memory. It follows
-    /// <see cref="ConfiguredMemoryLimitGb"/> and is fixed for the life of the process: the trim cycle and the COPY
-    /// raise never touch it.
+    /// The main connection's <c>threads</c> (#5381, #5457), from <see cref="ThreadsFor"/>. Unset, DuckDB uses every core and
+    /// each thread holds its own buffers, which ran wide reads out of memory. Fixed for the life of the process.
     /// </summary>
     internal static int MainConnectionThreads =>
         ThreadsFor(ConfiguredMemoryLimitGb, Environment.ProcessorCount);
@@ -1373,9 +1276,8 @@ public partial class DuckDbInitializer : IDisposable
     internal const int MainConnectionThreadCap = 8;
 
     /// <summary>
-    /// Memory each DuckDB thread gets at the limit (double DuckDB's documented per-thread minimum). Measured on the Lite
-    /// store, threads past the cap took no less time and peaked 20-70% higher in memory, so a raised memory setting does
-    /// not raise the thread count past the cap.
+    /// Memory each DuckDB thread gets at the limit (double DuckDB's documented per-thread minimum). Threads past the cap
+    /// gave no speedup and raised peak memory (#5381).
     /// </summary>
     internal const int MainConnectionMemoryPerThreadMb = 256;
 
@@ -1383,12 +1285,11 @@ public partial class DuckDbInitializer : IDisposable
         Math.Max(1, Math.Min(Math.Min(MainConnectionThreadCap, cores), memoryGb * 1024 / MainConnectionMemoryPerThreadMb));
 
     /// <summary>
-    /// Ensures the database exists and all tables are created, then opens the sentinel (#4262).
-    /// Handles DuckDB version mismatches by exporting data to Parquet, recreating the database, and importing.
-    ///
+    /// Ensures the database exists and all tables are created, then opens the sentinel (#4262). Handles DuckDB version
+    /// mismatches by exporting to Parquet, recreating the database and importing.
     /// <para>Takes the write lock for its whole body. <see cref="ResetDatabaseAsync"/>'s destructive path calls the
     /// lock-free <see cref="InitializeCoreAsync"/> instead, because <see cref="s_dbLock"/> is
-    /// <see cref="LockRecursionPolicy.NoRecursion"/> and a second <c>AcquireWriteLock</c> would throw.</para>
+    /// <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
     /// </summary>
     public async Task InitializeAsync()
     {
@@ -1415,13 +1316,10 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Test seam (#5208): takes over a database file a test copied from one that <see cref="InitializeAsync"/> already
-    /// built, instead of rebuilding the schema under the process-wide write lock, which queues every other test's read.
-    /// Only the sentinel is opened. Production never calls it.
-    ///
-    /// <para>The write lock covers only the hand-over of the sentinel. The copy is a file no other code has open, and
-    /// opening a connection on it inside the lock queued every other test's read (#5208). The copy's
-    /// <c>store_identity</c> row is renewed by <c>PreinitializedDuckDb.CopyTo</c> before this runs, also without the lock.</para>
+    /// Test seam (#5208): takes over a database file a test copied from one that <see cref="InitializeAsync"/> already built,
+    /// instead of rebuilding the schema under the process-wide write lock. Only the sentinel is opened. Production never calls it.
+    /// <para>The write lock covers only the sentinel hand-over: opening a connection on the copy inside the lock queued every
+    /// other test's read (#5208). The copy's <c>store_identity</c> row is renewed by <c>PreinitializedDuckDb.CopyTo</c> first.</para>
     /// </summary>
     internal void AdoptInitializedFileForTests()
     {
@@ -1444,11 +1342,10 @@ public partial class DuckDbInitializer : IDisposable
     private bool _identityReadFailed;
 
     /// <summary>
-    /// The exact C2 branch of the interrupted-reset recovery. The marker's identity equals the database file's own, so
-    /// the file is the one the preserved copy was taken from and holds every row. Deletes the promoted archive files,
-    /// rebuilds the archive views (the Core form: the caller holds the write lock), then the marker and the directory,
-    /// in that order, so a crash part-way repeats safely. Returns false, having changed nothing, when the identities
-    /// differ. Sets <c>_identityReadFailed</c> when the identity could not be read.
+    /// The C2 branch of the interrupted-reset recovery: the marker's identity equals the database file's own, so the file
+    /// holds every row. Deletes the promoted archive files, rebuilds the archive views (Core form, the caller holds the write
+    /// lock), then the marker and the directory, in that order so a crash part-way repeats safely. Returns false, changing
+    /// nothing, when the identities differ. Sets <c>_identityReadFailed</c> when the identity could not be read.
     /// </summary>
     private async Task<bool> TryFinishUnchangedDatabaseResetAsync(
         string markerIdentity, IReadOnlyList<string> promotedNames, string restoreMarkerPath, string dirPath)
@@ -1490,23 +1387,15 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// Finishes a reset restore that a crash interrupted, and removes the leftovers of one that did not need finishing.
-    /// Runs inside <see cref="InitializeAsync"/>, after the schema exists and before the sentinel opens, because every
-    /// reader and writer of the preserved tables sits behind that call. It takes no lock: the caller holds the write
-    /// lock. <see cref="InitializeCoreAsync"/> does not call it, since the reset path does its own restore.
-    ///
-    /// <para>Idempotent: the restore inserts with conflict-ignoring SQL, and the marker is deleted before its
-    /// directory, so a crash at any point leaves a state the next start handles the same way.</para>
-    ///
-    /// <para>It only READS the reset export marker. The archive service removes unfinished reset exports about an hour
-    /// after start, so the marker's presence tells this method the reset never started.</para>
-    ///
-    /// <para>The crash points: C0 and C6 leave no restore marker (orphan sweep). C1 leaves both markers (drop the copy,
-    /// restore nothing). C2 is a marker whose identity equals the database file's own (remove the promoted files,
-    /// restore nothing). C3-C5 and the legacy marker with no identity line restore and keep the promoted files. An
-    /// unreadable marker is logged as an error and nothing is restored or deleted. While a marker file remains after the
-    /// pass, the orphan sweep is skipped.</para>
-    ///
-    /// <para>It never throws. A failure is logged with the marker and directory paths and the next start tries again.</para>
+    /// Runs inside <see cref="InitializeAsync"/> under the caller's write lock, after the schema exists and before the
+    /// sentinel opens. <see cref="InitializeCoreAsync"/> does not call it: the reset path does its own restore.
+    /// <para>Idempotent (conflict-ignoring inserts, marker deleted before its directory) and never throws: a failure is
+    /// logged with the marker and directory paths and the next start tries again. It only READS the reset export marker,
+    /// which the archive service removes about an hour after start, so the marker's presence means the reset never started.</para>
+    /// <para>Crash points: C0 and C6 leave no restore marker (orphan sweep). C1 leaves both markers (drop the copy, restore
+    /// nothing). C2 is a marker whose identity equals the database file's own (remove the promoted files, restore nothing).
+    /// C3-C5 and the legacy marker with no identity line restore and keep the promoted files. An unreadable marker logs an
+    /// error and changes nothing. While a marker file remains after the pass, the orphan sweep is skipped.</para>
     /// </summary>
     private async Task RecoverPendingPreservedRestoreCoreAsync()
     {
@@ -1865,9 +1754,9 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Opens the DuckDB database. A genuine storage-version mismatch is migrated via Parquet export/import. Transient lock
-    /// contention (a just-killed instance, antivirus holding the file) is retried. Any other open failure is rethrown,
-    /// because it must NOT trigger the destructive Parquet rebuild, which moves the live database aside (#977).
+    /// Opens the DuckDB database. A genuine storage-version mismatch migrates via Parquet export/import and transient lock
+    /// contention (a just-killed instance, antivirus) is retried. Any other failure is rethrown: it must NOT trigger the
+    /// destructive Parquet rebuild, which moves the live database aside (#977).
     /// </summary>
     private async Task<DuckDBConnection> OpenDatabaseAsync(string archivePath)
     {
@@ -1918,9 +1807,8 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Whether an exception is a genuine DuckDB storage-version mismatch: an incompatible on-disk format that must be
-    /// rebuilt. Deliberately narrow: lock contention or a WAL recovering from an unclean shutdown must NOT match, or the
-    /// destructive Parquet rebuild fires on a database that is merely locked.
+    /// Whether an exception is a genuine DuckDB storage-version mismatch. Deliberately narrow: lock contention or a WAL
+    /// recovering from an unclean shutdown must NOT match, or the destructive Parquet rebuild fires on a merely locked database.
     /// </summary>
     internal static bool IsStorageVersionError(Exception ex)
     {
@@ -2115,12 +2003,11 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Runs schema migrations from the given version up to CurrentSchemaVersion.
-    /// Each migration drops and recreates affected tables.
-    ///
-    /// A new data collection table must also be registered in Schema.cs (GetAllTableStatements and
-    /// GetAllIndexStatements), DuckDbInitializer.cs ArchivableTables (archive views) and ArchiveService.cs
-    /// ArchivableTables (parquet export and purge). Missing one causes unbounded growth and 512 MB reset loops.
+    /// Runs schema migrations from the given version up to CurrentSchemaVersion. Each migration drops and recreates
+    /// affected tables.
+    /// A new data collection table must also be registered in Schema.cs (GetAllTableStatements and GetAllIndexStatements),
+    /// DuckDbInitializer.cs ArchivableTables and ArchiveService.cs ArchivableTables. Missing one causes unbounded growth
+    /// and 512 MB reset loops.
     /// </summary>
     private async Task RunMigrationsAsync(DuckDBConnection connection, int fromVersion)
     {
@@ -3825,9 +3712,9 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// #11244: the columns only Lite stores. A collector's <c>PayloadColumns</c> is shared with Darling's PostgreSQL
-    /// schema, so a Lite-only column is added after the generated statement creates the table (on every start and by its
-    /// version's migration step), and the collector run writes it after the payload.
+    /// #11244: the columns only Lite stores. A collector's <c>PayloadColumns</c> is shared with Darling's PostgreSQL schema,
+    /// so a Lite-only column is added after the generated statement creates the table, and the collector run writes it after
+    /// the payload.
     /// </summary>
     internal static readonly (int Version, string Table, string Column, string Type)[] LiteOnlyColumns =
     {
@@ -3839,8 +3726,8 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// Whether <paramref name="table"/> (a table or a view) has <paramref name="column"/>, from one catalog read. A store
-    /// whose column add failed (<see cref="AddMissingColumnsAsync"/> logs it and the next start retries) lacks
-    /// <see cref="StoredPlainNotificationColumn"/>, so the collector's write and the broker read check before naming it.
+    /// whose column add failed (the next start retries) lacks <see cref="StoredPlainNotificationColumn"/>, so the collector's
+    /// write and the broker read check before naming it.
     /// </summary>
     internal static bool TableHasColumn(DuckDBConnection connection, string table, string column)
     {
@@ -3886,11 +3773,10 @@ public partial class DuckDbInitializer : IDisposable
     internal Action? BeforeV71SightingsCreateForTests { get; set; }
 
     /// <summary>
-    /// #4727: the columns that schema versions 60 to 66 add to existing tables, in ONE list. Each migration step adds
-    /// its own version's entries (<see cref="AddedColumnsForVersion"/>), and every start of an existing file runs the
-    /// whole list again after the table and index statements, so a column whose add failed gets it back on the next
-    /// start. A fresh file gets them from the table statements. A later version that adds a column to an existing table
-    /// adds its entries here.
+    /// #4727: the columns that schema versions 60 to 66 add to existing tables, in ONE list. Each migration step adds its own
+    /// version's entries (<see cref="AddedColumnsForVersion"/>), and every start of an existing file runs the whole list
+    /// again, so a column whose add failed gets it back. A later version that adds a column to an existing table adds its
+    /// entries here.
     /// </summary>
     internal static readonly (int Version, string Table, string Column, string Type)[] AddedColumns =
     {
@@ -3985,12 +3871,9 @@ public partial class DuckDbInitializer : IDisposable
 
     /// <summary>
     /// #4727: adds each listed column its table lacks, one idempotent <c>ADD COLUMN IF NOT EXISTS</c> per missing column.
-    /// The migration steps call it over their own entries, and <see cref="InitializeCoreAsync"/> calls it over
-    /// <see cref="AddedColumns"/> on every start of an existing file. One read finds which tables and columns exist, so a
-    /// start with nothing missing runs no ALTER, and a table that does not exist yet (the table statements that follow
-    /// create it with the column) is skipped. ADD COLUMN works on a table with an index or a v_ view over it. Only DROP
-    /// COLUMN and ALTER COLUMN hit the Dependency Error. A column that cannot be added logs one Error naming it and the
-    /// loop moves on, so the next start retries.
+    /// One read finds which tables and columns exist, so nothing missing runs no ALTER and a table that does not exist yet is
+    /// skipped. ADD COLUMN works on a table with an index or a v_ view over it. Only DROP COLUMN and ALTER COLUMN hit the
+    /// Dependency Error. A failed add logs one Error naming the column and the loop moves on, so the next start retries.
     /// </summary>
     internal async Task AddMissingColumnsAsync(DuckDBConnection connection, IEnumerable<(int Version, string Table, string Column, string Type)> columns)
     {
@@ -4108,10 +3991,9 @@ public partial class DuckDbInitializer : IDisposable
     private int _prefetchWarned;
 
     /// <summary>
-    /// The one place a connection to the main database is built (#9553): <see cref="CreateConnection"/> and every open
-    /// this class does itself. The <c>StateChange</c> handler runs <see cref="PrefetchParquetFilesSql"/> as the open
-    /// completes. The setting cannot ride in <see cref="ConnectionString"/> because the win-arm64 DuckDB library rejects
-    /// it there.
+    /// The one place a connection to the main database is built (#9553). The <c>StateChange</c> handler runs
+    /// <see cref="PrefetchParquetFilesSql"/> as the open completes, because the win-arm64 DuckDB library rejects the setting
+    /// in <see cref="ConnectionString"/>.
     /// </summary>
     private DuckDBConnection NewMainConnection()
     {
@@ -4127,9 +4009,8 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Runs <paramref name="sql"/> (the prefetch SET) on a connection that has just opened. It only speeds Parquet reads,
-    /// so a DuckDB error is logged once as a Warning and the open carries on (#9553). Other exceptions, cancellation
-    /// included, propagate.
+    /// Runs <paramref name="sql"/> (the prefetch SET) on a just-opened connection. It only speeds Parquet reads, so a DuckDB
+    /// error logs one Warning and the open carries on (#9553). Other exceptions, cancellation included, propagate.
     /// </summary>
     internal void ApplyPrefetchSetting(DuckDBConnection connection, string sql = PrefetchParquetFilesSql)
     {
@@ -4149,16 +4030,13 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>
-    /// Creates or refreshes views that UNION hot DuckDB tables with archived parquet files.
-    /// Call at startup and after each archive cycle so newly archived data is queryable.
-    ///
-    /// <para>Takes the READ lock (#4262). <c>ArchiveService</c> and <c>DataImportService</c> call this with no lock of
-    /// their own, and a connection opened here could outlive a concurrent <see cref="ResetDatabaseAsync"/>, so the
-    /// reopened sentinel would attach to the OLD handle. The read lock makes the reset's write lock wait for it.
-    /// A caller that already holds the write lock (<see cref="InitializeCoreAsync"/>,
+    /// Creates or refreshes views that UNION hot DuckDB tables with archived parquet files. Call at startup and after each
+    /// archive cycle.
+    /// <para>Takes the READ lock (#4262): <c>ArchiveService</c> and <c>DataImportService</c> call this with no lock of their
+    /// own, and a connection opened here could outlive a concurrent <see cref="ResetDatabaseAsync"/>, so the reopened sentinel
+    /// would attach to the OLD handle. A caller that already holds the write lock (<see cref="InitializeCoreAsync"/>,
     /// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c>) must call <see cref="CreateArchiveViewsCoreAsync"/>,
-    /// because <see cref="s_dbLock"/> is <see cref="LockRecursionPolicy.NoRecursion"/>.
-    /// <see cref="AcquireReadLock()"/>'s recursion catch backstops any caller that does not.</para>
+    /// because <see cref="s_dbLock"/> is <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
     /// </summary>
     public async Task CreateArchiveViewsAsync()
     {
@@ -4190,9 +4068,8 @@ public partial class DuckDbInitializer : IDisposable
     private long _archiveViewGeneration;
 
     /// <summary>
-    /// The oldest and newest time column value in a table's Parquet archive, per table, column and archive view
-    /// generation (#7256). The files change exactly when <see cref="ArchiveViewGeneration"/> goes up, so a read whose
-    /// window lies outside the span skips the archive. See <c>LocalDataService.ArchiveSpan</c>.
+    /// The oldest and newest time column value in a table's Parquet archive, per table, column and archive view generation
+    /// (#7256). A read whose window lies outside the span skips the archive. See <c>LocalDataService.ArchiveSpan</c>.
     /// </summary>
     internal ArchiveWatermarkCache ArchiveSpans { get; } = new();
 
@@ -4202,9 +4079,8 @@ public partial class DuckDbInitializer : IDisposable
         table == "config_alert_log" || ArchiveViewDedupKeys.ContainsKey(table);
 
     /// <summary>
-    /// A counter that goes up each time <see cref="CreateArchiveViewsCoreAsync"/> finishes. The watermark reads in
-    /// <c>RemoteCollectorService</c> cache what the <c>v_{table}</c> archive views return, and a cached value is valid
-    /// only for the generation it was read in.
+    /// Goes up each time <see cref="CreateArchiveViewsCoreAsync"/> finishes. The watermark reads in <c>RemoteCollectorService</c>
+    /// cache what the <c>v_{table}</c> views return, and a cached value is valid only for the generation it was read in.
     /// </summary>
     internal long ArchiveViewGeneration => Interlocked.Read(ref _archiveViewGeneration);
 
@@ -4337,9 +4213,8 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     }
 
     /// <summary>
-    /// Initializes the analysis engine schema (separate version track from main schema).
-    /// Only called when App.AnalysisEnabled is true.
-    /// Internal for test access.
+    /// Initializes the analysis engine schema, on a separate version track from the main schema. Only called when
+    /// App.AnalysisEnabled is true.
     /// </summary>
     internal async Task InitializeAnalysisSchemaAsync()
     {
@@ -4443,9 +4318,8 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
 
     /// <summary>
     /// How long the housekeeping size check waits for the read lock (#11410). The status bar's 100 ms budget is for a UI
-    /// thread. A check that gave up left a store past its reset point while long reads held the lock, so this rides out
-    /// those holds, and a tick that still misses retries a minute later. It delays only the later steps of the
-    /// maintenance loop, and only on a tick where the file is at the reset point and the lock is busy.
+    /// thread: a check that gave up left a store past its reset point while long reads held the lock. A tick that still
+    /// misses retries a minute later.
     /// </summary>
     internal static readonly TimeSpan HousekeepingReadLockWait = TimeSpan.FromSeconds(5);
 
@@ -4486,10 +4360,9 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     }
 
     /// <summary>
-    /// Deletes the database and WAL files, then reinitializes with fresh empty tables and archive views pointing at the
-    /// parquet files. Acquires its own write lock, so the caller must NOT already hold it. A caller that promotes archive
-    /// files, clears the tables and restores the preserved config rows under one lock (#4824) calls
-    /// <see cref="ResetDatabaseCoreAsync"/>.
+    /// Deletes the database and WAL files, then reinitializes with fresh empty tables and archive views over the parquet
+    /// files. Acquires its own write lock, so the caller must NOT already hold it. A caller that promotes archive files,
+    /// clears the tables and restores preserved config rows under one lock (#4824) calls <see cref="ResetDatabaseCoreAsync"/>.
     /// </summary>
     public async Task ResetDatabaseAsync()
     {
@@ -4508,10 +4381,9 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     }
 
     /// <summary>
-    /// The lock-free body of <see cref="ResetDatabaseAsync"/> (#4824), split out like <see cref="CreateArchiveViewsCoreAsync"/>.
-    /// <see cref="ArchiveService"/> promotes the archive files of a reset, clears the tables and restores the preserved
-    /// config rows under one write lock. A reader between the promote and the clearing would count every row twice, and a
-    /// reader between the clearing and the restore would read no config. Every caller must already hold the write lock.
+    /// The lock-free body of <see cref="ResetDatabaseAsync"/> (#4824). <see cref="ArchiveService"/> promotes the archive
+    /// files, clears the tables and restores the preserved config rows under one write lock, so no reader counts rows twice
+    /// or reads no config in between. Every caller must already hold the write lock.
     /// </summary>
     internal async Task ResetDatabaseCoreAsync()
     {
@@ -4555,11 +4427,11 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     internal static string EscapeSqlPath(string path) => path.Replace("'", "''");
 
     /// <summary>
-    /// The globs an archive view reads a table's parquet files through, in DuckDB path form, limited to the ones that
-    /// match a file now. Two shapes exist on disk: <c>{prefix}_{table}.parquet</c> (per-cycle, monthly and imported files)
-    /// and <c>{month}_{table}_ptNNN.parquet</c>, the part files compaction writes when a month is too large for one merge.
-    /// A glob that matches nothing fails <c>read_parquet</c> at bind, so each is included only while it matches. Views keep
-    /// globs rather than a file list so files that arrive or leave between refreshes are seen.
+    /// The globs an archive view reads a table's parquet files through, in DuckDB path form, limited to the ones that match
+    /// a file now: <c>{prefix}_{table}.parquet</c> (per-cycle, monthly and imported files) and
+    /// <c>{month}_{table}_ptNNN.parquet</c> (part files compaction writes when a month is too large for one merge). A glob
+    /// that matches nothing fails <c>read_parquet</c> at bind. Views keep globs rather than a file list so files that arrive
+    /// or leave between refreshes are seen.
     /// </summary>
     internal List<string> ArchiveParquetGlobs(string table)
     {

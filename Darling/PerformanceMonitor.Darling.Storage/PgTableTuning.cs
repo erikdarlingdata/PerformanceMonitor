@@ -19,42 +19,28 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Composer + analyze_*_plan performance tuning, RUNTIME setup and deliberately NOT a versioned migration. These are RESULTS-INVARIANT covering indexes plus a
-/// per-table autovacuum-insert override: the Custom Views composer and the analyze_*_plan reads return the same rows without them, just slower, so they must NOT
-/// bump <see cref="StorageVersion"/>, which would gate the Viewer's connect-time schema check on perf indexes it does not need.
-/// The service applies them at startup AFTER migrations and the TimescaleDB block and BEFORE collectors, so a fresh store's collector tables are already
-/// hypertables when indexed (CREATE INDEX / ALTER TABLE SET propagate to all chunks) and a first build on a large adopted store never contends with live inserts.
-/// The same pass runs on the hourly convergence tick, where it NEVER builds an index: a build takes a ShareLock that queues every writer behind it, so a missing
-/// index is logged once per process and left for the next start. On the start path a CREATE is issued only when the catalog shows the index absent
-/// (<c>IF NOT EXISTS</c> takes its table locks BEFORE it looks), under a bounded <c>lock_timeout</c> (<see cref="GuardedCreate"/>). Idempotent.
+/// Composer + analyze_*_plan performance tuning, runtime setup and deliberately not a versioned migration: results-invariant covering indexes plus a per-table autovacuum-insert override.
+/// The reads return the same rows without them, so they must not bump <see cref="StorageVersion"/>, which would gate the Viewer's connect-time schema check.
+/// Applied at startup after migrations and the TimescaleDB block and before collectors, so a fresh store's tables are already hypertables and a first build on a large adopted store never contends with live inserts.
+/// The hourly convergence tick never builds an index (a build's ShareLock queues every writer): a missing index is logged once per process.
+/// On the start path a CREATE is issued only when the catalog shows the index absent (<c>IF NOT EXISTS</c> takes its table locks before it looks), under a bounded <c>lock_timeout</c> (<see cref="GuardedCreate"/>).
 ///
-/// <para>The composer filtered by <c>object_name</c> / <c>query_hash</c> fell to a Seq Scan and timed out at the 15 s statement_timeout, and a PLAIN index still
-/// paid a Bitmap Heap Scan, so the three composer indexes are COVERING (INCLUDE the measure-catalog columns) for an Index Only Scan. The three
-/// <c>_server_..._time</c> indexes back the single-row analyze_*_plan lookups (ORDER BY collection_time DESC LIMIT 1). The per-table
-/// <c>autovacuum_vacuum_insert_scale_factor = 0.02</c> keeps the visibility map current on pure-insert chunks, because the default 0.2 leaves the day's hot chunk stale
-/// and degrades the Index Only Scan back to heap fetches.</para>
+/// <para>The composer indexes are covering (INCLUDE the measure-catalog columns) for an Index Only Scan: filtering by <c>object_name</c> / <c>query_hash</c> timed out at the statement_timeout,
+/// and a plain index still paid a Bitmap Heap Scan. The <c>_server_..._time</c> indexes back the single-row analyze_*_plan lookups.
+/// <c>autovacuum_vacuum_insert_scale_factor = 0.02</c> keeps the visibility map current on pure-insert chunks, because the default 0.2 degrades the Index Only Scan to heap fetches.
+/// The fourth covering index (#3573) serves <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c> (derivation on the statement).</para>
 ///
-/// <para>The alerting pass uses the fourth covering index (#3573): <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c> gets an Index Only Scan instead of a plan
-/// that streamed the whole fleet's two-hour slice of <c>query_store_stats</c>. Its derivation is on the statement itself.</para>
+/// <para>#4247: five of the original eight indexes are drops. A random-key index on these hypertables costs close to a WAL page image per inserted row (data checksums on, 5-minute checkpoints).
+/// Rule: drop an index only if its slowest reader, without it, stays under half that reader's deadline. The numbers are on each DROP statement.</para>
 ///
-/// <para>#4247: five of the originally eight indexes are DROPS. Every row inserted into these hypertables lands on an arbitrary leaf of a day-wide chunk index, and
-/// with data checksums on and 5-minute checkpoints each first touch of a leaf after a checkpoint writes a full 8 KB page image to WAL, so a random-key index costs
-/// close to a page image PER INSERTED ROW. The five cost ~24-28% of two stores' WAL and were scanned at most 13 times across several retained days. Rule: drop an
-/// index only if its slowest reader, WITHOUT it, stays under HALF that reader's deadline. All five passed by wide margins on a rig seeded at one busy server's rate,
-/// with the numbers on each DROP statement below.</para>
+/// <para>A drop is <c>DROP INDEX IF EXISTS</c> through <see cref="GuardedDrop"/> (its own <c>BEGIN; SET LOCAL lock_timeout; DROP; COMMIT;</c> under <see cref="DropLockTimeoutSeconds"/>),
+/// so a drop stuck behind a live reader does not hold ACCESS EXCLUSIVE for up to <see cref="SetupTimeoutSeconds"/>. A blocked drop raises <c>55P03</c> and leaves the connection in an aborted implicit transaction
+/// (Npgsql's simple-query protocol never reaches the trailing <c>COMMIT</c>), so <see cref="ApplyAsync"/> issues a best-effort <c>ROLLBACK</c> after every caught failure.</para>
 ///
-/// <para>A drop is <c>DROP INDEX IF EXISTS</c> here, never a migration, wrapped in its own <c>BEGIN; SET LOCAL lock_timeout; DROP; COMMIT;</c>
-/// (<see cref="GuardedDrop"/>) so a build stuck behind a live reader gives up after <see cref="DropLockTimeoutSeconds"/> instead of holding ACCESS EXCLUSIVE on the
-/// hypertable and every chunk for up to <see cref="SetupTimeoutSeconds"/>. A blocked drop raises <c>55P03</c> at the timeout and leaves the connection inside the
-/// statement's aborted implicit transaction (Npgsql's simple-query protocol stops at the first error and never reaches the trailing <c>COMMIT</c>).
-/// <see cref="ApplyAsync"/> therefore issues a best-effort <c>ROLLBACK</c> after EVERY caught failure, so one blocked statement cannot take the rest of the sweep down.</para>
+/// <para>#6539: every <c>ALTER TABLE ... SET (...)</c> goes through <see cref="GuardedAlter"/> under <see cref="AlterLockTimeoutSeconds"/>. A busy table (<c>55P03</c>) is skipped until the next pass.</para>
 ///
-/// <para>#6539: every <c>ALTER TABLE ... SET (...)</c> goes through <see cref="GuardedAlter"/>, its own transaction under <see cref="AlterLockTimeoutSeconds"/>.
-/// A busy table (<c>55P03</c>) is rolled back, logged once at Information, and skipped until the next pass.</para>
-///
-/// <para>#8949: a literal <c>ALTER TABLE ... SET (...)</c> is issued only when the catalog shows a difference (<see cref="AlterIsConvergedAsync"/>). The statement
-/// takes SHARE UPDATE EXCLUSIVE even when it changes nothing, which cancels an autovacuum on the table (a wraparound one excepted). On a hypertable it recurses to
-/// every chunk, and a TOAST table with no reloptions of its own is cancelled with it, so an ALTER every hour keeps a multi-hour vacuum of a large table from finishing.</para>
+/// <para>#8949: a literal ALTER is issued only when the catalog shows a difference (<see cref="AlterIsConvergedAsync"/>). It takes SHARE UPDATE EXCLUSIVE even when it changes nothing,
+/// which cancels an autovacuum and recurses to every chunk and TOAST table, so an hourly ALTER keeps a multi-hour vacuum of a large table from finishing.</para>
 /// </summary>
 public static class PgTableTuning
 {
@@ -70,9 +56,7 @@ public static class PgTableTuning
     private const string DropLockTimeoutSeconds = "5s";
 
     /// <summary>
-    /// The lock_timeout a CREATE INDEX runs under. The build takes ShareLock on the table and every chunk, which conflicts with every writer's RowExclusiveLock,
-    /// so an unbounded wait would hold every INSERT for up to <see cref="SetupTimeoutSeconds"/>. It gives up with <c>55P03</c> and the next start retries.
-    /// Only the start path issues a CREATE.
+    /// The lock_timeout a CREATE INDEX runs under: its ShareLock conflicts with every writer's RowExclusiveLock, so it gives up with <c>55P03</c> and the next start retries.
     /// </summary>
     private const string CreateLockTimeoutSeconds = "5s";
 
@@ -160,9 +144,8 @@ public static class PgTableTuning
     }
 
     /// <summary>
-    /// The <c>schema.table</c> and the <c>(key, value)</c> pairs of an <c>ALTER TABLE &lt;table&gt; SET (k = v, k = v)</c> statement, or null when it is not exactly
-    /// that shape, in which case it is issued on every pass. A quoted value, a nested parenthesis or a namespaced key (<c>toast.</c>, stored on the TOAST table)
-    /// does not parse, because none can be compared with <see cref="ReloptionsCarry"/>.
+    /// The <c>schema.table</c> and <c>(key, value)</c> pairs of an <c>ALTER TABLE &lt;table&gt; SET (k = v, k = v)</c> statement, or null when it is not exactly that shape (then it is issued every pass).
+    /// A quoted value, a nested parenthesis or a namespaced key (<c>toast.</c>) does not parse, because none can be compared with <see cref="ReloptionsCarry"/>.
     /// </summary>
     internal static (string Table, IReadOnlyList<KeyValuePair<string, string>> Options)? ParseAlterSet(string statement)
     {
@@ -209,8 +192,7 @@ public static class PgTableTuning
 
     /// <summary>
     /// True when <paramref name="reloptions"/> (<c>pg_class.reloptions</c>, null when none) holds every option in <paramref name="wanted"/> at the wanted value.
-    /// Extra options are ignored and keys compare without case. Values compare as numbers when both are numbers, because the catalog keeps the spelling
-    /// the option was set with (<c>0.020</c> stays <c>0.020</c>), and as text without case otherwise.
+    /// Keys compare without case, values as numbers when both are (the catalog keeps the spelling, <c>0.020</c> stays <c>0.020</c>), else as text without case.
     /// </summary>
     internal static bool ReloptionsCarry(IReadOnlyList<KeyValuePair<string, string>> wanted, IReadOnlyList<string>? reloptions)
     {
@@ -265,9 +247,8 @@ public static class PgTableTuning
     private const int ReloptionsReadTimeoutSeconds = 5;
 
     /// <summary>
-    /// True when the table an <c>ALTER TABLE ... SET (...)</c> statement tunes, and every relation that inherits from it, already carries every option at the statement's
-    /// value, so the ALTER would change nothing. Anything else answers false and the caller issues the ALTER: an unparsed statement, a missing table,
-    /// an option missing or different on one relation (a hypertable's ALTER recurses to chunks), or a failed catalog read, which runs outside a transaction.
+    /// True when the table an <c>ALTER TABLE ... SET (...)</c> statement tunes and every relation inheriting from it (a hypertable's ALTER recurses to chunks) already carries every option at the statement's value.
+    /// Anything else answers false and the caller issues the ALTER: an unparsed statement, a missing table, a differing option, or a failed catalog read (run outside a transaction).
     /// </summary>
     internal static async Task<bool> AlterIsConvergedAsync(NpgsqlConnection connection, string statement, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -313,8 +294,7 @@ public static class PgTableTuning
 
     /// <summary>
     /// The indexes whose first build reads the heap of a large hypertable. They share one time budget per start (<see cref="StartBuildBudgetSeconds"/>, #9795):
-    /// a start builds every missing one, in statement order, while the builds so far took less than the budget, each under the smaller of its own limit and the time left.
-    /// A store that exhausts the budget leaves the rest for the next start, so a start pauses collection for at most one bounded build.
+    /// a start builds each missing one in statement order, each under the smaller of its own limit and the time left, and leaves the rest for the next start.
     /// </summary>
     private static readonly HashSet<string> s_startBuildBudget = new(StringComparer.Ordinal)
     {
@@ -371,9 +351,8 @@ public static class PgTableTuning
     }
 
     /// <summary>
-    /// Whether <paramref name="table"/> is a TimescaleDB hypertable (#7152). The extension being installed says nothing, since a store can have it and still run in
-    /// plain-PostgreSQL mode. A failed or timed-out check answers null, and an unknown table is neither given an index build nor has its index dropped this start,
-    /// because a drop on a guess would remove a valid index from a plain table.
+    /// Whether <paramref name="table"/> is a TimescaleDB hypertable (#7152). The extension being installed says nothing, since a store can run in plain-PostgreSQL mode.
+    /// A failed or timed-out check answers null, and an unknown table gets no index build and no drop this start, because a drop on a guess would remove a valid index from a plain table.
     /// </summary>
     private static async Task<bool?> TableIsHypertableAsync(NpgsqlConnection connection, string table, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -401,8 +380,7 @@ public static class PgTableTuning
 
     /// <summary>
     /// Builds a guarded <c>DROP INDEX IF EXISTS</c> statement: its own transaction under <see cref="DropLockTimeoutSeconds"/>. NOT <c>CONCURRENTLY</c>, as hypertables refuse it.
-    /// A lock-timeout failure leaves the connection "in failed transaction" (Npgsql's simple-query protocol never reaches the trailing <c>COMMIT</c>), and
-    /// <see cref="ApplyAsync"/>'s best-effort <c>ROLLBACK</c> keeps that from taking the rest of the sweep down.
+    /// A lock-timeout failure leaves the connection "in failed transaction", which <see cref="ApplyAsync"/>'s best-effort <c>ROLLBACK</c> clears.
     /// </summary>
     private static string GuardedDrop(string indexName) =>
         Guarded(DropLockTimeoutSeconds, "DROP INDEX IF EXISTS collect." + indexName);
@@ -435,8 +413,7 @@ public static class PgTableTuning
 
     /// <summary>
     /// #10440: the partial index over the restart rows of <c>collect.query_stats</c>, <c>(server_id, collection_time) WHERE sample_interval_seconds = 0</c>.
-    /// It serves the one-server restart reads and the cross-server <see cref="IntervalRollupRestartRows.QueryStatsRestartRowsSql"/>. The statement that builds it
-    /// carries the account.
+    /// It serves the one-server restart reads and the cross-server <see cref="IntervalRollupRestartRows.QueryStatsRestartRowsSql"/>.
     /// </summary>
     public const string QueryStatsServerRestartRowIndexName = "idx_query_stats_server_restart_rows_time";
 
@@ -454,8 +431,7 @@ public static class PgTableTuning
 
     /// <summary>
     /// #10177, #10445: the partial index over the restart rows of <c>collect.procedure_stats</c>, <c>(server_id, collection_time) WHERE sample_interval_seconds = 0</c>.
-    /// The Top Procedures ranking pass reads one server's zero-interval rows through it, and the cross-server
-    /// <see cref="IntervalRollupRestartRows.ProcedureStatsRestartRowsSql"/> reads every server's. The statement that builds it carries the account.
+    /// The Top Procedures ranking pass reads one server's rows through it, and <see cref="IntervalRollupRestartRows.ProcedureStatsRestartRowsSql"/> every server's.
     /// </summary>
     public const string ProcedureStatsServerRestartRowIndexName = "idx_procedure_stats_server_restart_rows_time";
 
@@ -472,9 +448,8 @@ public static class PgTableTuning
     public const string CpuWindowCoverIndexName = "idx_cpu_utilization_stats_window_cover";
 
     /// <summary>
-    /// #10086: the partial index over the <c>collect.store_metrics</c> rows that are not hourly catalog estimates:
-    /// <c>(object_kind, object_name, metric_time DESC) WHERE size_estimated IS NOT TRUE</c>. <c>DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql</c>
-    /// takes each day's newest exact row from it. The predicate is the read's own literal, so the planner can prove the index applies.
+    /// #10086: the partial index over the <c>collect.store_metrics</c> rows that are not hourly catalog estimates, <c>(object_kind, object_name, metric_time DESC) WHERE size_estimated IS NOT TRUE</c>.
+    /// The predicate is the read's own literal (<c>DarlingStoreMetricsReader.StoreMetricsDailyForKindByDaySql</c>), so the planner can prove the index applies.
     /// </summary>
     public const string StoreMetricsNotEstimatedIndexName = "idx_store_metrics_not_estimated_kind_name_time";
 
@@ -491,9 +466,8 @@ public static class PgTableTuning
     public const string QueryStoreTopDailyServerDayIndexName = "idx_query_store_top_daily_server_day";
 
     /// <summary>
-    /// #10417: <c>(server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL</c> on <c>collect.query_store_stats</c>.
-    /// The Query Store top read's inline text fallback (<c>fb</c> in <c>DarlingDataReader</c>'s tail, and the Viewer's twin) reads the newest inline text of each key
-    /// from it, by server and window.
+    /// #10417: <c>(server_id, database_name, query_id, collection_time DESC, collection_id DESC) WHERE query_text IS NOT NULL</c> on <c>collect.query_store_stats</c>,
+    /// for the Query Store top read's inline text fallback (<c>fb</c> in <c>DarlingDataReader</c>'s tail, and the Viewer's twin).
     /// </summary>
     public const string QueryStoreTextLookupIndexName = "idx_query_store_stats_server_db_query_text_time";
 
@@ -524,10 +498,9 @@ public static class PgTableTuning
     };
 
     /// <summary>
-    /// #7147, #7152: the indexes built only while their table is a plain table. A hypertable compresses a chunk after <see cref="TimescaleSupport.CompressAfterDays"/> day,
-    /// so nearly all of a month sits in compressed chunks where a heap btree on the hypertable cannot serve the read, and it would still cost every insert.
-    /// The test is the table, not the extension, since a store can have TimescaleDB and still run plain heaps. On a hypertable the pass drops the index if it is
-    /// there (one built while the table was plain survives the conversion) and counts it as applied.
+    /// #7147, #7152: the indexes built only while their table is a plain table. A hypertable compresses chunks after <see cref="TimescaleSupport.CompressAfterDays"/> day,
+    /// where a heap btree cannot serve the read and still costs every insert. The test is the table, not the extension.
+    /// On a hypertable the pass drops the index if present (one built while the table was plain survives the conversion) and counts it as applied.
     /// </summary>
     private static readonly HashSet<string> s_plainTableOnly = new(StringComparer.Ordinal)
     {
@@ -541,10 +514,9 @@ public static class PgTableTuning
     };
 
     /// <summary>
-    /// The idempotent tuning statements, applied in order, each on its own command (failure-isolated). #4247 dropped the three composer covering indexes and two of
-    /// the three single-row lookup indexes (near-zero reads, ~25% of two stores' WAL). Under CREATE remain the lookup index read constantly
-    /// (<c>server_id, query_hash, collection_time DESC</c>), the QS db+query+plan lookup, the #3573 covering index for the alerting pass, and the #3934 store-metrics
-    /// skip-scan index, then the per-table autovacuum-insert override on the four growing tables. Every identifier is a compile-time constant, never user input.
+    /// The idempotent tuning statements, applied in order, each on its own command (failure-isolated). Every identifier is a compile-time constant, never user input.
+    /// Under CREATE: the lookup index read constantly (<c>server_id, query_hash, collection_time DESC</c>), the QS db+query+plan lookup, the #3573 alerting covering index,
+    /// the #3934 store-metrics skip-scan index, then the per-table autovacuum-insert override on the four growing tables. The drops are #4247.
     /// </summary>
     public static IReadOnlyList<string> Statements { get; } = new[]
     {
@@ -1171,8 +1143,8 @@ public static class PgTableTuning
     }
 
     /// <summary>
-    /// <see cref="ApplyAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> with a choice of pass. With <paramref name="hourly"/> set (the convergence tick, beside
-    /// live collection) a missing index is NOT built: one Warning per index per process says the next service start builds it, and it is not counted as applied.
+    /// <see cref="ApplyAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> with a choice of pass. With <paramref name="hourly"/> set (the convergence tick, beside live collection)
+    /// a missing index is not built: one Warning per index per process says the next service start builds it, and it is not counted as applied.
     /// An <c>ALTER TABLE ... SET</c> is issued on either pass only when <see cref="AlterIsConvergedAsync"/> finds a setting missing or different.
     /// </summary>
     public static Task<int> ApplyAsync(NpgsqlConnection connection, ILogger? logger, bool hourly, CancellationToken cancellationToken = default) =>
@@ -1504,9 +1476,8 @@ public static class PgTableTuning
     private readonly record struct BuildBound(bool Skip, PgIndexBuildAttempts.Attempt? Prior, long? Pages);
 
     /// <summary>
-    /// #9289: whether the bounded index's build is skipped this start: a recorded timeout is under 24 hours old and the table's uncompressed heap pages are at least
-    /// the recorded count, so the build would run out of time again and hold the start for the full timeout. A failed read answers "build" and returns no page count,
-    /// so a timeout then records nothing.
+    /// #9289: whether the bounded index's build is skipped this start: a recorded timeout is under 24 hours old and the table's uncompressed heap pages are at least the recorded count,
+    /// so the build would run out of time again. A failed read answers "build" with no page count, so a timeout then records nothing.
     /// </summary>
     private static async Task<BuildBound> BuildBoundAsync(
         NpgsqlConnection connection, ILogger? logger, string indexName, string table, TimeProvider clock, CancellationToken cancellationToken)
@@ -1598,17 +1569,11 @@ JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = h.hypertable_schem
 WHERE COALESCE(array_to_string(c.reloptions, ','), '') NOT LIKE '%insert_scale_factor%'";
 
     /// <summary>
-    /// Applies the insert tuning to every hypertable still missing it, DERIVED from the catalog and not from the hand-written list above (#2405).
-    ///
-    /// <para>The literal statements exist because a plain-PostgreSQL store has no TimescaleDB catalog, and they cover only the four tables whose read paths were measured.
-    /// "Pure-insert append-only fact table" describes EVERY collector target, and untuned tables were larger than tuned ones on the dogfood store.
-    /// A list that must be remembered when a collector lands gets missed.</para>
-    ///
-    /// <para>Scoped to HYPERTABLES, not everything in <c>collect</c>: insert-driven autovacuum governs the visibility map and freezing on append-only data, while a plain
-    /// table whose churn is DELETEs needs <c>autovacuum_vacuum_scale_factor</c>, a different knob set explicitly where it applies.</para>
-    ///
-    /// <para>The 10,000-row threshold keeps this safe on the many small hypertables: the scale factor is not consulted until that many inserts accumulate.
-    /// Per-table failure isolation matches <see cref="ApplyAsync"/>, and a store without TimescaleDB finds no catalog and no-ops.</para>
+    /// Applies the insert tuning to every hypertable still missing it, derived from the catalog and not the hand-written list above (#2405),
+    /// because a list that must be remembered when a collector lands gets missed and every append-only collector target needs it.
+    /// Scoped to hypertables: insert-driven autovacuum governs the visibility map and freezing on append-only data, while a plain table whose churn is DELETEs needs <c>autovacuum_vacuum_scale_factor</c>.
+    /// The 10,000-row threshold keeps it safe on small hypertables, since the scale factor is not consulted until that many inserts accumulate.
+    /// Per-table failure isolation matches <see cref="ApplyAsync"/>, and a store without TimescaleDB finds no catalog and no-ops.
     /// </summary>
     public static async Task<int> ApplyHypertableInsertTuningAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
