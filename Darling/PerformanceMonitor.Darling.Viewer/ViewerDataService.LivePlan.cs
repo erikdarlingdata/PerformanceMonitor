@@ -14,19 +14,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's typed wrapper over the Stage-2 <c>fetch_plan</c> command — the missing live-plan path. The
-/// viewer holds no SqlClient connection to a monitored server, but the SERVICE keeps a live runtime connection
-/// to every one, so a "fetch this process's plan from the live cache" request rides the SAME command channel
-/// <c>test_connect</c> / <c>snapshot_now</c> use: the viewer enqueues a <c>fetch_plan</c> row carrying the
-/// handle to fetch (a plan_handle for a query-grid row, or a sql_handle + statement offsets for a deadlock-graph
-/// / blocked-process process), the service reads the plan off the target server's plan cache, and the viewer
-/// polls for the plan XML in <c>result_json</c>.
-///
-/// <para>Like every other command it is a WRITE (enqueue), so a read-only <c>viewer</c> seat throws
-/// <see cref="ViewerReadOnlyException"/> — correct, and consistent with Pause / Snapshot: enqueuing a command is
-/// a config write a read-only seat cannot make. The command row is DELETED after its terminal result is read
-/// (like <c>test_connect</c>): the plan XML in <c>result_json</c> can be large and there is no reason to retain
-/// it in <c>config_command</c> once the viewer has it.</para>
+/// Typed wrapper over the <c>fetch_plan</c> command: the viewer has no SqlClient connection to a monitored server, so
+/// it enqueues a <c>fetch_plan</c> row (plan_handle, or sql_handle plus statement offsets), the service reads the
+/// plan cache, and the viewer polls <c>result_json</c> for the plan XML.
+/// A read-only seat throws <see cref="ViewerReadOnlyException"/> (enqueuing is a write). The command row is deleted
+/// after its result is read because the plan XML can be large.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -40,9 +32,8 @@ public sealed partial class ViewerDataService
     };
 
     /// <summary>
-    /// Builds the <c>args_json</c> for a fetch BY PLAN_HANDLE (the query-grids path — the currently-cached plan
-    /// for a query/procedure row, distinct from the stored one). Pure — pinned by Darling.Tests against the
-    /// service's <c>PlanFetchRequest.TryParse</c>.
+    /// Builds <c>args_json</c> for a fetch by plan_handle (the currently cached plan for a query or procedure row).
+    /// Pinned by Darling.Tests against the service's <c>PlanFetchRequest.TryParse</c>.
     /// </summary>
     public static string BuildPlanFetchArgsByPlanHandle(string planHandle, string? databaseName)
         => JsonSerializer.Serialize(
@@ -50,9 +41,8 @@ public sealed partial class ViewerDataService
             s_planFetchArgsOptions);
 
     /// <summary>
-    /// Builds the <c>args_json</c> for a fetch BY SQL_HANDLE + statement offsets (the deadlock-graph /
-    /// blocked-process path — the plan for a process whose only key is a sql_handle from an executionStack
-    /// frame). Pure — pinned by Darling.Tests against the service's <c>PlanFetchRequest.TryParse</c>.
+    /// Builds <c>args_json</c> for a fetch by sql_handle plus statement offsets (deadlock-graph and blocked-process
+    /// processes, whose only key is a sql_handle). Pinned by Darling.Tests against <c>PlanFetchRequest.TryParse</c>.
     /// </summary>
     public static string BuildPlanFetchArgsBySqlHandle(
         string sqlHandle, int statementStartOffset, int statementEndOffset, string? databaseName)
@@ -67,11 +57,10 @@ public sealed partial class ViewerDataService
             s_planFetchArgsOptions);
 
     /// <summary>
-    /// Enqueues a <c>fetch_plan</c> with the given <paramref name="argsJson"/> (built by one of the Build*
-    /// helpers), polls for its terminal result, deletes the (possibly large) command row, and maps the outcome
-    /// to a <see cref="LivePlanFetchResult"/>. A read-only seat throws <see cref="ViewerReadOnlyException"/> from
-    /// the enqueue (a read-only seat cannot command the service). Returns <see cref="LivePlanFetchStatus.TimedOut"/>
-    /// when the service does not report within the budget (the caller shows "still fetching / try again").
+    /// Enqueues a <c>fetch_plan</c> with <paramref name="argsJson"/>, polls for its terminal result, deletes the command
+    /// row, and maps the outcome to a <see cref="LivePlanFetchResult"/>. A read-only seat throws
+    /// <see cref="ViewerReadOnlyException"/>. Returns <see cref="LivePlanFetchStatus.TimedOut"/> when the service does
+    /// not report within the budget.
     /// </summary>
     public async Task<LivePlanFetchResult> FetchLivePlanAsync(
         int serverId, string argsJson, CancellationToken cancellationToken = default)
@@ -96,10 +85,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Maps a polled command result to a <see cref="LivePlanFetchResult"/> (pure — pinned by Darling.Tests):
-    /// a null poll → <see cref="LivePlanFetchStatus.TimedOut"/>; a <c>succeeded</c> row → the plan XML from
-    /// <c>result_json</c> (or <see cref="LivePlanFetchStatus.NotInCache"/> when it is null); a <c>failed</c> row →
-    /// <see cref="LivePlanFetchStatus.Failed"/> with the service's error / status message.
+    /// Maps a polled command result to a <see cref="LivePlanFetchResult"/>: null is <see cref="LivePlanFetchStatus.TimedOut"/>,
+    /// <c>succeeded</c> carries the plan XML (<see cref="LivePlanFetchStatus.NotInCache"/> when null), <c>failed</c> is
+    /// <see cref="LivePlanFetchStatus.Failed"/> with the service's message.
     /// </summary>
     public static LivePlanFetchResult ParsePlanFetchResult(CommandResult? result)
     {

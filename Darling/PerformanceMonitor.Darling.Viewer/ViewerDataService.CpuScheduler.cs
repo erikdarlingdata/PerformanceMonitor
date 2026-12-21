@@ -25,11 +25,7 @@ public sealed record CpuSchedulerTrendPoint(
     int BlockedTasks,
     int QueuedRequests) : ICpuSchedulerTrendPoint;
 
-/// <summary>
-/// The most recent CPU-scheduler snapshot in the window — every column the cpu_scheduler_stats
-/// collector captures (scheduler / worker / NUMA / OS-memory pressure), feeding the CPU Scheduler
-/// sub-tab's latest-snapshot metric grid and its warning highlights.
-/// </summary>
+/// <summary>The most recent cpu_scheduler_stats snapshot in the window, for the CPU Scheduler sub-tab's metric grid and warnings.</summary>
 public sealed record CpuSchedulerSnapshot(
     DateTime CollectionTime,
     int MaxWorkersCount,
@@ -72,33 +68,26 @@ public sealed record CpuSchedulerSnapshot(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The CPU Scheduler pressure trend read: the runnable / blocked / queued task counts per collection
-    /// over the window, from the <c>v_cpu_scheduler_stats</c> passthrough view. A point-in-time collector
-    /// (single row per collection), so the three counts plot directly — no delta normalization.
-    /// $1 server_id, $2 window start, $3 window end (all naive UTC), $4 the bucket width in minutes.
+    /// The CPU Scheduler pressure trend: runnable, blocked and queued task counts per collection, from
+    /// <c>v_cpu_scheduler_stats</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width in minutes.
     ///
-    /// <para>#5710: the raw CTE is ONE row per <c>collection_time</c> (a collection written before the collector fix can
-    /// be split across several rows; see <see cref="CpuSchedulerCollectionSql"/>), so <c>collection_count</c> counts
-    /// collections, not stored rows.</para>
+    /// <para>#5710: the raw CTE is one row per <c>collection_time</c> (see <see cref="CpuSchedulerCollectionSql"/>), so
+    /// <c>collection_count</c> counts collections, not stored rows.</para>
     ///
-    /// <para>#4234: BUCKETED. All three counts are gauges (ruling item 2, point-in-time snapshot columns,
-    /// no delta math): a bucket's value is the plain average of its collections. 10,080 rows over 7 days
-    /// at the collector's 1-minute cadence, with no cap, is the issue's own measured number.
-    /// <c>first_collection_time</c>/<c>collection_count</c> ride along so the C# reader can stamp a bucket
-    /// that merged nothing at its one collection's own raw time (ruling item 3), matching
-    /// <see cref="ViewerDataService.GetCpuUtilizationAsync"/>.</para>
+    /// <para>#4234: the counts are gauges, so a bucket is the plain average of its collections.
+    /// <c>first_collection_time</c> and <c>collection_count</c> let the reader stamp a one-collection bucket at its raw time,
+    /// as <see cref="ViewerDataService.GetCpuUtilizationAsync"/> does.</para>
     /// </summary>
     public static readonly string CpuSchedulerTrendSql = ServerTrendSql.CpuScheduler;
 
     /// <summary>
-    /// The CPU Scheduler latest-snapshot read: the single most recent cpu_scheduler_stats row in the
-    /// window (all pressure columns), for the metric grid. $1 server_id, $2 start, $3 end (naive UTC).
+    /// The latest cpu_scheduler_stats snapshot in the window, for the metric grid. $1 server_id, $2 start, $3 end (naive UTC).
     ///
-    /// <para>#5710: the newest <c>collection_time</c> is found first, then ALL of its rows are combined into one
-    /// (<see cref="CpuSchedulerCollectionSql"/>): a collection written before the collector fix can be split across
-    /// several rows that each cover some of the schedulers. Sums are added, the average is the summed total over
-    /// <c>scheduler_count</c> (the online count), the request and memory column groups each come from one stored row, the other single-row DMV columns take their MAX. This replaces the #3936 tiebreak: with every
-    /// same-instant row folded into one, no physical row order can change the answer.</para>
+    /// <para>#5710: the newest <c>collection_time</c> is found first, then all its rows are folded into one
+    /// (<see cref="CpuSchedulerCollectionSql"/>), because a collection written before the collector fix can be split across
+    /// rows that each cover some schedulers. Counts are summed, the average is the summed total over <c>scheduler_count</c>,
+    /// the request and memory column groups each come from one stored row, and other single-row columns take their MAX.
+    /// Folding every same-instant row makes physical row order irrelevant (#3936).</para>
     /// </summary>
     public static readonly string CpuSchedulerSnapshotSql = $"""
         WITH newest AS
@@ -137,10 +126,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The scheduler pressure trend (runnable/blocked/queued counts) over the window, bucketed to
-    /// <see cref="TrendBudget.Chart"/>'s point budget (#4234). A bucket holding exactly one physical
-    /// collection is stamped at that collection's own raw time rather than the bucket grid when EVERY
-    /// bucket this call returned is such a singleton (ruling item 3).
+    /// The scheduler pressure trend over the window, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234). When
+    /// every bucket holds one collection, points are stamped at that collection's raw time.
     /// </summary>
     public async Task<List<CpuSchedulerTrendPoint>> GetCpuSchedulerTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -230,10 +217,9 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// One row of the CPU Scheduler latest-snapshot grid (#4966): the shared metric row plus when the snapshot it reads was collected.
-/// The shared <see cref="CpuSchedulerMetricRow"/> leaves the time out on purpose (each app keeps its own time handling), so the
-/// viewer adds it here: every row of one snapshot carries that snapshot's naive-UTC <see cref="CollectionTime"/>, worded in the
-/// display zone to the second as <see cref="CollectionTimeLocal"/>; the column sorts by <see cref="CollectionTime"/>.
+/// One row of the CPU Scheduler latest-snapshot grid (#4966): the shared metric row plus the snapshot's naive-UTC
+/// <see cref="CollectionTime"/>, worded in the display zone as <see cref="CollectionTimeLocal"/>. The column sorts by
+/// <see cref="CollectionTime"/>.
 /// </summary>
 public sealed class CpuSchedulerGridRow
 {
