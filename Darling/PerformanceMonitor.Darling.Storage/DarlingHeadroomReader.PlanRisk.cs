@@ -42,43 +42,37 @@ public static partial class DarlingHeadroomReader
     public const int PlanRiskCandidates = 10;
 
     /// <summary>
-    /// How many of a candidate's newest query_stats samples the plan read looks at (#10535, #11115): the samples of its ranked database
-    /// among the hash's newest <see cref="PlanRiskWalkRows"/> inside the lookback, (lookback start, as_of]. A hash whose newest 100 samples
-    /// carry no plan has its plan capture off or its plan too large for the store, and an older plan would be the plan of a query that has
-    /// since changed.
+    /// How many of a candidate's newest query_stats samples the plan read looks at (#10535, #11115): its ranked database's samples among the
+    /// hash's newest <see cref="PlanRiskWalkRows"/> inside the lookback. A hash whose newest 100 samples carry no plan has plan capture off or
+    /// its plan too large, and an older plan would belong to a query that has since changed.
     /// </summary>
     public const int PlanRiskRecentRows = 100;
 
     /// <summary>
     /// How many rows the plan read walks per candidate (#11115): the hash's newest samples inside the lookback across all its databases,
-    /// in the read's tie order, among which its ranked database's are kept. It is <see cref="PlanRiskRecentRows"/>, so a candidate costs
-    /// what one walk of the hash's newest rows costs. The database is not in idx_query_stats_server_hash_time, so a wider walk reaches
-    /// older chunks for every hash whose ranked database holds fewer than the kept rows among them, and on a compressed chunk that
-    /// decompresses the server's batches (query_stats compresses segmented by server_id). A ranked database with no sample among these
-    /// rows has no plan read: the hash counts in plans_missing and its row still names that database.
+    /// among which its ranked database's are kept. It equals <see cref="PlanRiskRecentRows"/> so a candidate costs one walk of the hash's
+    /// newest rows. The database is not in idx_query_stats_server_hash_time, so a wider walk reaches older chunks and, on a compressed
+    /// chunk, decompresses the server's batches (query_stats compresses segmented by server_id). A ranked database with no sample among
+    /// these rows has no plan read: the hash counts in plans_missing and its row still names that database.
     /// </summary>
     public const int PlanRiskWalkRows = PlanRiskRecentRows;
 
     /// <summary>
-    /// How many times the plan read runs for a hash whose picked plan is gzip content that inflates to no content (#10992). The store cannot
-    /// inflate gzip, so that is known only after the read: the digest is then excluded and the read runs again for that hash, which picks
-    /// the next older sample among its newest <see cref="PlanRiskRecentRows"/>. A hash still without content after this many reads counts
-    /// in plans_missing.
+    /// How many times the plan read runs for a hash whose picked plan is gzip content that inflates to no content (#10992). The store
+    /// cannot inflate gzip, so the digest is excluded after the read and the read runs again, picking the next older sample. A hash still
+    /// without content after this many reads counts in plans_missing.
     /// </summary>
     public const int PlanRiskPickRounds = 3;
 
     /// <summary>
-    /// Plan content (#10992): any character other than XML whitespace (space, tab, CR, LF) and the byte order mark U+FEFF (#11011). Text
-    /// holding anything else either parses or fails as a plan the same way, so the store's test (<c>~ '[^ \t\r\n\uFEFF]'</c> in
-    /// <see cref="PlanRiskPlanReadSql"/>, an explicit class that no collation changes) and this one agree on every string, U+00A0 included.
-    /// U+FEFF is blank because the gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8
-    /// StreamReader): a plan of only BOMs is blank as text exactly as it is blank as gzip. Every BOM before a plan is dropped from text before
-    /// the parse (<see cref="DarlingPlanRiskRead.WithoutLeadingBom"/>), so text and gzip with leading BOMs are judged alike. The two are not
-    /// picked alike: the store's test skips a text sample of only BOMs in the one read, but it cannot look inside gzip, so a gzip sample of
-    /// only BOMs is picked, found blank by this test once the read inflates it, and its digest excluded, which spends one of the
-    /// <see cref="PlanRiskPickRounds"/> reads. Excluded digests are shared by every hash in the call, so one read can pass over several such
-    /// digests. A hash counts in plans_missing this way only when every one of its reads picks a gzip sample of only BOMs, where the same
-    /// samples as text are skipped to an older plan.
+    /// Plan content (#10992): any character other than XML whitespace (space, tab, CR, LF) and the byte order mark U+FEFF (#11011). The
+    /// store's test (<c>~ '[^ \t\r\n\uFEFF]'</c> in <see cref="PlanRiskPlanReadSql"/>, an explicit class no collation changes) and this one
+    /// agree on every string, U+00A0 included. U+FEFF is blank because the gzip read drops a leading one
+    /// (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8 StreamReader), and every BOM before a plan is dropped from
+    /// text before the parse (<see cref="DarlingPlanRiskRead.WithoutLeadingBom"/>). The store's test skips a text sample of only BOMs but
+    /// cannot look inside gzip, so a gzip sample of only BOMs is picked, found blank once inflated, and its digest excluded, which spends one
+    /// of the <see cref="PlanRiskPickRounds"/> reads. A hash counts in plans_missing this way only when every one of its reads picks such a
+    /// gzip sample.
     /// </summary>
     internal static bool HasPlanContent(string? text) => text is not null && text.AsSpan().IndexOfAnyExcept(" \t\r\n\uFEFF") >= 0;
 
@@ -89,29 +83,25 @@ public static partial class DarlingHeadroomReader
     /// with no database name), $9 <see cref="PlanRiskWalkRows"/>.
     /// <list type="bullet">
     /// <item>recent: each hash's rows in its database among the hash's newest $9 rows in ($5, $3] (#11115), at most $6. The inner walk is
-    /// one read per hash over (server_id, query_hash, collection_time) across all its databases, on
-    /// idx_query_stats_server_hash_time where the store has it, ordered by collection_time alone with FETCH FIRST $9 ROWS WITH TIES, so
-    /// the index walk stops at the $9th row and the rows tied with it at its collection_time (#11404), and the other keys sort only that
-    /// set, whose first $9 rows are the same $9 a four-key sort would keep. Each candidate reads no further back than the hash's newest $9
-    /// rows however few samples its database holds (on a hypertable, the hash's rows in each chunk the walk crosses, newest chunk first,
-    /// until it holds $9), and none from before the lookback start. The database is a filter on those rows, then LIMIT $6. A database with no sample
-    /// among them reads no plan, and the hash counts in plans_missing. No content test runs in the inner walk: the xml
-    /// column passes through it unread, and the content test reads the first toast chunk of each kept row's inline xml (below), at most $6
-    /// per hash. Rows at one collection_time keep picked's tie order (#10978), in both walks: one
-    /// hash can hold more than $6 rows at its newest time (one per cached plan of an unparameterized query), and the cut keeps the larger
-    /// grants. The index gives collection_time order, so the other keys sort only the rows within one collection_time.</item>
-    /// <item>picked: the newest of those rows whose plan is still stored (inline xml, or a digest whose plan dimension row holds content), ties
-    /// at one collection_time going to the larger max_grant_kb, then the larger digest, then the larger collection_id (#10978). A digest whose
-    /// dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead. Empty content is
-    /// no content (#10992): inline or dimension xml with no character other than space, tab, CR, LF or U+FEFF (<see cref="HasPlanContent"/>), and
-    /// zero gzip bytes, are passed over the same way, as is a digest in $7. The test reads the first 64 characters of the xml and reads the
-    /// whole text only when those are all blank. The 64-character read is a slice for an uncompressed out-of-line or pglz value; an
-    /// lz4 value is fetched whole. It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Its
-    /// content is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>), one probe per digest row, or, for an inline
-    /// row, one exact lookup of that row.</item>
+    /// one read per hash over (server_id, query_hash, collection_time) across all its databases, on idx_query_stats_server_hash_time where
+    /// the store has it, ordered by collection_time alone with FETCH FIRST $9 ROWS WITH TIES, so the index walk stops at the $9th row and
+    /// the rows tied with it (#11404), and the other keys sort only that set. The database is a filter on those rows, then LIMIT $6. A
+    /// database with no sample among them reads no plan, and the hash counts in plans_missing. No content test runs in the inner walk: the
+    /// content test reads the first toast chunk of each kept row's inline xml (below), at most $6 per hash. Rows at one collection_time keep
+    /// picked's tie order (#10978): one hash can hold more than $6 rows at its newest time (one per cached plan of an unparameterized
+    /// query), and the cut keeps the larger grants.</item>
+    /// <item>picked: the newest of those rows whose plan is still stored (inline xml, or a digest whose plan dimension row holds content),
+    /// ties at one collection_time going to the larger max_grant_kb, then the larger digest, then the larger collection_id (#10978). A
+    /// digest whose dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead.
+    /// Empty content is no content (#10992): inline or dimension xml with no character other than space, tab, CR, LF or U+FEFF
+    /// (<see cref="HasPlanContent"/>), and zero gzip bytes, are passed over the same way, as is a digest in $7. The test reads the first 64
+    /// characters of the xml and the whole text only when those are all blank (a slice for an uncompressed out-of-line or pglz value, an
+    /// lz4 value is fetched whole). It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Content
+    /// is read where the digest's stamp routes it (<see cref="PayloadDimensions.RoutedPlanContentLateral"/>), one probe per digest row, or
+    /// one exact lookup for an inline row.</item>
     /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
-    /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy that holds content
-    /// wins (a copy with no content is passed over, #10992). The backlog is never scanned by query_hash.</item>
+    /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest copy that holds content wins
+    /// (#10992). The backlog is never scanned by query_hash.</item>
     /// <item>largest_grant_kb: the highest max_grant_kb over every candidate's recent rows, context only.</item>
     /// </list>
     /// </summary>
@@ -276,10 +266,10 @@ GROUP BY s.query_hash";
 
     /// <summary>
     /// The plans of <paramref name="queries"/> from each hash's samples in its database (a null database matches rows with no database
-    /// name) among the hash's newest <see cref="PlanRiskWalkRows"/> samples collected after <paramref name="lookbackStart"/> and at or
-    /// before <paramref name="asOf"/>, the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those
-    /// samples (<see cref="PlanRiskPlanReadSql"/>). One statement for every hash, run again only for the hashes whose picked gzip content
-    /// inflated to no content, at most <see cref="PlanRiskPickRounds"/> times in all. The grant is the first read's, over every hash.
+    /// name) among the hash's newest <see cref="PlanRiskWalkRows"/> samples in (<paramref name="lookbackStart"/>, <paramref name="asOf"/>],
+    /// the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those samples
+    /// (<see cref="PlanRiskPlanReadSql"/>). One statement for every hash, run again only for hashes whose picked gzip content inflated to no
+    /// content, at most <see cref="PlanRiskPickRounds"/> times in all. The grant is the first read's, over every hash.
     /// </summary>
     public static async Task<PlanRiskPlansRead> ReadPlanRiskPlansAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<(string QueryHash, string? DatabaseName)> queries, DateTime lookbackStart,
@@ -433,15 +423,13 @@ WITH hours AS (
     /// <summary>
     /// The plan-risk candidates in one statement (#10535), over the hours holding a CPU sample (<paramref name="hoursCte"/>), in two passes
     /// over the query kind's arms (<paramref name="arms"/>, false for the hash pass, true for the database pass). The hash pass groups each
-    /// arm by hash only, sums each hash across the arms and keeps the $5 with the most CPU, ties to the smaller hash (ranked). The database
-    /// pass groups each arm by hash and database over the kept hashes' rows only, so the per-database groups never cover every hash on the
-    /// server (#11127). No per-hour row is built or carried up. The kept hashes are cut on their per-hash sums, which can differ from their
-    /// per-database totals only within floating-point rounding. Each kept hash's cpu_ms is its per-database total. Its database is the one
-    /// with the most of its CPU, ties to the name that sorts first ordinal, a null name last (#11115), and other_databases counts the NAMED
-    /// databases with CPU above 0 other than that one, from the same rows (#11116: a row with no database name is not a database anyone can
-    /// name, so it is left out of the count), and unnamed_cpu says rows with no database name held CPU above 0 for the hash, which the
-    /// sentence words apart from a database (#11150). The hash pass is <paramref name="ranked"/> when the caller has its own text for it
-    /// (the days form's, #11206), else the arms' per-hash rows grouped and cut in <see cref="PlanRiskRankHashPass"/>.
+    /// arm by hash, sums each hash across the arms and keeps the $5 with the most CPU, ties to the smaller hash (ranked). The database pass
+    /// groups by hash and database over the kept hashes' rows only, so it never covers every hash on the server (#11127). The kept hashes
+    /// are cut on per-hash sums, which differ from per-database totals only within floating-point rounding. Each kept hash's cpu_ms is its
+    /// per-database total. Its database is the one with the most of its CPU, ties to the name that sorts first ordinal, a null name last
+    /// (#11115). other_databases counts the NAMED databases with CPU above 0 other than that one (#11116), and unnamed_cpu says rows with
+    /// no database name held CPU above 0 for the hash (#11150). The hash pass is <paramref name="ranked"/> when the caller has its own text
+    /// for it (the days form's, #11206), else <see cref="PlanRiskRankHashPass"/>.
     /// </summary>
     private static string PlanRiskRankSql(Func<bool, string> arms, string hoursCte = PlanRiskRankHours, string? ranked = null) =>
         hoursCte + (ranked ?? PlanRiskRankHashPass(arms)) + $@"
@@ -490,10 +478,8 @@ ranked AS (
 
     /// <summary>
     /// The raw query_stats rows in one time range (<paramref name="time"/>) whose collection_time hour is one of the ranking's hours, CPU
-    /// per hash or per hash and database. Each row is counted by the ceilings read's own rules (<see cref="CeilingsRawCpuMs"/> and
-    /// <see cref="PerfCastRawCpu.Counts"/>): in an edge hour only the part of its interval inside the window and that hour, in a whole hour
-    /// the whole row. With <paramref name="byDatabase"/> it groups by hash and database over the kept hashes' rows only (the database pass),
-    /// else by hash only (the hash pass).
+    /// per hash or, with <paramref name="byDatabase"/>, per hash and database over the kept hashes' rows only. Each row is counted by the
+    /// ceilings read's own rules (<see cref="CeilingsRawCpuMs"/> and <see cref="PerfCastRawCpu.Counts"/>).
     /// </summary>
     private static string PlanRiskRankRawArm(string time, bool byDatabase) => $@"
     SELECT
@@ -523,8 +509,8 @@ ranked AS (
 
     /// <summary>
     /// The ranking over the stitched hourly (<see cref="CeilingsRollupPlaceholder"/>, alias f) for its whole hours [$6, $7) and the raw
-    /// query_stats rows at the edges, [$2, $6) below and [$7, $3] above. A bucket counts only when its hour holds a CPU sample (the semi-join
-    /// on hours), so each arm reads the same hours.
+    /// query_stats rows at the edges, [$2, $6) and [$7, $3]. A bucket counts only when its hour holds a CPU sample (the semi-join on
+    /// hours), so each arm reads the same hours.
     /// </summary>
     internal static readonly string PlanRiskRankStitchedSql = PlanRiskRankStitchedSqlOver(PlanRiskRankHours);
 
@@ -570,11 +556,10 @@ days AS (
 
     /// <summary>
     /// #11206: <see cref="PlanRiskRankStitchedSql"/> with the rollup's full days read from the io daily (<see cref="PlanRiskDailyPlaceholder"/>):
-    /// the days of [$8, $9) whose 24 hours all hold a CPU sample come from the io daily, one row a day, and every other hour of [$6, $7) from
-    /// the io hourly. The io hourly reads [$6, $8), [$9, $7) and each day of [$8, $9) that is not full as range scans, so the full days'
-    /// buckets are never decompressed. A day's io daily sums are its 24 io hourly buckets' sums, so the arm sums both sources' worker_time_sum
-    /// before it converts to ms once, and its rows are the stitched form's, ties included. The hash pass ranks in one aggregate: the rollup's
-    /// source rows and the raw arms' per-hash rows are grouped by hash together and cut once (<see cref="PlanRiskRankDaysRanked"/>). The database pass
+    /// the days of [$8, $9) whose 24 hours all hold a CPU sample come from the io daily, and every other hour of [$6, $7) from the io hourly
+    /// as range scans, so the full days' buckets are never decompressed. A day's daily sums are its 24 hourly buckets' sums, so the arm sums
+    /// both sources' worker_time_sum before converting to ms once, and its rows are the stitched form's, ties included. The hash pass ranks in
+    /// one aggregate over the rollup's source rows and the raw arms' per-hash rows (<see cref="PlanRiskRankDaysRanked"/>). The database pass
     /// takes the kept hashes as a condition on every scan. $8 is at or below $9, else the two io hourly ranges overlap.
     /// </summary>
     internal static readonly string PlanRiskRankStitchedDaysSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankHours);
@@ -701,11 +686,11 @@ ranked AS (
 
     /// <summary>
     /// #11206: the full-day range [From, To) the rank reads from the io daily for its rollup's whole hours [<paramref name="rollupFrom"/>,
-    /// <paramref name="rollupTo"/>), or null to read them all from the rollup. Only a rollup read of the io hourly alone (<paramref name="relation"/>)
-    /// has a day range, as the io daily is built from it, and only where the coverage names the io daily for the days
-    /// (<see cref="RollupCoverage.IoDailyFor"/>) with a measured floor and ceiling: the range is the midnights inside the whole hours, at or
-    /// after the io daily's first day and with each day ending at or below its materialization ceiling. Which of those days are full is the
-    /// statement's to decide (<see cref="PlanRiskRankDays"/>), from the hours that hold a CPU sample.
+    /// <paramref name="rollupTo"/>), or null to read them all from the rollup. Only a rollup read of the io hourly alone
+    /// (<paramref name="relation"/>) has a day range, as the io daily is built from it, and only where the coverage names the io daily with
+    /// a measured floor and ceiling (<see cref="RollupCoverage.IoDailyFor"/>): the midnights inside the whole hours, at or after the io
+    /// daily's first day, each day ending at or below its materialization ceiling. The statement decides which days are full
+    /// (<see cref="PlanRiskRankDays"/>).
     /// </summary>
     internal static (DateTime From, DateTime To)? PlanRiskDayRange(RollupCoverage coverage, string? relation, DateTime rollupFrom, DateTime rollupTo)
     {
@@ -739,7 +724,7 @@ ranked AS (
     /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,
     /// <paramref name="end"/>) that hold a SQL Server CPU sample, most CPU first, ties to the smaller hash, ranked in one statement on the
     /// relation <see cref="ReadCeilingsAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
-    /// reads for the query kind (#10535). Its picks are that read's top query consumers, with no CPU split, procedure or per-hour rows.
+    /// reads for the query kind (#10535).
     /// </summary>
     public static Task<IReadOnlyList<PlanRiskCandidateCpu>> ReadPlanRiskCandidatesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int limit,

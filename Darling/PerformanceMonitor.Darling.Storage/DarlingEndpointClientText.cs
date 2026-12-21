@@ -9,10 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one copy of the text a person copies or reads to reach the service's web dashboard and MCP endpoint (#6474): the
-/// address to open, and the <c>claude mcp add</c> command. The Viewer's Settings "Copy Setup Command" button and the
-/// service's <c>--enable-mcp</c> / <c>--enable-web</c> verbs both call it, so what the button copies and what the verb
-/// prints cannot differ.
+/// The text a person copies or reads to reach the service's web dashboard and MCP endpoint (#6474): the address to open and the
+/// <c>claude mcp add</c> command. The Viewer's "Copy Setup Command" button and the service's <c>--enable-mcp</c> / <c>--enable-web</c> verbs
+/// both call it.
 /// </summary>
 public static class DarlingEndpointClientText
 {
@@ -20,9 +19,8 @@ public static class DarlingEndpointClientText
     public const string TokenPlaceholder = "<token>";
 
     /// <summary>
-    /// The <c>claude mcp add</c> command for the MCP endpoint on loopback at <paramref name="port"/>. The service needs the
-    /// MCP token on loopback too unless <c>mcp.allowTokenlessLoopback</c> is on, so the command carries the header with
-    /// <see cref="TokenPlaceholder"/> in place of the token.
+    /// The <c>claude mcp add</c> command for the MCP endpoint on loopback at <paramref name="port"/>. The service needs the token on
+    /// loopback unless <c>mcp.allowTokenlessLoopback</c> is on, so the command carries <see cref="TokenPlaceholder"/>.
     /// </summary>
     public static string ClaudeMcpAddCommand(string port, string scheme = "http") =>
         $"claude mcp add --transport http --scope user sql-monitor-darling {scheme}://localhost:{port}/ "

@@ -19,8 +19,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// One SQL Server Agent alert in the newest capture inside the window (#6874). <see cref="FiredInWindow"/> is the change in
-/// <c>occurrence_count</c> between the window's oldest and newest capture: null when the window holds only one capture, because one
-/// count is not a change.
+/// <c>occurrence_count</c> between the window's oldest and newest capture, null when the window holds one capture.
 /// </summary>
 public sealed record AgentAlertFact(
     int AlertId,
@@ -73,8 +72,7 @@ public sealed record AgentAlertGap(string Code, string Message, IReadOnlyList<st
 
 /// <summary>
 /// The instance-level answer: <see cref="Word"/> is <c>ok</c> with no gap, <c>gaps</c> otherwise. <paramref name="CoveredSeverities"/> and
-/// <paramref name="CoveredErrors"/> (#11361) are the required items with no Agent alert of their own that the Severe Error alert covers, so a
-/// surface can say "covered by the Severe Error alert" instead of dropping them. Both are empty unless the caller passed coverage.
+/// <paramref name="CoveredErrors"/> (#11361) are the required items the Severe Error alert covers, empty unless the caller passed coverage.
 /// </summary>
 public sealed record AgentAlertInstanceStatus(
     string Word, IReadOnlyList<AgentAlertGap> Gaps, IReadOnlyList<int> CoveredSeverities, IReadOnlyList<int> CoveredErrors)
@@ -86,9 +84,8 @@ public sealed record AgentAlertInstanceStatus(
 }
 
 /// <summary>
-/// #6874: the pure instance status over one capture's alerts. No I/O, so the web page and the Viewer can call it with the same facts
-/// and get the same words. Coverage is by alert existence: a severity or error with a DISABLED alert is reported as disabled, not as
-/// missing, so one alert is never counted as two gaps.
+/// #6874: the pure instance status over one capture's alerts, so the web page and the Viewer get the same words. A severity or
+/// error with a DISABLED alert is reported as disabled, not missing, so one alert is never two gaps.
 /// </summary>
 public static class AgentAlertStatus
 {
@@ -137,10 +134,8 @@ public static class AgentAlertStatus
     public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts) => Evaluate(alerts, severeErrorCoverage: false);
 
     /// <summary>
-    /// The gaps in one capture's alerts (#11361). With <paramref name="severeErrorCoverage"/> the Severe Error alert would page for this server
-    /// now (see <see cref="SevereErrorCoverage"/>), so the severities and errors it covers are not missing: they leave the gaps and come back on the
-    /// status as covered, and "no alert is defined" is a gap only while a required item is still uncovered. Without it the answer is the
-    /// one before the Severe Error alert existed. The gaps about alerts that are defined do not change.
+    /// The gaps in one capture's alerts (#11361). With <paramref name="severeErrorCoverage"/> the severities and errors the Severe Error
+    /// alert covers (see <see cref="SevereErrorCoverage"/>) leave the gaps and come back on the status as covered.
     /// </summary>
     public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, bool severeErrorCoverage)
     {
@@ -200,10 +195,9 @@ public static class AgentAlertStatus
 }
 
 /// <summary>
-/// #6874: the SQL Server Agent alerts in place, from <c>collect.agent_alerts</c> (V222): one row per alert per pass, or one all-NULL
-/// marker row when the instance has none. The newest capture in the window gives the alerts; the oldest gives the starting
-/// <c>occurrence_count</c> for "fired in the window". Both reads are bounded by <c>server_id</c> and the window on
-/// <c>collection_time</c> (<c>idx_agent_alerts_time</c>).
+/// #6874: the SQL Server Agent alerts from <c>collect.agent_alerts</c> (V222): one row per alert per pass, or one all-NULL marker row
+/// when the instance has none. The newest capture gives the alerts, the oldest the starting <c>occurrence_count</c>. Bounded by
+/// <c>server_id</c> and <c>collection_time</c> (<c>idx_agent_alerts_time</c>).
 /// </summary>
 public static class DarlingAgentAlertReader
 {
