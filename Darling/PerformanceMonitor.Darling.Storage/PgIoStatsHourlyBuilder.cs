@@ -18,31 +18,23 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The builder of <see cref="PgIoStatsHourly"/> (#5495): the hourly store-maintenance tick's eighth tenant. It follows
-/// V168's <see cref="PlanRegressionDaily"/> builder: one transaction per (server, hour) under a per-server advisory lock, a
-/// <c>statement_timeout</c> on the build, a per-tick bound on wall-clock time (<see cref="TickBudget"/>; that bound is what keeps the
-/// first fill after the upgrade from holding the tick), and a failed build that is logged and retried by the next tick while readers
-/// stay on raw.
+/// The builder of <see cref="PgIoStatsHourly"/> (#5495), a tenant of the hourly store-maintenance tick. Like V168's
+/// <see cref="PlanRegressionDaily"/> builder: one transaction per (server, hour) under a per-server advisory lock, a
+/// <c>statement_timeout</c>, and a per-tick wall-clock bound (<see cref="TickBudget"/>). A failed build is logged and retried by the
+/// next tick while readers stay on raw.
 ///
-/// <para><b>Order and watermark.</b> Hours are built oldest first from <c>first_hour</c>, each seeded from the newest earlier
-/// rollup row, and <c>built_through</c> (exclusive) moves to the end of each hour in the same transaction as its rows. An hour is
-/// closed once <see cref="CloseMarginMinutes"/> have passed its end. The first fill starts at the first whole hour after the server's
-/// oldest raw row, no earlier than <see cref="FillDays"/> back. Every tick also rebuilds the last <see cref="RebuildHours"/> built
-/// hours, so a late row inside that span is picked up. Those hours are rebuilt in ONE transaction: a late row changes its hour's last
-/// row, which seeds the next hour's boundary difference, so rebuilding the hour alone (and the next one in a transaction of its own that
-/// can fail, be cancelled or find the lock busy) would leave a stale boundary difference beside a count the guard sees as equal, and
-/// a window over both hours would count the late row's change twice; one transaction commits both hours or neither, and the guard
-/// stays a plain count comparison. A later one leaves that hour's raw and rollup counts different, and the count
-/// guard sends a read back to the raw statement when the window spans that hour or starts in the hour after it (that hour's last row
-/// seeds the first rollup hour's boundary difference); a window that ends before the hour or starts after the next one does not need
-/// it. Until the hour ages out of retention the rollup row is never rebuilt, unlike V168's, which rebuilds on a late-row trigger.</para>
+/// <para>Hours are built oldest first from <c>first_hour</c>, each seeded from the newest earlier rollup row, and <c>built_through</c>
+/// (exclusive) moves in the same transaction as the rows. An hour closes <see cref="CloseMarginMinutes"/> after its end. The first
+/// fill starts at the first whole hour after the oldest raw row, no earlier than <see cref="FillDays"/> back.</para>
 ///
-/// <para><b>First fill cost and its bound.</b> One hour costs 8 to 13 ms on the large store (90 combinations, one-minute cadence, about
-/// 5,400 raw rows), so a 31-day fill is 744 builds, about 6 to 10 s per server. Two bounds apply to a tick, both by time and neither by a
-/// count of builds: <see cref="TickBudget"/> (2 minutes: no new build starts after it, and the next tick continues from the watermark)
-/// and <see cref="MaxTickDuration"/> (10 minutes: the hard cap). A build that has started when the budget runs out finishes or times out
-/// (<see cref="BuildStatementTimeoutSeconds"/>); one still running when the hard cap passes is cancelled, rolls back, and its hours stay
-/// as they were (unbuilt, or the older rebuild), so reads of them stay on raw. Nothing runs in the migration: V170 only creates empty tables.</para>
+/// <para>Every tick rebuilds the last <see cref="RebuildHours"/> built hours in ONE transaction: a late row changes its hour's last
+/// row, which seeds the next hour's boundary difference, so rebuilding one hour alone could leave a stale boundary beside an equal
+/// count and double count the change. A later late row leaves that hour's counts different and the guard sends reads back to raw.</para>
+///
+/// <para>Two time bounds apply to a tick, never a count of builds: <see cref="TickBudget"/> (no new build starts after it, the next
+/// tick continues from the watermark) and <see cref="MaxTickDuration"/> (the hard cap: a running build is cancelled and rolls back, so
+/// reads of its hours stay on raw). A started build finishes or times out (<see cref="BuildStatementTimeoutSeconds"/>).
+/// V170 only creates empty tables.</para>
 /// </summary>
 public static class PgIoStatsHourlyBuilder
 {
@@ -56,9 +48,8 @@ public static class PgIoStatsHourlyBuilder
     public const int RebuildHours = 2;
 
     /// <summary>
-    /// The time bound of one tick: no new build starts once a tick has run this long, whatever is left (the next tick continues from the
-    /// watermark). A fixed count of builds would have stretched the first fill over days on a large store, where a build takes
-    /// milliseconds; a time budget lets a fast store finish its fill in one tick and a slow one stop early.
+    /// The time bound of one tick: no new build starts once a tick has run this long, and the next tick continues from the
+    /// watermark. A time budget lets a fast store finish its fill in one tick, where a count of builds would stretch it over days.
     /// </summary>
     public static readonly TimeSpan TickBudget = TimeSpan.FromMinutes(2);
 
@@ -98,11 +89,9 @@ ON CONFLICT (server_id) DO UPDATE SET built_through = EXCLUDED.built_through;
 """;
 
     /// <summary>
-    /// Removes the rollup and state rows of servers that are not enabled, in ONE statement (one snapshot: a server disabled while it
-    /// runs cannot lose its state row and keep its rollup rows, which the next tick could no longer find). The state row goes first, in
-    /// a data-modifying CTE, and its <c>RETURNING</c> drives the rollup delete, so the rollup rows go by <c>server_id</c>, the leading
-    /// column of the unique index, instead of a scan of the whole rollup every hourly tick. The state row is written in the same
-    /// transaction as a server's first rollup row, so no rollup row exists without one.
+    /// Removes the rollup and state rows of servers that are not enabled, in ONE statement (one snapshot, so a server disabled
+    /// mid-run cannot lose its state row and keep rollup rows). The state row goes first in a data-modifying CTE, and its
+    /// <c>RETURNING</c> drives the rollup delete by <c>server_id</c>, the leading column of the unique index.
     /// </summary>
     public const string GcSql = """
 WITH gone AS (
@@ -123,9 +112,8 @@ DELETE FROM collect.pg_io_stats_hourly WHERE server_id IN (SELECT server_id FROM
 
     /// <summary>
     /// Builds the given consecutive hours of one server, oldest first, in ONE transaction and moves the watermark to the last hour's
-    /// end (the new watermark never moves back past an hour already built: a rebuild of earlier hours keeps the later watermark). One
-    /// hour is the normal case; the tick passes the whole span of built hours it rebuilds, so a late row's hour and the hour after it,
-    /// whose boundary difference is seeded from that hour's last row, commit together or not at all. Returns the rows inserted, or null
+    /// end (never back past an hour already built). A rebuild passes a late row's hour and the hour after it, whose boundary
+    /// difference is seeded from that hour's last row, so they commit together or not at all. Returns the rows inserted, or null
     /// when the lock was not free.
     /// </summary>
     public static async Task<long?> BuildHoursAsync(
@@ -204,9 +192,9 @@ DELETE FROM collect.pg_io_stats_hourly WHERE server_id IN (SELECT server_id FROM
 
     /// <summary>
     /// The tick, with both bounds supplied (a test seam): <paramref name="elapsed"/> is the budget's clock, and <paramref name="hardCap"/>
-    /// fires when <see cref="MaxTickDuration"/> has passed. When it fires, the build that is running is cancelled and rolled back
-    /// (counted as failed, logged, retried by the next tick), no later build starts (the rest of that server is left for the next tick, other servers' hours count as deferred), and the tick
-    /// returns normally; <paramref name="cancellationToken"/> still ends the tick with an <see cref="OperationCanceledException"/>.
+    /// fires when <see cref="MaxTickDuration"/> has passed. The running build is cancelled and rolled back (counted as failed, retried
+    /// by the next tick), no later build starts, and the tick returns normally. <paramref name="cancellationToken"/> still ends the
+    /// tick with an <see cref="OperationCanceledException"/>.
     /// </summary>
     public static async Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, Func<TimeSpan> elapsed, CancellationToken hardCap, CancellationToken cancellationToken)
