@@ -1232,7 +1232,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                 return McpHelpers.Status(
                     "empty",
                     $"query_hash '{hash}' has no plan-cache or Query Store history on any monitored server in the {CountText.Plural(hours_back, "hour")} ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ} " +
-                    $"(the plan-cache {sourceWord} tier was read; Query Store was read for {CountText.Plural(qsHours, "hour")})." +
+                    $"(the plan-cache {sourceWord} tier was read; Query Store was read for {CountText.Plural(qsHours, "hour")}). " +
                     "Confirm the hash with get_top_queries_by_cpu before concluding the statement did not run." + postgresNote + (qsNote is null ? "" : " " + qsNote));
             }
 
