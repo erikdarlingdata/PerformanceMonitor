@@ -231,9 +231,15 @@ public sealed class DagLinkCollectorsLiveTests
             Assert.Equal("NOT_HEALTHY", brokenDatabase.SynchronizationHealthDesc);
             Assert.Null(brokenDatabase.LogSendQueueSize);
 
-            /* The forwarder judges its OWN row, which stays connected: it does not see the break from its own side. */
-            var forwarderRow = Assert.Single(await LinksAsync(rig.B, ct));
-            Assert.Equal("CONNECTED", forwarderRow.ConnectedStateDesc);
+            /* The forwarder's own row reads DISCONNECTED too once its own endpoint is stopped, with its synchronization health still
+               HEALTHY and a last connection error NUMBER of 0 (not NULL) that carries the text "endpoint is in disabled or stopped state".
+               Its database rows stay absent. A reader that treats a non-NULL error number as a real error would show error 0. */
+            var forwarderRows = await WaitForAsync(() => LinksAsync(rig.B, ct), rows => rows.Count == 1 && rows[0].ConnectedStateDesc == "DISCONNECTED", 120, "the forwarder's own row to read DISCONNECTED", ct);
+            var forwarderRow = Assert.Single(forwarderRows);
+            Assert.Equal("HEALTHY", forwarderRow.SynchronizationHealthDesc);
+            Assert.True(forwarderRow.IsLocal);
+            Assert.Equal(0, forwarderRow.LastConnectErrorNumber);
+            Assert.Contains("stopped", forwarderRow.LastConnectErrorDescription, StringComparison.OrdinalIgnoreCase);
 
             /* Both servers report the same link; the global primary's view is the complete one, so the alert fires once however often each is read. */
             await SweepBothAsync();
