@@ -9,13 +9,12 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #8464: what counts as a collection in <c>collection_log</c>, written once for both stores. Every collector attempt writes a
-/// row, a failed one included (ERROR, PERMISSIONS, SESSION_MISSING and the rest), so a server the collector cannot read from
-/// writes one row per collector per cycle, and a "last collected" read over every row moves forward on each failed attempt: a
-/// dark server reads fresh. Only a <c>SUCCESS</c> row is a collection that reached the server. The two rows that are not
-/// collector runs at all, the loop's skipped-slots row and Darling's scheduled analysis pass, never carry SUCCESS, but the
-/// predicate names them so the statement says what it leaves out. Darling's <c>CollectionCycleRow</c> and <c>AnalysisPassRow</c>
-/// and Lite's <c>CollectionCycleSkip</c> read their collector names from here, so each name is spelled once.
+/// #8464: what counts as a collection in <c>collection_log</c>, written once for both stores. Every collector attempt
+/// writes a row, failed ones included (ERROR, PERMISSIONS, SESSION_MISSING), so a "last collected" read over every row
+/// moves forward on each failed attempt and a dark server reads fresh. Only a <c>SUCCESS</c> row reached the server.
+/// The loop's skipped-slots row and Darling's scheduled analysis pass are not collector runs and never carry SUCCESS,
+/// but the predicate names them so the statement says what it leaves out. Darling's <c>CollectionCycleRow</c> and
+/// <c>AnalysisPassRow</c> and Lite's <c>CollectionCycleSkip</c> read their names from here.
 /// </summary>
 public static class CollectionRunSql
 {

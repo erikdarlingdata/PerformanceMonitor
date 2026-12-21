@@ -56,9 +56,9 @@ public enum SchemaDatabaseWork
 public readonly record struct SchemaHistoryKey(int? ServerId, Guid? AgGroupId, string? AgName);
 
 /// <summary>
-/// #7643: the plan for one database. <see cref="Reason"/> is why a reconcile or a skip happens (null for a plain skip with no events).
-/// <see cref="ObjectIds"/> are the objects of a targeted read. <see cref="Attribution"/> are the events that led to the plan, for the
-/// login, application and host of the versions it writes.
+/// #7643: the plan for one database. <see cref="Reason"/> is why a reconcile or a skip happens (null for a plain skip with no
+/// events). <see cref="ObjectIds"/> are the objects of a targeted read. <see cref="Attribution"/> are the events behind the plan,
+/// for the login, application and host of the versions it writes.
 /// </summary>
 public sealed record SchemaDatabasePlan(
     string DatabaseName, SchemaDatabaseWork Work, string? Reason, IReadOnlySet<int> ObjectIds, SchemaHistoryKey Key,
@@ -86,19 +86,19 @@ public static class SchemaWorkPlanner
     private static readonly IReadOnlySet<int> NoIds = new HashSet<int>();
 
     /// <summary>
-    /// The plan for each in-scope database the server reports, in probe order. A database that is not in scope gets no plan: its
-    /// events never target or reconcile anything, but they still count for the session's sequence, which is server-wide.
-    /// <paramref name="serverState"/> is the server row, or null on the first pass. <paramref name="batch"/> is null when the events
-    /// were not read; the cursor is then not advanced, so what the session recorded is read on the next pass.
+    /// The plan for each in-scope database the server reports, in probe order. A database not in scope gets no plan: its events
+    /// never target or reconcile anything, but they still count for the session's server-wide sequence.
+    /// <paramref name="serverState"/> is null on the first pass. <paramref name="batch"/> is null when the events were not read:
+    /// the cursor is then not advanced.
     ///
-    /// <para><b>Rule order</b> (first match wins): not writable (skip), no state (baseline), history key changed (baseline), run now,
-    /// session started, session restarted, events lost, restored, became primary, returned to scope,
-    /// periodic (#11788, only when <paramref name="fullReadDays"/> is above 0), session not running (skip), schema transfer, renamed,
-    /// module refreshed, trigger changed, then a targeted read of the named objects. A full read needs no session, so every rule that
-    /// reads a database in full for its own state comes before the session-not-running skip.</para>
+    /// <para>Rule order (first match wins): not writable (skip), no state (baseline), history key changed (baseline), run now,
+    /// session started, session restarted, events lost, restored, became primary, returned to scope, periodic (#11788, only when
+    /// <paramref name="fullReadDays"/> is above 0), session not running (skip), schema transfer, renamed, module refreshed, trigger
+    /// changed, then a targeted read. Every rule that reads a database in full for its own state comes before the
+    /// session-not-running skip, because a full read needs no session.</para>
     ///
-    /// <para><paramref name="fullReadDays"/> (#11788) is the period of the optional periodic full read: 0 or less is off. It is counted
-    /// from <paramref name="nowUtc"/>, the pass's time, so the planner stays a pure function.</para>
+    /// <para><paramref name="fullReadDays"/> (#11788) is the period of the periodic full read, counted from
+    /// <paramref name="nowUtc"/> so the planner stays a pure function. 0 or less is off.</para>
     /// </summary>
     public static IReadOnlyList<SchemaDatabasePlan> Plan(
         int serverId,
@@ -285,21 +285,18 @@ public static class SchemaWorkPlanner
     };
 
     /// <summary>
-    /// #7643: whether the session that runs now is the one <paramref name="stored"/> describes (the continuity rule, used by the plan and
-    /// by the cursor's advance alike). It is a different session, started since, when any of these holds:
+    /// #7643: whether the session that runs now is the one <paramref name="stored"/> describes. It is a different session when any
+    /// of these holds:
     /// <list type="bullet">
     /// <item><description>its create time is later than the stored one by a second or more;</description></item>
-    /// <item><description>its buffer's total, or its count of dropped events, is lower than the stored one: neither goes back within one
-    /// session;</description></item>
-    /// <item><description>an event numbered at or below the stored sequence is newer than the stored event. Within one session every event
-    /// up to the stored sequence was read with a time at or before the stored one (events are dispatched in order, one partition).</description></item>
+    /// <item><description>its buffer's total, or its dropped count, is lower than the stored one;</description></item>
+    /// <item><description>an event numbered at or below the stored sequence is newer than the stored event (within one session,
+    /// events are dispatched in order, one partition).</description></item>
     /// </list>
-    /// The create time alone is not enough. The server reports one running session's create time a few milliseconds apart on different
-    /// reads, and on a server whose tick clock runs faster than the wall clock (seen on a SQL Server 2019 container: about 0.6 s earlier per
-    /// second) it moves earlier with every read, as the DMV derives it from the tick count. So an earlier create time, or one later by under
-    /// a second, is the same session unless the counters or a reused sequence say otherwise. Only a restart in which neither session
-    /// recorded an event is told by the create time alone. A tick clock that runs slow would still read as a restart: that costs a
-    /// reconcile, never a missed change.
+    /// The create time alone is not enough: the DMV derives it from the tick count, so it varies by milliseconds between reads and
+    /// on a server whose tick clock runs faster than the wall clock (seen on a SQL Server 2019 container) it moves earlier with every
+    /// read. An earlier create time, or one later by under a second, is the same session unless the counters or a reused sequence
+    /// say otherwise. A slow tick clock reads as a restart, which costs a reconcile, never a missed change.
     /// </summary>
     public static bool IsSameSession(SchemaCaptureStateRow? stored, DateTime? createTimeUtc, SchemaEventBatch? batch)
     {

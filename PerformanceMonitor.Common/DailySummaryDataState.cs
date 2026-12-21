@@ -12,21 +12,16 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Whether a daily-summary row's counts are a MEASUREMENT of that day or the shape retention left behind
-    /// (#3541 A9).
+    /// Whether a daily-summary row's counts are a MEASUREMENT of that day or the shape retention left behind (#3541).
     ///
-    /// <para><b>The defect this names.</b> The daily aggregate's day spine is a UNION over nine sources, and
-    /// each source is <c>LEFT JOIN</c>ed and <c>COALESCE</c>d to zero. The sources age out at DIFFERENT
-    /// horizons: the per-signal collector tables at their 30-day default, the collection log at twice that,
-    /// the alert log at ninety days. So for every day between the shortest horizon and the longest, the spine
-    /// still has the day (the collection log or an alert still holds a row for it) while every signal the
-    /// band reads — deadlocks, blocking, CPU, memory — has been purged, and the COALESCE renders each of them
-    /// as a measured zero. Measured zeros band Healthy. A 366-day range therefore painted the purged months
-    /// green, under a description that said a returned day meant collection happened and a quiet day was a
-    /// healthy one.</para>
+    /// <para>The daily aggregate's day spine is a UNION over nine sources, each <c>LEFT JOIN</c>ed and <c>COALESCE</c>d to
+    /// zero, and the sources age out at DIFFERENT horizons (collector tables at 30 days, the collection log at twice that,
+    /// the alert log at ninety). Between the shortest and longest horizon the spine still has the day while every signal the
+    /// band reads is purged, and the COALESCE renders each as a measured zero, which bands Healthy. A long range would
+    /// paint purged months green.</para>
     ///
-    /// <para>Shared by both SKUs so the two products, and the MCP tools and the calendar within each, make
-    /// the SAME decision from the same two inputs: the day, and the store's retention horizon.</para>
+    /// <para>Shared by both SKUs so the MCP tools and the calendar make the SAME decision from the day and the store's
+    /// retention horizon.</para>
     /// </summary>
     public enum DailySummaryDataState
     {

@@ -12,18 +12,14 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// How far a nominal growth window's baseline snapshot may sit from the span its name promises. get_table_index_sizes
-/// reads each baseline as the index snapshot nearest the window's cutoff within <see cref="Tolerance"/> either side, the
-/// rule get_storage_growth applies to database baselines, so a table's "7 days ago" and a database's are one span and a
-/// daily collector that missed its run at the mark resolves to the snapshot a day inside it rather than to nothing or to
-/// one a day outside. A store with a gap wider than the tolerance on both sides of a cutoff has no baseline there.
-/// The figure measured from a baseline then stands only when the span from it to the latest snapshot, judged to the
-/// nearest whole day, is within the tolerance of the window: 6, 7 or 8 days for a 7-day figure, 29 to 31 for a 30-day one.
-/// Snapshots are daily, so spans are whole days plus the seconds a run started early or late, and the rounding keeps that
-/// drift from flipping the guard at the 6- and 8-day edges a missed run lands on. The guard refuses a collector whose latest
-/// snapshot is itself days old, whose "7-day" baseline is then only a day or two before it, and the two windows' ranges are
-/// disjoint, so the two figures can never be one measurement. Both products' rows judge their baselines here, so the rule
-/// is one rule.
+/// How far a nominal growth window's baseline snapshot may sit from the span its name promises. get_table_index_sizes reads
+/// each baseline as the index snapshot nearest the window's cutoff within <see cref="Tolerance"/> either side, the rule
+/// get_storage_growth applies to database baselines, so a daily collector that missed its run at the mark resolves to the
+/// snapshot a day inside it. A store with a gap wider than the tolerance on both sides of a cutoff has no baseline there.
+/// A figure then stands only when the span from the baseline to the latest snapshot, rounded to the nearest whole day, is within
+/// the tolerance of the window (6 to 8 days for 7, 29 to 31 for 30). The rounding keeps early or late run drift from flipping
+/// the guard at the edges, and the guard refuses a stale latest snapshot whose "7-day" baseline is only a day or two before it.
+/// Both products judge their baselines here.
 /// </summary>
 public static class GrowthBaselineReach
 {
@@ -55,8 +51,7 @@ public static class GrowthBaselineReach
 
     /// <summary>
     /// True when the store's span (whole calendar days between its earliest and latest snapshots) is too short to hold any
-    /// snapshot within the tolerance of the window's cutoff: no baseline exists because nothing is that old, not because of
-    /// a gap.
+    /// snapshot within the tolerance of the window's cutoff: nothing is that old, which is not a gap.
     /// </summary>
     public static bool StoreYoungerThan(int daysOfData, int windowDays) => daysOfData < ShortestSpan(windowDays).TotalDays;
 
@@ -76,9 +71,8 @@ public static class GrowthBaselineReach
         string.Create(CultureInfo.InvariantCulture, $"no snapshot lies within {ToleranceWords} of {windowDays} days ago");
 
     /// <summary>
-    /// Why a baseline snapshot that exists is out of reach of its window, for the history note: the snapshot, how far it
-    /// sits from the latest snapshot, and the range the figure may span. Null when the baseline covers the window, or
-    /// when there is no snapshot at all (that is a different sentence).
+    /// Why an existing baseline snapshot is out of reach of its window, for the history note: the snapshot, how far it sits from the
+    /// latest, and the range the figure may span. Null when the baseline covers the window or there is no snapshot at all.
     /// </summary>
     public static string? OutOfReachClause(DateTime? baselineSnapshot, DateTime latestSnapshot, int windowDays)
     {
