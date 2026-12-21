@@ -127,6 +127,66 @@ public sealed class McpToolAudit5633L3Tests
         Assert.Contains("no room", McpHelpers.ErrorMessageOf(refusal), StringComparison.Ordinal);
     }
 
+    /// <summary>The values an overlap refusal's closing advice tells the caller to send next, as (parameter, value) pairs.</summary>
+    private static System.Collections.Generic.List<(string Parameter, int Value)> AdvisedValues(string refusal)
+    {
+        var message = McpHelpers.ErrorMessageOf(refusal);
+        var at = message.LastIndexOf("Pass ", StringComparison.Ordinal);
+        Assert.True(at >= 0, "the refusal closes with advice");
+
+        var advised = new System.Collections.Generic.List<(string Parameter, int Value)>();
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(message[at..], @"(?<![A-Za-z0-9_])(baseline_hours_back|hours_back)\D*?(\d+)"))
+        {
+            advised.Add((match.Groups[1].Value, int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        return advised;
+    }
+
+    /// <summary>#12397: past half the 168-hour limit no baseline_hours_back can clear 2 x hours_back, so the overlap refusal advises only values the next call accepts.</summary>
+    [Theory]
+    [InlineData(85, 168)]
+    [InlineData(100, 168)]
+    [InlineData(100, 150)]
+    [InlineData(168, 168)]
+    public void ValidateBaselineWindow_OverlapPastHalfTheLimit_AdvisesOnlyValuesTheNextCallAccepts(int hoursBack, int baseline)
+    {
+        var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
+
+        Assert.NotNull(refusal);
+        var advised = AdvisedValues(refusal);
+        Assert.NotEmpty(advised);
+        foreach (var (parameter, value) in advised)
+        {
+            Assert.InRange(value, 1, McpHelpers.MaxHoursBack);
+            if (parameter == "hours_back")
+            {
+                Assert.Null(McpHelpers.ValidateBaselineWindow(value, McpHelpers.MaxHoursBack, out _));
+                Assert.Null(McpHelpers.ValidateBaselineWindow(value, null, out _));
+                Assert.NotNull(McpHelpers.ValidateBaselineWindow(value + 1, McpHelpers.MaxHoursBack, out _));
+            }
+            else
+            {
+                Assert.Null(McpHelpers.ValidateBaselineWindow(hoursBack, value, out _));
+            }
+        }
+    }
+
+    /// <summary>#12397: while 2 x hours_back fits inside the limit the overlap refusal still advises a baseline_hours_back of 2 x hours_back, and the next call accepts it.</summary>
+    [Theory]
+    [InlineData(4, 5)]
+    [InlineData(60, 100)]
+    [InlineData(84, 100)]
+    public void ValidateBaselineWindow_OverlapWithinTheLimit_AdvisesABaselineOfTwiceHoursBack(int hoursBack, int baseline)
+    {
+        var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
+
+        Assert.NotNull(refusal);
+        var advised = Assert.Single(AdvisedValues(refusal), a => a.Parameter == "baseline_hours_back");
+        Assert.Equal(2 * hoursBack, advised.Value);
+        Assert.Null(McpHelpers.ValidateBaselineWindow(hoursBack, advised.Value, out _));
+    }
+
     [Fact]
     public void FromBuckets_CapsEachPercentileAtMax_SoNoneExceedsTheSlowestReadSeen()
     {

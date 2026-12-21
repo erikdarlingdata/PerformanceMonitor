@@ -370,7 +370,11 @@ internal static class McpHelpers
 
         if (resolved < 2 * hoursBack)
         {
-            return Refusal("baseline_hours_back", $"The comparison window (the last {CountText.Plural(hoursBack, "hour")}) and the baseline window (hours {resolved} to {resolved - hoursBack} back) would overlap: baseline_hours_back {resolved} is below 2 x hours_back ({2 * hoursBack}). Pass a baseline_hours_back of at least {2 * hoursBack}, or a smaller hours_back.");
+            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so only a smaller hours_back is advised. */
+            var advice = 2 * hoursBack > MaxHoursBack
+                ? $"baseline_hours_back is limited to {MaxHoursBack}, so hours_back can be at most {MaxHoursBack / 2}. Pass hours_back as {MaxHoursBack / 2} or less."
+                : $"Pass a baseline_hours_back of at least {2 * hoursBack}, or a smaller hours_back.";
+            return Refusal("baseline_hours_back", $"The comparison window (the last {CountText.Plural(hoursBack, "hour")}) and the baseline window (hours {resolved} to {resolved - hoursBack} back) would overlap: baseline_hours_back {resolved} is below 2 x hours_back ({2 * hoursBack}). {advice}");
         }
 
         return null;
