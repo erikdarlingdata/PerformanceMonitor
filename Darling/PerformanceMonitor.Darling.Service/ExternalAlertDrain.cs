@@ -30,31 +30,29 @@ public sealed record ExternalAlertDrainResult(
 
 /// <summary>
 /// Delivers the alerts other services queued through <c>config.submit_external_alert</c> (#5654) through the pipeline
-/// Darling's own alerts use: the same mute check, the same record-and-send deliverer (its channels, routes, per-fingerprint
-/// cooldown, statement filter and history row), and a resolution row the way Darling's own clears write one.
+/// Darling's own alerts use: the same mute check, the same record-and-send deliverer, and a resolution row the way Darling's
+/// own clears write one.
 ///
-/// <para><b>At least once.</b> A row is claimed (<c>claimed</c>), handled, and then marked. The send happens before the mark,
-/// so a run that dies between them leaves a claimed row; the reap, which every pass runs, marks it <c>delivered</c> when the
-/// alert history holds the row the deliverer writes after a send (the row carries the pending id in its <c>context_json</c>),
-/// else <c>interrupted</c>, once its claim is older than <see cref="ReapClaimsOlderThan"/>. A pass restamps its claims before
-/// each row, so the age is never reached by a live pass. A reaped row is not claimed again. A row goes back to <c>pending</c>
-/// for a state write that timed out on a lock, a fire every channel failed to send, a PagerDuty resolve that failed, and the
-/// rows of a stopping pass that were never attempted. A fire that every channel failed to send waits 1, 2 and 4 minutes
-/// and is marked <c>failed</c> on the fourth attempt. A send that timed out after its request left can post twice:
-/// PagerDuty drops a repeat trigger with the same dedup key, but Slack, Teams, a webhook and email can show a duplicate.
-/// A row goes back to <c>pending</c> with no cancellation token and a short timeout, so a stop right after a failed send
-/// keeps the retry. Two cases still end a row <c>interrupted</c>: a release that fails because the store is unreachable
-/// (the rows stay claimed until the reap takes them, and the reap cannot tell whether they were attempted), and two
-/// services on one store, where a batch whose sends run past <see cref="ReapClaimsOlderThan"/> has its remaining rows
-/// reaped by the other service.</para>
+/// <para>At least once. A row is claimed, handled, then marked. The send happens before the mark, so a run that dies
+/// between them leaves a claimed row. The reap, which every pass runs, marks it <c>delivered</c> when the alert history holds
+/// the row the deliverer writes after a send (it carries the pending id in its <c>context_json</c>), else
+/// <c>interrupted</c>, once its claim is older than <see cref="ReapClaimsOlderThan"/>. A pass restamps its claims before
+/// each row, so a live pass never reaches that age. A reaped row is not claimed again. A row goes back to <c>pending</c> for
+/// a state write that timed out on a lock, a fire every channel failed to send, a failed PagerDuty resolve, and the rows of
+/// a stopping pass that were never attempted. A failed fire waits 1, 2 and 4 minutes and is marked <c>failed</c> on the
+/// fourth attempt. A send that timed out after its request left can post twice: PagerDuty drops a repeat trigger with the
+/// same dedup key, but Slack, Teams, a webhook and email can show a duplicate. A row goes back to <c>pending</c> with no
+/// cancellation token and a short timeout, so a stop right after a failed send keeps the retry. Two cases still end a row
+/// <c>interrupted</c>: a release that fails because the store is unreachable, and two services on one store, where a batch
+/// whose sends run past <see cref="ReapClaimsOlderThan"/> has its remaining rows reaped by the other service.</para>
 ///
-/// <para><b>Order.</b> The store's claim hands out at most one row per source and key per call, and none while an earlier
-/// row of the key is still pending or claimed, so a fire and its clear are handled in the order they were submitted. A fire
-/// waiting for a retry holds its clear back.</para>
+/// <para>Order. The store's claim hands out at most one row per source and key per call, and none while an earlier row of the
+/// key is pending or claimed, so a fire and its clear are handled in submission order. A fire waiting for a retry holds its
+/// clear back.</para>
 ///
-/// <para><b>What the submitting service controls</b> is the source name (taken from its login), the key, severity, a title,
-/// a detail, a server name and a number. The context and the history row are built here. Titles, details and server names
-/// are cut to one line and capped, so they cannot forge the label lines the mute-from-history pre-fill reads.</para>
+/// <para>The submitting service controls the source name (from its login), the key, severity, title, detail, server name and
+/// a number. The context and the history row are built here. Titles, details and server names are cut to one line and
+/// capped, so they cannot forge the label lines the mute-from-history pre-fill reads.</para>
 /// </summary>
 public sealed class ExternalAlertDrain
 {
@@ -93,8 +91,8 @@ public sealed class ExternalAlertDrain
     /// <param name="resolvePagerDuty">(firing metric, server name, server key, detail, every severity the episode's fires went out at, token): closes the PagerDuty incident
     /// of a fire, and only with auto-resolve on: <see cref="DarlingAlertDeliverer.TryResolvePagerDutyAsync"/>.</param>
     /// <param name="isMuted">The mute check every family shares (<c>MuteRuleService.IsAlertMuted</c>).</param>
-    /// <param name="resolveServer">Maps the submitted server name to a monitored server, or null when it is not registered;
-    /// an unregistered name is kept as a label in the server_id 0 bucket.</param>
+    /// <param name="resolveServer">Maps the submitted server name to a monitored server, or null when it is not registered.
+    /// An unregistered name is kept as a label in the server_id 0 bucket.</param>
     public ExternalAlertDrain(
         ExternalAlertStore store,
         Func<bool> alertsEnabled,
@@ -130,11 +128,10 @@ public sealed class ExternalAlertDrain
 
     /// <summary>
     /// One pass, run on the drain's own loop every 15 seconds: expire what nobody took in time, reap what a stopped run left
-    /// claimed (every pass, so a row stranded in a live run is found too), then claim a batch and handle each row. Expiry and
-    /// the reap run while the master switch is off, so rows left while alerts were off still age out and are counted; the
-    /// claim and the sends run only while it is on. Before each row's send the pass restamps the claims of that row and of
-    /// those after it. A pass that stops with rows unattempted (the service is stopping, or the store failed) gives them back
-    /// to <c>pending</c> with no attempt counted.
+    /// claimed, then claim a batch and handle each row. Expiry and the reap run while the master switch is off, so rows left while
+    /// alerts were off still age out. The claim and the sends run only while it is on. Before each row's send the pass restamps
+    /// the claims of that row and those after it. A pass that stops with rows unattempted gives them back to <c>pending</c> with
+    /// no attempt counted.
     /// </summary>
     public async Task<ExternalAlertDrainResult> RunPassAsync(CancellationToken cancellationToken)
     {
@@ -565,9 +562,9 @@ public sealed class ExternalAlertDrain
     private static string Clean(string? value, int maxLength) => CleanText(value, maxLength);
 
     /// <summary>
-    /// Sanitizes <paramref name="value"/> and caps it at <paramref name="maxLength"/> code points, the unit the submit
-    /// function counts in (<c>char_length</c>). The sanitizer's own cap counts UTF-16 units, so it only ever sees a length that
-    /// cannot bite; the cap that does is cut on a code point boundary, and a surrogate pair is never split.
+    /// Sanitizes <paramref name="value"/> and caps it at <paramref name="maxLength"/> code points, the unit the submit function
+    /// counts in (<c>char_length</c>). The sanitizer's own cap counts UTF-16 units, so the cap that bites is cut on a code point
+    /// boundary and a surrogate pair is never split.
     /// </summary>
     internal static string CleanText(string? value, int maxLength)
     {
@@ -576,18 +573,15 @@ public sealed class ExternalAlertDrain
     }
 
     /// <summary>
-    /// The detail's own sanitizer (#9576). Line feeds survive, and only they: <c>\r\n</c> and a lone <c>\r</c> become one, every
-    /// other control character (a tab too), U+0085, U+2028 and U+2029 become a space, and invisible and reordering characters
-    /// are dropped, as <see cref="CleanText"/> does (#5654). Spaces inside a line are kept and trailing spaces are cut, and each
-    /// channel shows the kept spaces its own way (#9608). Plain-text email indents every line two spaces and keeps the line's own
-    /// spaces behind that. HTML email shows a line's leading spaces, and each run of two or more, as non-breaking spaces. Slack is
-    /// sent the spaces as they are. Teams reads the text as markdown, which drops leading spaces and shows a run of spaces as
-    /// one, so a table-shaped detail reads best there as one line per row with a separator such as <c> | </c>. A detail that is
-    /// left with one line or none is cleaned by <see cref="CleanText"/>
-    /// instead, so it reads as it did before this sanitizer existed. A run of blank lines becomes one blank line, blank lines at either end go, and a
-    /// detail past <see cref="MaxDetailLines"/> lines keeps the first ones and ends in a line of "...". The code point cap
-    /// then applies as it does to every text here. The title and the server name never come through here: a card's header
-    /// stays on one line.
+    /// The detail's own sanitizer (#9576). Line feeds survive, and only they: <c>\r\n</c> and a lone <c>\r</c> become one, other
+    /// control characters (a tab too), U+0085, U+2028 and U+2029 become a space, and invisible and reordering characters are
+    /// dropped, as <see cref="CleanText"/> does (#5654). Spaces inside a line are kept and trailing spaces are cut. Each channel
+    /// shows the kept spaces its own way (#9608): plain-text email indents every line two spaces, HTML email shows leading
+    /// spaces and runs of two or more as non-breaking spaces, Slack gets them as they are, and Teams reads markdown, which drops
+    /// leading spaces and collapses runs, so a table-shaped detail reads best there as one line per row with a separator such as
+    /// <c> | </c>. A detail with one line or none is cleaned by <see cref="CleanText"/> instead. A run of blank lines becomes one,
+    /// blank lines at either end go, and a detail past <see cref="MaxDetailLines"/> lines ends in a line of "...". The code
+    /// point cap then applies. The title and the server name never come through here, so a card's header stays on one line.
     /// </summary>
     internal static string CleanDetail(string? value, int maxLength)
     {

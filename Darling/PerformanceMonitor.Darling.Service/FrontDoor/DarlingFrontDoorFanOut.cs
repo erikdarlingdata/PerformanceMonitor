@@ -21,9 +21,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// The front door's answer to a read that names no server and no store (#6840): the read is asked of every store that is not held,
-/// in parallel, and the answers are put in one text block with each store's own answer kept apart. Nothing is merged, so each
-/// store's <c>status</c> words (<c>empty</c>, <c>not_collected</c>, <c>busy</c>) stay what that store said.
+/// The front door's answer to a read that names no server and no store (#6840): every store that is not held is asked in
+/// parallel and each store's own answer stays apart in one text block, so its <c>status</c> words are never merged.
 /// </summary>
 internal static class DarlingFrontDoorFanOut
 {
@@ -33,12 +32,10 @@ internal static class DarlingFrontDoorFanOut
         $"A read that names no store is asked of every store and answers once per store within one {McpResponseBudget.DefaultBytes:#,0}-byte reply: a store whose reply does not fit is a short entry (budget_cut) and budget_note names it and the call that reads it.");
 
     /// <summary>
-    /// Asks <paramref name="askStore"/> for each store whose health is not <see cref="FrontDoorStoreHealth.AuthFailed"/> (a held store is
-    /// not called, so a wrong token is not sent again) and builds the answer:
-    /// <c>{"front_door":true,"tool":...,"stores":[{"store":...,"is_error":false,"result":...},{"store":...,"status":"unavailable","message":...}]}</c>.
-    /// The envelope is held to <see cref="McpResponseBudget.DefaultBytes"/> (<see cref="FitToBudget"/>): a store whose reply does not fit is a short
-    /// <c>{"store":...,"budget_cut":true,"reply_bytes":...,"message":...}</c> entry and the envelope says so (<c>budget_truncated</c>, <c>budget_note</c>).
-    /// <c>IsError</c> is set only when every store failed, a failure being an unavailable store or a result the store marked as an error. A store left out for size did not fail.
+    /// Asks <paramref name="askStore"/> for each store whose health is not <see cref="FrontDoorStoreHealth.AuthFailed"/> and builds
+    /// the answer. The envelope is held to <see cref="McpResponseBudget.DefaultBytes"/> (<see cref="FitToBudget"/>): a store whose
+    /// reply does not fit is a short <c>budget_cut</c> entry, and the envelope sets <c>budget_truncated</c> and <c>budget_note</c>.
+    /// <c>IsError</c> is set only when every store failed. A store left out for size did not fail.
     /// </summary>
     internal static async Task<CallToolResult> RunAsync(
         string tool,
@@ -110,11 +107,9 @@ internal static class DarlingFrontDoorFanOut
     private sealed record Slot(string Store, JsonObject Entry, int? ReplyBytes);
 
     /// <summary>
-    /// The envelope text, held to <see cref="McpResponseBudget.DefaultBytes"/> the way each store holds its own reply: measured as the text the
-    /// caller gets. Entries stay in store order. The first store with a reply is always kept whole (it is what that store would have answered
-    /// alone, so the answer is never empty), and each later reply is kept only when the envelope still fits with it, the replies not kept
-    /// written as short entries and the note counted. A later, smaller reply can fit after a larger one was cut. An unavailable store's entry
-    /// is never cut. The cut sets <c>budget_truncated</c> and <c>budget_note</c> and nothing else: it is not a failure.
+    /// The envelope text, held to <see cref="McpResponseBudget.DefaultBytes"/> as the caller receives it. The first store with a reply
+    /// is always kept whole so the answer is never empty. Each later reply is kept only if the envelope still fits, so a smaller
+    /// reply can fit after a larger one was cut. An unavailable store's entry is never cut. A cut is not a failure.
     /// </summary>
     private static string FitToBudget(string tool, IReadOnlyList<Slot> slots)
     {
