@@ -9,13 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V367 (#12051, #12053): the PostgreSQL counters the collectors read and did not keep. Fourteen nullable columns on
-/// <c>collect.pg_database_stats</c> (conflicts, checksum failures, the tuple counters, session time, active time,
-/// idle-in-transaction time and the session drop counts) and eight on <c>collect.pg_table_bloat_stats</c> (scans, rows read,
-/// rows inserted, updated and deleted, and HOT updates). No new table, so no new hypertable, no new retention entry and no
-/// move in the compression schedule. Nullable, no default and no backfill: NULL is what a row written before the rung, or
-/// by a server too old for the column, holds. A nullable ADD COLUMN with no default is catalog-only on a compressed
-/// hypertable. An older build never names the columns, so a rollback reads nothing differently.
+/// V367 (#12051, #12053): PostgreSQL counters the collectors read and did not keep, as nullable columns on <c>collect.pg_database_stats</c> and
+/// <c>collect.pg_table_bloat_stats</c>. NULL is what a row from before the rung, or from a server too old for the column, holds.
+/// A nullable ADD COLUMN with no default is catalog-only on a compressed hypertable. An older build never names the columns.
 /// </summary>
 public static class PgStatCounters
 {
