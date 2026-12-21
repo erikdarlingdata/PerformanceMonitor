@@ -27,10 +27,9 @@ public sealed record ViewerIdentityColumnRow(
 public sealed record ViewerIdentityScanRow(string Database, string State, string LastScanned);
 
 /// <summary>
-/// The words of the Identity Capacity tab (#6875), as functions of <see cref="ViewerIdentityCapacityRead"/>. They match the Identity
-/// Capacity panels on the web Configuration tab: the same column words, the same scan states, a dash for an unknown. The figures come
-/// from <see cref="IdentityColumnFact"/> (the reader and <see cref="IdentityCapacityMath"/>), so no number is judged here. Values are
-/// drawn from the exact <see cref="BigInteger"/>, never through a double, so a decimal(38,0) column keeps every digit.
+/// The words of the Identity Capacity tab (#6875), as functions of <see cref="ViewerIdentityCapacityRead"/>, matching the web
+/// Configuration tab panels. No number is judged here. Values are drawn from the exact <see cref="BigInteger"/>, never through a
+/// double, so a decimal(38,0) column keeps every digit.
 /// </summary>
 public static class ViewerIdentityCapacityText
 {
@@ -116,9 +115,8 @@ public static class ViewerIdentityCapacityText
         ViewerTimeHelper.FormatFleetWide(utc, "yyyy-MM-dd HH:mm:ss", ViewerTimeHelper.CurrentDisplayMode);
 
     /// <summary>
-    /// The sentence under the scan list when it has no row. The list has a row for every scanned, unscanned and skipped database, so
-    /// it is empty only when no database was scanned in the window (<c>HasScan</c> false). That is the case where the status line
-    /// carries the read's own sentence (#6907), so this note is always <see cref="NoData"/>.
+    /// The sentence under the scan list when it has no row, which happens only when no database was scanned in the window. The
+    /// status line carries the read's own sentence then (#6907), so this is always <see cref="NoData"/>.
     /// </summary>
     public static string ScanEmptyText(ViewerIdentityCapacityRead read)
     {
