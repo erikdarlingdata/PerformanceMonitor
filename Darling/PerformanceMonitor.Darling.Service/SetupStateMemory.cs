@@ -13,12 +13,11 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// #11768: the collectors of one server that are in a setup state, so the service log says so once when a collector enters it and
-/// once when it leaves, and not on every cycle between. The same once-per-state shape as <see cref="XeSessionMissingWarnings"/>,
-/// with the leaving reported too: <see cref="TryLeave"/> says whether the collector was in the state, so the caller logs the
-/// clear only when there was something to clear.
+/// once when it leaves, and not on every cycle between. Same shape as <see cref="XeSessionMissingWarnings"/>, with the leave
+/// reported too: <see cref="TryLeave"/> says whether the collector was in the state.
 ///
-/// <para>One instance per server (<c>ServerLoopState.PerformanceInsightsOff</c>), keyed by collector name. Kept in memory: a
-/// restart logs the entry again. The sweep's per-server body runs on a pool thread, so the map is a
+/// <para>One instance per server (<c>ServerLoopState.PerformanceInsightsOff</c>), keyed by collector name, in memory, so a restart
+/// logs the entry again. The per-server body runs on a pool thread, so the map is a
 /// <see cref="ConcurrentDictionary{TKey, TValue}"/> and the first-wins <c>TryAdd</c> decides which of two simultaneous runs is the
 /// entry.</para>
 /// </summary>

@@ -19,11 +19,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The lifecycle of the schema-changes session (#7643), over one connection: on premises the connection is to the server, on Azure
-/// SQL Database to the database the session lives in. Probe, then start the session that exists or create and start the one that
-/// does not. The statements come from <see cref="SchemaChangesXeSession"/>; failures are classified like the other captures'
-/// (<see cref="DarlingXeSessions.CaptureFaultFor"/>) and handed back, never thrown, so a login that cannot create the session
-/// leaves the pass a fault to record instead of a crash.
+/// The lifecycle of the schema-changes session (#7643), over one connection: to the server on premises, to the database the
+/// session lives in on Azure SQL Database. Probe, then start the session that exists or create and start the one that does not.
+/// The statements come from <see cref="SchemaChangesXeSession"/>. Failures are classified like the other captures'
+/// (<see cref="DarlingXeSessions.CaptureFaultFor"/>) and handed back, never thrown.
 /// </summary>
 public static class DarlingSchemaXeSession
 {
