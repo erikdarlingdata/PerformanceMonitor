@@ -12,14 +12,13 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #6186: the retry schedule for a collector that fails the same way on every run, shared by Darling's scheduler and Lite's. Both
-/// record a refusal from the monitored server (a PERMISSIONS run), and a statement that times out run after run under one fixed
-/// answer, <see cref="TimedOutAnswer"/> (#8891). Either one repeating with the same answer is a standing condition, not a fresh
-/// failure each interval, so the collector is tried less often while it repeats: the first <see cref="FreeRefusals"/> run at
-/// the normal interval (a grant being applied can look like one), then each further identical one doubles the wait, up to
-/// <see cref="MaxDelay"/> (or the collector's own interval when that is longer: a backoff never makes a collector run MORE often).
-/// The collector is never stopped for good, so a granted permission is picked up at the next try. The first run that ends some
-/// other way, or with a different answer, goes back to the normal interval.
+/// #6186: the retry schedule for a collector that fails the same way on every run, shared by Darling's scheduler and
+/// Lite's. A refusal from the monitored server (a PERMISSIONS run) or a statement that times out under one fixed answer,
+/// <see cref="TimedOutAnswer"/> (#8891), is a standing condition. The first <see cref="FreeRefusals"/> run at the normal
+/// interval (a grant being applied can look like one), then each identical one doubles the wait up to
+/// <see cref="MaxDelay"/>, or the collector's own interval when that is longer. The collector is never stopped, so a
+/// granted permission is picked up at the next try. A run that ends another way, or with a different answer, goes back
+/// to the normal interval.
 /// </summary>
 public sealed class RefusedCollectorBackoff
 {
@@ -30,9 +29,8 @@ public sealed class RefusedCollectorBackoff
     public static readonly TimeSpan MaxDelay = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The answer a timed-out run is recorded under (#8891). Fixed, because the timeout's own message carries the run's elapsed
-    /// time and would read as a new answer on every run, so the streak would never build. The leading control character keeps
-    /// it apart from any refusal text a server returns.
+    /// The answer a timed-out run is recorded under (#8891). Fixed, because the timeout's own message carries the elapsed
+    /// time and would read as a new answer every run. The leading control character keeps it apart from server text.
     /// </summary>
     public const string TimedOutAnswer = "\u0001command timeout";
 
@@ -47,9 +45,9 @@ public sealed class RefusedCollectorBackoff
     }
 
     /// <summary>
-    /// The wait before the next try after <paramref name="streak"/> identical refusals in a row, for a collector whose normal
+    /// The wait before the next try after <paramref name="streak"/> identical refusals, for a collector whose normal
     /// interval is <paramref name="interval"/>. The normal interval until the streak passes <see cref="FreeRefusals"/>, then
-    /// doubled for each further refusal, capped at <see cref="MaxDelay"/> and never below the normal interval.
+    /// doubled per refusal, capped at <see cref="MaxDelay"/> and never below the normal interval.
     /// </summary>
     public static TimeSpan DelayAfter(int streak, TimeSpan interval)
     {
@@ -66,9 +64,8 @@ public sealed class RefusedCollectorBackoff
 
     /// <summary>
     /// Records one run of <paramref name="collector"/>. A refusal (<paramref name="refused"/>) with the same
-    /// <paramref name="answer"/> as the last one extends the streak and sets the next try; anything else (a success, an error
-    /// that is not a refusal, a refusal with a different answer) restarts from the normal interval. Returns the streak after the
-    /// run (0 when it was not a refusal).
+    /// <paramref name="answer"/> as the last extends the streak and sets the next try. Anything else restarts from the
+    /// normal interval. Returns the streak after the run (0 when it was not a refusal).
     /// </summary>
     public int Record(string collector, bool refused, string? answer, DateTime nowUtc, TimeSpan interval)
     {
