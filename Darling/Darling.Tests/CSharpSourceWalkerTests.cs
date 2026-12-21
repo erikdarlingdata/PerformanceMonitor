@@ -753,8 +753,10 @@ public sealed class CSharpSourceWalkerTests
             "DarlingPostgresAlertReadAdapter.cs",
             "PgAlertStateStore.cs",
             "PgMuteRuleStore.cs",
-            "DarlingSelfAlertEvaluator.cs",
         }.Select(f => Path.Combine(service, f)).Where(File.Exists));
+
+        /* The evaluator is split into DarlingSelfAlertEvaluator.<Area>.cs partials (#12489), each scanned whole. */
+        paths.AddRange(Directory.EnumerateFiles(service, "DarlingSelfAlertEvaluator*.cs", SearchOption.TopDirectoryOnly));
 
         return paths.OrderBy(p => p, StringComparer.Ordinal).ToList();
     }

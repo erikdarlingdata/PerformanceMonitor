@@ -188,15 +188,8 @@ public sealed class CrossSkuSurfaceSourceTests
             Path.Combine("Lite", "MainWindow.xaml.cs"),
         })
         {
-            var src = File.ReadAllText(Path.Combine(root, relative));
-            if (relative.EndsWith("DarlingWorker.cs", StringComparison.Ordinal))
-            {
-                /* DarlingWorker is split into DarlingWorker.<Area>.cs partials (#7024): read them as one. */
-                foreach (var part in Directory.GetFiles(Path.GetDirectoryName(Path.Combine(root, relative))!, "DarlingWorker.*.cs"))
-                {
-                    src += "\n" + File.ReadAllText(part);
-                }
-            }
+            /* DarlingWorker (#7024) and DarlingSelfAlertEvaluator (#12489) are split into <Type>.<Area>.cs partials: read them as one. */
+            var src = SplitRepoFile.ReadAllText(Path.Combine(root, relative));
 
             /* Singleline, because both of these calls are wrapped across lines — a line-bound pattern found
                one of the two and would have "proved" a single fleet-scoped site. */
