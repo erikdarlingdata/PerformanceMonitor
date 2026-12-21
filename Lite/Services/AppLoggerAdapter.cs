@@ -12,17 +12,11 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Bridges the static AppLogger to the ILogger&lt;T&gt; interface so services
-/// that accept ILogger&lt;T&gt; can log to the same file as the rest of the app.
+/// Bridges the static AppLogger to <c>ILogger&lt;T&gt;</c> so services that accept it log to the same file as the rest of the app.
 ///
-/// <para><b>The gate is <see cref="AppLogger.IsEnabled"/>, not a rule of this type's own (#3104).</b> Lite
-/// constructs these directly rather than resolving them from a logger factory, so there is no
-/// <c>LoggerFilterOptions</c> upstream to filter on and this <see cref="IsEnabled"/> is the only thing a
-/// caller's level is ever compared against. Answering it from a level fixed here rather than from the sink
-/// puts the app's verbosity decision in two places: a caller lowering a site to <c>Debug</c> would move it
-/// from one admitted level to another admitted level while the sink dropped it anyway, so the level a site
-/// carries and the level that decides its fate could disagree with nothing to reveal it. Deferring leaves
-/// one answer, which is also the answer <see cref="AppLogger"/>'s own static callers get.</para>
+/// <para>The gate is <see cref="AppLogger.IsEnabled"/>, not a rule of this type's own (#3104). Lite constructs these directly,
+/// so no <c>LoggerFilterOptions</c> filters upstream. A level fixed here would put the verbosity decision in two places and let
+/// a site's level and its fate disagree.</para>
 /// </summary>
 public sealed class AppLoggerAdapter<T> : ILogger<T>
 {

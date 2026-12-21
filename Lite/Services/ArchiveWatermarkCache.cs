@@ -14,35 +14,24 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// A thread-safe cache of what the <c>v_{table}</c> archive views return for a watermark read. The caller
-/// reads the live table every cycle and combines it with the cached archive value (the greater maximum, the
-/// lesser minimum), so rows the archive-and-reset moved into Parquet still count.
+/// A thread-safe cache of what the <c>v_{table}</c> archive views return for a watermark read. The caller reads the live table every cycle
+/// and combines it with the cached archive value (the greater maximum, the lesser minimum), so rows moved into Parquet still count.
+/// Parquet files only change when <see cref="Database.DuckDbInitializer"/> rebuilds the views, so without the cache every cycle would
+/// scan them.
 ///
-/// <para><b>Why it exists.</b> Without it every cycle would scan the Parquet files. The view's answer
-/// cannot change within a generation except by live rows being added, which the live read sees on its own,
-/// because Parquet files only change when <see cref="Database.DuckDbInitializer"/> rebuilds the views.</para>
+/// <para>Bounded: a key names the read (table, column), never a moving bound, so each entry is overwritten in place. A read that depends
+/// on a slowly moving bound (the per-database floored read) carries that bound's bucket as the entry's <c>variant</c>, not in the key.</para>
 ///
-/// <para><b>Bounded.</b> A key names the read (table, column), never a moving bound such as a
-/// collection-time floor, so there is one entry per key and each is overwritten in place. A read whose
-/// answer depends on a slowly moving bound (the per-database floored read) carries that bound's bucket as
-/// the entry's <c>variant</c> rather than in the key: a new bucket overwrites the entry instead of adding
-/// one.</para>
-///
-/// <para><b>The generation rule.</b> Each entry stores the
-/// <see cref="Database.DuckDbInitializer.ArchiveViewGeneration"/> it was read in, and is reused only while
-/// the current generation is equal. The generation is sampled BEFORE the view is queried, so a rebuild that
-/// lands mid-read leaves a stale-tagged entry that the next call re-reads rather than trusts. A null value
-/// is a valid cached answer ("the archive holds nothing for this key"). A read that finishes after a newer
+/// <para>Generation rule: each entry stores the <see cref="Database.DuckDbInitializer.ArchiveViewGeneration"/> it was read in and is
+/// reused only while it equals the current one. The generation is sampled BEFORE the view is queried, so a rebuild landing mid-read
+/// leaves a stale-tagged entry that the next call re-reads. A null value is a valid cached answer. A read that finishes after a newer
 /// generation's entry landed never overwrites it.</para>
 ///
-/// <para><b>Single flight (#5377).</b> Concurrent first callers for one key (one generation, one variant)
-/// share ONE read: the first runs it and the rest await its result. Without that, a cold generation made
-/// every per-database caller of a table start its own whole-archive scan at once. A joiner leaves on its own
-/// token without disturbing the read; if the read itself is abandoned because ITS caller was cancelled, each
-/// remaining joiner retries (one of them runs the read again) rather than inheriting that caller's
-/// cancellation. A read that fails for any other reason fails every joiner with the same exception and
-/// stores nothing, so the next call tries again. A caller that finds an OLDER generation's read still in
-/// flight takes the flight over, so a newly bumped generation costs one read, not one per caller.</para>
+/// <para>Single flight (#5377): concurrent first callers for one key (one generation, one variant) share ONE read, so a cold generation
+/// does not start a whole-archive scan per caller. A joiner leaves on its own token without disturbing the read. If the read is
+/// abandoned because ITS caller was cancelled, each remaining joiner retries rather than inheriting that cancellation. Any other failure
+/// fails every joiner with the same exception and stores nothing. A caller that finds an OLDER generation's read in flight takes the
+/// flight over, so a bumped generation costs one read.</para>
 ///
 /// <para>One instance lives on each <c>RemoteCollectorService</c>, which the app creates once.</para>
 /// </summary>
@@ -61,12 +50,10 @@ internal sealed class ArchiveWatermarkCache
     }
 
     /// <summary>
-    /// Returns the cached view result for <paramref name="key"/> when it was read in
-    /// <paramref name="generation"/> (and with <paramref name="variant"/>); otherwise runs
-    /// <paramref name="readView"/> once however many callers ask at the same time, stores its result and
-    /// returns it. An exception from <paramref name="readView"/> propagates and stores nothing.
-    /// <paramref name="cancellationToken"/> bounds only this caller's wait for a read another caller is
-    /// running; <paramref name="readView"/> carries whatever token the running caller wants.
+    /// Returns the cached view result for <paramref name="key"/> when it was read in <paramref name="generation"/> (and with
+    /// <paramref name="variant"/>), otherwise runs <paramref name="readView"/> once however many callers ask at once, stores its result and
+    /// returns it. An exception from <paramref name="readView"/> propagates and stores nothing. <paramref name="cancellationToken"/> bounds
+    /// only this caller's wait for another caller's read, and <paramref name="readView"/> carries whatever token the running caller wants.
     /// </summary>
     internal async Task<object?> GetOrReadAsync(
         string key, long generation, Func<Task<object?>> readView,

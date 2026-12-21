@@ -14,28 +14,19 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Runs the post-round alert checks with one sweep in flight at a time (#11847).
+/// Runs the post-round alert checks with one sweep in flight at a time (#11847). Overlapping sweeps queued their collected-store
+/// reads behind each other and behind the tabs' reads for the shared archive-read slots. The alert reads take their own
+/// one-slot <see cref="ArchiveReadLimiter.Alerts"/>, and this runner keeps a sweep from overlapping the next.
 ///
-/// <para><b>Why.</b> The Overview refresh used to start a sweep of every server's check on every round, and a round that ended
-/// while the last sweep was still running started a second sweep on top of it. The checks' collected-store reads (forced-plan
-/// failures, poison waits) then queued behind each other and behind the tabs' reads for the shared archive-read slots. The alert
-/// reads now take their own one-slot <see cref="ArchiveReadLimiter.Alerts"/>, so they serialize there and no longer compete with the
-/// tabs. This runner's part is that a sweep never overlaps the next one.</para>
+/// <para>Within a sweep every server's check starts at once: a check also waits on network I/O, live msdb reads and alert delivery,
+/// which take their connect and command timeouts on an unresponsive server, so a fixed order would delay every later server's alerts.</para>
 ///
-/// <para><b>Servers run concurrently.</b> Within a sweep every server's check starts at once. A check also waits on network I/O,
-/// the live msdb reads and the alert delivery, which take up to their connect and command timeouts on an unresponsive server. Run
-/// in a fixed order, one such server would delay every later server's alerts by that long. Run together, the store reads still
-/// serialize on the alert limiter and the network waits overlap.</para>
+/// <para>A request that arrives while a sweep runs becomes the one pending sweep, replacing an older pending list, which it covers
+/// with fresher numbers. A sweep ends when its slowest check ends, so a check waiting out a timeout holds the next sweep.
+/// Called on the UI thread, so the checks continue on it.</para>
 ///
-/// <para><b>One sweep at a time.</b> A request that arrives while a sweep runs does not start a second one. It keeps the
-/// newest list of summaries as the one pending sweep, which runs when the current one ends. A second request in the
-/// meantime replaces the first pending list: it covers every server the older list did, with fresher numbers, so no
-/// server's check is skipped, it only runs once with newer data. A sweep ends when its slowest check ends, so a check that waits
-/// out a timeout holds the next sweep until then. Called on the UI thread, so the checks continue on it, exactly as the
-/// fire-and-forget calls did.</para>
-///
-/// <para><b>Errors.</b> A check that throws is logged and the other servers' checks go on: one server's failure never costs
-/// another its alert check. The check itself keeps its own handling (the engine's failure streak log).</para>
+/// <para>A check that throws is logged and the other servers' checks go on. The check keeps its own handling (the engine's
+/// failure streak log).</para>
 /// </summary>
 internal sealed class AlertSweepRunner
 {
@@ -51,9 +42,8 @@ internal sealed class AlertSweepRunner
     }
 
     /// <summary>
-    /// Asks for a sweep over <paramref name="summaries"/>. When none is running, starts one and returns its task, which ends
-    /// when that sweep and any sweep queued behind it have run. When one is running, marks this list pending and returns a
-    /// completed task.
+    /// Asks for a sweep over <paramref name="summaries"/>. When none is running, starts one and returns its task, which ends when that
+    /// sweep and any queued behind it have run. When one is running, marks this list pending and returns a completed task.
     /// </summary>
     internal Task RequestAsync(IReadOnlyList<ServerSummaryItem> summaries)
     {
