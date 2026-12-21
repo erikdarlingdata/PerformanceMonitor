@@ -11,12 +11,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #6114: the Lite twins of Darling's "who drove it" reads (#6072): <c>get_cpu_by_database</c> ranks databases by CPU,
-/// <c>get_load_by_caller</c> groups active queries by host, program and login, and <c>get_query_pileups</c> lists the capture
-/// times when many sessions ran one statement at once. Same names, parameters, ordering and output shape as Darling's, over
-/// Lite's DuckDB tables. What Lite does not have is left out and the descriptions say so: no hourly rollup tier (so no
-/// <c>statements_window</c> / <c>procedures_window</c>; <c>effective_start</c> and <c>window_truncated</c> disclose the window floor
-/// as Lite's other reads do).
+/// #6114: the Lite twins of Darling's "who drove it" reads (#6072): <c>get_cpu_by_database</c>, <c>get_load_by_caller</c> and
+/// <c>get_query_pileups</c>. Same names, parameters, ordering and output shape as Darling's, over Lite's DuckDB tables. Lite has no
+/// hourly rollup tier, so no <c>statements_window</c> or <c>procedures_window</c>, and <c>effective_start</c> and
+/// <c>window_truncated</c> disclose the window floor.
 /// </summary>
 [McpServerToolType]
 public sealed class McpWhoDroveItTools

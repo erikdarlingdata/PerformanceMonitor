@@ -21,8 +21,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// What the running Lite lends the server admin tools (#9640): the app's own removal of a server, and a refresh of the server list its window shows.
-/// The removal is the one Manage Servers' Delete and the sidebar's Remove run, so the two cannot drift (it drops the server's health, alert state,
+/// What the running Lite lends the server admin tools (#9640): the app's own removal of a server, and a refresh of the server list its
+/// window shows. The removal is the one Manage Servers' Delete and the sidebar's Remove run (it drops the server's health, alert state,
 /// tag assignments, long-query trace session and saved credentials, then the list entry). A host with no window (a test) gives none, and
 /// <c>remove_server</c> then says it cannot remove.
 /// </summary>
@@ -63,13 +63,12 @@ public sealed class McpServerAdminHooks
 }
 
 /// <summary>
-/// The server admin tools (#9640): Lite's twins of Darling's <c>add_servers</c> and <c>remove_server</c>. Both change which servers Lite connects to,
-/// and <c>add_servers</c> saves a login, so they are served only with <c>mcp_allow_server_admin</c> AND <c>mcp_allow_writes</c> on
-/// (<see cref="McpWritePolicy.ServerAdminTools"/>).
+/// The server admin tools (#9640): Lite's twins of Darling's <c>add_servers</c> and <c>remove_server</c>. They change which servers Lite
+/// connects to, and <c>add_servers</c> saves a login, so they are served only with <c>mcp_allow_server_admin</c> and <c>mcp_allow_writes</c>
+/// on (<see cref="McpWritePolicy.ServerAdminTools"/>).
 ///
-/// <para><c>add_servers</c> runs <see cref="AddServerCommand"/>'s own parse and save over the running Lite's server manager, the code behind
-/// <c>PerformanceMonitorLite.exe --add-server</c>: the same fields, the same checks, the same password storage. <c>remove_server</c> runs the
-/// removal the Manage Servers window runs (<see cref="McpServerAdminHooks.RemoveServer"/>).</para>
+/// <para><c>add_servers</c> runs <see cref="AddServerCommand"/>'s parse and save, the code behind <c>PerformanceMonitorLite.exe --add-server</c>.
+/// <c>remove_server</c> runs the Manage Servers removal (<see cref="McpServerAdminHooks.RemoveServer"/>).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpServerRegistryTools
@@ -199,9 +198,8 @@ public sealed class McpServerRegistryTools
     }
 
     /// <summary>
-    /// One saved entry of the answer's <c>results</c>. An entry whose keys the parse did not all read carries <c>ignored_keys</c> (#9780):
-    /// <c>[{key, did_you_mean}]</c>, each a key name and the key the parse reads that it most likely meant (null when none is near). A clean entry has no
-    /// such field. Names only, never a value.
+    /// One saved entry of the answer's <c>results</c>. An entry with keys the parse did not read carries <c>ignored_keys</c> (#9780):
+    /// <c>[{key, did_you_mean}]</c>, the key name and the key it most likely meant (null when none is near). Names only, never a value.
     /// </summary>
     private static object ResultRow(AddServerCommand.Saved row)
     {

@@ -6,21 +6,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The serving gate for the investigation tools that change investigation state (#5820, #8461): the tools an agent uses to claim
-/// and report on investigation requests. Served only when <c>mcp_allow_investigations</c> is on AND <c>mcp_allow_writes</c> is off
-/// (<see cref="Served(McpSettings)"/>) AND a usable MCP token is in force (not <c>mcp_allow_tokenless_loopback</c>; the host
-/// decides this in <see cref="McpHostService.DecideServing"/>). A client holding BOTH the mute tools and the agent tools is
-/// ruled out by the two never running together. Same rule as Darling's <c>mcp.allowInvestigations</c> (<c>DarlingMcpWritePolicy</c>).
+/// The serving gate for the investigation tools that change investigation state (#5820, #8461). Served only when
+/// <c>mcp_allow_investigations</c> is on, <c>mcp_allow_writes</c> is off and a usable MCP token is in force
+/// (<see cref="McpHostService.DecideServing"/>), so the mute tools and the agent tools never run together. Same rule as Darling's
+/// <c>mcp.allowInvestigations</c> (<c>DarlingMcpWritePolicy</c>).
 ///
-/// <para>The gated set is built from the shared kind list (<see cref="InvestigationToolNames.StateChanging"/>), so a shared name is
-/// gated by the same rule in both apps. The investigation reads (<see cref="InvestigationToolNames.Reads"/>:
-/// <c>list_investigation_requests</c> and <c>get_investigation_reports</c>, the two reads Lite registers; the shared list also holds
-/// <c>wait_for_investigation_requests</c>, a Darling-only tool that Lite does not register) are ordinary reads, served in every
-/// configuration as Darling serves them, and are never gated here.</para>
+/// <para>The gated set comes from the shared kind list (<see cref="InvestigationToolNames.StateChanging"/>). The investigation reads
+/// (<see cref="InvestigationToolNames.Reads"/>) are ordinary reads and are never gated here. <c>wait_for_investigation_requests</c>
+/// is Darling-only.</para>
 ///
-/// <para>Gated by tool NAME, like <see cref="McpWritePolicy"/>: a tool that is not served is ABSENT from the served
-/// collection, so <c>tools/list</c> omits it and <c>tools/call</c> fails as an unknown tool, the same refusal a write
-/// tool gets.</para>
+/// <para>Gated by tool name, like <see cref="McpWritePolicy"/>: a tool that is not served is absent from <c>tools/list</c> and
+/// <c>tools/call</c> fails as an unknown tool.</para>
 /// </summary>
 internal static class McpInvestigationPolicy
 {
@@ -35,9 +31,8 @@ internal static class McpInvestigationPolicy
         StringComparer.Ordinal);
 
     /// <summary>
-    /// The tools the setting serves: the state-changing investigation tools of the shared kind list that Lite has. Lite has no chat
-    /// thread, so <c>post_investigation_message</c> is Darling's alone and is neither gated nor named here; the day Lite gains a tool
-    /// placed on that list, it is gated without an edit here.
+    /// The tools the setting serves: the state-changing tools of the shared kind list that Lite has. Lite has no chat thread, so
+    /// <c>post_investigation_message</c> is Darling's alone.
     /// </summary>
     internal static readonly IReadOnlySet<string> InvestigationTools = new HashSet<string>(
         InvestigationToolNames.StateChanging.Where(DeclaredTools.Contains), StringComparer.Ordinal);
@@ -63,9 +58,8 @@ internal static class McpInvestigationPolicy
     internal static bool Served(bool allowInvestigations, bool allowWrites) => allowInvestigations && !allowWrites;
 
     /// <summary>
-    /// The start's log line for the gate, or null when there is nothing new to say. Served: one Information line naming the
-    /// tools and saying any client with the token can claim. Both settings on: ONE Critical line, the tools stay OFF. Setting off: null.
-    /// One decision for the start and the tests.
+    /// The start's log line for the gate, or null when there is nothing to say. Served: one Information line naming the tools.
+    /// Both settings on: one Critical line and the tools stay off.
     /// </summary>
     internal static (Microsoft.Extensions.Logging.LogLevel Level, string Message)? StartupLine(bool allowInvestigations, bool allowWrites, bool tokenUsable)
     {
