@@ -267,10 +267,8 @@ public sealed class DarlingMcpPgLogEventTools
     }
 
     /// <summary>
-    /// The empty answer's message (#12146). Every family but one is empty for the same four reasons, so they share one text, which names the
-    /// setting each depends on. The lifecycle family (#12098) depends on no setting: the server writes its start, stop and promote lines whatever it
-    /// is set to log, so a quiet window means no postmaster restart was seen, and the only other causes are an unreadable log or a non-English one.
-    /// Naming the other families' settings there sent a caller to switch on log_checkpoints for a question about restarts.
+    /// The empty answer's message (#12146). Families share one text naming the setting each depends on. The lifecycle family (#12098) depends on no
+    /// setting, so a quiet window means no postmaster restart was seen, or the log is unreadable or non-English.
     /// </summary>
     internal static string EmptyMessage(string? familyFilter, int minRank, string severityLabel, string displayName, string inTheLast)
     {
@@ -337,13 +335,8 @@ public sealed class DarlingMcpPgLogEventTools
     }
 
     /// <summary>
-    /// One autovacuum run's lifted figures as the JSON shape both this tool and
-    /// <c>get_pg_autovacuum_health</c>'s <c>recent_runs</c> publish (#3603) — one spelling, so a reader
-    /// moving between the two surfaces meets the same keys. Nulls are kept INSIDE this object: here the
-    /// family is known to be autovacuum, so a null means "this line did not carry the clause" (an
-    /// autoanalyze has no pages or tuples; 16/17 print no WAL clause on an analyze) and saying so beats
-    /// omitting the key and letting a reader wonder whether it exists. <c>kind</c> is the word a DBA uses;
-    /// <c>is_analyze</c> is the column.
+    /// One autovacuum run's lifted figures, the JSON shape this tool and <c>get_pg_autovacuum_health</c>'s <c>recent_runs</c> share (#3603). Nulls are kept
+    /// because a null means "this line did not carry the clause" (an autoanalyze has no pages or tuples).
     /// </summary>
     internal static object AutovacuumRunShape(DarlingPgLogEventReader.PgLogEventMetricsRow m) => new
     {

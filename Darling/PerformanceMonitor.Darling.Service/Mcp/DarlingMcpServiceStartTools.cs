@@ -24,10 +24,10 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service's start history as an MCP read (#9415): the newest starts, each with the build it ran, the schema change it made, the migration
-/// rungs it tried and its error and warning counts. The rows are <c>collect.service_starts</c> and <c>collect.service_start_rungs</c>, read through
-/// <see cref="ServiceStartHistory.ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/>. With <c>rung</c> it lists the objects that rung created, changed or dropped
-/// (#9438), from <c>collect.service_start_rung_objects</c> through <see cref="ServiceStartRungObjects.ReadRungAsync"/>. The same table gives the store trend reads their build markers (<see cref="ReadBuildChangesAsync"/>).
+/// The service's start history as an MCP read (#9415), from <c>collect.service_starts</c> and <c>collect.service_start_rungs</c>
+/// through <see cref="ServiceStartHistory.ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/>. With <c>rung</c> it lists the
+/// objects that rung touched (#9438) through <see cref="ServiceStartRungObjects.ReadRungAsync"/>. The same table gives the store
+/// trend reads their build markers (<see cref="ReadBuildChangesAsync"/>).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServiceStartTools
@@ -223,9 +223,8 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
     }
 
     /// <summary>
-    /// The points since <paramref name="sinceUtc"/> where a service host's build changed, for the store trend reads (#9415): <c>List</c> holds one
-    /// entry per change, oldest first, and is null with <c>Note</c> set when the store has no start history or the read failed. A failed marker
-    /// read never fails the trend it rides on.
+    /// The points since <paramref name="sinceUtc"/> where a service host's build changed, for the store trend reads (#9415).
+    /// <c>List</c> is null with <c>Note</c> set when the store has no start history or the read failed. A failed read never fails the trend.
     /// </summary>
     internal static async Task<(IReadOnlyList<object>? List, string? Note)> ReadBuildChangesAsync(
         NpgsqlDataSource postgres, DateTime sinceUtc, ILogger? logger, CancellationToken cancellationToken)

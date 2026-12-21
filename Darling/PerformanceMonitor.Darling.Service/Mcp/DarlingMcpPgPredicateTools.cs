@@ -22,22 +22,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for predicate selectivity, paired with the <c>pg_qualstats</c>-backed
-/// <c>pg_predicate_stats</c> collector (#2629).
-///
-/// <para>
-/// The evidence behind an index recommendation, which is the thing an index recommendation usually lacks.
-/// It records which COLUMNS were actually filtered on, with which operators, how many rows each predicate
-/// examined and how many it threw away — so "this column should be indexed" stops being a guess about the
-/// workload and becomes a count taken from it.
-/// </para>
-///
-/// <para>
-/// <b>It is sampled.</b> <c>pg_qualstats.sample_rate</c> decides what fraction of executions are recorded,
-/// and the default is 1%. The row counts are therefore counts of what was SAMPLED; the sample rate travels
-/// with every row so a caller can scale them, and deliberately is not applied here — multiplying by 100
-/// and presenting the product as a measurement would launder an estimate into a fact.
-/// </para>
+/// The MCP surface for predicate selectivity, from the <c>pg_qualstats</c>-backed <c>pg_predicate_stats</c> collector (#2629). It is the evidence behind an
+/// index recommendation: which columns were filtered on, with which operators, and how many rows each predicate examined and discarded.
+/// <para>It is sampled. <c>pg_qualstats.sample_rate</c> (default 1%) sets what fraction of executions is recorded. The rate travels with every row and is
+/// deliberately not applied here, because scaling would present an estimate as a measurement.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgPredicateTools

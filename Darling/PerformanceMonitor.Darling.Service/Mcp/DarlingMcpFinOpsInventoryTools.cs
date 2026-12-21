@@ -24,9 +24,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The FinOps Server Inventory as one fleet-wide MCP tool (#4843): one row per server that has a collected
-/// properties snapshot, with the same figures the desktop viewer's Server Inventory grid shows. Every figure comes
-/// from <see cref="FinOpsInventoryFigures"/> and <see cref="FinOpsUtilizationFigures"/>; this class only shapes them.
+/// The FinOps Server Inventory as one fleet-wide MCP tool (#4843). Figures come from <see cref="FinOpsInventoryFigures"/> and
+/// <see cref="FinOpsUtilizationFigures"/>; this class only shapes them.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFinOpsInventoryTools

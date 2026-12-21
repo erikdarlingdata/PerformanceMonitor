@@ -82,7 +82,7 @@ public sealed partial class DarlingMcpFinOpsTools
             .ToList();
 
     /// <summary>
-    /// One row's estimated cost, exactly the desktop's: its part of the rows' total times the window budget
+    /// One row's estimated cost, as on the desktop: its part of the rows' total times the window budget
     /// (<see cref="FinOpsCost.Share"/> of <see cref="FinOpsCost.WindowBudget"/>), to 2 places away from zero.
     /// Null when no monthly cost is set or the rows total 0.
     /// </summary>

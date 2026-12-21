@@ -23,19 +23,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>undo_plan_change</c> (#6230, part B): undoes an agent's Query Store plan force or unforce, by the same code the web route
-/// <c>PUT /api/agent-changes/{id}/undo</c> and the Viewer's <c>undo_plan_change</c> command run
-/// (<see cref="DarlingMcpPlanForceTools.UndoPlanChangeAsync"/>). It owns no undo logic: the server's own state decides what is put back.
-///
-/// <para><b>The gate is the force tools' gate.</b> The undo reads and writes the monitored server with that server's remediation login, so it
-/// needs that server's <c>force_plan</c> switch (the per-server opt-in of #5632) and an <c>env:</c> or <c>file:</c> remediation login, the two
-/// server-side conditions the undo checks, and it is served only under <c>mcp.allowWrites</c> with a token, as the force tools are. Unlike the
-/// four Level 2 and Level 3 tools it is in <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an agent token is never served it
-/// under the investigations arm: it is the way back from a change, and an operator makes it.
-/// A refusal of the gate is journaled by the undo with the caller as <c>person:mcp</c> and the token by name or as <c>legacy token</c>.</para>
-///
-/// <para><b>Show, then confirm.</b> The first call (confirm false) writes nothing: it answers the exact statement and the state it read. A
-/// write needs <c>confirm=true</c> with the <c>statement</c> that was shown, so no caller writes a statement nobody was shown.</para>
+/// <c>undo_plan_change</c> (#6230): undoes an agent's Query Store plan force or unforce by the same code as <c>PUT /api/agent-changes/{id}/undo</c>
+/// and the Viewer's command (<see cref="DarlingMcpPlanForceTools.UndoPlanChangeAsync"/>). It owns no undo logic.
+/// It has the force tools' gate (the <c>force_plan</c> switch and an <c>env:</c> or <c>file:</c> remediation login) and is served only under
+/// <c>mcp.allowWrites</c> with a token. It is in <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an agent token is never served it.
+/// A first call (confirm false) writes nothing. A write needs <c>confirm=true</c> with the <c>statement</c> shown.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanUndoTools

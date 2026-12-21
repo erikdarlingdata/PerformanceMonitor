@@ -16,44 +16,33 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The automatic plan correction reads for the MCP/web surface (#2028) — the Viewer's
-/// <c>ViewerDataService.PlanCorrection.cs</c> reads, mirrored service-side the way
-/// <see cref="DarlingBlockingReader"/> mirrors the blocking reads (the service cannot reference the WPF
-/// viewer assembly, so the SQL twins by convention and the tests pin both shapes). One collector row carries
-/// two layers: the per-database FORCE_LAST_GOOD_PLAN enablement state repeats on every one of that
-/// database's recommendation rows, and a database with nothing to recommend lands a single enablement-only
-/// row whose <c>recommendation_name</c> is NULL. The recommendations read drops those rows; the tuning-state
-/// read keeps exactly one per database.
+/// The automatic plan correction reads for the MCP/web surface (#2028): the Viewer's <c>ViewerDataService.PlanCorrection.cs</c>
+/// reads, mirrored service-side as <see cref="DarlingBlockingReader"/> mirrors the blocking reads (the service cannot reference the
+/// WPF viewer assembly, so the SQL twins by convention and the tests pin both shapes). One collector row carries two layers: the
+/// per-database FORCE_LAST_GOOD_PLAN enablement state repeats on every one of that database's recommendation rows, and a database
+/// with nothing to recommend lands a single enablement-only row whose <c>recommendation_name</c> is NULL. The recommendations read
+/// drops those rows, the tuning-state read keeps one per database.
 ///
-/// <para><b>The four recommendation lifecycle times are stored naive UTC and are projected as stored.</b>
-/// <c>PlanCorrectionCollector</c> ships <c>valid_since</c>, <c>last_refresh</c>,
-/// <c>execute_action_initiated_time</c> and <c>revert_action_initiated_time</c> verbatim off
-/// <c>sys.dm_db_tuning_recommendations</c> and applies no clock expression of its own, so the frame is the
-/// DMV's to decide — and for these four the DMV reports UTC. Shipping a DMV verbatim is evidence about the
-/// collector, not about the frame, so the frame here is MEASURED against the collector-written UTC
-/// <c>collection_time</c> on the same row: across 1,015,268 rows on a fleet whose reported offset is -240,
-/// the newest value of each of the four lands within 0.2 minutes of <c>collection_time</c>, which a value
-/// in the server's local clock could not come nearer than 240 minutes behind. The twelve other server-local
-/// MCP stamps, measured the same way in the same run, land at -240, so the instrument discriminates rather
-/// than answering UTC to everything. Subtracting the offset here would place every actively-refreshing
-/// recommendation four hours AFTER the read that observed it. The tuning-state read needs nothing either:
-/// its only timestamp is <c>collection_time</c>.</para>
+/// <para>The four recommendation lifecycle times (<c>valid_since</c>, <c>last_refresh</c>, <c>execute_action_initiated_time</c>,
+/// <c>revert_action_initiated_time</c>) are stored naive UTC and projected as stored: <c>PlanCorrectionCollector</c> ships them
+/// verbatim off <c>sys.dm_db_tuning_recommendations</c>, and the DMV reports UTC. The frame was measured against the
+/// collector-written UTC <c>collection_time</c> on the same row: on a fleet whose offset is -240 the newest value of each lands within
+/// 0.2 minutes of it, where a server-local value would sit 240 behind. Subtracting the offset would place every refreshing
+/// recommendation four hours AFTER the read that observed it. The tuning-state read's only timestamp is <c>collection_time</c>.</para>
 /// </summary>
 internal static class DarlingPlanCorrectionReader
 {
     /// <summary>
     /// The engine's automatic plan correction recommendations for one server over the window, newest first.
-    /// <c>recommendation_name IS NOT NULL</c> drops the enablement-only rows. The four lifecycle times are
-    /// projected as stored, because the DMV reports them in UTC (see the class remarks). $1 server_id,
-    /// $2 window start, $3 window end (naive UTC), $4 row cap, $5 the chosen databases (#5244: one text[], NULL for every
-    /// database), $6 the Query Store query id (#10845: one bigint, NULL for every query), applied before the cap.
+    /// <c>recommendation_name IS NOT NULL</c> drops the enablement-only rows. The four lifecycle times are projected as stored,
+    /// because the DMV reports them in UTC (see the class remarks). $1 server_id, $2 window start, $3 window end (naive UTC),
+    /// $4 row cap, $5 the chosen databases (#5244: one text[], NULL for every database), $6 the Query Store query id (#10845: one
+    /// bigint, NULL for every query), applied before the cap.
     ///
-    /// <para>The cap is a PARAMETER, not a literal (#3541 A3). It was <c>LIMIT 200</c> mirroring the Viewer's
-    /// grid, with the tool taking <c>limit</c> of those on top — and this table is the one where a fixed row
-    /// cap most misrepresents a window, because the collector RE-CAPTURES every open recommendation on every
-    /// cycle. A handful of recommendations on a five-minute cadence fills 200 rows in roughly sixteen hours,
-    /// so a 168-hour request was answered from its newest sixteen and nothing said so. The tool now passes
-    /// <c>limit + 1</c> and publishes the page's actual time reach beside the window it was asked for.</para>
+    /// <para>The cap is a PARAMETER (#3541 A3), not a literal, because the collector RE-CAPTURES every open recommendation every cycle:
+    /// a handful on a five-minute cadence fills 200 rows in about sixteen hours, so a fixed cap answered a 168-hour request from its
+    /// newest sixteen with nothing saying so. The tool passes <c>limit + 1</c> and publishes the page's actual time reach beside the
+    /// window it was asked for.</para>
     /// </summary>
     public const string PlanCorrectionsSql = @"
 SELECT
@@ -92,14 +81,13 @@ ORDER BY collection_time DESC, score DESC
 LIMIT $4";
 
     /// <summary>
-    /// #5644 W21: <see cref="PlanCorrectionsSql"/> collapsed to ONE row per recommendation (database + the engine's
-    /// <c>recommendation_name</c> + the <c>query_id</c> it targets, because the engine can reuse a name for a different query
-    /// after a restart). The collector re-captures every open recommendation on every cycle, so the per-capture
-    /// read above fills a 50-row page with three recommendations seen seventeen times each. This read returns each
-    /// recommendation's NEWEST capture (so <c>collection_time</c> is its last-seen time and the state is its latest), with
-    /// <c>first_seen</c> (its oldest capture in the window) and <c>capture_count</c> (captures in the window) as the two
-    /// trailing columns. The cap bounds DISTINCT recommendations, newest last-seen first. The same $1-$6 parameters.
-    /// Used by the web read only; the MCP tool keeps the per-capture rows its contract documents.
+    /// #5644 W21: <see cref="PlanCorrectionsSql"/> collapsed to ONE row per recommendation (database, the engine's
+    /// <c>recommendation_name</c> and the <c>query_id</c> it targets, because the engine can reuse a name for a different query after a
+    /// restart). The collector re-captures every open recommendation every cycle, so the per-capture read fills a page with a few
+    /// recommendations seen many times. Each recommendation's NEWEST capture is returned (<c>collection_time</c> is its last-seen
+    /// time, the state its latest), with <c>first_seen</c> (oldest capture in the window) and <c>capture_count</c> as trailing
+    /// columns. The cap bounds DISTINCT recommendations, newest last-seen first. Same $1-$6 parameters. Web read only: the MCP tool
+    /// keeps the per-capture rows its contract documents.
     /// </summary>
     public const string PlanCorrectionsCollapsedSql = @"
 /* #8570: rank on the narrow columns only. The first form carried query_text and about twenty other columns through the window
@@ -215,12 +203,11 @@ JOIN wide
 ORDER BY page.collection_time DESC, page.score DESC, page.database_name, page.query_id";
 
     /// <summary>
-    /// The latest FORCE_LAST_GOOD_PLAN enablement snapshot per database. The enablement columns repeat on
-    /// every one of a database's recommendation rows, so this takes the newest capture for the server and
-    /// DISTINCTs it back to one row per database. $1 server_id, $2 the chosen databases (#5244: one text[], NULL for every
-    /// database), $3 the instant the snapshot is read as of (NULL: no bound). The predicate filters ROWS of the snapshot: the
-    /// newest-capture anchor stays the server's whole newest capture at or before $3, so a filtered and an unfiltered call show
-    /// the same capture, and a read as of a past instant never shows a capture taken after it.
+    /// The latest FORCE_LAST_GOOD_PLAN enablement snapshot per database. The enablement columns repeat on every one of a database's
+    /// recommendation rows, so this takes the newest capture for the server and DISTINCTs it to one row per database. $1 server_id,
+    /// $2 the chosen databases (#5244: one text[], NULL for every database), $3 the instant the snapshot is read as of (NULL: no
+    /// bound). The predicate filters ROWS of the snapshot: the anchor stays the server's whole newest capture at or before $3, so a
+    /// filtered and an unfiltered call show the same capture and a read as of a past instant never shows a later one.
     /// </summary>
     public const string AutomaticTuningSql = @"
 SELECT * FROM (

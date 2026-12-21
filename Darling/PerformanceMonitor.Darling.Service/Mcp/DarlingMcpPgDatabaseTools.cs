@@ -23,20 +23,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for the per-database <c>pg_stat_database</c> counters, paired with the
-/// <c>pg_database_stats</c> collector (#2539). Four questions, one read: temp-file spills, buffer-cache hit
-/// ratio, deadlocks, and the commit/rollback split.
+/// The MCP surface for the per-database <c>pg_stat_database</c> counters, from the <c>pg_database_stats</c> collector (#2539): temp-file spills,
+/// buffer-cache hit ratio, deadlocks and the commit/rollback split.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgDatabaseTools
 {
     /// <summary>
-    /// What a temp-file figure means and what to do about it — the reason this tool exists.
-    /// <para>The split that matters is FILE COUNT against BYTES, because they point at different fixes: many
-    /// small files is a <c>work_mem</c> that is slightly too low for a plan that runs constantly, while a
-    /// handful of enormous ones is usually a plan or an index problem that no amount of <c>work_mem</c>
-    /// makes acceptable. Reporting only "it spilled" would leave a reader choosing between those at
-    /// random.</para>
+    /// What a temp-file figure means. File count against bytes point at different fixes: many small files is a slightly low <c>work_mem</c>, a handful
+    /// of enormous ones is usually a plan or index problem.
     /// </summary>
     internal static string SpillFinding(long tempFiles, long tempBytes)
     {
@@ -69,11 +64,8 @@ public sealed class DarlingMcpPgDatabaseTools
     }
 
     /// <summary>
-    /// The cache hit ratio, with the caveat that makes it honest. The conventional target is above 99%, and
-    /// the number is genuinely useful — but <c>blks_read</c> is "not found in shared_buffers", not "read
-    /// from disk": the OS page cache, and on Aurora the storage layer's own cache, sit underneath. So a low
-    /// ratio bounds the problem rather than measuring it, and saying otherwise would send someone buying
-    /// memory for latency that is not there.
+    /// The cache hit ratio. <c>blks_read</c> is "not found in shared_buffers", not "read from disk" (the OS page cache and Aurora's storage cache sit
+    /// underneath), so a low ratio bounds the problem rather than measuring it.
     /// </summary>
     internal static string CacheHitFinding(double? hitPct)
     {
@@ -104,9 +96,7 @@ public sealed class DarlingMcpPgDatabaseTools
     }
 
     /// <summary>
-    /// The commit/rollback split. The RATIO is the finding rather than the rollback count: a busy database
-    /// legitimately rolls back more transactions than a quiet one, so a raw count says nothing without its
-    /// denominator.
+    /// The commit/rollback split. The RATIO is the finding, because a busy database legitimately rolls back more than a quiet one.
     /// </summary>
     internal static string RollbackFinding(long commits, long rollbacks)
     {
@@ -182,26 +172,11 @@ public sealed class DarlingMcpPgDatabaseTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store — the reason the
-    /// I/O tool's <c>BuildIoJson</c> is separate.
-    ///
-    /// <para><b>The totals are the window's, not the page's</b> (#3653; the #3541 A7 rule). Until this lane
-    /// the tool summed the rows it had fetched and published the sums as <c>total_*</c>, honestly caveated —
-    /// <c>limit_reached</c>, a note, a tile labelled "Databases returned", a ratio spelled
-    /// <c>_of_returned</c> — and carried by the A7 census as its one stated allowance. <paramref name="page"/>
-    /// now brings the window's figures off the same statement as its rows, so <c>total_temp_files</c> /
-    /// <c>total_temp_bytes</c> / <c>total_deadlocks</c> and <c>database_count</c> are the WINDOW's, the page's
-    /// own sums travel as <c>returned_*</c>, and the cluster-wide hit ratio the old comment declined to
-    /// compute ("a second unfiltered aggregate on every call") is <c>cache_hit_pct</c> for free.
-    /// <c>cache_hit_pct_of_returned</c> stays: it was the one honest spelling before, its name is still true,
-    /// and the pair beside each other is what shows a reader how much the cap hid.</para>
-    ///
-    /// <para><c>limit_reached</c> is gone and <c>truncated</c> is in its place, OBSERVED off the
-    /// <c>limit + 1</c> fetch rather than inferred from <c>Count &gt;= limit</c> — the #3594 class the
-    /// sibling PostgreSQL pages left in #3679. The only reader of the old key was the web tile, which moves
-    /// with it in the same PR. <paramref name="page"/> holds up to <c>limit + 1</c> rows; the extra one is
-    /// the truncation signal and is cut before the projection, so nothing the page reports is computed from
-    /// it.</para>
+    /// The response body, split out so the wire shape can be asserted without a live store.
+    /// <para>The totals are the window's, not the page's (#3653): <paramref name="page"/> brings them off the same statement as its rows, and the page's own
+    /// sums travel as <c>returned_*</c>.</para>
+    /// <para><c>truncated</c> is observed off the <c>limit + 1</c> fetch, not inferred from <c>Count &gt;= limit</c> (#3594, #3679).
+    /// <paramref name="page"/> holds up to <c>limit + 1</c> rows and the extra one is cut before the projection.</para>
     /// </summary>
     internal static string BuildDatabaseStatsJson(
         string serverName, int hoursBack, DarlingPgDatabaseReader.PgDatabasePage page, int limit,
@@ -379,15 +354,9 @@ public sealed class DarlingMcpPgDatabaseTools
     }
 
     /// <summary>
-    /// Which KIND of nothing an empty result is. The engine question is asked first (#2532) — "this database
-    /// was quiet" is a statement about a PostgreSQL instance, and said about a SQL Server target it is not a
-    /// weak answer but a false one.
-    ///
-    /// <para>The denominator is the DATA, on the same relation the read walks: <c>pg_stat_database</c> is a
-    /// periodic surface, so any stored sample proves somebody looked. Three misses, not two, because a
-    /// cumulative counter needs a SECOND sample before it can be differenced at all — reporting a
-    /// single-sample window as a quiet one would be a confident wrong answer for exactly as long as it takes
-    /// the next cycle to land.</para>
+    /// Which KIND of nothing an empty result is. The engine question is asked first (#2532): "this database was quiet" is false for a SQL Server target.
+    /// <para>The denominator is the stored data. A cumulative counter needs a SECOND sample before it can be differenced, so a single-sample window is
+    /// not reported as quiet.</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, int hoursBack, DateTime start, DateTime end,

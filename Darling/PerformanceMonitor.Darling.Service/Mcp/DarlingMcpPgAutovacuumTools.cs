@@ -24,17 +24,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for autovacuum health, paired with the <c>pg_autovacuum_stats</c> collector — and, since
-/// #3603, with the <c>autovacuum</c> family of <c>pg_log_events</c>, which is where each run's COST lives.
-///
-/// <para><b>Two sources, one page, by design.</b> <c>pg_stat_user_tables</c> says whether autovacuum is
-/// keeping up: dead tuples against the table's own threshold, last-run stamps, run counts. It cannot say
-/// what a run cost — that a hot table's every run takes forty minutes of I/O landing in the business peak
-/// is invisible in a catalog that records only that it ran. The completion report <c>log_autovacuum_min_duration</c>
-/// writes (and, on PostgreSQL 19 and later, <c>log_autoanalyze_min_duration</c> for automatic analyze runs) carries exactly that (duration, pages and tuples removed, buffers read and dirtied, WAL), and the
-/// log-event pipeline lifts it into columns (V130). This tool sets the two beside each other per table, so
-/// "is it keeping up" and "what does it cost when it does" answer from one read, and the recommendation to
-/// change a table's cost limit or naptime has the run history as its evidence rather than folklore.</para>
+/// The MCP surface for autovacuum health, from the <c>pg_autovacuum_stats</c> collector and the <c>autovacuum</c> family of <c>pg_log_events</c> (#3603).
+/// <para><c>pg_stat_user_tables</c> says whether autovacuum keeps up but not what a run cost. The completion report that
+/// <c>log_autovacuum_min_duration</c> writes carries the cost, so this tool sets the two beside each other per table.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgAutovacuumTools
@@ -46,15 +38,9 @@ public sealed class DarlingMcpPgAutovacuumTools
     internal const int RunsShownPerTable = 5;
 
     /// <summary>
-    /// Classifies a table by how far past its OWN threshold it is, not by its dead-tuple count. The same
-    /// count is routine on a large table and urgent on a small one, so the ratio is the only comparable
-    /// figure — and whether the pile is growing separates autovacuum losing a race from autovacuum not
-    /// running at all.
-    /// <para>The ratio handed in is the WORSE of the dead-tuple and insert-only ratios — the same GREATEST
-    /// the read ranks by. Classifying from the dead ratio alone let the #1-ranked table, an append-only
-    /// one far past its INSERT threshold, carry severity "ok" (#3534).</para>
-    /// <para>Growth is nullable because a one-sample window cannot measure it: null never escalates, and
-    /// never reads as "flat" either.</para>
+    /// Classifies a table by how far past its OWN threshold it is, not by dead-tuple count, and whether the pile is growing.
+    /// <para>The ratio is the WORSE of the dead-tuple and insert-only ratios, the same GREATEST the read ranks by (#3534).</para>
+    /// <para>Growth is nullable because a one-sample window cannot measure it: null never escalates and never reads as flat.</para>
     /// </summary>
     internal static string Classify(bool autovacuumDisabled, double? thresholdRatio, bool? deadTuplesGrowing)
     {
@@ -353,9 +339,8 @@ public sealed class DarlingMcpPgAutovacuumTools
     }
 
     /// <summary>
-    /// #12362 part A: the <c>recommendations</c> section. <see cref="DarlingPgVacuumAdvice"/> (shared with the Viewer, #12362 part C) reads the stored table
-    /// samples, wraparound ages, worker saturation and worker progress samples and <see cref="PgVacuumRecommendations"/> turns them into advice, each item
-    /// with the statement to run and the numbers it used. Advice only: nothing here runs.
+    /// #12362 part A: the <c>recommendations</c> section. <see cref="DarlingPgVacuumAdvice"/> (shared with the Viewer, part C) reads the
+    /// samples and <see cref="PgVacuumRecommendations"/> turns them into advice. Advice only: nothing here runs.
     /// </summary>
     internal static async Task<object> BuildRecommendationsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken)
@@ -399,13 +384,9 @@ public sealed class DarlingMcpPgAutovacuumTools
     }
 
     /// <summary>
-    /// The <c>recent_runs</c> block for one table (#3603): aggregates over the runs read (newest
-    /// <see cref="RunsReadPerTable"/> in the window) and the newest <see cref="RunsShownPerTable"/> in
-    /// detail, in the same per-run shape <c>get_pg_log_events</c> publishes. Null for no runs — the
-    /// caller's note explains the null once, at the top.
-    /// <para>Sums skip null members rather than treating them as zero, and say how many runs carried the
-    /// figure: an analyze run has no tuples clause, so <c>total_tuples_removed</c> over a mixed history is
-    /// a sum over the vacuum runs and <c>runs_with_tuples</c> says so.</para>
+    /// The <c>recent_runs</c> block for one table (#3603): aggregates over the runs read and the newest <see cref="RunsShownPerTable"/> in detail.
+    /// Null for no runs.
+    /// <para>Sums skip null members and <c>runs_with_tuples</c> says how many runs carried the figure: an analyze run has no tuples clause.</para>
     /// </summary>
     internal static object? RecentRuns(IReadOnlyList<DarlingPgLogEventReader.PgAutovacuumRunRow>? runs)
     {

@@ -25,20 +25,14 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The incident actions that run inside the service (#6230, part B): <c>test_connection</c>, <c>analyze_now</c> and <c>purge_now</c>,
+/// The incident actions that run inside the service (#6230): <c>test_connection</c>, <c>analyze_now</c> and <c>purge_now</c>,
 /// and the reads that show their result (<c>get_command_result</c>) and the plan changes an operator can still undo
-/// (<c>get_agent_changes</c>). The writes are served under <c>mcp.allowWrites</c> and are never offered to an investigation agent
-/// (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
-///
-/// <para><b>One path.</b> Each tool queues the same <c>config_command</c> row the Viewer and the CLI queue, through
-/// <c>config.request_mcp_command</c>: the <c>mcp</c> login holds no privilege on the command queue, and that function names
-/// four command types, builds a connection test from the stored server row (no credential or connection string is an argument),
-/// and refuses anything else. The command executor then runs the row on its next poll, with the plan
-/// <see cref="DarlingCommandExecutor.ResolvePlan"/> resolves; this class asks that plan first, so the argument checks live once.
-/// Nothing here runs an action a second way.</para>
-///
-/// <para>An answer says what was queued, gives the command id and the read that shows the result, and says what undoes it
-/// (for these three: nothing to undo, or, for a purge, that deleted rows are gone).</para>
+/// (<c>get_agent_changes</c>). The writes are served under <c>mcp.allowWrites</c> and are never offered to an investigation
+/// agent (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
+/// <para>Each tool queues the same <c>config_command</c> row the Viewer and the CLI queue, through
+/// <c>config.request_mcp_command</c>: the <c>mcp</c> login holds no privilege on the command queue, and no credential or
+/// connection string is an argument. This class asks <see cref="DarlingCommandExecutor.ResolvePlan"/> first, so the
+/// argument checks live once.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpIncidentActionTools

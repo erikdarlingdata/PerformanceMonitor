@@ -28,69 +28,21 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The server-onboarding MCP tools — <c>add_servers</c> (BULK) and <c>remove_server</c> — the Darling-only WRITE
-/// surface that lets an MCP client (an LLM assistant) stand up or tear down FLEET monitoring conversationally:
-/// "monitor these twenty servers with this login" writes twenty <c>config.config_monitored_servers</c> rows the
-/// running service reconciles into its collection set on the next reload beacon. This is the service-side twin of
-/// the Viewer's Add / Add-Multiple dialogs (<c>AddServerDialog</c> / <c>AddMultipleServersDialog</c>), and the
-/// direct sibling of the #1600 Custom Views and #1608 alert-tuning MCP write tools.
-///
-/// <para><b>No divergent second implementation.</b> Every authority is REUSED, never re-invented: the connection
-/// probe is <see cref="DarlingServerConnector.ProbeAsync"/> run IN-PROCESS (the MCP host lives inside the service,
-/// which holds the network path + credentials — unlike the Viewer, whose dialogs enqueue a <c>test_connect</c>
-/// command for the service to run); the case-folded dedupe gate is the shared <see cref="ServerIdHelper.BuildStorageName"/>
-/// identity in a <c>HashSet&lt;string&gt;(OrdinalIgnoreCase)</c> exactly as the bulk dialog (#1549) uses; the SQL
-/// password is sealed with the service's password key (<see cref="ProtectPasswordForStorage"/>, for the connection
-/// settings the row is saved with; the service opens it during collection, so it round-trips) and NEVER stored, logged, or echoed in plaintext; and the
-/// INSERT mirrors <c>StoreConfigProvider.SeedMonitoredServersAsync</c>'s exact column set + <c>server_id =
-/// ServerIdHelper.GetDeterministicHashCode(StorageName)</c> identity, so a tool-written row JOINs the collected
-/// data and the service's reconcile matches it.</para>
-///
-/// <para><b>add_servers</b> processes its JSON array SEQUENTIALLY (mirroring #1549's Darling bulk probe, which is
-/// serial to avoid a probe storm): for each server it validates the fields, skips an exact/case-variant DUPLICATE
-/// of an existing or earlier-in-batch server (<c>status:"duplicate"</c>), probes the connection (a failure is
-/// <c>status:"connection_failed"</c> and does NOT abort the batch), seals the SQL password or the service-
-/// principal client secret, and INSERTs the row (<c>status:"added"</c>). A save that throws is caught PER ENTRY: that
-/// entry and every one after it are <c>status:"not_saved"</c> (the rest are not probed), and the entries before it
-/// stay <c>added</c> in the results (#4734). An INSERT that changes no rows (its <c>server_id</c> is taken) is
-/// answered from the row that holds the id — <c>collides</c> for a different identity, <c>duplicate</c> for the same
-/// one — and never as <c>added</c>. A LITERAL password or client secret is <c>invalid</c> while the service's password key
-/// cannot seal it, and an <c>env:</c>/<c>file:</c> reference always is (#4734, #5366). Windows/integrated and managed-identity
-/// auth store no secret; a service principal stores its client secret exactly like a SQL password; the INTERACTIVE
-/// Entra modes (MFA / device-code / default-credential) are rejected (<c>status:"invalid"</c>) — they need a broker
-/// or a signed-in user and cannot run headless, whereas ServicePrincipal and ManagedIdentity are non-interactive
-/// and supported (#3484). A server whose probed connection lands in a database another registration already
-/// covers is refused as <c>status:"collides"</c> (#2280). The whole call returns
-/// <c>{requested, added, skipped, collided, failed, results:[...]}</c>, and the four counters SUM to
-/// <c>requested</c> — every per-row status is mapped to exactly one of them by <see cref="CounterOfStatus"/>
-/// (#3541 A14: <c>collides</c> used to land in no counter, so a batch with a collided server summarised as
-/// <c>failed: 0</c> and the server went silently unmonitored under a clean summary). <b>remove_server</b> resolves
-/// the name against the <c>config.config_monitored_servers</c> DEFINITIONS — the rows it deletes from, projected
-/// onto the read tools' (id, storage name, display name) identity — rather than the <c>servers</c> registry the
-/// read tools resolve against (#3653 A15/A16: that registry is written on FIRST successful connect, so a server
-/// added with a bad password or an unreachable host could not be removed by the tool that added it), by the
-/// matching rule the read tools use, but a DELETE acts on an exact name only: a name several servers answer to
-/// is refused with the candidates named, because a DELETE must never remove whichever sibling sorts first, and a
-/// name that matches one server only in part is answered <c>partial_match</c> with that server named and nothing
-/// removed, because a remove must not act on a guess (#9665). It then DELETEs the definition row and says whether a registry row (history) exists beside it.</para>
-///
-/// <para><b>Security.</b> These tools connect (like every MCP tool) as the least-privilege <c>mcp</c> role, granted
-/// (see <see cref="DarlingManagedRoles"/>) INSERT/UPDATE/DELETE on <c>config.config_monitored_servers</c> — a single
-/// non-secret-key table (the sealed password is written but the <c>encrypted_password</c> column is SELECT-
-/// carved from <c>mcp</c>, so a token-holder can WRITE a credential but never READ one back) — and nothing else, so
-/// it still cannot reach the <c>config_command</c> service-credential pivot or the carved secret columns. The
-/// <c>config_monitored_servers</c> write fires the existing <c>trg_bump_monitored_servers → config_bump_version</c>
-/// trigger (SECURITY INVOKER), which the #1608 <c>config_service</c> beacon column-grant already covers, so the
-/// running service hot-reloads the monitored set within one sweep. <b>The SQL password transits the MCP endpoint in
-/// the request JSON</b>; on a LAN deployment serve the endpoint over HTTPS with <c>mcp.network.tls</c> (#5288), or
-/// front it with a TLS reverse proxy.</para>
-///
-/// <para><b>Left out of MCP on purpose (#9637).</b> Two admin functions have no tool, and no one should add one by accident.
-/// The store maintenance commands <c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c> and <c>--recompress-plan-dim</c>
-/// need a disk check first and can run for a long time, which does not fit a tool call:
-/// <c>get_store_maintenance_readiness</c> reads their state, and the commands run from the command line. <c>--drop-xe-sessions</c>
-/// on its own has no tool because it drops sessions that other installs may share, so it stays a command-line step that runs
-/// before <c>remove_server</c>.</para>
+/// <c>add_servers</c> (bulk) and <c>remove_server</c>: the MCP write surface for adding and removing monitored servers, built on the shared
+/// authorities (<see cref="DarlingServerConnector.ProbeAsync"/>, the case-folded dedupe on <see cref="ServerIdHelper.BuildStorageName"/> #1549,
+/// <see cref="ProtectPasswordForStorage"/>, <c>StoreConfigProvider.SeedMonitoredServersAsync</c>).
+/// <para><b>add_servers</b> runs its array sequentially to avoid a probe storm. A save that throws makes that entry and every later one
+/// <c>not_saved</c> (#4734). An INSERT that changes no rows is answered from the row holding the id, never <c>added</c>. A literal secret is
+/// <c>invalid</c> while the password key cannot seal it, an <c>env:</c>/<c>file:</c> reference always is (#4734, #5366), and interactive Entra modes
+/// are <c>invalid</c> because they cannot run headless (#3484). Every status maps to a counter through <see cref="CounterOfStatus"/> (#3541).</para>
+/// <para><b>remove_server</b> resolves against <c>config.config_monitored_servers</c>, not the <c>servers</c> registry, which is only written on
+/// first successful connect (#3653). A DELETE acts on an exact name only: several matches are refused, a part-name match answers
+/// <c>partial_match</c> with nothing removed (#9665).</para>
+/// <para><b>Security.</b> The <c>mcp</c> role can write <c>config.config_monitored_servers</c> (<see cref="DarlingManagedRoles"/>) but
+/// <c>encrypted_password</c> is SELECT-carved, so a token-holder can write a credential and never read one back. The SQL password transits the MCP
+/// endpoint in the request JSON, so serve it over HTTPS with <c>mcp.network.tls</c> (#5288) or a TLS reverse proxy.</para>
+/// <para>Left out of MCP on purpose (#9637): <c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c> and <c>--recompress-plan-dim</c> need a disk
+/// check and run long. <c>--drop-xe-sessions</c> drops sessions other installs may share, so it stays a command-line step.</para>
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpServerAdminTools
@@ -101,12 +53,9 @@ public sealed partial class DarlingMcpServerAdminTools
     internal delegate Task<ConnectionProbeResult> ServerProbe(MonitoredServer server, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The reply for a failed connection test. Every reply to an MCP or web client carries one fixed sentence naming
-    /// the host and port the caller sent, and nothing the driver said: the driver's text goes to the service log
-    /// only, with line breaks and other control characters replaced and the length capped. A driver text that repeats a
-    /// typed secret is withheld whole, in the log and in the reply (<see cref="WithheldText"/>, #9693), and any other text
-    /// is passed on as the driver wrote it. <paramref name="revealConnectError"/> is true for the <c>--add-server</c> verb, which is typed
-    /// at the service host's own command line by the person who administers it; that caller gets the driver's text.
+    /// The reply for a failed connection test: one fixed sentence naming the host and port the caller sent, never the driver's text. The driver's
+    /// text goes to the service log, sanitized, and a text that repeats a typed secret is withheld whole (<see cref="WithheldText"/>, #9693).
+    /// <paramref name="revealConnectError"/> is true for the <c>--add-server</c> verb, which gets the driver's text.
     /// </summary>
     internal static string ConnectFailureReply(
         MonitoredServer server, ConnectionProbeResult probe, ILogger? logger, bool revealConnectError, params string?[] secrets)
@@ -134,10 +83,8 @@ public sealed partial class DarlingMcpServerAdminTools
     }
 
     /// <summary>
-    /// #9674: the Strict line for a failed connection test of <paramref name="server"/>, or null. Given only for a Strict entry
-    /// whose failure was a transport failure (<see cref="ConnectionProbeResult.TransportFailure"/>). None for a PostgreSQL target (Strict
-    /// is a SQL Server option) and none for a native-library load failure (no connection can work from this install, whatever the mode).
-    /// Shared by the add and edit replies, the <c>--test-connection</c> verb and the <c>test_connect</c> command.
+    /// #9674: the Strict line for a failed connection test of <paramref name="server"/>, or null. Only for a Strict entry whose failure was a
+    /// transport failure (<see cref="ConnectionProbeResult.TransportFailure"/>), never for PostgreSQL or a native-library load failure.
     /// </summary>
     internal static string? StrictHintFor(MonitoredServer server, ConnectionProbeResult probe) =>
         server.IsPostgres || probe.SqlClientNativeLoadFailed ? null : StrictEncryptionHint.For(server.EncryptMode, probe.TransportFailure);
@@ -220,22 +167,17 @@ public sealed partial class DarlingMcpServerAdminTools
     internal static Task<string> AddServers(NpgsqlDataSource postgres, string servers_json, ILogger? logger, DarlingUnverifiedWindowsAuthScreen? webScreen = null) =>
         AddServersAsync(new PostgresServerDefinitions(postgres), servers_json, DefaultProbeAsync, CancellationToken.None, logger: logger, webScreen: webScreen);
 
-    /// <summary>The testable core of <c>add_servers</c>: validates + dedupes + probes (through the injected
-    /// <paramref name="probe"/> seam) + encrypts + INSERTs, aggregating a per-server result. Structural validation
-    /// runs BEFORE any store access, and when NO structurally-valid candidate remains the store is never opened —
-    /// so a call whose entries are all invalid (bad field, MFA auth) returns without a connection or a probe.
-    /// <paramref name="policy"/> is the MCP caller's rules; null is the operator's own command.</summary>
+    /// <summary>The testable core of <c>add_servers</c>. Structural validation runs before any store access, and the store is never opened when no
+    /// valid candidate remains. <paramref name="policy"/> is the MCP caller's rules, null is the operator's own command.</summary>
     internal static Task<string> AddServersAsync(
         NpgsqlDataSource postgres, string servers_json, ServerProbe probe, CancellationToken cancellationToken,
         IPasswordKeyRing? ring = null, ILogger? logger = null, DarlingMcpAddServersPolicy? policy = null) =>
         AddServersAsync(new PostgresServerDefinitions(postgres), servers_json, probe, cancellationToken, ring: ring, logger: logger, policy: policy);
 
     /// <summary>
-    /// The add the <c>--add-server</c> verb runs: the same core with the one difference that a password may be an
-    /// <c>env:</c>/<c>file:</c> reference. The verb is typed at the service host's own command line by the person who
-    /// can edit the configuration file, which is where references are set; it is not a request, and off Windows it is
-    /// the only way to register a server whose password cannot be encrypted. A reference to Darling's own configuration
-    /// or secrets is still refused (<see cref="ValidateSecret"/>).
+    /// The add the <c>--add-server</c> verb runs. A password may be an <c>env:</c>/<c>file:</c> reference, because the verb is typed at the
+    /// service host's command line, and off Windows it is the only way to register a server whose password cannot be encrypted. A reference to
+    /// Darling's own configuration or secrets is still refused (<see cref="ValidateSecret"/>).
     /// </summary>
     internal static Task<string> AddServersFromHostCommandLineAsync(
         NpgsqlDataSource postgres, string servers_json, IPasswordKeyRing? ring = null, ServerProbe? probe = null) =>
@@ -664,12 +606,9 @@ public sealed partial class DarlingMcpServerAdminTools
 
     /* ─────────────────────────────── pure parse + validate (no I/O) ─────────────────────────────── */
 
-    /// <summary>One structurally-valid server ready for dedupe → probe → insert. <see cref="StorageKey"/> is the
-    /// shared case-folded identity (<see cref="ServerIdHelper.BuildStorageName"/>); <see cref="ProbeConfig"/> is the
-    /// <see cref="MonitoredServer"/> the in-process probe connects with (carrying the plaintext password for the
-    /// connect); <see cref="PlaintextPassword"/> is retained ONLY until the post-probe seal, never stored
-    /// or echoed. <see cref="Order"/> is the entry's index in the input array, so the aggregated results echo input
-    /// order.</summary>
+    /// <summary>One structurally-valid server ready for dedupe, probe and insert. <see cref="ProbeConfig"/> carries the plaintext password for the
+    /// connect, and <see cref="PlaintextPassword"/> is kept only until the post-probe seal, never stored or echoed.
+    /// <see cref="Order"/> is the index in the input array, so results echo input order.</summary>
     internal sealed record ParsedServerEntry(
         int Order, string DisplayName, string StorageKey, MonitoredServer ProbeConfig, string? PlaintextPassword);
 
@@ -678,9 +617,8 @@ public sealed partial class DarlingMcpServerAdminTools
     internal sealed record ServerResult(int Order, string Server, string Status, string Detail, string? UndoServer = null);
 
     /// <summary>
-    /// The per-row <c>status</c> vocabulary of <c>add_servers</c> — the five outcomes an entry can have, as
-    /// constants so a new one cannot be introduced as a bare literal at a result site without also being placed in
-    /// <see cref="CounterOfStatus"/> (the test census walks these fields and demands each has a counter).
+    /// The per-row <c>status</c> vocabulary of <c>add_servers</c>. Each must be placed in <see cref="CounterOfStatus"/>
+    /// (a test walks these fields and demands a counter for each).
     /// </summary>
     internal static class AddStatus
     {
@@ -707,21 +645,10 @@ public sealed partial class DarlingMcpServerAdminTools
     }
 
     /// <summary>
-    /// Which summary counter each per-row status is counted under — the whole of the "writes report what happened"
-    /// contract for this tool (#3541 A14). Every status maps to exactly one counter and every result is counted
-    /// once, so <c>added + skipped + collided + failed == requested</c> by construction rather than by luck.
-    ///
-    /// <para>The defect this replaces: the counters were three ad-hoc <c>Count(...)</c> filters naming four of the
-    /// five statuses, and the fifth — <see cref="AddStatus.Collides"/>, added by #2280 after the counters were
-    /// written — fell into none of them. A batch of three with one collision summarised as
-    /// <c>{added: 2, skipped: 0, failed: 0}</c>: an agent reading the summary saw a clean run, and the collided
-    /// server was silently not monitored. A map the aggregator REFUSES to serialize without makes the next new
-    /// status a hard error at the first call instead of a silent hole.</para>
-    ///
-    /// <para><c>collided</c> is its own counter rather than a kind of <c>failed</c> because the remedy differs:
-    /// a failed entry is retried after fixing the connection or the fields; a collided one must NOT be retried as
-    /// sent — it needs a different Initial Catalog or no registration at all, and folding it into <c>failed</c>
-    /// would invite exactly the retry the refusal exists to prevent.</para>
+    /// Which summary counter each per-row status is counted under (#3541 A14). Every status maps to exactly one counter, so
+    /// <c>added + skipped + collided + failed == requested</c>, and the aggregator refuses to serialize a status with no counter.
+    /// <para><c>collided</c> is not a kind of <c>failed</c>: a failed entry is retried after fixing the connection, a collided one must not be
+    /// retried as sent, it needs a different Initial Catalog or no registration at all.</para>
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CounterOfStatus = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -734,19 +661,15 @@ public sealed partial class DarlingMcpServerAdminTools
     };
 
     /// <summary>
-    /// One <c>config_monitored_servers</c> row as <c>remove_server</c> resolves it (#3653 A15/A16): projected onto
-    /// the read tools' <see cref="RegisteredServer"/> identity — the storage name rebuilt
-    /// from the definition's identity columns through the SAME <see cref="ServerIdHelper.BuildStorageName"/> the
-    /// worker uses when it registers the server on first connect, so a definition and its registry row carry one
-    /// name and one id — plus whether that registry row exists at all.
+    /// One <c>config_monitored_servers</c> row as <c>remove_server</c> resolves it (#3653 A15/A16), projected onto <see cref="RegisteredServer"/>.
+    /// The storage name is rebuilt through the same <see cref="ServerIdHelper.BuildStorageName"/> the worker uses on first connect, and
+    /// <c>EverConnected</c> says whether the registry row exists.
     /// </summary>
     internal sealed record ServerDefinition(RegisteredServer Server, bool EverConnected, string Kind);
 
     /// <summary>
-    /// One definition row projected onto <see cref="ServerDefinition"/> (#4734): the storage name is rebuilt from the
-    /// identity columns, and <c>Kind</c> (<see cref="ServerIdHelper.DescribeKind"/>) is read from the database name and
-    /// read-only intent those same columns hold, never parsed back out of the storage name. Pure, so the projection
-    /// unit-tests without a store.
+    /// One definition row projected onto <see cref="ServerDefinition"/> (#4734). <c>Kind</c> (<see cref="ServerIdHelper.DescribeKind"/>) is read
+    /// from the database name and read-only intent, never parsed back out of the storage name.
     /// </summary>
     internal static ServerDefinition ToDefinition(
         int serverId, string? displayName, string host, string? database, bool readOnlyIntent, string? engine, int port, bool everConnected)
@@ -759,9 +682,8 @@ public sealed partial class DarlingMcpServerAdminTools
     }
 
     /// <summary>
-    /// The answer of a <c>remove_server</c> that deleted its definition. <c>server</c> is the resolved registration's
-    /// storage name and <c>kind</c> says which of a machine's registrations it was (plain, read-only, per-database), so
-    /// a wrong pick shows at once (#4734). Pure, so the shape unit-tests without a store.
+    /// The answer of a <c>remove_server</c> that deleted its definition. <c>kind</c> says which of a machine's registrations it was
+    /// (plain, read-only, per-database), so a wrong pick shows at once (#4734).
     /// </summary>
     internal static string RemovedAnswer(ServerDefinition resolved, string matchedBy, ServerEditRow? row = null) =>
         JsonSerializer.Serialize(new
@@ -862,12 +784,9 @@ public sealed partial class DarlingMcpServerAdminTools
     }
 
     /// <summary>
-    /// The definitions read behind <c>remove_server</c>: every row of the table the DELETE targets, with its
-    /// identity columns (the same five <see cref="ExistingServersSql"/> reads for the dedupe gate, #2218's engine
-    /// and port included) and the display name, plus an EXISTS against the connected-servers registry so the tool
-    /// can say whether the server it is about to remove ever connected. No <c>is_enabled</c> filter: a disabled
-    /// definition is still a definition, and removing one is what an operator who disabled it first would expect.
-    /// Exposed const so Darling.Tests can pin the dialect ungated ($-free, no bare now(), no N'' literals).
+    /// The definitions read behind <c>remove_server</c>: every row of the table the DELETE targets, plus an EXISTS against the connected-servers
+    /// registry. No <c>is_enabled</c> filter: a disabled definition is still a definition. Exposed const so Darling.Tests can pin the dialect
+    /// ungated ($-free, no bare now(), no N'' literals).
     /// </summary>
     public const string DefinitionsForRemovalSql = @"
 SELECT d.server_id, d.name, d.host, d.database, d.read_only_intent, d.engine, d.port,
@@ -897,9 +816,8 @@ ORDER BY d.host, d.database";
     }
 
     /// <summary>
-    /// The matching rule for a name over the registry rows, which moved to Storage so the Viewer applies the same one
-    /// (#6390): see <see cref="ServerNameMatcher.Match"/>. Kept here as the call every state-changing tool and the read
-    /// resolver's callers name; the default <see cref="NameClash.Refuse"/> is the write mode.
+    /// The matching rule for a name over the registry rows lives in Storage so the Viewer applies the same one (#6390), see
+    /// <see cref="ServerNameMatcher.Match"/>. The default <see cref="NameClash.Refuse"/> is the write mode.
     /// </summary>
     internal static ServerNameMatch ResolveForRemoval(
         IReadOnlyList<RegisteredServer> servers, string serverName, bool storageNameIgnoresCase = false,
@@ -907,12 +825,9 @@ ORDER BY d.host, d.database";
         ServerNameMatcher.Match(servers, serverName, storageNameIgnoresCase, nameClash);
 
     /// <summary>
-    /// PURE structural validation of the <c>servers_json</c> request — no store, no probe, no crypto — so the
-    /// validate-before-write behavior is unit-testable without a live SQL Server. Returns the structurally-valid
-    /// <c>Entries</c> (with their dedupe keys + probe configs built), the per-entry <c>Invalid</c> results (a bad
-    /// field or an unsupported auth mode — recorded, the batch continues past them), and a non-null
-    /// <c>WholeError</c> when the whole payload is unusable (not JSON, not an array, or empty), for which the caller
-    /// returns a single <c>{status:"invalid"}</c> without opening the store.
+    /// Pure structural validation of the <c>servers_json</c> request: no store, no probe, no crypto. Returns the valid <c>Entries</c>, the
+    /// per-entry <c>Invalid</c> results (the batch continues past them), and a non-null <c>WholeError</c> when the payload is unusable (not JSON,
+    /// not an array, or empty), for which the caller answers <c>{status:"invalid"}</c> without opening the store.
     /// </summary>
     internal static (List<ParsedServerEntry> Entries, List<ServerResult> Invalid, string? WholeError) ParseRequest(string servers_json) =>
         ParseRequest(servers_json, DarlingPasswordKey.Current.Status);
@@ -1224,24 +1139,11 @@ ORDER BY d.host, d.database";
 
     /// <summary>
     /// The #2280 check: why this entry must not be added, or null when it may be.
-    ///
-    /// <para>Compares the identity this entry would have if keyed on the database the server ACTUALLY reached
-    /// against the identities already claimed. Only fires when the actual database DIFFERS from the declared one
-    /// — an entry that reached what it named is the ordinary case and the declared gate has already ruled on it,
-    /// so re-checking would only re-detect that gate's decision under a more confusing name.</para>
-    ///
-    /// <para><b>Silent when the probe did not report a database</b> (a stub probe, or a target that returned
-    /// none): unknown is not the same as colliding, and refusing on an absent value would block registrations
-    /// for a reason nobody could act on.</para>
-    ///
-    /// <para><b>Keyed on the FULL identity, not on (host, database).</b> A read-only-intent registration
-    /// alongside a read-write one for the same database is legitimate and <c>read_only_intent</c> is part of the
-    /// identity, so comparing without it would refuse a valid pair. Same for engine and port after #2218.</para>
-    ///
-    /// <para>Note the asymmetry this cannot see: existing rows record only the database they DECLARE, so this
-    /// catches "the new one lands where an existing one lives" and not "both mis-resolve to a database neither
-    /// names". Closing that needs the actual database persisted per row; #2277's tripwire reports it at connect
-    /// for both in the meantime, which is why this is a guard and not the whole answer.</para>
+    /// Compares the identity the entry would have if keyed on the database the server actually reached against the identities already claimed,
+    /// and only when that database differs from the declared one. Silent when the probe reported no database: unknown is not colliding.
+    /// The key is the full identity (host, database, <c>read_only_intent</c>, engine, port #2218), so a read-only and a read-write registration
+    /// of one database stay a valid pair. It cannot see two existing rows that both mis-resolve to a database neither names, because rows record
+    /// only the database they declare. #2277's tripwire reports that at connect.
     /// </summary>
     internal static string? ActualIdentityCollision(
         ParsedServerEntry entry, string? connectedDatabase, ISet<string> claimedKeys)
@@ -1258,11 +1160,9 @@ ORDER BY d.host, d.database";
     }
 
     /// <summary>
-    /// The storage key this entry would have if it were keyed on the database the probe ACTUALLY reached, or null when
-    /// there is nothing to check: no entry, a probe that reported no database, a connected database equal to the
-    /// declared one, or a key equal to the entry's own. <see cref="ActualIdentityCollision"/> compares it against the keys
-    /// read before the probe, and the write (<see cref="InsertServerAsync"/>, the edit store's <c>WriteAsync</c>) is
-    /// given the same key and compares it again under the identity lock (#5240), so one rule decides both reads.
+    /// The storage key this entry would have if keyed on the database the probe actually reached, or null when there is nothing to check (no entry,
+    /// no reported database, or a key equal to the entry's own). <see cref="ActualIdentityCollision"/> compares it before the probe, and the write
+    /// compares the same key again under the identity lock (#5240).
     /// </summary>
     internal static string? ActualStorageKeyOf(ParsedServerEntry entry, string? connectedDatabase)
     {
@@ -1299,21 +1199,14 @@ ORDER BY d.host, d.database";
     }
 
     /// <summary>
-    /// PURE answer for a write that changed no rows (#4734). <c>server_id</c> is a 32-bit hash of the storage key and
-    /// the insert is <c>ON CONFLICT (server_id) DO NOTHING</c>, so a write can save nothing without throwing: two
-    /// different keys can hash to one id, and a concurrent add of the same server can land between the duplicate
-    /// gate's read and this write. <paramref name="holderStorageKey"/> is the storage key of the row that holds the id
-    /// now, or null when none does. (#5240: the store's write reads the keys again under the identity lock first, so
-    /// a same-key add or edit that committed during the probe is answered there as <see cref="InsertKeyClaimed"/>;
-    /// the same-key arm below is for a write that still returns 0, and for a definitions seam that is not the store.)
-    ///
+    /// Pure answer for a write that changed no rows (#4734). <c>server_id</c> is a 32-bit hash of the storage key and the insert is
+    /// <c>ON CONFLICT (server_id) DO NOTHING</c>, so two different keys can hash to one id and a concurrent add can land between the duplicate
+    /// gate's read and the write. <paramref name="holderStorageKey"/> is the storage key of the row holding the id now, or null.
     /// <list type="bullet">
-    /// <item>A DIFFERENT key holds the id: <c>collides</c>. The entry is not a duplicate — its identity is not
-    /// registered — but it cannot be saved under this identity.</item>
-    /// <item>The SAME key holds it (compared case-folded, as the duplicate gate is): <c>duplicate</c>, the server is
-    /// registered, by a concurrent add.</item>
-    /// <item>No row holds it (removed between the write and the read): <c>not_saved</c>, because the write saved
-    /// nothing and nothing explains why. Never "added".</item>
+    /// <item>A different key holds the id: <c>collides</c>.</item>
+    /// <item>The same key holds it (case-folded): <c>duplicate</c>, a concurrent add registered it. (#5240: the store's write usually answers
+    /// that earlier as <see cref="InsertKeyClaimed"/>.)</item>
+    /// <item>No row holds it: <c>not_saved</c>, never <c>added</c>.</item>
     /// </list>
     /// </summary>
     internal static ServerResult ClassifyUnwrittenInsert(ParsedServerEntry entry, string? holderStorageKey)
@@ -1339,10 +1232,8 @@ ORDER BY d.host, d.database";
     }
 
     /// <summary>
-    /// PURE dedupe partition — the case-folded <see cref="ServerIdHelper.BuildStorageName"/> gate seeded with the
-    /// existing store keys, first-occurrence-wins within the batch (the #1549 idiom). Returns the <c>Ready</c>
-    /// entries to probe + insert and the <c>Duplicates</c> as ready-to-report results. Unit-testable without a
-    /// store or probe.
+    /// Pure dedupe partition: the case-folded <see cref="ServerIdHelper.BuildStorageName"/> gate seeded with the existing store keys,
+    /// first occurrence wins within the batch (#1549). Returns the <c>Ready</c> entries and the <c>Duplicates</c> as results.
     /// </summary>
     internal static (List<ParsedServerEntry> Ready, List<ServerResult> Duplicates) PartitionDuplicates(
         IReadOnlyList<ParsedServerEntry> entries, IEnumerable<string> existingKeys)
@@ -1369,25 +1260,16 @@ ORDER BY d.host, d.database";
 
     /* ─────────────────────────────── store I/O ─────────────────────────────── */
 
-    /// <summary>Reads the identity fields of every existing monitored server so the dedupe gate can be seeded from
-    /// the authoritative set (mirrors the bulk dialog's <c>LoadExistingKeysAsync</c>). Non-secret columns only.
-    ///
-    /// <para>#2218 added <c>engine</c> and <c>port</c> to the identity, so they have to be read here too. Without
-    /// them the gate keys on a NARROWER identity than the product does, and a PostgreSQL instance on a host that
-    /// already has a SQL Server registration reads as a duplicate and is refused — a valid pair rejected because
-    /// the gate could not see what distinguishes them.</para></summary>
+    /// <summary>Reads the identity fields of every existing monitored server to seed the dedupe gate (mirrors the bulk dialog's
+    /// <c>LoadExistingKeysAsync</c>). Non-secret columns only. <c>engine</c> and <c>port</c> are part of the identity (#2218): without them a
+    /// PostgreSQL instance on a host that has a SQL Server registration would read as a duplicate.</summary>
     public const string ExistingServersSql =
         "SELECT host, database, read_only_intent, engine, port FROM config_monitored_servers";
 
-    /// <summary>The INSERT — column set + shape mirrored from <c>StoreConfigProvider.SeedMonitoredServersAsync</c>
-    /// (the seed authority), so a tool-added row is byte-identical to a seeded one. <c>capture_plans</c> and
-    /// <c>alert_delivery_mode_override</c> are the entry's own values (#9635), NULL when it names none (inherit the globals), <c>monthly_cost_usd</c>/
-    /// <c>excluded_databases</c> are the neutral defaults, and <c>is_enabled</c> is TRUE (collection starts at
-    /// once). The dedupe gate is the first guard and <see cref="IdentityLockSql"/> the second: the INSERT runs in a
-    /// transaction that holds the identity lock, after the storage keys were read again under it (#5240). ON CONFLICT
-    /// DO NOTHING stays as the last: <c>server_id</c> is a hash of the key, so two different keys can share an id,
-    /// and a lock does not change that. DO NOTHING is silent, so the caller checks the rows changed (#4734): 0 means
-    /// nothing was saved.</summary>
+    /// <summary>The INSERT, mirrored from <c>StoreConfigProvider.SeedMonitoredServersAsync</c> so a tool-added row matches a seeded one.
+    /// <c>capture_plans</c> and <c>alert_delivery_mode_override</c> are the entry's own values (#9635), NULL to inherit the globals.
+    /// The guards are the dedupe gate, then <see cref="IdentityLockSql"/> with the keys read again under it (#5240), then ON CONFLICT DO NOTHING,
+    /// because <c>server_id</c> is a hash and two keys can share an id. DO NOTHING is silent, so the caller checks the rows changed (#4734).</summary>
     public const string InsertServerSql = @"
 INSERT INTO config_monitored_servers (
     server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
@@ -1398,18 +1280,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
-    /// The one lock every write that gives a definition an ADDRESS takes (#5240): <see cref="InsertServerAsync"/> and
-    /// the edit store's <c>WriteAsync</c>. <c>server_id</c> is the hash of the storage key, an edit keeps its row's
-    /// old id, and the table has no unique index on the key, so nothing in the database stops two writers from each
-    /// finding an address free and each taking it: an add's INSERT lands under <c>hash(K)</c> while an edit moves
-    /// another row onto K, or two edits move two rows onto K. Taken first inside the write's transaction, the lock
-    /// makes the occupancy check that follows it a check against a table no other identity write is changing, and
-    /// the transaction's end (commit or rollback) releases it, so no path can leave it held.
-    ///
-    /// <para>Transaction-scoped on purpose: a session lock would outlive a pooled connection's return. It covers the
-    /// re-check and the write only; the connection probe (up to about 45 seconds) runs before the write opens its
-    /// transaction. <c>hashtext</c> is executable by PUBLIC, and the managed and compose batches grant
-    /// <c>pg_advisory_xact_lock</c> to <c>admin</c>, <c>web</c> and <c>mcp</c> only, so <c>viewer</c> is refused here. The wait for the lock is bounded by the command's own deadline.</para>
+    /// The one lock every write that gives a definition an address takes (#5240): <see cref="InsertServerAsync"/> and the edit store's
+    /// <c>WriteAsync</c>. The table has no unique index on the storage key and an edit keeps its row's old <c>server_id</c>, so without the lock two
+    /// writers can each find an address free and take it. Transaction-scoped, so commit or rollback releases it and a pooled connection never keeps
+    /// it. It covers the re-check and the write only, the probe (up to about 45 seconds) runs before. <c>hashtext</c> is executable by PUBLIC, and
+    /// <c>pg_advisory_xact_lock</c> is granted to <c>admin</c>, <c>web</c> and <c>mcp</c> only, so <c>viewer</c> is refused. The wait is bounded by
+    /// the command's own deadline.
     /// </summary>
     internal const string IdentityLockSql = "SELECT pg_advisory_xact_lock(hashtext('config_monitored_servers.identity'))";
 
@@ -1471,14 +1347,10 @@ ON CONFLICT (server_id) DO NOTHING";
     }
 
     /// <summary>
-    /// Writes one entry in its own short transaction (#5240): the identity lock first, then the storage keys read
-    /// again under it, then the INSERT. When the entry's key is now claimed by a definition the duplicate gate did not
-    /// see (an edit or another add committed during the probe), nothing is written and the answer is
-    /// <see cref="InsertKeyClaimed"/>. The same read also looks for <paramref name="actualStorageKey"/>, the key the
-    /// probe's connected database gives when it differs from the entry's own (null otherwise): a definition holding it
-    /// answers <see cref="InsertActualKeyClaimed"/>, the refusal the pre-probe check gives, so a definition committed
-    /// during the probe cannot leave two rows collecting one database. The entry's own key is judged first. Each entry
-    /// of a batch takes and releases the lock in its own transaction, so a long batch never holds it across a probe.
+    /// Writes one entry in its own short transaction (#5240): the identity lock, then the storage keys read again under it, then the INSERT. A key
+    /// claimed by a definition committed during the probe answers <see cref="InsertKeyClaimed"/>. The same read looks for
+    /// <paramref name="actualStorageKey"/>, and a definition holding it answers <see cref="InsertActualKeyClaimed"/>. The entry's own key is
+    /// judged first. Each entry takes the lock in its own transaction, so a long batch never holds it across a probe.
     /// </summary>
     private static async Task<int> InsertServerAsync(
         NpgsqlDataSource postgres, ParsedServerEntry entry, string? encryptedPassword, string? actualStorageKey, HeldCheck? heldCheck, CancellationToken cancellationToken)
@@ -1588,23 +1460,18 @@ ON CONFLICT (server_id) DO NOTHING";
     private static int ServerIdOf(ParsedServerEntry entry) => ServerIdHelper.GetDeterministicHashCode(entry.StorageKey);
 
     /// <summary>
-    /// The storage operations <c>add_servers</c> performs, as a seam: the real one is
-    /// <see cref="PostgresServerDefinitions"/>, and a test stands in one that faults on a chosen write or swallows a
-    /// write, neither of which can be produced on demand against a live database.
+    /// The storage operations <c>add_servers</c> performs, as a seam: the real one is <see cref="PostgresServerDefinitions"/>, and a test stands in
+    /// one that faults on a chosen write or swallows a write.
     /// </summary>
     internal interface IServerDefinitions
     {
         /// <summary>The storage key of every existing server, to seed the dedupe gate.</summary>
         Task<List<string>> LoadStorageKeysAsync(CancellationToken cancellationToken);
 
-        /// <summary>Writes one entry and returns how many rows the write changed: 1 when it was saved, 0 when
-        /// <c>ON CONFLICT (server_id) DO NOTHING</c> found the id already taken and wrote nothing, and
-        /// <see cref="InsertKeyClaimed"/> when another definition already holds the entry's storage key (read under the
-        /// identity lock, #5240) and nothing was written. <paramref name="actualStorageKey"/> is the key the probe's
-        /// connected database gives when it differs from the entry's own, else null; a definition holding it, read under
-        /// the same lock, answers <see cref="InsertActualKeyClaimed"/> with nothing written. <paramref name="heldCheck"/>, when given,
-        /// runs inside the write's transaction after those checks; a non-null answer means a route now scopes another registration of the
-        /// machine, so nothing is written and the result is <see cref="InsertTargetHeld"/> (#6281).</summary>
+        /// <summary>Writes one entry and returns the rows changed: 1 saved, 0 when <c>ON CONFLICT (server_id) DO NOTHING</c> found the id taken,
+        /// <see cref="InsertKeyClaimed"/> when another definition holds the entry's storage key (read under the identity lock, #5240), or
+        /// <see cref="InsertActualKeyClaimed"/> when one holds <paramref name="actualStorageKey"/>. <paramref name="heldCheck"/>, when given, runs
+        /// in the write's transaction after those checks, and a non-null answer writes nothing and returns <see cref="InsertTargetHeld"/> (#6281).</summary>
         Task<int> InsertAsync(ParsedServerEntry entry, string? encryptedPassword, string? actualStorageKey, HeldCheck? heldCheck, CancellationToken cancellationToken);
 
         /// <summary>The storage key of the row that holds <paramref name="serverId"/>, or null when none does.</summary>
@@ -1645,9 +1512,8 @@ ON CONFLICT (server_id) DO NOTHING";
     /* ─────────────────────────────── helpers ─────────────────────────────── */
 
     /// <summary>
-    /// Maps the <c>auth</c> text of an add entry or an edit to the store's auth value: Windows (integrated), SQL, or
-    /// the two non-interactive Entra modes. Blank is Windows. Anything else, the interactive Entra modes included,
-    /// is the refusal sentence. One mapping for add and edit, so the two accept the same words.
+    /// Maps the <c>auth</c> text of an add entry or an edit to the store's auth value. Blank is Windows, and the interactive Entra modes are
+    /// refused. One mapping for add and edit, so the two accept the same words.
     /// </summary>
     internal static (string StoreAuth, string? Error) ResolveAuth(string? authRaw)
     {
@@ -1680,13 +1546,10 @@ ON CONFLICT (server_id) DO NOTHING";
     }
 
     /// <summary>
-    /// The refusals every SQL password or service-principal client secret meets before it is probed or stored: a
-    /// reference when it came in a request (<see cref="DarlingSecretSource.RequestReferenceRefusal"/>, the one place
-    /// web add, web edit, <c>add_servers</c> and <c>edit_server</c> all ask it), then a literal while the password key
-    /// cannot seal it (<see cref="LiteralSecretRefusal"/>), then a reference to Darling's own configuration or secrets
-    /// (<see cref="DarlingOwnedSecrets.ReferenceRefusal(string?)"/>), which only the host command line can reach
-    /// (<paramref name="allowSecretReferences"/>, set by <see cref="AddServersFromHostCommandLineAsync"/> alone).
-    /// Null when the secret may be used. Add and edit both call it.
+    /// The refusals every SQL password or service-principal client secret meets before it is probed or stored, in order: a reference in a request
+    /// (<see cref="DarlingSecretSource.RequestReferenceRefusal"/>), a literal the key cannot seal (<see cref="LiteralSecretRefusal"/>), a reference
+    /// to Darling's own configuration or secrets (<see cref="DarlingOwnedSecrets.ReferenceRefusal(string?)"/>), which only the host command line can
+    /// reach (<paramref name="allowSecretReferences"/>, set by <see cref="AddServersFromHostCommandLineAsync"/> alone). Null when usable.
     /// </summary>
     internal static string? ValidateSecret(string? secret, PasswordKeyStatus key, bool isServicePrincipal, bool allowSecretReferences = false) =>
         (allowSecretReferences ? null : DarlingSecretSource.RequestReferenceRefusal(secret))
@@ -1694,12 +1557,10 @@ ON CONFLICT (server_id) DO NOTHING";
         ?? DarlingOwnedSecrets.ReferenceRefusal(secret);
 
     /// <summary>
-    /// PURE check of a SQL password or service-principal client secret against the service's password key (#4734,
-    /// #5366): null when the value can be stored now, otherwise the key's own reason. A LITERAL is sealed with the key, so
-    /// it is accepted wherever the key is ready, on any platform; an <c>env:</c>/<c>file:</c> reference (#1804) is stored as
-    /// given and needs no key, so it is accepted always. <see cref="ParseEntry"/> asks this before any probe or write,
-    /// which makes the entry <c>invalid</c> up front instead of throwing from <see cref="ProtectPasswordForStorage"/>
-    /// after the probe, in the middle of a batch.
+    /// Pure check of a SQL password or client secret against the password key (#4734, #5366): null when it can be stored now, otherwise the key's
+    /// reason. A literal is sealed, so it needs a ready key. An <c>env:</c>/<c>file:</c> reference (#1804) is stored as given and needs none.
+    /// <see cref="ParseEntry"/> asks this before any probe or write, so the entry is <c>invalid</c> up front instead of throwing from
+    /// <see cref="ProtectPasswordForStorage"/> mid-batch.
     /// </summary>
     internal static string? LiteralSecretRefusal(string? secret, PasswordKeyStatus key, bool isServicePrincipal)
     {
@@ -1742,9 +1603,8 @@ ON CONFLICT (server_id) DO NOTHING";
     }
 
     /// <summary>
-    /// Null when a literal secret and the connection fields it is bound to are valid UTF-16 text and the secret fits a
-    /// sealed value; otherwise the plain sentence to refuse with (#5366). A lone surrogate cannot be sealed, so it is
-    /// refused before the probe, naming the field and never echoing the value.
+    /// Null when a literal secret and the connection fields it is bound to are valid UTF-16 and the secret fits a sealed value, else the sentence
+    /// to refuse with (#5366). A lone surrogate cannot be sealed. The refusal names the field and never echoes the value.
     /// </summary>
     internal static string? SealableTextRefusal(string? secret, string? host, string? database, string? username)
     {
@@ -1774,13 +1634,10 @@ ON CONFLICT (server_id) DO NOTHING";
     internal static PasswordBinding BindingOf(MonitoredServer server) =>
         PasswordBinding.ForServer(server.ConnectionIdentity);
 
-    /// <summary>Prepares a SQL password for storage: an <c>env:</c>/<c>file:</c> secret REFERENCE (#1804) is
-    /// stored VERBATIM (a reference is a pointer, not a secret; the secret stays in the mounted file or environment
-    /// variable, #2087). A LITERAL password is sealed with the service's password key for
-    /// <paramref name="binding"/>, the connection settings it is saved with, on any platform (#5366).
-    /// <see cref="ParseEntry"/> refuses a literal while the key cannot seal (<see cref="LiteralSecretRefusal"/>, #4734), so a
-    /// request never reaches the throw; it stays as the backstop for any other caller. Null for Windows auth (no
-    /// secret). The plaintext is not logged and never leaves this method.</summary>
+    /// <summary>Prepares a SQL password for storage. An <c>env:</c>/<c>file:</c> reference (#1804) is stored verbatim, it is a pointer and the
+    /// secret stays in the file or variable (#2087). A literal is sealed with the password key for <paramref name="binding"/> (#5366).
+    /// <see cref="ParseEntry"/> refuses a literal while the key cannot seal, so a request never reaches the throw, which stays as the backstop.
+    /// Null for Windows auth. The plaintext is never logged.</summary>
     internal static string? ProtectPasswordForStorage(string? plaintextPassword, PasswordBinding binding, IPasswordKeyRing ring)
     {
         if (string.IsNullOrEmpty(plaintextPassword))
@@ -1797,14 +1654,9 @@ ON CONFLICT (server_id) DO NOTHING";
     }
 
     /// <summary>
-    /// Builds the <c>{requested, added, skipped, collided, failed, results}</c> envelope, results in input order,
-    /// every result counted under the ONE counter <see cref="CounterOfStatus"/> names for its status.
-    ///
-    /// <para>A status the map does not know is thrown on, not dropped: the caller's catch turns it into the tool's
-    /// error envelope, which is a loud wrong answer where the old shape gave a quiet one. It cannot fire in
-    /// production while the census test holds (every <see cref="AddStatus"/> constant is mapped), and if a future
-    /// status is added as a literal and the test is skipped, the first real call says so instead of summarising
-    /// the batch short.</para>
+    /// Builds the <c>{requested, added, skipped, collided, failed, results}</c> envelope, results in input order, each counted under the one
+    /// counter <see cref="CounterOfStatus"/> names for its status. An unmapped status throws into the caller's error envelope instead of
+    /// being dropped, so the batch is never summarised short.
     /// </summary>
     internal static string Aggregate(List<ServerResult> results, IReadOnlyDictionary<int, IReadOnlyList<UnreadServerKey>>? unread = null)
     {
@@ -1841,9 +1693,8 @@ ON CONFLICT (server_id) DO NOTHING";
     }
 
     /// <summary>
-    /// One entry of the answer's <c>results</c>. An entry whose keys the parse did not all read carries <c>ignored_keys</c> (#9780):
-    /// <c>[{key, did_you_mean}]</c>, each a key name and the key the core reads that it most likely meant (null when none is near).
-    /// A clean entry has no such field, so the answer a script reads today is unchanged. Names only, never a value.
+    /// One entry of the answer's <c>results</c>. An entry with keys the parse did not read carries <c>ignored_keys</c> (#9780):
+    /// <c>[{key, did_you_mean}]</c>, names only, never a value. A clean entry has no such field.
     /// </summary>
     private static object ResultRow(ServerResult r, IReadOnlyDictionary<int, IReadOnlyList<UnreadServerKey>>? unread)
     {
@@ -1872,10 +1723,10 @@ ON CONFLICT (server_id) DO NOTHING";
         + (string.IsNullOrEmpty(probe.MissingGrantsNote) ? "" : " " + probe.MissingGrantsNote);
 
     /// <summary>
-    /// #6254: what an add or an edit says about the Query Store replica its connection test also opened, or null when the server has
-    /// none. A replica that would not open is a note and never a refusal: the primary answered, the server is saved, and collection reads
-    /// Query Store from the primary. The reply carries a fixed sentence (the driver's text goes to the service log, bounded, and withheld
-    /// whole when it repeats a typed secret, as <see cref="ConnectFailureReply"/> does); only the <c>--add-server</c> verb (<paramref name="revealError"/>) shows the driver's text.
+    /// #6254: what an add or an edit says about the Query Store replica its connection test also opened, or null when the server has none.
+    /// A replica that would not open is a note, never a refusal: the server is saved and collection reads Query Store from the primary.
+    /// The driver's text goes to the service log and shows only for <paramref name="revealError"/> (the <c>--add-server</c> verb),
+    /// withheld whole when it repeats a typed secret, as <see cref="ConnectFailureReply"/> does.
     /// </summary>
     internal static string? QueryStoreReplicaReply(
         MonitoredServer server, ConnectionProbeResult probe, ILogger? logger, bool revealError, params string?[] secrets)
@@ -1901,14 +1752,10 @@ ON CONFLICT (server_id) DO NOTHING";
     internal const string EnginePostgres = "postgres";
 
     /// <summary>
-    /// Validates the optional <c>engine</c>; absent → <see cref="EngineSqlServer"/>, the
-    /// <see cref="MonitoredServer.Engine"/> default.
-    /// <para>Deliberately STRICTER than <see cref="MonitoredServer.TargetEngine"/>, which resolves anything
-    /// unrecognized to SQL Server so that one typo in darling.json cannot take the whole fleet down. That is
-    /// the right call for a file read at startup and the wrong one here: onboarding is a single deliberate act,
-    /// and silently turning <c>"postgress"</c> into a SQL Server target would hand back <c>connection_failed</c>
-    /// against a Postgres port with nothing pointing at the typo. Accepts the same aliases the parser does, so
-    /// the two never disagree about a value they both accept.</para>
+    /// Validates the optional <c>engine</c>, absent is <see cref="EngineSqlServer"/>.
+    /// <para>Stricter than <see cref="MonitoredServer.TargetEngine"/>, which resolves anything unrecognized to SQL Server so a typo in darling.json
+    /// cannot take the fleet down. Here <c>"postgress"</c> would silently become a SQL Server target and fail with <c>connection_failed</c>
+    /// against a Postgres port. Accepts the same aliases the parser does.</para>
     /// </summary>
     internal static (string Engine, string? Error) ResolveEngine(string? raw)
     {
@@ -1928,9 +1775,8 @@ ON CONFLICT (server_id) DO NOTHING";
     }
 
     /// <summary>
-    /// Validates the optional <c>port</c>; absent or 0 → the driver's default. Consumed only by the PostgreSQL
-    /// connection builder (a SQL Server target carries its port in the host string, and a non-zero one is refused, #6583), and range-checked here to
-    /// match <c>DarlingConfig.Validate</c> rather than failing later inside Npgsql.
+    /// Validates the optional <c>port</c>, absent or 0 is the driver's default. Only the PostgreSQL connection builder uses it (a SQL Server
+    /// target carries its port in the host string and a non-zero one is refused, #6583). Range-checked to match <c>DarlingConfig.Validate</c>.
     /// </summary>
     internal static (int Port, string? Error) ResolvePort(JsonObject obj)
     {

@@ -12,9 +12,8 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10977: the plan_risk section of one saved projection, from what it saved (<c>detail.plan_risk</c>, written by
-/// <see cref="DarlingMcpPerfCastSaveTools.PlanRiskOf"/>), in the shape of <c>get_headroom_projection</c>'s plan_risk section
-/// (<see cref="DarlingMcpHeadroomPlanRisk"/>). Nothing is read live: the section is the one the save computed at its as_of.
+/// #10977: the plan_risk section of one saved projection (<c>detail.plan_risk</c>, written by <see cref="DarlingMcpPerfCastSaveTools.PlanRiskOf"/>),
+/// in the shape of <c>get_headroom_projection</c>'s section (<see cref="DarlingMcpHeadroomPlanRisk"/>). Nothing is read live.
 /// </summary>
 internal static class DarlingMcpSavedPlanRisk
 {

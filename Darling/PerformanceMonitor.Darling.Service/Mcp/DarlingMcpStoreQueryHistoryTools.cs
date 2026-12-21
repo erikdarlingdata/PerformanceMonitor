@@ -26,13 +26,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store's OWN hourly statement history as an MCP read (#5097): what <c>collect.store_statement_history</c> holds,
-/// the per-hour change in each statement's calls and time that the service snapshots from the store's
-/// <c>pg_stat_statements</c>. <c>get_store_query_stats</c> answers "what is expensive since the counters were last reset";
-/// this answers "what changed, and when", across a store restart or a reset. Two modes: without <c>query_id</c> the top
-/// statements over the window by the time they spent, with the mean of the newest quarter of their hours against the
-/// rest; with <c>query_id</c> that statement's hourly series, oldest first. Both carry the window's capture summary, so
-/// a missing hour reads as "not captured" and not as "did not run".
+/// The store's OWN hourly statement history (#5097): <c>collect.store_statement_history</c>, the per-hour change in each statement's
+/// calls and time from the store's <c>pg_stat_statements</c>. <c>get_store_query_stats</c> answers what is expensive since the counters
+/// were last reset, and this answers what changed and when, across a restart or reset. Without <c>query_id</c> it ranks statements over
+/// the window by time spent, comparing the newest quarter of their hours with the rest. With <c>query_id</c> it returns that statement's
+/// hourly series, oldest first. Both carry the window's capture summary, so a missing hour reads as not captured.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreQueryHistoryTools
@@ -112,10 +110,9 @@ WHERE capture_time >= $1";
     }
 
     /// <summary>
-    /// The ranked statements, in the order <paramref name="orderBy"/> names (a word <see cref="NormalizeOrderBy"/> returned). The order
-    /// expression is chosen here from the four fixed words and never carries caller text. A non-time order puts statements with no value
-    /// last (a window of rows from before the rung sums to NULL) and breaks a tie on time, then on query id and role. <c>$1</c> window
-    /// start, <c>$2</c> the role key or null, <c>$3</c> the fetch size.
+    /// The ranked statements in the order <paramref name="orderBy"/> names (a word <see cref="NormalizeOrderBy"/> returned). The order
+    /// expression is chosen from four fixed words and never carries caller text. A non-time order puts statements with no value last
+    /// and breaks a tie on time, then query id and role. <c>$1</c> window start, <c>$2</c> the role key or null, <c>$3</c> the fetch size.
     /// </summary>
     internal static string RankedSqlFor(string orderBy)
     {
@@ -207,11 +204,10 @@ AND   ($2::text IS NULL OR ({DarlingMcpStoreQueryStatsTools.RoleKeySql}) = $2)
 ORDER BY f.capture_time, 2";
 
     /// <summary>
-    /// The live text for some query ids. <c>$1</c> the ids. The shared sensitive-statement predicate sits on top of the
-    /// reader function's own filter (#4348): a second layer for a store whose function body is older than the pattern,
-    /// kept here because the diagnostics bundle reads statement text through this tool and its own text read applied it.
-    /// What it withholds arrives as <see cref="PgSensitiveStatementFilter.PlaceholderText"/>, and
-    /// <see cref="DarlingMcpStoreQueryStatsTools.ShownText"/> reads that as <see cref="StoreStatementStats.WithheldText"/>.
+    /// The live text for some query ids. <c>$1</c> the ids. The shared sensitive-statement predicate sits on top of the reader
+    /// function's own filter (#4348), for a store whose function body is older than the pattern, and because the diagnostics bundle reads
+    /// statement text through this tool. What it withholds arrives as <see cref="PgSensitiveStatementFilter.PlaceholderText"/>, which
+    /// <see cref="DarlingMcpStoreQueryStatsTools.ShownText"/> reads as <see cref="StoreStatementStats.WithheldText"/>.
     /// </summary>
     /* max(query) GROUP BY queryid assumes a queryid carries the same text under every role (the same normalized statement); if two roles ever disagreed, one text is shown. The predicate wraps the chosen text, not each role's, so it is the shown text that is tested. */
     public static readonly string TextSql = @"
@@ -262,9 +258,9 @@ GROUP BY f.queryid";
         GetStoreQueryHistoryCoreAsync(postgres, query_id, role, hours_back, top, order_by, uncutText: false, logger: null, responseByteBudget, cancellationToken);
 
     /// <summary>
-    /// The diagnostics bundle's read (#5097): the ranked answer, every statement's <c>query</c> whole. The bundle aliases the
-    /// text first and cuts it afterwards, so a name that straddles the tool's own cut is never left as a prefix. Not a tool:
-    /// the MCP surface, its parameters and its output are the ones <see cref="GetStoreQueryHistory"/> has, without the byte budget.
+    /// The diagnostics bundle's read (#5097): the ranked answer with every statement's <c>query</c> whole. The bundle cuts the text
+    /// after aliasing it, so a name straddling a cut is never left as a prefix. Not a tool: same parameters and output as
+    /// <see cref="GetStoreQueryHistory"/>, without the byte budget.
     /// </summary>
     internal static Task<string> GetStoreQueryHistoryUncut(NpgsqlDataSource postgres, int hours_back, int top, CancellationToken cancellationToken) =>
         GetStoreQueryHistoryCoreAsync(postgres, query_id: null, role: null, hours_back, top, order_by: null, uncutText: true, logger: null, responseByteBudget: null, cancellationToken);
@@ -473,10 +469,9 @@ GROUP BY f.queryid";
     }
 
     /// <summary>
-    /// The sentence a series budget cut ends its <c>budget_note</c> with (#10097): the first hour the reply starts at (the oldest hours are the
-    /// ones left off), then the two calls that narrow it. The read windows back from <paramref name="nowUtc"/> and takes no window end, so the
-    /// hours before the first one returned are read through <c>role</c>, and <c>hours_back</c> set to the span the reply covers reads the
-    /// same hours (rounded up to a whole hour, so the window still starts at or before the first point).
+    /// The sentence a series budget cut ends its <c>budget_note</c> with (#10097): the first hour the reply starts at, then the two calls
+    /// that narrow it. The read windows back from <paramref name="nowUtc"/> and takes no window end, so earlier hours are read through
+    /// <c>role</c>, and <c>hours_back</c> set to the covered span (rounded up to a whole hour) reads the same hours.
     /// </summary>
     internal static string SeriesCutRemedy(DateTime nowUtc, DateTime firstKept)
     {
