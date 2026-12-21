@@ -19,25 +19,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Holds the daily retention purge's WAL rate to half of what the store's own checkpoint schedule absorbs
-/// (#4823). One instance per purge run.
+/// Holds the daily retention purge's WAL rate to half of what the store's own checkpoint schedule absorbs (#4823). One
+/// instance per purge run.
 ///
-/// <para>The cause it answers, as measured on an install monitoring 43 servers: the purge ran 13:04:44 to
-/// 13:11:56 UTC and deleted 743,502 rows, 386,718 of them from <c>query_plan_dim</c>. The checkpoint interval
-/// that covered it carried 6.89 GB of WAL against 0.6-1.5 GB normally, and the checkpoint that was running
-/// ended at 13:16:31 with a 23.5 s sync, one file taking 11.8 s. Collector runs fell from about 850 a minute
-/// to between 76 and 677 from 13:13 to 13:17, and every purge since (11 runs in 6 days) showed the same dip.
-/// A checkpoint paces its writes against elapsed time AND the WAL written since it started, so the
-/// remedy is at the source: the WAL the purge writes, not a server setting.</para>
+/// <para>A purge's WAL burst stretched the checkpoint and dipped collector runs for minutes, and a checkpoint paces its
+/// writes against the WAL written since it started, so the remedy is at the source and not a server setting.</para>
 ///
 /// <para>A token bucket counted in bytes. The refill rate is
-/// <c>max_wal_size / (1 + checkpoint_completion_target) / checkpoint_timeout / 2</c> from the store's own
-/// <c>pg_settings</c>, read once when the run starts and clamped to [<see cref="MinRateBytesPerSecond"/>,
-/// <see cref="MaxRateBytesPerSecond"/>]. The bucket holds <see cref="BurstSeconds"/> of that rate and starts
-/// full, so a small steady-state purge never waits. After each batch the caller reports the WAL the batch
-/// wrote (<see cref="AfterBatchAsync"/>); a batch that overdraws the bucket waits for the refill, in waits of
-/// at most <see cref="MaxWaitSeconds"/>. The waits themselves are not measured, so the purge always
-/// progresses.</para>
+/// <c>max_wal_size / (1 + checkpoint_completion_target) / checkpoint_timeout / 2</c> from the store's own <c>pg_settings</c>,
+/// read once at the start and clamped to [<see cref="MinRateBytesPerSecond"/>, <see cref="MaxRateBytesPerSecond"/>]. The
+/// bucket holds <see cref="BurstSeconds"/> of that rate and starts full. After each batch the caller reports the WAL it wrote
+/// (<see cref="AfterBatchAsync"/>), and a batch that overdraws the bucket waits in waits of at most
+/// <see cref="MaxWaitSeconds"/>. The waits are not measured, so the purge always progresses.</para>
 ///
 /// <para>Time and sleeping are injected, so no test needs a real sleep.</para>
 /// </summary>
@@ -112,9 +105,8 @@ internal sealed class RetentionWalPacer
     internal long BatchWalTargetBytes => (long)(RateBytesPerSecond * BatchTargetSeconds);
 
     /// <summary>
-    /// The rule that makes the drain give way to collection (#5592), or null for a pass that does not (tests, and
-    /// every caller that does not pass a signal). It rides on the pacer because the pacer is the one object every
-    /// paced batch already carries, so the drain loop applies both and no call site passes anything new.
+    /// The rule that makes the drain give way to collection (#5592), or null for a pass that does not. It rides on the pacer
+    /// because every paced batch already carries it.
     /// </summary>
     internal RetentionCollectionYield? Yield { get; set; }
 
@@ -128,9 +120,8 @@ internal sealed class RetentionWalPacer
     internal bool IsUnpaced => _unpaced;
 
     /// <summary>
-    /// The rate before clamping: <c>max_wal_size / (1 + checkpoint_completion_target) / checkpoint_timeout / 2</c>,
-    /// with <c>max_wal_size</c> in MB (as <c>pg_settings</c> reports it) and the timeout in seconds. Zero when an
-    /// input cannot give a rate.
+    /// The rate before clamping, with <c>max_wal_size</c> in MB (as <c>pg_settings</c> reports it) and the timeout in
+    /// seconds. Zero when an input cannot give a rate.
     /// </summary>
     internal static long RawRateFromSettings(long maxWalSizeMb, double checkpointCompletionTarget, long checkpointTimeoutSeconds)
     {
@@ -151,9 +142,9 @@ internal sealed class RetentionWalPacer
             MaxRateBytesPerSecond);
 
     /// <summary>
-    /// Builds the pacer from the rows of <c>pg_settings</c> for <c>max_wal_size</c>, <c>checkpoint_completion_target</c>
-    /// and <c>checkpoint_timeout</c>. A null result (the read failed), a missing row, an unexpected unit or an
-    /// unusable number uses <see cref="FallbackRateBytesPerSecond"/> and logs that once at Information.
+    /// Builds the pacer from the <c>pg_settings</c> rows for <c>max_wal_size</c>, <c>checkpoint_completion_target</c> and
+    /// <c>checkpoint_timeout</c>. A null result (the read failed), a missing row, an unexpected unit or an unusable number
+    /// uses <see cref="FallbackRateBytesPerSecond"/> and logs that once at Information.
     /// </summary>
     internal static RetentionWalPacer FromSettingRows(
         IReadOnlyList<(string Name, string Setting, string? Unit)>? rows,
@@ -174,9 +165,8 @@ internal sealed class RetentionWalPacer
     }
 
     /// <summary>
-    /// Reads the three checkpoint settings once, through a pooled connection, and builds the pacer. A failed
-    /// read is not an error: the run paces at <see cref="FallbackRateBytesPerSecond"/> and says so once. Only
-    /// a cancellation propagates.
+    /// Reads the three checkpoint settings once through a pooled connection and builds the pacer. A failed read paces at
+    /// <see cref="FallbackRateBytesPerSecond"/> and says so once. Only a cancellation propagates.
     /// </summary>
     internal static async Task<RetentionWalPacer> CreateAsync(
         NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
@@ -202,9 +192,8 @@ internal sealed class RetentionWalPacer
     }
 
     /// <summary>
-    /// The WAL position (bytes since the start of the log) on the batch's own connection, or null when this run
-    /// is unpaced. A failed read logs once, marks the run unpaced, and returns null: the rest of the purge runs
-    /// without measuring or waiting.
+    /// The WAL position (bytes since the start of the log) on the batch's own connection, or null when this run is unpaced.
+    /// A failed read logs once and marks the run unpaced.
     /// </summary>
     internal async Task<long?> ReadWalPositionAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -235,9 +224,9 @@ internal sealed class RetentionWalPacer
     }
 
     /// <summary>
-    /// The WAL the store wrote since <paramref name="before"/> (a <see cref="ReadWalPositionAsync"/> result), read
-    /// on the same connection. Zero when the run is unpaced or nothing was measured before. This counts the whole
-    /// store's WAL across the batch, collection included, because that is what the checkpoint sees.
+    /// The WAL the store wrote since <paramref name="before"/> (a <see cref="ReadWalPositionAsync"/> result), on the same
+    /// connection. Zero when the run is unpaced or nothing was measured before. It counts the whole store's WAL across the
+    /// batch, collection included, because that is what the checkpoint sees.
     /// </summary>
     internal async Task<long> WalWrittenSinceAsync(NpgsqlConnection connection, long? before, CancellationToken cancellationToken)
     {
@@ -251,10 +240,9 @@ internal sealed class RetentionWalPacer
     }
 
     /// <summary>
-    /// Charges a finished batch's WAL to the bucket and, when that overdraws it, waits for the refill: each wait
-    /// at most <see cref="MaxWaitSeconds"/>, as many as the debt needs. Returns at once for a batch inside the
-    /// bucket, for no WAL, and for an unpaced run. Honors <paramref name="cancellationToken"/> between and
-    /// during waits.
+    /// Charges a finished batch's WAL to the bucket and, when that overdraws it, waits for the refill in waits of at most
+    /// <see cref="MaxWaitSeconds"/>. Returns at once for a batch inside the bucket, for no WAL, and for an unpaced run.
+    /// Honors <paramref name="cancellationToken"/> between and during waits.
     /// </summary>
     internal async Task AfterBatchAsync(long walBytes, CancellationToken cancellationToken)
     {

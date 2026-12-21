@@ -26,11 +26,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// <c>update_notification_channels</c> (#6392): the default notification channels the Viewer sets in Settings > Notifications (SMTP,
-/// Teams, Slack, the generic webhook and PagerDuty), which the routes fall back to. A secret is sealed here by the same code the Viewer
-/// uses (<see cref="SmtpPasswordSealing"/> and <see cref="NotificationRouteWriter.SealNewSettingsValue"/>, over the password key ring) and
-/// written through the store's <c>config.set_notification_channels</c> function: the <c>mcp</c> login holds no read or write on a secret
-/// column, and the function stores only sealed text and makes the Viewer's refusals on the stored row. An answer never shows a secret: it
-/// says set or not set, and shows every other setting in full.
+/// Teams, Slack, the generic webhook and PagerDuty). A secret is sealed here by the Viewer's code (<see cref="SmtpPasswordSealing"/>,
+/// <see cref="NotificationRouteWriter.SealNewSettingsValue"/>) and written through <c>config.set_notification_channels</c>, because the
+/// <c>mcp</c> login holds no read or write on a secret column. An answer says set or not set for a secret and shows every other setting in full.
 /// </summary>
 public sealed partial class DarlingMcpAlertTools
 {
@@ -182,8 +180,8 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>
     /// Validates the request against the stored settings and seals each secret. Returns the store columns to change and their values in the
-    /// function's parameter order. Throws <see cref="NotificationRouteRefusedException"/> for anything the Viewer's checks refuse; nothing is
-    /// written then. <paramref name="secretNow"/> receives each secret field given, as set or not set.
+    /// function's parameter order. Throws <see cref="NotificationRouteRefusedException"/> for anything the Viewer refuses, writing nothing.
+    /// <paramref name="secretNow"/> receives each secret field given, as set or not set.
     /// </summary>
     private static (string[] Columns, object?[] Values) BuildChannelWrite(
         NotificationChannelsRequest r, ChannelSettings stored, IPasswordKeyRing ring, Dictionary<string, string> secretNow)

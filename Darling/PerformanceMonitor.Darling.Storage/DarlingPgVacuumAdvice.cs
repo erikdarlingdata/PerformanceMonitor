@@ -57,7 +57,7 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// The stored table samples, wraparound ages, worker saturation and worker progress samples turned into advice by
+    /// The stored table samples, the table's autovacuum log runs, wraparound ages, worker saturation and worker progress samples turned into advice by
     /// <see cref="PgVacuumRecommendations"/>. Advice only: nothing here runs. A source the store cannot read (a store without the worker table, no
     /// config snapshot) leaves its items out and the result's basis says which. <paramref name="debug"/> hears each skipped source.
     /// </summary>
@@ -71,11 +71,50 @@ WHERE server_id = $1";
         var behind = await DarlingPgVacuumAdviceReader.ReadTablesAsync(
             postgres, serverId, start, end, PgVacuumRecommendations.MinBehindSamples, PgVacuumRecommendations.MinLiveTuples, TableCap + 1, cancellationToken);
         var tablesTruncated = behind.Count > TableCap;
-        var tables = behind
-            .Take(TableCap)
-            .Select(r => new PgVacuumRecommendations.TableBasis(
-                r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
-                r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled))
+        var named = behind.Take(TableCap).ToList();
+
+        /* #12362 part B: the table's own automatic vacuum runs from the server log. A log that is not read, or has no run for these tables, leaves
+           the advice on the statistics views, and the basis says so. Vacuum runs only, one more than the cap: analyze runs would use up the cap, and
+           the extra run is what tells "at least the cap" from an exact count. */
+        var runsByTable = new Dictionary<(string? Database, string Relation), List<PgVacuumRecommendations.LogRun>>();
+        try
+        {
+            var runs = await DarlingPgLogEventReader.GetAutovacuumVacuumRunsAsync(
+                postgres, serverId, start, end,
+                named.Select(r => $"{r.SchemaName}.{r.TableName}").Distinct(StringComparer.Ordinal).ToList(),
+                PgVacuumRecommendations.LogRunsReadPerTable + 1, cancellationToken);
+            foreach (var run in runs)
+            {
+                var key = (run.DatabaseName, run.RelationName);
+                if (!runsByTable.TryGetValue(key, out var list))
+                {
+                    runsByTable[key] = list = [];
+                }
+
+                list.Add(new PgVacuumRecommendations.LogRun(run.IsAnalyze, run.DurationMs, run.TuplesRemoved, run.WalBytes));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            debug?.Invoke("the autovacuum log runs could not be read for the recommendations", ex);
+            runsByTable.Clear();
+        }
+
+        var tables = named
+            .Select(r =>
+            {
+                var relation = $"{r.SchemaName}.{r.TableName}";
+                /* The database the log named first; a run stored before the parser lifted its database matches on the relation alone, as the tool's
+                   own run history does. */
+                if (!runsByTable.TryGetValue((r.DatabaseName, relation), out var tableRuns))
+                {
+                    runsByTable.TryGetValue((null, relation), out tableRuns);
+                }
+
+                return new PgVacuumRecommendations.TableBasis(
+                    r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
+                    r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled, tableRuns);
+            })
             .ToList();
 
         var wraparound = new List<PgVacuumRecommendations.WraparoundBasis>();

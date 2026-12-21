@@ -19,48 +19,27 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly tick that keeps the persisted object usage chain (#9349) up to date: it plans which (server, database) pairs have raw
-/// <c>collect.index_object_stats</c> snapshots the chain has not folded yet and runs <see cref="ObjectUsageChainBuilder.BuildPairAsync(NpgsqlDataSource, int, string, int, CancellationToken)"/>
-/// on each. It runs on the housekeeping tick only, never on a request path and never from the MCP role, and it never writes
-/// <c>index_object_stats</c>.
+/// The hourly tick that keeps the persisted object usage chain (#9349) up to date: it plans which (server, database) pairs have raw <c>collect.index_object_stats</c> snapshots the chain has not folded
+/// and runs <see cref="ObjectUsageChainBuilder.BuildPairAsync(NpgsqlDataSource, int, string, int, CancellationToken)"/> on each. Housekeeping tick only, never a request path or the MCP role, and it never writes <c>index_object_stats</c>.
 ///
-/// <para><b>The plan is cheap reads, none of which reads index rows, and the two listings are bounded to the newest
-/// <see cref="ListingWindowDays"/> days.</b> (1) Each server's newest raw snapshot time: a skip scan over
-/// <c>idx_index_object_stats_server_time (server_id, collection_time DESC)</c>, one index probe per server. (2) The server's pair watermarks:
-/// <c>max(collection_time)</c> per database in <c>object_usage_snapshots</c>, an index-only read of that table's primary key. (3) The server's
-/// database names: a skip scan over <c>idx_index_object_stats_object</c>, one probe per name. Both raw listings carry a plain
-/// <c>collection_time</c> bound so chunk exclusion drops every chunk older than the window; a listing over all history is slow on a store
-/// with years of compressed chunks, and a pair with no raw row in the window is dead (its server or database is no longer collected), so
-/// there is nothing new to fold for it. A pair is built when it has no watermark (a backfill, or a build that failed before its first
-/// snapshot) or when its watermark is older than the server's newest raw snapshot; the builder says whether anything was there (0 steps =
-/// nothing to fold).</para>
+/// <para>The plan is cheap reads, none of which reads index rows, and the raw listings are bounded to the newest <see cref="ListingWindowDays"/> days: (1) each server's newest raw snapshot time, a skip scan
+/// over <c>idx_index_object_stats_server_time</c>, (2) the server's pair watermarks, an index-only read of <c>object_usage_snapshots</c>' primary key, (3) the server's database names, a skip scan over
+/// <c>idx_index_object_stats_object</c>. Both raw listings carry a plain <c>collection_time</c> bound so chunk exclusion drops older chunks: a listing over all history is slow with years of compressed chunks,
+/// and a pair with no raw row in the window is dead. A pair is built when it has no watermark or its watermark is older than the server's newest raw snapshot.</para>
 ///
-/// <para><b>The backfill reads all history, once per server.</b> A server with no watermark at all (never built: the upgrade, or a new server)
-/// lists its databases over all history, and a server whose raw rows are all older than the window is still found, through the server
-/// registry (<c>collect.servers</c>) for servers with no snapshots row that have at least one raw index row, so a dead database's history is
-/// folded once. A backfill that a bound or a failure stops half way keeps that server on the all-history listing, and in the server list even
-/// when none of its raw rows are in the window (a dead server has a snapshots row after its first step, so the registry listing no longer finds
-/// it), in the process's memory, until a tick finishes it. After a service restart in the middle of a backfill the server already has
-/// watermarks and the memory is gone, so only servers and databases with a raw row in the window are listed from then on.</para>
+/// <para>The backfill reads all history, once per server. A server with no watermark (the upgrade, or a new server) lists its databases over all history, and a server whose raw rows are all older than the window
+/// is still found through <c>collect.servers</c> (no snapshots row, at least one raw index row). A backfill that a bound or a failure stops half way keeps that server on the all-history listing, in the process's memory,
+/// until a tick finishes it. After a restart mid-backfill the server has watermarks and the memory is gone, so only servers and databases with a raw row in the window are listed.</para>
 ///
-/// <para><b>Every server's databases are listed every tick.</b> A cheaper skip (the newest raw snapshot is not newer than any pair watermark)
-/// would be wrong twice: the collector commits a run one database at a time, so a tick that lands mid-run sees the databases already committed
-/// at the newest time and misses the rest until the next run, and a pair that has no watermark yet cannot be seen in the watermarks at all.
-/// Each database's snapshot is written by one binary COPY (one commit), so a pair's snapshot is never visible half written and the builder
-/// never folds a partial one.</para>
+/// <para>Every server's databases are listed every tick. Skipping when the newest raw snapshot is not newer than any pair watermark would be wrong twice: the collector commits a run one database at a time,
+/// so a mid-run tick misses the rest until the next run, and a pair with no watermark cannot be seen in the watermarks. Each database's snapshot is one binary COPY, so the builder never folds a partial one.</para>
 ///
-/// <para><b>Bounds and fairness.</b> At most <see cref="MaxStepsPerTick"/> snapshots are folded a tick and no longer than
-/// <see cref="MaxTickDuration"/>; the next tick resumes, because the builder restores from what is committed. A tick that a bound stops
-/// leaves a cursor at the last pair it tried, and the next tick starts with the pair after it (servers and databases in order, wrapping at
-/// the end), so one pair with a long backlog cannot keep the pairs behind it from ever being built. The cursor is in the service's memory:
-/// after a restart the first tick starts at the first pair again, which costs one pass of fairness and nothing else. A pair or a server
-/// whose work throws is logged and skipped, and nothing in the tick fails the caller.</para>
+/// <para>At most <see cref="MaxStepsPerTick"/> snapshots are folded a tick, within <see cref="MaxTickDuration"/>. A bounded tick leaves a cursor at the last pair it tried and the next tick starts after it
+/// (wrapping), so one pair with a long backlog cannot starve the rest. The cursor is in memory: after a restart the first tick starts at the first pair, costing one pass of fairness. A pair or server whose work throws is logged and skipped.</para>
 ///
-/// <para><b>One builder per store.</b> The tick holds a session advisory lock on its own connection for its whole run, and a tick that
-/// cannot take it skips the hour. Two services on one store therefore never build the same pair at once. Late rows for a
-/// <c>collection_time</c> a pair has already folded cannot happen on one host: the daily run holds the per-(server, collector)
-/// <c>DetachedCollectorGate</c> slot, the at-connect run and snapshot_now take that same slot first (<c>TryTakeInlineDailySlot</c>), and the
-/// timestamps come from <c>CollectionTimeClock.NextStrictlyAfter</c> per (server, collector).</para>
+/// <para>One builder per store: the tick holds a session advisory lock on its own connection for its whole run, and a tick that cannot take it skips the hour. Two services on one store never build the same pair at once.
+/// Late rows for an already folded <c>collection_time</c> cannot happen on one host: the daily run holds the <c>DetachedCollectorGate</c> slot, the at-connect run and snapshot_now take it first
+/// (<c>TryTakeInlineDailySlot</c>), and timestamps come from <c>CollectionTimeClock.NextStrictlyAfter</c>.</para>
 /// </summary>
 public static class ObjectUsageChainTick
 {
@@ -84,9 +63,8 @@ public static class ObjectUsageChainTick
     internal const string ClaimUnlockSql = "SELECT pg_advisory_unlock(hashtextextended('object_usage_chain_tick', 0))";
 
     /// <summary>
-    /// Servers with no snapshots row at all that have at least one raw index row: the backfill's candidates whose raw rows may all be older
-    /// than the listing window. The server registry stands in for a listing of all history, and the <c>EXISTS</c> probe (one index entry on
-    /// the server's leading index column) keeps a server that was never collected, or a PostgreSQL target, off the list for good.
+    /// Servers with no snapshots row that have at least one raw index row: the backfill's candidates whose raw rows may all be older than the listing window.
+    /// The registry stands in for a listing of all history, and the <c>EXISTS</c> probe (one index entry on the leading index column) keeps a never-collected server or a PostgreSQL target off the list.
     /// </summary>
     internal const string UnbuiltServersSql = """
         SELECT
@@ -111,10 +89,9 @@ public static class ObjectUsageChainTick
         """;
 
     /// <summary>
-    /// Each server with a raw snapshot in the newest <see cref="ListingWindowDays"/> days and the time of its newest one. A recursive skip scan:
-    /// the first row is the lowest server's newest entry on <c>idx_index_object_stats_server_time</c>, and each next row is the first entry past
-    /// the previous server id. The bound is a plain predicate on the chunk column, so chunks older than the window are excluded. $1 the window
-    /// start, <see cref="ListingWindowStart"/> (a naive timestamp, bound like the other windowed reads).
+    /// Each server with a raw snapshot in the newest <see cref="ListingWindowDays"/> days and the time of its newest one. A recursive skip scan: the first row is the lowest server's newest entry on
+    /// <c>idx_index_object_stats_server_time</c>, each next row the first entry past the previous server id. The bound is a plain predicate on the chunk column, so older chunks are excluded.
+    /// $1 the window start, <see cref="ListingWindowStart"/> (a naive timestamp).
     /// </summary>
     internal const string ServersSql = """
         WITH RECURSIVE servers AS
@@ -517,9 +494,8 @@ public static class ObjectUsageChainTick
     }
 
     /// <summary>
-    /// The servers to visit, by id: each server with a raw snapshot in the listing window and its newest time, and each server with no
-    /// snapshots row (the backfill) and each server whose backfill is unfinished (<paramref name="pendingBackfill"/>) with a time that never
-    /// makes a pair look built.
+    /// The servers to visit, by id: each with a raw snapshot in the listing window and its newest time, each with no snapshots row (the backfill) and each whose backfill is unfinished
+    /// (<paramref name="pendingBackfill"/>), the last two with a time that never makes a pair look built.
     /// </summary>
     private static async Task<List<(int ServerId, DateTime Newest)>> ReadServersAsync(NpgsqlDataSource dataSource, HashSet<int> pendingBackfill, CancellationToken cancellationToken)
     {

@@ -9,10 +9,8 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V383 (#12136): <c>collect.pg_slru_stats</c>, one row per SLRU cache per collection with the cumulative <c>pg_stat_slru</c> counters and the cache's own
-/// <c>stats_reset</c>. A new empty table and its (server, time) index, nothing scanned and no existing table altered. An older build never reads or
-/// writes it, so a rollback reads nothing differently. The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload columns,
-/// which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
+/// V383 (#12136): <c>collect.pg_slru_stats</c>, one row per SLRU cache per collection. A new empty table, so a rollback reads nothing differently.
+/// The CREATE text is what <c>PgSchemaGenerator</c> emits, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgSlruStatsTable
 {
@@ -22,9 +20,9 @@ public static class PgSlruStatsTable
     public const string TableName = "pg_slru_stats";
 
     /// <summary>
-    /// The <c>reset_here</c> expression both reads share (#12136): the interval ending at a row is left out when it is not the first row of the cache's series (its base row, #12302, or its first row in the window) and the cache's
-    /// <c>stats_reset</c> moved, the instance's <c>postmaster_start_time</c> moved (a restart, or a failover or re-point of the same target to another instance whose counters
-    /// differ even with <c>stats_reset</c> NULL or equal on both), or a counter went down. Needs a <c>series</c> window over <c>pg_slru_stats</c>. NULL-safe by IS DISTINCT FROM.
+    /// The <c>reset_here</c> expression both reads share (#12136): an interval is left out when it is not the series' first row and
+    /// <c>stats_reset</c> or <c>postmaster_start_time</c> moved (a restart, or a failover or re-point to another instance) or a counter went down.
+    /// Needs a <c>series</c> window over <c>pg_slru_stats</c>. NULL-safe by IS DISTINCT FROM.
     /// </summary>
     public const string ResetGuardSql = @"(ROW_NUMBER() OVER series > 1
          AND (stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series
@@ -37,13 +35,11 @@ public static class PgSlruStatsTable
     public const string LookbackHours = "24";
 
     /// <summary>
-    /// The per-cache series both SLRU reads difference (#12302), as CTEs to follow <c>WITH</c>: <c>series_union</c> (each cache's base row, its newest row at or before the
-    /// window's start inside <see cref="LookbackHours"/>, then its rows in (start, end]), <c>series_rows</c> (the same without a name the server stopped reporting, #12327: a series
-    /// that is only a base whose <c>postmaster_start_time</c> differs from the newest row's, both known, because every cache the server reports stores a row when the
-    /// start time moves), <c>differenced</c> (LAG per cache with <see cref="ResetGuardSql"/>, which
-    /// guards the base to first row interval too) and <c>counted</c> (<c>observed</c>: the row has no interval (a base, or a series' first row) or its interval is within the gap policy, tested first, or a successful <c>pg_slru_stats</c> run
-    /// lies in the policy's span before its later row, because rows stored on change are far apart while the collector ran). A cache with a base and no row in the
-    /// window moves by 0. Parameters: <c>$1</c> server, <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
+    /// The per-cache series both SLRU reads difference (#12302), as CTEs to follow <c>WITH</c>: <c>series_union</c> (base row at or before the window start
+    /// inside <see cref="LookbackHours"/>, then rows in (start, end]), <c>series_rows</c> (drops a name the server stopped reporting, #12327),
+    /// <c>differenced</c> (LAG with <see cref="ResetGuardSql"/>) and <c>counted</c> (<c>observed</c>: no interval, or within the gap policy, or a successful
+    /// run lies in the span, because rows stored on change are far apart while the collector ran).
+    /// Parameters: <c>$1</c> server, <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
     /// </summary>
     public const string DifferencedCtes = $"""
 series_union AS (

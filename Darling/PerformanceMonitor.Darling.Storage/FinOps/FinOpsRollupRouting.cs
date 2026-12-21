@@ -11,9 +11,8 @@ using System;
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
-/// The substitution the FinOps readers use to swap a raw-table fragment for its rollup form. It throws when the
-/// fragment is not found: a raw fragment that has drifted from the SQL must fail loudly rather than leave the
-/// panel quietly reading the raw tier (#1661).
+/// Swaps a raw-table fragment for its rollup form in the FinOps readers. It throws when the fragment is not found, so a raw fragment that drifted
+/// from the SQL fails loudly instead of leaving the panel quietly reading the raw tier (#1661).
 /// </summary>
 internal static class FinOpsRollupRouting
 {

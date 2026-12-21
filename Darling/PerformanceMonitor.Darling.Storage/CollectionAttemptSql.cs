@@ -9,12 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #8464: whether any collector has run against a server, read beside the newest successful collection by every surface that
-/// bands freshness. A collector writes a <c>collection_log</c> row for every attempt, a failed one included, so a server whose
-/// login connects but lacks VIEW SERVER STATE holds PERMISSIONS rows and no SUCCESS row: its newest success is null, as it is
-/// for a server no collector has reached yet, and the two must read differently (Offline against awaiting its first
-/// collection). This probe is the second fact: true when the log holds a collector row for the server at all. The cycle and
-/// analysis-pass rows are not collector runs and do not count (<see cref="CollectionCycleRow.NotCycleRowSql"/>).
+/// #8464: whether any collector has run against a server. A collector writes a <c>collection_log</c> row for every attempt, so a server whose
+/// login lacks VIEW SERVER STATE holds PERMISSIONS rows and no SUCCESS row. Its newest success is null, as for a server no collector has reached,
+/// and the two must read differently (Offline against awaiting its first collection). This probe is true when the log holds a collector row for
+/// the server. Cycle and analysis-pass rows do not count (<see cref="CollectionCycleRow.NotCycleRowSql"/>).
 /// </summary>
 public static class CollectionAttemptSql
 {

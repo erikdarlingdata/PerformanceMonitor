@@ -16,10 +16,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Whether each generic webhook destination has a signing key, for the web page (#5998). The key columns are denied to the read
-/// roles, which the web connects as on managed stores, so the page cannot ask the store. The service already reads the columns
-/// to sign with them; the worker hands this board what it read each time it applies the store's configuration. The board holds
-/// presence and dates only: <see cref="Publish"/> copies no key text, sealed or opened, so nothing it serves can carry one.
+/// Whether each generic webhook destination has a signing key, for the web page (#5998). The key columns are denied to the
+/// read roles the web connects as on managed stores, so the page cannot ask the store. The worker hands this board what the
+/// service read each time it applies the store's configuration. <see cref="Publish"/> copies presence and dates only, no key
+/// text, sealed or opened.
 /// </summary>
 public sealed class WebhookSigningStatusBoard
 {
@@ -33,9 +33,8 @@ public sealed class WebhookSigningStatusBoard
 
     /// <summary>
     /// Takes presence and dates from the webhook settings and routes as the service opens them (#5998). A key shows as set only
-    /// when it opened: one that is stored but will not open turns its channel off, and shows <c>open_failed</c> instead. The keys
-    /// are opened with <paramref name="ring"/> (the service's own when null) and only presence and dates are kept: no key text,
-    /// sealed or opened, is copied.
+    /// when it opened: one that is stored but will not open turns its channel off and shows <c>open_failed</c>. The keys are
+    /// opened with <paramref name="ring"/> (the service's own when null).
     /// </summary>
     public void Publish(WebhooksConfig? webhooks, IReadOnlyList<NotificationRoute>? routes, DateTime nowUtc, IPasswordKeyRing? ring = null)
     {

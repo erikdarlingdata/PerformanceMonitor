@@ -118,9 +118,8 @@ AND   collection_time >= $2
 HAVING COUNT(*) >= 24";
 
     /// <summary>
-    /// The server's latest collected <c>SERVERPROPERTY('EngineEdition')</c>, for the right-sizing rules that do not
-    /// apply to Azure SQL Database. Same row Lite reads (<c>GetSqlEngineEditionAsync</c>): the newest collected
-    /// <c>server_properties</c> row. $1 server_id.
+    /// The server's latest collected <c>SERVERPROPERTY('EngineEdition')</c>, for the right-sizing rules that do not apply to Azure SQL Database.
+    /// The newest collected <c>server_properties</c> row, as Lite reads (<c>GetSqlEngineEditionAsync</c>). $1 server_id.
     /// </summary>
     public const string EngineEditionSql = @"
 SELECT engine_edition
@@ -310,21 +309,17 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// Runs every monitor-side FinOps recommendation check over the collected store and returns the consolidated
-    /// list sorted by severity. All reads are async I/O (they don't block the UI thread), and each check is
-    /// isolated in its own try/catch so a single failing read degrades to "that check absent" rather than an
-    /// empty tab. <paramref name="monthlyCost"/> is the per-server budget (0 → findings emit with no savings
-    /// estimate, mirroring Lite's <c>monthlyCost &gt; 0 ? … : null</c>).
+    /// Runs every monitor-side FinOps recommendation check over the collected store and returns the list sorted by severity.
+    /// Each check has its own try/catch so one failing read drops only that check. <paramref name="monthlyCost"/> is the per-server budget
+    /// (0 emits findings with no savings estimate, as Lite's <c>monthlyCost &gt; 0 ? … : null</c> does).
     /// </summary>
-    /// <param name="secondaryDatabases">Optional (#5558). The databases this node holds only as a secondary copy in an
-    /// Availability Group, as <c>PgSecondaryReplicaScope.ReadAsync</c> resolves them (that class lives in the Analysis project,
-    /// which depends on this one, so the caller resolves the set). The idle, dev/test, TDE-blocker and compression rules drop
-    /// them, because the primary reports the same finding for the same replicated database; the low IO latency rule keeps them,
-    /// since a replica's own storage is that replica's own cost. Null or empty skips nothing, which is how a stale snapshot, a
-    /// standalone server and Azure SQL Database arrive. The edition note still follows the instance-level collected role
-    /// (<c>server_properties.ag_replica_role</c>): an edition is one decision for the whole group, not a finding about a database.</param>
-    /// <param name="onCheckFailed">Optional. Invoked once per failed check with that check's label and the exception.
-    /// It is not invoked for the VM check's inner CPU fallback, which degrades to the 24-hour window and still emits.</param>
+    /// <param name="secondaryDatabases">Optional (#5558). The databases this node holds only as a secondary copy in an Availability Group,
+    /// as <c>PgSecondaryReplicaScope.ReadAsync</c> resolves them (the caller resolves it, that class is in the Analysis project which depends on this one).
+    /// The idle, dev/test, TDE-blocker and compression rules drop them because the primary reports the same finding. The low IO latency rule keeps them,
+    /// since a replica's storage is its own cost. Null or empty skips nothing. The edition note follows the instance-level <c>server_properties.ag_replica_role</c>,
+    /// since an edition is one decision for the whole group.</param>
+    /// <param name="onCheckFailed">Optional. Invoked once per failed check with its label and the exception,
+    /// but not for the VM check's inner CPU fallback, which degrades to the 24-hour window and still emits.</param>
     public static async Task<List<FinOpsRecommendation>> GetRecommendationsAsync(NpgsqlDataSource dataSource, int serverId, decimal monthlyCost, int commandTimeoutSeconds, Action<string, Exception>? onCheckFailed = null,
         IReadOnlyCollection<string>? secondaryDatabases = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {

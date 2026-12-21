@@ -46,16 +46,12 @@ public enum CustomAlertScopeMode
 }
 
 /// <summary>
-/// A parsed, validated custom-alert rule definition (#3285). This is also the thin rule VALIDATOR: the
-/// metric is validated by the compose <see cref="ComposeSpec.TryParsePanel"/> authority (so a rule can name
-/// nothing a chart cannot) and pinned to <see cref="PanelMode.Scalar"/>; the predicate/hysteresis/scope are
-/// validated here. <see cref="TryParse"/> is pure (no DB), so the MCP create/validate tools and the editor
-/// can call it before persisting, and the <c>CustomAlertEvaluator</c> calls it when it loads rules —
-/// a rule that no longer parses (a measure drifted out of the catalog) is not evaluated.
-///
-/// <para>The parsed <see cref="Plan"/> is captured once so the evaluator only re-COMPILES per window (the
-/// window changes each run; the metric structure does not). The window (<see cref="WindowHours"/>) is an
-/// alert-appropriate ceiling (<see cref="MaxWindowHours"/>), NOT the 90-day compose chart ceiling.</para>
+/// A parsed, validated custom-alert rule definition (#3285), and the rule validator. The metric is validated by the compose
+/// <see cref="ComposeSpec.TryParsePanel"/> authority and pinned to <see cref="PanelMode.Scalar"/>, so a rule can name nothing a chart
+/// cannot. <see cref="TryParse"/> is pure (no DB). The <c>CustomAlertEvaluator</c> calls it on load, and a rule that fails to parse
+/// is not evaluated.
+/// <para>The parsed <see cref="Plan"/> is captured once so the evaluator only re-compiles per window. The window
+/// (<see cref="WindowHours"/>) is capped at <see cref="MaxWindowHours"/>, not the 90-day compose chart ceiling.</para>
 /// </summary>
 public sealed record CustomAlertRuleDefinition(
     PanelPlan Plan,
@@ -80,12 +76,10 @@ public sealed record CustomAlertRuleDefinition(
     /// without <c>metric.labelBy</c>, which fires exactly as before. The validator allows the field only with the <c>max</c> or <c>min</c>
     /// aggregate, so the extreme row is well defined.</summary>
     public bool NamesExtremeLabel => LabelBy is not null;
-    /// <summary>Whether this rule's operator tests the value against a two-sided band
-    /// (<see cref="LowerBound"/>/<see cref="UpperBound"/>) rather than a single scalar threshold (#3351). A
-    /// range op carries both bounds and neither <see cref="WarnThreshold"/> nor <see cref="CriticalThreshold"/>;
-    /// a scalar op is the mirror image — the validator enforces that mutual exclusivity. A range op may also carry
-    /// an OPTIONAL second, more-severe band (<see cref="CriticalLowerBound"/>/<see cref="CriticalUpperBound"/>,
-    /// #3372) for a Warning/Critical two-tier; absent, it fires Warning-only exactly as #3351/#3378.</summary>
+    /// <summary>Whether this rule's operator tests a two-sided band (<see cref="LowerBound"/>/<see cref="UpperBound"/>) rather than a
+    /// scalar threshold (#3351). A range op carries both bounds and neither <see cref="WarnThreshold"/> nor
+    /// <see cref="CriticalThreshold"/>, and the validator enforces that exclusivity. It may carry an optional more-severe band
+    /// (<see cref="CriticalLowerBound"/>/<see cref="CriticalUpperBound"/>, #3372).</summary>
     public bool IsRange => IsRangeOp(Op);
 
     /// <summary>#10193: whether a window with no rows is a clear sample for this rule, not a gap. True when the rule's source stores
@@ -106,33 +100,27 @@ public sealed record CustomAlertRuleDefinition(
     public const int MinEvaluationIntervalSeconds = 30;
 
     /// <summary>
-    /// Whether this rule evaluates against the given storage server name — the PURE All/Servers decision
-    /// (no store). <see cref="CustomAlertScopeMode.Tag"/> cannot be decided from a name alone (its membership
-    /// is the <c>config.server_tag_map</c> set the evaluator resolves at sweep time), so this returns
-    /// <c>false</c> for a tag-scoped rule; the tag-aware gate is
-    /// <c>CustomAlertEvaluator.RuleAppliesToServer</c>, which delegates the non-tag modes back to this
-    /// one authority so All/Servers is resolved in exactly one place.
+    /// Whether this rule evaluates against the given storage server name, the pure All/Servers decision (no store).
+    /// <see cref="CustomAlertScopeMode.Tag"/> membership is the <c>config.server_tag_map</c> set the evaluator resolves per sweep, so this
+    /// returns <c>false</c> for a tag-scoped rule. <c>CustomAlertEvaluator.RuleAppliesToServer</c> is the tag-aware gate and delegates
+    /// the other modes here.
     /// </summary>
     public bool AppliesTo(string storageName) =>
         ScopeMode == CustomAlertScopeMode.All
         || ScopeServers.Any(s => string.Equals(s, storageName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Whether a value breaches the predicate. A scalar op crosses its warning bar (the <see cref="Compare"/>
-    /// authority); a range op falls IN (<see cref="CustomAlertOp.Between"/>) or OUT
-    /// (<see cref="CustomAlertOp.Outside"/>) of the INCLUSIVE band [<see cref="LowerBound"/>,
-    /// <see cref="UpperBound"/>] (#3351), through the shared <see cref="RangeBreaches"/> band authority. Bounds
-    /// are guaranteed present for a range op by the validator.
+    /// Whether a value breaches the predicate. A scalar op crosses its warning bar (<see cref="Compare"/>). A range op falls IN
+    /// (<see cref="CustomAlertOp.Between"/>) or OUT (<see cref="CustomAlertOp.Outside"/>) of the inclusive band
+    /// [<see cref="LowerBound"/>, <see cref="UpperBound"/>] (#3351) through <see cref="RangeBreaches"/>.
     /// </summary>
     public bool IsBreaching(double value) => IsRange
         ? RangeBreaches(Op, LowerBound, UpperBound, value)
         : WarnThreshold is double warn && Compare(value, warn);
 
-    /// <summary>The pure band-membership decision a range op breaches on (#3351): <see cref="CustomAlertOp.Between"/>
-    /// breaches INSIDE the inclusive band [lower, upper], <see cref="CustomAlertOp.Outside"/> beyond it. Factored
-    /// out of <see cref="IsBreaching"/> so the band math lives in ONE place, shared by the live evaluation, the
-    /// <see cref="BreachesOnZero"/> no-data guard, and the parse-time count guard (#3373). Returns false for a
-    /// scalar op (whose bar is <see cref="Compare"/>) and whenever a bound is absent.</summary>
+    /// <summary>The band-membership decision a range op breaches on (#3351): <see cref="CustomAlertOp.Between"/> breaches inside the
+    /// inclusive band [lower, upper], <see cref="CustomAlertOp.Outside"/> beyond it. Shared by <see cref="IsBreaching"/>,
+    /// <see cref="BreachesOnZero"/> and the parse-time count guard (#3373). False for a scalar op and whenever a bound is absent.</summary>
     private static bool RangeBreaches(CustomAlertOp op, double? lowerBound, double? upperBound, double value) => op switch
     {
         CustomAlertOp.Between => lowerBound is double lo && upperBound is double hi && value >= lo && value <= hi,
@@ -141,30 +129,19 @@ public sealed record CustomAlertRuleDefinition(
     };
 
     /// <summary>
-    /// Whether this range predicate's band treats a no-data 0 as a breach (#3373). A COUNT metric cannot tell
-    /// "zero events happened" from "the collector stalled and wrote no rows" — both read as <c>COUNT(*)</c> 0, a
-    /// real value (never the NULL the evaluator's no-data freeze catches, unlike SUM/AVG over an empty window) —
-    /// so a band that fires on 0 would false-fire on a dead collector. This is the predicate the parse-time count
-    /// guard uses to reject such a rule, mirroring the scalar '&lt;'/'&lt;=' count rejection. Expressed as the
-    /// band's own <see cref="IsBreaching"/> verdict at 0 so the band logic stays the single authority; meaningful
-    /// only for a range op (a scalar op returns false here — its count trap is the separate '&lt;'/'&lt;=' rejection).
-    /// <para>This tests the WARN band, which is the OUTER firing envelope for both ops: under the #3372 nesting the
-    /// crit firing region is always a subset of the warn firing region ('outside' crit is wider so being outside it
-    /// implies outside warn; 'between' crit is narrower so being inside it implies inside warn). So a warn band that
-    /// does not fire on 0 guarantees the crit band does not either — the warn-band check is a complete 0-guard for
-    /// both bands, and needs no parallel crit-band test.</para>
+    /// Whether this range predicate's band treats a no-data 0 as a breach (#3373). <c>COUNT(*)</c> over an empty window is 0, a real
+    /// value and never the NULL the evaluator's no-data freeze catches, so a band that fires on 0 would false-fire on a dead collector.
+    /// The parse-time count guard uses this to reject such a rule. False for a scalar op (its trap is the '&lt;'/'&lt;=' count rejection).
+    /// <para>The warn band is the outer firing envelope for both ops (#3372 nesting: the crit region is a subset of the warn region), so a
+    /// warn band that does not fire on 0 guarantees the crit band does not either.</para>
     /// </summary>
     public bool BreachesOnZero() => IsRange && IsBreaching(0);
 
     /// <summary>
-    /// The tier a breaching value fires at (called on an already-breaching value). A SCALAR op is Critical when it
-    /// also crosses the critical bar, else Warning. A RANGE op is Critical when it also breaches the OPTIONAL crit
-    /// band (#3372) — evaluated as just another (op, lower, upper) triple through the shared
-    /// <see cref="RangeBreaches"/> authority, so there is no parallel band math — else Warning; with no crit band it
-    /// stays Warning-only exactly as #3351/#3378. The crit band's firing region is a subset of the warn band's (the
-    /// validator enforces the op-specific nesting: 'outside' crit is WIDER/containing, 'between' crit is
-    /// NARROWER/contained), so a value that breaches the crit band necessarily breaches the warn band that
-    /// <see cref="IsBreaching"/> already confirmed.
+    /// The tier a breaching value fires at (called on an already-breaching value). A scalar op is Critical when it also crosses the
+    /// critical bar. A range op is Critical when it also breaches the optional crit band (#3372) through <see cref="RangeBreaches"/>.
+    /// Otherwise Warning. The validator enforces the nesting (the crit region is a subset of the warn region), so a crit breach implies
+    /// the warn breach <see cref="IsBreaching"/> already confirmed.
     /// </summary>
     public AlertSeverityLevel SeverityFor(double value)
     {
@@ -201,14 +178,10 @@ public sealed record CustomAlertRuleDefinition(
     };
 
     /// <summary>
-    /// How the threshold reads in a fired alert body, plus the numeric twin persisted alongside it
-    /// (<c>NumericThresholdValue</c>). A scalar op reports the crossed bar as "&lt;symbol&gt; &lt;value&gt;"
-    /// (e.g. "&gt;= 25") with that bar as the numeric twin; a range op reports the band as "outside 10 - 100" /
-    /// "between 10 - 100" with a NULL numeric twin (a band has no single threshold value), and — when a crit band is
-    /// set (#3372) — conveys BOTH bands as "outside 10 - 100 (crit outside 5 - 200)" / "between 10 - 100 (crit
-    /// 40 - 60)". The plain " - " band separator keeps an em dash — a style tell — out of delivered text. The range
-    /// band render is severity-independent (it always shows both bands when a crit tier exists); the tier only
-    /// selects warn-vs-critical for a scalar op's single bar.
+    /// How the threshold reads in a fired alert body, plus the numeric twin persisted alongside it (<c>NumericThresholdValue</c>). A scalar
+    /// op reports the crossed bar as "&lt;symbol&gt; &lt;value&gt;" (e.g. "&gt;= 25") with that bar as the twin. A range op reports the band as
+    /// "outside 10 - 100" or "between 10 - 100" with a NULL twin, and with a crit band (#3372) both, as "outside 10 - 100 (crit outside
+    /// 5 - 200)". The plain " - " keeps an em dash out of delivered text. A range render is severity-independent.
     /// </summary>
     public (string Text, double? Numeric) FiredThreshold(AlertSeverityLevel severity)
     {
@@ -233,13 +206,11 @@ public sealed record CustomAlertRuleDefinition(
     }
 
     /// <summary>
-    /// Parses and validates a rule definition JSON. Returns the typed definition, or a human-readable error
-    /// (which the create/validate tools surface to the author and the evaluator logs as a broken rule).
-    /// <para><paramref name="enforcePerfmonRate"/> (#7565): the write paths (create, update, validate) leave it true, so a metric
-    /// on <c>perfmon_value_per_second</c> without an <c>eq</c> pin on counter_name and instance_name is refused (see
-    /// <see cref="PerfmonRate"/>). A path that LOADS an already-saved rule (the evaluator, the notebook builder, test-now) passes
-    /// false, so a rule saved before this check keeps evaluating instead of being dropped as broken; it is refused only when
-    /// someone next saves it.</para>
+    /// Parses and validates a rule definition JSON. Returns the typed definition, or a human-readable error (which the create/validate
+    /// tools surface and the evaluator logs as a broken rule).
+    /// <para><paramref name="enforcePerfmonRate"/> (#7565): the write paths leave it true, so a metric on <c>perfmon_value_per_second</c>
+    /// without an <c>eq</c> pin on counter_name and instance_name is refused (see <see cref="PerfmonRate"/>). A path that loads an
+    /// already-saved rule passes false, so a rule saved before this check keeps evaluating until someone next saves it.</para>
     /// </summary>
     public static (CustomAlertRuleDefinition? Definition, string? Error) TryParse(string definitionJson, bool enforcePerfmonRate = true)
     {
@@ -351,11 +322,8 @@ public sealed record CustomAlertRuleDefinition(
             return (null, "'predicate.op' must be one of: gt, ge, lt, le, between, outside.");
         }
 
-        // Scalar ops carry a warning bar (+ optional more-extreme critical); range ops carry a two-sided band.
-        // The two shapes are MUTUALLY EXCLUSIVE (#3351): a scalar predicate MUST NOT carry bounds, and a range
-        // predicate MUST NOT carry warn/critical. Overloading warn/critical as the band would break the "crossed
-        // the warning threshold" wording and the two-tier severity model, so the band lives in its own
-        // lowerBound/upperBound and only one shape is populated on any given rule.
+        // Scalar ops carry a warning bar (and an optional critical), range ops a two-sided band. The two shapes are mutually
+        // exclusive (#3351): overloading warn/critical as the band would break the "crossed the warning threshold" wording.
         double? warn = null;
         double? critical = null;
         double? lowerBound = null;
@@ -385,16 +353,9 @@ public sealed record CustomAlertRuleDefinition(
                 return (null, "'predicate.lowerBound' must be less than 'predicate.upperBound'.");
             }
 
-            // Optional Critical band (#3372): two more bounds that carve a MORE-SEVERE region out of the warn band,
-            // for a two-tier Warning/Critical range rule. All-or-nothing — both crit bounds or neither (a lone crit
-            // bound is a half-specified band, rejected). "More severe" means FURTHER from healthy, which flips the
-            // nesting between the two ops: 'outside' breaches further OUT, so its crit band is WIDER and CONTAINS the
-            // warn band (criticalLowerBound <= lowerBound < upperBound <= criticalUpperBound); 'between' breaches
-            // DEEPER in, so its crit band is NARROWER and is CONTAINED BY the warn band (lowerBound <=
-            // criticalLowerBound <= criticalUpperBound <= upperBound). In BOTH cases the crit firing region is a
-            // subset of the warn firing region, so IsBreaching (the warn band) stays the single "breaches at all"
-            // envelope and SeverityFor only asks whether the value ALSO breaches the crit band (the same
-            // RangeBreaches authority, given the crit triple). Absent -> Warning-only, exactly #3351/#3378.
+            // Optional Critical band (#3372): both crit bounds or neither. 'outside' breaches further OUT, so its crit band is wider
+            // and contains the warn band. 'between' breaches deeper in, so its crit band is narrower and sits inside it. Either way
+            // the crit region is a subset of the warn region, so IsBreaching stays the one "breaches at all" envelope.
             var hasCritLower = predicate["criticalLowerBound"] is not null;
             var hasCritUpper = predicate["criticalUpperBound"] is not null;
             if (hasCritLower != hasCritUpper)
@@ -414,12 +375,7 @@ public sealed record CustomAlertRuleDefinition(
                     return (null, "'predicate.criticalUpperBound' must be a number.");
                 }
 
-                // Op-specific nesting (see above). 'outside': the crit band must be WIDER than (and contain) the warn
-                // band; because lower < upper is already established, criticalLowerBound <= lowerBound and upperBound
-                // <= criticalUpperBound gives the full criticalLowerBound <= lowerBound < upperBound <=
-                // criticalUpperBound chain. 'between': the crit band must be NARROWER than (and sit inside) the warn
-                // band, with its own bounds ordered — lowerBound <= criticalLowerBound <= criticalUpperBound <=
-                // upperBound. A band that does not nest would make Critical unreachable or fire before Warning.
+                // Op-specific nesting (see above). A band that does not nest would make Critical unreachable or fire before Warning.
                 var nested = op == CustomAlertOp.Outside
                     ? critLower <= lower && upper <= critUpper
                     : lower <= critLower && critLower <= critUpper && critUpper <= upper;
@@ -435,17 +391,10 @@ public sealed record CustomAlertRuleDefinition(
                 criticalUpperBound = critUpper;
             }
 
-            // A range band that fires when the count is 0 has the SAME stalled-collector ambiguity as the scalar
-            // '<'/'<=' count trap below: COUNT(*) over an empty window is 0 (never the NULL the evaluator's
-            // no-data freeze catches), so a dead collector reads 0 and the band false-fires exactly when the true
-            // signal is "no data". Guard it the same way, keyed on the same COUNT-aggregate archetype and routed
-            // through the same band authority (RangeBreaches) the live evaluation uses. 'outside' fires on 0 when
-            // 0 < lower; 'between' when lower <= 0 <= upper; nudging the bounds so 0 falls outside the firing
-            // region (outside -> lower 0, between -> lower above 0) makes the band safe on an empty window.
-            // This tests the WARN band, and that is a COMPLETE 0-guard for BOTH bands: the crit band was just
-            // validated to nest INSIDE the warn firing region (#3372), so if the warn band does not fire on 0 the
-            // crit band cannot either — no separate crit-band 0-check is needed (and a crit band that DID fire on 0
-            // could only do so with a warn band that also fires on 0, which is already rejected here).
+            // A range band that fires on a count of 0 has the same stalled-collector ambiguity as the scalar '<'/'<=' count trap below:
+            // COUNT(*) over an empty window is 0, never the NULL the no-data freeze catches. 'outside' fires on 0 when 0 < lower,
+            // 'between' when lower <= 0 <= upper. The warn band is a complete 0-guard for both bands because the crit band nests
+            // inside the warn firing region (#3372).
             if (plan.Aggregate == ComposeAggregate.Count && RangeBreaches(op, lower, upper, 0))
             {
                 return (null, "a 'between'/'outside' alert on a count whose band fires when the count is 0 can't distinguish zero events from a stalled collector; set the bounds so a count of 0 does not fire.");
@@ -515,12 +464,9 @@ public sealed record CustomAlertRuleDefinition(
         int? scopeTagId = null;
         if (root["scope"] is JsonObject scope)
         {
-            // #8077: every key in the scope has to fit its mode, so a servers list or a tagId is never accepted
-            // and then ignored. A key the scope does not know is refused by name, the way the compose validator
-            // refuses a stray metric key. A 'servers' or 'tagId' with no 'mode' is refused rather than guessed:
-            // the mode is the author's statement of intent, and a guess made on load could re-scope a saved rule
-            // without anyone asking for it. A key that belongs to another mode is refused by name as well. An
-            // empty scope object means every server, the same as no scope at all.
+            // #8077: every key in the scope has to fit its mode, so a servers list or a tagId is never accepted and then ignored.
+            // A 'servers' or 'tagId' with no 'mode' is refused rather than guessed: a guess made on load could re-scope a saved
+            // rule. An empty scope object means every server.
             foreach (var (key, _) in scope)
             {
                 if (key is not ("mode" or "servers" or "tagId"))
@@ -573,12 +519,9 @@ public sealed record CustomAlertRuleDefinition(
 
                     break;
                 case "tag":
-                    // Tag scope (#3350): the rule evaluates the DIRECTLY-assigned members of one fleet tag,
-                    // stored by the tag's STABLE id (not its name — a rename must not silently re-scope the rule),
-                    // the same immutable-id discipline the metric key uses. The id -> current server-id set is
-                    // resolved by the evaluator from config.server_tag_map each sweep; a tag that resolves to no
-                    // servers (empty, deleted, or renamed away) matches nothing, so the rule never fires — and
-                    // that 0-server case is surfaced by the #3304 never-firing self-health check.
+                    // Tag scope (#3350): the rule evaluates the directly-assigned members of one fleet tag, stored by the tag's stable
+                    // id so a rename cannot re-scope the rule. A tag that resolves to no servers matches nothing, and the #3304
+                    // never-firing self-health check surfaces that.
                     if (hasServers)
                     {
                         return (null, "'scope.servers' does not apply when scope.mode is 'tag'; remove it, or set scope.mode to 'servers'.");

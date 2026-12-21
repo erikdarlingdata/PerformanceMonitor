@@ -16,29 +16,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_log_events</c> (#3601) — the classified PostgreSQL server-log events — for
-/// <c>get_pg_log_events</c> and the Viewer's log-events panel, and the per-table autovacuum run history
-/// (#3603) <c>get_pg_autovacuum_health</c> sets beside its catalog sample.
-///
-/// <para><b>Every read dedupes on <c>raw_line_hash</c>, for <see cref="DarlingPgDeadlockReader"/>'s
-/// reason.</b> The <c>pg_read_file</c> transport re-reads an overlapping tail every cycle, so one event
-/// arrives again and again until it falls out of the window; <c>DISTINCT ON (raw_line_hash)</c> takes the
-/// earliest sighting, and <c>times_seen</c> says how many there were. On the consume-once RDS route an
-/// event normally arrives once, so a low count there is the ordinary state rather than a partial one.</para>
-///
-/// <para><b>Windowed on <c>occurred_at</c>, bounded below on <c>collection_time</c> too.</b> The event's
-/// own time is what the reader means by "last hour"; a collection-time window would put an event in the
-/// wrong bucket and move it every cycle. But the hypertable is chunked on <c>collection_time</c>, and an
-/// event is always collected AFTER it occurred, so <c>collection_time &gt;= window start</c> is a bound
-/// that is always true of every row the window admits and lets the planner exclude every chunk older
-/// than the window. Cheap, and the deadlock reader does not have it because its table is small.</para>
-///
-/// <para><b>The page contract (#3594, #3613).</b> <c>LIMIT</c> is the caller's, bound as a parameter;
-/// the tool fetches one more than it will show and OBSERVES truncation; <c>window_total</c> is
-/// the count of the deduped keys on the same statement, after the distinct and the filters and before the
-/// limit, so it counts every distinct event the window holds under the same filters, not the page.
-/// The dedupe, the sightings count and the count run over the hash and the two times alone (#10110), so
-/// the window's message, detail and context text is read for the page's rows only.</para>
+/// Reads <c>collect.pg_log_events</c> (#3601), the classified PostgreSQL server-log events, for <c>get_pg_log_events</c> and the Viewer's
+/// log-events panel, and the per-table autovacuum run history (#3603) <c>get_pg_autovacuum_health</c> sets beside its catalog sample.
+/// <para>Every read dedupes on <c>raw_line_hash</c>, for <see cref="DarlingPgDeadlockReader"/>'s reason: the <c>pg_read_file</c> transport
+/// re-reads an overlapping tail every cycle. <c>DISTINCT ON (raw_line_hash)</c> takes the earliest sighting and <c>times_seen</c> counts them.
+/// On the consume-once RDS route an event normally arrives once.</para>
+/// <para>Windowed on <c>occurred_at</c>, bounded below on <c>collection_time</c> too. The hypertable is chunked on <c>collection_time</c> and an
+/// event is collected AFTER it occurs, so <c>collection_time &gt;= window start</c> is true of every admitted row and lets the planner exclude older chunks.</para>
+/// <para>Page contract (#3594, #3613): <c>LIMIT</c> is the caller's, bound as a parameter. The tool fetches one more row to observe truncation.
+/// <c>window_total</c> counts the deduped keys on the same statement, after the filters and before the limit. The dedupe, count and sightings run
+/// over the hash and the two times alone (#10110), so message, detail and context text is read for the page's rows only.</para>
 /// </summary>
 public static class DarlingPgLogEventReader
 {
@@ -58,9 +45,8 @@ public static class DarlingPgLogEventReader
         PgLogEventMetricsRow Metrics);
 
     /// <summary>
-    /// The V130 columns (#3602, #3603), read as the collector wrote them: every member null on a family
-    /// that has none, and null on a row stored under V129 before the parsers lifted anything. The tool
-    /// publishes each only when non-null, so a connection event's JSON does not carry thirteen nulls.
+    /// The V130 columns (#3602, #3603), as the collector wrote them: null on a family that has none, and on a row stored under V129. The tool
+    /// publishes each only when non-null.
     /// </summary>
     public readonly record struct PgLogEventMetricsRow(
         string? RelationName,
@@ -81,9 +67,8 @@ public static class DarlingPgLogEventReader
     public readonly record struct PgLogEventsPage(IReadOnlyList<PgLogEventRow> Rows, int WindowTotal);
 
     /// <summary>
-    /// One completed autovacuum / autoanalyze run (#3603), for <c>get_pg_autovacuum_health</c>'s
-    /// <c>recent_runs</c> block: the cost of a run beside the catalog's "did it run" — the two halves of
-    /// the question the issue put in one place.
+    /// One completed autovacuum or autoanalyze run (#3603), for the <c>recent_runs</c> block of <c>get_pg_autovacuum_health</c>: the cost of a run
+    /// beside the catalog's "did it run".
     /// </summary>
     public readonly record struct PgAutovacuumRunRow(
         DateTime OccurredAtUtc,
@@ -102,10 +87,8 @@ public static class DarlingPgLogEventReader
         long? WalBytes);
 
     /// <summary>
-    /// The seriousness ranking, as SQL. MUST agree with <c>PgLogEntry.RankOf</c> — pinned by test — because
-    /// the tool turns the caller's <c>min_severity</c> label into a rank with that method and this CASE is
-    /// what the rank is compared against. Seriousness order, not <c>log_min_messages</c>' order, where LOG
-    /// ranks above ERROR; the tool's description says so.
+    /// The seriousness ranking, as SQL. MUST agree with <c>PgLogEntry.RankOf</c> (pinned by test), which turns the caller's <c>min_severity</c>
+    /// label into the rank this CASE is compared against. Seriousness order, not <c>log_min_messages</c>' order, where LOG ranks above ERROR.
     /// </summary>
     public const string SeverityRankSql = """
         CASE e.severity
@@ -227,12 +210,10 @@ public static class DarlingPgLogEventReader
         """;
 
     /// <summary>
-    /// The completed autovacuum / autoanalyze runs in the window for the relations named, newest first,
-    /// one row per distinct run (#3603). <c>$4</c> is the relation list (<c>schema.table</c> spellings,
-    /// matched exactly against <c>relation_name</c>); <c>$5</c> caps the rows PER RELATION, applied after
-    /// the dedupe and the newest-first order, so a table that ran two hundred times in the window does not
-    /// starve the others of their history on one page. Same chunk-excluding <c>collection_time</c> bound
-    /// as the events read, same identity dedupe, same deadline.
+    /// The completed autovacuum or autoanalyze runs in the window for the relations named, newest first, one row per distinct run (#3603).
+    /// <c>$4</c> is the relation list (<c>schema.table</c>, matched exactly against <c>relation_name</c>). <c>$5</c> caps the rows PER RELATION after the
+    /// dedupe and ordering, so a table that ran two hundred times does not starve the others. Same chunk-excluding <c>collection_time</c> bound and dedupe as the events read.
+    /// <c>$6</c> true keeps only vacuum runs, ahead of the per-relation cap (#12362: the advice ranks vacuum runs, so analyze runs do not use up the cap). A null <c>is_analyze</c> is a vacuum run, as the row reader says.
     /// </summary>
     public const string AutovacuumRunsSql = """
         WITH distinct_runs AS (
@@ -258,6 +239,7 @@ public static class DarlingPgLogEventReader
             AND   e.collection_time >= $2
             AND   e.family = 'autovacuum'
             AND   e.relation_name = ANY($4::text[])
+            AND   (NOT $6::boolean OR coalesce(e.is_analyze, false) = false)
             AND   e.raw_line_hash IS NOT NULL
             ORDER BY e.raw_line_hash, e.collection_time
         ),
@@ -287,14 +269,36 @@ public static class DarlingPgLogEventReader
         ORDER BY relation_name, occurred_at DESC
         """;
 
-    public static async Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumRunsAsync(
+    public static Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumRunsAsync(
         NpgsqlDataSource dataSource,
         int serverId,
         DateTime startUtc,
         DateTime endUtc,
         IReadOnlyList<string> relationNames,
         int runsPerRelation,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadAutovacuumRunsAsync(dataSource, serverId, startUtc, endUtc, relationNames, runsPerRelation, vacuumOnly: false, cancellationToken);
+
+    /// <summary>The same read as <see cref="GetAutovacuumRunsAsync"/> with the analyze runs left out before the per-relation cap (#12362).</summary>
+    public static Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumVacuumRunsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        IReadOnlyList<string> relationNames,
+        int runsPerRelation,
+        CancellationToken cancellationToken = default) =>
+        ReadAutovacuumRunsAsync(dataSource, serverId, startUtc, endUtc, relationNames, runsPerRelation, vacuumOnly: true, cancellationToken);
+
+    private static async Task<IReadOnlyList<PgAutovacuumRunRow>> ReadAutovacuumRunsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        IReadOnlyList<string> relationNames,
+        int runsPerRelation,
+        bool vacuumOnly,
+        CancellationToken cancellationToken)
     {
         var rows = new List<PgAutovacuumRunRow>();
 
@@ -314,6 +318,7 @@ public static class DarlingPgLogEventReader
             NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
         });
         command.Parameters.AddWithValue(runsPerRelation);
+        command.Parameters.AddWithValue(vacuumOnly);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 

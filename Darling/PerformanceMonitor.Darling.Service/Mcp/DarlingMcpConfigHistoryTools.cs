@@ -25,22 +25,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The config / trace-flag diagnostic-depth MCP tools — get_server_config_changes,
-/// get_database_config_changes, get_trace_flag_changes (the Dashboard's change-history names) and the two
-/// Lite latest-snapshot names, get_database_scoped_config and get_query_store_health — served over Darling's
-/// Postgres store. The three change tools diff the store's append-only config snapshots (the Dashboard reads
-/// pre-materialized <c>report.*_changes</c> tables that Darling does not have, so Darling computes the diff
-/// from the raw snapshot history via <see cref="DarlingConfigHistoryReader"/>); the latest-snapshot tools
-/// port Lite's over the viewer's reads. All are STORED reads (no live monitored-server hit).
+/// The config and trace-flag history tools (<c>get_server_config_changes</c>, <c>get_database_config_changes</c>,
+/// <c>get_trace_flag_changes</c>, plus <c>get_database_scoped_config</c> and <c>get_query_store_health</c>) over Darling's store. The change
+/// tools diff append-only config snapshots through <see cref="DarlingConfigHistoryReader"/>, since Darling has no <c>report.*_changes</c> tables.
+/// All are stored reads.
 ///
 /// <para>
-/// Each change tool's Description states the two honest caveats plainly (they are NOT silently dropped):
-/// (1) server configuration (<c>server_config</c>) is checked on its collector schedule, hourly by default or at a set run time,
-/// so a change shows at the next run that sees it, while database configuration and trace flags are captured ON CONNECT, so
-/// their change granularity equals the connect/restart cadence and a stable deployment may show no changes until the next
-/// connect; (2) the tools emit only the values Darling
-/// collects — the Dashboard's <c>requires_restart</c> / <c>description</c> / <c>setting_type</c> /
-/// generated <c>change_description</c> enrichment is not collected here and is omitted.
+/// Server configuration is checked on its collector schedule, so a change shows at the next run that sees it. Database configuration and trace
+/// flags are captured on connect, so a stable deployment may show no changes until the next connect. The Dashboard's <c>requires_restart</c>,
+/// <c>description</c>, <c>setting_type</c> and <c>change_description</c> are not collected and are omitted.
 /// </para>
 /// </summary>
 [McpServerToolType]
@@ -147,11 +140,10 @@ public sealed class DarlingMcpConfigHistoryTools
         => GetDatabaseConfigChanges(postgres, server_name, hours_back, DatabaseFilter.One(database_name), as_of, logger, cancellationToken);
 
     /// <summary>
-    /// #5245: the get_database_config_changes read over a LIST of databases. The MCP tool passes
-    /// <c>DatabaseFilter.One(database_name)</c> (blank is every database) and the web route the repeated keys (#5244); every answer
-    /// shape echoes <c>database_name</c> (the name for one database, "the chosen databases" for two or more, null for all). The snapshots are filtered in SQL, so the diff, the
-    /// window notice and the not_collected check are unchanged, and the only one-name consumer is the empty answer, which
-    /// says which databases it looked at (<see cref="DatabaseScopeText"/>) instead of claiming the SERVER has too few captures.
+    /// #5245: <c>get_database_config_changes</c> over a LIST of databases (blank is every database; the web route passes repeated keys, #5244).
+    /// Every answer echoes <c>database_name</c> (the name for one database, "the chosen databases" for several, null for all). Snapshots are
+    /// filtered in SQL. The empty answer says which databases it looked at (<see cref="DatabaseScopeText"/>) rather than claiming the SERVER has
+    /// too few captures.
     /// </summary>
     internal static async Task<string> GetDatabaseConfigChanges(
         NpgsqlDataSource postgres,
@@ -342,11 +334,9 @@ public sealed class DarlingMcpConfigHistoryTools
         => GetDatabaseScopedConfig(postgres, server_name, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// #5245: the GetDatabaseScopedConfig read over a LIST of databases. The MCP tool passes <see cref="DatabaseFilter.One"/> of its one
-    /// <c>database_name</c> (a blank or whitespace-only name is every database) and the web route passes the repeated keys (#5244).
-    /// The read stays a latest-snapshot read of the whole server filtered in memory (so an empty store still answers
-    /// unavailable / not_collected for the server, never "no such database"), and the in-memory match is list-aware
-    /// (<see cref="MatchesDatabases"/>, case-insensitive as it always was). The payload names no database beyond each row's own.
+    /// #5245: <c>GetDatabaseScopedConfig</c> over a LIST of databases (blank is every database; the web route passes repeated keys, #5244).
+    /// The latest snapshot of the whole server is filtered in memory so an empty store still answers unavailable or not_collected for the
+    /// server, never "no such database". The match is case-insensitive and list-aware (<see cref="MatchesDatabases"/>).
     /// </summary>
     internal static Task<string> GetDatabaseScopedConfig(
         NpgsqlDataSource postgres,
@@ -423,9 +413,8 @@ public sealed class DarlingMcpConfigHistoryTools
     }
 
     /// <summary>
-    /// #11243: the way to the databases a budget cut left off the end of <c>get_database_scoped_config</c>, a whole sentence for
-    /// <see cref="McpResponseBudget.CapArrayInReply"/>: the first database left off, and <c>database_name</c> to read one database's settings.
-    /// Whole databases are kept in name order, so the databases after the last one returned are the ones left off.
+    /// #11243: the remedy sentence for <see cref="McpResponseBudget.CapArrayInReply"/> when a budget cut leaves databases off
+    /// <c>get_database_scoped_config</c>. Databases are kept in name order, so the ones after the last returned are the ones left off.
     /// </summary>
     internal static string ScopedConfigBudgetCutRemedy(string firstLeftOff) =>
         $"The last databases were left off and the first one left off is {firstLeftOff}. Pass database_name to read one database's settings.";
@@ -441,11 +430,9 @@ public sealed class DarlingMcpConfigHistoryTools
         => GetQueryStoreHealth(postgres, server_name, DatabaseFilter.One(database_name), cancellationToken);
 
     /// <summary>
-    /// #5245: the GetQueryStoreHealth read over a LIST of databases. The MCP tool passes <see cref="DatabaseFilter.One"/> of its one
-    /// <c>database_name</c> (a blank or whitespace-only name is every database) and the web route passes the repeated keys (#5244).
-    /// The read stays a latest-snapshot read of the whole server filtered in memory (so an empty store still answers
-    /// unavailable / not_collected for the server, never "no such database"), and the in-memory match is list-aware
-    /// (<see cref="MatchesDatabases"/>, case-insensitive as it always was). The payload names no database beyond each row's own.
+    /// #5245: <c>GetQueryStoreHealth</c> over a LIST of databases (blank is every database; the web route passes repeated keys, #5244).
+    /// The latest snapshot of the whole server is filtered in memory so an empty store still answers unavailable or not_collected for the
+    /// server, never "no such database". The match is case-insensitive and list-aware (<see cref="MatchesDatabases"/>).
     /// </summary>
     internal static async Task<string> GetQueryStoreHealth(
         NpgsqlDataSource postgres,
@@ -558,9 +545,8 @@ public sealed class DarlingMcpConfigHistoryTools
 
     /// <summary>
     /// #5633 item 19: the empty answer of <c>get_trace_flag_changes</c>. When the trace_flags collector's newest successful run stored zero
-    /// rows, no flag is on (<c>DBCC TRACESTATUS(-1)</c> lists only flags that are), and that is what the answer says instead of "fewer than
-    /// two snapshots". Otherwise it is <see cref="NoChanges"/> unchanged. <c>snapshot_count</c> stays what it always was: captures that
-    /// listed a flag.
+    /// rows, no flag is on (<c>DBCC TRACESTATUS(-1)</c> lists only flags that are), and the answer says so instead of "fewer than two
+    /// snapshots". Otherwise it is <see cref="NoChanges"/>.
     /// </summary>
     internal static string NoTraceFlagChanges(string serverName, int hoursBack, int snapshotCount, McpWindowNotice notice, CollectorRunFacts runFacts)
     {
@@ -600,14 +586,11 @@ public sealed class DarlingMcpConfigHistoryTools
         databases.IsAll ? null : DarlingMcpBlockingTools.ForChosenDatabases(databases)[" for ".Length..];
 
     /// <summary>
-    /// The window-floor notice for one change tool, from the collector's own table. The rule matches the viewer's and the web's
-    /// Config Changes notes: the probe counts a snapshot or a logged run INSIDE the window, and a snapshot from BEFORE the window
-    /// does not count as covered. Config is captured on connect, so a server that stayed connected holds no snapshot in a recent
-    /// window; with no run of the collector logged in it either, an empty answer says the store holds no collection there rather
-    /// than claiming the server was monitored. (Lite also counts a pre-window snapshot; Darling deliberately does not, so the tool,
-    /// the viewer and the web page never disagree about the same window.) A change is stamped with the capture_time of the snapshot
-    /// that showed it, which is the probe's column, so no event-time rule applies. A data answer on a window of 90 minutes or less
-    /// starts no probe; an empty one always does.
+    /// The window-floor notice for one change tool, from the collector's own table. The probe counts a snapshot or a logged run INSIDE the
+    /// window, and a snapshot from before it does not count as covered, as in the viewer and the web. Config is captured on connect, so a
+    /// server that stayed connected holds no snapshot in a recent window. With no logged run in it either, an empty answer says the store holds
+    /// no collection there. (Lite also counts a pre-window snapshot. Darling does not, so the tool, viewer and web page agree.) A data answer on
+    /// a window of 90 minutes or less starts no probe. An empty one always does.
     /// </summary>
     private static Task<McpWindowNotice> ReadNoticeAsync(
         NpgsqlDataSource postgres, string table, string serverName, DateTime windowStart, DateTime windowEnd, bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken) =>
@@ -628,15 +611,10 @@ public sealed class DarlingMcpConfigHistoryTools
     private static DateTime NaiveUtc(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The diff's upper edge. With no <c>as_of</c> the read stays open-ended (<see cref="DateTime.MaxValue"/>)
-    /// — byte-for-byte the pre-#2495 behaviour, which is the whole compatibility contract of that change; an
-    /// anchored read bounds at the anchor, because that is the point of sending one.
+    /// The diff's upper edge: open-ended (<see cref="DateTime.MaxValue"/>) with no <c>as_of</c>, the anchor otherwise (#2495).
     ///
-    /// <para>Lite's twin computes <c>now</c> for the same unanchored case rather than an open edge, and the
-    /// two are NOT reconciled here on purpose. <c>capture_time</c> is stamped <c>DateTime.UtcNow</c> by the
-    /// collector in the same process that later reads it, so a snapshot can never carry a timestamp after
-    /// the read's own <c>now</c> — the two edges cannot select different rows, and unifying them would be an
-    /// unrelated behaviour change to two shipped reads inside a change that promises not to make one.</para>
+    /// <para>Lite's twin uses <c>now</c> for the unanchored case. The two cannot select different rows: <c>capture_time</c> is stamped
+    /// <c>DateTime.UtcNow</c> by the collector in the process that reads it, so no snapshot is after the read's own <c>now</c>.</para>
     /// </summary>
     private static DateTime UpperEdge(string? asOf, DateTime anchorNaiveUtc) =>
         string.IsNullOrWhiteSpace(asOf) ? DateTime.MaxValue : anchorNaiveUtc;

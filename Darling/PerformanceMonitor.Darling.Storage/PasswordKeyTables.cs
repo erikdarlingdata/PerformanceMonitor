@@ -21,16 +21,14 @@ namespace PerformanceMonitor.Darling.Storage;
 public sealed record PublishedPasswordKey(string KeyId, byte[] Spki, string Algorithm);
 
 /// <summary>
-/// One service host's row in <c>config.password_key_service</c>: which key the service holds and whether it is
-/// healthy. <see cref="State"/> is one of <c>loading</c>, <c>ok</c>, <c>missing</c>, <c>mismatch</c>, <c>refused</c> and
-/// <c>reset_pending</c>. <see cref="UpdatedAtUtc"/> is the row's naive UTC <c>timestamp</c> read as UTC.
+/// One service host's row in <c>config.password_key_service</c>: which key the service holds and whether it is healthy. <see cref="State"/> is one of <c>loading</c>, <c>ok</c>, <c>missing</c>,
+/// <c>mismatch</c>, <c>refused</c> and <c>reset_pending</c>. <see cref="UpdatedAtUtc"/> is the row's naive UTC <c>timestamp</c> read as UTC.
 /// </summary>
 public sealed record PasswordKeyServiceState(string ServiceHost, string? KeyId, string State, string? Note, DateTime UpdatedAtUtc);
 
 /// <summary>
-/// The store's tables for the service's password key (V165, #5366), their creating script, and the two reads that
-/// writers and viewers share. Nothing in this class writes: the key tables are changed by the store owner only, and
-/// the owner-only trigger on each table (<see cref="CreateSql"/>) refuses every other writer.
+/// The store's tables for the service's password key (V165, #5366), their creating script, and the two reads writers and viewers share.
+/// Nothing here writes: the owner-only trigger on each table (<see cref="CreateSql"/>) refuses every writer but the store owner.
 /// </summary>
 public static class PasswordKeyTables
 {
@@ -41,17 +39,12 @@ public static class PasswordKeyTables
     public const string OwnerOnlySqlState = "PW010";
 
     /// <summary>
-    /// The four tables, the one-row marker, the owner-only trigger function and its two triggers per table, as the V165
-    /// rung runs them. Idempotent: tables and the unique index are guarded, the marker row is inserted once
-    /// (<c>ON CONFLICT DO NOTHING</c>), and the function is replaced and each trigger is dropped and created again. The rung embeds this text, so once V165 has
-    /// shipped, editing it edits a shipped rung: add a new rung instead; <c>PasswordKeyRungTests</c> pins the shape.
+    /// The tables, the one-row marker, the owner-only trigger function and its triggers, as the V165 rung runs them. Idempotent.
+    /// The rung embeds this text: add a new rung, never edit this one. <c>PasswordKeyRungTests</c> pins the shape.
     ///
-    /// <para>The function names the owner by <c>session_user</c> against the owner of the table it fires on, with every
-    /// catalog relation schema-qualified and <c>pg_temp</c> last in the function's search path, so a session's own
-    /// temporary objects are never consulted. It is not <c>SECURITY DEFINER</c>, and no other function may write these
-    /// tables on a caller's behalf. A session user whose membership in the owner role cannot be told (a NULL answer)
-    /// is refused. Every trigger is <c>ENABLE ALWAYS</c>, so it also fires when <c>session_replication_role</c> is
-    /// <c>replica</c>.</para>
+    /// <para>The function names the owner by <c>session_user</c> against the owner of the table it fires on, with every catalog relation schema-qualified and <c>pg_temp</c> last in the function's search path,
+    /// so a session's own temporary objects are never consulted. It is not <c>SECURITY DEFINER</c>, and no other function may write these tables on a caller's behalf.
+    /// A session user whose membership in the owner role cannot be told (a NULL answer) is refused. Every trigger is <c>ENABLE ALWAYS</c>, so it also fires when <c>session_replication_role</c> is <c>replica</c>.</para>
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS config.password_key

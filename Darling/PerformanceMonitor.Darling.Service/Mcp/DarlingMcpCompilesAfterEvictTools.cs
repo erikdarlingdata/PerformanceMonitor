@@ -27,21 +27,19 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_compiles_after_evict</c> (#5632, step 10): after an agent evicted one plan handle (<c>evict_cached_plan</c>), did the next compile of each
-/// statement use the same plan shape? Store only: it reads the journal and <c>collect.query_stats</c> and never connects to a monitored server, so it
-/// needs no gate. It names no remediation type.
-/// <para><b>A compile is a later <c>creation_time</c>,</b> not a new <c>plan_handle</c>: a batch can compile again under the same handle. The
-/// <c>creation_time</c> of the before image and of a collected row are both on the monitored server's own clock, so they are compared with each other;
-/// the store's <c>collection_time</c> is compared only with the eviction's journal time.</para>
+/// <c>get_compiles_after_evict</c> (#5632): after an agent evicted one plan handle (<c>evict_cached_plan</c>), did the next compile of each
+/// statement use the same plan shape? Store only: it reads the journal and <c>collect.query_stats</c>, never a monitored server.
+/// <para>A compile is a later <c>creation_time</c>, not a new <c>plan_handle</c>: a batch can compile again under the same handle. The
+/// <c>creation_time</c> of the before image and of a collected row are on the monitored server's clock, so they compare with each other. The
+/// store's <c>collection_time</c> compares only with the eviction's journal time.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCompilesAfterEvictTools
 {
     internal const string ToolName = "get_compiles_after_evict";
     /// <summary>
-    /// #7315: what the query_stats collector keeps, in words, for the messages built at run time. The number is read from
-    /// <see cref="QueryStatsCollector.MaxCandidateRows"/> so the text cannot drift from the collector. The tool description attribute needs a
-    /// constant and an int is not one in a string, so it uses <see cref="CollectorReadsNoNumber"/>.
+    /// #7315: what the query_stats collector keeps, in words, for messages built at run time. The number comes from
+    /// <see cref="QueryStatsCollector.MaxCandidateRows"/>. The description attribute needs a constant, so it uses <see cref="CollectorReadsNoNumber"/>.
     /// </summary>
     private static readonly string CollectorReads = QueryStatsCollector.MaxCandidateRows.ToString(CultureInfo.InvariantCulture) + " " + CollectorReadsNoNumber;
 

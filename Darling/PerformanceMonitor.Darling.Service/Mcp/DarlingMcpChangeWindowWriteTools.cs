@@ -25,20 +25,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9485: <c>declare_change_window</c> and <c>clear_change_window</c>, the two writes of planned change windows. A window names the servers
-/// a planned change touches (one, a list or all) and a start and an end. An investigation request that opens inside it, or inside the
+/// #9485: <c>declare_change_window</c> and <c>clear_change_window</c>. A request that opens inside a window, or inside the
 /// <see cref="InvestigationChangeWindows.TailMinutes"/> minute tail after it, is created held (<see cref="InvestigationChangeWindows"/>).
-/// Pages and alert history do not change, which is what sets a window apart from <c>set_quiet_window</c>.
+/// Pages and alert history do not change, which sets a window apart from <c>set_quiet_window</c>.
 /// <para>
-/// Who may call them: the writes arm (an operator, <c>mcp.allowWrites</c>), and an agent token under the same switch as agent mute rules,
-/// <c>mcp.allowAgentMuteRules</c> (#7414), with the same limits (<see cref="DarlingMcpAgentMuteDirect"/>): each text field at most
-/// <see cref="DarlingMcpAgentMuteDirect.MaxFieldChars"/> characters, and the agent's hourly cap, which these two tools share with the mute rule
-/// verbs. Unlike a mute rule under an investigation, an agent MAY set a future <c>starts_at</c>: declaring ahead of planned work is the
-/// point. An agent clears only a window it declared.
+/// Callers: the writes arm (<c>mcp.allowWrites</c>), and an agent token under <c>mcp.allowAgentMuteRules</c> (#7414) with the limits of
+/// <see cref="DarlingMcpAgentMuteDirect"/> and the hourly cap shared with the mute rule verbs. An agent MAY set a future <c>starts_at</c>
+/// and clears only a window it declared.
 /// </para>
 /// <para>
-/// Both write the window and its agent change journal row (<see cref="AgentChangeKinds.ChangeWindow"/>) in one transaction on the store
-/// owner's connection, as the mute rule verbs do, so a refused or failed write leaves nothing and the change is listed in Agent changes.
+/// The window and its agent change journal row (<see cref="AgentChangeKinds.ChangeWindow"/>) are written in one transaction, so a refused
+/// or failed write leaves nothing.
 /// </para>
 /// </summary>
 [McpServerToolType]

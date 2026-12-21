@@ -110,19 +110,15 @@ public sealed record AgentUndoResult(bool Undone, string? Code, string Words)
 }
 
 /// <summary>
-/// One-click undo of an agent change, the list over the journal and the switch (#5917). The journal (#5912) holds each change's
-/// before and after image; an undo compares the target's current agent-settable fields with the after image and, only when
-/// they are equal, restores the before image in the same transaction as its <c>action_undone</c> row (actor
-/// <c>person:&lt;login&gt;</c>). Any difference refuses "changed since": a person edited it after the agent, and their edit stays.
-/// <para><b>Images by kind.</b> The tool journals a kind word and flat JSON images (column names; <c>null</c> = the object did not
-/// exist). <c>mute</c>: <c>config_mute_rules</c>, target id = the rule id, fields <c>enabled, expires_at_utc, reason, server_name, server_id, metric_name,
-/// external_source, database_pattern, query_text_pattern, wait_type_pattern, job_name_pattern, client_app_pattern</c>. <c>custom_rule</c>:
-/// <c>custom_alert_rules</c>, target id = the rule id (<c>Custom:&lt;id&gt;</c> or the number), fields <c>name, definition, description, enabled</c>.
-/// <c>threshold_override</c>: <c>config_threshold_overrides</c>, target = server id, database and threshold key as the target id, field <c>value</c>.
-/// Never <c>updated_at</c>, <c>updated_by</c>, <c>version</c> or the <c>config_version</c> beacon: they change with every write.</para>
-/// <para>Created (before null) is undone by deleting; changed by restoring the before image; deleted (after null) by re-inserting it
-/// (a rule with <c>OVERRIDING SYSTEM VALUE</c>, so it keeps its <c>Custom:&lt;id&gt;</c>; a rule with that name since is refused).
-/// Undo works for <see cref="Window"/> from the call.</para>
+/// One-click undo of an agent change, the list over the journal and the switch (#5917). An undo compares the target's current
+/// agent-settable fields with the journal's after image (#5912) and, only when equal, restores the before image in the same transaction as
+/// its <c>action_undone</c> row (actor <c>person:&lt;login&gt;</c>). A difference refuses "changed since": a person's later edit stays.
+/// <para>Images are flat JSON by column name, <c>null</c> = the object did not exist. <c>mute</c>: <c>config_mute_rules</c>, target id = rule id.
+/// <c>custom_rule</c>: <c>custom_alert_rules</c>, target id = <c>Custom:&lt;id&gt;</c> or the number. <c>threshold_override</c>:
+/// <c>config_threshold_overrides</c>, target = server id, database and threshold key. Never <c>updated_at</c>, <c>updated_by</c>,
+/// <c>version</c> or the <c>config_version</c> beacon: they change with every write.</para>
+/// <para>Created (before null) is undone by deleting, changed by restoring the before image, deleted (after null) by re-inserting it
+/// (a rule with <c>OVERRIDING SYSTEM VALUE</c> keeps its <c>Custom:&lt;id&gt;</c>, and a rule with that name since is refused).</para>
 /// </summary>
 public sealed partial class AgentChangeUndo
 {
@@ -224,9 +220,8 @@ WHERE a.muted
   AND ($3::text IS NULL OR a.metric_name = $3)";
 
     /// <summary>
-    /// The review mark of a done plan force (#5632, step 8), one row: when it was done, the checks opened, the checks answered, and whether the
-    /// schedule has stopped: undone, a later done force or unforce of the same query on the server, or a check whose numbers showed it removed.
-    /// $1 the force's <c>action_called</c> journal id.
+    /// The review mark of a done plan force (#5632), one row: when it was done, the checks opened and answered, and whether the schedule
+    /// stopped (undone, a later force or unforce of the same query, or a check showing it removed). $1 the force's <c>action_called</c> journal id.
     /// </summary>
     internal const string ForceReviewSql = @"
 SELECT d.event_time,
@@ -467,8 +462,8 @@ UPDATE config.config_service
 
     /// <summary>
     /// Undoes the change the <c>action_called</c> row <paramref name="calledId"/> made, as <paramref name="login"/>. One transaction
-    /// that takes an advisory lock on the call (a second click waits, then sees <c>already_undone</c>), reads the target
-    /// <c>FOR UPDATE</c>, compares and restores. Never throws for a refusal.
+    /// under an advisory lock on the call (a second click sees <c>already_undone</c>) reads the target <c>FOR UPDATE</c>, compares and
+    /// restores. Never throws for a refusal.
     /// </summary>
     public Task<AgentUndoResult> UndoAsync(long calledId, string login, CancellationToken cancellationToken = default) =>
         UndoAsActorAsync(calledId, PersonActor(login), cancellationToken);
@@ -628,9 +623,8 @@ ORDER BY c.journal_id DESC LIMIT 1", PText(ruleId), P(calledId));
     // ---- the per-kind row access ----
 
     /// <summary>
-    /// The after image inside the tool's answer on the <c>action_done</c> row: a mute tool answers <c>{status, mute_rule}</c>, a custom
-    /// rule tool answers the rule itself, the override tool journals its image as is, and a delete answers <c>{status: "deleted"}</c>
-    /// (null: nothing is left).
+    /// The after image inside the tool's answer on the <c>action_done</c> row: a mute answers <c>{status, mute_rule}</c>, a custom rule the
+    /// rule itself, the override tool its image as is, and a delete <c>{status: "deleted"}</c> (null: nothing is left).
     /// </summary>
     internal static JsonNode? AfterImageNode(string kind, JsonNode? answer)
     {

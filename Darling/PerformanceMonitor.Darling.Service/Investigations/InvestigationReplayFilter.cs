@@ -15,11 +15,9 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// The one filter for a stored brief (#6236, #5918): while a practice request replays case X, X is left out of every other
-/// case's <c>earlier_reports</c> (and of its <c>prior_links</c>). A brief is composed when its case is claimed and stored as it
-/// was, so a brief stored before the practice started still lists X's report. The investigation export and the investigation
-/// report read both call this, so the two cannot disagree. When the practice ends the case is no longer in the replayed set and
-/// the stored brief is served unchanged.
+/// The one filter for a stored brief (#6236, #5918): while a practice request replays case X, X is left out of every other case's
+/// <c>earlier_reports</c> and <c>prior_links</c>. A brief is stored as composed when its case was claimed, so one stored before the practice
+/// started still lists X's report. The investigation export and the report read both call this, so they cannot disagree.
 /// </summary>
 internal static class InvestigationReplayFilter
 {

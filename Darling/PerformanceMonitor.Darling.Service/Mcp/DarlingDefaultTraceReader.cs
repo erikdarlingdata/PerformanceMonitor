@@ -20,38 +20,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side read for the <c>get_default_trace_events</c> MCP tool — the stored Default Trace events the
-/// shared collector captured from the monitored server's built-in trace (<c>sys.fn_trace_gettable</c>).
-/// A STORED read (no live monitored-server hit) windowed on <c>event_time</c> (the trace StartTime — the
-/// event's real time). Reads the BASE <c>default_trace_events</c> table directly (like <c>server_properties</c>,
-/// it has no <c>v_*</c> passthrough view — no Lite analysis SQL ports through it); the bare name resolves
-/// through the store's <c>search_path = collect, config, public</c>. The SQL is a public const so
-/// Darling.Tests can pin the dialect + columns without a live Postgres.
+/// Service-side read for the <c>get_default_trace_events</c> MCP tool: stored Default Trace events, windowed on <c>event_time</c>
+/// (the trace StartTime). Reads the base <c>default_trace_events</c> table, which has no <c>v_*</c> view. The SQL is a public const
+/// so Darling.Tests can pin it without a live Postgres.
 ///
-/// <para><b>Server-local storage, UTC at the read boundary (load-bearing):</b> unlike the XE collectors
-/// (deadlock / system_health), whose <c>event_time</c> is the UTC XE <c>@timestamp</c>, the Default Trace
-/// <c>StartTime</c> — and thus this table's <c>event_time</c> — is the monitored server's LOCAL wall-clock
-/// time (the .trc files store local time). Storing it raw keeps the collector's dedup watermark bulletproof
-/// (local StartTime vs a local watermark, no conversion), which is why the STORED frame stays local and
-/// <c>CollectorTimestampFrameTests</c> pins it that way. Each of this column's three readers then converts to
-/// naive UTC by the collected <c>server_properties</c> clock (V16 offset, V134 time zone id) — this read in C#
-/// through the server's <see cref="ServerClock"/> (<see cref="DarlingServerClockReader"/>), the viewer's
-/// <c>ViewerDataService.DefaultTraceEventsByWindowSql</c> the same way (#4766, #4793), and Lite's in C# on the
-/// loaded row with one offset. The zone is what keeps an event from before a daylight saving change from
-/// coming back an hour off. A server with no offset yet collected reads as UTC (treat local == UTC), and the
-/// single-row COALESCE CTE that pre-filters the window guarantees the cross join never drops the events.</para>
-///
-/// <para><b>Why the returned value is converted and not merely labelled.</b> The surfaces a caller
-/// actually correlates these events against are naive UTC — <c>collection_log.collection_time</c>,
-/// <c>list_servers.last_collection</c>, the XE <c>event_time</c> columns, and this tool's own
-/// <c>as_of</c> argument — so a server-local <c>event_time</c> beside them reads as UTC by default and is
-/// wrong by the offset in the direction that INVERTS causality: an event at 04:28 UTC on a server at UTC-4
-/// renders as 00:28 and appears to precede the 04:28 collector error it actually coincided with. A suffix
-/// or a note would leave that value in the response for a reader to line up against those surfaces anyway.
-/// Converting is also what the two sibling readers of this very column already do — the viewer's
-/// <c>DefaultTraceEventRow.EventTimeUtc</c>, and Lite's <c>get_default_trace_events</c>, which de-skews to
-/// <c>DefaultTraceEventRow.EventTimeUtc</c> — so a second convention here would leave one column read three
-/// ways.</para>
+/// <para>The stored <c>event_time</c> is the monitored server's LOCAL wall clock (the .trc files store local time). Storing it raw
+/// keeps the collector's dedup watermark exact, and <c>CollectorTimestampFrameTests</c> pins that. This read converts to naive UTC
+/// with the server's <see cref="ServerClock"/> (<see cref="DarlingServerClockReader"/>), as the viewer and Lite do (#4766, #4793),
+/// so the event lines up with <c>collection_time</c>, the XE <c>event_time</c> columns and the tool's <c>as_of</c>. The zone keeps an
+/// event from before a daylight saving change from coming back an hour off. A server with no collected offset reads as UTC.</para>
 /// </summary>
 internal static class DarlingDefaultTraceReader
 {
@@ -76,36 +53,20 @@ internal static class DarlingDefaultTraceReader
         long? IntegerData);
 
     /// <summary>
-    /// Stored Default Trace events for the window, newest first. Windows on <c>event_time</c> (the trace
-    /// StartTime), NOT collection_time, so "last 24 hours" means events that HAPPENED in the last 24 hours.
-    /// The stored <c>event_time</c> is server-LOCAL and comes back RAW as <c>event_time_local</c>:
-    /// <see cref="ReadEventRowsAsync"/> converts each row to naive UTC with the server's
-    /// <see cref="ServerClock"/> and applies the exact window to the converted time, so the caller's window, the
-    /// caller's <c>as_of</c> and every timestamp in the response are one frame. $1 server_id, $2/$3 window
-    /// (naive UTC). Reads the base tables (no v_* views).
+    /// Stored Default Trace events for the window, newest first. Windows on <c>event_time</c> (the trace StartTime), not
+    /// collection_time. The stored server-LOCAL <c>event_time</c> comes back raw as <c>event_time_local</c> and
+    /// <see cref="ReadEventRowsAsync"/> converts it to naive UTC. $1 server_id, $2/$3 window (naive UTC).
     ///
-    /// <para>The SQL window is only a PRE-FILTER. It still subtracts the newest collected offset (single-row
-    /// COALESCE CTE — 0 when none is collected yet, and the cross join keeps every event), but widens each bound
-    /// by an hour, because the offset in force when an event happened can differ from the newest one by an hour
-    /// across a daylight saving change (#4793). The read has no LIMIT, so the extra hour drops nothing: the rows
-    /// inside the widened window but outside the real one are dropped in C# after the exact conversion. It costs
-    /// no index either way: <c>PgSchemaGenerator.CreateIndex</c> gives this table <c>(server_id,
-    /// collection_time)</c>, so there is no <c>event_time</c> index for an expression to forfeit.</para>
+    /// <para>The SQL window is only a PRE-FILTER: it subtracts the newest collected offset and widens each bound by an hour, because the
+    /// offset in force when an event happened can differ by an hour across a daylight saving change (#4793). Rows outside the real window
+    /// are dropped in C#. No <c>event_time</c> index exists to forfeit: the table is indexed on <c>(server_id, collection_time)</c>.</para>
     ///
-    /// <para>$4 is the <see cref="EventWindowFloor"/> for $2, bound against <c>collection_time</c> directly
-    /// rather than the converted expression — <c>default_trace_events</c> is a hypertable partitioned on
-    /// <c>collection_time</c>, which this event-time window alone gives the planner nothing to exclude a chunk
-    /// on (#4229). The real UTC event time is always ≤ <c>collection_time</c> (store UTC at collection), so the
-    /// floor cannot drop a qualifying row.</para>
+    /// <para>$4 is the <see cref="EventWindowFloor"/> for $2, bound on <c>collection_time</c> so the planner can exclude hypertable chunks
+    /// (#4229). The real UTC event time is always at or before <c>collection_time</c>, so the floor cannot drop a qualifying row.</para>
     ///
-    /// <para>#5245: $5 is the chosen databases as ONE <c>text[]</c> (SQL NULL for every database, so the statement text
-    /// never changes with the selection): <c>database_name = ANY($5)</c>, a residual filter inside the window. An event
-    /// with no database name (a server-level event) is not in any chosen database, as on the desktop. Like the
-    /// window, it is applied in SQL before the tool's page limit, so the page is the top N of the chosen databases.</para>
-    ///
-    /// <para>#10378: $6 is the databases left out as ONE <c>text[]</c> (SQL NULL = none), the shape #7725 gave the other readers:
-    /// <c>database_name &lt;&gt; ALL($6)</c>. An event with no database name (a server-level event) is not a dropped database,
-    /// so it stays under an exclusion, the NULL rule of <see cref="DatabaseFilter.ExcludeClause(string, int)"/>.</para>
+    /// <para>#5245: $5 is the chosen databases as ONE <c>text[]</c> (NULL for every database): <c>database_name = ANY($5)</c>. An event
+    /// with no database name is not in any chosen database. #10378: $6 is the databases left out, <c>database_name &lt;&gt; ALL($6)</c>,
+    /// and an event with no database name stays under an exclusion (<see cref="DatabaseFilter.ExcludeClause(string, int)"/>).</para>
     /// </summary>
     public const string EventsByWindowSql = """
         WITH svr AS (
@@ -170,10 +131,8 @@ internal static class DarlingDefaultTraceReader
     }
 
     /// <summary>
-    /// #10366: how many sub-second tempdb auto-grows the collector's per-cycle cap dropped over the window, summed
-    /// from the cycles' <c>tempdb_autogrows_dropped</c> measurements. Zero when the selection does not reach tempdb
-    /// (a selection of other databases dropped nothing). One keyed range read of <c>collection_log</c> on
-    /// <c>idx_collection_log_watermark</c>: <see cref="TempDbAutoGrowsDropped.Sql"/>.
+    /// #10366: sub-second tempdb auto-grows the collector's per-cycle cap dropped over the window, summed from
+    /// <c>tempdb_autogrows_dropped</c>. Zero when the selection does not reach tempdb. See <see cref="TempDbAutoGrowsDropped.Sql"/>.
     /// </summary>
     public static async Task<long> ReadTempDbAutoGrowsDroppedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken = default)
@@ -197,12 +156,9 @@ internal static class DarlingDefaultTraceReader
     }
 
     /// <summary>
-    /// Maps <see cref="EventsByWindowSql"/>'s result set. The event time arrives as the server's own wall clock
-    /// and leaves as naive UTC, converted with <paramref name="clock"/>; the SQL window is only a pre-filter an
-    /// hour wider on each side, so the rows outside [<paramref name="startUtc"/>, <paramref name="endUtc"/>]
-    /// once converted are dropped here, and an event with no time cannot be inside a window. The rows come back
-    /// newest first by that UTC time; a STABLE sort, so events at the same instant keep the reader's order
-    /// (#4793).
+    /// Maps <see cref="EventsByWindowSql"/>'s result set. The event time arrives server-local and leaves as naive UTC via
+    /// <paramref name="clock"/>. Rows outside [<paramref name="startUtc"/>, <paramref name="endUtc"/>] once converted are dropped here,
+    /// and so is an event with no time. Newest first by a STABLE sort (#4793).
     /// </summary>
     internal static async Task<List<DefaultTraceEventRow>> ReadEventRowsAsync(
         DbDataReader reader, ServerClock clock, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)

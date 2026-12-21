@@ -87,10 +87,6 @@ public sealed class DarlingPgVacuumRecommendationsLiveTests
         }
     }
 
-    /// <summary>
-    /// #12362: 51 tables behind reports <c>tables_truncated</c> and names 50. The table with autovacuum off is projected from the stored sample,
-    /// gets the switch-back advice and no trigger sizing, and ranks first because it is the furthest past its trigger.
-    /// </summary>
     /// <summary>#12362 part C: the Viewer reads the advice through <see cref="DarlingPgVacuumAdvice"/>, and the tool (which the web page serves) is built on it: one seeded store gives both the same items.</summary>
     [Fact]
     public async Task TheSharedRead_GivesTheItemsTheToolServes_ForOneSeededStore()
@@ -140,6 +136,146 @@ public sealed class DarlingPgVacuumRecommendationsLiveTests
         }
     }
 
+    /// <summary>
+    /// #12362 part B: stored autovacuum log runs reach the MCP section. A table behind in four samples with 20 logged runs that each removed few
+    /// tuples gets the raised trigger, and the basis counts the log runs. A second table with no logged run stays on the lowering and the statistics views.
+    /// </summary>
+    [Fact]
+    public async Task StoredAutovacuumLogRuns_ReachTheSection_AsTheLogBasisAndTheRaiseAdvice()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            for (var i = 0; i < 4; i++)
+            {
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "OrderLines", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 50_050);
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "quiet", deadTuples: 300_000 + i * 1_000, vacuumThreshold: 200_050);
+            }
+
+            /* 20 completed automatic vacuums of public.OrderLines, a few minutes apart, each removing 5,000 tuples. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_log_events
+    (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, message, raw_line_hash,
+     database_name, relation_name, is_analyze, duration_ms, tuples_removed, wal_bytes)
+SELECT $1::bigint + g, $4::timestamp, $2::int, $3::text, $4::timestamp - g * INTERVAL '1 minute',
+       'autovacuum', 'LOG', 'automatic vacuum of table ""appdb.public.OrderLines""', 'pg-vacuum-advice-run-' || g,
+       'appdb', 'public.OrderLines', false, 4000, 5000, 2000000
+FROM generate_series(1, 20) AS g",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)));
+
+            var section = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+
+            Assert.StartsWith("statistics views plus 20 automatic vacuum runs from the server log", section.GetProperty("basis").GetString(), StringComparison.Ordinal);
+            var items = section.GetProperty("items").EnumerateArray().ToDictionary(i => i.GetProperty("target").GetString()!);
+            var raised = items["\"public\".\"OrderLines\""];
+            Assert.Equal("per_table_trigger_raise", raised.GetProperty("kind").GetString());
+            Assert.Equal(
+                "ALTER TABLE \"public\".\"OrderLines\" SET (autovacuum_vacuum_scale_factor = 0.0991, autovacuum_vacuum_threshold = 1000);",
+                raised.GetProperty("sql").GetString());
+            Assert.Equal(20, raised.GetProperty("numbers").GetProperty("log_vacuum_runs").GetInt32());
+            Assert.Equal("per_table_trigger", items["\"public\".\"quiet\""].GetProperty("kind").GetString());
+            Assert.False(items["\"public\".\"quiet\""].GetProperty("numbers").TryGetProperty("log_vacuum_runs", out _));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12362 part B: analyze runs do not count toward the per-table cap of 100. A table with 110 vacuum runs and 40 newer analyze runs reads as
+    /// "at least 100" vacuum runs (on a read that ranked all 150 runs it held only 60 vacuum runs and printed that as exact). A table with 60 vacuum
+    /// and 40 analyze runs reads exactly 60.
+    /// </summary>
+    [Fact]
+    public async Task AnalyzeRuns_DoNotUseUpTheVacuumRunCap_ThePrintedCountIsAtLeastOnlyPastTheCap()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            for (var i = 0; i < 4; i++)
+            {
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "OrderLines", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 50_050);
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "Invoices", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 50_050);
+            }
+
+            /* The analyze runs are the newest, so a read that ranks every run keeps them and cuts the vacuum runs short. */
+            await SeedLogRunsAsync(connection, ct, "OrderLines", isAnalyze: true, fromMinute: 1, toMinute: 40);
+            await SeedLogRunsAsync(connection, ct, "OrderLines", isAnalyze: false, fromMinute: 41, toMinute: 150);
+            await SeedLogRunsAsync(connection, ct, "Invoices", isAnalyze: true, fromMinute: 1, toMinute: 40);
+            await SeedLogRunsAsync(connection, ct, "Invoices", isAnalyze: false, fromMinute: 41, toMinute: 100);
+
+            var section = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+            var items = section.GetProperty("items").EnumerateArray().ToDictionary(i => i.GetProperty("target").GetString()!);
+
+            var capped = items["\"public\".\"OrderLines\""];
+            Assert.Equal(100, capped.GetProperty("numbers").GetProperty("log_vacuum_runs").GetInt32());
+            Assert.Contains("holds at least 100 automatic vacuum runs", capped.GetProperty("summary").GetString(), StringComparison.Ordinal);
+
+            var exact = items["\"public\".\"Invoices\""];
+            Assert.Equal(60, exact.GetProperty("numbers").GetProperty("log_vacuum_runs").GetInt32());
+            var exactSummary = exact.GetProperty("summary").GetString()!;
+            Assert.Contains("holds 60 automatic vacuum runs", exactSummary, StringComparison.Ordinal);
+            Assert.DoesNotContain("at least", exactSummary, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>One run of public.<paramref name="table"/> per minute from <paramref name="fromMinute"/> to <paramref name="toMinute"/> before five minutes ago, each removing 5,000 tuples (an analyze run carries none).</summary>
+    private static async Task SeedLogRunsAsync(
+        NpgsqlConnection connection, CancellationToken ct, string table, bool isAnalyze, int fromMinute, int toMinute) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_log_events
+    (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, message, raw_line_hash,
+     database_name, relation_name, is_analyze, duration_ms, tuples_removed, wal_bytes)
+SELECT $1::bigint + g, $4::timestamp, $2::int, $3::text, $4::timestamp - g * INTERVAL '1 minute',
+       'autovacuum', 'LOG', 'automatic run of table ""appdb.public.' || $5::text || '""', 'pg-vacuum-advice-' || $5::text || '-' || $6::boolean::text || '-' || g,
+       'appdb', 'public.' || $5::text, $6::boolean, 4000, CASE WHEN $6::boolean THEN NULL ELSE 5000 END, 2000000
+FROM generate_series($7::int, $8::int) AS g",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)),
+            table, isAnalyze, fromMinute, toMinute);
+
+    /// <summary>
+    /// #12362: 51 tables behind reports <c>tables_truncated</c> and names 50. The table with autovacuum off is projected from the stored sample,
+    /// gets the switch-back advice and no trigger sizing, and ranks first because it is the furthest past its trigger.
+    /// </summary>
     [Fact]
     public async Task FiftyOneTablesBehind_ReportTruncation_AndATableWithAutovacuumOff_GetsTheSwitchBackAdvice()
     {
@@ -284,6 +420,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_autovacuum_stats WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_autovacuum_workers WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_log_events WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_server_config WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);

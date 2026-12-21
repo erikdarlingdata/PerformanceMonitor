@@ -21,17 +21,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Reports;
 
 /// <summary>
-/// Builds the Daily Health Report (#7041) for the 24 hours that end at a given instant, from rows the store already holds:
-/// the fleet overview cards (each server's band over the period, the collection state and the database protection bars),
-/// the alert history, the Agent job history and the newest disk snapshot in the period. Nothing here connects to a monitored server.
+/// Builds the Daily Health Report (#7041) for the 24 hours that end at a given instant, from rows the store already holds: the
+/// fleet overview cards (band over the period, collection state, database protection bars), the alert history, the Agent job
+/// history and the newest disk snapshot in the period. Nothing connects to a monitored server.
 ///
-/// <para>The title, the time zone and the low-disk bars come from the store's alert settings row, read on every build, so the
-/// scheduler and <c>get_daily_health_report</c> always agree about them.</para>
+/// <para>The title, time zone and low-disk bars come from the store's alert settings row, read on every build, so the scheduler
+/// and <c>get_daily_health_report</c> agree.</para>
 ///
-/// <para><b>What is a point-in-time read.</b> The fleet cards read their collection and database protection state as the store
-/// holds it when the report is built, not as it was at the period's end. For the scheduled send that is the same moment. For
-/// <c>get_daily_health_report</c> asked for an earlier day, the band, alert, job and disk sections are that day's and the collection and
-/// protection sections are today's.</para>
+/// <para><b>Point-in-time read.</b> The fleet cards read collection and database protection state as the store holds it when the
+/// report is built. For <c>get_daily_health_report</c> asked for an earlier day, the band, alert, job and disk sections are that
+/// day's and the collection and protection sections are today's.</para>
 /// </summary>
 internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
 {
@@ -133,9 +132,9 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
     }
 
     /// <summary>
-    /// One server's section from what was read for it. The section rules live here so a test can drive them without a store:
-    /// a PostgreSQL target never gets the Agent job, database protection or disk sections (it has none of those sources, so a row
-    /// that reached it is not shown), and a server with nothing in any section is the one-line server.
+    /// One server's section from what was read for it. The rules live here so a test can drive them without a store: a PostgreSQL
+    /// target never gets the Agent job, database protection or disk sections (it has no such sources), and a server with nothing in
+    /// any section is the one-line server.
     /// </summary>
     internal static DailyHealthServerReport AssembleServer(
         FleetServerCard card,
@@ -215,11 +214,9 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
     }
 
     /// <summary>
-    /// Each server's volumes at its newest disk snapshot inside the period (the same per-mount-point shape the Low Disk Space alert
-    /// reads), so a day with no snapshot reports no disk section rather than a volume from before the period.
-    /// The outer read repeats the period bounds (#8570): a joined row's time equals <c>newest</c>'s, which is already inside the
-    /// period, so no row changes, but the bound lets the planner leave out every chunk wholly outside the period instead of
-    /// hashing them all.
+    /// Each server's volumes at its newest disk snapshot inside the period (the per-mount-point shape the Low Disk Space alert
+    /// reads), so a day with no snapshot reports no disk section. The outer read repeats the period bounds (#8570): no row changes,
+    /// but the planner can leave out every chunk wholly outside the period instead of hashing them all.
     /// </summary>
     internal const string PeriodVolumesSql = @"
 WITH newest AS (
@@ -245,10 +242,9 @@ GROUP BY d.server_id, " + VolumeKey.Sql + @"";
 
     /// <summary>
     /// The period's alert counts per (server, metric): $1 window start, $2 window end (naive UTC), $3 the report's own delivery row,
-    /// which is left out. An aggregate over the whole window with no page, so a busy fleet is counted in full (the report's counts are
-    /// not a fact about a capped page). Dismissed rows count: they fired. Resolution rows are dropped in code by their name.
-    /// <c>held</c> is the part of <c>fired</c> that was held back from paging (the Daily Digest carries it, #7086), so the report can say
-    /// how much of a metric's count never paged anyone.
+    /// which is left out. An aggregate over the whole window with no page, so a busy fleet is counted in full. Dismissed rows count.
+    /// Resolution rows are dropped in code by name. <c>held</c> is the part of <c>fired</c> held back from paging (the Daily Digest
+    /// carries it, #7086).
     /// </summary>
     internal const string PeriodAlertCountsSql = @"
 SELECT a.server_id, a.metric_name, COUNT(*) AS fired,
@@ -316,11 +312,10 @@ WHERE s.is_enabled";
                     .ToList());
 
     /// <summary>
-    /// The period's failed Agent job outcomes per (server, job): $1 server ids, $2 each server's window start and $3 its window end as
-    /// that server's own wall clock (<c>run_datetime</c> is the server's local time, converted with its clock in code so a DST zone is
-    /// exact), $4 the <c>collection_time</c> floor that lets the planner skip chunks. Only step 0 (the job's own outcome) with
-    /// <c>run_status = 0</c> (failed) counts. The count is a window over every matching row, taken before DISTINCT ON keeps the newest
-    /// one for its time and message, so the count has no page.
+    /// The period's failed Agent job outcomes per (server, job): $1 server ids, $2 and $3 each server's window start and end as its
+    /// own wall clock (<c>run_datetime</c> is local time, converted in code so a DST zone is exact), $4 the <c>collection_time</c>
+    /// floor that lets the planner skip chunks. Only step 0 (the job's own outcome) with <c>run_status = 0</c> counts. The count is a
+    /// window over every matching row, taken before DISTINCT ON keeps the newest one for its time and message.
     /// </summary>
     internal const string PeriodFailedJobsSql = @"
 SELECT DISTINCT ON (jh.server_id, lower(jh.job_name))
@@ -395,9 +390,9 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
 
     /// <summary>
     /// The period's Aurora and RDS control-plane events per server (#12056), through <see cref="DarlingPgInstanceEventsReader"/>, the
-    /// read <c>get_pg_instance_events</c> serves, so the report and the tool agree about a day. Each list is oldest first, and a server
-    /// with no event in the period has no entry. Events of kind <c>other</c> are left out: RDS emits routine ones every day (the automated
-    /// backup), and listing them would make every RDS server with backups non-quiet. The tool keeps them, labelled.
+    /// read <c>get_pg_instance_events</c> serves, so the report and the tool agree. Each list is oldest first, and a server with no
+    /// event has no entry. Events of kind <c>other</c> are left out, since RDS emits routine ones daily (the automated backup) and
+    /// would make every RDS server with backups non-quiet. The tool keeps them, labelled.
     /// </summary>
     internal async Task<Dictionary<int, (IReadOnlyList<DailyHealthInstanceEvent> Events, int Total)>> ReadInstanceEventsAsync(
         IReadOnlyList<int> postgresServerIds, DateTime start, DateTime end, CancellationToken ct)

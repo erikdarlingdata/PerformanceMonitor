@@ -26,10 +26,10 @@ internal enum HealthProbe
 internal readonly record struct HealthAnswer(int StatusCode, string Word);
 
 /// <summary>
-/// #8184: the pure mapping from the startup verdict to a probe answer. The word always comes from
+/// #8184: the pure mapping from the startup verdict to a probe answer. The word comes from
 /// <see cref="DarlingWebEndpoints.DescribePing"/>, so <c>/livez</c>, <c>/readyz</c> and <c>/api/ping</c> share one vocabulary.
-/// <c>/livez</c> is 200 in every phase (a stopped process is still alive; restarting it is the operator's call); <c>/readyz</c> is 200 only
-/// while collecting.
+/// <c>/livez</c> is 200 in every phase (restarting a stopped process is the operator's call). <c>/readyz</c> is 200 only while
+/// collecting.
 /// </summary>
 internal static class DarlingHealthEndpoints
 {

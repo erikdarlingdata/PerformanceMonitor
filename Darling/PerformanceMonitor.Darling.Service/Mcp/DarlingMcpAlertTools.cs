@@ -30,50 +30,25 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The alerts MCP tools — get_alert_history, get_alert_settings, get_mute_rules plus the alert-TUNING
-/// write tools update_alert_settings / create_mute_rule / update_mute_rule / delete_mute_rule / set_mute_rule_enabled — served over Darling's Postgres
-/// store. The reads are the same names Lite (and the Dashboard) expose; the writes are Darling-only (the central
-/// alert store the fleet shares, which Lite's single-instance DuckDB has no twin for). This is the FLEET
-/// edition's biggest MCP win: an agent triaging N servers can now see what fired, whether delivery failed, the
-/// current thresholds, and which servers are suppressed vs healthy-quiet — and now TUNE that alerting
-/// conversationally. The reads are STORED reads (no live monitored-server hit): get_alert_history /
-/// get_alert_settings read <c>config_alert_log</c> / <c>config_alert_settings</c> through
-/// <see cref="DarlingAlertReader"/>, and get_mute_rules reads through the SAME service-side
-/// <see cref="PgMuteRuleStore"/> the delivery paths honor.
-///
-/// <para>get_alert_history adds a fleet dimension Lite's single-store tool lacks: an optional
-/// <c>server_name</c> — omit it for the whole fleet (the viewer's all-servers Alert History default, with each
-/// row carrying its server), or name a server to scope to it. get_alert_settings reports the single global
-/// alert-settings row the service hot-swaps in (the viewer's Settings-window desired state); SMTP/webhook
-/// delivery credentials are managed separately and are not exposed here (the least-privilege mcp role cannot
-/// read the secret columns anyway) — configure them in the standalone PerformanceMonitor Darling Viewer app's
-/// Settings window (Notifications section), pointed at this store's connection string. The Viewer's Postgres
-/// connection is not hardcoded to localhost, so it can configure a remote headless box exactly as well as a
-/// local one.</para>
-///
-/// <para><b>Writes route through the EXISTING authority, never a parallel copy.</b> update_alert_settings is a
-/// PARTIAL update of the single <c>config_alert_settings</c> row (id=1) — the caller reads via get_alert_settings,
-/// changes fields, and sends only those back in the SAME nested shape; every provided field is validated against
-/// the SAME ranges/enums the Viewer's Settings window enforces (SettingsWindow.BuildAlertRowFromControls) BEFORE
-/// any write, and only the provided columns are written by a targeted parameterized UPDATE. The write self-bumps
-/// <c>config_service.config_version</c> via the existing config-table trigger, so the running service hot-reloads
-/// within one sweep (the tool never writes <c>config_version</c> itself). SMTP/webhook credential columns are out
-/// of scope — the mcp role cannot read or write them. create_mute_rule / update_mute_rule / delete_mute_rule /
-/// set_mute_rule_enabled reuse the SAME <see cref="PgMuteRuleStore"/> get_mute_rules reads through, generating
-/// the rule id the same way the Viewer's mute-create path does (a fresh GUID on a new
-/// <see cref="MuteRule"/>). set_mute_rule_enabled is the headless twin of the Viewer's mute-rule checkbox: it
-/// writes <c>enabled</c> and nothing else, so a rule can leave force and return without losing the id, the
-/// reason or the creation date the Stale Mute Rules self-alert (#3306) ages it from. update_mute_rule is the
-/// headless twin of the Viewer's Edit dialog on the same terms: a PARTIAL edit merged onto the stored rule and
-/// written through the store's own <see cref="IMuteRuleStore.UpdateAsync"/>, whose SET list does not name
-/// <c>created_at_utc</c> — so no edit, however sweeping, can reset the clock #3306 ages the rule from, which
-/// delete-and-re-create does on every field the enable flag cannot express.</para>
-///
-/// <para><b>Security.</b> These write tools connect (like every MCP tool) as the least-privilege <c>mcp</c> role,
-/// granted (see <see cref="DarlingManagedRoles"/>) INSERT/UPDATE/DELETE on <c>config.config_mute_rules</c>, UPDATE
-/// on the singleton <c>config.config_alert_settings</c>, and the beacon columns of <c>config.config_service</c>
-/// (so the settings write's self-bump trigger can fire) — and nothing else, so a token-holder can tune alerting
-/// but still cannot reach the <c>config_command</c> service-credential pivot or the carved secret columns.</para>
+/// The alerts MCP tools: get_alert_history, get_alert_settings, get_mute_rules, and the alert-tuning writes update_alert_settings,
+/// create_mute_rule, update_mute_rule, delete_mute_rule and set_mute_rule_enabled, served over Darling's Postgres store. The reads
+/// share Lite's names, and the writes are Darling-only (the central alert store the fleet shares). The reads are stored reads of
+/// <c>config_alert_log</c> and <c>config_alert_settings</c> through <see cref="DarlingAlertReader"/>, and get_mute_rules reads through
+/// the <see cref="PgMuteRuleStore"/> the delivery paths honor.
+/// <para>get_alert_history takes an optional <c>server_name</c>: omit it for the whole fleet, each row carrying its server.
+/// get_alert_settings reports the single global settings row the service hot-swaps in. SMTP and webhook credentials are not exposed
+/// (the mcp role cannot read the secret columns), and are configured in the Viewer's Settings window.</para>
+/// <para>update_alert_settings is a partial update of the <c>config_alert_settings</c> row (id=1). The caller reads via
+/// get_alert_settings and sends changed fields back in the same nested shape. Each is validated against the ranges the Viewer's
+/// Settings window enforces (SettingsWindow.BuildAlertRowFromControls) before any write, and only the provided columns are written.
+/// The existing config-table trigger bumps <c>config_service.config_version</c>, so the service hot-reloads within one sweep.
+/// The mute rule tools reuse the <see cref="PgMuteRuleStore"/> that get_mute_rules reads through.
+/// set_mute_rule_enabled writes <c>enabled</c> alone, so a rule keeps the id, reason and creation date the Stale Mute Rules
+/// self-alert (#3306) ages it from. update_mute_rule is a partial edit merged onto the stored rule and written through
+/// <see cref="IMuteRuleStore.UpdateAsync"/>, whose SET list does not name <c>created_at_utc</c>, so no edit resets that clock.</para>
+/// <para>These tools connect as the least-privilege <c>mcp</c> role (<see cref="DarlingManagedRoles"/>): INSERT, UPDATE and DELETE on
+/// <c>config.config_mute_rules</c>, UPDATE on <c>config.config_alert_settings</c>, and the beacon columns of <c>config.config_service</c>
+/// so the self-bump trigger can fire. A token-holder cannot reach the <c>config_command</c> credential pivot or the secret columns.</para>
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpAlertTools
@@ -105,8 +80,8 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>
     /// get_alert_history under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest rows that fit it, the web viewer's
-    /// <c>/api/read</c> mirror passes null with <paramref name="full_text"/> and keeps its page exactly.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest rows that fit, and the web viewer's <c>/api/read</c> mirror
+    /// passes null with <paramref name="full_text"/> and keeps its page.
     /// </summary>
     internal static async Task<string> GetAlertHistory(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, bool include_dismissed,
@@ -342,15 +317,11 @@ public sealed partial class DarlingMcpAlertTools
     };
 
     /// <summary>
-    /// ONE alert's advice, for the web Alert History page's first expand of an Analysis row (#5241). Keyed by the
-    /// page's own row identity (<paramref name="server_id"/>, <paramref name="metric_name"/>,
-    /// <paramref name="alert_time"/>, an ISO-8601 instant as <c>get_alert_history</c> spells it), because the log has
-    /// no surrogate key. Answers <c>{"details": [...]}</c>: the items <see cref="ProjectDetails"/> builds, or an
-    /// empty array for no matching row, a context with no advice, or a key that does not parse (an empty answer, not
-    /// an error: the page falls back to the row's <c>detail_text</c>).
-    /// <para>Deliberately <b>not</b> a <c>[McpServerTool]</c>: it is registered in the web <c>/api/read</c> catalog
-    /// only, so tools/list, the tool budget and every MCP answer are unchanged, and the page asks for one row's
-    /// advice when an operator opens it rather than for the whole page's on every poll.</para>
+    /// One alert's advice, for the web Alert History page's first expand of an Analysis row (#5241). Keyed by the page's row identity
+    /// (<paramref name="server_id"/>, <paramref name="metric_name"/>, <paramref name="alert_time"/> as an ISO-8601 instant, as
+    /// <c>get_alert_history</c> spells it), because the log has no surrogate key. Answers <c>{"details": [...]}</c> from
+    /// <see cref="ProjectDetails"/>, or an empty array for no row, no advice or an unparseable key (the page falls back to <c>detail_text</c>).
+    /// <para>Not a <c>[McpServerTool]</c>: it is in the web <c>/api/read</c> catalog only, so tools/list and the tool budget are unchanged.</para>
     /// </summary>
     internal static async Task<string> GetAlertDetails(
         NpgsqlDataSource postgres,
@@ -393,15 +364,11 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The advice items of a stored alert context (#5241), or null when the context holds no advice. The items come
-    /// from <see cref="AlertContextSerializer.TryDeserialize"/>, the read the desktop's Alert Detail window uses, so
-    /// the two surfaces cannot disagree about what a context holds.
-    /// <para>A context with no <see cref="AlertDetailItem.Body"/> anywhere (every engine alert) adds nothing
-    /// the row's <c>detail_text</c> does not already say — <see cref="AlertDetailText.Flatten"/> writes exactly
-    /// its headings and fields — so it yields none.</para>
-    /// <para><b>Never <see cref="AlertDetailItem.Remediation"/>.</b> That is the typed payload the desktop's Apply
-    /// button drives; the web is advise-only (analysis-findings.js), so it is not read into the projection at
-    /// all.</para>
+    /// The advice items of a stored alert context (#5241), or null when it holds none. Read through
+    /// <see cref="AlertContextSerializer.TryDeserialize"/> as the desktop's Alert Detail window does, so the two cannot disagree.
+    /// <para>A context with no <see cref="AlertDetailItem.Body"/> (every engine alert) adds nothing the row's <c>detail_text</c>
+    /// does not say, so it yields none.</para>
+    /// <para>Never <see cref="AlertDetailItem.Remediation"/>: it drives the desktop's Apply button, and the web is advise-only.</para>
     /// </summary>
     internal static JsonArray? ProjectDetails(string? contextJson)
     {
@@ -486,41 +453,28 @@ public sealed partial class DarlingMcpAlertTools
         + "its get_alert_history row as routing / routing_reason.";
 
     /// <summary>
-    /// The wire-side deprecation note for <c>poison_wait.threshold_ms</c> (#3653): emitted beside the value by
-    /// <see cref="BuildAlertSettingsPayload"/>, returned under <c>warnings</c> by <c>update_alert_settings</c>
-    /// when a caller sets the value, and pinned word-for-word on both by <c>DarlingMcpAlertToolsTests</c>. One
-    /// constant so the two surfaces cannot say different things about the same retired knob. Lite's
-    /// <c>McpAlertTools</c> carries the same text by hand (Lite.Tests cannot reference this assembly) and its
-    /// test reads this declaration to hold the two equal.
+    /// The deprecation note for <c>poison_wait.threshold_ms</c> (#3653), emitted by <see cref="BuildAlertSettingsPayload"/> and returned
+    /// under <c>warnings</c> by <c>update_alert_settings</c>, and pinned by <c>DarlingMcpAlertToolsTests</c>. Lite's <c>McpAlertTools</c>
+    /// carries the same text by hand (Lite.Tests cannot reference this assembly), and its test reads this declaration.
     /// </summary>
     internal const string PoisonWaitThresholdMsNote =
         "no longer used: the alert grades accumulated wait over a ten-minute window, and this value is stored and reported but not consulted";
 
-    /// <summary>The #3712 route knob resolved for the read surface: the row's store half (raw, off
-    /// <see cref="DarlingAlertReader.AlertSettingsReadRow.AnalysisUncorroboratedRoute"/>) beside the file half
-    /// this process published (<see cref="DarlingFileLevelAlertSettings.UncorroboratedRoute"/>), through the ONE
-    /// resolver the engine seam uses, so <c>get_alert_settings</c> and <c>DarlingAlertSettings</c> cannot read one
-    /// row two ways. The publish is the file value's only route into a static tool over the store; where nothing
-    /// has published (a harness) the file half is null and the resolution says <c>default</c>, which is what
-    /// such a process would apply.</summary>
+    /// <summary>The #3712 route knob for the read surface: the row's store half
+    /// (<see cref="DarlingAlertReader.AlertSettingsReadRow.AnalysisUncorroboratedRoute"/>) beside the file half
+    /// (<see cref="DarlingFileLevelAlertSettings.UncorroboratedRoute"/>), through the resolver the engine seam uses, so
+    /// <c>get_alert_settings</c> and <c>DarlingAlertSettings</c> cannot read one row two ways. Where nothing has published
+    /// (a harness) the file half is null and the resolution says <c>default</c>.</summary>
     private static UncorroboratedRouteResolution UncorroboratedRoute(DarlingAlertReader.AlertSettingsReadRow s) =>
         DarlingAlertSettings.ResolveUncorroboratedRoute(s.AnalysisUncorroboratedRoute, DarlingFileLevelAlertSettings.UncorroboratedRoute);
 
-    /// <summary>The nested JSON shape get_alert_settings returns AND update_alert_settings echoes back — the same
-    /// field names update_alert_settings accepts on the way in, so a read → modify → write round-trips.
-    ///
-    /// <para>That last clause is an INVARIANT, not a habit: #2417 found it broken in both directions at once
-    /// (six columns read and emitted to nobody, one key emitted the writer refused). It is now asserted as a
-    /// set equality between this payload's keys and the columns <c>AlertSettingsSelectSql</c> reads —
-    /// <c>EveryColumnRead_IsEmittedByThePayload_AndAcceptedByTheWriter</c>. Adding a key here without the
-    /// matching arm in <see cref="BuildAlertSettingsUpdate"/> (or the reverse) fails that test rather than
-    /// shipping.</para>
-    ///
-    /// <para>That set equality is held PER TABLE (#3314). Every key here but one maps to a
-    /// <c>config_alert_settings</c> column; <c>delivery.cooldown_minutes</c> maps to
-    /// <c>config_notification.email_cooldown_minutes</c>, so it is passed in separately rather than read off
-    /// <paramref name="s"/> — a single set equality across both planes would compare a union against one
-    /// table's SELECT list and be satisfiable by drift on either side.</para></summary>
+    /// <summary>The nested JSON shape get_alert_settings returns and update_alert_settings echoes back, with the field names
+    /// update_alert_settings accepts, so a read, modify, write round-trips.
+    /// <para>#2417 found that broken in both directions. It is now asserted as set equality between this payload's keys and the columns
+    /// <c>AlertSettingsSelectSql</c> reads (<c>EveryColumnRead_IsEmittedByThePayload_AndAcceptedByTheWriter</c>), so a key here without
+    /// the matching arm in <see cref="BuildAlertSettingsUpdate"/> fails that test.</para>
+    /// <para>The equality is held per table (#3314): <c>delivery.cooldown_minutes</c> maps to <c>config_notification.email_cooldown_minutes</c>,
+    /// so it is passed in separately and not read off <paramref name="s"/>.</para></summary>
     private static object BuildAlertSettingsPayload(
         DarlingAlertReader.AlertSettingsReadRow s, DarlingAlertReader.DeliveryRead delivery) => new
     {
@@ -1117,8 +1071,8 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>
     /// The undo of delete_notification_route (#6403): the create_notification_route call carrying the deleted route's match, scope,
-    /// enabled flag, resolution override, fallback and recipients. A webhook URL or key is sealed and was never readable, so it is not
-    /// in the arguments; the answer says so and the caller passes them again. The route comes back under a new route_id.
+    /// enabled flag, resolution override, fallback and recipients. A webhook URL or key was sealed and never readable, so the answer says
+    /// to pass them again. The route comes back under a new route_id.
     /// </summary>
     private static object RouteRecreateUndo(PgNotificationRouteStore.RouteSummary route)
     {
@@ -1231,16 +1185,13 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The refusal for an agent route (#5632 Phase A): a route whose agent_level is 1 or more decides which alerts open
-    /// investigations, and the agent tools are served over this same listener, so it is changed only by a person in the
-    /// Viewer's Settings window or the web dashboard's admin notification routes page. Null for any other route,
-    /// including agent_level 0: that is the route's explicit Off (null inherits, 0 is off, 1 investigates), so it opens
-    /// no investigation. It can be turned on over MCP; turning it off or deleting it is <see cref="OffRouteRefusal"/>'s (#6281).
-    /// <para>#6542 part 2 (MCP is full admin): an operator-class caller (<paramref name="operatorActor"/>: a named operator token, or the legacy token
-    /// with writes) passes, so update_notification_route changes every field of an agent route: match, scope, enabled flag, send_resolutions,
-    /// fallback, destinations and agent fields. The store functions take the same actor and refuse any other. set_notification_route_enabled and
-    /// set_notification_route_fallback hand an operator's change to an agent route to update_notification_route. delete_notification_route
-    /// still refuses an agent route for every caller.</para>
+    /// The refusal for an agent route (#5632): a route whose agent_level is 1 or more decides which alerts open investigations, and the
+    /// agent tools are served over this same listener, so only a person changes it in the Viewer or on the web dashboard.
+    /// Null for any other route, including agent_level 0 (the explicit Off). Turning it off or deleting it is <see cref="OffRouteRefusal"/>'s (#6281).
+    /// <para>#6542: an operator-class caller (<paramref name="operatorActor"/>: a named operator token, or the legacy token with writes)
+    /// passes, so update_notification_route changes every field of an agent route. The store functions take the same actor.
+    /// set_notification_route_enabled and set_notification_route_fallback hand an operator's change to update_notification_route.
+    /// delete_notification_route still refuses an agent route for every caller.</para>
     /// </summary>
     internal static string? AgentRouteRefusal(PgNotificationRouteStore.RouteSummary route, string tool, string? operatorActor = null) =>
         route.AgentLevel is null or < 1 || operatorActor is not null
@@ -1265,10 +1216,9 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The refusal for turning off or deleting a route with an explicit Off setting (agent_level 0, #6281). An Off route keeps
-    /// servers away from a broader agent route, so removing it from force widens what the agent route covers; a person does that
-    /// in the Viewer or on the web dashboard. Turning an Off route on, and its other settings, stay open over MCP. Null for a
-    /// route with no agent setting, and for an agent route (<see cref="AgentRouteRefusal"/> answers those first).
+    /// The refusal for turning off or deleting a route with an explicit Off setting (agent_level 0, #6281). An Off route keeps servers
+    /// away from a broader agent route, so removing it from force widens what the agent route covers. Turning it on stays open over MCP.
+    /// Null for a route with no agent setting and for an agent route (<see cref="AgentRouteRefusal"/> answers those first).
     /// </summary>
     internal static string? OffRouteRefusal(PgNotificationRouteStore.RouteSummary route, string tool) =>
         route.AgentLevel is 0
@@ -1278,23 +1228,20 @@ public sealed partial class DarlingMcpAlertTools
             : null;
 
     /// <summary>
-    /// The tighten-only rule for action approval over MCP (#7109; Erik, 2026-11-01: MCP can turn approval on but never off). It extends
-    /// <see cref="OffRouteRefusal"/>'s rule: that one keeps an Off route from being removed from force, because that widens an agent route,
-    /// and this one keeps an alert from moving from a route whose Level 3 actions wait for a person to one whose actions do not.
+    /// The tighten-only rule for action approval over MCP (#7109): MCP can turn approval on but never off. It extends
+    /// <see cref="OffRouteRefusal"/>'s rule, and keeps an alert from moving off a route whose Level 3 actions wait for a person.
     /// <list type="bullet">
     /// <item><c>action_approval</c> goes only to required, and <c>approval_single_person</c> only to false.</item>
-    /// <item>A Level 3 route with approval required cannot be disabled, put back to Inherit (null passes the metric on to a less specific route),
-    /// or have its match, scope or severities changed. Each of those lets an alert fall through to a route with approval off. Its level can
-    /// still go down to 0, 1 or 2.</item>
-    /// <item>A route with approval off cannot be raised to Level 3 (unless the same call sets required), and at Level 3 it cannot be enabled or
-    /// have its match, scope or severities changed. Each of those lets it take a metric from a route with approval required.</item>
-    /// <item>While another enabled route is at Level 3 with approval off (<paramref name="levelThreeOff"/>), a route with any agent level cannot be
-    /// disabled, put back to Inherit, or have its match, scope or severities changed. Each of those can move a metric off this route and onto
-    /// that one, whose actions run with no proposal. Without this, a Level 3 route with approval required is first lowered to Level 2 (allowed)
-    /// and then disabled or reshaped by a second call, which the rule above no longer sees.</item>
+    /// <item>A Level 3 route with approval required cannot be disabled, put back to Inherit, or have its match, scope or severities
+    /// changed, because an alert could fall through to a route with approval off. Its level can still go down to 0, 1 or 2.</item>
+    /// <item>A route with approval off cannot be raised to Level 3 (unless the same call sets required), and at Level 3 it cannot be enabled
+    /// or have its match, scope or severities changed, because it could take a metric from a route with approval required.</item>
+    /// <item>While another enabled route is at Level 3 with approval off (<paramref name="levelThreeOff"/>), a route with any agent level
+    /// cannot be disabled, put back to Inherit, or reshaped, because a metric could move onto that route, whose actions run with no
+    /// proposal. Otherwise a Level 3 route is lowered to Level 2 (allowed) and then reshaped by a second call.</item>
     /// </list>
-    /// Checked on the stored row, before anything is written. Only an operator token reaches a Level 3 route over MCP (<see cref="AgentRouteRefusal"/>
-    /// and the store function refuse every other caller), so this runs on the operator path. Null when the change may go on.
+    /// Checked on the stored row before anything is written. Only an operator token reaches a Level 3 route over MCP
+    /// (<see cref="AgentRouteRefusal"/> and the store function refuse the rest). Null when the change may go on.
     /// </summary>
     internal static string? ApprovalRouteRefusal(
         PgNotificationRouteStore.RouteSummary route, DarlingMcpAlertTools.RouteAgentRequest agent, IReadOnlyCollection<string> columns, bool enabledNow, string tool,
@@ -1890,9 +1837,8 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// create_mute_rule's body over the <see cref="IMuteRuleStore"/> seam, so the path the MCP tool runs can be
-    /// exercised without a database exactly as <see cref="CreateMuteRuleCore"/> is (#4734). The tool above is a
-    /// one-line hand-off to this with the Postgres-backed store.
+    /// create_mute_rule's body over the <see cref="IMuteRuleStore"/> seam, so the MCP tool's path runs without a database as
+    /// <see cref="CreateMuteRuleCore"/> does (#4734). The tool is a one-line hand-off to this with the Postgres-backed store.
     /// </summary>
     internal static async Task<string> CreateMuteRuleOver(
         IMuteRuleStore store,
@@ -2084,29 +2030,17 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The web dashboard's create half (#3450) over the <see cref="IMuteRuleStore"/> seam — create_mute_rule's
-    /// semantics with the fields arriving as ONE JSON object (the web request body) instead of MCP's discrete
-    /// parameters. The body is parsed by <see cref="BuildMuteRuleUpdate"/> — the SAME whitelist-and-first-error
-    /// authority the update verb runs — so the two surfaces cannot disagree about a field name, a bad expiry, or
-    /// which keys are refused (<c>id</c> / <c>created_at_utc</c> / <c>enabled</c> / <c>summary</c> get the same
-    /// pointed messages here; a new rule is born enabled, and the flag verb owns the flag afterwards). Two
-    /// consequences of that sharing are deliberate rather than incidental: a BLANK string is refused (the MCP
-    /// create folds whitespace to null because omission is available there; on a JSON body <c>""</c> is far more
-    /// likely a mistake than a value), and an explicit JSON null is accepted as the no-op it is (every field
-    /// starts null). An EMPTY object is legal, exactly as a create_mute_rule call with no arguments is — a rule
-    /// with no constraining fields mutes EVERY alert, and that warning belongs on the surface's description, not
-    /// in a refusal its MCP twin does not make.
-    ///
-    /// <para><b>Safe to repeat (#4734).</b> The insert goes through <see cref="InsertUnlessDuplicateAsync"/>, the
-    /// one the MCP tool runs too: a body that repeats an enabled, unexpired rule's seven scope and pattern fields and
-    /// expiry answers <c>already_exists</c> with that rule and writes nothing. The web route maps that word to HTTP
-    /// 409 (<see cref="DarlingWebEndpoints.MuteRuleEnvelopeStatus"/>), its status for a conflict.</para>
-    ///
-    /// <para>The new rule is born ENABLED with a fresh GUID id and <c>created_at_utc</c> = now — the same
-    /// <see cref="MuteRule"/> initializer defaults the Viewer's dialog and the MCP tool rely on. The reported
-    /// rule is <b>re-read from the store after the insert</b>, the discipline every mute verb follows: the
-    /// <c>created_at_utc</c> on the wire — the #3306 clock — is the value the store HOLDS, not a restatement of
-    /// the value this method computed, which is the only form in which the two can disagree and be seen to.</para>
+    /// The web dashboard's create half (#3450) over the <see cref="IMuteRuleStore"/> seam: create_mute_rule's semantics with the fields
+    /// as ONE JSON object. The body is parsed by <see cref="BuildMuteRuleUpdate"/>, the update verb's whitelist-and-first-error
+    /// authority, so the two cannot disagree about a field name, a bad expiry or the refused keys (<c>id</c>, <c>created_at_utc</c>,
+    /// <c>enabled</c>, <c>summary</c>). A blank string is refused (on a JSON body <c>""</c> is more likely a mistake), and an explicit
+    /// JSON null is accepted as a no-op. An empty object is legal, as for the MCP tool: a rule with no constraining fields mutes every
+    /// alert, and that warning belongs on the surface's description.
+    /// <para>Safe to repeat (#4734): <see cref="InsertUnlessDuplicateAsync"/> answers <c>already_exists</c> and writes nothing for a body
+    /// that repeats an enabled, unexpired rule's seven scope and pattern fields and expiry. The web route maps that to HTTP 409
+    /// (<see cref="DarlingWebEndpoints.MuteRuleEnvelopeStatus"/>).</para>
+    /// <para>The new rule is born enabled with a fresh GUID id and <c>created_at_utc</c> = now. The reported rule is re-read from
+    /// the store after the insert, so <c>created_at_utc</c> (the #3306 clock) is the value the store holds.</para>
     /// </summary>
     internal static async Task<string> CreateMuteRuleCore(IMuteRuleStore store, string fieldsJson,
         Func<int, Task<string?>>? serverNameLookup = null)
@@ -2226,10 +2160,8 @@ public sealed partial class DarlingMcpAlertTools
             : DeleteMuteRuleCore(new PgMuteRuleStore(postgres), rule_id);
 
     /// <summary>
-    /// delete_mute_rule's body over the <see cref="IMuteRuleStore"/> seam <see cref="PgMuteRuleStore"/>
-    /// implements — hoisted verbatim (#3450) so the web dashboard's DELETE endpoint runs the SAME decisions on
-    /// its own pool, exactly as the enable and update verbs already share theirs. The existence check runs
-    /// through the SAME store read get_mute_rules uses, so 'deleted' vs 'not_found' is honest
+    /// delete_mute_rule's body over the <see cref="IMuteRuleStore"/> seam (#3450), so the web dashboard's DELETE endpoint runs the same
+    /// decisions on its own pool. The existence check uses the read get_mute_rules uses, so 'deleted' vs 'not_found' is honest
     /// (<see cref="IMuteRuleStore.DeleteAsync"/> is a bare DELETE that reports no row count).
     /// </summary>
     internal static async Task<string> DeleteMuteRuleCore(IMuteRuleStore store, string ruleId)
@@ -2285,9 +2217,8 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// purge_expired_mute_rules' body over the <see cref="IMuteRuleStore"/> seam (#6399). The rules to delete come from
-    /// <see cref="MuteRulePurge.SelectExpired"/> and the delete is the store's own (<see cref="MuteRulePurge.DeleteByIdSql"/>), the
-    /// same pair the Viewer's Purge Expired runs, so this is not a second copy of either.
+    /// purge_expired_mute_rules' body over the <see cref="IMuteRuleStore"/> seam (#6399), with the Viewer's Purge Expired selection
+    /// (<see cref="MuteRulePurge.SelectExpired"/>) and delete (<see cref="MuteRulePurge.DeleteByIdSql"/>).
     /// </summary>
     internal static async Task<string> PurgeExpiredMuteRulesCore(IMuteRuleStore store, DateTime nowUtc)
     {
@@ -2355,26 +2286,13 @@ public sealed partial class DarlingMcpAlertTools
             : SetMuteRuleEnabledCore(new PgMuteRuleStore(postgres), rule_id, enabled);
 
     /// <summary>
-    /// set_mute_rule_enabled's body over the <see cref="IMuteRuleStore"/> seam
-    /// <see cref="PgMuteRuleStore"/> implements, so the tool's decisions are reachable without a store.
-    ///
-    /// <para><b>The flag is the only field written.</b> It goes through
-    /// <see cref="IMuteRuleStore.SetEnabledAsync"/> — a narrow UPDATE of <c>enabled</c> alone.
-    /// <c>created_at_utc</c> is when the rule was AUTHORED, and the Stale Mute Rules self-alert (#3306) ages
-    /// a rule from it, so a rule taken out of force and put back is reported on the age it actually has. A
-    /// path that rebuilt the row on the way through would hand a disable/re-enable cycle the same week of
-    /// invisibility a delete-and-re-create buys — more cheaply, keeping the id, and with nothing changing
-    /// for a reader to notice.</para>
-    ///
-    /// <para><b>The reported rule is re-read from the store AFTER the write</b>, not the one this method
-    /// already held. <c>created_at_utc</c> on the wire is therefore the stored value rather than a
-    /// restatement of a value read before the write, which is the only form in which the caller's copy can
-    /// disagree with the store's and be seen to.</para>
-    ///
-    /// <para><b>Setting the flag to the value it already holds writes nothing</b> and reports
-    /// <c>unchanged</c>: the call is safe to retry, and a caller can tell a change it made from a state it
-    /// found. The existence read that decides <c>not_found</c> is what carries the current flag, so this
-    /// costs no extra round trip.</para>
+    /// set_mute_rule_enabled's body over the <see cref="IMuteRuleStore"/> seam, so the tool's decisions run without a store.
+    /// <para>The flag is the only field written, through <see cref="IMuteRuleStore.SetEnabledAsync"/> (a narrow UPDATE of <c>enabled</c>).
+    /// <c>created_at_utc</c> is when the rule was authored and the Stale Mute Rules self-alert (#3306) ages it from there, so a
+    /// disable and re-enable must not reset it.</para>
+    /// <para>The reported rule is re-read from the store after the write, so <c>created_at_utc</c> is the stored value.</para>
+    /// <para>Setting the flag to the value it holds writes nothing and reports <c>unchanged</c>, so a retry is safe. The existence read
+    /// that decides <c>not_found</c> carries the current flag.</para>
     /// </summary>
     internal static async Task<string> SetMuteRuleEnabledCore(IMuteRuleStore store, string ruleId, bool enabled)
     {
@@ -2489,34 +2407,16 @@ public sealed partial class DarlingMcpAlertTools
             : UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id));
 
     /// <summary>
-    /// update_mute_rule's body over the <see cref="IMuteRuleStore"/> seam <see cref="PgMuteRuleStore"/>
-    /// implements, so the tool's decisions are reachable without a store.
-    ///
-    /// <para><b>The partial update is a merge onto the STORED rule, written through the store's own
-    /// <see cref="IMuteRuleStore.UpdateAsync"/>.</b> That statement is a full-row write of every editable
-    /// column — the same shape the Viewer's Edit dialog saves through — so a field the caller did not send is
-    /// restated at the value just read, and an explicit null is a VALUE (every editable column is nullable;
-    /// the dialog clears one by blanking it). Following the store's own semantics is what makes clearing
-    /// expressible at all: without it, removing an expires_at — making a rule permanent again — would need the
-    /// delete-and-re-create this verb exists to end.</para>
-    ///
-    /// <para><b><c>created_at_utc</c> is structurally out of reach.</b> UpdateAsync's SET list does not name
-    /// it (pinned by <c>TheShippedMuteRuleUpdates_NeverSetTheCreationDate</c>), so no edit resets the clock
-    /// the Stale Mute Rules self-alert (#3306) ages a rule from. That preservation is the verb's reason to
-    /// exist: every field edit used to require delete/recreate, and a rule re-created on every edit never
-    /// becomes stale and is never reported.</para>
-    ///
-    /// <para><b><c>enabled</c> is carried, never edited.</b> The merged row restates the flag it read —
-    /// UpdateAsync writes the whole editable row, so a concurrent set_mute_rule_enabled landing between this
-    /// read and this write is overwritten, the same window the Viewer's Edit dialog has always had. Refusing
-    /// the field here keeps flag changes on the narrow verb, whose UPDATE touches <c>enabled</c> alone.</para>
-    ///
-    /// <para><b>An edit that changes nothing writes nothing</b> and reports <c>unchanged</c> — a retry is
-    /// safe, and a caller can tell a change it made from a state it found. The comparison is ORDINAL: a
-    /// case-only edit IS an edit (the stored text changes, even though matching is case-insensitive), so the
-    /// caller's spelling is honored rather than second-guessed. And <b>the reported rule is re-read from the
-    /// store AFTER the write</b>; a rule deleted in that window reports the absence, naming the write that
-    /// landed, rather than folding the race into a failure.</para>
+    /// update_mute_rule's body over the <see cref="IMuteRuleStore"/> seam, so the tool's decisions run without a store.
+    /// <para>The partial update is a merge onto the stored rule, written through <see cref="IMuteRuleStore.UpdateAsync"/>, a full-row
+    /// write of every editable column as the Viewer's Edit dialog saves. A field the caller did not send is restated at the value just read,
+    /// and an explicit null is a value (the dialog clears one by blanking it), so removing an expires_at needs no delete and re-create.</para>
+    /// <para><c>created_at_utc</c> is out of reach: UpdateAsync's SET list does not name it (pinned by
+    /// <c>TheShippedMuteRuleUpdates_NeverSetTheCreationDate</c>), so no edit resets the #3306 clock.</para>
+    /// <para><c>enabled</c> is carried, never edited. A concurrent set_mute_rule_enabled landing between the read and the write is
+    /// overwritten, as in the Edit dialog. Flag changes stay on the narrow verb.</para>
+    /// <para>An edit that changes nothing writes nothing and reports <c>unchanged</c>. The comparison is ordinal, so a case-only edit
+    /// is an edit. The reported rule is re-read after the write, and a rule deleted in that window reports the absence.</para>
     /// </summary>
     internal static async Task<string> UpdateMuteRuleCore(IMuteRuleStore store, string ruleId, string changesJson,
         Func<int, Task<string?>>? serverNameLookup = null)
@@ -2642,10 +2542,10 @@ public sealed partial class DarlingMcpAlertTools
     private sealed record MuteRuleFieldChange(string Field, Action<MuteRule> Apply);
 
     /// <summary>
-    /// The fields an update_alert_settings call sent, as the settings held them BEFORE it (#6403), in the nested shape
-    /// get_alert_settings returns, so the object is the whole of what the undo sends. A field with no place in the read shape is left
-    /// out. The uncorroborated route reads as the store's own value only when the store decided it: when the file or the default
-    /// did, the previous is null, which clears the store column again so the file governs as before.
+    /// The fields an update_alert_settings call sent, as the settings held them before it (#6403), in the nested shape get_alert_settings
+    /// returns, so the object is the whole of what the undo sends. A field with no place in the read shape is left out. The uncorroborated
+    /// route reads as the store's value only when the store decided it. Otherwise the previous is null, which clears the store column so
+    /// the file governs as before.
     /// </summary>
     private static JsonObject AlertSettingsPreviousFields(JsonNode? beforePayload, IEnumerable<UpdateTarget> updates)
     {
@@ -2755,9 +2655,8 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The mute rule an <c>update_mute_rule</c> body would leave stored: <paramref name="before"/> cloned with the body's
-    /// changes applied, through the same parser the tool runs (#5915). Null with an <paramref name="error"/> when the body
-    /// is invalid. The Level 2 kind rule reads the after image from this, so it cannot disagree with the write.
+    /// The mute rule an <c>update_mute_rule</c> body would leave stored: <paramref name="before"/> cloned with the body's changes
+    /// applied, through the tool's own parser (#5915). Null with an <paramref name="error"/> when the body is invalid.
     /// </summary>
     internal static MuteRule? MuteRuleAfterUpdate(MuteRule before, JsonObject body, out string? error)
     {
@@ -2772,21 +2671,14 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// Parses a PARTIAL mute-rule update — the per-rule JSON shape get_mute_rules RETURNS, carrying only the
-    /// fields to change — into appliers over a <see cref="MuteRule"/> clone. Returns a non-null error — and
-    /// the caller writes nothing — on the FIRST bad field, mirroring <see cref="BuildAlertSettingsUpdate"/>'s
-    /// whitelist-and-first-error discipline.
-    ///
-    /// <para>An explicit JSON null is the ONE spelling of "clear". A blank string is refused rather than
-    /// treated as a second one: create_mute_rule folds whitespace to null because omission is available
-    /// there, but on a partial update "" is far more likely a caller who meant to clear (or meant nothing)
-    /// than a value, and two spellings of clear would make one of them always accidental.</para>
-    ///
-    /// <para>The four read-payload keys that are NOT editable each get a pointed refusal rather than the
-    /// generic unknown-field text, because feeding a get_mute_rules row back with edits is the natural
-    /// mistake: <c>id</c> is the rule's identity, <c>created_at_utc</c> is the #3306 clock this verb exists
-    /// to preserve, <c>enabled</c> belongs to set_mute_rule_enabled, and <c>summary</c> is derived, not
-    /// stored.</para>
+    /// Parses a partial mute-rule update (the per-rule JSON shape get_mute_rules returns, carrying only the fields to change) into appliers
+    /// over a <see cref="MuteRule"/> clone. Returns a non-null error and writes nothing on the first bad field, as
+    /// <see cref="BuildAlertSettingsUpdate"/> does.
+    /// <para>An explicit JSON null is the one spelling of "clear". A blank string is refused: on a partial update "" more likely means
+    /// nothing, and two spellings of clear would make one accidental.</para>
+    /// <para>The four read-payload keys that are not editable get a pointed refusal, because feeding a get_mute_rules row back with edits is
+    /// the natural mistake: <c>id</c> is the identity, <c>created_at_utc</c> is the #3306 clock, <c>enabled</c> belongs to
+    /// set_mute_rule_enabled, and <c>summary</c> is derived.</para>
     /// </summary>
     private static (List<MuteRuleFieldChange> Changes, string? Error) BuildMuteRuleUpdate(JsonObject body)
     {
@@ -3111,21 +3003,17 @@ public sealed partial class DarlingMcpAlertTools
             .FirstOrDefault(r => r is not null && string.Equals(r.Id, ruleId, StringComparison.Ordinal));
 
     /// <summary>
-    /// Serializes the check-then-insert of <see cref="InsertUnlessDuplicateAsync"/> within this process, so a client
-    /// retry that arrives while the first call is still in flight (the usual reason for a retry: the first answer
-    /// was slow) sees that call's rule instead of racing it. It does not reach a second process writing the same
-    /// table; the check is a guard against a repeated call, not a uniqueness constraint.
+    /// Serializes the check-then-insert of <see cref="InsertUnlessDuplicateAsync"/> within this process, so a client retry that arrives
+    /// while the first call is in flight sees that call's rule. It does not reach a second process writing the same table: the check
+    /// guards a repeated call and is not a uniqueness constraint.
     /// </summary>
     private static readonly SemaphoreSlim s_createGate = new(1, 1);
 
     /// <summary>
-    /// The one insert both create paths run — the MCP tool (<see cref="CreateMuteRuleOver"/>) and the web route
-    /// (<see cref="CreateMuteRuleCore"/>) — so neither can create what the other refuses (#4734). A repeated call
-    /// left two identical rules; the sibling write tools are already safe to repeat (custom rules and views answer
-    /// <c>conflict</c>, <c>mute_analysis_finding</c> answers <c>already_muted</c>). Reads the store, and inserts
-    /// <paramref name="rule"/> only when it holds no ENABLED, UNEXPIRED rule with the same seven scope and pattern
-    /// fields and the same expiry (see <see cref="FindDuplicate"/>). Returns that existing rule and inserts nothing
-    /// when it does, or null once it has inserted.
+    /// The one insert both create paths run, the MCP tool (<see cref="CreateMuteRuleOver"/>) and the web route
+    /// (<see cref="CreateMuteRuleCore"/>), so neither can create what the other refuses (#4734). Inserts <paramref name="rule"/> only when
+    /// the store holds no enabled, unexpired rule with the same seven scope and pattern fields and expiry (<see cref="FindDuplicate"/>).
+    /// Returns that existing rule and inserts nothing, or null once it has inserted.
     /// </summary>
     internal static async Task<MuteRule?> InsertUnlessDuplicateAsync(IMuteRuleStore store, MuteRule rule, DateTime? nowUtc = null)
     {
@@ -3155,11 +3043,11 @@ public sealed partial class DarlingMcpAlertTools
     private static readonly AsyncLocal<bool> s_createGateHeld = new();
 
     /// <summary>
-    /// #7414: runs an agent's mute create with <see cref="s_createGate"/> taken BEFORE the write locks the agent switch row. An operator's
-    /// create takes the gate first and its insert then waits on that row (a trigger reads it), so an agent that held the row and then waited
-    /// on the gate would wait on an operator who waits on the agent. PostgreSQL cannot see the gate, so nothing breaks the wait but the
-    /// operator's 10 second timeout. Gate first, row second, on both sides, leaves no cycle. <see cref="InsertUnlessDuplicateAsync"/> skips
-    /// its own wait while this holds the gate.
+    /// #7414: runs an agent's mute create with <see cref="s_createGate"/> taken before the write locks the agent switch row. An operator's
+    /// create takes the gate first and its insert then waits on that row (a trigger reads it), so an agent holding the row and waiting on
+    /// the gate would wait on an operator who waits on the agent. PostgreSQL cannot see the gate, so only the operator's 10 second timeout
+    /// breaks it. Gate first, row second, on both sides, leaves no cycle. <see cref="InsertUnlessDuplicateAsync"/> skips its own wait
+    /// while this holds the gate.
     /// </summary>
     internal static async Task<string> WithCreateGateAsync(Func<Task<string>> body)
     {
@@ -3177,11 +3065,8 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The rule a new <paramref name="candidate"/> would repeat, or null: enabled, not expired as of
-    /// <paramref name="nowUtc"/>, and equal to it on all seven scope and pattern fields plus the expiry. A disabled or
-    /// expired rule is not in force, so it does not stand in for a rule the caller asked to have in force. The
-    /// reason is not part of the identity — it describes the rule, it does not narrow what the rule mutes. With
-    /// several matches (rules that predate this check) the OLDEST answers, so a repeat names the original.
+    /// The rule a new <paramref name="candidate"/> would repeat, or null: enabled, not expired as of <paramref name="nowUtc"/>, and equal
+    /// on all seven scope and pattern fields plus the expiry. The reason is not part of the identity. With several matches the oldest answers.
     /// </summary>
     internal static MuteRule? FindDuplicate(IReadOnlyList<MuteRule> rules, MuteRule candidate, DateTime nowUtc) =>
         rules
@@ -3283,8 +3168,7 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>
     /// The name update_alert_settings reports a written column under (#6455). The delivery cooldown is stored as
-    /// <c>email_cooldown_minutes</c> but called and read as <c>delivery.cooldown_minutes</c>, so the answer uses that name, whichever
-    /// of the two the caller sent. Every other column keeps its bare name.
+    /// <c>email_cooldown_minutes</c> but read as <c>delivery.cooldown_minutes</c>, so the answer uses that name. Other columns keep their own.
     /// </summary>
     internal static string UpdatedFieldName(string column) =>
         column == DeliveryCooldownColumn ? "delivery.cooldown_minutes" : column;
@@ -3302,18 +3186,12 @@ public sealed partial class DarlingMcpAlertTools
         JsonSerializer.Serialize(new { status, message }, McpHelpers.JsonOptions);
 
     /// <summary>
-    /// Parses a PARTIAL alert-settings update — the nested JSON shape get_alert_settings RETURNS, carrying only the
-    /// fields to change — into an ordered list of (column, bound parameter) pairs, validating each provided field
-    /// against the SAME ranges/enums the Viewer's Settings window enforces
-    /// (<c>SettingsWindow.BuildAlertRowFromControls</c>). Returns a non-null <c>Error</c> — and the caller writes
-    /// nothing — on the FIRST bad value or unknown field (top-level or nested). Column names are this method's
-    /// compile-time constants (never the input), so interpolating them into the UPDATE's SET list is injection-safe.
-    ///
-    /// <para><c>Warnings</c> (#3653) is the third outcome: a field that IS written but that the caller should
-    /// know is inert. Today that is <c>poison_wait.threshold_ms</c> alone — stored, reported, consulted by
-    /// nothing since #3593. Refusing it would break the round-trip this tool's description tells the caller
-    /// to perform (hand the whole read payload back); silently storing it would let an operator believe they
-    /// had tuned an alert. Accept, store, and say so, on the success envelope where the caller is looking.</para>
+    /// Parses a partial alert-settings update (the nested JSON shape get_alert_settings returns, carrying only the fields to change) into an
+    /// ordered list of (column, bound parameter) pairs, validating each against the ranges the Viewer's Settings window enforces
+    /// (<c>SettingsWindow.BuildAlertRowFromControls</c>). Returns a non-null <c>Error</c> and writes nothing on the first bad value or unknown
+    /// field. Column names are compile-time constants, so interpolating them into the SET list is injection-safe.
+    /// <para><c>Warnings</c> (#3653) are for a field that is written but inert: today <c>poison_wait.threshold_ms</c>, consulted by nothing
+    /// since #3593. Refusing it would break the round-trip the tool description tells the caller to perform, so it is stored and reported.</para>
     /// </summary>
     private static (List<UpdateTarget> Updates, string? Error, List<string> Warnings) BuildAlertSettingsUpdate(JsonObject body)
     {
@@ -4347,13 +4225,8 @@ public sealed partial class DarlingMcpAlertTools
         return (updates, error, warnings);
     }
 
-    /// <summary>One validated field of a partial update: the TABLE it writes, the column, the wire field
-    /// name it arrived under (for the two-names-one-column message), and the bound parameter.
-    ///
-    /// <para>The table is carried per field because <c>update_alert_settings</c> spans two config tables
-    /// (#3314): all but one column is on the singleton <c>config_alert_settings</c> row, and the delivery
-    /// cooldown is on the singleton <c>config_notification</c> row. Carrying it beats inferring it from the
-    /// column name — an inference that would be correct today and silently wrong the first time a second
-    /// notification knob arrives.</para></summary>
+    /// <summary>One validated field of a partial update: the table it writes, the column, the wire field name it arrived under
+    /// (for the two-names-one-column message), and the bound parameter. The table is carried per field because <c>update_alert_settings</c>
+    /// spans two singleton config tables (#3314): <c>config_alert_settings</c> and <c>config_notification</c> (the delivery cooldown).</summary>
     private sealed record UpdateTarget(string Table, string Column, string Field, NpgsqlParameter Param);
 }

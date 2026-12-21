@@ -15,30 +15,19 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_predicate_stats</c> — which columns are filtered on and how badly the planner
-/// estimated them (#2603).
-///
-/// <para><b>Newest per predicate, NOT differenced.</b> Unlike the wait and kernel profiles, these counters
-/// are not useful as a rate: the question is "does this column deserve an index", and the answer comes from
-/// the accumulated shape of the workload rather than from what happened in the last five minutes. A delta
-/// would also fight the sampler, which fires on a fraction of executions.</para>
-///
-/// <para><b><c>filtered_pct</c> is computed here and guarded.</b> Rows filtered over rows evaluated is the
-/// index-candidate ratio, and <c>rows_evaluated</c> can be zero — a predicate sampled at the moment it
-/// evaluated nothing. Dividing anyway yields a division error that fails the whole read for one odd row.</para>
-///
-/// <para><b><c>sample_rate</c> travels to the caller unchanged.</b> The counts are NOT scaled up by it here.
-/// Scaling would manufacture precision the sampler never had — a count of 3 at a 1% rate is not 300, it is
-/// "three observations, of a sample that catches roughly one in a hundred". The panel says the rate and
-/// lets a reader reason about it.</para>
+/// Reads <c>collect.pg_predicate_stats</c>: which columns are filtered on and how badly the planner estimated them (#2603).
+/// <para>Newest per predicate, NOT differenced. The question is whether a column deserves an index, which the accumulated shape of the workload
+/// answers, and a delta would fight the sampler, which fires on a fraction of executions.</para>
+/// <para><c>filtered_pct</c> is guarded because <c>rows_evaluated</c> can be zero, and a division error would fail the whole read for one odd row.</para>
+/// <para><c>sample_rate</c> travels unchanged and the counts are NOT scaled by it, since scaling would manufacture precision the sampler never had.</para>
 /// </summary>
 public static class DarlingPgPredicateStatsReader
 {
     /// <param name="FilteredPct">Rows discarded as a percentage of rows evaluated. High with no index is
     /// the index-candidate signal. Null when nothing was evaluated.</param>
     /// <param name="WorstEstimateErrorRatio">How far the planner's row estimate was from reality. Large
-    /// means the plan was built on a wrong number, which an index alone will not fix.</param>
-    /// <param name="SampleRate">Fraction of executions the extension recorded. Usually not 1 — the default
+    /// means the plan rests on a wrong number, which an index alone will not fix.</param>
+    /// <param name="SampleRate">Fraction of executions the extension recorded. Usually not 1, the default
     /// is <c>1/max_connections</c>.</param>
     public sealed record PgPredicateStatRow(
         string? DatabaseName,
@@ -105,16 +94,14 @@ public static class DarlingPgPredicateStatsReader
     public static readonly string PgPredicateStatsSql = BuildPgPredicateStatsSql("");
 
     /// <summary>
-    /// #12273: the same read pinned to one queryid in <c>$5</c>. The pin is in the window's WHERE, ahead of the cap, so every predicate
-    /// the id filtered on is a candidate for the page however it would have ranked among the rest. Its own statement so the unpinned
-    /// read keeps its plan.
+    /// #12273: the same read pinned to one queryid in <c>$5</c>. The pin is in the window's WHERE, ahead of the cap, so every predicate the id
+    /// filtered on is a candidate for the page. A separate statement so the unpinned read keeps its plan.
     /// </summary>
     public static readonly string PgPredicateStatsPinnedSql = BuildPgPredicateStatsSql("AND   query_id = $5");
 
     /// <summary>
-    /// #12291: the pinned read the single-query page uses, with the <c>database</c> filter in <c>$6</c> (NULL keeps every database) applied in the
-    /// WHERE, ahead of the cap, and the count of every predicate that passes both in a <c>COUNT(*) OVER ()</c> column, taken before <c>LIMIT</c>. The cap
-    /// then bounds what reaches the service, however many databases ran the statement.
+    /// #12291: the pinned read the single-query page uses, with the <c>database</c> filter in <c>$6</c> (NULL keeps every database) in the WHERE ahead
+    /// of the cap, and the count of every passing predicate in a <c>COUNT(*) OVER ()</c> column before <c>LIMIT</c>.
     /// </summary>
     public static readonly string PgPredicateStatsDetailSql = BuildPgPredicateStatsSql(
         "AND   query_id = $5\n            AND   ($6::text IS NULL OR database_name = $6)",

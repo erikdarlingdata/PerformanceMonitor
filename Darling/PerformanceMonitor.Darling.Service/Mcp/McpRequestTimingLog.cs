@@ -22,10 +22,10 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// What the timing log notes about one MCP HTTP request while it runs (#10446): the instant the service first saw it, the instant its
-/// response started, the MCP method and tool name when the request names them, and whether it reached the MCP step. The queued line is a
-/// <see cref="McpTimingLine"/> copied from this at the end of the request, so the writer never reads state a request thread still writes.
-/// Nothing from the arguments, the body or a header is held.
+/// What the timing log notes about one MCP HTTP request while it runs (#10446): when the service first saw it, when its
+/// response started, the MCP method and tool name when named, and whether it reached the MCP step. The queued line is a
+/// <see cref="McpTimingLine"/> copied from this at the end of the request, so the writer never reads state a request
+/// thread still writes. No argument, body or header is held.
 /// </summary>
 internal sealed class McpRequestTiming
 {
@@ -76,33 +76,29 @@ internal readonly record struct McpTimingLine(
     string ConnectionId);
 
 /// <summary>
-/// The MCP request timing log (#10446): one line per MCP HTTP request in <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the
-/// service's log folder, so that when a client sees a slow first byte an operator can tell whether the service saw the request
-/// late, answered it late, or whether the time went outside the service. It exists only while <c>mcp.requestTimingLog</c> is on:
-/// with the switch off the host builds no instance and adds no middleware, so a request pays nothing.
+/// The MCP request timing log (#10446): one line per MCP HTTP request in <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC
+/// date) in the service's log folder, so an operator can tell whether the service saw a slow request late, answered it
+/// late, or the time went outside the service. Only while <c>mcp.requestTimingLog</c> is on: with it off the host builds
+/// no instance and adds no middleware.
 ///
-/// <para>A line is <c>arrived=&lt;UTC ms&gt; first_byte_ms=&lt;offset&gt; end_ms=&lt;offset&gt; status=&lt;code&gt; method=&lt;MCP method&gt;
-/// tool=&lt;tool name&gt; route=&lt;path&gt; conn=&lt;connection id&gt;</c>, with <c>aborted=1</c> appended when the client had gone by the end.
-/// Both offsets are milliseconds from the instant the first middleware saw the request. A response the pipeline had not started when
-/// the request ended goes out as the pipeline returns (the SDK's 202 for a notification is one), so its <c>first_byte_ms</c> equals
-/// <c>end_ms</c>. A field that was not seen is <c>-</c>: <c>first_byte_ms</c> and <c>status</c> for a request the client abandoned
-/// before a response started, and <c>method</c> and <c>tool</c> for a request the pipeline refused before
-/// the body was read, for a body with no <c>Content-Length</c> or one over <see cref="MaxPeekBytes"/>, or for a body that is not a
-/// JSON-RPC message. The method and the tool name are the only two values taken from the body, cut to
-/// <see cref="MaxTextLength"/> characters with anything outside letters, digits and <c>_ - . / :</c> replaced by <c>?</c>, so a client
-/// cannot put a second line or an argument into the file.</para>
+/// <para>A line is <c>arrived=&lt;UTC ms&gt; first_byte_ms=&lt;offset&gt; end_ms=&lt;offset&gt; status=&lt;code&gt;
+/// method=&lt;MCP method&gt; tool=&lt;tool name&gt; route=&lt;path&gt; conn=&lt;connection id&gt;</c>, plus <c>aborted=1</c>
+/// when the client had gone by the end. Offsets are milliseconds from the first middleware. A response the pipeline had
+/// not started when the request ended goes out as it returns (the SDK's 202 for a notification), so <c>first_byte_ms</c>
+/// equals <c>end_ms</c>. An unseen field is <c>-</c>. Method and tool are the only values taken from the body, cut to
+/// <see cref="MaxTextLength"/> with anything outside letters, digits and <c>_ - . / :</c> replaced by <c>?</c>, so a
+/// client cannot put a second line or an argument into the file.</para>
 ///
-/// <para>A request that ended 400, 401, 403, 415 or 429 before it reached <see cref="PeekAsync"/> (a Host, address, token or media type
-/// refusal) gets no line: a scanner can send tens of thousands of them a day and fill the day's file, blinding the log to the requests
-/// that matter. It adds 1 to a counter for its status, and the writer appends <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> for each
-/// non-zero counter at most once a minute, on dispose, and before the UTC day rolls over so a count lands in the day it happened.</para>
+/// <para>A request that ended 400, 401, 403, 415 or 429 before <see cref="PeekAsync"/> (a Host, address, token or media
+/// type refusal) gets no line, because a scanner can send tens of thousands a day and blind the log. It adds 1 to a
+/// per-status counter, and the writer appends <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> for each non-zero
+/// counter at most once a minute, on dispose, and before the UTC day rolls over.</para>
 ///
-/// <para>Lines are written off the request thread: a request queues its line on a bounded channel and one writer task appends them
-/// in batches. A full queue drops the line and counts it (a <c>#</c> line says how many), never blocks the request. A day's file is held
-/// to <see cref="MaxFileBytes"/>: past it the request lines are dropped and counted until the next UTC day, but a <c># refused</c> summary line is still
-/// written, so the refused counts do not vanish once real traffic fills the file. The service log's daily sweep
-/// (<see cref="DarlingFileLoggerProvider.SweepOldFiles(string)"/>) deletes these files with the same retention as the service log,
-/// so the folder holds at most <see cref="DarlingFileLoggerProvider.RetentionDays"/> files of <see cref="MaxFileBytes"/> each.</para>
+/// <para>Lines are written off the request thread through a bounded channel and one writer task. A full queue drops the
+/// line and counts it (a <c>#</c> line says how many), and never blocks the request. A day's file is held to
+/// <see cref="MaxFileBytes"/>: past it request lines are dropped and counted until the next UTC day, but the
+/// <c># refused</c> summary is still written. The service log's daily sweep
+/// (<see cref="DarlingFileLoggerProvider.SweepOldFiles(string)"/>) deletes these files with the service log's retention.</para>
 /// </summary>
 internal sealed class McpRequestTimingLog : IAsyncDisposable
 {
@@ -248,10 +244,10 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
     }
 
     /// <summary>
-    /// Reads the request's MCP method and, for a tool call, the tool name. It sits just before the MCP endpoint, after every gate, so a
-    /// request a gate refuses has its body left unread. The body is buffered in memory (so the endpoint reads it from the start) only when
-    /// <c>Content-Length</c> names at most <see cref="MaxPeekBytes"/>. Only <c>method</c> and, under <c>tools/call</c>, <c>params.name</c>
-    /// are taken from it.
+    /// Reads the request's MCP method and, for a tool call, the tool name. It sits just before the MCP endpoint, after every
+    /// gate, so a refused request's body stays unread. The body is buffered (so the endpoint reads it from the start) only
+    /// when <c>Content-Length</c> is at most <see cref="MaxPeekBytes"/>. Only <c>method</c> and, under <c>tools/call</c>,
+    /// <c>params.name</c> are taken.
     /// </summary>
     internal async Task PeekAsync(HttpContext context, RequestDelegate next)
     {
@@ -500,9 +496,9 @@ internal sealed class McpRequestTimingLog : IAsyncDisposable
     }
 
     /// <summary>
-    /// Appends the refused-request counters (#10446) and resets them. A counter taken after the UTC day changed went to the day before it,
-    /// so a day that has just ended is written first, into its own file. Otherwise they are written once <see cref="SummaryInterval"/> has
-    /// passed since the last write, or when <paramref name="final"/> says the writer is ending.
+    /// Appends the refused-request counters (#10446) and resets them. A counter taken after the UTC day changed belongs to
+    /// the day before, so that day is written first into its own file. Otherwise they are written once
+    /// <see cref="SummaryInterval"/> has passed since the last write, or when <paramref name="final"/> says the writer is ending.
     /// </summary>
     private void WriteRefusedSummary(bool final)
     {

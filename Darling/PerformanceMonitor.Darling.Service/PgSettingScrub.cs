@@ -20,55 +20,34 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time scrub of secrets <see cref="PgSettingRedactor"/> would now mask but an older collector build
-/// stored in plain text — most notably a standby's replication password inside <c>primary_conninfo</c>
-/// (#4348 S1b; S1a is the redactor and the collector wiring that stops new rows from ever carrying one).
+/// One-time scrub of secrets <see cref="PgSettingRedactor"/> would now mask but an older collector build stored in plain
+/// text, most notably a standby's replication password inside <c>primary_conninfo</c> (#4348 S1b).
 ///
-/// <para><b>A background job, not a migration.</b> The ruling (issuecomment-5838869407) is explicit: this
-/// reads candidate rows with a coarse SQL filter, redacts them in C# with the same
-/// <see cref="PgSettingRedactor.Redact"/> the collector uses, and updates only the rows whose text actually
-/// changes, by their full key, in small batches. It runs after startup, concurrently with the rest of the
-/// startup sequence exactly like <c>DarlingWorker.RunMaterializationHoleRepairAsync</c> and
-/// <c>RunBaselineBackfillAsync</c>, and it never holds up collection.</para>
+/// <para>A background job, not a migration (ruling issuecomment-5838869407): it reads candidate rows with a coarse SQL
+/// filter, redacts them in C# with <see cref="PgSettingRedactor.Redact"/>, and updates only rows whose text changes, by
+/// full key, in small batches. It runs after startup beside <c>DarlingWorker.RunMaterializationHoleRepairAsync</c> and
+/// <c>RunBaselineBackfillAsync</c> and never holds up collection.</para>
 ///
-/// <para><b>The marker reuses <c>collect.collector_state</c> (V44)</b> — the store's general key/value state
-/// table — under the fleet-sentinel <c>server_id</c> (<see cref="DarlingObservability.FleetServerId"/>) and
-/// an owner name of its own, exactly the shape <c>PgSelfAlertDeliveryStampStore</c> and
-/// <c>QueryStoreBackfill</c> already use for store-wide (not per-server) one-shot state. No migration rung:
-/// the table already holds one short row per (server, collector, key). The stored value is
-/// <see cref="PgSettingRedactor.RulesVersion"/> as text, so a later rules change — one that would redact a
-/// previously-unmasked value differently — is a version bump the marker compares against, and the scrub runs
-/// again rather than trusting a stale "done".</para>
+/// <para>The marker reuses <c>collect.collector_state</c> (V44) under the fleet-sentinel <c>server_id</c>
+/// (<see cref="DarlingObservability.FleetServerId"/>) and an owner name of its own, like
+/// <c>PgSelfAlertDeliveryStampStore</c> and <c>QueryStoreBackfill</c>. It stores
+/// <see cref="PgSettingRedactor.RulesVersion"/> as text, so a rules change bumps the version and the scrub runs again.</para>
 ///
-/// <para><b>Batches are grouped by (server, day), and every UPDATE carries both as literal predicates —
-/// measured, not assumed (#4348 issue comment; the server predicate is round 2's H1 fix).</b>
-/// <c>collect.pg_server_config</c> compresses with <c>compress_segmentby = server_id</c> on 1-day chunks. An
-/// UPDATE that reaches a compressed chunk only through a JOIN against an unnested key array, with no CONSTANT
-/// <c>collection_time</c>/<c>server_id</c> predicate the planner can evaluate at plan time, cannot exclude any
-/// chunk or segment — confirmed live: a 2-row batch shaped that way decompressed 8,846,250 of about 9.2M
-/// tuples and tripped TimescaleDB's <c>timescaledb.max_tuples_decompressed_per_dml_transaction</c> safety
-/// limit (default 100,000, error 53400) almost immediately; day-only grouping repeated the same failure once
-/// a fleet passed about 11 targets, because every target's rows for that day still shared the chunk. Adding
-/// the day's literal <c>&gt;= / &lt;</c> range AND a constant <c>server_id</c> predicate alongside the join —
-/// redundant with the join equality, but load-bearing — lets TimescaleDB exclude every other chunk and every
-/// other server's segment, and the same shape of batch then succeeds at once. A target's candidates rarely
-/// near <see cref="MaxKeysPerUpdate"/> (a target with 350 settings has at most 350 candidates on its worst
-/// day), but one (server, day) group is still sub-batched past that cap, so one target's answer never
-/// determines the batch size.</para>
+/// <para>Batches are grouped by (server, day) and every UPDATE carries both as literal predicates (#4348).
+/// <c>collect.pg_server_config</c> compresses with <c>compress_segmentby = server_id</c> on 1-day chunks. An UPDATE that
+/// reaches a compressed chunk only through a JOIN against an unnested key array, with no constant
+/// <c>collection_time</c>/<c>server_id</c> predicate, excludes no chunk or segment: a 2-row batch decompressed 8,846,250
+/// of about 9.2M tuples and hit <c>timescaledb.max_tuples_decompressed_per_dml_transaction</c> (default 100,000, error
+/// 53400). Day-only grouping failed the same way past about 11 targets. The day's literal <c>&gt;= / &lt;</c> range and
+/// a constant <c>server_id</c> beside the join are redundant with it but load-bearing. A (server, day) group is
+/// sub-batched past <see cref="MaxKeysPerUpdate"/>.</para>
 ///
-/// <para><b>No explicit recompress step, and the touched chunk stays partly compressed until the standing
-/// compression policy next runs.</b> Measured live on TimescaleDB 2.30.1: after an UPDATE scoped by the
-/// day's range predicate, the touched chunk's <c>_timescaledb_catalog.chunk.status</c> read "compressed +
-/// partial" — the chunk's <c>is_compressed</c> flag stays <c>true</c>, but the rows this batch touched moved
-/// into that chunk's uncompressed heap and stay there, growing the store, until the compression policy's
-/// next run recompresses them. A manual <c>compress_chunk</c> right after each batch would avoid that window,
-/// but the scrub deliberately leaves it to the standing policy rather than adding its own compression step —
-/// see the CHANGELOG entry for #4351 for the space and retention consequence.</para>
+/// <para>No explicit recompress step: after an UPDATE the touched chunk reads "compressed + partial" (TimescaleDB 2.30.1)
+/// and stays partly uncompressed until the standing compression policy next runs. The scrub leaves that to the policy
+/// (see the CHANGELOG entry for #4351 for the space and retention consequence).</para>
 ///
-/// <para><b>Failure is isolated and retried, never fatal.</b> Any exception — the connection, the candidate
-/// read, a batch — is caught, logged once at WARNING, and the marker is left unwritten, so the next service
-/// start tries again from the top. A store whose scrub cannot run degrades to the plaintext it already had,
-/// never to a service that did not start.</para>
+/// <para>Any exception (connection, candidate read, a batch) is caught, logged once at WARNING, and the marker is left
+/// unwritten, so the next start tries again from the top.</para>
 /// </summary>
 public static class PgSettingScrub
 {
@@ -97,15 +76,11 @@ public static class PgSettingScrub
     /// keeps each UPDATE's key-array small. See the type remarks for why a day is the outer grouping.</summary>
     internal const int MaxKeysPerUpdate = 500;
 
-    /// <summary>When one (server, day) group's coarse candidate count passes this, the day is processed as
-    /// 24 hour slices of <c>collection_time</c> instead of one range covering the whole day. The type remarks'
-    /// own estimate puts an hourly-cadence day at about 8,000 candidate rows and a 1-minute-cadence day at
-    /// about 500,000; this threshold sits comfortably above the former and well below the latter, so normal
-    /// cadences take the single-range path and only a materially faster cadence — the one that risks a
-    /// day's first UPDATE decompressing enough of the chunk to run past <see cref="UpdateBatchTimeoutSeconds"/>
-    /// — gets sliced. Slicing bounds how much of the day's compressed segment any one transaction touches,
-    /// so a restart after a mid-day failure resumes at the next unfinished hour rather than re-attempting the
-    /// whole day's decompression from scratch.</summary>
+    /// <summary>When one (server, day) group's coarse candidate count passes this, the day is processed as 24 hour slices of
+    /// <c>collection_time</c>. An hourly-cadence day is about 8,000 candidate rows and a 1-minute-cadence day about 500,000,
+    /// so only a materially faster cadence, which risks the day's first UPDATE running past
+    /// <see cref="UpdateBatchTimeoutSeconds"/>, is sliced. A restart after a mid-day failure resumes at the next unfinished
+    /// hour.</summary>
     internal const int HourSliceCandidateThreshold = 20_000;
 
     /// <summary>Test-only seam: overrides <see cref="HourSliceCandidateThreshold"/> so a live test can force
@@ -128,11 +103,8 @@ public static class PgSettingScrub
     /// stalling every other target's batch too.</summary>
     internal static int? TestOnlyPreUpdateDelayServerId;
 
-    /// <summary>Test-only seam: when true, <see cref="TestOnlyPreUpdateDelaySeconds"/> fires for one batch
-    /// only and then clears itself, so a live test can force exactly one timeout on a target that has more
-    /// than one day of work, and observe the target's remaining day(s) skipped rather than timed out again.
-    /// Defaults to false, leaving every-batch delay (the prior behavior) unchanged for callers that don't set
-    /// it.</summary>
+    /// <summary>Test-only seam: when true, <see cref="TestOnlyPreUpdateDelaySeconds"/> fires for one batch only and then
+    /// clears itself, so a live test can force exactly one timeout on a target with more than one day of work.</summary>
     internal static bool TestOnlyPreUpdateDelayOnce;
 
     /// <summary>Test-only seam: invoked once after each slice's UPDATE batch commits, so a live test can force
@@ -180,16 +152,13 @@ ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
 
     /// <summary>
-    /// The single source of ILIKE terms <see cref="CandidateSql"/> builds its <c>setting</c>/<c>boot_val</c>/
-    /// <c>reset_val</c> OR-chain from, and the same list <c>PgSettingScrubCandidateCensusTests</c> checks every
-    /// masked corpus case's VALUE against, so the two can never drift out of rule-for-rule sync again (#4348).
-    /// Each entry is a plain ILIKE pattern; <c>%</c>/<c>_</c> are literal wildcards, no escaping needed here
-    /// because none of these terms contain a literal <c>%</c> or <c>_</c> character themselves (the
-    /// percent-encoding catch-all is expressed separately in <see cref="CandidateSql"/>, with the backslash as
-    /// PostgreSQL's default LIKE escape and no ESCAPE clause, because the log reader withholds a statement that has one, #9236).
-    /// This is only half of the coarse filter — <c>CandidateSql</c> also selects on the setting's
-    /// NAME (<c>ssl_passphrase_command</c> by exact name, or a dotted extension name containing one of
-    /// <see cref="CandidateNameTerms"/>), which the census test checks separately by name.
+    /// The single source of ILIKE terms <see cref="CandidateSql"/> builds its <c>setting</c>/<c>boot_val</c>/<c>reset_val</c>
+    /// OR-chain from, and the list <c>PgSettingScrubCandidateCensusTests</c> checks every masked corpus value against (#4348).
+    /// Each entry is a plain ILIKE pattern with no literal <c>%</c> or <c>_</c>, so no escaping is needed (the
+    /// percent-encoding catch-all is in <see cref="CandidateSql"/> with the backslash as default LIKE escape and no ESCAPE
+    /// clause, because the log reader withholds a statement that has one, #9236). <c>CandidateSql</c> also selects on the
+    /// setting's name (<c>ssl_passphrase_command</c> by exact name, or a dotted extension name containing one of
+    /// <see cref="CandidateNameTerms"/>), which the census test checks separately.
     /// </summary>
     internal static readonly string[] CandidateLikeTerms =
     [
@@ -199,12 +168,10 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     ];
 
     /// <summary>
-    /// The whole-value name markers <see cref="CandidateSql"/> tests against a dotted extension setting's
-    /// NAME (not its value). Built FROM <see cref="PgSettingRedactor.NameMarkerWords"/>, the list the redactor
-    /// itself decides with, so a marker added there is selected here with no second edit (#3684; the v4 tokens
-    /// <c>jwt</c>/<c>pem</c>/... were once missing from a hand copy). One <c>%word%</c> ILIKE per marker: a
-    /// substring match is a superset of the redactor's whole-token match, which is what a coarse prefilter
-    /// wants, and the C# redactor makes the final call. Also what the census test checks by name.
+    /// The name markers <see cref="CandidateSql"/> tests against a dotted extension setting's name. Built from
+    /// <see cref="PgSettingRedactor.NameMarkerWords"/>, so a marker added there is selected here (#3684). One
+    /// <c>%word%</c> ILIKE per marker: a substring match is a superset of the redactor's whole-token match, which suits a
+    /// coarse prefilter, and the C# redactor makes the final call.
     /// </summary>
     internal static readonly string[] CandidateNameTerms =
         PgSettingRedactor.NameMarkerWords.Select(word => "%" + word + "%").ToArray();
@@ -262,10 +229,8 @@ AND   t.server_id = $11";
         string? Setting, string? BootVal, string? ResetVal);
 
     /// <summary>
-    /// Runs the scrub once against <paramref name="postgres"/>, or returns <see cref="Summary.NoOp"/>
-    /// at once if the marker already names the current rules version. Propagates a failure to the caller,
-    /// which isolates it exactly like <c>DarlingWorker.RunMaterializationHoleRepairAsync</c> — see the type
-    /// remarks.
+    /// Runs the scrub once against <paramref name="postgres"/>, or returns <see cref="Summary.NoOp"/> at once if the marker
+    /// already names the current rules version. Propagates a failure to the caller, which isolates it (see the type remarks).
     /// </summary>
     public static async Task<Summary> RunAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {

@@ -65,11 +65,10 @@ internal static class DarlingTokenSignIn
     };
 
     /// <summary>
-    /// Whether the token sign-in form may be used from this connection. <c>Loopback</c> asks the one loopback test,
-    /// <see cref="DarlingWebHostService.IsLoopbackConnection"/>, so a forwarded <c>127.0.0.1</c> arriving through a remote trusted proxy is not
-    /// loopback. Through a trusted proxy on the same host it is: the connection is loopback and the forwarded address is too. A proxy
-    /// listed in <c>trustedProxies</c> helps only when it sends <c>X-Forwarded-For</c> on every request; a service-mesh sidecar usually
-    /// does not, and behind one <c>Loopback</c> cannot tell local clients from remote ones.
+    /// Whether the token sign-in form may be used from this connection. <c>Loopback</c> asks <see cref="DarlingWebHostService.IsLoopbackConnection"/>,
+    /// so a forwarded <c>127.0.0.1</c> arriving through a remote trusted proxy is not loopback, and through a trusted proxy on the
+    /// same host it is. A proxy in <c>trustedProxies</c> helps only when it sends <c>X-Forwarded-For</c> on every request. A
+    /// service-mesh sidecar usually does not, and behind one <c>Loopback</c> cannot tell local clients from remote ones.
     /// </summary>
     internal static bool IsAllowed(TokenSignInMode mode, IPAddress? remoteIp, IPAddress? connectionIp) => mode switch
     {
@@ -79,10 +78,10 @@ internal static class DarlingTokenSignIn
     };
 
     /// <summary>
-    /// Whether a seat came from a token sign-in (the shared token, a named <c>web.network.tokens</c> entry or a managed group
-    /// token) rather than from OIDC. A named seat carries its name as <see cref="DarlingWebSeat.Subject"/>, so
-    /// <see cref="DarlingWebSeat.TokenName"/> is what tells it from an OIDC seat. A seat with no subject at all (the shared
-    /// token, or the reads-only seat of a dashboard with no sign-in) counts as a token seat.
+    /// Whether a seat came from a token sign-in (the shared token, a named <c>web.network.tokens</c> entry or a managed group token)
+    /// rather than OIDC. A named seat carries its name as <see cref="DarlingWebSeat.Subject"/>, so
+    /// <see cref="DarlingWebSeat.TokenName"/> tells it from an OIDC seat. A seat with no subject (the shared token, or the reads-only
+    /// seat of a dashboard with no sign-in) counts as a token seat.
     /// </summary>
     internal static bool IsTokenSeat(DarlingWebSeat seat)
         => seat.TokenName is not null || seat.GroupId is not null || seat.Subject is null;

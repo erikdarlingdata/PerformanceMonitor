@@ -13,41 +13,27 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Time-series reads for PostgreSQL (#2663). The service shipped fourteen trend reads and none of them
-/// worked on a PostgreSQL target, so "is this getting worse" — the question a monitoring tool exists to
-/// answer — had no PostgreSQL answer, while every <c>get_pg_*</c> read described a single window.
-///
-/// <para><b>Every series here differences CONSECUTIVE snapshots, not the window's ends.</b> That is the
-/// whole difference between a trend and the window reads next door: those want one number for the window
-/// and take newest-minus-oldest, while a shape over time needs each interval on its own.</para>
-///
-/// <para><b>A counter going backwards is a RESET, not negative work</b>, and this follows
-/// <see cref="DarlingPgWaitSamplingReader"/> rather than inventing a second rule.
-/// <c>pg_wait_sampling_reset_profile()</c> and a server restart both zero the profile, and the second
-/// happens without anyone deciding to. <c>GREATEST(delta, 0)</c> would report a quiet interval across a
-/// restart — the one reading that is definitely wrong, because the server was not idle. The interval takes
-/// the new value whole, which is everything since the reset, and says so per point.</para>
+/// Time-series reads for PostgreSQL (#2663).
+/// <para>Every series differences CONSECUTIVE snapshots, not the window's ends, because a shape over time needs each interval on its own.</para>
+/// <para>A counter going backwards is a RESET, not negative work, following <see cref="DarlingPgWaitSamplingReader"/>.
+/// <c>pg_wait_sampling_reset_profile()</c> and a server restart both zero the profile. <c>GREATEST(delta, 0)</c> would report a quiet
+/// interval across a restart, which is wrong because the server was not idle. The interval takes the new value whole and says so per point.</para>
 /// </summary>
 public static class DarlingPgTrendReader
 {
-    /// <param name="EstimatedWaitMsPerSecond">Samples in the interval × <c>profile_period_ms</c>, over the
-    /// interval's length. Per SECOND because collection intervals are not uniform — a restart or a slow
-    /// cycle stretches one — and a raw per-interval total would show that as a spike in the data. Null when
-    /// the SQL's rate arm yields NULL (no positive interval to rate over, #3653), which the statement's own
-    /// guard keeps unreachable today; the reader carries the NULL rather than reading it as 0, because a 0
-    /// here is a measured idle interval and an unknowable one is not that. The same rule holds for every
-    /// <c>*PerSecond</c> field on <see cref="PgIoTrendPoint"/> and <see cref="PgDatabaseTrendPoint"/>.</param>
-    /// <param name="BackendCount">#7428: the stored <c>backend_count</c> of the snapshot, and null on a point whose interval
-    /// had no samples. On the extension tier that figure is the distinct pids in pg_wait_sampling's cumulative profile, so it only
-    /// rises until a reset and would put backends on an interval where nothing waited. On the service sampler it is the last
-    /// window's, and 0 on a window that did not see the event. A point with no samples claims no backends on either.</param>
-    /// <param name="CounterReset">The profile was reset inside this interval, so the point covers only the
-    /// time since the reset rather than the whole interval.</param>
+    /// <param name="EstimatedWaitMsPerSecond">Samples in the interval × <c>profile_period_ms</c>, over the interval's length. Per SECOND
+    /// because collection intervals are not uniform and a raw total would show a stretched interval as a spike. Null when the SQL's rate arm
+    /// yields NULL (no positive interval to rate over, #3653), which the statement's guard keeps unreachable today. NULL is carried rather
+    /// than read as 0, because 0 is a measured idle interval. The same holds for every <c>*PerSecond</c> field on
+    /// <see cref="PgIoTrendPoint"/> and <see cref="PgDatabaseTrendPoint"/>.</param>
+    /// <param name="BackendCount">#7428: the stored <c>backend_count</c> of the snapshot, null on a point whose interval had no samples.
+    /// On the extension tier it is the distinct pids in pg_wait_sampling's cumulative profile, which only rises until a reset and would put
+    /// backends on an interval where nothing waited. On the service sampler it is the last window's.</param>
+    /// <param name="CounterReset">The profile was reset inside this interval, so the point covers only the time since the reset.</param>
     /// <param name="PeakEstimatedWaitMsPerSecond">#8319: on a bucketed point, the highest single interval's rate inside the
     /// bucket, so a spike survives the rollup; null where no interval could be rated.</param>
     /// <param name="Intervals">#8319: how many rated intervals the bucket summarizes (1 on a per-collection point).</param>
-    /// <param name="CounterResets">#8319: how many of the bucket's intervals span a profile reset, what the tool's reset count
-    /// is counted from.</param>
+    /// <param name="CounterResets">#8319: how many of the bucket's intervals span a profile reset.</param>
     public readonly record struct PgWaitTrendPoint(
         DateTime CollectionTimeUtc,
         long SampleCount,
@@ -60,9 +46,9 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #8074: the stored source a wait trend is read from. The pg_wait_sampling extension and the service's own sampler both
-    /// write <c>pg_wait_sampling</c>; Aurora's cumulative counters write <c>pg_wait_stats</c>. Since #12055 the sampler also runs on Aurora (by statement),
+    /// write <c>pg_wait_sampling</c>. Aurora's cumulative counters write <c>pg_wait_stats</c>. The sampler also runs on Aurora (#12055),
     /// but the server-level trend there stays on the engine's counters, so the two sources are never added together. Resolved from the
-    /// registry's engine kind, the fact the two collectors' own gates read.
+    /// registry's engine kind.
     /// </summary>
     public enum PgWaitTrendArm
     {
@@ -73,13 +59,11 @@ public static class DarlingPgTrendReader
         EngineCumulative,
     }
 
-    /// <param name="MeanExecMs">The interval's total execution time over its calls — what one execution
-    /// cost during that interval, which is the number a regression moves.</param>
-    /// <param name="PeakMeanExecMs">#3960: on a bucketed point, the costliest single interval's mean, so the step a
-    /// regression makes survives the bucket; null where no interval in it ran.</param>
-    /// <param name="FirstMeanExecMs">#3960: the mean of the bucket's first interval that ran — with
-    /// <paramref name="LastMeanExecMs"/>, what the tool's window ends are read from, so they are the same
-    /// intervals' figures they always were.</param>
+    /// <param name="MeanExecMs">The interval's total execution time over its calls, the number a regression moves.</param>
+    /// <param name="PeakMeanExecMs">#3960: on a bucketed point, the costliest single interval's mean, so a regression's step
+    /// survives the bucket, and is null where no interval in it ran.</param>
+    /// <param name="FirstMeanExecMs">#3960: the mean of the bucket's first interval that ran. With
+    /// <paramref name="LastMeanExecMs"/>, what the tool's window ends are read from.</param>
     /// <param name="IntervalsWithCalls">#3960: how many of the bucket's intervals ran the statement.</param>
     /// <param name="Intervals">#3960: how many rated intervals the bucket summarizes.</param>
     public readonly record struct PgQueryDurationTrendPoint(
@@ -95,11 +79,8 @@ public static class DarlingPgTrendReader
         long Intervals = 0);
 
     /// <summary>
-    /// One wait event over time, summed across the queries that waited on it.
-    ///
-    /// <para>Summed across <c>query_id</c> because the question this answers is about the SERVER — is this
-    /// wait growing — and the per-query attribution is what <c>get_pg_wait_sampling</c> already serves for a
-    /// single window. Keeping the split here would make every point a set rather than a value.</para>
+    /// One wait event over time, summed across the queries that waited on it. Summed across <c>query_id</c> because the question is
+    /// about the SERVER, and per-query attribution is what <c>get_pg_wait_sampling</c> serves for a single window.
     /// </summary>
     public static readonly string WaitTrendSql = $$"""
         WITH {{SampledEventGainsCtes()}}
@@ -134,13 +115,11 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #12233: the CTE chain of the sampler arm's trend over one event (<c>$2</c>; <c>$1</c> server, <c>$3</c>/<c>$4</c> the window), to follow
-    /// <c>WITH</c>. The profile is cumulative PER SERIES (event type, event, query id) and the collector writes a series only when its tally moved, so
-    /// a capture's total over the event's rows is not a cumulative series: a heavy series that sat a capture out would read as a counter reset. Each
-    /// series' gain at a capture is its value less the one at its previous row (<c>PrevCountSql</c>: its base row at or before the window's first
-    /// capture, within the lookback, for the first row after it), taken whole where its counter went backwards; the capture's gain is the sum of
-    /// its series' gains. The event's left edge is the window's first capture when the event has a row at or before it, else the event's first row:
-    /// the points are the window's captures after it (one with no row of the event gained nothing). The rate's span is the capture's
-    /// <c>sampled_ms</c> or its gap to the window's previous capture.
+    /// <c>WITH</c>. The profile is cumulative PER SERIES (event type, event, query id) and the collector writes a series only when its tally
+    /// moved, so a capture's total over the event's rows is not a cumulative series: a heavy series that sat a capture out would read as a
+    /// reset. Each series' gain is its value less the one at its previous row (<c>PrevCountSql</c>), taken whole where its counter went
+    /// backwards, and the capture's gain is the sum of its series' gains. The event's left edge is the window's first capture when the event
+    /// has a row at or before it, else the event's first row. The rate's span is the capture's <c>sampled_ms</c> or its gap to the previous capture.
     /// </summary>
     private static string SampledEventGainsCtes() => $$"""
         {{PgWaitSamplingLookback.Ctes(server: 1, start: 3, end: 4)}},
@@ -210,16 +189,14 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// #8074: the engine_cumulative arm of the wait trend, over <c>pg_wait_stats</c>. One point per collection, as the sampler
-    /// arm has, but the differencing is the collector's: <c>delta_wait_time_us</c> and <c>delta_waits</c> are the change since
-    /// the previous collection, worked out when that reading was in hand, and <c>sample_interval_seconds</c> is the seconds
-    /// between the two. A row with no measured interval (the first sighting of the event, or the collection after a counter
-    /// reset or a gap, where the collector re-baselines and writes 0 for both) is the series' left edge and not a point, which
-    /// is the sampler arm's rule for its first snapshot. The counters carry no backend count and no sample period: the rate is
-    /// measured wait time per second of the interval, and the count is the number of waits that completed in it.
-    /// <para>The divisor is the collection's CADENCE, the shortest interval any of its rated rows measured, with every rated row's
-    /// delta credited whole: a row that returns after a skipped cycle carries the gap it spanned as its interval, and dividing the
-    /// total by that longer gap under-reports the collection. Over the cadence the point equals the sum of its rows' rates.</para>
+    /// #8074: the engine_cumulative arm of the wait trend, over <c>pg_wait_stats</c>. One point per collection, differenced by the
+    /// collector: <c>delta_wait_time_us</c> and <c>delta_waits</c> are the change since the previous collection and
+    /// <c>sample_interval_seconds</c> the seconds between. A row with no measured interval (a first sighting, or the collection after a
+    /// reset or gap, where the collector writes 0 for both) is the series' left edge and not a point. The counters carry no backend count
+    /// and no sample period.
+    /// <para>The divisor is the collection's CADENCE, the shortest interval any of its rated rows measured, with every rated row's delta
+    /// credited whole. A row that returns after a skipped cycle carries the gap it spanned, and dividing by that longer gap under-reports
+    /// the collection.</para>
     /// <para>$1 server_id, $2 wait_event, $3/$4 window (naive UTC). Bounded by <c>idx_pg_wait_stats_time (server_id,
     /// collection_time)</c>, so a hypertable touches only the window's chunks.</para>
     /// </summary>
@@ -240,14 +217,11 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// #8074: the engine_cumulative arm's automatic choice: the event that accrued the most wait time in the window on the
-    /// engine's counters. Ranked on the collector's deltas, so a restart inside the window costs nothing (the collector
-    /// re-baselines and writes no interval for that collection). <c>Activity</c>, <c>Client</c> and <c>Timeout</c> waits never reach
-    /// the table: the collector drops them. The generic <c>Extension</c> / <c>Extension</c> event does reach it (#8916): it is the
-    /// wait background workers (the pg_cron launcher, the TimescaleDB scheduler) sleep in, and the counters are engine-wide with no
-    /// backend type, so it is skipped here. A caller who names it still gets it. An event the engine reports but does not name
-    /// cannot be followed by name and is skipped.
-    /// $1 server_id, $2/$3 window.
+    /// #8074: the engine_cumulative arm's automatic choice: the event that accrued the most wait time in the window, ranked on the
+    /// collector's deltas so a restart inside the window costs nothing. <c>Activity</c>, <c>Client</c> and <c>Timeout</c> waits never reach
+    /// the table. The generic <c>Extension</c> / <c>Extension</c> event does (#8916): background workers (the pg_cron launcher, the
+    /// TimescaleDB scheduler) sleep in it and the counters have no backend type, so it is skipped here. A caller who names it still gets it.
+    /// An event the engine reports but does not name is skipped. $1 server_id, $2/$3 window.
     /// </summary>
     public const string DominantWaitEventEngineSql = """
         SELECT wait_event
@@ -268,14 +242,12 @@ public static class DarlingPgTrendReader
     public const string WaitTrendArmSql = "SELECT engine_kind FROM servers WHERE server_id = $1";
 
     /// <summary>
-    /// #8319: <see cref="WaitTrendSql"/>'s intervals gathered into buckets of <c>$5</c> minutes, the shape the MCP tool and the web
-    /// read serve. <c>per_interval</c> is that statement's answer, one row per differenced snapshot; the final SELECT sums each
-    /// bucket's samples, and rates the bucket as its summed estimated wait time over the seconds the profiler watched in it, never
-    /// an average of the per-interval rates (which would weight a quiet interval the same as a busy one). The peak is the busiest
-    /// single interval, so a spike survives the bucket. <c>backend_count</c> is the highest figure among the bucket's intervals with
-    /// samples (the extension's is a running total, the service sampler's a per-window count, and neither sums); null when none had
-    /// any. A reset anywhere in the bucket flags the point, and <c>counter_resets</c> counts the intervals that span one. Each point
-    /// is stamped at its bucket's start, the first at the window's start.
+    /// #8319: <see cref="WaitTrendSql"/>'s intervals gathered into buckets of <c>$5</c> minutes, for the MCP tool and the web read.
+    /// The bucket sums its samples and rates them as its summed estimated wait time over the seconds the profiler watched in it, never
+    /// an average of per-interval rates, which would weight a quiet interval like a busy one. The peak is the busiest single interval.
+    /// <c>backend_count</c> is the highest figure among the bucket's intervals with samples (neither the extension's running total nor the
+    /// sampler's per-window count sums). A reset anywhere flags the point, and <c>counter_resets</c> counts the intervals that span one.
+    /// Each point is stamped at its bucket's start, the first at the window's start.
     /// <para>$1 server_id, $2 event, $3/$4 window (naive UTC), $5 bucket width in minutes.</para>
     /// </summary>
     public static readonly string WaitTrendBucketedSql = $$"""
@@ -314,12 +286,9 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// #8319: <see cref="WaitTrendEngineSql"/>'s collections gathered into buckets of <c>$5</c> minutes. <c>per_collection</c> is that
-    /// statement's answer: each collection's summed deltas and its cadence (the shortest interval any of its rated rows measured,
-    /// for the reason WaitTrendEngineSql gives). The bucket sums the waits and the wait time of its collections and rates the sum
-    /// over their summed cadences, so a bucket of one collection equals the per-collection point and a bucket of many is the
-    /// time-weighted rate, never an average of rates; the peak is the busiest single collection. The counters carry no backend
-    /// count and the collector re-baselines at a reset, so no point here spans one.
+    /// #8319: <see cref="WaitTrendEngineSql"/>'s collections gathered into buckets of <c>$5</c> minutes. The bucket sums the waits and
+    /// wait time of its collections and rates the sum over their summed cadences (see WaitTrendEngineSql), so the rate is time-weighted,
+    /// never an average of rates. The peak is the busiest single collection. No point spans a reset, because the collector re-baselines.
     /// <para>$1 server_id, $2 wait_event, $3/$4 window (naive UTC), $5 bucket width in minutes.</para>
     /// </summary>
     public const string WaitTrendEngineBucketedSql = $"""
@@ -350,24 +319,14 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// One statement over time, by <c>queryid</c>.
-    ///
-    /// <para>Reads the <c>delta_*</c> columns the collector already computes rather than differencing the
-    /// cumulative ones again. They are written on collection, where the previous reading is in hand, and
-    /// re-deriving them here would give a DIFFERENT answer whenever a snapshot is missing — the collector's
-    /// delta spans the gap it actually observed, and a LAG here would span the gap in the stored data.</para>
-    ///
-    /// <para><b>The same reasoning now applies to the INTERVAL (#3540, V128).</b> The collector stores
-    /// <c>sample_interval_seconds</c> beside the deltas — the span the delta actually accrued over, which
-    /// is not the gap between stored snapshots either: this collector skips idle rows at the write, so for
-    /// a statement that ran, went quiet for three passes and ran again, the stored delta spans four
-    /// intervals and a LAG over the rows it left behind spans one. Per snapshot the interval is <c>MAX</c>
-    /// over the queryid's rows (one per database/user/toplevel entry) — an entry first seen in an
-    /// otherwise steady pass carries 0 and contributes 0 to the sums, so MAX is 0 only when every row was
-    /// unknowable (a restart or a <c>pg_stat_statements_reset()</c>), and that 0 becomes NULL through
-    /// <c>NULLIF</c>; a NULL rate drops the point in the reader rather than plotting 0.00 calls/sec. NULL
-    /// (a pre-V128 row that never recorded one) falls back to the LAG this read always used, so history
-    /// renders as it did. No <c>ELSE 0</c>: the first snapshot of a pre-V128 series is absent rather than
-    /// a fabricated 0.0.</para>
+    /// <para>Reads the <c>delta_*</c> columns the collector computes rather than differencing the cumulative ones again, because a LAG
+    /// here would span the gap in the stored data while the collector's delta spans the gap it actually observed.</para>
+    /// <para>The same holds for the interval (#3540, V128): <c>sample_interval_seconds</c> is the span the delta accrued over. The collector
+    /// skips idle rows at the write, so a statement that ran, went quiet for three passes and ran again stores a delta spanning four intervals,
+    /// where a LAG spans one. Per snapshot the interval is <c>MAX</c> over the queryid's rows: an entry first seen in a steady pass carries 0,
+    /// so MAX is 0 only when every row was unknowable (a restart or <c>pg_stat_statements_reset()</c>), and that becomes NULL through
+    /// <c>NULLIF</c>. A NULL rate drops the point rather than plotting 0.00 calls/sec. A NULL interval (a pre-V128 row) falls back to LAG.
+    /// No <c>ELSE 0</c>, so the first snapshot of a pre-V128 series is absent rather than a fabricated 0.0.</para>
     /// </summary>
     public static readonly string QueryDurationTrendSql = $"""
         WITH {QueryDurationSnapshotsCte()}
@@ -392,14 +351,10 @@ public static class DarlingPgTrendReader
         """;
 
 
-    /// <summary>The statement's per-snapshot read (#3960), used only by <see cref="QueryDurationTrendSql"/>, which rates
-    /// a snapshot by its own stored interval. <see cref="QueryDurationTrendBucketedSql"/> does not use it: since #7566 it
-    /// rates a statement over the seconds the collector's runs covered, not the seconds of the snapshots the statement
-    /// had a row in, so the two reads rate a statement differently. A METHOD,
-    /// not a field: its body contains a bare SELECT with no WITH of its own, so as a <c>const</c> or
-    /// <c>static readonly</c> field it would parse-check itself as a standalone statement
-    /// (<see cref="DarlingPgReadSqlParsesLiveTests"/> discovers every string field that contains SELECT) and fail —
-    /// it is a fragment, never run on its own. A method is invisible to that reflection, which reads FIELDS.</summary>
+    /// <summary>The statement's per-snapshot read (#3960), used only by <see cref="QueryDurationTrendSql"/>, which rates a snapshot by its own
+    /// stored interval (<see cref="QueryDurationTrendBucketedSql"/> rates over the seconds the collector's runs covered, #7566). A METHOD, not a
+    /// field: it is a bare SELECT fragment with no WITH, and <see cref="DarlingPgReadSqlParsesLiveTests"/> parse-checks every string FIELD
+    /// that contains SELECT.</summary>
     private static string QueryDurationSnapshotsCte() => """
         per_snapshot AS (
             SELECT
@@ -422,26 +377,21 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// One statement over time, BUCKETED (#3960, #7566). A bucket's call rate is the statement's summed calls over the
-    /// seconds the collector's RUNS covered in that bucket, so a run in which the statement had no row counts as zero
-    /// calls over its real seconds. The old read divided by the seconds of only the runs where the statement had a row
-    /// (this collector skips idle rows at the write), which read a bursty statement at its rate while it ran: 29 calls
-    /// every 5 minutes charted near 0.48 per second instead of 0.097.
-    ///
-    /// <para><b>The axis is the collector's SUCCESS runs</b> in <c>collect.collection_log</c> (the shape
-    /// <c>DurationTrendRouting.ProcedureCollectionsCte</c> settled on, #5449). A run is logged after it finishes and its
-    /// rows are stamped at its start, so a statement snapshot belongs to the nearest run logged at or after it (within ten
-    /// minutes). A run that owns a snapshot is a point at the snapshot's stamp; a run that owns none is an idle point
-    /// carrying zero calls at the log time less its <c>duration_ms</c>. A point's seconds are the gap to the previous run
-    /// point, or unrated when the gap passes <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (an outage is a
-    /// gap, never zero calls) or when every row the snapshot stored carries interval 0 (a restart). A snapshot no run
-    /// claims (a store without the log) is its own point on the old rule: its stored interval, else the gap to the
-    /// previous such snapshot. A window in which the statement has no snapshot at all returns nothing.</para>
-    ///
-    /// <para>Calls and execution time are summed; the mean is the bucket's summed time over its summed calls (NULL where
-    /// nothing ran); the peak is the costliest single run's mean. The first and last runs that ran the statement keep
-    /// their own means, which the tool's window ends are read from. Each point is stamped at its bucket's start, the
-    /// first at the window's start. $1 server_id, $2 queryid, $3/$4 window (naive UTC), $5 the bucket width in minutes.</para>
+    /// One statement over time, BUCKETED (#3960, #7566). A bucket's call rate is the statement's summed calls over the seconds the
+    /// collector's RUNS covered in that bucket, so a run in which the statement had no row counts as zero calls over its real seconds.
+    /// Dividing by the seconds of only the runs where it had a row (the collector skips idle rows at the write) read a bursty statement
+    /// far too high: 29 calls every 5 minutes charted near 0.48 per second instead of 0.097.
+    /// <para>The axis is the collector's SUCCESS runs in <c>collect.collection_log</c> (the shape
+    /// <c>DurationTrendRouting.ProcedureCollectionsCte</c> uses, #5449). A run is logged after it finishes and its rows are stamped at its
+    /// start, so a snapshot belongs to the nearest run logged at or after it, within ten minutes. A run that owns a snapshot is a point at
+    /// the snapshot's stamp. A run that owns none is an idle point with zero calls at the log time less its <c>duration_ms</c>. A point's
+    /// seconds are the gap to the previous run point, or unrated when the gap passes
+    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (an outage is a gap, never zero calls) or when every stored row has
+    /// interval 0 (a restart). A snapshot no run claims (a store without the log) is its own point: its stored interval, else the gap to
+    /// the previous such snapshot. A window with no snapshot returns nothing.</para>
+    /// <para>The mean is the bucket's summed time over its summed calls (NULL where nothing ran), and the peak is the costliest single
+    /// run's mean. The first and last runs that ran the statement keep their own means for the tool's window ends. Each point is stamped
+    /// at its bucket's start, the first at the window's start. $1 server_id, $2 queryid, $3/$4 window (naive UTC), $5 bucket width in minutes.</para>
     /// </summary>
     public static readonly string QueryDurationTrendBucketedSql = $"""
         WITH statement_snapshots AS (
@@ -555,28 +505,16 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// The wait event with the most samples in the window, so a caller that has not chosen one gets the
-    /// event that actually dominates this server rather than a name somebody guessed. Null when nothing was
-    /// sampled.
-    ///
-    /// <para>Ranked on the sum of the per-interval DIFFERENCES across the window, not on the newest cumulative
-    /// value — the profile is cumulative, so ranking it raw would return whichever event has been accumulating
-    /// longest since the server started, which is a fact about uptime rather than about now. A target restart
-    /// inside the window zeroes the counters, so the differences are summed with the reset rule
-    /// <see cref="WaitTrendSql"/> uses (#7205); a MAX minus MIN would span the restart and return the
-    /// pre-restart lifetime.</para>
-    ///
-    /// <para><b><c>event_type = 'CPU'</c> is excluded from the CHOICE, and only from the choice.</b> That
-    /// class means the backend was NOT waiting, and on any healthy server it dominates the profile by a wide
-    /// margin — measured on the rig, <c>Running</c> grew by 1,534 samples against 194 for the next event.
-    /// Picking it as the default for a WAIT trend answers the opposite of the question asked. It stays
-    /// askable by name, because how much time backends spend on CPU is a real signal; it is just never the
-    /// automatic answer to "what is this server waiting on".</para>
-    ///
-    /// <para><b>The generic <c>Extension</c> / <c>Extension</c> event is skipped too (#8916).</b> Background workers (the pg_cron
-    /// launcher, the TimescaleDB scheduler) sleep in it around the clock, so left in it outranks every client wait. The sampler arm
-    /// drops a background worker's row at collection, but rows stored before that rule keep the old shape and the extension arm
-    /// has no backend type, so the choice skips the event as well. Still askable by name.</para>
+    /// The wait event with the most samples in the window, so a caller that has not chosen one gets the event that dominates the server.
+    /// Null when nothing was sampled.
+    /// <para>Ranked on the sum of the per-interval DIFFERENCES, not the newest cumulative value, which would return the event accumulating
+    /// longest since startup. A restart zeroes the counters, so the differences use the reset rule of <see cref="WaitTrendSql"/> (#7205),
+    /// where a MAX minus MIN would span the restart.</para>
+    /// <para><c>event_type = 'CPU'</c> is excluded from the CHOICE only: it means the backend was NOT waiting and dominates any healthy
+    /// profile (on the rig <c>Running</c> grew by 1,534 samples against 194 for the next event). It stays askable by name.</para>
+    /// <para>The generic <c>Extension</c> / <c>Extension</c> event is skipped too (#8916): background workers (the pg_cron launcher, the
+    /// TimescaleDB scheduler) sleep in it around the clock. Rows stored before the sampler arm dropped background workers keep the old
+    /// shape and the extension arm has no backend type. Still askable by name.</para>
     /// </summary>
     public const string DominantWaitEventSql = $$"""
         WITH {{DarlingPgWaitSamplingReader.FirstSnapshotCte}},
@@ -707,10 +645,8 @@ public static class DarlingPgTrendReader
     }
 
     /// <summary>
-    /// #8074: which arm this server's wait trend is read from: <see cref="PgWaitTrendArm.EngineCumulative"/> when the registry
-    /// says the target is Aurora PostgreSQL (the pg_wait_stats collector's own gate), otherwise <see cref="PgWaitTrendArm.Sampled"/>.
-    /// A server the registry does not hold, or one whose kind no connect has stamped, reads the sampler, which is what every
-    /// stock target collects.
+    /// #8074: which arm this server's wait trend is read from: <see cref="PgWaitTrendArm.EngineCumulative"/> when the registry says the
+    /// target is Aurora PostgreSQL, otherwise <see cref="PgWaitTrendArm.Sampled"/>, including for a server the registry does not hold.
     /// </summary>
     public static async Task<PgWaitTrendArm> GetWaitTrendArmAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
@@ -776,9 +712,7 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #8319: the wait trend on <paramref name="arm"/> in buckets of <paramref name="bucketMinutes"/>: <see cref="WaitTrendBucketedSql"/>
-    /// over the sampler, <see cref="WaitTrendEngineBucketedSql"/> over the engine counters, in the one point shape. A bucket of
-    /// one collection is that collection's point, so a one-minute width over a one-minute collector answers what the
-    /// per-collection read answers.
+    /// over the sampler, <see cref="WaitTrendEngineBucketedSql"/> over the engine counters, in the one point shape.
     /// </summary>
     public static async Task<List<PgWaitTrendPoint>> GetWaitTrendBucketsAsync(
         NpgsqlDataSource postgres, int serverId, string waitEvent, DateTime startUtc, DateTime endUtc, int bucketMinutes, PgWaitTrendArm arm,
@@ -859,25 +793,24 @@ public static class DarlingPgTrendReader
     /// <summary>
     /// #12276: one wait class in one bucket of <see cref="GetWaitLoadBucketsAsync"/>. <c>Events</c> is the waits that completed (engine
     /// counters) or the samples gained (sampler). <c>WaitMsPerSecond</c> is the class's wait time over the seconds the bucket's collections
-    /// covered, so the classes of one bucket share a denominator and add up to the bucket's load. <c>Peak</c> is the busiest single collection.
+    /// covered, so the classes of one bucket share a denominator. <c>Peak</c> is the busiest single collection.
     /// </summary>
     public sealed record PgWaitLoadClass(string WaitClass, long Events, double? WaitMsPerSecond, double? PeakWaitMsPerSecond);
 
     /// <summary>
-    /// #12276: one bucket of the server-wide wait load. A bucket holding collections with no gain in any class is a point with an empty
-    /// <c>Classes</c> list (the server did not wait), never a missing one. <c>CounterResets</c> counts the collections that spanned a profile
-    /// reset (always 0 on the engine counters, whose collector re-baselines and writes no interval for a reset).
+    /// #12276: one bucket of the server-wide wait load. A bucket whose collections gained nothing in any class has an empty
+    /// <c>Classes</c> list, never a missing point. <c>CounterResets</c> counts the collections that spanned a profile reset (always 0
+    /// on the engine counters).
     /// </summary>
     public sealed record PgWaitLoadBucket(
         DateTime BucketStartUtc, long Intervals, double? WatchedSeconds, long CounterResets, double? TotalWaitMsPerSecond, List<PgWaitLoadClass> Classes);
 
     /// <summary>
     /// #12276: server-wide wait load by wait class on the engine counters (Aurora's <c>pg_wait_stats</c>), in buckets of <c>$4</c> minutes
-    /// aligned on <see cref="TrendBucketSql.OriginSql"/>, so any other trend read with the same width and window shares its edges. The
-    /// collector stores per-collection deltas (never negative: it re-baselines at a reset and writes no interval), so a bucket sums them. A
-    /// bucket's denominator is its collections' cadences summed (the shortest interval any rated row of a collection measured), the rule
-    /// <see cref="WaitTrendEngineBucketedSql"/> uses. The generic <c>Extension</c> / <c>Extension</c> event is left out (#8916): background
-    /// workers sleep in it around the clock. A class with no wait time in a bucket is not listed.
+    /// aligned on <see cref="TrendBucketSql.OriginSql"/>, so any other trend read with the same width and window shares its edges. A
+    /// bucket sums the collector's per-collection deltas over its collections' cadences summed, the rule
+    /// <see cref="WaitTrendEngineBucketedSql"/> uses. The generic <c>Extension</c> / <c>Extension</c> event is left out (#8916). A class
+    /// with no wait time in a bucket is not listed.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes. One row per (bucket, class), and one row with a NULL class for
     /// a bucket where nothing waited.</para>
     /// </summary>
@@ -935,13 +868,11 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #12276: server-wide wait load by wait class on the sampler (<c>pg_wait_sampling</c>), the same shape as
-    /// <see cref="WaitLoadEngineSql"/>. Every series (event type, event, query id) is differenced against its previous row by
-    /// <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, so the first sighting is credited by the window read's rule and a counter that goes
-    /// backwards is taken WHOLE (never a negative) and flags the capture. The class's gain at a capture is the sum of its series' gains times
-    /// each series' profile period. A bucket's denominator is the seconds the profiler watched in its captures (the stored <c>sampled_ms</c>,
-    /// else the gap to the previous capture), taken over every capture of the window whether or not a class moved, so a quiet capture still
-    /// counts. Points are the captures after the window's first capture (its base). <c>CPU</c> (the backend was not waiting) and the generic
-    /// <c>Extension</c> / <c>Extension</c> event are left out, as <see cref="DominantWaitEventSql"/> leaves them out of its choice.
+    /// <see cref="WaitLoadEngineSql"/>. Each series is differenced by <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, so a counter that
+    /// goes backwards is taken WHOLE and flags the capture. A class's gain at a capture is its series' gains times each series' profile
+    /// period. A bucket's denominator is the seconds the profiler watched in its captures (<c>sampled_ms</c>, else the gap to the previous
+    /// capture) over every capture whether or not a class moved. Points are the captures after the window's first. <c>CPU</c> and the
+    /// generic <c>Extension</c> / <c>Extension</c> event are left out, as <see cref="DominantWaitEventSql"/> leaves them out.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.</para>
     /// </summary>
     public static readonly string WaitLoadSampledSql = $$"""
@@ -1042,8 +973,8 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #12276: the server's wait load by wait class in buckets of <paramref name="bucketMinutes"/>, from <see cref="WaitLoadEngineSql"/>
-    /// on the engine counters or <see cref="WaitLoadSampledSql"/> on the sampler. One <see cref="PgWaitLoadBucket"/> per bucket that holds a
-    /// collection with a measured interval.
+    /// on the engine counters or <see cref="WaitLoadSampledSql"/> on the sampler. One <see cref="PgWaitLoadBucket"/> per bucket with a
+    /// measured interval.
     /// </summary>
     public static async Task<List<PgWaitLoadBucket>> GetWaitLoadBucketsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int bucketMinutes, PgWaitTrendArm arm,
@@ -1087,10 +1018,9 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #12273: one bucket of a statement's resource series. <c>TempBlksRead</c>, <c>TempBlksWritten</c> and <c>WalBytes</c> are the
-    /// bucket's differenced increments. <c>WalBytes</c> is null when no row of the bucket carries a WAL counter (a server that does not
-    /// report it), which is not a measured zero. <c>IntervalSeconds</c> is the seconds the differenced intervals cover, summed over the
-    /// bucket's snapshots. <c>CounterResets</c> is how many (series, snapshot) steps were a reset: a credited sample with an earlier row,
-    /// or a measured sample whose counter went backwards.
+    /// bucket's differenced increments. <c>WalBytes</c> is null, not a measured zero, when no row of the bucket carries a WAL counter.
+    /// <c>IntervalSeconds</c> is the seconds the differenced intervals cover. <c>CounterResets</c> is how many (series, snapshot) steps were
+    /// a reset: a credited sample with an earlier row, or a measured sample whose counter went backwards.
     /// </summary>
     public sealed record PgQueryResourceBucket(
         DateTime BucketStartUtc,
@@ -1102,19 +1032,15 @@ public static class DarlingPgTrendReader
         long CounterResets);
 
     /// <summary>
-    /// #12273: one statement's rows, temp block and WAL increments over time, bucketed. <c>temp_blks_*</c> and <c>wal_bytes</c> are stored
-    /// as cumulative columns, and each series (database, user, toplevel) is read with the increment rule the top queries read applies to
-    /// the same columns (#7909, <c>DarlingPgStatementReader.PgTopQueriesSql</c>, the <c>differenced</c> CTE), so for one id and window the
-    /// two reads agree: a sample whose <c>delta_calls = calls</c> (a first sighting, or a reset the collector could date) is credited its
-    /// cumulative figure, a sample with <c>delta_calls = 0</c> (an interval the collector could not measure) contributes 0, and any other
-    /// sample is <c>GREATEST(x - LAG(x), 0)</c> against its series' previous stored row. The previous row of the first in-window sample
-    /// is looked up to <see cref="DarlingPgStatementReader.SeedLookbackSql"/> before the window (the collector stores a row only for a
-    /// pass with new calls). A counter reset is counted in two cases: a credited sample that has an earlier row in the series (a dated
-    /// reset), and a measured sample on which a counter went backwards, which is clamped to 0 on that counter. A NULL WAL counter has no
-    /// figure, so WAL stays NULL for a bucket where the store holds none. Rows are the stored <c>delta_rows</c> of every in-window sample,
-    /// first sightings included. The sampler's own <c>pg_sleep</c> is out, as in the top queries read (#12088). Series that share a
-    /// snapshot time share its interval, so the interval is the snapshot's MAX, not a sum over series, and it leaves out a step that
-    /// contributed nothing measured (<c>delta_calls = 0</c>, or a counter that went backwards), so a rate over it is not too quiet.
+    /// #12273: one statement's rows, temp block and WAL increments over time, bucketed. Each series (database, user, toplevel) uses the
+    /// increment rule of the top queries read (#7909, the <c>differenced</c> CTE in <c>DarlingPgStatementReader.PgTopQueriesSql</c>), so the
+    /// two reads agree for one id and window: a sample with <c>delta_calls = calls</c> is credited its cumulative figure, a sample with
+    /// <c>delta_calls = 0</c> contributes 0, and any other is <c>GREATEST(x - LAG(x), 0)</c> against its series' previous stored row,
+    /// looked up to <see cref="DarlingPgStatementReader.SeedLookbackSql"/> before the window. A counter reset is counted for a credited sample
+    /// that has an earlier row, and for a measured sample whose counter went backwards (clamped to 0). WAL stays NULL for a bucket where the
+    /// store holds none. Rows are the stored <c>delta_rows</c> of every in-window sample. The sampler's own <c>pg_sleep</c> is out (#12088).
+    /// Series that share a snapshot time share its interval, so the interval is the snapshot's MAX, not a sum, and it leaves out a step that
+    /// contributed nothing measured, so a rate over it is not too quiet.
     /// $1 server_id, $2 queryid, $3/$4 window (naive UTC), $5 the bucket width in minutes.
     /// </summary>
     public static readonly string QueryResourceBucketedSql = $"""
@@ -1261,31 +1187,24 @@ public static class DarlingPgTrendReader
         return points;
     }
 
-    /// <param name="IntervalSeconds">The interval this point covers. Carried out rather than left implicit
-    /// because the rates beside it are only interpretable with it: collection cadence is not uniform, and a
-    /// point covering 75 seconds instead of 60 is the ordinary case on a busy sweep, not an anomaly.</param>
-    /// <param name="AvgReadMs">Null when nothing was read — and nulled again by the tool when
-    /// <c>track_io_timing</c> is off, where the underlying time is 0 and the quotient would claim
-    /// sub-microsecond I/O rather than an unmeasured one.</param>
-    /// <param name="WriteCountersTracked">False on Amazon Aurora, where backends do not write data files and
-    /// the whole write side is unmeasured, whether the engine reports it as NULL or as 0 (#8092: gated on the
-    /// registry's engine kind as well as on the column). The zeros beside it then mean unmeasured, not idle.</param>
-    /// <param name="BytesMeasured">PostgreSQL 18's measured byte totals are present.
-    /// <paramref name="BytesEstimable"/> is the pre-18 alternative — <c>op_bytes</c>, the block size, times
-    /// the operation count. Exactly one of the two is true on any given server, and they are different
-    /// quantities: 18 moves several blocks per operation, so the older estimate undercounts there.</param>
-    /// <param name="CounterResets">How many of the point's intervals spanned a reset (#3897): a bucketed point
-    /// holds several, and the tool's <c>counter_reset_count</c> is their sum.</param>
+    /// <param name="IntervalSeconds">The interval this point covers. Collection cadence is not uniform (75 seconds instead of 60 is
+    /// ordinary on a busy sweep), so the rates beside it need it.</param>
+    /// <param name="AvgReadMs">Null when nothing was read, and nulled again by the tool when <c>track_io_timing</c> is off, where the
+    /// underlying time is 0 and the quotient would claim sub-microsecond I/O.</param>
+    /// <param name="WriteCountersTracked">False on Amazon Aurora, where backends do not write data files and the whole write side is
+    /// unmeasured, whether the engine reports NULL or 0 (#8092: gated on the registry's engine kind as well as the column). The zeros
+    /// beside it then mean unmeasured, not idle.</param>
+    /// <param name="BytesMeasured">PostgreSQL 18's measured byte totals are present. <paramref name="BytesEstimable"/> is the pre-18
+    /// alternative, <c>op_bytes</c> times the operation count. Exactly one is true on any server, and they differ: 18 moves several blocks
+    /// per operation, so the older estimate undercounts there.</param>
+    /// <param name="CounterResets">How many of the point's intervals spanned a reset (#3897), summed into the tool's <c>counter_reset_count</c>.</param>
     /// <param name="Intervals">How many differenced intervals the point summarizes (#3897).</param>
     /// <param name="PeakReadsPerSecond">The point's busiest single interval's read rate (#3897).</param>
     /// <param name="PeakReadMs">The point's worst single interval's average read latency (#3897); like
     /// <paramref name="AvgReadMs"/>, nulled by the tool when the server does not time I/O.</param>
-    /// <remarks>A <c>sealed record</c>, not the <c>readonly record struct</c> the two trend points above
-    /// are, on the size rule <see cref="DarlingPgIoReader.PgIoRow"/> already follows: those carry five
-    /// fields and this carries twenty-eight, and a struct that wide is copied whole by every LINQ pass over
-    /// a thousand-point series. Since #3897 a point is a BUCKET of intervals: the counts are its sums, the
-    /// rates and ratios are recomputed from them, and <see cref="IntervalSeconds"/> is the seconds its
-    /// intervals covered.</remarks>
+    /// <remarks>A <c>sealed record</c>, not a <c>readonly record struct</c>, on the size rule <see cref="DarlingPgIoReader.PgIoRow"/>
+    /// follows: a struct this wide is copied whole by every LINQ pass over a thousand-point series. A point is a BUCKET of intervals
+    /// (#3897): counts are sums, rates and ratios are recomputed from them, and <see cref="IntervalSeconds"/> is the seconds covered.</remarks>
     public sealed record PgIoTrendPoint(
         DateTime CollectionTimeUtc,
         double IntervalSeconds,
@@ -1316,33 +1235,25 @@ public static class DarlingPgTrendReader
         double? PeakReadsPerSecond = null,
         double? PeakReadMs = null);
 
-    /// <param name="RollbackPct">Null rather than zero for an interval with no completed transactions: a
-    /// ratio over nothing is absent, and a zero would draw a healthy-looking floor at exactly the intervals
-    /// the database was idle.</param>
-    /// <param name="CacheHitPct">The hit ratio for THIS interval, which is the whole reason this read
-    /// exists. <c>pg_stat_database</c>'s counters are cumulative since the last reset, so the ratio computed
-    /// from them raw is a lifetime average that barely moves — a database that fell off a cliff an hour ago
-    /// still reports 99% because of the weeks behind it. Differenced per interval, the cliff is visible.</param>
-    /// <param name="Deadlocks">A COUNT for the interval, deliberately not a rate. Deadlocks are discrete
-    /// server-recorded events a few per hour at worst, and per-second would render every real one as a
-    /// number with four leading zeros.</param>
+    /// <param name="RollbackPct">Null rather than zero for an interval with no completed transactions, since a zero would draw a
+    /// healthy-looking floor at exactly the intervals the database was idle.</param>
+    /// <param name="CacheHitPct">The hit ratio for THIS interval. <c>pg_stat_database</c>'s counters are cumulative since the last reset,
+    /// so the raw ratio is a lifetime average that hides a recent cliff.</param>
+    /// <param name="Deadlocks">A COUNT for the interval, not a rate: deadlocks are discrete events, and per-second would render every
+    /// real one as a number with four leading zeros.</param>
     /// <param name="CounterResets">How many of the point's intervals spanned a reset (#3897).</param>
     /// <param name="Intervals">How many differenced intervals the point summarizes (#3897).</param>
     /// <param name="IntervalsWithTempFiles">How many of them spilled at least one temp file (#3897).</param>
     /// <param name="PeakTempBytesPerSecond">The point's biggest single-interval spill rate (#3897).</param>
-    /// <param name="WorstCacheHitPct">The point's worst single interval's hit ratio (#3897) — the cliff the
-    /// bucket's pooled ratio would soften.</param>
+    /// <param name="WorstCacheHitPct">The point's worst single interval's hit ratio (#3897), the cliff the bucket's pooled ratio would soften.</param>
     /// <param name="WorstCacheHitAt">When that worst interval was, the earliest on a tie (#3897).</param>
-    /// <param name="SessionTimeMs">Session, active and idle-in-transaction time the point's intervals added, in
-    /// milliseconds (#12053). Null, never zero, when no interval carried it: rows stored before V367 and every row
-    /// of a server below PostgreSQL 14.</param>
-    /// <param name="IdleInTransactionPct">The point's idle-in-transaction time over its session time, a ratio of
-    /// sums. Null when either is unmeasured or the session time is zero.</param>
-    /// <param name="Sessions">Sessions started, and how many ended abandoned, by a fatal error or killed, over the
-    /// point's intervals (#12053), null on the same rule.</param>
-    /// <remarks>A <c>sealed record</c> for the same reason as <see cref="PgIoTrendPoint"/>, and so the two
-    /// reads this PR adds do not differ in a way that means nothing. Since #3897 a point is a BUCKET of
-    /// intervals, as on the I/O trend.</remarks>
+    /// <param name="SessionTimeMs">Session, active and idle-in-transaction time the point's intervals added, in milliseconds (#12053).
+    /// Null, never zero, when no interval carried it: rows stored before V367 and every row of a server below PostgreSQL 14.</param>
+    /// <param name="IdleInTransactionPct">The point's idle-in-transaction time over its session time, a ratio of sums. Null when either
+    /// is unmeasured or the session time is zero.</param>
+    /// <param name="Sessions">Sessions started, and how many ended abandoned, by a fatal error or killed, over the point's intervals
+    /// (#12053), null on the same rule.</param>
+    /// <remarks>A <c>sealed record</c> for the same reason as <see cref="PgIoTrendPoint"/>. A point is a BUCKET of intervals (#3897).</remarks>
     public sealed record PgDatabaseTrendPoint(
         DateTime CollectionTimeUtc,
         long XactCommit,
@@ -1374,38 +1285,22 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// One (backend_type, context) pair from <c>pg_io_stats</c> over time, summed across object types.
-    ///
-    /// <para><b>The subject is a PAIR because a hit ratio summed across contexts means nothing.</b> The
-    /// single-window read already says why: <c>bulkread</c> is a sequential scan deliberately using a small
-    /// ring buffer so it cannot evict the pool, so averaging its misses together with the normal context's
-    /// understates both, and the two have opposite remedies — more <c>shared_buffers</c> helps one and
-    /// cannot help the other. Object type IS summed over: WAL rows carry no <c>hits</c> at all, so folding
-    /// them in adds write volume without distorting the ratio.</para>
-    ///
-    /// <para><b>These are differenced with <c>LAG</c> because the collector writes no <c>delta_*</c>
-    /// columns for this table.</b> Where it does — <c>pg_statement_stats</c>, above — those are used
-    /// instead, since the collector's delta spans the interval it OBSERVED while a read-time <c>LAG</c>
-    /// spans the gap in the STORED data, and the two differ whenever a snapshot is missing. Checked against
-    /// the stored schema rather than assumed: <c>pg_io_stats</c> and <c>pg_database_stats</c> both store the
-    /// cumulative counters only.</para>
-    ///
-    /// <para><b>A counter going backwards is a RESET, and the interval takes the new value WHOLE.</b>
-    /// <c>GREATEST(delta, 0)</c> — which the single-window read uses, correctly, because it wants one total
-    /// for the window — would report a QUIET interval across a <c>pg_stat_reset_shared('io')</c> or a
-    /// restart. That is the one reading that is definitely wrong: the server was not idle. Both reset
-    /// signals from the database read are carried, because neither sees every reset: the explicit
-    /// <c>stats_reset</c> move catches a reset that climbed back past its old value inside one interval
-    /// (where every difference is positive and nothing looks unusual), and the implicit rewind catches a
-    /// crash restart, where <c>stats_reset</c> can stay NULL through a genuine loss.</para>
-    ///
-    /// <para>A combination first SEEN mid-window contributes zero to the interval it appears in rather than
-    /// its cumulative value, which is everything since server start and would be a spike made of history.
-    /// Verified against controlled rows: a series arriving with 5,000,000 reads added 100, not 5,000,100.</para>
-    ///
-    /// <para><b>Bucketed since #3897.</b> <c>per_interval</c> is the statement this read returned until then, one
-    /// row per differenced snapshot; the final SELECT gathers those rows into buckets of <c>$6</c> minutes (see its
-    /// comment for how each figure is rolled up). A week of one pair was 9,984 rows and 3.2 MB of MCP payload.</para>
-    ///
+    /// <para>The subject is a PAIR because a hit ratio summed across contexts means nothing: <c>bulkread</c> is a sequential scan using a
+    /// small ring buffer so it cannot evict the pool, so averaging its misses with the normal context understates both, and the two have
+    /// opposite remedies. Object type IS summed over: WAL rows carry no <c>hits</c>, so folding them in adds write volume without
+    /// distorting the ratio.</para>
+    /// <para>Differenced with <c>LAG</c> because the collector writes no <c>delta_*</c> columns for this table
+    /// (<c>pg_io_stats</c> and <c>pg_database_stats</c> store the cumulative counters only). Where it does, as <c>pg_statement_stats</c>,
+    /// those are used, because the collector's delta spans the interval it OBSERVED while LAG spans the gap in the STORED data.</para>
+    /// <para>A counter going backwards is a RESET, and the interval takes the new value WHOLE. <c>GREATEST(delta, 0)</c>, which the
+    /// single-window read uses because it wants one total, would report a QUIET interval across a <c>pg_stat_reset_shared('io')</c> or a
+    /// restart, when the server was not idle. Both reset signals from the database read are carried, because neither sees every reset: the
+    /// <c>stats_reset</c> move catches a reset that climbed back past its old value inside one interval, and the implicit rewind catches a
+    /// crash restart, where <c>stats_reset</c> can stay NULL.</para>
+    /// <para>A combination first SEEN mid-window contributes zero to the interval it appears in, not its cumulative value (a series
+    /// arriving with 5,000,000 reads added 100, not 5,000,100).</para>
+    /// <para>Bucketed (#3897): the final SELECT gathers the per-snapshot <c>per_interval</c> rows into buckets of <c>$6</c> minutes. A week
+    /// of one pair was 9,984 rows and 3.2 MB of MCP payload.</para>
     /// <para>$1 server_id, $2 backend_type, $3 context, $4/$5 window (naive UTC), $6 bucket width in minutes.</para>
     /// </summary>
     public const string IoTrendSql = $"""
@@ -1654,23 +1549,14 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// One database's <c>pg_stat_database</c> counters over time — temp-file spills, cache hit ratio,
-    /// deadlocks and the rollback share, interval by interval.
-    ///
-    /// <para>Same reset rule as <see cref="IoTrendSql"/>, and the same two independent signals, for the
-    /// same reasons. Only one series here, so the window needs no partition: the WHERE pins one database.</para>
-    ///
-    /// <para><b><c>database_name IS NOT DISTINCT FROM $2</c>, not <c>=</c>.</b> PostgreSQL emits one row
-    /// with a NULL <c>datname</c> for shared-relation activity — the cluster-wide catalog, which belongs to
-    /// no database — and that NULL is a real value, not missing data. An equality test would make it the one
-    /// series this read could never follow.</para>
-    ///
-    /// <para><b>Bucketed since #3897.</b> <c>per_interval</c> is the statement this read returned until then, one
-    /// row per differenced snapshot; the final SELECT gathers those rows into buckets of <c>$5</c> minutes (see its
-    /// comment for how each figure is rolled up).</para>
-    ///
-    /// <para>$1 server_id, $2 database_name (NULL = shared relations), $3/$4 window (naive UTC), $5 bucket width
-    /// in minutes.</para>
+    /// One database's <c>pg_stat_database</c> counters over time: temp-file spills, cache hit ratio, deadlocks and the rollback share,
+    /// interval by interval.
+    /// <para>Same reset rule and the same two reset signals as <see cref="IoTrendSql"/>. One series, so the WHERE pins one database and no
+    /// partition is needed.</para>
+    /// <para><c>database_name IS NOT DISTINCT FROM $2</c>, not <c>=</c>: PostgreSQL emits one row with a NULL <c>datname</c> for
+    /// shared-relation activity, and an equality test would make it the one series this read could never follow.</para>
+    /// <para>Bucketed (#3897): the final SELECT gathers the per-snapshot <c>per_interval</c> rows into buckets of <c>$5</c> minutes.</para>
+    /// <para>$1 server_id, $2 database_name (NULL = shared relations), $3/$4 window (naive UTC), $5 bucket width in minutes.</para>
     /// </summary>
     public const string DatabaseTrendSql = $"""
         WITH grouped AS (
@@ -1899,13 +1785,12 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// #12276: the server's transactions and temp bytes per second, bucketed. Every database's counters are differenced on
-    /// their own series first, then summed per snapshot, so a database that appears or resets inside the window cannot make
-    /// the total go backwards. The shared-relations row (NULL name) is a series like any other. A negative step, or a moved
-    /// <c>stats_reset</c>, takes the new value whole and flags the interval, the rule <see cref="DatabaseTrendSql"/> follows.
-    /// The first row of each database's series has no interval and contributes nothing, so a database created inside the
-    /// window enters the total at its second sample. The interval a snapshot covers is the SHORTEST any database reports for
-    /// it, which is the collection cycle: a database that was away for a while reports a longer one and must not stretch the rate.
+    /// #12276: the server's transactions and temp bytes per second, bucketed. Every database's counters are differenced on their own
+    /// series first, then summed per snapshot, so a database that appears or resets inside the window cannot make the total go
+    /// backwards. The shared-relations row (NULL name) is a series like any other. A negative step or a moved <c>stats_reset</c> takes the
+    /// new value whole and flags the interval, as <see cref="DatabaseTrendSql"/> does. The first row of each series has no interval, so a
+    /// database created inside the window enters the total at its second sample. A snapshot's interval is the SHORTEST any database
+    /// reports, the collection cycle, so a database that was away for a while cannot stretch the rate.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes. Buckets are cut by the same
     /// <see cref="TrendBucketSql.OriginSql"/> and window start as <see cref="DatabaseTrendSql"/>, so two reads share edges.</para>
     /// </summary>
@@ -1992,46 +1877,22 @@ public static class DarlingPgTrendReader
     }
 
     /// <summary>
-    /// The (backend_type, context) pair that moved the most I/O in the window, so a caller that has not
-    /// chosen one gets the combination that actually dominates this server.
-    ///
-    /// <para><b>Ranked on OPERATIONS, not on read time — and that is a change the rig forced.</b> The
-    /// single-window read orders by <c>read_time_ms DESC</c>, which is the better ranking when it is
-    /// populated. It is usually not: <c>track_io_timing</c> is <b>off by default</b> in PostgreSQL and was
-    /// off on both rig targets, so every <c>read_time_ms</c> in the store is 0.0 and a ranking on it
-    /// resolves to the tiebreak — which for a subject CHOICE means picking a name alphabetically and calling
-    /// it the busiest thing on the server. Reads plus writes plus extends is always populated.</para>
-    ///
-    /// <para><b>Nothing is excluded from the choice</b>, deliberately unlike
-    /// <see cref="DominantWaitEventSql"/>. That one has to skip the CPU class because
-    /// <c>pg_wait_sampling</c>'s <c>Running</c> means the backend was NOT waiting, so defaulting to it
-    /// answers the opposite of the question. <c>pg_stat_io</c> has no such row: every combination in it is
-    /// real device work. A checkpointer flushing hard IS the finding on a server whose
-    /// <c>max_wal_size</c> is too small, and hiding it behind a policy would be inventing a blind spot. On
-    /// the rig the pick differs by major — <c>client backend</c>/<c>bulkread</c> on 17,
-    /// <c>checkpointer</c>/<c>normal</c> on 18 — and each is genuinely the busiest thing there.</para>
-    ///
-    /// <para><b>Buffer hits QUALIFY a pair but do not rank it</b>, which running it on a quiet window
-    /// forced. Operations decide the order, because physical I/O is what the trend is about — but a fully
-    /// cached workload is the healthy state, and on one every combination has hits and no operations at
-    /// all, so a filter over operations alone answered "nothing to follow" for a server that is perfectly
-    /// observable. Hits also break the tie ahead of the name, or a window where nothing touched a disk
-    /// falls through to alphabetical order — the same defect as ranking on an unmeasured read time, from a
-    /// different direction.</para>
-    ///
-    /// <para><c>GREATEST(delta, 0)</c> here rather than the take-it-whole rule, because this is a RANKING
-    /// over the window and not a reading of an interval: clamping bounds a reset's contribution instead of
-    /// letting one restart hand the default to whichever combination happened to be reset.</para>
-    ///
-    /// <para>NULL backend_type and context rows are filtered out because the trend matches them with
-    /// <c>=</c>: a pair the trend could never follow must not be the pair it recommends.</para>
-    ///
-    /// <para><b>$4 and $5 CONSTRAIN the choice rather than replacing it.</b> Either half of the subject can
-    /// be named on its own, and the other is then chosen within it — "the busiest context for the
-    /// autovacuum worker" is a question somebody asks, and the alternative was to accept half a subject and
-    /// silently answer about a different backend type. The nulls are cast explicitly so a prepared statement
-    /// can infer their type; spelling the filter inline rather than composing the SQL keeps the shipped text
-    /// valid on its own, which is what the parse-analysis pin requires.</para>
+    /// The (backend_type, context) pair that moved the most I/O in the window, so a caller that has not chosen one gets the combination
+    /// that dominates this server.
+    /// <para>Ranked on OPERATIONS, not read time: <c>track_io_timing</c> is off by default in PostgreSQL, so every <c>read_time_ms</c> is
+    /// usually 0.0 and a ranking on it falls to the tiebreak, picking a name alphabetically. Reads plus writes plus extends is always populated.</para>
+    /// <para>Nothing is excluded from the choice, unlike <see cref="DominantWaitEventSql"/>, which skips the CPU class because
+    /// <c>Running</c> means the backend was NOT waiting. Every <c>pg_stat_io</c> combination is real device work, and a checkpointer flushing
+    /// hard IS the finding on a server whose <c>max_wal_size</c> is too small.</para>
+    /// <para>Buffer hits QUALIFY a pair but do not rank it. A fully cached workload is the healthy state and every combination has hits and no
+    /// operations, so a filter over operations alone answered "nothing to follow". Hits also break the tie ahead of the name, or a window
+    /// where nothing touched a disk falls to alphabetical order.</para>
+    /// <para><c>GREATEST(delta, 0)</c> here rather than the take-it-whole rule, because this is a RANKING: clamping bounds a reset's
+    /// contribution instead of letting one restart hand the default to whichever combination was reset.</para>
+    /// <para>NULL backend_type and context rows are filtered out because the trend matches them with <c>=</c>.</para>
+    /// <para>$4 and $5 CONSTRAIN the choice: either half of the subject can be named alone and the other is chosen within it. The nulls are
+    /// cast explicitly so a prepared statement can infer their type, and the filter is spelled inline so the shipped text stays valid on
+    /// its own, as the parse-analysis pin requires.</para>
     /// </summary>
     public const string DominantIoSubjectSql = """
         WITH sampled AS (
@@ -2080,33 +1941,21 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// <see cref="DominantIoSubjectSql"/>'s choice, read from each series' ENDPOINTS instead of differencing every
-    /// row in order (#3961) — TimescaleDB stores only, because <c>first()</c> / <c>last()</c> are TimescaleDB's.
-    ///
-    /// <para><b>Why.</b> The LAG form has to sort every (backend_type, object_type, context) row of the window
-    /// before its window function can run: on DARLING01 over 168 h that is 788,341 rows, a quicksort of about
-    /// 105,000 rows per chunk, and 3.8 to 5.8 s for a choice the trend it feeds answers in a quarter of a
-    /// second — the store's collation is already C, so no cheaper comparison was left to take. The ranking only
-    /// needs each series' summed increase, and for a counter that never goes backwards that sum IS its last
-    /// value minus its first: 0.30 s over the same week, the same pair, and identical sums on the eight busiest
-    /// pairs.</para>
-    ///
-    /// <para><b>Exact where it cannot assume.</b> Beside the choice it returns <c>any_rewound</c>: whether ANY
-    /// series in the window shows a sign it went backwards — its <c>stats_reset</c> moved (PostgreSQL stamps it
-    /// on <c>pg_stat_reset_shared('io')</c> and on crash recovery alike), a counter dipped below its first value
-    /// or ended below its peak, or a counter is NULL on some rows but not others. When one does, the caller
-    /// discards this answer and runs <see cref="DominantIoSubjectSql"/> itself, so a window holding a reset is
-    /// ranked by the shipped arithmetic to the unit and only the common case takes the shortcut. A counter NULL
-    /// on EVERY row (an operation pg_stat_io does not track for that object type) is not a rewind: it contributes
-    /// nothing on either path. The one rewind this cannot see moves no <c>stats_reset</c>, never dips below the
-    /// window's first value, and regrows past its old peak by the window's end; its only effect would be which
-    /// pair a call without backend_type / context follows — never a figure, which the trend computes from every
-    /// interval regardless.</para>
-    ///
-    /// <para>The HAVING / ORDER BY tail is the LAG form's, whitespace aside (pinned), so the two readings of the
-    /// same sums cannot rank them differently. One row always: the choice (both NULL when nothing qualifies)
-    /// and the flag. $1 server_id, $2/$3 window (naive UTC), $4 backend_type filter, $5 context filter (NULL =
-    /// free).</para>
+    /// <see cref="DominantIoSubjectSql"/>'s choice, read from each series' ENDPOINTS instead of differencing every row (#3961).
+    /// TimescaleDB stores only, because <c>first()</c> / <c>last()</c> are TimescaleDB's.
+    /// <para>The LAG form sorts every (backend_type, object_type, context) row of the window before its window function can run: on
+    /// DARLING01 over 168 h, 788,341 rows and 3.8 to 5.8 s for a choice the trend answers in a quarter of a second, with the store's collation
+    /// already C. For a counter that never goes backwards the summed increase IS last minus first: 0.30 s over the same week, the same pair,
+    /// identical sums on the eight busiest pairs.</para>
+    /// <para>It also returns <c>any_rewound</c>: whether ANY series shows a sign it went backwards (its <c>stats_reset</c> moved, which
+    /// PostgreSQL stamps on <c>pg_stat_reset_shared('io')</c> and crash recovery alike, a counter dipped below its first value or ended below
+    /// its peak, or a counter is NULL on some rows but not others). Then the caller discards this answer and runs
+    /// <see cref="DominantIoSubjectSql"/>. A counter NULL on EVERY row is not a rewind. The one rewind this cannot see moves no
+    /// <c>stats_reset</c>, never dips below the first value and regrows past its old peak. It only affects which pair a call without
+    /// backend_type / context follows, never a figure.</para>
+    /// <para>The HAVING / ORDER BY tail is the LAG form's, whitespace aside (pinned), so the two cannot rank differently. One row always:
+    /// the choice (both NULL when nothing qualifies) and the flag. $1 server_id, $2/$3 window (naive UTC), $4 backend_type filter,
+    /// $5 context filter (NULL = free).</para>
     /// </summary>
     public const string DominantIoSubjectEndpointsSql = """
         WITH series AS (
@@ -2175,13 +2024,10 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// The database worth following: the biggest temp-file spiller, or the busiest by block access when
-    /// nothing spilled at all. Same ordering as the single-window read, for the same reason — spilling is
-    /// the question this data answers that nothing else here can.
-    ///
-    /// <para>PostgreSQL's NULL-<c>datname</c> shared-relations row is excluded from the CHOICE only. It is
-    /// the cluster-wide catalog, it never spills and it is never the answer to "which database is in
-    /// trouble", but its block counters are real and it stays followable by name.</para>
+    /// The database worth following: the biggest temp-file spiller, or the busiest by block access when nothing spilled. Same ordering
+    /// as the single-window read.
+    /// <para>The NULL-<c>datname</c> shared-relations row is excluded from the CHOICE only: it never spills and is never the answer to
+    /// "which database is in trouble", but it stays followable by name.</para>
     /// </summary>
     public const string TopDatabaseSql = """
         WITH sampled AS (
@@ -2213,17 +2059,11 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// Whether the target measures I/O TIME at all, from the configuration the server itself reported.
-    ///
-    /// <para>This exists because <c>track_io_timing</c> is <b>off by default</b>, so a zero
-    /// <c>read_time_ms</c> is the ordinary case rather than a fast disk — and <c>read_time_ms / reads</c>
-    /// over it is 0.000 ms, which reads as sub-microsecond I/O. That is a confident wrong answer about the
-    /// one number an operator would act on. Both rig targets had it off, which is how it came up.</para>
-    ///
-    /// <para>Bounded by the window's end rather than taking the newest value outright, so an <c>as_of</c>
-    /// read of last week is told what the setting was THEN. Null when the configuration has not been
-    /// collected, which the caller reports as unknown rather than as off.</para>
-    ///
+    /// Whether the target measures I/O TIME at all, from the configuration the server reported.
+    /// <para><c>track_io_timing</c> is off by default, so a zero <c>read_time_ms</c> is the ordinary case, and <c>read_time_ms / reads</c>
+    /// over it is 0.000 ms, which reads as sub-microsecond I/O.</para>
+    /// <para>Bounded by the window's end rather than the newest value, so an <c>as_of</c> read of last week sees the setting THEN. Null when
+    /// the configuration has not been collected, which the caller reports as unknown rather than off.</para>
     /// <para>$1 server_id, $2 window end (naive UTC).</para>
     /// </summary>
     public const string IoTimingSettingSql = """
@@ -2246,12 +2086,8 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// A text parameter that may legitimately be NULL — PostgreSQL's shared-relations database name, and
-    /// the "leave this half of the subject free" filters below.
-    ///
-    /// <para>Typed explicitly rather than through <c>AddWithValue</c>: <c>DBNull</c> carries no type for
-    /// Npgsql to infer, so an untyped null fails at bind time rather than anywhere that says what went
-    /// wrong.</para>
+    /// A text parameter that may be NULL: PostgreSQL's shared-relations database name, and the "leave this half of the subject free"
+    /// filters below. Typed explicitly because <c>DBNull</c> carries no type for Npgsql to infer.
     /// </summary>
     private static NpgsqlParameter TextOrNull(string? value) => new()
     {
@@ -2261,11 +2097,9 @@ public static class DarlingPgTrendReader
 
     /// <param name="backendTypeFilter">Constrains the choice to one backend type; null leaves it free.</param>
     /// <param name="contextFilter">Constrains the choice to one context; null leaves it free.</param>
-    /// <param name="fromEndpoints">True on a TimescaleDB store: read the choice through
-    /// <see cref="DominantIoSubjectEndpointsSql"/> (#3961), and through <see cref="DominantIoSubjectSql"/> only
-    /// when that says a series in the window rewound. A plain-PostgreSQL store has no <c>first()</c> /
-    /// <c>last()</c> and always takes <see cref="DominantIoSubjectSql"/>. Callers get this from
-    /// <see cref="IsTimescaleDbStoreAsync"/>.</param>
+    /// <param name="fromEndpoints">True on a TimescaleDB store: read the choice through <see cref="DominantIoSubjectEndpointsSql"/> (#3961),
+    /// and through <see cref="DominantIoSubjectSql"/> only when that says a series rewound. A plain-PostgreSQL store has no <c>first()</c> /
+    /// <c>last()</c>. Callers get this from <see cref="IsTimescaleDbStoreAsync"/>.</param>
     public static async Task<(string BackendType, string Context)?> GetDominantIoSubjectAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
         string? backendTypeFilter = null, string? contextFilter = null, bool fromEndpoints = false,
@@ -2308,19 +2142,16 @@ public static class DarlingPgTrendReader
     }
 
     /// <summary>
-    /// Whether the timescaledb extension is installed AND created in this database — the same question and the
-    /// same catalog <see cref="TimescaleSupport.DetectAsync"/> asks of a live connection, spelled out again here
-    /// because that method takes an <c>NpgsqlConnection</c> and every read in this file only ever holds a data
-    /// source.
+    /// Whether the timescaledb extension is installed AND created in this database, the question
+    /// <see cref="TimescaleSupport.DetectAsync"/> asks of a live connection. Repeated here because that method takes an
+    /// <c>NpgsqlConnection</c> and every read in this file holds a data source.
     /// </summary>
     public const string TimescaleExtensionPresentSql = "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')";
 
     /// <summary>
-    /// Is TimescaleDB's extension present in this store? <see cref="DominantIoSubjectEndpointsSql"/>'s
-    /// <c>first()</c> / <c>last()</c> are TimescaleDB hyperfunctions, so a plain-PostgreSQL store (#3913) must
-    /// never be routed to it - calling them there fails at parse time with an undefined-function error, not a
-    /// slow-but-correct answer. One indexed lookup, cheap enough (unlike the window-scanning reads around it)
-    /// to ask fresh on every call rather than memoize per data source.
+    /// Is TimescaleDB's extension present in this store? <see cref="DominantIoSubjectEndpointsSql"/>'s <c>first()</c> / <c>last()</c> are
+    /// TimescaleDB hyperfunctions, so a plain-PostgreSQL store (#3913) must never be routed to it: they fail at parse time with an
+    /// undefined-function error. One indexed lookup, asked fresh on every call.
     /// </summary>
     public static async Task<bool> IsTimescaleDbStoreAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken = default)
     {
@@ -2330,9 +2161,8 @@ public static class DarlingPgTrendReader
     }
 
     /// <summary>
-    /// The busiest database, and whether the read found one at all. A plain <c>string?</c> could not carry
-    /// that: NULL is a legitimate database name here (shared relations), so "nothing to follow" and "follow
-    /// the shared-relations row" would be the same return value.
+    /// The busiest database, and whether the read found one at all. NULL is a legitimate database name here (shared relations), so a plain
+    /// <c>string?</c> could not tell "nothing to follow" from "follow the shared-relations row".
     /// </summary>
     public static async Task<string?> GetTopDatabaseAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
@@ -2348,9 +2178,8 @@ public static class DarlingPgTrendReader
     }
 
     /// <summary>
-    /// True / false from the target's own <c>track_io_timing</c>, or null when the configuration has not
-    /// been collected for this server. Null is NOT folded into false: "we do not know" and "the server does
-    /// not measure it" license different readings of a zero latency.
+    /// True / false from the target's own <c>track_io_timing</c>, or null when the configuration has not been collected. Null is NOT
+    /// folded into false: "unknown" and "the server does not measure it" license different readings of a zero latency.
     /// </summary>
     public static async Task<bool?> GetIoTimingTrackedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime endUtc,

@@ -96,6 +96,28 @@ public sealed class CompareAnalysisWebRefusalLiveTests
         Assert.Contains("baseline_hours_back 150", overlap.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("2 x hours_back", overlap.Message, StringComparison.Ordinal);
 
+        /* #12397: each route the refusal advises (an hours, with the baseline it goes with or the caller's own 150) is accepted by the validation. */
+        var advice = overlap.Message.TrimEnd('.');
+        advice = advice[(advice.LastIndexOf(". ", StringComparison.Ordinal) + 1)..];
+        var routes = 0;
+        foreach (var clause in advice.Split(", or "))
+        {
+            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])hours\D*?(\d+)");
+            var named = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])baseline_hours_back\D*?(\d+)");
+            if (!hours.Success)
+            {
+                continue;
+            }
+
+            routes++;
+            var advisedHours = int.Parse(hours.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var advisedBaseline = named.Success ? int.Parse(named.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 150;
+            Assert.Null(McpHelpers.ValidateHoursBack(advisedHours));
+            Assert.Null(McpHelpers.ValidateBaselineWindow(advisedHours, advisedBaseline, out _));
+        }
+
+        Assert.NotEqual(0, routes);
+
         /* A caller that sent hours_back gets the tool's own wording. */
         var mcpStyle = await ReadAsync(ds, "hours_back=4&baseline_hours_back=200", ct);
         Assert.Contains("so hours_back can be at most 84", mcpStyle.Message, StringComparison.Ordinal);

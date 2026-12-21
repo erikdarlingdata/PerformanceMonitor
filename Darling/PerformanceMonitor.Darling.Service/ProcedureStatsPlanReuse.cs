@@ -20,23 +20,22 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The host's decisions about <c>procedure_stats</c> plans after the main read (#5158): which module plans the
-/// store already holds, which still need rendering, and, in shadow mode, whether the plan identity
-/// (<see cref="ProcedureStatsPlanKey"/>) would have been right about the plans the run just rendered inline.
+/// The host's decisions about <c>procedure_stats</c> plans after the main read (#5158): which module plans the store
+/// already holds, which need rendering, and, in shadow mode, whether the plan identity
+/// (<see cref="ProcedureStatsPlanKey"/>) was right about the plans just rendered inline.
 ///
-/// <para>Separate from the runner so the decisions run without a monitored server: the plan fetch is a delegate.
-/// The runner owns the connection, the budget and the counters; this owns the rows and the cache.</para>
+/// <para>Separate from the runner so the decisions run without a monitored server (the plan fetch is a delegate). The
+/// runner owns the connection, budget and counters, and this owns the rows and cache.</para>
 ///
-/// <para><b>Nothing is trusted before a commit.</b> Every plan this pass renders is added to the cache as pending;
-/// the runner confirms the returned keys after the batch commits, or discards them.</para>
+/// <para>Nothing is trusted before a commit: every plan rendered is added as pending, and the runner confirms the
+/// returned keys after the batch commits, or discards them.</para>
 /// </summary>
 internal static class ProcedureStatsPlanReuse
 {
     /// <summary>
-    /// The most module plans one run renders in the second query, taken in row order. This is a guard only: the plan phase
-    /// (#5449) covers at most <see cref="ProcedureStatsCollector.MaxPlansPerRun"/> rows and a row outside it is skipped, so
-    /// at most that many rows can miss and <c>deferred_over_cap = 0</c> is what to expect. A zero there is not evidence
-    /// that anything was tested.
+    /// The most module plans one run renders in the second query, in row order. A guard only: the plan phase (#5449)
+    /// covers at most <see cref="ProcedureStatsCollector.MaxPlansPerRun"/> rows, so <c>deferred_over_cap = 0</c> is
+    /// expected, and a zero there is not evidence that anything was tested.
     /// </summary>
     internal const int MaxMissesPerRun = ProcedureStatsCollector.MaxPlansPerRun;
 
@@ -69,9 +68,9 @@ internal static class ProcedureStatsPlanReuse
         public int FalseHit { get; set; }
 
         /// <summary>
-        /// Shadow: the part of <see cref="FalseHit"/> where both shapes were known and differ, a real shape change.
-        /// The four <c>FalseHit*</c> causes always sum to <see cref="FalseHit"/>; the other three are plans no shape
-        /// was compared for, so a field read can tell a shape change from an uncompared plan (#5158).
+        /// Shadow: the part of <see cref="FalseHit"/> where both shapes were known and differ, a real shape change. The four
+        /// <c>FalseHit*</c> causes sum to <see cref="FalseHit"/>, so a field read can tell a shape change from an uncompared
+        /// plan (#5158).
         /// </summary>
         public int FalseHitShape { get; set; }
 
@@ -85,10 +84,9 @@ internal static class ProcedureStatsPlanReuse
         public int FalseHitUnparsed { get; set; }
 
         /// <summary>
-        /// Shadow: would-hits whose rendered plan differs in bytes from the cached one but whose shape held. In the field
-        /// only the memory grant moved: grant feedback adjusted the cached plan in place. The hash key proves the shape
-        /// held, not that nothing else did. That is a minor mutation of a plan the store already holds, so it is not
-        /// a new plan and not a false hit (#5158).
+        /// Shadow: would-hits whose rendered plan differs in bytes from the cached one but whose shape held. In the field only
+        /// the memory grant moved (grant feedback adjusts the cached plan in place). A minor mutation of a plan the store holds
+        /// is not a new plan and not a false hit (#5158).
         /// </summary>
         public int SameShape { get; set; }
 
@@ -117,15 +115,13 @@ internal static class ProcedureStatsPlanReuse
         Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(planXml)));
 
     /// <summary>
-    /// The shape of a plan (#5158): every <c>Stmt*</c> element in document order (<c>StmtSimple</c>, <c>StmtCond</c>,
-    /// <c>StmtCursor</c> and the rest), each as its element name and its <c>QueryPlanHash</c> (a dash when it has none:
-    /// <c>SET</c>, <c>RETURN</c>, <c>ASSIGN</c> and <c>COND</c> wrappers carry no plan), hashed to one key. Two renders of
-    /// the same cached plan have the same shape even when the engine's memory-grant feedback rewrote
-    /// <c>MemoryGrantInfo</c> and the operators' <c>MemoryFractions</c> in place. A statement with no hash has no shape to
-    /// compare, so it does not send the plan to the fallback. The fallback, a hash of the whole XML with the attributes of
-    /// those two elements left out, runs only when a <c>QueryPlan</c> opens under a statement that has no hash (a
-    /// shape the key cannot see) or when the plan has no statement. Returns null for XML that does not parse; the caller
-    /// then cannot prove the shape unchanged. Forward-only: no DOM is built.
+    /// The shape of a plan (#5158): every <c>Stmt*</c> element in document order, each as its element name and its
+    /// <c>QueryPlanHash</c> (a dash when it has none: <c>SET</c>, <c>RETURN</c>, <c>ASSIGN</c> and <c>COND</c> wrappers carry
+    /// no plan), hashed to one key. Two renders of the same cached plan share a shape even when memory-grant feedback
+    /// rewrote <c>MemoryGrantInfo</c> and the operators' <c>MemoryFractions</c> in place. A statement with no hash has no
+    /// shape to compare. The fallback, a hash of the whole XML without those two elements' attributes, runs only when a
+    /// <c>QueryPlan</c> opens under a statement with no hash or the plan has no statement. Returns null for XML that does not
+    /// parse. Forward-only, no DOM.
     /// </summary>
     internal static string? ShapeOf(string planXml)
     {
@@ -249,11 +245,11 @@ internal static class ProcedureStatsPlanReuse
     };
 
     /// <summary>
-    /// Shadow: the rows already carry their inline plans. Looks each identity up, compares a would-hit with the
-    /// plan just rendered, and warms the cache from the inline render. Changes no row.
+    /// Shadow: the rows already carry their inline plans. Looks each identity up, compares a would-hit with the plan just
+    /// rendered, and warms the cache from the inline render. Changes no row.
     /// </summary>
-    /// <param name="onFalseHit">Called with the identity of each would-hit counted as a false hit and which case it was (#5158):
-    /// a shape that changed, or a case where no two shapes were compared.</param>
+    /// <param name="onFalseHit">Called with the identity of each would-hit counted as a false hit and which case it was
+    /// (#5158): a shape that changed, or no two shapes compared.</param>
     internal static Outcome ApplyShadow(
         int serverId,
         PlanDigestCache<ProcedureStatsPlanKey> cache,
@@ -351,10 +347,9 @@ internal static class ProcedureStatsPlanReuse
     }
 
     /// <summary>
-    /// On: the rows carry no plan. A recognized identity gets its cached digest and size; the rest are rendered by
-    /// <paramref name="fetch"/> when this is a capture cycle, at most <see cref="MaxMissesPerRun"/> in row order,
-    /// and on a cycle the cadence gate skips they ship no plan, as before. A row that cannot be keyed is rendered
-    /// like a miss but never cached.
+    /// On: the rows carry no plan. A recognized identity gets its cached digest and size. The rest are rendered by
+    /// <paramref name="fetch"/> on a capture cycle, at most <see cref="MaxMissesPerRun"/> in row order, and ship no plan on a
+    /// cycle the cadence gate skips. A row that cannot be keyed is rendered like a miss but never cached.
     /// </summary>
     /// <param name="unjudgedOrdinals">Filled by <paramref name="fetch"/> with the position of each plan the statement
     /// filter's budget could not cover: those are not cached.</param>

@@ -19,24 +19,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// Service-side reads for the config / trace-flag MCP tools (<see cref="DarlingMcpConfigHistoryTools"/>).
-/// The store keeps config as APPEND-ONLY snapshots keyed by <c>capture_time</c> (the collector writes every
-/// setting every run, no dedup), so a change history genuinely exists — the three <c>*_changes</c> tools
-/// fetch the ordered snapshots here and diff them via the shared
-/// <see cref="PerformanceMonitor.Common.ConfigChangeDiff"/> (one source, also used by the viewer and Lite — no
-/// hand-mirrored twin). The diff runs in C# (not SQL) so it is unit-testable without a live Postgres and so
-/// trace-flag enable/disable (a flag row appearing/disappearing between snapshots) is handled correctly; the
-/// reads just fetch the ordered snapshots. get_database_scoped_config reads the latest snapshot directly (the
-/// viewer's <c>DatabaseScopedConfigSql</c>). All are STORED reads (no live hit).
+/// The store keeps config as append-only snapshots keyed by <c>capture_time</c>, so the three <c>*_changes</c> tools fetch the
+/// ordered snapshots and diff them in C# via <see cref="PerformanceMonitor.Common.ConfigChangeDiff"/>, which the viewer and
+/// Lite share. All are stored reads.
 ///
-/// <para>
-/// COLLECTION-CADENCE + SHAPE CAVEATS (surfaced in the tool descriptions, the MCP instructions, and the
-/// READMEs, never silently dropped): the config collectors run ON CONNECT only (<c>FrequencyMinutes = 0</c>),
-/// so change granularity equals the service's connect/restart cadence, and a stable always-connected
-/// deployment may hold a single snapshot (→ no changes yet). The change tools emit ONLY collected values —
-/// the Dashboard's enrichment columns that Darling does not collect are omitted: server-config
-/// <c>requires_restart</c> / <c>description</c>, database-config <c>setting_type</c> (the store is WIDE, so
-/// <c>setting_name</c> is the literal column name), and the generated <c>change_description</c> narrative.
-/// </para>
+/// <para>The config collectors run on connect only (<c>FrequencyMinutes = 0</c>), so a stable deployment may hold one
+/// snapshot and show no changes yet. The change tools emit only collected values: server-config <c>requires_restart</c> /
+/// <c>description</c>, database-config <c>setting_type</c> and <c>change_description</c> are omitted.</para>
 /// </summary>
 internal static class DarlingConfigHistoryReader
 {
@@ -79,15 +68,11 @@ internal static class DarlingConfigHistoryReader
         """;
 
     /// <summary>
-    /// #6234: the bounded form of every snapshot read below, for the change watch's detection. A snapshot diff needs the capture
-    /// BEFORE the first one it reports, so the lower bound is not "newer than $N" but "the newest capture at or before $N, and
-    /// everything after it" (no capture at or before $N: all of them). <paramref name="table"/> is the view, <paramref name="serverParameter"/>
-    /// and <paramref name="afterParameter"/> are the positional parameters. <paramref name="perColumn"/> makes the baseline per value of that column
-    /// (a database): a database that was missing from the newest capture (offline or restoring at that connect) still gets its own baseline capture, so
-    /// its first change in the window is not read as a first-ever row. Only the change watch's bounded reads call this; the tools read all history.
-    /// <paramref name="baselineFilter"/> narrows which captures can be the baseline (a predicate over the alias <c>b</c>): the read still returns
-    /// every capture from the baseline on (#9270: the database config baseline is the newest SETTLED capture, and the captures after it come back
-    /// for the diff to step over).
+    /// #6234: the bounded form of every snapshot read below, for the change watch's detection. A diff needs the capture before
+    /// the first one it reports, so the bound is the newest capture at or before $N and everything after it (all of them if none).
+    /// <paramref name="perColumn"/> makes the baseline per value of that column (a database), so a database missing from the newest
+    /// capture still gets its own baseline. <paramref name="baselineFilter"/> narrows which captures can be the baseline (a
+    /// predicate over the alias <c>b</c>, #9270: the newest settled capture). Only the change watch calls this.
     /// </summary>
     internal static string BaselineBound(
         string table, string serverParameter, string afterParameter, string timeColumn = "capture_time", string? perColumn = null, string? baselineFilter = null) =>
@@ -312,16 +297,11 @@ internal static class DarlingConfigHistoryReader
 
     /* ─────────────────────────── query store health (latest snapshot) ─────────────────────────── */
 
-    /// <summary>The latest sys.database_query_store_options snapshot per database — the viewer's
-    /// <c>QueryStoreHealthSql</c> minus its grid database filter (the tool filters in memory, like the
-    /// scoped-config read above). Unlike the config-family reads this table is HOURLY, not on-connect,
-    /// so "latest" here is at most an hour old on a healthy schedule. $1 server_id.
+    /// <summary>The latest sys.database_query_store_options snapshot per database, the viewer's <c>QueryStoreHealthSql</c>
+    /// minus its grid database filter. This table is hourly, so "latest" is at most an hour old. $1 server_id.
     ///
-    /// <para>Column order is the collector's payload order — the original nine, then the two V137 capture
-    /// modes (#3796) — with the snapshot stamp <c>capture_time</c> kept LAST, so the modes are ordinals 10 and
-    /// 11 and the stamp moves from 10 to 12. The view is <c>SELECT *</c> over the table and the rung appended
-    /// the columns at the tail, so a store at V137 answers both; the tool's payload publishes them as its own
-    /// two trailing fields, in this order.</para></summary>
+    /// <para>Column order is the collector's payload order, then the two V137 capture modes (#3796), with <c>capture_time</c>
+    /// last. A store at V137 answers both.</para></summary>
     public const string QueryStoreHealthSql = """
         SELECT database_name, actual_state, desired_state, readonly_reason, current_storage_size_mb, max_storage_size_mb, size_based_cleanup_mode, stale_query_threshold_days, max_plans_per_query, interval_length_minutes, query_capture_mode, wait_stats_capture_mode, capture_time
         FROM v_query_store_health

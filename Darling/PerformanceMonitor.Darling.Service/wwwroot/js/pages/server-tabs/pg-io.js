@@ -105,10 +105,17 @@ export function pgIoTrendSpecs(ctx) {
   ];
 }
 
+/* #12393: the first clause of a not_collected reason, without the status word or the detail after the clause that is written for the MCP reader. */
+function walBlankReason(availability) {
+  const reason = availability.replace(/^not_collected:?\s*/, "");
+  const end = reason.search(/, | - |\. |\.$/);
+  return (end < 0 ? reason : reason.slice(0, end)).trim();
+}
+
 /* #7428, #12148: the Checkpoints and WAL tab's note, from the reply's own fields. An Aurora target's checkpoint_note comes first, then why a tile is
    blank, and a tile can have several reasons: a restart inside the window blanks the checkpoint tiles (#3955), PostgreSQL 17 removed buffers_backend
    from pg_stat_bgwriter (buffers_backend_availability says so), and a reset of the background writer's counters blanks buffers_backend on an older
-   server too. Null when there is neither a checkpoint note nor a blank tile this knows. */
+   server too. wal_availability gives why the WAL tiles are blank (#12393). Null when there is neither a checkpoint note nor a blank tile this knows. */
 export function pgWriteStatsBlankNote(data) {
   if (!data || typeof data !== "object") return null;
   const parts = [];
@@ -120,6 +127,10 @@ export function pgWriteStatsBlankNote(data) {
     /* #12169: on Aurora the checkpoint figures are no write signal, so the restart sentence gives only why they are blank. */
     parts.push("PostgreSQL restarted in this window, so Requested, % Requested, Checkpoint write and Buffers (checkpoint) are blank: "
       + (aurora ? "a checkpoint figure is not stated across a restart." : "the shutdown checkpoint is counted as requested and its write work lands in the same counters."));
+  }
+  if (typeof data.wal_availability === "string" && data.wal_availability.startsWith("not_collected")) {
+    const reason = walBlankReason(data.wal_availability);
+    parts.push("The WAL tiles are blank because " + (reason || "the read marks them not collected") + ".");
   }
   if (typeof data.buffers_backend_availability === "string" && data.buffers_backend_availability.startsWith("not_collected")) {
     parts.push((data.postmaster_restarted === true ? "Buffers (backend) is blank for a different reason: " : "Buffers (backend) is blank because ") + "PostgreSQL 17 removed that counter from pg_stat_bgwriter. Whether backends write their own buffers is in pg_stat_io, on the By Backend, Object and Context panel.");

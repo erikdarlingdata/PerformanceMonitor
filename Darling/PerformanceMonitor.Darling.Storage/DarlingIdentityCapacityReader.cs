@@ -21,9 +21,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One identity column above 10 percent used, in its database's newest scan inside the window (#6875), with the SAME column's oldest stored
-/// sample in the window beside it for the rate. <see cref="FirstValue"/> and <see cref="FirstAt"/> equal the newest sample when the window
-/// holds only one for this column.
+/// One identity column above 10 percent used, in its database's newest scan inside the window (#6875), with the SAME column's oldest
+/// stored sample in the window beside it for the rate. <see cref="FirstValue"/> and <see cref="FirstAt"/> equal the newest sample when
+/// the window holds only one.
 /// </summary>
 public sealed record IdentityColumnFact(
     string DatabaseName,
@@ -42,8 +42,8 @@ public sealed record IdentityColumnFact(
 {
     /// <summary>
     /// The capacity from the stored value, seed and increment. Null when the value was not stored: the collector stores NULL for a value
-    /// past what a CLR decimal holds (about 7.9e28) while it keeps <see cref="StoredPercent"/> exact, and a kept row is always above 10
-    /// percent, so a NULL value here is that case and never "nothing used".
+    /// past what a CLR decimal holds (about 7.9e28) while it keeps <see cref="StoredPercent"/> exact, so a NULL value is that case and
+    /// never "nothing used".
     /// </summary>
     public IdentityCapacity? Capacity =>
         LastValue is null || SeedValue is null || IncrementValue is null
@@ -97,11 +97,9 @@ public sealed record IdentityColumnFact(
 public sealed record IdentityScannedDatabase(string DatabaseName, DateTime ScannedAt);
 
 /// <summary>
-/// An online database of the server that has no scan marker in the window and that the collector did not skip on purpose: the pass
-/// budget's rotation has not reached it yet. It is never "clean".
+/// An online database with no scan marker in the window that the collector did not skip on purpose: the pass budget's rotation has not
+/// reached it yet. It is never "clean".
 /// </summary>
-/// <param name="DatabaseName">The database.</param>
-/// <param name="LastScannedAt">Its newest marker before the window (UTC), null when the store holds none.</param>
 public sealed record IdentityNotYetScannedDatabase(string DatabaseName, DateTime? LastScannedAt);
 
 /// <summary>
@@ -118,12 +116,12 @@ public sealed record IdentitySkippedDatabase(string DatabaseName, string Reason,
 }
 
 /// <summary>What <see cref="DarlingIdentityCapacityReader.ReadAsync"/> found.</summary>
-/// <param name="Columns">Every column above 10 percent in each scanned database's newest scan, fullest first, an excluded one (#10154) marked. Empty when every scanned database is clean.</param>
+/// <param name="Columns">Every column above 10 percent in each scanned database's newest scan, fullest first, an excluded one (#10154) marked.</param>
 /// <param name="Databases">The databases with a marker in the window, by name.</param>
 /// <param name="OmittedDatabases">The scanned databases left out because they were dropped or are OFFLINE (#10247).</param>
-/// <param name="OfflineDatabases">The omitted databases that were left out because the newest state snapshot records them OFFLINE, not because they were dropped (#10247).</param>
+/// <param name="OfflineDatabases">The omitted databases left out because the newest state snapshot records them OFFLINE, not dropped (#10247).</param>
 /// <param name="OfflineAsOf">The collection time of that state snapshot (UTC), set when <paramref name="OfflineDatabases"/> is not empty.</param>
-/// <param name="NotYetScanned">The server's online databases from its newest database config capture that have no marker in the window, by name, each with the time of its last scan when an older one exists. Empty when the server has no config capture.</param>
+/// <param name="NotYetScanned">The server's online databases from its newest database config capture that have no marker in the window, each with the time of its last scan when an older one exists. Empty when the server has no config capture.</param>
 public sealed record IdentityCapacityRead(
     IReadOnlyList<IdentityColumnFact> Columns,
     IReadOnlyList<IdentityScannedDatabase> Databases,
@@ -138,8 +136,8 @@ public sealed record IdentityCapacityRead(
 
     /// <summary>
     /// The scanned databases the read left out because the server no longer has them or its newest state snapshot says they are OFFLINE
-    /// (#7547, #10247), never null. A read with no scanned database left but one of these still judged something: the alert must clear what it
-    /// had open for them, where an unscanned window judges nothing.
+    /// (#7547, #10247), never null. A read with no scanned database left but one of these still judged something: the alert clears what it
+    /// had open for them.
     /// </summary>
     public IReadOnlyList<string> Omitted => OmittedDatabases ?? Array.Empty<string>();
 
@@ -154,13 +152,11 @@ public sealed record IdentityCapacityRead(
 }
 
 /// <summary>
-/// #6875: identity column capacity in place, from <c>collect.identity_capacity</c> (V224): per scanned database one all-NULL marker row
-/// (<c>column_name</c> NULL) plus the top 20 columns above 10 percent, all stamped with the pass's one <c>collection_time</c>. A database is
-/// judged by its own newest marker in the window, so a database the pass budget did not reach is not judged against another's scan. The
-/// marker is what separates "scanned, nothing above 10 percent" (a marker and no column) from "not scanned" (no marker). The rate compares
-/// each column's newest value with its OWN oldest sample in the window, so a column that crossed 10 percent mid-window still gets the
-/// samples it has. Values are read as text (<c>numeric(38,0)</c> is wider than a CLR decimal). Bounded by <c>server_id</c> and the window on
-/// <c>collection_time</c> (<c>idx_identity_capacity_time</c>).
+/// #6875: identity column capacity from <c>collect.identity_capacity</c> (V224): per scanned database one all-NULL marker row
+/// (<c>column_name</c> NULL) plus the top 20 columns above 10 percent, all stamped with the pass's one <c>collection_time</c>. A database
+/// is judged by its own newest marker in the window. The marker separates "scanned, nothing above 10 percent" from "not scanned". The
+/// rate compares each column's newest value with its OWN oldest sample in the window. Values are read as text (<c>numeric(38,0)</c> is
+/// wider than a CLR decimal). Bounded by <c>server_id</c> and <c>collection_time</c> (<c>idx_identity_capacity_time</c>).
 /// </summary>
 public static class DarlingIdentityCapacityReader
 {
@@ -170,10 +166,9 @@ public static class DarlingIdentityCapacityReader
     ///
     /// <para>No CTE is read more than once: PostgreSQL materializes one that is, and the correlated lookup per column then rescanned the
     /// tuplestore with no index (#6875). The newest marker per database is a <c>DISTINCT ON</c> over the partial marker index, the
-    /// columns of that scan are joined from the base table (the window bound on the join is implied by the marker's time, and it is what
-    /// lets the planner use <c>idx_identity_capacity_time</c> instead of a seq scan), and the oldest sample per column is one
-    /// <c>DISTINCT ON</c> pass over the window instead of a probe per column. Same rows as the old shape: on a throwaway store with 400
-    /// databases and 28 scans in the window, 3,340 ms before and 175 ms after.</para>
+    /// columns of that scan are joined from the base table (the window bound on the join lets the planner use
+    /// <c>idx_identity_capacity_time</c> instead of a seq scan), and the oldest sample per column is one <c>DISTINCT ON</c> pass over the
+    /// window. On a throwaway store with 400 databases and 28 scans in the window: 3,340 ms against 175 ms.</para>
     /// </summary>
     public static string ScanSql(DatabaseFilter databases) => $@"
 SELECT n.database_name, n.scanned_at, c.schema_name, c.table_name, c.column_name, c.data_type, c.type_precision,
@@ -202,11 +197,11 @@ ORDER BY c.percent_used DESC NULLS LAST, n.database_name, c.schema_name, c.table
     /// drops the ones that have a marker in the window. A skip row has <c>column_name</c> NULL too, so a marker read says
     /// <c>skip_reason IS NULL</c>. $1 server, $2 end, $3 database filter, $4 the names the collector never scans, $5 window start.
     ///
-    /// <para>A database the collector's own database scope (#3477) leaves out is not listed either: the collector's enumeration never reaches
-    /// it, so it would read "not yet scanned" forever. The scope is read from the same row the collector's context is built from
-    /// (<c>config.config_collector_schedules.databases</c> for <c>identity_capacity</c>, the server's own row first, then the fleet row,
-    /// NULL falls through and an empty array means no scope) and compared without case, so the reader errs toward listing a database. The
-    /// server-level exclusion needs no clause: <c>v_database_config</c> never holds a database it excludes.</para>
+    /// <para>A database the collector's own database scope (#3477) leaves out is not listed, or it would read "not yet scanned" forever.
+    /// The scope is read from the row the collector's context is built from (<c>config.config_collector_schedules.databases</c> for
+    /// <c>identity_capacity</c>, the server's own row first, then the fleet row, NULL falls through and an empty array means no scope) and
+    /// compared without case, so the reader errs toward listing a database. The server-level exclusion needs no clause:
+    /// <c>v_database_config</c> never holds a database it excludes.</para>
     /// </summary>
     public static string ListedDatabasesSql(DatabaseFilter databases) => $@"
 SELECT d.database_name,
@@ -235,9 +230,9 @@ ORDER BY lower(d.database_name), d.database_name";
 
     /// <summary>
     /// The newest scan's columns of every database with a marker in the window, and nothing else (#6875): the read behind the self-alert
-    /// sweep (every 30 seconds per server) and the Viewer Overview card, which judge the columns and never look at the databases waiting or
-    /// skipped. One statement, <see cref="ScanSql"/>; <see cref="IdentityCapacityRead.NotYetScanned"/> and
-    /// <see cref="IdentityCapacityRead.SkippedOnPurpose"/> are null, so a caller that needs them uses <see cref="ReadAsync"/>.
+    /// sweep and the Viewer Overview card, which judge the columns and never look at databases waiting or skipped. One statement,
+    /// <see cref="ScanSql"/>. <see cref="IdentityCapacityRead.NotYetScanned"/> and <see cref="IdentityCapacityRead.SkippedOnPurpose"/>
+    /// are null, so a caller that needs them uses <see cref="ReadAsync"/>.
     /// </summary>
     public static async Task<IdentityCapacityRead> ReadNewestScansAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime start, DateTime end,
@@ -262,11 +257,10 @@ ORDER BY lower(d.database_name), d.database_name";
         "SELECT s.server_id, x.* FROM unnest($5::int[]) AS s(server_id) CROSS JOIN LATERAL (" + ScanSql(DatabaseFilter.All).Replace("$1", "s.server_id") + ") AS x";
 
     /// <summary>
-    /// #11968: the newest <c>database_states</c> snapshot at or before $3 (newer than $2) of every id in $1, every database of it with its state: the one
-    /// snapshot <see cref="CurrentDatabaseScope.ReadSnapshotAsync"/> and <see cref="CurrentDatabaseScope.ReadNotOnlineAsync"/> each read for one server.
-    /// The window bound is repeated on the outer read: a column compared with a subquery that correlates on the lateral's server id gives the planner
-    /// nothing to exclude a chunk by, so every compressed chunk of <c>database_states</c> was read and the statement timed out on a store with long history.
-    /// With the plain bound beside it only the chunks inside the window are read, and the rows are the same rows.
+    /// #11968: the newest <c>database_states</c> snapshot at or before $3 (newer than $2) of every id in $1, every database of it with its
+    /// state: the snapshot <see cref="CurrentDatabaseScope.ReadSnapshotAsync"/> and <see cref="CurrentDatabaseScope.ReadNotOnlineAsync"/>
+    /// each read for one server. The window bound is repeated on the outer read: a column compared with a subquery that correlates on the
+    /// lateral's server id gives the planner nothing to exclude a chunk by, so every compressed chunk of <c>database_states</c> was read.
     /// </summary>
     public const string FleetSnapshotSql = @"
 SELECT s.server_id, d.database_name, d.collection_time, d.state_desc
@@ -282,10 +276,10 @@ CROSS JOIN LATERAL
 ) AS d";
 
     /// <summary>
-    /// #11968: <see cref="ReadNewestScansAsync"/> for every server in <paramref name="serverIds"/> (every database), from one scan statement, one snapshot
-    /// statement over the servers that have a scanned database, and one exclusions read when any column came back, in place of those three reads per
-    /// server. Each answer equals the per-server one: the scan rows, the dropped and offline omissions and the exclusion marks go through the same code.
-    /// A failed snapshot read leaves nothing out, as it does per server. A server with no scanned database has an empty answer.
+    /// #11968: <see cref="ReadNewestScansAsync"/> for every server in <paramref name="serverIds"/> (every database) from one scan
+    /// statement, one snapshot statement over the servers that have a scanned database, and one exclusions read when any column came back.
+    /// Each answer equals the per-server one. A failed snapshot read leaves nothing out, as it does per server. A server with no scanned
+    /// database has an empty answer.
     /// </summary>
     public static async Task<Dictionary<int, IdentityCapacityRead>> ReadNewestScansFleetAsync(
         NpgsqlDataSource postgres, IReadOnlyList<int> serverIds, DateTime start, DateTime end,
@@ -456,9 +450,9 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// The databases the server has now (#7547): its newest <c>database_states</c> snapshot at or before <paramref name="end"/>, the one
-    /// <see cref="CurrentDatabaseScope"/> gives every other read of stored history. Null (nothing is left out) when a database filter is chosen,
-    /// because naming a database is a question about its history, and when the snapshot is unknown: none stored, older than its horizon, or
-    /// the read failed.
+    /// <see cref="CurrentDatabaseScope"/> gives every other read of stored history. Null (nothing is left out) when a database filter is
+    /// chosen, because naming a database is a question about its history, and when the snapshot is unknown: none stored, older than its
+    /// horizon, or the read failed.
     /// </summary>
     private static Task<CurrentDatabaseScope.Snapshot?> ReadCurrentDatabasesAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, DateTime end, ILogger? logger, CancellationToken cancellationToken) =>
@@ -477,9 +471,9 @@ CROSS JOIN LATERAL
             : Task.FromResult<CurrentDatabaseScope.NotOnlineStates?>(null);
 
     /// <summary>
-    /// Takes a dropped database out of the scan answer (#7547), so its last marker and its columns stop counting once the server no longer
-    /// has it: they would otherwise stay for the whole window, and a full column on a dropped database would hold the server critical for
-    /// seven days. A marker stamped after the snapshot was taken is kept, because its database may have been created since.
+    /// Takes a dropped database out of the scan answer (#7547), or its last marker and columns would stay for the whole window and a full
+    /// column on a dropped database would hold the server critical for seven days. A marker stamped after the snapshot is kept, because its
+    /// database may have been created since.
     /// </summary>
     private static (List<string> Omitted, List<string> Offline, DateTime? OfflineAsOf) OmitGone(
         Dictionary<string, DateTime> scanned, List<IdentityColumnFact> columns, CurrentDatabaseScope.Snapshot? current, CurrentDatabaseScope.NotOnlineStates? notOnline)

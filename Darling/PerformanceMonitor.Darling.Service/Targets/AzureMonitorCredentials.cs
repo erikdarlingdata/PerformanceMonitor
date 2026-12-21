@@ -13,10 +13,9 @@ using Azure.Identity;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// A read of Azure Monitor that cannot run until an operator fixes a setting (#12299 part B): the stored resource id no longer passes its
-/// checks, its subscription left the allow list, the credential's role is missing, the secret reference reads nothing, or the id names no
-/// server. The worker records it as PERMISSIONS, the named skip every health surface bands as a setup step. The message never carries a
-/// secret, a token or an Authorization header.
+/// A read of Azure Monitor that cannot run until an operator fixes a setting (#12299 part B): the resource id fails its checks, its
+/// subscription left the allow list, the credential's role is missing, the secret reference reads nothing, or the id names no server. The
+/// worker records it as PERMISSIONS. The message never carries a secret, a token or an Authorization header.
 /// </summary>
 internal sealed class AzureMonitorPreconditionException : Exception
 {
@@ -26,10 +25,9 @@ internal sealed class AzureMonitorPreconditionException : Exception
 }
 
 /// <summary>
-/// The one credential the service reads Azure Monitor with (#12299 part B), built from the <c>azureMonitor</c> block of darling.json. Built once
-/// on the first read after start and kept: Azure.Identity caches the tokens inside the credential. A service principal secret is resolved from its
-/// <c>env:</c> or <c>file:</c> reference when the credential is built, so a variable or file that is missing is a precondition for that run
-/// and the next run tries again. Tests pass a credential to the ingestor and never build this.
+/// The one credential the service reads Azure Monitor with (#12299 part B), built from the <c>azureMonitor</c> block of darling.json on the
+/// first read and kept, since Azure.Identity caches tokens inside it. A service principal secret is resolved from its <c>env:</c> or
+/// <c>file:</c> reference at build, so a missing one is a precondition for that run and the next run tries again.
 /// </summary>
 internal sealed class AzureMonitorCredentials
 {

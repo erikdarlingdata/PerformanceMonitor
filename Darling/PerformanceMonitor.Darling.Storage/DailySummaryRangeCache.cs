@@ -18,55 +18,31 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4232: a reading-side cache for a <see cref="DailySummarySql"/> range read. Both the WPF Daily Summary
-/// calendar and the web/MCP <c>get_daily_summary_range</c> re-read a whole range of days on every poll even
-/// though every day but today (and yesterday, briefly after midnight) is closed and its rows do not change.
-/// This holds the CLOSED portion of one range as one block until the next UTC day boundary plus
-/// <see cref="ClosedGrace"/> (#6809; it was one hour, which made the first load of every hour a cold read of
-/// about 30 closed days), except the retention horizon day and the days before it, which are re-read once per
-/// <see cref="SubHorizonTtl"/> so a purge shows within the hour; every refresh inside that window re-runs the statement only over the days still open
-/// and joins them to the block. After that, one refresh recomputes the whole range and repopulates it. Expired
-/// blocks are dropped on the next miss, and the cache never holds more than <see cref="MaxBlocks"/> blocks at once, evicting the oldest
-/// first (#4232 follow-up: the key carries the range, so every distinct server/range/day combination otherwise
-/// added a block that nothing ever removed). No migration, no store job -- this lives entirely on the
-/// reading side, next to <see cref="DailySummarySql"/> so both its consumers (the viewer, which cannot see the
-/// service, and the service) can share the shape.
+/// #4232: a reading-side cache for a <see cref="DailySummarySql"/> range read. It holds the CLOSED days of one range as one block until
+/// the next UTC day boundary plus <see cref="ClosedGrace"/> (#6809). The retention horizon day and the days before it are re-read once
+/// per <see cref="SubHorizonTtl"/> so a purge shows within the hour. A refresh inside the window re-runs the statement only over the
+/// open days and joins them to the block. Expired blocks drop on the next miss, and the cache holds at most <see cref="MaxBlocks"/>,
+/// evicting the oldest first.
 ///
-/// <para><b>A day is closed two hours after it ends</b> (ruling): a collector that missed its cadence by a
-/// short outage still has time to land its row before the day is treated as settled. So the open portion is
-/// always "today", plus "yesterday" during its first two hours.</para>
+/// <para>A day is closed two hours after it ends, so a collector that missed its cadence by a short outage can still land its row.</para>
 ///
-/// <para><b>Callers own routing; this type never builds or chooses SQL.</b> The caller resolves the tier-routed
-/// statement text ONCE, for the range as a whole (exactly as it did before this cache existed), and its
-/// <c>runRange</c> delegate (see <see cref="GetRangeAsync"/>) must keep reading through that SAME text for
-/// every sub-range this cache asks it to run, including the open-days-only re-read. A smaller [start, end)
-/// resolved on its own could route to a different tier than the range it is part of -- a 30-day range old
-/// enough to route its <c>queries</c> CTE to the hourly rollup, while a 1-day "yesterday" slice resolved fresh
-/// would route to raw -- which would silently change what a day's <c>unique_queries</c> means between two rows
-/// of the same read. The routed text also rides in the cache key: if the caller resolves a DIFFERENT statement
-/// for the same server/range on a later call (a rollup materializes, coverage moves), the old block is not
-/// reused.</para>
+/// <para>Callers own routing: the caller resolves the tier-routed statement text ONCE for the whole range, and its <c>runRange</c>
+/// delegate (see <see cref="GetRangeAsync"/>) must read through that SAME text for every sub-range, because a smaller range resolved
+/// alone could route to a different tier and change what <c>unique_queries</c> means between rows of one read. The routed text also
+/// rides in the cache key.</para>
 ///
-/// <para><b>No band or rank lives here (#4232 ruling item 7), and the blocking columns span days.</b> Every column
-/// <c>DailySummarySql.RangeSqlFor</c> returns is grouped within its own day's rows except the blocking counts and
-/// peaks: the blocking waits chain groups the reports of one wait across the whole window and counts the wait once,
-/// on the day of its longest report. A window that STARTS later leaves the days it keeps unchanged, because a wait
-/// that crosses the start still lands on the day of its longest report. Three shapes the collector does not write are the
-/// exception: a row collected more than a day before its own event time, which the later window's floor drops; a
-/// later report of a wait with a shorter wait time than an earlier one; and derived starts within one wait that
-/// drift more than 2 s in total, when the cut removes a middle report. A window that ENDS earlier does not: the
-/// reports before the end become a wait of their own on the window's last day. So a sub-range that stops short of
-/// the range's end (a part of a split miss, see <see cref="DailySummaryRangeCache.MissSubRanges"/>, and the
-/// sub-horizon re-read) is read one day past its own end and only its own days are kept: the extra day holds the
-/// rest of a wait that crosses midnight, which keeps that wait on its own day. The extra day does not cover a wait
-/// that is still running a whole UTC day later with no report of it stored for that day. <typeparamref
-/// name="TRow"/> should still be the RAW per-day row: callers must cache rows from BEFORE any later
-/// banding/threshold/horizon judgment is stamped onto them, and re-apply that judgment to every row (cached or
-/// fresh) after <see cref="GetRangeAsync"/> returns. A purge horizon or a deadlock-rate-threshold setting can
-/// move inside the cache's lifetime, and a stale stamp baked into a cached closed day would be wrong
-/// on its own terms, not just "a day compared to the range". <typeparamref name="TRow"/> should also be
-/// immutable (a record or struct) -- the same row instances are handed to every caller within a block's
-/// lifetime.</para>
+/// <para>No band or rank lives here (#4232 item 7). The blocking counts and peaks span days: the wait chain groups the reports of one
+/// wait across the window and counts it once, on the day of its longest report. A window that STARTS later leaves kept days unchanged,
+/// except for a row collected more than a day before its event time, a later report with a shorter wait time than an earlier one, and
+/// derived starts that drift more than 2 s in total when the cut removes a middle report. A window that ENDS earlier turns the
+/// reports before the end into a wait of its own on the last day. So a sub-range that stops short of the range's end (see
+/// <see cref="DailySummaryRangeCache.MissSubRanges"/>, and the sub-horizon re-read) is read one day past its own end and only its own
+/// days are kept. The extra day does not cover a wait still running a whole UTC day later with no report stored for that day.</para>
+///
+/// <para><typeparamref name="TRow"/> should be the RAW per-day row: cache rows from BEFORE any banding, threshold or horizon judgment
+/// is stamped on, and re-apply that judgment to every row after <see cref="GetRangeAsync"/> returns, because a purge horizon or a
+/// deadlock-rate setting can move inside the cache's lifetime. It should also be immutable (a record or struct), since the same row
+/// instances go to every caller within a block's lifetime.</para>
 /// </summary>
 public sealed class DailySummaryRangeCache<TRow>
 {
@@ -120,42 +96,34 @@ public sealed class DailySummaryRangeCache<TRow>
     }
 
     /// <summary>
-    /// Returns the rows for the half-open <paramref name="fromDate"/>/<paramref name="toDate"/> UTC-day range,
-    /// using the closed-day cache when <paramref name="asOfNow"/> is true (#4232 ruling item 5 -- an explicit
-    /// end time is not "as of now" and always runs <paramref name="runRange"/> over the whole range, unmemoized).
-    /// #8824: the longer overload's <c>refreshSubHorizon</c> re-reads a block's sub-horizon segment on this call instead of when its
-    /// hour is up. The warmer passes true on every pass, so the hour never lapses under a visitor (the first visit to a server an hour
-    /// after its block was built otherwise paid the read of those days). A visitor's read leaves it false.
-    /// #9039: <c>skipOpenDayTail</c> is for a caller that throws the rows away. On a block that already holds every closed day it
-    /// skips the open days' read, and the rows it returns leave those days out.
+    /// Returns the rows for the half-open <paramref name="fromDate"/>/<paramref name="toDate"/> UTC-day range, using the closed-day
+    /// cache when <paramref name="asOfNow"/> is true. An explicit end time is not "as of now" and always runs
+    /// <paramref name="runRange"/> over the whole range, unmemoized (#4232 item 5).
+    /// The longer overload's <c>refreshSubHorizon</c> re-reads a block's sub-horizon segment on this call instead of when its hour is up.
+    /// The warmer passes true on every pass so the hour never lapses under a visitor (#8824).
+    /// <c>skipOpenDayTail</c> is for a caller that throws the rows away: on a block that already holds every closed day it skips the
+    /// open days' read, and the rows it returns leave those days out (#9039).
     /// </summary>
-    /// <param name="storeKey">Distinguishes stores sharing one cache instance (the service keeps ONE cache for every
-    /// store it serves). Compared by value: the service passes <see cref="DailySummaryRangeCache.StoreKeyFor"/>, which
-    /// names the store a data source reaches rather than the data source, because the worker, the web host and the MCP
-    /// host each hold their own over one store and a block built through one must serve a read through another (#8451);
-    /// a per-instance cache (the WPF viewer) can pass a constant.</param>
-    /// <param name="routedSql">The exact statement text the caller resolved for THIS range, reused for every
-    /// sub-range <paramref name="runRange"/> is asked to read (see the type doc) and folded into the cache key.</param>
-    /// <param name="scopeKey">#4925: names the scope the rows were read under (see
-    /// <see cref="DailySummaryAzureMasterScope.CacheScopeKey"/>); a read under another scope never shares a block.</param>
-    /// <param name="day">Reads a row's UTC day, to split a freshly-read whole range into its closed/open rows.</param>
-    /// <param name="trustFromUtc">#6809: days before this UTC day (the retention horizon) are served from the block
-    /// for at most <see cref="SubHorizonTtl"/>, not for the whole block lifetime. A purge can land any time after the
-    /// horizon moves, or after an operator shortens retention, and a closed day kept for up to a day would keep
-    /// showing rows the store no longer holds (and judge it past_horizon, not purged). They are NOT re-read per call:
-    /// the day spine reads nine sources for them (the collection log at 60 days, the alert log at 90, the query
-    /// rollup), so a per-call read would cost a Viewer calendar on an older month 27 to 30 days on every refresh
-    /// tick. Null means no floor.</param>
-    /// <param name="runRange">Runs the statement for an arbitrary half-open [start, end) sub-range and returns its
-    /// rows, oldest day first. Called with the WHOLE [<paramref name="fromDate"/>, <paramref name="toDate"/>) on a
-    /// cache miss, and with only the open sub-range on a hit.</param>
-    /// <param name="missParts">#8549: the most sub-ranges a cache miss is cut into. It takes effect only with
-    /// <paramref name="runMissRanges"/>; the default reads a miss as one statement.</param>
-    /// <param name="runMissRanges">#8549: runs the statement for each [start, end) it is handed, side by side, and
-    /// returns one row list per range in the order given. With it, a miss whose closed days are enough for
-    /// <see cref="DailySummaryRangeCache.MissSubRanges"/> to cut is read as those sub-ranges instead of one statement
-    /// over the whole range, and returns and stores the same rows. The caller owns the concurrency (its pool, its
-    /// deadlines), which is why this is a delegate and not a flag. Null (the default) reads a miss as one statement.</param>
+    /// <param name="storeKey">Distinguishes stores sharing one cache instance. Compared by value. The service passes
+    /// <see cref="DailySummaryRangeCache.StoreKeyFor"/>, which names the store a data source reaches, because the worker, the web host
+    /// and the MCP host each hold their own data source over one store (#8451). A per-instance cache (the WPF viewer) can pass a constant.</param>
+    /// <param name="routedSql">The statement text the caller resolved for THIS range, reused for every sub-range
+    /// <paramref name="runRange"/> reads (see the type doc) and folded into the cache key.</param>
+    /// <param name="scopeKey">Names the scope the rows were read under (see <see cref="DailySummaryAzureMasterScope.CacheScopeKey"/>).
+    /// A read under another scope never shares a block (#4925).</param>
+    /// <param name="day">Reads a row's UTC day, to split a freshly-read whole range into its closed and open rows.</param>
+    /// <param name="trustFromUtc">Days before this UTC day (the retention horizon) are served from the block for at most
+    /// <see cref="SubHorizonTtl"/>, because a purge can land any time after the horizon moves or an operator shortens retention (#6809).
+    /// They are not re-read per call: the day spine reads nine sources for them, so that would cost a Viewer calendar on an older month
+    /// 27 to 30 days on every refresh tick. Null means no floor.</param>
+    /// <param name="runRange">Runs the statement for a half-open [start, end) sub-range and returns its rows, oldest day first. Called
+    /// with the WHOLE range on a miss, and with only the open sub-range on a hit.</param>
+    /// <param name="missParts">The most sub-ranges a cache miss is cut into (#8549). It takes effect only with
+    /// <paramref name="runMissRanges"/>.</param>
+    /// <param name="runMissRanges">Runs the statement for each [start, end) it is handed, side by side, and returns one row list per range
+    /// in the order given (#8549). A miss with enough closed days for <see cref="DailySummaryRangeCache.MissSubRanges"/> to cut is read
+    /// as those sub-ranges and returns and stores the same rows. The caller owns the concurrency, which is why this is a delegate.
+    /// Null reads a miss as one statement.</param>
     public Task<List<TRow>> GetRangeAsync(
         object storeKey,
         int serverId,
@@ -355,15 +323,13 @@ public static class DailySummaryRangeCache
     /// day more than it owns, so a shorter one spends too much of its read on a day it does not keep.</summary>
     internal const int MinSubRangeDays = 3;
 
-    /// <summary>#8549: how a cache miss on [<paramref name="fromDate"/>, <paramref name="toDate"/>) is cut into at
-    /// most <paramref name="parts"/> sub-ranges to read side by side, newest first, or an empty list when the range
-    /// is read as one statement (fewer than two parts, fewer than <see cref="MinSubRangeDays"/> closed days per part,
-    /// or a bound that is not a whole UTC day). The closed days [<paramref name="fromDate"/>,
-    /// <paramref name="closedEndUtc"/>) are cut into balanced runs of whole days, the older runs taking the
-    /// remainder. A sub-range owns the days in [Start, End) and is read over [Start, ReadEnd). The newest owns the
-    /// open days as well and is read to the range's end. Every other one is read one day past its own end, capped at
-    /// the range's end: the blocking waits chain counts a wait on the day of its longest report, so the day after a
-    /// sub-range's end is what tells a wait that crosses that midnight from one that ended before it.</summary>
+    /// <summary>How a cache miss on [<paramref name="fromDate"/>, <paramref name="toDate"/>) is cut into at most
+    /// <paramref name="parts"/> sub-ranges to read side by side, newest first (#8549). Empty means read as one statement: fewer than two
+    /// parts, fewer than <see cref="MinSubRangeDays"/> closed days per part, or a bound that is not a whole UTC day. The closed days
+    /// [<paramref name="fromDate"/>, <paramref name="closedEndUtc"/>) are cut into balanced runs of whole days, the older runs taking the
+    /// remainder. A sub-range owns [Start, End) and is read over [Start, ReadEnd). The newest also owns the open days and reads to the
+    /// range's end. Every other one reads one day past its own end, capped at the range's end, because the blocking wait is counted on
+    /// the day of its longest report and the next day tells a wait that crosses that midnight from one that ended before it.</summary>
     internal static IReadOnlyList<(DateTime Start, DateTime End, DateTime ReadEnd)> MissSubRanges(
         DateTime fromDate, DateTime toDate, DateTime closedEndUtc, int parts)
     {
@@ -396,12 +362,10 @@ public static class DailySummaryRangeCache
         return ranges;
     }
 
-    /// <summary>#8451: the <c>storeKey</c> the service passes for a read through <paramref name="postgres"/>: the store it
-    /// reaches (host, port and database), so two data sources over one store share its blocks. The service holds three
-    /// per store, the worker's, the web host's and the MCP host's, each with its own login, application name and pool,
-    /// and the daily-summary warmer builds a block through the worker's while a visitor reads through the web host's. The
-    /// login, application name, pool size and the rest of the string are not part of the key: every login reads the same
-    /// rows. A string that names no database reaches the login's own, as the server does. Parsed once per data source.</summary>
+    /// <summary>The <c>storeKey</c> the service passes for a read through <paramref name="postgres"/>: the store it reaches (host, port
+    /// and database), so the worker's, the web host's and the MCP host's data sources over one store share blocks (#8451). Login,
+    /// application name and pool size are not part of the key because every login reads the same rows. A string that names no
+    /// database reaches the login's own, as the server does. Parsed once per data source.</summary>
     public static object StoreKeyFor(NpgsqlDataSource postgres)
     {
         ArgumentNullException.ThrowIfNull(postgres);

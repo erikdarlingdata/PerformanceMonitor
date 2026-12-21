@@ -11,23 +11,17 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V324 (#10007): the plan cache daily rollups, <c>collect.query_stats_interval_daily</c> and its legacy twin <c>collect.query_stats_daily</c>,
-/// compress ordered by <c>query_hash, bucket DESC</c> instead of <c>bucket DESC</c>, the order
-/// <see cref="TimescaleSupport.AggregateCompressionOrderByFor(string)"/> gives a fresh store. The <c>mid</c> arm of <c>get_query_fleet_summary</c>'s
-/// plan cache statement reads one hash over every compressed daily chunk of the window. In the bucket order a server's batch holds the newest rows of
-/// thousands of hashes, so the <c>query_hash</c> bloom filter passes about one batch per server and day, and each passing batch decompresses about a
-/// thousand rows to keep one. In the hash order one hash's days sit together in a batch, and the batch metadata on <c>query_hash</c> skips the rest.
-/// Either daily can be the one the statement reads (<c>DailyMidPlan.DailyRelation</c> follows the hourly family), so both move.
+/// V324 (#10007): the plan cache daily rollups, <c>collect.query_stats_interval_daily</c> and <c>collect.query_stats_daily</c>, compress ordered by
+/// <c>query_hash, bucket DESC</c>, the order <see cref="TimescaleSupport.AggregateCompressionOrderByFor(string)"/> gives a fresh store. The <c>mid</c> arm of
+/// <c>get_query_fleet_summary</c> reads one hash over every compressed daily chunk, and in the bucket order each passing batch decompresses about a thousand
+/// rows to keep one. Either daily can be the one read (<c>DailyMidPlan.DailyRelation</c>), so both move.
 ///
-/// <para>Same shape as V294: the ALTER runs only when TimescaleDB is installed and the rollup already compresses (a store whose ensure has not enabled
-/// compression yet gets the new order from the ensure itself), it is catalog-only (chunks already compressed keep <c>bucket DESC</c> until they age out
-/// or are recompressed, and every chunk compressed afterwards takes the new order), a refusal is recorded as <c>skipped</c> with the server's message
-/// while the rollup keeps <c>bucket DESC</c> (its reads stay correct either way), and <c>lock_not_available</c> is re-raised so the runner's lock retry
-/// handles a busy materialization. Each outcome is a row in <c>collect.aggregate_compression_order_history</c>.</para>
+/// <para>Same shape as V294: the ALTER runs only when TimescaleDB is installed and the rollup already compresses, and chunks already compressed keep
+/// <c>bucket DESC</c> until recompressed. A refusal is recorded as <c>skipped</c> and the rollup keeps <c>bucket DESC</c>. <c>lock_not_available</c> is
+/// re-raised for the runner's lock retry. Each outcome is a row in <c>collect.aggregate_compression_order_history</c>.</para>
 ///
-/// <para>The rung's sentinel is <see cref="SentinelIndex"/>, an <c>(outcome, changed_at DESC)</c> index on that history table (a few rows, never
-/// purged, so the build is instant): the table exists on every store since V279, so the index marks that the rung ran on a store with or without
-/// TimescaleDB, found by catalog. Additive for an older build, which ignores the index.</para>
+/// <para>The sentinel is <see cref="SentinelIndex"/>, an index on that history table, which exists on every store since V279, so it marks that the rung ran
+/// with or without TimescaleDB.</para>
 /// </summary>
 public static class PlanCacheDailyCompressionOrder
 {

@@ -14,18 +14,10 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The <c>next_tools</c> table for the PostgreSQL-target fact vocabulary (#3542) — the <c>PG_</c> /
-/// <c>CONFIG_PG_</c> / <c>ANOMALY_PG_</c> arm <see cref="ToolRecommendations.GetForStoryPath"/> consults
-/// before its SQL Server prefix arms, so a PostgreSQL story's recommended reads name <c>get_pg_*</c> tools and
-/// never <c>get_wait_stats</c>. Keyed by the constants in <see cref="PgTargetFactKeys"/>, with the two dynamic
-/// families (<see cref="PgTargetFactKeys.WaitKeyPrefix"/>, <see cref="PgTargetFactKeys.BadActorKeyPrefix"/>)
-/// resolved by prefix. A key no row claims yields null and the caller skips it, as the SQL Server table does.
-///
-/// <para>Pre-filled with each family's obvious read in the plumbing lane rather than left for the content
-/// lanes to fill, for the same reason <see cref="PgTargetFactKeys.ConfigAdvisoryRoots"/> is: one shared file
-/// edited by eight parallel lanes is a merge conflict, and which <c>get_pg_*</c> tool reads a family's source
-/// table is a fact about the product, not a threshold. A lane that adds a read (a drill-down tool, a trend
-/// tool) adds its row here in its own PR.</para>
+/// The <c>next_tools</c> table for the PostgreSQL-target fact vocabulary (#3542), the arm <see cref="ToolRecommendations.GetForStoryPath"/>
+/// consults before its SQL Server prefix arms, so a PostgreSQL story never names <c>get_wait_stats</c>. Keyed by <see cref="PgTargetFactKeys"/>,
+/// with the two dynamic families (<see cref="PgTargetFactKeys.WaitKeyPrefix"/>, <see cref="PgTargetFactKeys.BadActorKeyPrefix"/>) resolved by prefix.
+/// A key no row claims yields null and the caller skips it.
 /// </summary>
 internal static class PgTargetToolRecommendations
 {
@@ -516,11 +508,8 @@ internal static class PgTargetToolRecommendations
         return null;
     }
 
-    /// <summary>Every distinct tool name this table's <c>next_tools</c> can name (#3898 D7) — the <c>/core</c>
-    /// profile's closure computation reads this instead of re-walking <see cref="ByFactKey"/> by hand. The
-    /// prefix-matched fallbacks (<c>WaitReads</c>, <c>BadActorReads</c>) are already reachable through their own
-    /// direct <see cref="ByFactKey"/> entries (<c>AnomalyWaitProfile</c> / <c>AnomalySampledWaitProfile</c> /
-    /// <c>AnomalyBadActorShare</c>), so walking the dictionary's values alone is complete.</summary>
+    /// <summary>Every distinct tool name this table's <c>next_tools</c> can name (#3898), read by the <c>/core</c> profile's closure computation.
+    /// The prefix-matched fallbacks are reachable through their own <see cref="ByFactKey"/> entries, so the values alone are complete.</summary>
     internal static IReadOnlyCollection<string> AllToolNames { get; } =
         ByFactKey.Values
             .SelectMany(recommendations => recommendations)

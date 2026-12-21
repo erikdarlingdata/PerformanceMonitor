@@ -20,11 +20,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The people directory writes an administrator makes (#7107), one command type each, shared by the two administrator surfaces: the
-/// Viewer through the command plane (<see cref="DarlingCommandExecutor"/>, journaled as <c>person:&lt;requested_by&gt;</c>, surface
-/// <c>viewer</c>) and a signed-in admin web seat (<see cref="RunForWebSeatAsync"/>, surface <c>web</c>). Both run
-/// <see cref="PersonDirectory"/> on the store owner's data source, the only role that can write the tables. No MCP tool, chat message or
-/// agent token reaches this: the mcp role's command function takes five other command types only.
+/// The people directory writes an administrator makes (#7107), one command type each, shared by the Viewer through the command plane
+/// (<see cref="DarlingCommandExecutor"/>, journaled as <c>person:&lt;requested_by&gt;</c>, surface <c>viewer</c>) and a signed-in admin web seat
+/// (<see cref="RunForWebSeatAsync"/>, surface <c>web</c>). Both run <see cref="PersonDirectory"/> on the store owner's data source, the only role that
+/// can write the tables. No MCP tool, chat message or agent token reaches this.
 /// <para>Each command's <c>args_json</c>:
 /// <c>add_person {display_name}</c>, <c>rename_person {person_id, display_name}</c>, <c>set_person_enabled {person_id, enabled}</c>,
 /// <c>delete_person {person_id}</c>,
@@ -53,8 +52,7 @@ internal static class PersonDirectoryCommands
 
     /// <summary>
     /// Parses one command's <c>args_json</c> into the write it names. False, with <paramref name="usage"/> saying what the command needs, for an unknown
-    /// type, JSON that is not an object, or a required argument that is missing or of the wrong JSON type. The values themselves (a name, a kind, a
-    /// capability) are checked by <see cref="PersonDirectory"/> when the write runs.
+    /// type, JSON that is not an object, or a required argument that is missing or of the wrong JSON type. <see cref="PersonDirectory"/> checks the values.
     /// </summary>
     internal static bool TryParse(string? commandType, string? argsJson, out PersonWrite write, out string usage)
     {
@@ -121,10 +119,10 @@ internal static class PersonDirectoryCommands
     }
 
     /// <summary>
-    /// The web entry point (#7107): one people write for a signed-in admin web seat, on the store owner's data source, journaled as the seat's
-    /// person (<c>person:&lt;signed-in name&gt;</c>, the actor every web person write records) with surface <c>web</c>. A request that is not a
-    /// signed-in admin is refused with <c>sign_in_required</c> before anything is parsed or read. The route that calls this runs the same
-    /// admin-writes check the server action route runs (<c>CanDecideAsync</c>) before it, and answers 503 while the owner source is not published.
+    /// The web entry point (#7107): one people write for a signed-in admin web seat, on the store owner's data source, journaled as
+    /// <c>person:&lt;signed-in name&gt;</c> with surface <c>web</c>. A request that is not a signed-in admin is refused with <c>sign_in_required</c>
+    /// before anything is parsed. The calling route runs the server action route's admin-writes check (<c>CanDecideAsync</c>) first and answers 503
+    /// while the owner source is not published.
     /// </summary>
     internal static async Task<PersonWriteResult> RunForWebSeatAsync(HttpContext context, NpgsqlDataSource owner, string? commandType, string? argsJson,
         CancellationToken cancellationToken)

@@ -44,9 +44,6 @@ public static class PgVacuumRecommendations
     /// <summary>Inserts since the last vacuum over this multiple of the dead rows makes a table insert-heavy.</summary>
     public const double InsertHeavyMultiple = 10;
 
-    /// <summary>The age share of <c>autovacuum_freeze_max_age</c> above which a manual freeze is advised.</summary>
-    public const double WraparoundShare = 0.8;
-
     public const int WorkersRaiseBy = 2;
     public const long CostLimitTarget = 2000;
     public const long CostLimitRaiseBelow = 1000;
@@ -58,22 +55,88 @@ public static class PgVacuumRecommendations
 
     public const string TablesBasis = "statistics views only";
 
+    /// <summary>
+    /// #12362 part B: autovacuum log runs of one table in the window at or above this count make it "vacuumed often". Unmeasured: a ruling, not a
+    /// field figure. A table behind on its statistics that autovacuum nevertheless visited this often is not short of runs.
+    /// </summary>
+    public const int OftenRuns = 10;
+
+    /// <summary>Runs that reported their tuples removed, needed before the log says what a run removes (a run with no tuples clause says nothing).</summary>
+    public const int MinRunsWithTuples = 3;
+
+    /// <summary>
+    /// Mean tuples removed per run, as a share of the table's current dead-tuple trigger, under which a run "removes few". A run that fires at the
+    /// trigger removes about the trigger's worth of dead rows, so a tenth of it means the runs do not find what the trigger counted.
+    /// </summary>
+    public const double FewTuplesShareOfTrigger = 0.1;
+
+    /// <summary>The same share at or over which a run "removes many": each run clears real work, so starting it earlier is the lever.</summary>
+    public const double ManyTuplesShareOfTrigger = 0.5;
+
+    /// <summary>How far the raised trigger goes past the current one. Unmeasured: one doubling, so the effect shows in the next windows and is easy to undo.</summary>
+    public const double RaiseMultiple = 2;
+
+    /// <summary>The vacuum runs kept per table, newest first. The read asks for one more: a table with more than this ran at least this often in the window (#12362).</summary>
+    public const int LogRunsReadPerTable = 100;
+
+    /// <summary>Why the advice has no log runs behind it. One reason: the store cannot tell a log that is not read from a logging threshold that no run reached.</summary>
+    public const string NoLogRunsReason =
+        "No automatic vacuum log run is stored for the tables read in this window: the server log is not being read, log_autovacuum_min_duration is off or higher than every run, or none of them was vacuumed";
+
     /// <summary>The server settings the advice names (worker count, cost limit) are read from the newest stored snapshot, also on a read of an earlier window (<c>as_of</c>).</summary>
     public const string ConfigNote = "The server settings named here are the current ones, not the ones in force at the time of the window";
 
     public const string LargeTableCaveat =
         "These thresholds have not been checked on very large tables. Treat the sizing as a starting point, change one table at a time and watch dead_tuples in get_pg_autovacuum_health afterwards.";
 
+    /// <summary>One automatic vacuum or analyze run from the server log (<c>pg_log_events</c>, family autovacuum). A null figure was not in the line.</summary>
+    public sealed record LogRun(bool IsAnalyze, long? DurationMs, long? TuplesRemoved, long? WalBytes);
+
+    /// <summary>What a table's automatic vacuum runs in the window say. Means are over the runs that carried the figure.</summary>
+    /// <param name="VacuumRuns">Automatic vacuum runs (analyze runs are not counted).</param>
+    /// <param name="AtCap">The table had more vacuum runs than <see cref="LogRunsReadPerTable"/>: only the newest that many are summarized, and it ran at least that often.</param>
+    public sealed record LogRunSummary(
+        int VacuumRuns, int RunsWithTuples, double? MeanDurationMs, double? MeanTuplesRemoved, double? MeanWalBytes, bool AtCap);
+
+    /// <summary>The summary of the vacuum runs among <paramref name="runs"/>, or null when there are none.</summary>
+    public static LogRunSummary? SummarizeVacuumLogRuns(IReadOnlyList<LogRun>? runs)
+    {
+        if (runs is null)
+            return null;
+
+        var vacuums = runs.Where(r => !r.IsAnalyze).ToList();
+        if (vacuums.Count == 0)
+            return null;
+
+        /* The read hands over one run more than the cap, newest first: that extra run is how the cap is told from an exact count. */
+        var atCap = vacuums.Count > LogRunsReadPerTable;
+        if (atCap)
+            vacuums = vacuums.Take(LogRunsReadPerTable).ToList();
+
+        static double? AverageOfPresent(IEnumerable<long?> values)
+        {
+            var present = values.Where(v => v.HasValue).Select(v => v!.Value).ToList();
+            return present.Count == 0 ? null : present.Average();
+        }
+
+        return new LogRunSummary(
+            vacuums.Count, vacuums.Count(r => r.TuplesRemoved.HasValue), AverageOfPresent(vacuums.Select(r => r.DurationMs)),
+            AverageOfPresent(vacuums.Select(r => r.TuplesRemoved)), AverageOfPresent(vacuums.Select(r => r.WalBytes)), atCap);
+    }
+
     /// <param name="Samples">Stored samples of the table in the window.</param>
     /// <param name="BehindSamples">Of those, the samples whose dead tuples were above the table's own trigger point (<c>vacuum_threshold</c>, which already holds a per-table reloptions override).</param>
     /// <param name="AutovacuumDisabled">The newest sample says autovacuum is off on the table (<c>autovacuum_enabled = false</c>): it gets the switch-back advice and no trigger sizing.</param>
     /// <param name="VacuumThreshold">The newest sample's trigger point in dead tuples, or -1 when the collector could not compute it.</param>
     /// <param name="InsertVacuumThreshold">The newest sample's insert trigger point, or -1 on a server without one (before PostgreSQL 13).</param>
+    /// <param name="LogRuns">The table's runs from the server log in the window (#12362 part B), or null when none were read.</param>
     public sealed record TableBasis(
         string? Database, string? Schema, string? Table, long LiveTuples, long DeadTuples, long VacuumThreshold,
-        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled = false);
+        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled = false,
+        IReadOnlyList<LogRun>? LogRuns = null);
 
     /// <param name="Relation">The relation the age belongs to. A TOAST table (relkind t) is advised through its owner.</param>
+    /// <param name="XidAge">The relation's own <c>age(relfrozenxid)</c> from <c>pg_wraparound_tables</c>, not the database's age.</param>
     /// <param name="FreezeMaxAge">The database's <c>autovacuum_freeze_max_age</c> from the stored wraparound sample.</param>
     public sealed record WraparoundBasis(
         string? Database, string? Schema, string? Relation, string? RelKind, string? OwnerSchema, string? OwnerTable,
@@ -89,7 +152,7 @@ public static class PgVacuumRecommendations
     /// <param name="IndexPhaseSamples">Of the samples that showed this table's vacuum, those in "vacuuming indexes" or "cleaning up indexes".</param>
     public sealed record IndexPhaseBasis(string? Database, string? Relation, int Samples, int IndexPhaseSamples);
 
-    /// <param name="Kind">per_table_trigger, per_table_trigger_already_low, autovacuum_disabled, freeze_now, workers, cost_limit or index_phase.</param>
+    /// <param name="Kind">per_table_trigger, per_table_trigger_raise, per_table_trigger_already_low, autovacuum_disabled, freeze_now, workers, cost_limit or index_phase.</param>
     /// <param name="Sql">The statement to run, or null when the advice is a parameter-group change or a review.</param>
     /// <param name="Basis">Where the numbers came from.</param>
     /// <param name="Numbers">The figures the recommendation used.</param>
@@ -109,20 +172,34 @@ public static class PgVacuumRecommendations
         ArgumentNullException.ThrowIfNull(qualify);
 
         var items = new List<Recommendation>();
+        var logRuns = 0;
         foreach (var table in tables)
         {
+            logRuns += SummarizeVacuumLogRuns(table.LogRuns)?.VacuumRuns ?? 0;
             var item = ForTable(table, qualify);
             if (item is not null)
                 items.Add(item);
         }
 
-        var frozen = new HashSet<string>(StringComparer.Ordinal);
+        /* #12406: a table and its TOAST table are one VACUUM target, and its age is the larger of the two. The stored rows are ordered by the older of the
+           XID and MultiXact ages, so the larger XID age is not necessarily first: pick it here. */
+        var frozen = new Dictionary<string, Recommendation>(StringComparer.Ordinal);
+        var frozenAge = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var w in wraparound)
         {
             var item = ForWraparound(w, qualify);
-            if (item is not null && frozen.Add(item.Database + "|" + item.Target))
-                items.Add(item);
+            if (item is null)
+                continue;
+
+            var key = item.Database + "|" + item.Target;
+            if (!frozenAge.TryGetValue(key, out var seen) || w.XidAge > seen)
+            {
+                frozen[key] = item;
+                frozenAge[key] = w.XidAge;
+            }
         }
+
+        items.AddRange(frozen.Values);
 
         if (server is not null)
             items.AddRange(ForServer(server, managedEngine));
@@ -138,10 +215,14 @@ public static class PgVacuumRecommendations
             }
         }
 
-        var basis = TablesBasis + (progressCollected
+        var basis = (logRuns > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"statistics views plus {logRuns:N0} automatic vacuum {(logRuns == 1 ? "run" : "runs")} from the server log (log_autovacuum_min_duration lines)")
+            : TablesBasis) + (progressCollected
             ? ", plus the stored autovacuum worker progress samples for the index phase flag"
             : ". Autovacuum worker progress samples are not stored for this window, so no index phase flag is given");
         basis += ". " + ConfigNote + ".";
+        if (logRuns == 0)
+            basis += " " + NoLogRunsReason + ".";
         return new Result(items, basis, progressCollected, LargeTableCaveat);
     }
 
@@ -194,25 +275,92 @@ public static class PgVacuumRecommendations
         var behind = string.Create(CultureInfo.InvariantCulture,
             $"{qualified} had dead tuples above its own autovacuum trigger in {t.BehindSamples} of {t.Samples} samples ({t.LiveTuples:N0} live rows, {t.DeadTuples:N0} dead now). ");
 
+        var log = SummarizeVacuumLogRuns(t.LogRuns);
+        var logBasis = TablesBasis;
+        var meanTuples = log is { RunsWithTuples: >= MinRunsWithTuples } ? log.MeanTuplesRemoved : null;
+        /* #12362 part B: the dead-tuple trigger is what a run is measured against (the insert trigger counts a different thing). */
+        var reference = t.VacuumThreshold > 0 ? (double)t.VacuumThreshold : TriggerFloorRows;
+        string? logSentence = null;
+        if (log is not null)
+        {
+            logBasis = string.Create(CultureInfo.InvariantCulture,
+                $"statistics views plus {log.VacuumRuns:N0} automatic vacuum {(log.VacuumRuns == 1 ? "run" : "runs")} of this table from the server log");
+            numbers["log_vacuum_runs"] = log.VacuumRuns;
+            if (log.MeanDurationMs is { } ms)
+                numbers["log_mean_duration_ms"] = Math.Round(ms);
+            if (meanTuples is { } mean)
+                numbers["log_mean_tuples_removed"] = Math.Round(mean);
+            if (log.MeanWalBytes is { } wal)
+                numbers["log_mean_wal_bytes"] = Math.Round(wal);
+
+            logSentence = FormattableString.Invariant(
+                    $"The server log holds {(log.AtCap ? "at least " : string.Empty)}{log.VacuumRuns:N0} automatic vacuum {(log.VacuumRuns == 1 ? "run" : "runs")} of it in the window")
+                + (meanTuples is { } m ? FormattableString.Invariant($", removing {m:N0} dead tuples each on average") : string.Empty)
+                + (log.MeanDurationMs is { } d ? FormattableString.Invariant($", {d / 1000:0.#} seconds each on average") : string.Empty)
+                + (log.MeanWalBytes is { } w ? FormattableString.Invariant($", {w:N0} bytes of WAL each on average") : string.Empty) + ". ";
+        }
+
+        /* #12362 part B: autovacuum already visits this table often and each run removes little. Starting it earlier would only add runs that find
+           little, so the trigger is RAISED (or, when it cannot go higher, left alone with the reason), where the statistics views alone would lower it.
+           Only a table whose advice sits on the dead-tuple trigger: a run started by the insert trigger finds few dead tuples by design, so few tuples
+           per run says nothing about an insert-heavy table. */
+        if (log is not null && !insertHeavy && current > 0 && log.VacuumRuns >= OftenRuns && meanTuples is { } few && few < FewTuplesShareOfTrigger * reference)
+        {
+            var raised = Math.Clamp(Math.Round((RaiseMultiple * current - SizedThreshold) / live, 4, MidpointRounding.AwayFromZero), ScaleFactorMin, ScaleFactorMax);
+            var raisedTrigger = SizedThreshold + raised * live;
+            var why = string.Create(CultureInfo.InvariantCulture,
+                $"{logSentence}That is under {FewTuplesShareOfTrigger:P0} of its dead-tuple trigger ({current:N0} rows), so these runs are not short of triggers and a lower setting would only add more of them. ");
+            if (raisedTrigger > current)
+            {
+                var raiseNumbers = new Dictionary<string, double>(numbers, StringComparer.Ordinal)
+                {
+                    ["scale_factor"] = raised,
+                    ["sized_trigger_rows"] = Math.Round(raisedTrigger),
+                };
+                return new Recommendation("per_table_trigger_raise", "table", t.Database, qualified,
+                    behind + why + string.Create(CultureInfo.InvariantCulture,
+                        $"Raise the trigger to about {raisedTrigger:N0} dead rows instead of {current:N0}. Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon)."),
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"ALTER TABLE {qualified} SET ({scaleName} = {raised.ToString("0.####", CultureInfo.InvariantCulture)}, {thresholdName} = {SizedThreshold});"),
+                    logBasis, raiseNumbers);
+            }
+
+            return new Recommendation("per_table_trigger_already_low", "table", t.Database, qualified,
+                behind + why + "The trigger is already at the top of the range this advice sizes, so there is no setting to raise here. Look at what holds back cleanup (get_pg_xmin_horizon).",
+                null, logBasis, numbers);
+        }
+
         /* Only an advice that starts autovacuum earlier is printed: a trigger already at or under the sized one is not the lever. */
         if (current > 0 && resulting >= current)
         {
             return new Recommendation("per_table_trigger_already_low", "table", t.Database, qualified,
                 behind + string.Create(CultureInfo.InvariantCulture,
                     $"Its {(insertHeavy ? "insert " : string.Empty)}trigger is already {current:N0} rows, at or under the {resulting:N0} the sizing gives, so a lower setting is not the fix. Look at worker saturation and the cost limit (the server-level items), and at what holds back cleanup (get_pg_xmin_horizon)."),
-                null, TablesBasis, numbers);
+                null, logBasis, numbers);
         }
 
         var sql = string.Create(CultureInfo.InvariantCulture,
             $"ALTER TABLE {qualified} SET ({scaleName} = {scale.ToString("0.####", CultureInfo.InvariantCulture)}, {thresholdName} = {SizedThreshold});");
         var summary = behind + string.Create(CultureInfo.InvariantCulture,
             $"{(insertHeavy ? "It is insert-heavy (inserts since its last vacuum are over 10 times its dead rows), so the insert trigger is sized. " : string.Empty)}Start autovacuum at about {resulting:N0} {(insertHeavy ? "inserted" : "dead")} rows instead of {(current > 0 ? current.ToString("N0", CultureInfo.InvariantCulture) : "the current trigger")}. Cost: more frequent, smaller vacuum runs on this table, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock.");
-        return new Recommendation("per_table_trigger", "table", t.Database, qualified, summary, sql, TablesBasis, numbers);
+        /* #12362 part B: runs that each remove a real share of the trigger and a table that is still behind: the log confirms the statistics views.
+           Measured against the dead-tuple trigger, so an insert-heavy table (sized on the insert trigger) keeps its advice as it was. */
+        if (!insertHeavy && meanTuples is { } many && many >= ManyTuplesShareOfTrigger * reference)
+        {
+            summary += string.Create(CultureInfo.InvariantCulture,
+                $" {logSentence}Each run removes at least {ManyTuplesShareOfTrigger:P0} of the trigger and the table is still behind, so the log confirms that earlier runs are the lever.");
+        }
+
+        return new Recommendation("per_table_trigger", "table", t.Database, qualified, summary, sql, logBasis, numbers);
     }
 
+    /// <summary>
+    /// #12406: a freeze item for a table whose own age has reached <c>autovacuum_freeze_max_age</c>, judged by <see cref="PgFreezeState.IsDue"/>, the rule
+    /// <c>get_pg_wraparound_risk</c> uses for <c>freeze_not_due</c>. A table under that age gets none, so the two reads cannot call one age different things.
+    /// </summary>
     internal static Recommendation? ForWraparound(WraparoundBasis w, Func<string?, string?, string> qualify)
     {
-        if (w.IsTemp || w.FreezeMaxAge <= 0 || w.XidAge <= WraparoundShare * w.FreezeMaxAge)
+        if (w.IsTemp || !PgFreezeState.IsDue(w.XidAge, w.FreezeMaxAge))
             return null;
 
         var toast = string.Equals(w.RelKind, "t", StringComparison.Ordinal) && !string.IsNullOrEmpty(w.OwnerTable);
@@ -223,16 +371,18 @@ public static class PgVacuumRecommendations
 
         var qualified = qualify(schema, name);
         var share = (double)w.XidAge / w.FreezeMaxAge;
+        var past = w.XidAge - w.FreezeMaxAge;
         var numbers = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["xid_age"] = w.XidAge,
             ["autovacuum_freeze_max_age"] = w.FreezeMaxAge,
             ["share_of_freeze_max_age"] = Math.Round(share, 3),
+            ["xids_past_freeze_max_age"] = past,
         };
         var summary = string.Create(CultureInfo.InvariantCulture,
-            $"{qualified} has an unfrozen transaction id age of {w.XidAge:N0}, {share:P0} of autovacuum_freeze_max_age ({w.FreezeMaxAge:N0}). Freeze it now instead of waiting for the forced run. Cost: a full read of the table{(toast ? " and its TOAST table" : string.Empty)} and the I/O and WAL that come with it. autovacuum_freeze_max_age is not changed.");
+            $"{qualified} has an unfrozen transaction id age of {w.XidAge:N0}, {share:P0} of autovacuum_freeze_max_age ({w.FreezeMaxAge:N0}), {past:N0} past it. That is the point where PostgreSQL forces an anti-wraparound vacuum, so a freeze is due and the same age reads freeze due in get_pg_wraparound_risk. If autovacuum has not frozen it yet, check what holds back cleanup (get_pg_xmin_horizon), then freeze it by hand. Cost: a full read of the table{(toast ? " and its TOAST table" : string.Empty)} and the I/O and WAL that come with it. autovacuum_freeze_max_age is not changed.");
         return new Recommendation("freeze_now", "table", w.Database, qualified, summary,
-            $"VACUUM (FREEZE, VERBOSE) {qualified};", "wraparound ages (pg_wraparound_tables) against the database's autovacuum_freeze_max_age", numbers);
+            $"VACUUM (FREEZE, VERBOSE) {qualified};", "wraparound ages (pg_wraparound_tables, each relation's own age) against the database's autovacuum_freeze_max_age", numbers);
     }
 
     internal static IEnumerable<Recommendation> ForServer(ServerBasis s, bool managed)

@@ -24,9 +24,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// <c>get_change_windows</c> (#9485): the planned change windows and what each held. A request that opens inside a window, or in the 30 minutes
-/// after it, is created held (<see cref="InvestigationChangeWindows"/>). This read gives one person the whole window in one pass: its servers,
-/// span, reason and state, how many requests it held and released, and the counts by family and by server. With <c>window_id</c> it also lists
-/// the requests the window held. It reads the store only and writes nothing.
+/// after it, is created held (<see cref="InvestigationChangeWindows"/>). With <c>window_id</c> it also lists the requests the window held. Store read only.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpChangeWindowTools

@@ -14,19 +14,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The relation text every read of <c>collect.attention_events</c> uses (#9024). Store version 277 renames a populated table to
-/// <c>collect.attention_events_legacy</c> and puts an empty table in its place. <see cref="AttentionLegacyCopy"/> then copies the legacy rows
-/// across and never deletes from the legacy table, which it drops when the copy ends. Until then the older rows exist only in the legacy
-/// table, so a read of the plain table alone sees an empty week and the Client Timeouts baseline falls to zero.
-///
-/// <para>While the legacy table exists a read uses <see cref="DerivedRelation"/>: every legacy row, plus the rows of the plain table that are
-/// LATER than the server's newest legacy row. Every row written after the swap is later than every legacy row of the same server, so each row
-/// counts once at any copy progress (a plain <c>UNION ALL</c> would count each copied row twice). The text binds <c>$1</c> = server_id, which
-/// every statement of <see cref="PerformanceMonitor.Common.AttentionWindowSql"/> already does, and the outer server_id and time predicates reach
-/// both branches, so each branch uses its own <c>(server_id, collection_time)</c> index. A server with no legacy row has no bound, so all its
-/// rows of the plain table count.</para>
-///
-/// <para>Writes, the copy, retention and table setup keep the plain table. They never use this class.</para>
+/// The relation text every read of <c>collect.attention_events</c> uses (#9024). Until <see cref="AttentionLegacyCopy"/> drops
+/// <c>collect.attention_events_legacy</c>, the older rows exist only there, so a read of the plain table alone sees an empty week and the
+/// Client Timeouts baseline falls to zero.
+/// <para>While the legacy table exists a read uses <see cref="DerivedRelation"/>: every legacy row plus the plain table's rows LATER than the
+/// server's newest legacy row. Rows written after the swap are later than every legacy row of the same server, so each counts once at any copy
+/// progress (a plain <c>UNION ALL</c> would count copied rows twice). The text binds <c>$1</c> = server_id, and the outer server_id and time
+/// predicates reach both branches, so each uses its own <c>(server_id, collection_time)</c> index. A server with no legacy row has no bound.</para>
+/// <para>Writes, the copy, retention and table setup keep the plain table and never use this class.</para>
 /// </summary>
 public static class AttentionReadRelation
 {

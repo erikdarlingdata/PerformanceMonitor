@@ -18,48 +18,31 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The per-collection summary of <c>collect.query_stats</c> (#9147, V286): one row per (server, collection, database) holding
-/// what the raw duration trend sums from every row of that collection. The trend's per-collection CTE
-/// (<c>DurationTrendRouting</c>) read every <c>query_stats</c> row of a 24 hour window, which on a busy server is 375,000 rows
-/// and 32,170 heap pages for a 479-point answer, because each page holds whole 730 byte rows and the read uses four columns. The
-/// collector now writes the summary in the same transaction as the raw batch (<see cref="UpsertBatchAsync"/>), and the trend reads
-/// it in place of the rows for a server whose summary covers the whole window. This class is the storage half: the table, the
-/// writer's statements and the retention predicate. The read is <c>DurationTrendRouting.RawCollectionsCte</c>.
-///
-/// <para><b>Grain and measures.</b> <c>(server_id, collection_time, database_name)</c>, per database because the viewer's database
-/// filter sums only the chosen databases of a collection. Every measure is the aggregate the trend's CTE takes over the same rows,
-/// with no row filter (a restart row counts, as it does in the trend): <c>sum_elapsed</c> = SUM(delta_elapsed_time),
-/// <c>sum_exec</c> = SUM(delta_execution_count), <c>n</c> = COUNT(*) (the filtered trend's <c>matched_rows</c>),
-/// <c>max_interval</c> = MAX(sample_interval_seconds). The two sums and the max are NULL when every row's value is NULL, as the
-/// aggregates are over the rows, so the three-state interval contract (#3540: 0 = restart, NULL = unknown, positive = measured)
-/// reads the same from here. PostgreSQL keeps the microseconds, so every value is exact.</para>
-///
-/// <para><b>NULL database_name.</b> The key is a unique index <c>NULLS NOT DISTINCT</c> (the form V170 and V176 use): the NULL
-/// database is one group, as GROUP BY makes it, and a database filter treats it here exactly as it treats the rows.</para>
-///
-/// <para><b>Where the read may use it.</b> The table is empty when created and nothing backfills it. The read takes a server's
-/// summary only when its oldest row AND the server's floor (<see cref="FloorTable"/>) are at or before the window start
-/// (<c>covered</c> in the CTE), and reads raw otherwise. That is exact: every collection from the floor onward has a summary row, so
-/// the first collection after the window start finds its previous collection (the gap the rate divides by) in the summary, as raw
-/// would give it. A rollback that ran an older build writes raw rows with no summary row, which would be a hole after the oldest row,
-/// so <see cref="FloorMoveSql"/> moves the server's floor up to the batch that finds the hole. The read then goes to raw until a window
-/// starts at or after the floor. Summary rows below the floor stay until the retention sweep ages them out, and no covered read uses
-/// them. Until that next batch runs, the hole is raw collections newer than the summary's newest row, so the read also needs the other
-/// end: it takes the summary only when no raw collection of the server lies after the summary's newest row and at or before the window end.</para>
-///
-/// <para><b>The floor is one row per server, not a delete (#9193).</b> The floor move once deleted every summary row at or before the
-/// anchor, inside the batch's transaction. That delete grows with databases times collections times retention, so past the batch's
-/// command timeout it rolled the batch back, left the hole, and every later batch did the same. The floor table (V290) holds one
-/// <c>valid_from</c> per server, so the move is one upsert whatever the summary holds.</para>
-///
-/// <para><b>A plain table, on both store kinds,</b> like the hour ledger (V164) and the procedure totals (V176): not a collector,
-/// not in <c>CollectorCatalog.All</c>, not a hypertable, about one row per database per collection. It sits in the
-/// <c>collect</c> schema, so the blanket SELECT and the owner's default privileges cover it, and the collector writes as the owner.
-/// Retention is the retention sweep's: a summary row ages at the <c>query_stats</c> retention days (<c>EffectivePurgeRetentionDays</c>, 30
-/// by default). On a plain store raw ages at the same cutoff, so a summary row does not outlive the raw rows of its age (raw keeps a chunk
-/// past that cutoff when a purge gate holds it, which only makes raw hold more than the summary). On a TimescaleDB store raw keeps only
-/// the gated raw span (4 days), so the summary outlives raw by design, and the week form of the duration trend reads it only where it
-/// covers the window (#11226).</para>
+/// The per-collection summary of <c>collect.query_stats</c> (#9147, V286): one row per (server, collection, database) holding what the
+/// raw duration trend sums from every row of that collection. The trend's per-collection CTE (<c>DurationTrendRouting</c>) read every
+/// row of a 24 hour window (375,000 rows and 32,170 heap pages for a 479-point answer on a busy server). The collector writes the
+/// summary in the raw batch's transaction (<see cref="UpsertBatchAsync"/>) and the trend reads it for a server whose summary covers
+/// the whole window (<c>DurationTrendRouting.RawCollectionsCte</c>). This class is the table, the writer's statements and the
+/// retention predicate.
+/// <para>Per database because the viewer's database filter sums only the chosen databases. Every measure is the trend CTE's aggregate
+/// over the same rows with no row filter (a restart row counts): <c>sum_elapsed</c>, <c>sum_exec</c>, <c>n</c> (the filtered trend's
+/// <c>matched_rows</c>) and <c>max_interval</c>. The sums and max are NULL when every value is NULL, so the three-state interval
+/// contract (#3540: 0 = restart, NULL = unknown, positive = measured) reads the same from here.</para>
+/// <para>The key is a unique index <c>NULLS NOT DISTINCT</c> (as V170 and V176), so the NULL database is one group as GROUP BY makes it.</para>
+/// <para>Nothing backfills the table. The read takes a server's summary only when its oldest row AND the server's floor
+/// (<see cref="FloorTable"/>) are at or before the window start (<c>covered</c> in the CTE), so the first collection after the window
+/// start finds its previous collection in the summary as raw would. A rollback that ran an older build writes raw rows with no summary
+/// row, a hole, so <see cref="FloorMoveSql"/> moves the server's floor up to the batch that finds it, and the read goes to raw until a
+/// window starts at or after the floor. Summary rows below the floor wait for retention. Until that batch runs the hole is raw
+/// collections newer than the summary's newest row, so the read also takes the summary only when no raw collection of the server lies
+/// after it and at or before the window end.</para>
+/// <para>The floor is one row per server, not a delete (#9193). A delete of every summary row at or before the anchor grew with
+/// databases times collections times retention, rolled the batch back past its command timeout and left the hole. The floor table
+/// (V290) holds one <c>valid_from</c> per server, so the move is one upsert.</para>
+/// <para>A plain table on both store kinds, like the hour ledger (V164) and the procedure totals (V176): not a collector, not a
+/// hypertable, in the <c>collect</c> schema, written as the owner. A summary row ages at the <c>query_stats</c> retention days
+/// (<c>EffectivePurgeRetentionDays</c>). On a TimescaleDB store raw keeps only the gated raw span (4 days), so the summary outlives raw
+/// by design, and the week form of the duration trend reads it only where it covers the window (#11226).</para>
 /// </summary>
 public static class QueryStatsCollectionSummary
 {
@@ -113,25 +96,17 @@ CREATE TABLE IF NOT EXISTS collect.query_stats_collection_floor
 """;
 
     /// <summary>
-    /// Writes the summary of one collection: <c>$1</c> is the server id and <c>$2</c> the collection's <c>collection_time</c> (naive UTC
-    /// <c>timestamp</c>). It READS BACK the rows the store holds for that collection and sets one row per database, so it is exact and
-    /// idempotent when one collection spans several batches (Azure SQL Database writes one batch per database at one
-    /// <c>collection_time</c>), when a late batch lands in an older collection, and when a batch is attempted again: the second run
-    /// recomputes the same values from the rows and never adds to them. The sums are cast to <c>bigint</c> (SUM of a bigint is numeric);
-    /// a sum past bigint would fail the statement, which is 292,000 years of elapsed time in one collection. Run it on the COPY's own
-    /// transaction, after the COPY and before the commit.
-    ///
-    /// <para><b>Only a changed row is written.</b> The filter sits in the SELECT that feeds the INSERT (a <c>WHERE</c> on <c>DO UPDATE</c>
-    /// still locks and WAL-logs the row it skips): a database whose stored row already holds the recomputed measures, compared exactly with
-    /// <c>IS NOT DISTINCT FROM</c> on every column (all integers, so no rounding), is not written. A re-attempted batch therefore writes nothing and a
-    /// late batch writes only the databases it changed. The conflict arm stays for a concurrent writer. The statement's row count is the rows
-    /// written, not the databases computed.</para>
-    ///
-    /// <para><b>Limited to the batch's databases.</b> <c>$3</c> is the <c>text[]</c> of the non-NULL database names the batch wrote and
-    /// <c>$4</c> says whether the batch wrote a NULL database; a NULL <c>$3</c> reads the whole collection. A read-back of the whole
-    /// collection in each of N per-database batches would grow with the square of N. Summaries are per database and a batch holds whole
-    /// databases (the read-back still counts rows of earlier batches of the same database), so the result is exact. The NULL database
-    /// matches only through <c>$4</c>, as <c>= ANY</c> never matches a NULL.</para>
+    /// Writes the summary of one collection: <c>$1</c> is the server id and <c>$2</c> the collection's <c>collection_time</c> (naive UTC).
+    /// It READS BACK the rows the store holds for the collection and sets one row per database, so it is exact and idempotent when a
+    /// collection spans several batches (Azure SQL Database writes one per database at one <c>collection_time</c>), a late batch lands,
+    /// or a batch is attempted again. The sums are cast to <c>bigint</c> (SUM of a bigint is numeric), which a collection would overflow
+    /// only after 292,000 years of elapsed time. Run it on the COPY's transaction, after the COPY and before the commit.
+    /// <para>Only a changed row is written. The filter sits in the SELECT that feeds the INSERT, because a <c>WHERE</c> on
+    /// <c>DO UPDATE</c> still locks and WAL-logs the row it skips. Rows compare with <c>IS NOT DISTINCT FROM</c> on every column. The
+    /// conflict arm stays for a concurrent writer. The row count is the rows written, not the databases computed.</para>
+    /// <para><c>$3</c> is the <c>text[]</c> of the non-NULL database names the batch wrote and <c>$4</c> says whether it wrote a NULL
+    /// database. A NULL <c>$3</c> reads the whole collection. Limiting the read-back avoids a cost that grows with the square of N
+    /// per-database batches. The NULL database matches only through <c>$4</c>, as <c>= ANY</c> never matches a NULL.</para>
     /// </summary>
     public const string UpsertSql = """
 WITH agg AS
@@ -182,22 +157,17 @@ ON CONFLICT (server_id, collection_time, database_name) DO UPDATE SET
 """;
 
     /// <summary>
-    /// Moves the server's floor (<see cref="FloorTable"/>) up to this batch when a collection exists that has no summary row, run on the
+    /// Moves the server's floor (<see cref="FloorTable"/>) up to this batch when a collection exists that has no summary row, on the
     /// COPY's transaction before <see cref="UpsertSql"/>: <c>$1</c> is the server id and <c>$2</c> the batch's <c>collection_time</c>.
-    /// The anchor is the server's newest summary row at or before the batch. When a <c>query_stats</c> row of the server lies strictly
-    /// after the anchor and strictly before the batch, an older build wrote it (a rollback past V286 and forward again), so the summary is
-    /// not whole across that stretch. The statement then upserts ONE floor row, <c>valid_from</c> = the batch's time (never moved
-    /// backwards: <c>GREATEST</c> of the stored value and the batch's), and the read stays on raw until a window starts at or after it.
-    /// It deletes nothing (#9193): the summary rows below the floor stay for the retention sweep, and no covered read uses them. Such a
-    /// raw row exists exactly when the newest raw row before the batch is after the anchor, so <c>prior</c> reads only that one row
-    /// (<c>ORDER BY collection_time DESC LIMIT 1</c> stops at the first chunk that holds a row of the server). The hole test is a
-    /// one-time filter over two scalar subselects, so the planner evaluates it once whatever plan it picks, and the insert never runs
-    /// when there is no hole. The anchor must not be a join column of a raw-table <c>EXISTS</c> (#9147): the planner then cannot use it
-    /// as an index bound or to exclude chunks, and the normal case, where no such row exists, read every chunk of the server's raw
-    /// history before it answered no. Normally the statement writes nothing and costs one probe of the <c>(server_id, collection_time)</c>
-    /// index in the newest chunk. The anchor takes rows AT the batch's time too, so the later batches of an Azure cycle (one
-    /// <c>collection_time</c>, one batch per database) find their own cycle's row as the anchor and never trigger it. A server with no
-    /// summary row (a NULL anchor) or no raw row before the batch writes nothing. Returns the floor rows written (0 or 1).
+    /// The anchor is the server's newest summary row at or before the batch. A <c>query_stats</c> row strictly between the anchor and
+    /// the batch was written by an older build (a rollback past V286 and forward again), so the summary is not whole there. The
+    /// statement then upserts ONE floor row, <c>valid_from</c> = <c>GREATEST</c> of the stored value and the batch's time, and the read
+    /// stays on raw until a window starts at or after it. It deletes nothing (#9193). Such a raw row exists exactly when the newest raw
+    /// row before the batch is after the anchor, so <c>prior</c> reads only that one row. The hole test is a one-time filter over two
+    /// scalar subselects. The anchor must not be a join column of a raw-table <c>EXISTS</c> (#9147): the planner then cannot use it as
+    /// an index bound or to exclude chunks, and the normal case read every chunk of the server's raw history before answering no. The
+    /// anchor takes rows AT the batch's time too, so later batches of an Azure cycle never trigger it. A NULL anchor or no raw row
+    /// before the batch writes nothing. Returns the floor rows written (0 or 1).
     /// </summary>
     public const string FloorMoveSql = """
 WITH anchor AS
@@ -227,10 +197,9 @@ ON CONFLICT (server_id) DO UPDATE SET
 """;
 
     /// <summary>
-    /// The databases a query_stats batch holds, for the read-back limit (<see cref="UpsertBatchAsync"/>'s <c>databaseNames</c>): one entry
-    /// per distinct database, null for the NULL database. Matches any <see cref="IEnumerable{T}"/> of
-    /// <see cref="QueryStatsCollector.Row"/>, so the runner's <c>List&lt;TRow&gt;</c> with <c>TRow</c> = Row qualifies. Anything else
-    /// returns null, and a null collection reads the whole collection (correct, but unbounded).
+    /// The databases a query_stats batch holds, for the read-back limit: one entry per distinct database, null for the NULL database.
+    /// Matches any <see cref="IEnumerable{T}"/> of <see cref="QueryStatsCollector.Row"/>. Anything else returns null, which reads the
+    /// whole collection (correct, but unbounded).
     /// </summary>
     public static IReadOnlyCollection<string?>? DatabaseNamesOf(object? rows) =>
         rows is IEnumerable<QueryStatsCollector.Row> typed
@@ -239,12 +208,11 @@ ON CONFLICT (server_id) DO UPDATE SET
 
     /// <summary>
     /// Brings the summary up to date for the collection stamped <paramref name="collectionTime"/> of <paramref name="serverId"/> on the
-    /// COPY's transaction: the floor move (<see cref="FloorMoveSql"/>) and then the upsert (<see cref="UpsertSql"/>). No savepoint and no
-    /// catch, the hour ledger's shape (#4605): a fault throws out of the batch, the transaction rolls back and the batch's raw rows are
-    /// not stored, so raw and the summary commit together or not at all, and the read can trust a summary row to equal its collection's
-    /// rows. A <paramref name="rowsWritten"/> of 0 or less writes nothing and costs no round trip. <paramref name="databaseNames"/> are
-    /// the databases the batch wrote (null entries are the NULL database); a null collection reads the whole collection. Returns the
-    /// summary rows the upsert wrote: one per database in the batch whose stored row differs, so a re-attempt returns 0.
+    /// COPY's transaction: the floor move (<see cref="FloorMoveSql"/>), then the upsert (<see cref="UpsertSql"/>). No savepoint and no
+    /// catch (#4605): a fault rolls the batch back, so raw and the summary commit together or not at all. A
+    /// <paramref name="rowsWritten"/> of 0 or less writes nothing. <paramref name="databaseNames"/> limits the read-back (null entries
+    /// are the NULL database, a null collection reads the whole collection). Returns the summary rows the upsert wrote, so a re-attempt
+    /// returns 0.
     /// </summary>
     public static async Task<int> UpsertBatchAsync(
         NpgsqlConnection connection,

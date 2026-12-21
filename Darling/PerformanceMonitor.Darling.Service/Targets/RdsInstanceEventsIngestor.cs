@@ -20,18 +20,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores the control-plane events of an Aurora or RDS PostgreSQL target (#12056): the watermark read, <see cref="RdsEventsReader"/>
-/// and the COPY into <c>collect.pg_instance_events</c>, the third "reach the target a different way" ingest beside the log and
-/// Performance Insights ones.
+/// Stores the control-plane events of an Aurora or RDS PostgreSQL target (#12056) into <c>collect.pg_instance_events</c>
+/// via <see cref="RdsEventsReader"/>.
 ///
-/// <para><b>Resumes from the newest stored event, with an overlap.</b> A run asks from the watermark less a day
-/// (<see cref="RdsEventsReader.StartFor"/>, #12119) and skips every event already stored, matched by event time, source id and message, because the
-/// table has no unique key and AWS can publish an event late or stamp two in one millisecond (#12056). An Aurora cluster writer also reads the
-/// events of its member instances, where a restart or an instance low storage is reported.</para>
+/// <para>A run asks from the watermark less a day (<see cref="RdsEventsReader.StartFor"/>, #12119) and skips every event
+/// already stored, matched by event time, source id and message, because the table has no unique key and AWS can publish
+/// an event late or stamp two in one millisecond. An Aurora cluster writer also reads its member instances' events.</para>
 ///
-/// <para><b>A refused call is not a failure.</b> The reader raises <see cref="RdsControlPlaneUnavailableException"/> with its
-/// authorization flag set, and the worker stores PERMISSIONS naming the IAM action. A failure of the endpoint check that precedes
-/// the read is wrapped the same way, so the worker has one arm.</para>
+/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set, and the
+/// worker stores PERMISSIONS naming the IAM action. An endpoint check failure is wrapped the same way.</para>
 /// </summary>
 public sealed class RdsInstanceEventsIngestor
 {

@@ -17,13 +17,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Reports;
 
 /// <summary>
-/// Renders a <see cref="DailyHealthReportData"/> two ways (#7041): short plain text for Slack, Teams and the generic webhook, and
-/// HTML for email. Both leave out empty sections and give a healthy server with nothing to report one line.
-///
-/// <para>The text stays inside <see cref="TextLimit"/>, which is under the smallest of those channels' limits (Slack's section text
-/// object is 3000 characters), and says "and N more servers" when it had to stop. The HTML uses inline CSS only, with no scripts and
-/// no external images, and every collected string (server, database and job names, alert text) goes through
-/// <see cref="WebUtility.HtmlEncode(string?)"/>.</para>
+/// Renders a <see cref="DailyHealthReportData"/> as short plain text for Slack, Teams and the generic webhook, and as HTML for
+/// email (#7041). The text stays inside <see cref="TextLimit"/>. The HTML uses inline CSS only, and every collected string goes
+/// through <see cref="WebUtility.HtmlEncode(string?)"/>.
 /// </summary>
 internal static class DailyHealthReportRenderer
 {

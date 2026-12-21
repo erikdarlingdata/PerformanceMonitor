@@ -9,12 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V386 (#12134): the two parallel worker counters PostgreSQL 18 added to <c>pg_stat_database</c>,
-/// <c>parallel_workers_to_launch</c> and <c>parallel_workers_launched</c>, kept on <c>collect.pg_database_stats</c> so a
-/// fact can tell a queue of queries planned for N workers that got fewer (<c>max_parallel_workers</c> or
-/// <c>max_worker_processes</c> exhausted). Two nullable bigint columns, no default and no backfill: a catalog-only ADD
-/// COLUMN, so nothing is rewritten, and NULL is what a row written before the rung, or read from a server older than 18,
-/// holds. An older build never names the columns, so a rollback reads nothing differently.
+/// V386 (#12134): the PostgreSQL 18 <c>pg_stat_database</c> counters <c>parallel_workers_to_launch</c> and
+/// <c>parallel_workers_launched</c>, kept on <c>collect.pg_database_stats</c> to show queries that got fewer workers than planned.
+/// Two nullable bigint columns with no default (a catalog-only ADD COLUMN). NULL is a row from before the rung or a server older than 18.
 /// </summary>
 public static class PgParallelWorkerCounters
 {

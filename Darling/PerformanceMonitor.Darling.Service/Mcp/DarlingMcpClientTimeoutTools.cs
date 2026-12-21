@@ -24,11 +24,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Client Timeouts read (#5640) — get_client_timeouts — over Darling's PostgreSQL store. The twin of Lite's
-/// <c>McpClientTimeoutTools</c>: both run the one shared <see cref="AttentionWindowSql"/> text and judge it with the one shared
-/// <see cref="ClientTimeoutsRead"/>, which applies the alert's own freshness and span rule, so the tool and the alert cannot
-/// disagree about how many timeouts a window held. A STORED read (no live monitored-server hit). A PostgreSQL target answers
-/// <c>not_collected</c> through the engine-capability question; a missing or denied capture session answers <c>precondition</c>.
+/// <c>get_client_timeouts</c> (#5640) over Darling's PostgreSQL store, the twin of Lite's <c>McpClientTimeoutTools</c>. Both run the one
+/// <see cref="AttentionWindowSql"/> text and judge it with <see cref="ClientTimeoutsRead"/>, so the tool and the alert cannot disagree on a count.
+/// A stored read. A PostgreSQL target answers <c>not_collected</c>, a missing or denied capture session <c>precondition</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpClientTimeoutTools
@@ -137,12 +135,11 @@ public sealed class DarlingMcpClientTimeoutTools
     }
 
     /// <summary>
-    /// The reads on ONE connection, in two steps. Step one reads the runs, the counts and the sample groups with the ceiling on
-    /// ($3 = the window end plus the row skew) and the evaluator cuts them to the span. Step two reads the top lists and the newest
-    /// <paramref name="sampleLimit"/> + 1 sampled events over exactly that span (<see cref="ClientTimeoutsRead.DetailSpan"/>: $2 = the
-    /// exclusive span boundary, $3 = the newest run plus the skew), so they never hold the base run's samples from before the span or
-    /// anything past the newest run (#5640). $1 server_id, $2/$3 naive UTC (unspecified kind, so Npgsql binds <c>timestamp</c> and never
-    /// converts through the session's time zone). Every command carries the MCP read deadline (#2874).
+    /// The reads on ONE connection, in two steps. Step one reads runs, counts and sample groups with the ceiling on ($3 = window end plus
+    /// row skew) and the evaluator cuts them to the span. Step two reads the top lists and the newest <paramref name="sampleLimit"/> + 1 events
+    /// over exactly that span (<see cref="ClientTimeoutsRead.DetailSpan"/>), so they hold nothing from before it or past the newest run (#5640).
+    /// $2/$3 are naive UTC (unspecified kind) so Npgsql binds <c>timestamp</c> without a time zone conversion. Every command carries the MCP
+    /// read deadline (#2874).
     /// </summary>
     internal static async Task<(AttentionWindow Window, List<ClientTimeoutSample> Samples)> ReadRangeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowStart, DateTime windowEnd, int sampleLimit, CancellationToken cancellationToken)

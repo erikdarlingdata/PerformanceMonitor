@@ -17,17 +17,15 @@ using Microsoft.AspNetCore.Http;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// #9431: the front door's answer to "which build is serving, and are its stores up". It carries the build line (the same words the web
-/// footer shows), the commit, when the process started, and how many stores the front door can use right now out of how many it has.
-/// Nothing else: no store name, no address, no token and no error text, because it is read with no sign-in.
+/// #9431: which build is serving, and how many of its stores the front door can use right now. It carries the build line, the
+/// commit, the process start and the store counts, and nothing else (no store name, address, token or error text), because it
+/// is read with no sign-in.
 ///
-/// <para>Two places serve it. <c>GET /version</c> on the web listener is answered ahead of the sign-in gate (after the Host guard and the
-/// network test), so it works on defaults with no <c>health</c> block. The health port's <c>/readyz</c> adds the same object after its
-/// word when the health port is on. A probe must read the body: before this build the web listener answered 200 with the sign-in page
-/// for any path, so a 200 alone does not show that the endpoint exists. The body is JSON with a <c>build</c> key.</para>
+/// <para>It is served by <c>GET /version</c> on the web listener, answered ahead of the sign-in gate (after the Host guard and
+/// the network test), and by the health port's <c>/readyz</c> when that port is on. A probe must read the body (JSON with a
+/// <c>build</c> key): the web listener answers 200 with the sign-in page for any other path.</para>
 ///
-/// <para>A store counts as up when its last refresh succeeded. A store that is stale, never answered or refused the token does not.
-/// It is the directory's last result, so a request here sends nothing to any store.</para>
+/// <para>A store counts as up when its last refresh succeeded, so a request here sends nothing to any store.</para>
 /// </summary>
 internal static class DarlingFrontDoorVersion
 {

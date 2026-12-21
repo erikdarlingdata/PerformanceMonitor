@@ -18,31 +18,29 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The Performance Calendar / Daily Summary aggregate SQL, and its #1661 retention-tier routing.
-///
-/// <para>This lives in Storage because it has TWO consumers in projects that cannot see each other: the viewer's
-/// <c>ViewerDataService</c> and the service's <c>DarlingHealthReader</c> (behind the <c>get_daily_health</c> MCP
-/// tool). Until #1661 each kept its own hand-copied literal, described as "verbatim" with nothing enforcing it.
-/// They had not drifted in SQL — only in comments — but nothing would have caught it if they had, and routing one
-/// without the other would have made the calendar and the MCP tool disagree about the same day.</para>
+/// The Performance Calendar / Daily Summary aggregate SQL, and its #1661 retention-tier routing. It lives in Storage because the
+/// viewer's <c>ViewerDataService</c> and the service's <c>DarlingHealthReader</c> (the <c>get_daily_health</c> MCP tool) cannot see each
+/// other, and routing one without the other would make the calendar and the MCP tool disagree about the same day.
 /// </summary>
 public static class DailySummarySql
 {
     /// <summary>
-    /// Grouped per-day daily-summary aggregate. $1 server_id, $2 range start, $3 range end (naive UTC,
-    /// half-open <c>[start, end)</c>), $4 the <see cref="EventWindowFloor"/> for $2 (the deadlock and blocked-report
-    /// CTEs window on the event's own time, so they need the partition-column floor beside it; bind it at every
-    /// caller). $5 is the Azure master-scope list, bound only by the master-scoped routes, and $6 to $8 are the coll family's plain bounds the caller reads first with <see cref="CollectionLogDaily.ReadRunAsync"/>: $6 the oldest hour the hourly rollup can hold, $7 the first stored day inside the window, $8 the end of the contiguous run of stored days from it (bind all of them at every caller). The text <see cref="RangeReadFor"/> returns also names $9, the raw tail's floor, $10, the stored-count read boundary, $11 and $12, the ends of the run of days the daily wait rollup holds, and $13 and $14, the ends of the run the stitched daily query stats rollups hold (#11722), only where its route carries them (<see cref="DailySummaryRangeRead.Binds(string)"/>), and the caller reads them in the same transaction (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>); <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> is the same statement with each read inside it. Deadlocks and blocked-process reports count on the day they happened; every other source on the
-    /// day it was collected. Postgres dialect: <c>date_trunc('day', ...)</c> day bucketing,
-    /// <c>DISTINCT ON (d)</c> for the per-day top wait, <c>FILTER</c> conditional
-    /// counts, and a day spine (UNION of every source's days) LEFT JOINed so a quiet-but-collected day still
-    /// appears (Healthy, not No-Data). The high-CPU rule (total host CPU = SQL + other-process &gt;= 80, Linux
-    /// NULL-other-process fallback) mirrors the alert engine and the Overview headline.
-    /// The per-wait sums merge spellings on <c>rtrim(wait_type)</c>: SQL Server reports a few wait names with a
-    /// trailing space, which the collector stores trimmed from #4884 on, so a day that spans the upgrade sums both
-    /// spellings under the clean name before it picks the top wait. <c>wait_per_spelling</c> is the per-day,
-    /// per-stored-name aggregation this read always ran; <c>wait_per_type</c> merges its groups, so the trim runs
-    /// once per group rather than once per row.
+    /// Grouped per-day daily-summary aggregate. $1 server_id, $2 range start, $3 range end (naive UTC, half-open <c>[start, end)</c>),
+    /// $4 the <see cref="EventWindowFloor"/> for $2 (the deadlock and blocked-report CTEs window on the event's own time, so they need
+    /// the partition-column floor beside it). $5 is the Azure master-scope list, bound only by the master-scoped routes. $6 to $8 are the
+    /// coll family's plain bounds the caller reads first with <see cref="CollectionLogDaily.ReadRunAsync"/>: $6 the oldest hour the hourly
+    /// rollup can hold, $7 the first stored day inside the window, $8 the end of the contiguous run of stored days from it. Bind all of
+    /// them at every caller.
+    /// <para>The text <see cref="RangeReadFor"/> returns also names $9 to $14 (#11722), only where its route carries them
+    /// (<see cref="DailySummaryRangeRead.Binds(string)"/>). The caller reads them in the same transaction
+    /// (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>). <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> is the
+    /// same statement with each read inside it.</para>
+    /// Deadlocks and blocked-process reports count on the day they happened, every other source on the day it was collected. A day
+    /// spine (UNION of every source's days) is LEFT JOINed so a quiet-but-collected day still appears (Healthy, not No-Data). The
+    /// high-CPU rule (total host CPU = SQL + other-process &gt;= 80, Linux NULL-other-process fallback) mirrors the alert engine and the
+    /// Overview headline. The per-wait sums merge spellings on <c>rtrim(wait_type)</c> because SQL Server reports a few wait names with
+    /// a trailing space, which the collector stores trimmed from #4884 on. <c>wait_per_type</c> merges the groups of
+    /// <c>wait_per_spelling</c>, so the trim runs once per group rather than once per row.
     /// </summary>
     private const string RangeSqlTemplate = $"""
         WITH wait_per_spelling AS (
@@ -336,14 +334,13 @@ public static class DailySummarySql
         """;
 
     /// <summary>
-    /// <see cref="RangeSqlTemplate"/> with the blocking chains spliced in. The day's <c>blocking_events</c> counts
-    /// blocking WAITS, as the alert value, the fleet "Blocking" tile and the MCP counts do
-    /// (<see cref="BlockingWaits.WaitsCteSql"/>), not blocked-process report rows (SQL Server writes about eleven per
-    /// one-minute wait). #7028: the waits are chosen per HOUR (<see cref="BlockingWaits.HourlyChosenWaitsSql"/>,
-    /// buckets anchored at the day start), the way the blocking alerts choose them for their rolling hour, and the
-    /// day also carries the <c>Blocking Wait Time</c> alert's measure, the largest gated DMV snapshot total
+    /// <see cref="RangeSqlTemplate"/> with the blocking chains spliced in. The day's <c>blocking_events</c> counts blocking WAITS, as the
+    /// alert value, the fleet "Blocking" tile and the MCP counts do (<see cref="BlockingWaits.WaitsCteSql"/>), not blocked-process
+    /// report rows (SQL Server writes about eleven per one-minute wait). The waits are chosen per HOUR
+    /// (<see cref="BlockingWaits.HourlyChosenWaitsSql"/>, buckets anchored at the day start), as the blocking alerts choose them (#7028).
+    /// The day also carries the <c>Blocking Wait Time</c> alert's measure, the largest gated DMV snapshot total
     /// (<see cref="BlockingWaits.GatedSnapshotWaitSql"/>). The blocked-process side carries <c>database_name</c> for
-    /// <see cref="DailySummaryAzureMasterScope"/>'s filter; the DMV side keeps its collected-day bucket.
+    /// <see cref="DailySummaryAzureMasterScope"/>'s filter, and the DMV side keeps its collected-day bucket.
     /// </summary>
     public static readonly string RangeSql = RangeSqlTemplate.Replace(
         "/*blocking-waits*/",
@@ -381,9 +378,9 @@ public static class DailySummarySql
         PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["dmv_blocking_snapshot"].FrequencyMinutes;
 
     /// <summary>
-    /// #7028: where the snapshot reads start for a window that starts at <paramref name="windowStartSql"/>, so a streak
-    /// that began before the window is seen (<see cref="BlockingWaits.SnapshotLookbackFloorSql"/> with the alert's own
-    /// constants). <paramref name="serverIdSql"/> is the one server's id, or null for the fleet.
+    /// Where the snapshot reads start for a window that starts at <paramref name="windowStartSql"/>, so a streak that began before the
+    /// window is seen (<see cref="BlockingWaits.SnapshotLookbackFloorSql"/> with the alert's own constants, #7028).
+    /// <paramref name="serverIdSql"/> is the one server's id, or null for the fleet.
     /// </summary>
     public static string BlockingSnapshotFloorSql(string windowStartSql, string? serverIdSql) =>
         BlockingWaits.SnapshotLookbackFloorSql(
@@ -391,19 +388,16 @@ public static class DailySummarySql
             DefaultSnapshotCadenceMinutes);
 
     /// <summary>
-    /// #7028: the snapshot arm for a window with the alert's own gate constants and the shipped default cadence, one
-    /// definition for the fleet reads and the Viewer Overview (<see cref="BlockingWaits.GatedSnapshotWaitSql"/>).
-    /// <paramref name="serverIdSql"/> is the one server's id (<c>$1</c>), or null for every server. The snapshots are read
-    /// from the lookback floor up to the window end when one is given (the gate only looks backwards, so a snapshot after
-    /// the window can never change a value inside it, and a window in the past would otherwise read every snapshot
-    /// through now), bounded the way the gate keeps its rows (<c>&lt;=</c> with <paramref name="endInclusive"/>, else
-    /// <c>&lt;</c>). <paramref name="floorSql"/> is the statement's partition-column floor for the
-    /// window start (<see cref="EventWindowFloor"/>), which the lookback floor never goes below.
-    /// <paramref name="sourceRelation"/> names a relation the caller already reads the snapshots into (<c>server_id</c>,
-    /// <c>collection_time</c>, <c>wait_time_ms</c>, <c>blocked_spid</c>, <c>blocking_spid</c>, already scoped to the server
-    /// and read from at or before <paramref name="floorSql"/>), so the statement's wait count and this gate share one scan
-    /// of the snapshots instead of reading them twice (#7028: the second scan took the fleet card to 1.7 times the
-    /// buffers of the statement before the gate).
+    /// The snapshot arm for a window with the alert's own gate constants and the default cadence, one definition for the fleet reads and
+    /// the Viewer Overview (<see cref="BlockingWaits.GatedSnapshotWaitSql"/>, #7028).
+    /// <paramref name="serverIdSql"/> is the one server's id (<c>$1</c>), or null for every server. When a window end is given the
+    /// snapshots are read from the lookback floor up to it (the gate only looks backwards, and a window in the past would otherwise read
+    /// every snapshot through now), bounded <c>&lt;=</c> with <paramref name="endInclusive"/>, else <c>&lt;</c>.
+    /// <paramref name="floorSql"/> is the statement's partition-column floor for the window start (<see cref="EventWindowFloor"/>), which
+    /// the lookback floor never goes below. <paramref name="sourceRelation"/> names a relation the caller already reads the snapshots into
+    /// (<c>server_id</c>, <c>collection_time</c>, <c>wait_time_ms</c>, <c>blocked_spid</c>, <c>blocking_spid</c>, scoped to the server and
+    /// read from at or before <paramref name="floorSql"/>), so the wait count and this gate share one scan. A second scan took the fleet
+    /// card to 1.7 times the buffers.
     /// </summary>
     public static string BlockingSnapshotGateSql(
         string name, string windowStartSql, string? windowEndSql, bool endInclusive, string? serverIdSql, string floorSql,
@@ -422,28 +416,17 @@ public static class DailySummarySql
             AlertEngine.BlockingWaitEpisodeGapFactor, DefaultSnapshotCadenceMinutes);
 
     /// <summary>
-    /// The <c>queries</c> CTE exactly as it appears in <see cref="RangeSql"/> — the ONE part of the
-    /// daily summary that reads a table subject to the 4-day raw drop. Every other source here (wait_stats,
-    /// deadlocks, alerts, memory) keeps <c>DarlingRetention</c>'s 30-day default, so they need no routing.
-    ///
-    /// <para><b>No other CTE has a tier to route to (#3905, checked rather than assumed).</b> The continuous
-    /// aggregates over this statement's other sources are the anomaly baseline's per-collection supplies and
-    /// the fleet card's collection-health rollup, and none of them answers its CTE exactly: the wait supply
-    /// sums every wait type into one figure (no top wait), the blocked-process supply counts reports but
-    /// carries no wait time (no peak block), the deadlock supply's 35-day horizon is shorter than a raw
-    /// retention an operator may lengthen, and <c>collection_health_hourly</c> keeps eight days of a month.
-    /// CPU, memory pressure and the DMV blocking snapshots have no aggregate at all. The eight raw CTEs are a
-    /// bounded per-server read of the window; what made the month read slow was this CTE's routed form (the
-    /// not-carried probes, <see cref="QueriesCteForCagg"/>) and the sort its <c>COUNT(DISTINCT)</c> forced,
-    /// both fixed here.</para>
-    ///
-    /// <para><b>Distinct pairs, then counted (#3905).</b> <c>COUNT(x.query_hash)</c> over the distinct
-    /// <c>(day, query_hash)</c> pairs is <c>COUNT(DISTINCT query_hash)</c> per day, NULL hash included (both
-    /// skip it), but PostgreSQL evaluates a DISTINCT aggregate by SORTING every input row of its group, while
-    /// a <c>SELECT DISTINCT</c> can be hashed. On a busy server's month of hourly rollup rows that sort was
-    /// the calendar's largest remaining cost once the probes were fixed: 1.10 s for 573,600 rows on the rig
-    /// against 0.24 s for the same rows hashed, and 140 ms against 48 ms for a single raw day. The same shape
-    /// is used on every tier, so every tier still counts the same thing.</para>
+    /// The <c>queries</c> CTE exactly as it appears in <see cref="RangeSql"/>, the ONE part of the daily summary that reads a table
+    /// subject to the 4-day raw drop. Every other source keeps <c>DarlingRetention</c>'s 30-day default, so they need no routing.
+    /// <para>No other CTE has a tier to route to (#3905). No continuous aggregate answers one exactly: the wait supply has no top wait,
+    /// the blocked-process supply carries no wait time, the deadlock supply's 35-day horizon is shorter than a raw retention an operator
+    /// may lengthen, <c>collection_health_hourly</c> keeps eight days of a month, and CPU, memory pressure and the DMV blocking
+    /// snapshots have none. What made the month read slow was this CTE's routed form
+    /// (the not-carried probes, <see cref="QueriesCteForCagg"/>) and the sort its <c>COUNT(DISTINCT)</c> forced.</para>
+    /// <para>The CTE counts distinct <c>(day, query_hash)</c> pairs instead of <c>COUNT(DISTINCT query_hash)</c> (#3905). Both skip a NULL
+    /// hash, but PostgreSQL evaluates a DISTINCT aggregate by SORTING every input row of its group, while a <c>SELECT DISTINCT</c> can be
+    /// hashed. On a month of hourly rollup rows that sort was the calendar's largest cost: 1.10 s for 573,600 rows against 0.24 s hashed.
+    /// The same shape is used on every tier, so every tier counts the same thing.</para>
     /// </summary>
     private const string QueriesCteRaw = """
         queries AS (
@@ -473,19 +456,16 @@ public static class DailySummarySql
     /// <summary>
     /// The distinct <c>(day, query_hash)</c> pairs of <paramref name="relation"/> under <paramref name="rowPredicate"/> that have a
     /// credited execution, in a shape that keeps the pair read index-only (#8651).
-    ///
     /// <para>The simple form, <c>AND sample_interval_seconds IS DISTINCT FROM 0</c> on the pair read, names a column
-    /// <c>idx_query_stats_server_hash_time</c> does not hold, so the read left its index-only scan for heap fetches (a busy server's
-    /// open day: 252 ms warm to 432 ms, 2,080 heap fetches to a bitmap heap scan over 39,228 heap blocks). This shape reads the
-    /// pairs with no interval column, as the count did before, and takes away the restart-only pairs: a pair is restart-only when
-    /// the day holds a restart row for the hash (<c>sample_interval_seconds = 0</c>, read through the partial index
-    /// <c>idx_query_stats_server_restart_rows_time</c>, one server's range of it, about 1,600 rows a day across 42 servers) and no credited row for it under the same
-    /// <paramref name="rowPredicate"/>. The credited probe seeks <c>idx_query_stats_server_hash_time</c> by hash and day. A NULL
-    /// interval counts as credited, as before. <paramref name="rowPredicate"/> is written once and used in all three reads, and its
-    /// columns are unqualified so each read binds them to its own table. It must hold <c>server_id = $1</c>.</para>
-    ///
-    /// <para>A compressed chunk has no partial index, so the restart read would decompress every day again. The reads that span
-    /// compressed chunks keep the simple form (<see cref="QueriesCteRaw"/>).</para>
+    /// <c>idx_query_stats_server_hash_time</c> does not hold, so the read left its index-only scan for heap fetches (252 ms warm to
+    /// 432 ms on a busy server's open day). This shape reads the pairs with no interval column and takes away the restart-only pairs: a
+    /// pair is restart-only when the day holds a restart row for the hash (<c>sample_interval_seconds = 0</c>, read through the partial
+    /// index <c>idx_query_stats_server_restart_rows_time</c>) and no credited row for it under the same <paramref name="rowPredicate"/>.
+    /// The credited probe seeks <c>idx_query_stats_server_hash_time</c> by hash and day. A NULL interval counts as credited.
+    /// <paramref name="rowPredicate"/> is used in all three reads, its columns are unqualified so each read binds them to its own table,
+    /// and it must hold <c>server_id = $1</c>.</para>
+    /// <para>A compressed chunk has no partial index, so reads that span compressed chunks keep the simple form
+    /// (<see cref="QueriesCteRaw"/>).</para>
     /// </summary>
     private static string CreditedPairs(string relation, string rowPredicate) => $"""
         SELECT p.d, p.query_hash
@@ -517,12 +497,12 @@ public static class DailySummarySql
         """;
 
     /// <summary>
-    /// The credited <c>(day, query_hash)</c> pairs of the raw tail, read in one grouped pass (#11482). <see cref="CreditedPairs"/> reads the tail's rows three
-    /// times (the distinct pairs, the distinct restart pairs, and one probe per restart pair for a credited row of the same hash and day). Here one
-    /// <c>GROUP BY</c> over (day, hash) holds every row of the pair, and the <c>HAVING</c> drops the pair the three-pass form drops: a pair with a hash
-    /// whose rows on the day all carry <c>sample_interval_seconds = 0</c>. A NULL interval is credited (<c>IS NOT DISTINCT FROM 0</c> is false for it, so
-    /// <c>bool_and</c> is false), a NULL hash is never dropped (the three-pass form's equality joins never match it, and the count skips it), and a hash that
-    /// has any credited row on the day stays. <paramref name="rowPredicate"/> must hold <c>server_id = $1</c>, and its columns are unqualified.
+    /// The credited <c>(day, query_hash)</c> pairs of the raw tail, read in one grouped pass (#11482). <see cref="CreditedPairs"/> reads
+    /// the tail's rows three times. Here one <c>GROUP BY</c> over (day, hash) drops the pair the three-pass form drops: a hash whose rows
+    /// on the day all carry <c>sample_interval_seconds = 0</c>. A NULL interval is credited (<c>IS NOT DISTINCT FROM 0</c> is false for
+    /// it, so <c>bool_and</c> is false), a NULL hash is never dropped (the three-pass equality joins never match it, and the count skips
+    /// it), and a hash with any credited row on the day stays. <paramref name="rowPredicate"/> must hold <c>server_id = $1</c>, and its
+    /// columns are unqualified.
     /// </summary>
     private static string CreditedPairsOnce(string relation, string rowPredicate) => $"""
         SELECT date_trunc('day', collection_time) AS d, query_hash
@@ -562,15 +542,14 @@ public static class DailySummarySql
     private const string BelowIoFloorRowPredicate = "server_id = $1 AND collection_time >= $2 AND collection_time < LEAST($3, COALESCE((SELECT f FROM io_floor), $3))";
 
     /// <summary>
-    /// The raw tier's <c>queries</c> CTE on a store that holds <c>collect.query_stats_io_hourly</c> (#11482, #11820). Whole hours the io hourly holds read from it,
-    /// hours below the server's oldest bucket (the floor) read raw in one grouped pass (<see cref="CreditedPairsOnce"/>), and every other hour at or above the floor
-    /// with no bucket (the open hours, a hole the refresh left, an hour a window edge cuts) is one <see cref="CreditedPairs"/> probe. A server with no bucket has no
-    /// floor, so the one pass covers the window and no hour is probed.
-    ///
-    /// <para>The rows equal <see cref="QueriesCteRaw"/>'s: the io hourly is built with <c>sample_interval_seconds IS DISTINCT FROM 0</c>, and both raw reads drop the
-    /// pairs whose rows are all restart rows. The arms are UNIONed before the one count per day, so a hash seen in more than one arm counts once, and a NULL hash adds nothing.</para>
-    ///
-    /// <para>The statement names no parameter after <c>$8</c>, so a caller binds nothing more for it.</para>
+    /// The raw tier's <c>queries</c> CTE on a store that holds <c>collect.query_stats_io_hourly</c> (#11482, #11820). Whole hours the io
+    /// hourly holds read from it, hours below the server's oldest bucket (the floor) read raw in one grouped pass
+    /// (<see cref="CreditedPairsOnce"/>), and every other hour at or above the floor with no bucket (the open hours, a refresh hole, an
+    /// hour a window edge cuts) is one <see cref="CreditedPairs"/> probe. A server with no bucket has no floor, so the one pass covers the
+    /// window.
+    /// <para>The rows equal <see cref="QueriesCteRaw"/>'s: the io hourly is built with <c>sample_interval_seconds IS DISTINCT FROM 0</c>,
+    /// and both raw reads drop the pairs whose rows are all restart rows. The arms are UNIONed before the one count per day, so a hash
+    /// seen in more than one arm counts once, and a NULL hash adds nothing. The statement names no parameter after <c>$8</c>.</para>
     /// </summary>
     private static readonly string RawTierQueriesCte = $"""
         io_floor AS MATERIALIZED (
@@ -605,9 +584,10 @@ public static class DailySummarySql
         """;
 
     /// <summary>
-    /// The raw tier's <c>wait_per_spelling</c> on a store that holds <c>collect.wait_stats_hourly</c> (#11482, #11810). Whole hours the hourly holds read from it, hours below the
-    /// server's oldest bucket (the floor) read raw in one grouped scan, and every other hour at or above the floor with no bucket is one lateral probe. Raw reads keep
-    /// <c>delta_wait_time_ms &gt; 0</c>, the hourly's rule. A server with no bucket has no floor, so the one scan covers the window.
+    /// The raw tier's <c>wait_per_spelling</c> on a store that holds <c>collect.wait_stats_hourly</c> (#11482, #11810). Whole hours the
+    /// hourly holds read from it, hours below the server's oldest bucket (the floor) read raw in one grouped scan, and every other hour at
+    /// or above the floor with no bucket is one lateral probe. Raw reads keep <c>delta_wait_time_ms &gt; 0</c>, the hourly's rule. A
+    /// server with no bucket has no floor, so the one scan covers the window.
     /// </summary>
     internal const string RawTierWaitPerSpelling = """
         WITH wait_floor AS MATERIALIZED (
@@ -678,118 +658,64 @@ public static class DailySummarySql
     internal static readonly string RangeSqlPlainStore = RangeSql.Replace(QueriesCteRaw, QueriesCteRawUncompressed, StringComparison.Ordinal);
 
     /// <summary>
-    /// The same CTE against a rollup. <c>COUNT(DISTINCT query_hash)</c> is exact over a CAGG because query_hash is
-    /// one of its GROUP BY columns — the rollup preserves every distinct hash per bucket, so counting them per day
-    /// gives the count of distinct hashes the rollup's source rows produced. Raw skips restart rows
-    /// (<c>sample_interval_seconds IS DISTINCT FROM 0</c>) in this count, as the interval-honest successor's own
-    /// <c>WHERE</c> does (#8651), so raw and the successor agree. The legacy rollups cannot skip them: they carry no
-    /// per-hash column that tells a restart row apart after aggregation, so a legacy rollup still counts a hash whose only
-    /// rows that day are restart rows (369 against 362 on one store, #7505). The time column becomes <c>bucket</c>; parameter positions are
-    /// unchanged, so the caller binds the same three values either way.
+    /// The same CTE against a rollup. <c>COUNT(DISTINCT query_hash)</c> is exact over a CAGG because query_hash is one of its GROUP BY
+    /// columns. Raw skips restart rows (<c>sample_interval_seconds IS DISTINCT FROM 0</c>) in this count, as the interval-honest
+    /// successor's own <c>WHERE</c> does (#8651). The legacy rollups carry no per-hash column that tells a restart row apart after
+    /// aggregation, so a legacy rollup still counts a hash whose only rows that day are restart rows (369 against 362 on one store,
+    /// #7505). The time column becomes <c>bucket</c> and the parameter positions are unchanged.
     ///
-    /// <para><b>The days the rollup has not reached yet come from raw (#3653 A6, the <c>unique_queries = 0</c>
-    /// clause).</b> Both query rollups are materialized-only continuous aggregates (no
-    /// <c>materialized_only = false</c> on their CREATE, and TimescaleDB 2.13+ defaults real-time OFF), and
-    /// their refresh policies run behind the clock — the hourly's <c>end_offset</c> is an hour, the daily's a
-    /// day with a daily cadence, so the daily's newest complete bucket is one to two days old. A calendar whose
-    /// window starts past the hourly route's ceiling is routed to the DAILY rollup for the WHOLE window,
-    /// yesterday and today included, and there the LEFT JOIN found no row for those days: the outer
-    /// <c>COALESCE(q.c, 0)</c> then printed <c>unique_queries = 0</c> beside that same day's fresh wait, CPU
-    /// and deadlock numbers, which read the 30-day raw tables. Zero is not what was measured; "not
-    /// materialized yet" is. The CTE now takes the rollup for every day up to and including the rollup's last
-    /// materialized DAY for this server and raw <c>query_stats</c> for the days after it — raw keeps four days
-    /// and the lag is at most two, so those days are answered exactly, from the rows the rollup will
-    /// materialize tomorrow. No day has two rows in <c>queries</c> (a <c>COUNT(DISTINCT)</c> cannot be summed
-    /// across halves). Bounded by shape: the ceiling is one indexed <c>max(bucket)</c> per server and the raw
-    /// half is a day or two of one server.</para>
+    /// <para><b>Days the rollup has not reached come from raw (#3653 A6).</b> Both query rollups are materialized-only continuous
+    /// aggregates and their refresh policies run behind the clock (the hourly's <c>end_offset</c> is an hour, the daily's a day). A window
+    /// routed to the DAILY rollup for the WHOLE window would print <c>unique_queries = 0</c> for yesterday and today beside fresh wait,
+    /// CPU and deadlock numbers. So the CTE takes the rollup for every day up to the rollup's last materialized DAY for this server, and
+    /// raw <c>query_stats</c> after it (raw keeps four days and the lag is at most two). No day has two rows in <c>queries</c>, because a
+    /// <c>COUNT(DISTINCT)</c> cannot be summed across halves.</para>
     ///
-    /// <para><b>A day the rollup holds only part of reads raw too, and the larger count wins (#7505).</b> An
-    /// hourly rollup runs behind the clock: its refresh runs once an hour and its <c>end_offset</c> is an hour,
-    /// so its newest bucket can be two hours old. Split on the ceiling DAY alone, today read that partial
-    /// rollup: after a burst of new queries the month read showed 1 where the three-day read, which answers
-    /// from raw, showed 2,445. The ceiling now also carries <c>raw_from</c>, the day in which the newest bucket
-    /// ENDS. It is the day after the ceiling day when the newest bucket is the day's last (a daily rollup always,
-    /// an hourly one at 23:00), so a whole-bucket tier is read exactly as before. It is the ceiling day itself
-    /// when the newest bucket ends inside the day, and raw is then read from that day too. The two halves meet
-    /// on that one day, and <c>MAX</c> per day keeps one row: each half counts hashes that did appear, so the
-    /// larger is the closer. Raw's wins when the rollup has not caught up. The rollup's wins when raw has lost
-    /// the day, either all of it (a rollup that stopped refreshing for longer than raw's four days keeps its
-    /// partial count and never prints 0) or part of it (a chunk dropped by retention). A quiet server whose
-    /// last closed hour has no bucket reads raw for that day while raw holds it, and keeps the rollup's count
-    /// after.</para>
+    /// <para><b>A day the rollup holds only part of reads raw too, and the larger count wins (#7505).</b> An hourly rollup's newest
+    /// bucket can be two hours old, and splitting on the ceiling DAY alone made today read that partial rollup (1 against 2,445 from raw).
+    /// The ceiling also carries <c>raw_from</c>, the day in which the newest bucket ENDS: the day after the ceiling day when the newest
+    /// bucket is the day's last, the ceiling day itself when it ends inside the day. The two halves meet on that one day and <c>MAX</c>
+    /// per day keeps one row. Raw's count wins when the rollup has not caught up, and the rollup's wins when raw has lost the day, so a
+    /// stopped rollup never prints 0.</para>
     ///
-    /// <para><b>The days the rollup skipped BELOW its ceiling are NULL, not 0 (#3653 A6, the last clause).</b>
-    /// A day at or below this server's ceiling for which the rollup holds no row was, until this, a day the
-    /// LEFT JOIN missed and the outer select printed as <c>unique_queries = 0</c> beside that day's real wait,
-    /// CPU and deadlock numbers. Zero says "measured, nothing ran"; what happened is that the tier never
-    /// materialized the day. The shape that leaves such a day is the one <see cref="RetentionTierRouter"/>'s
-    /// essay and <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/> describe: a service down longer
-    /// than a refresh policy's <c>start_offset</c> resumes with a refresh that opens at <c>now - start_offset</c>,
-    /// and every bucket between the last pre-outage refresh's window end and the outage is skipped for good
-    /// unless something refreshes it by hand. #3731 does exactly that at the next service start, so the case is
-    /// rarer than it was and not gone: between the first post-resume policy refresh (which moves the ceiling
-    /// past the skipped days and makes them "below" it) and the next start, and for any hole past the
-    /// per-start cap, the calendar still reads the skipped day. The honest answer is NULL — "not carried at
-    /// this tier" — which is the measurement contract's rule 1 (what was not measured is NULL, never 0;
-    /// <c>MeasurementContractCensusTests</c>) applied to a calendar cell.</para>
+    /// <para><b>Days the rollup skipped BELOW its ceiling are NULL, not 0 (#3653 A6).</b> A service down longer than a refresh policy's
+    /// <c>start_offset</c> resumes with a refresh that skips every bucket between the last pre-outage window end and the outage, unless
+    /// something refreshes it by hand (see <see cref="RetentionTierRouter"/> and
+    /// <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>). #3731 repairs at the next service start, but until then, and for
+    /// any hole past the per-start cap, the calendar reads the skipped day. NULL means "not carried at this tier" (measurement contract
+    /// rule 1, <c>MeasurementContractCensusTests</c>), never 0.</para>
     ///
-    /// <para><b>The witness is the hole scan's own definition, per server, at day grain — not a second
-    /// one.</b> <see cref="TimescaleSupport.MaterializationHoleScanSql"/> calls a bucket a hole when the
-    /// materialization holds NO row for it AND the aggregate's SOURCE holds at least one row in it that the
-    /// aggregate's own <c>WHERE</c> admits. The third member of the <c>queries</c> CTE asks the same two
-    /// questions of every day at or below the ceiling, with <c>server_id = $1</c> on both probes (this is one
-    /// server's calendar) and the day as the bucket: no rollup row for this server that day, and a source row
-    /// for this server that day the aggregate would have produced output from. The source, its time column
-    /// and its filter are read off <see cref="TimescaleSupport.RollupCoverageProbeTargets"/> — the repair's own
-    /// target list, plus the six the freeze (#3653 LC) took off it, since a frozen legacy rollup is still a
-    /// valid relation for this probe to name — so the daily tier probes <c>query_stats_hourly</c> (its
-    /// hierarchical source, 90 days),
-    /// the hourly tier probes raw <c>query_stats</c> (4 days), and the interval-honest successor's probe
-    /// carries <c>sample_interval_seconds IS DISTINCT FROM 0</c> (<see cref="TimescaleSupport.MaterializationHoleSourceFilterFor"/>)
-    /// so a day holding only restart rows is not called a hole. The second probe is what keeps the disclosure
-    /// honest where the raw table was simply empty: a server that ran nothing that day has no source row, no
-    /// rollup row, and is not named — its 0 is what raw would have said. It also bounds what this can see: a
-    /// day whose source rows the purge has already taken is undecidable by any witness and reads as it did;
-    /// on the daily tier that is a day older than the hourly's 90 days, which is also the alert log's horizon —
-    /// the longest-lived spine source — so such a day is at most a boundary-day shell, already banded NoData
-    /// by its retention state. A day BELOW the relation's floor that the source still holds
-    /// (the straddle the router's essay accepts "with no signal to the caller") answers the same two probes
-    /// the same way, so this is also that reader's partial-coverage notice, for as long as the source holds
-    /// the day.</para>
+    /// <para><b>The witness is the hole scan's own definition, per server, at day grain.</b>
+    /// <see cref="TimescaleSupport.MaterializationHoleScanSql"/> calls a bucket a hole when the materialization holds NO row for it AND
+    /// the aggregate's SOURCE holds a row in it that the aggregate's own <c>WHERE</c> admits. The third member of the <c>queries</c> CTE
+    /// asks the same two questions of every day at or below the ceiling, with <c>server_id = $1</c> on both probes. The source, its time
+    /// column and its filter are read off <see cref="TimescaleSupport.RollupCoverageProbeTargets"/> (the repair's own list plus the six
+    /// the freeze, #3653 LC, took off it). The successor's probe carries <c>sample_interval_seconds IS DISTINCT FROM 0</c>
+    /// (<see cref="TimescaleSupport.MaterializationHoleSourceFilterFor"/>) so a day holding only restart rows is not called a hole. A
+    /// server that ran nothing that day has no source row and no rollup row, so it is not named. A day whose source rows the purge has
+    /// taken is undecidable and reads as before.</para>
     ///
-    /// <para><b>Each probe is one index range per day, and the SQL has to say so (#3905).</b> This paragraph
-    /// used to end "each probe is one index range per day, so the cost follows the window's length and not the
-    /// tables' weight". That was the intent, not the plan. Written as a bare <c>EXISTS</c> and <c>NOT EXISTS</c>,
-    /// PostgreSQL pulls both up into a semi-join and an anti-join, and neither join can push its per-day range
-    /// into the scan, so the planner materialized the server's ENTIRE history in the probed relation (the
-    /// source's four days of raw rows, or the rollup's 90 days) and rescanned it once per day of the window.
-    /// That is O(days × retained rows), and past <c>work_mem</c> it spills and rereads a temp file per day. On
-    /// the rig (one busy server: 570,600 raw rows, 880,800 hourly) this member alone was 4.5 s of a cold 6.1 s
-    /// month read, 32,678 temp blocks read, and a 120-day read at the daily tier, whose source probe runs over
-    /// the hourly's 90 days, took 12.4 s. On DARLING01's busiest server it was 629 of 873 ms. So each probe now
-    /// carries <c>OFFSET 0</c>. PostgreSQL refuses to pull a sub-select with an OFFSET into a join
-    /// (<c>simplify_EXISTS_query</c>: "OFFSET 0 ... traditionally is used as an optimization fence"), which
-    /// leaves each probe a SubPlan run once per candidate day: an index range on the materialization's
-    /// <c>(server_id, bucket)</c> index and on the source's time index, pruned to one chunk at run time. The
-    /// candidate days are fenced the same way, so the source probe runs only for the days the rollup probe
-    /// found empty, which on a covered window is none. At that scale the member is now 10 ms, the month read
-    /// 186 ms and the 120-day read 161 ms, whatever the relations weigh.</para>
+    /// <para><b>Each probe is one index range per day, and the SQL has to say so (#3905).</b> Written as a bare <c>EXISTS</c> and
+    /// <c>NOT EXISTS</c>, PostgreSQL pulls both up into a semi-join and an anti-join that cannot push the per-day range into the scan, so
+    /// the planner read the server's ENTIRE history in the probed relation and rescanned it once per day, spilling past
+    /// <c>work_mem</c>. On the rig this member was 4.5 s of a cold 6.1 s month read, and a 120-day daily-tier read took 12.4 s. Each
+    /// probe carries <c>OFFSET 0</c>, which PostgreSQL treats as an optimization fence
+    /// (<c>simplify_EXISTS_query</c>), so each runs as a SubPlan once per candidate day. The candidate days are fenced the same way, so
+    /// the source probe runs only for days the rollup probe found empty. The member is now 10 ms, the month read 186 ms and the 120-day
+    /// read 161 ms.</para>
     ///
-    /// <para><b>A bucket holding zero distinct hashes is not a case.</b> The rollup groups by <c>query_hash</c>,
-    /// so a bucket exists only where a source row did, and every bucket carries at least one hash: a row in the
-    /// rollup half of this CTE always has <c>c &gt;= 1</c>. "Carried with a count of 0" cannot occur, which is
-    /// why the not-carried row can be told apart by <c>c IS NULL</c> alone and needs no flag column. The outer
-    /// select projects <c>CASE WHEN q.d IS NULL THEN 0 ELSE q.c END</c> so the NULL survives the join; the
-    /// readers keep it as <c>long?</c> and list the day in <c>days_missing[]</c>. The day joins the spine
-    /// through <c>queries</c> like any other, so it is printed — its source proves it was collected — and its
-    /// presence arm reads the count, not the day, so it is not counted as a source that holds the day.</para>
+    /// <para><b>A bucket holding zero distinct hashes cannot occur.</b> The rollup groups by <c>query_hash</c>, so a rollup row always
+    /// has <c>c &gt;= 1</c> and the not-carried row is told apart by <c>c IS NULL</c> alone. The outer select projects
+    /// <c>CASE WHEN q.d IS NULL THEN 0 ELSE q.c END</c> so the NULL survives the join, and the readers keep it as <c>long?</c> and list
+    /// the day in <c>days_missing[]</c>. The day joins the spine through <c>queries</c>, and its presence arm reads the count, not the
+    /// day.</para>
     ///
-    /// <para><b>An hourly (#11784)</b> reads the open day on the <see cref="ClosedHoursMember"/> grid from <c>raw_from</c>: each hour from the hourly when
-    /// it holds the hour, from raw otherwise, in one pair set, so the day's count is exact and no MAX of two halves is taken. The raw tail is gated closed
-    /// while <c>raw_from</c> is set. With a held daily the days above the newest held day are one range read of the hourly.</para>
+    /// <para>An hourly (#11784) reads the open day on the <see cref="ClosedHoursMember"/> grid from <c>raw_from</c>: each hour from the
+    /// hourly when it holds the hour, from raw otherwise, in one pair set, so the count is exact and no MAX of two halves is taken. The
+    /// raw tail is gated closed while <c>raw_from</c> is set. With a held daily the days above the newest held day are one range read of
+    /// the hourly.</para>
     ///
-    /// <para>Lite's twin has no rollup tier: its calendar reads raw DuckDB, where every day inside retention is
-    /// the source itself, and is untouched.</para>
+    /// <para>Lite's twin has no rollup tier: its calendar reads raw DuckDB.</para>
     /// </summary>
     private static string QueriesCteForCagg(string relation, string? heldDaily = null)
     {
@@ -940,34 +866,28 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// The (day, query_hash) pairs of an interval-honest hourly relation, counting each CLOSED day from its daily relation instead (#8549). A
-    /// distinct over a month of the hourly rollup sorted about 6.3 million rows and spilled to disk on the busiest server of a test store, most
-    /// of the month read. The daily holds the same pairs in about 24 times fewer rows, because it is built from the hourly by
+    /// The (day, query_hash) pairs of an interval-honest hourly relation, counting each CLOSED day from its daily relation instead (#8549).
+    /// A distinct over a month of the hourly rollup sorted about 6.3 million rows and spilled to disk on the busiest server of a test
+    /// store. The daily holds the same pairs in about 24 times fewer rows, because it is built from the hourly by
     /// <c>time_bucket('1 day')</c> over the same columns. Returns the CTE that reads the daily and the pairs that read the CTE.
-    ///
-    /// <para><b>When a day comes from the daily.</b> A day is held when it lies wholly inside <c>[$2, $3)</c> and the daily has a bucket for the
-    /// server at that midnight, the same coverage rule <c>collect.wait_stats_daily</c> follows for the wait totals. A daily bucket is written
-    /// whole, from the hourly buckets of the day, so one row proves the day. The daily refresh ends a day short of now, so yesterday is not held
-    /// until the next UTC midnight: it is read from the hourly with the open day, and the raw tail that follows is unchanged. A window edge that
-    /// cuts a day, a hole in the middle and a day the daily has not reached all read the hourly, which gives that day exactly the pairs it gave
-    /// before.</para>
-    ///
-    /// <para><b>Shape, every daily but the plain io daily.</b> One range read of the daily over the window gives every held day's pairs at once (the
-    /// closed days are all one range, so the read does not probe the daily once a day). The days that
-    /// range holds are the held days, a small list. The day list over the window, with those days taken out, drives one lateral read of the hourly
-    /// per remaining day, clamped to the window, with <c>OFFSET 0</c> so the planner keeps the list as it is. <paramref name="boundary"/> (a
-    /// day-aligned timestamp literal) keeps the stitched successor half to the days from the stitch boundary on, as its hourly read already was.
-    /// The bucket's upper bound is written <c>bucket &lt;= $3 - 1 day</c>, the same test as the bucket plus a day ending inside the window, so the
-    /// store's index serves it.</para>
-    ///
-    /// <para><b>Shape, the plain io daily (#11247).</b> The per-day unique-query count (<c>queries_daily_cnt</c>, <see cref="IoDailyCountCte"/>) has three
-    /// arms. A day older than <see cref="QueryStatsIoDailyCount.ReadBoundarySql"/> with a row in <c>collect.query_stats_io_daily_cnt</c> takes that stored
-    /// count and reads nothing from the io daily. The days from the boundary on are one range read of the io daily from <c>GREATEST($2, boundary)</c> to the
-    /// window end, grouped by (bucket, query_hash) and counted per day. An older day with no stored row is probed once, from the day of the server's oldest
-    /// io daily row in the window up to the day before the boundary, so a day before any io daily row costs nothing. The probe's day spine carries
-    /// <c>OFFSET 0</c> so the planner keeps it as a list. <c>queries_daily_days</c> lists the stored days too, so the hourly read skips them. The third
-    /// element of the result is the stored-count member the callers add to the unique-query count. The stitched daily (the interval daily below its
-    /// literal) is not the plain io daily and takes the range read above.</para>
+    /// <para>A day is held when it lies wholly inside <c>[$2, $3)</c> and the daily has a bucket for the server at that midnight, the
+    /// same coverage rule <c>collect.wait_stats_daily</c> follows. A daily bucket is written whole, so one row proves the day. The daily
+    /// refresh ends a day short of now, so yesterday is read from the hourly with the open day. A window edge that cuts a day, a hole in
+    /// the middle and a day the daily has not reached all read the hourly.</para>
+    /// <para>Every daily but the plain io daily: one range read of the daily over the window gives every held day's pairs at once. The
+    /// day list over the window, with the held days taken out, drives one lateral read of the hourly per remaining day, clamped to the
+    /// window, with <c>OFFSET 0</c> so the planner keeps the list as it is. <paramref name="boundary"/> (a day-aligned timestamp
+    /// literal) keeps the stitched successor half to the days from the stitch boundary on. The bucket's upper bound is written
+    /// <c>bucket &lt;= $3 - 1 day</c>, the same test as the bucket plus a day ending inside the window, so the store's index serves it.</para>
+    /// <para>The plain io daily (#11247): the per-day unique-query count (<c>queries_daily_cnt</c>, <see cref="IoDailyCountCte"/>) has
+    /// three arms. A day older than <see cref="QueryStatsIoDailyCount.ReadBoundarySql"/> with a row in
+    /// <c>collect.query_stats_io_daily_cnt</c> takes that stored count and reads nothing from the io daily. The days from the boundary on
+    /// are one range read of the io daily from <c>GREATEST($2, boundary)</c> to the window end, grouped by (bucket, query_hash) and
+    /// counted per day. An older day with no stored row is probed once, from the day of the server's oldest io daily row in the window up
+    /// to the day before the boundary. The probe's day spine carries <c>OFFSET 0</c> so the planner keeps it as a list.
+    /// <c>queries_daily_days</c> lists the stored days too, so the hourly read skips them. The third element of the result is the
+    /// stored-count member the callers add to the unique-query count. The stitched daily is not the plain io daily and takes the range
+    /// read above.</para>
     /// </summary>
     private static (string Ctes, string Pairs, string? StoredCounts) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary, string? openDay = null)
     {
@@ -1062,11 +982,12 @@ public static class DailySummarySql
         => string.Equals(dailyFrom, $"collect.{TimescaleSupport.QueryStatsIoDailyView}", StringComparison.Ordinal);
 
     /// <summary>
-    /// The <c>queries_daily_cnt</c> CTE (day, count of distinct query_hash) over the plain io daily (#11247), with the trailing comma. Three arms: the stored
-    /// arm for days older than <see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, one live range read from <c>GREATEST($2, boundary)</c> to the window end
-    /// grouped by (bucket, query_hash), and a per-day probe of the older days that have no stored row, from the server's first io daily day in the window.
-    /// <paramref name="dailyTier"/> selects the window end: the daily tier counts the days below <c>$3</c>, the hourly tier the days that end inside the window
-    /// (<c>$3 - 1 day</c>). <paramref name="boundary"/> (a day-aligned timestamp literal) keeps the stored arm, the live arm and the probe to the days from it.
+    /// The <c>queries_daily_cnt</c> CTE (day, count of distinct query_hash) over the plain io daily (#11247), with the trailing comma.
+    /// Three arms: the stored arm for days older than <see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, one live range read from
+    /// <c>GREATEST($2, boundary)</c> to the window end, and a per-day probe of the older days with no stored row.
+    /// <paramref name="dailyTier"/> selects the window end: the daily tier counts the days below <c>$3</c>, the hourly tier the days that
+    /// end inside the window (<c>$3 - 1 day</c>). <paramref name="boundary"/> (a day-aligned timestamp literal) keeps all three arms to
+    /// the days from it.
     /// </summary>
     private static string IoDailyCountCte(string dailyFrom, string? boundary, bool dailyTier)
     {
@@ -1119,13 +1040,13 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// #10226: the FROM item of the daily an interval-honest query hourly <paramref name="hourly"/> counts its closed days from. The io hourly pairs with
-    /// the io daily built from it where <see cref="RollupCoverage.IoDailyFor"/> names that daily for the window, with the stitched daily (the frozen interval
-    /// daily below the io daily's boundary, <see cref="RollupCoverage.StitchFloor"/> of the io daily, and the io daily from it) where the io daily starts after
-    /// the window start, and with the interval daily otherwise (the two families hold the same pairs). The interval hourly pairs with the interval daily.
-    /// <paramref name="ioDailyCut"/> is the day an hourly read that keeps the interval hourly below its cut hour pairs with: where the io daily is named,
-    /// the interval daily holds the days below it and the io daily the days from it, the split the daily tier makes (<see cref="RollupCoverage.DailyStitchIoLegOf"/>),
-    /// so a day the grid reads from the interval hourly counts its pairs from the interval daily.
+    /// The FROM item of the daily an interval-honest query hourly <paramref name="hourly"/> counts its closed days from (#10226). The io
+    /// hourly pairs with the io daily where <see cref="RollupCoverage.IoDailyFor"/> names it for the window, with the stitched daily (the
+    /// frozen interval daily below the io daily's boundary, <see cref="RollupCoverage.StitchFloor"/> of the io daily, and the io daily
+    /// from it) where the io daily starts after the window start, and with the interval daily otherwise (the two families hold the same
+    /// pairs). The interval hourly pairs with the interval daily. <paramref name="ioDailyCut"/> is the day an hourly read that keeps the
+    /// interval hourly below its cut hour pairs with: the interval daily holds the days below it and the io daily the days from it, the
+    /// split the daily tier makes (<see cref="RollupCoverage.DailyStitchIoLegOf"/>).
     /// </summary>
     private static string HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc, DateTime? ioDailyCut = null)
     {
@@ -1163,9 +1084,9 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// #10226: the day an hourly three-way stitch's held daily cuts at, from <paramref name="dailyCut"/> (the daily tier's io cut,
-    /// <see cref="RollupCoverage.DailyStitchIoLegOf"/>) and <paramref name="hourlyCut"/> (the hour the hourly reads the io hourly from): the later of the
-    /// daily cut and the hourly cut's day. Null when the daily tier has no io cut.
+    /// The day an hourly three-way stitch's held daily cuts at (#10226): the later of <paramref name="dailyCut"/> (the daily tier's io
+    /// cut, <see cref="RollupCoverage.DailyStitchIoLegOf"/>) and the day of <paramref name="hourlyCut"/> (the hour the hourly reads the io
+    /// hourly from). Null when the daily tier has no io cut.
     /// </summary>
     private static DateTime? HeldDailyCut(DateTime? dailyCut, DateTime hourlyCut) =>
         dailyCut is DateTime daily && daily < hourlyCut.Date ? hourlyCut.Date : dailyCut;
@@ -1175,27 +1096,20 @@ public static class DailySummarySql
         => TimescaleSupport.RollupCoverageProbeTargets.Any(t => string.Equals(t.View, view, StringComparison.Ordinal));
 
     /// <summary>
-    /// The member of the daily <c>queries</c> CTE that counts the days at and after the daily rollup's ceiling (#8549). The daily's refresh
-    /// leaves yesterday out until the next UTC midnight, so for a day it lacks, a closed day, the old raw tail read every raw row of
-    /// the day: 381 of the 482 buffers of a 30-day read on a test store. This member reads the HOURLY rollup for the hours it holds and raw
-    /// only for the hours neither rollup holds, plus the open day's last hours (the hourly stops an hour short of now).
-    ///
-    /// <para><b>The grid and the held test.</b> One row per hour from <paramref name="rawFrom"/>, the first day the daily does not hold whole,
-    /// to the end of the window. An hour is held when it lies wholly inside <c>[$2, $3)</c> and <paramref name="heldProbe"/> finds an
-    /// hourly bucket for the server at that hour. A window edge that cuts an hour reads that hour from raw, clamped to the window, because
-    /// the rollup cannot split an hour. Every other hour with a bucket is read from the hourly by one range, so the hourly is never
-    /// probed per row. The probe carries <c>OFFSET 0</c> so each hour is one index probe and the grid is not joined into the hourly's
-    /// history, the same fence as the not-carried probes (#3905).</para>
-    ///
-    /// <para><b>One count per day over both halves.</b> A day can hold held hours and raw hours, and two counts of distinct hashes cannot
-    /// be added, so the two halves are combined with <c>UNION</c> (which removes a hash seen in both) before the one <c>COUNT</c> per day.
-    /// The member returns only those pairs, to be placed inside the raw tail's pair set: the tail's gate is closed whenever this grid is
-    /// not empty, so the two never overlap, and the tail's one <c>COUNT(x.query_hash)</c> per day (a count of distinct pairs, never a
-    /// <c>COUNT(DISTINCT</c>) counts them. Days past the ceiling never meet the daily half, which ends at the ceiling, or the not-carried
-    /// member, which stops there too.</para>
-    ///
-    /// <para>With no ceiling (<paramref name="rawFrom"/> NULL, an empty daily) the grid is empty and the raw tail reads the window as before:
-    /// reading a month of the hourly for a daily that holds nothing is the read this member avoids.</para>
+    /// The member of the daily <c>queries</c> CTE that counts the days at and after the daily rollup's ceiling (#8549). The daily's
+    /// refresh leaves yesterday out until the next UTC midnight, and reading every raw row of such a day cost 381 of the 482 buffers of a
+    /// 30-day read on a test store. This member reads the HOURLY rollup for the hours it holds and raw only for the hours neither rollup
+    /// holds, plus the open day's last hours (the hourly stops an hour short of now).
+    /// <para>One row per hour from <paramref name="rawFrom"/>, the first day the daily does not hold whole, to the end of the window. An
+    /// hour is held when it lies wholly inside <c>[$2, $3)</c> and <paramref name="heldProbe"/> finds an hourly bucket for the server at
+    /// that hour. A window edge that cuts an hour reads that hour from raw, clamped to the window, because the rollup cannot split an
+    /// hour. Every other hour with a bucket is read from the hourly by one range. The probe carries <c>OFFSET 0</c> so each hour is one
+    /// index probe and the grid is not joined into the hourly's history (the fence of #3905).</para>
+    /// <para>A day can hold held hours and raw hours, and counts of distinct hashes cannot be added, so the halves are combined with
+    /// <c>UNION</c> before the one <c>COUNT</c> per day. The member returns only the pairs, to be placed inside the raw tail's pair set:
+    /// the tail's gate is closed whenever this grid is not empty, so the two never overlap. Days past the ceiling never meet the daily
+    /// half or the not-carried member, which both stop there.</para>
+    /// <para>With no ceiling (<paramref name="rawFrom"/> NULL, an empty daily) the grid is empty and the raw tail reads the window.</para>
     /// </summary>
     private static string ClosedHoursMember(string rawFrom, string heldProbe, params (string Relation, string Predicate)[] hourlyReads)
     {
@@ -1236,30 +1150,17 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// THE STITCHED not-carried probe (#3653 A6, lane LA-3b2, decision 3): the same <see cref="QueriesCteForCagg"/>
-    /// CTE, but the rollup half AND the not-carried half each run TWICE — once against <paramref name="legacy"/>
-    /// restricted to <c>bucket &lt; F</c>, once against <paramref name="successor"/> restricted to
-    /// <c>bucket &gt;= F</c> — and every member is UNION ALL'd into one <c>queries</c> CTE, exactly the shape
-    /// decision 3 specifies: "run the existing probe TWICE, once per relation NAME, each restricted to its side
-    /// of F ... and UNION ALL the two results". <paramref name="successorFloor"/> is the stitch boundary
-    /// (<see cref="RollupCoverage.StitchFloor"/>) — the SAME F <see cref="RollupCoverage.StitchedRelationSql"/>
-    /// would split the FROM clause at, so the probe's split agrees with the read's split by construction. The
-    /// ceiling used to gate the raw fallback is read per side, from each relation's own <c>max(bucket)</c>: the
-    /// legacy side's ceiling governs raw fallback for days below F, the successor side's for days at or above F.
-    /// Each side keeps its own not-carried source probe (the legacy's has no filter; the successor's carries
-    /// its restart-row exclusion, per <see cref="RangeSqlFor(RetentionTier, string)"/>'s own note) — a day's
-    /// hole is judged against whichever relation actually owns that day's bucket.
-    ///
-    /// <para>The split boundary used everywhere below is DAY-ALIGNED, not F itself: <c>boundaryDay</c> is the
-    /// first whole day at or after F (F unchanged if F already falls on a day start, else F's date plus one day
-    /// — the same rule the daily tier uses for its own F_d). F can land mid-day (production: the successor's
-    /// first bucket is whatever hour it started), and every member of this CTE partitions on the boundary DAY,
-    /// never on the hour: if the split ran at F's hour, the floor day would supply a row from EACH side
-    /// (legacy for its early hours, successor for its later ones) and the calendar would print that day twice
-    /// with split counts, since a COUNT(DISTINCT) computed separately on each half cannot be summed across
-    /// halves without double-counting hashes seen on both sides of the same day. Aligning to the day means the
-    /// legacy alone supplies every hour of the floor day (it is live and holds that day whole, before LC
-    /// freezes it), and the successor's first live day is the NEXT calendar day.</para>
+    /// The STITCHED not-carried probe (#3653 A6, decision 3): the same <see cref="QueriesCteForCagg"/> CTE, but the rollup half AND the
+    /// not-carried half each run TWICE, once against <paramref name="legacy"/> restricted to <c>bucket &lt; F</c> and once against
+    /// <paramref name="successor"/> restricted to <c>bucket &gt;= F</c>, and every member is UNION ALL'd into one <c>queries</c> CTE.
+    /// <paramref name="successorFloor"/> is the stitch boundary (<see cref="RollupCoverage.StitchFloor"/>), the SAME F
+    /// <see cref="RollupCoverage.StitchedRelationSql"/> splits the FROM clause at, so the probe's split agrees with the read's. The
+    /// ceiling that gates the raw fallback is read per side, from each relation's own <c>max(bucket)</c>. Each side keeps its own
+    /// not-carried source probe (the legacy's has no filter, the successor's carries its restart-row exclusion).
+    /// <para>The split boundary is DAY-ALIGNED: <c>boundaryDay</c> is the first whole day at or after F. F can land mid-day, and a split
+    /// at F's hour would supply the floor day from EACH side, so the calendar would print it twice with split counts that cannot be
+    /// summed without double-counting hashes. Aligned to the day, the legacy alone supplies the floor day and the successor's first live
+    /// day is the next one.</para>
     /// </summary>
     private static string QueriesCteForStitchedCagg(
         string legacy, string successor, DateTime successorFloor, string? successorDaily = null, (string IoDaily, DateTime Boundary)? ioLeg = null,
@@ -1545,8 +1446,8 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// #11247: the FROM of the stitched successor's ceiling when an io relation sits above the cut. Each relation is probed for its own newest
-    /// bucket (an ordered Limit over its chunks), and GREATEST takes the larger. The io probe keeps the source's lower bound
+    /// The FROM of the stitched successor's ceiling when an io relation sits above the cut (#11247). Each relation is probed for its own
+    /// newest bucket (an ordered Limit over its chunks), and GREATEST takes the larger. The io probe keeps the source's lower bound
     /// (<c>bucket &gt;= boundary</c>) for a cut that sits below it.
     /// </summary>
     private static string TwoProbeCeilingFrom(string successor, string ioRelation, string boundary, string cut)
@@ -1555,11 +1456,11 @@ public static class DailySummarySql
             + $"(SELECT max(bucket) FROM collect.{ioRelation} WHERE server_id = $1 AND bucket >= {cut} AND bucket >= {boundary})) AS m) AS g";
 
     /// <summary>
-    /// #11247: one leg of the successor arm at daily width: per day, the count of DISTINCT non-NULL <c>query_hash</c> read from
-    /// <paramref name="relation"/> alone as (bucket, <c>query_hash</c>) pairs over the window ($2, $3) and <paramref name="rangePredicate"/>. The daily
-    /// relations hold midnight buckets, so the bucket is the day, and a window that opens or closes mid-day, or straddles the cut, keeps the days whose
-    /// bucket lies in it. <c>COUNT(x.query_hash)</c> skips a NULL hash, so a day that holds only NULL hashes keeps its row with a count of 0, and a day
-    /// with no rows has no group.
+    /// One leg of the successor arm at daily width (#11247): per day, the count of DISTINCT non-NULL <c>query_hash</c> read from
+    /// <paramref name="relation"/> alone as (bucket, <c>query_hash</c>) pairs over the window ($2, $3) and
+    /// <paramref name="rangePredicate"/>. The daily relations hold midnight buckets, so the bucket is the day. A window that opens or
+    /// closes mid-day, or straddles the cut, keeps the days whose bucket lies in it. <c>COUNT(x.query_hash)</c> skips a NULL hash, so a
+    /// day that holds only NULL hashes keeps its row with a count of 0.
     /// </summary>
     private static string DailyCountLeg(string relation, string rangePredicate)
         => $"""
@@ -1571,32 +1472,24 @@ public static class DailySummarySql
             """;
 
     /// <summary>
-    /// #1661: the daily summary SQL for <paramref name="tier"/>. Raw returns the frozen constant untouched; a
-    /// rollup tier swaps only the <c>queries</c> CTE. Throws if the swap finds nothing, so editing
-    /// <see cref="RangeSql"/> without updating <see cref="QueriesCteRaw"/> fails loudly
-    /// instead of silently leaving the tab on raw — which is precisely how this bug went unnoticed.
+    /// The daily summary SQL for <paramref name="tier"/> (#1661). Raw returns the frozen constant untouched and a rollup tier swaps only
+    /// the <c>queries</c> CTE. Throws if the swap finds nothing, so editing <see cref="RangeSql"/> without updating
+    /// <see cref="QueriesCteRaw"/> fails loudly instead of silently leaving the tab on raw.
     /// </summary>
     public static string RangeSqlFor(RetentionTier tier)
         => RangeSqlFor(tier, TimescaleSupport.QueryStatsHourlyView);
 
     /// <summary>
-    /// <see cref="RangeSqlFor(RetentionTier)"/> with the HOURLY relation the caller resolved (#3653, Q12):
-    /// <paramref name="hourlyRelation"/> is <c>query_stats_hourly</c> or its interval-honest successor
-    /// <c>query_stats_interval_hourly</c>, by <see cref="RollupCoverage.HourlyRelationFor"/> over the window's
-    /// start. The successor carries the same <c>query_hash</c> and <c>bucket</c> the queries CTE reads, and
-    /// leaves out the restart row the legacy counted as a query seen that day, as raw's count now does (#8651). This overload's OWN daily tier is
-    /// not parameterised — it always reads the legacy <c>query_stats_daily</c> unstitched, whatever
-    /// <paramref name="hourlyRelation"/> carries; the daily's own stitch lives in the three-argument overload
-    /// below, which does not call this one for that case at all — it builds its own queries CTE directly off
-    /// <see cref="QueriesCteForCagg"/>, so a successor-only daily keeps its own name instead of being downgraded
-    /// back to the legacy here. The one-argument form keeps the legacy for callers that have not probed, which
-    /// is what every pre-#3653 pin reads.
-    ///
-    /// <para>#3653 A6: the routed text differs between the legacy and the successor in the relation name AND in
-    /// the not-carried probe's source filter — the successor's own <c>WHERE</c>, read off its CREATE — so the
-    /// two are no longer one text with a name swapped; <c>IntervalHonestHourlyRollupTests</c> pins both
-    /// differences and nothing else. A <paramref name="hourlyRelation"/> that is not a registered continuous
-    /// aggregate is refused with an <see cref="ArgumentException"/> rather than sent to the store.</para>
+    /// <see cref="RangeSqlFor(RetentionTier)"/> with the HOURLY relation the caller resolved (#3653 Q12): <paramref name="hourlyRelation"/>
+    /// is <c>query_stats_hourly</c> or its interval-honest successor <c>query_stats_interval_hourly</c>, by
+    /// <see cref="RollupCoverage.HourlyRelationFor"/> over the window's start. The successor leaves out the restart row the legacy counted
+    /// as a query seen that day, as raw's count does (#8651). This overload's daily tier always reads the legacy
+    /// <c>query_stats_daily</c> unstitched, whatever <paramref name="hourlyRelation"/> carries. The daily's stitch lives in the
+    /// three-argument overload, which builds its queries CTE directly off <see cref="QueriesCteForCagg"/>.
+    /// <para>The routed text differs between the legacy and the successor in the relation name AND in the not-carried probe's source
+    /// filter (the successor's own <c>WHERE</c>, read off its CREATE), which <c>IntervalHonestHourlyRollupTests</c> pins. A
+    /// <paramref name="hourlyRelation"/> that is not a registered continuous aggregate is refused with an
+    /// <see cref="ArgumentException"/> rather than sent to the store.</para>
     /// </summary>
     public static string RangeSqlFor(RetentionTier tier, string hourlyRelation)
     {
@@ -1624,17 +1517,12 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// #3653 A6, lane LA-3b2 (hourly) / lane LA-8 (daily): <see cref="RangeSqlFor(RetentionTier, string)"/>,
-    /// stitch-aware, on EITHER rollup tier. When <paramref name="coverage"/> reports a stitch boundary for the
-    /// tier's own legacy rollup over <paramref name="windowStartUtc"/> (<see cref="RollupCoverage.StitchFloor"/>
-    /// — F for hourly, F_d for daily), the not-carried probe runs TWICE, once per relation name split at that
-    /// boundary (decision 3, <see cref="QueriesCteForStitchedCagg"/>); with no boundary — no successor, an
-    /// empty one, or one that already covers the whole window — this is byte-identical to
-    /// <see cref="RangeSqlFor(RetentionTier, string)"/> over the legacy name, because <c>StitchFloor</c> answers
-    /// null in exactly the cases <see cref="RollupCoverage.StitchedRelationSql"/> would also answer legacy-only.
-    /// The daily tier's successor name comes off <see cref="RollupCoverage.DailyStitchSuccessorOf"/>, the same
-    /// name <see cref="RollupCoverage.StitchedRelationSql"/> splits to, rather than a second lookup that could
-    /// drift from it.
+    /// <see cref="RangeSqlFor(RetentionTier, string)"/>, stitch-aware, on EITHER rollup tier (#3653 A6). When
+    /// <paramref name="coverage"/> reports a stitch boundary for the tier's own legacy rollup over <paramref name="windowStartUtc"/>
+    /// (<see cref="RollupCoverage.StitchFloor"/>), the not-carried probe runs TWICE, once per relation name split at that boundary
+    /// (<see cref="QueriesCteForStitchedCagg"/>). With no boundary this is byte-identical to
+    /// <see cref="RangeSqlFor(RetentionTier, string)"/> over the legacy name. The daily tier's successor name comes off
+    /// <see cref="RollupCoverage.DailyStitchSuccessorOf"/>, the name <see cref="RollupCoverage.StitchedRelationSql"/> splits to.
     /// </summary>
     private static string RangeSqlForQueries(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc, out string? rawFloorRelation, IslandRoute? islands = null)
     {
@@ -1795,8 +1683,7 @@ public static class DailySummarySql
 
     /// <summary>
     /// The <c>wait_per_spelling</c> part exactly as it appears in <see cref="RangeSql"/>: the per-day, per-stored-name wait totals, summed
-    /// from raw <c>wait_stats</c>. The part a 30-day window pays for most (#8549): it reads and groups a month of raw rows, 2.2 s of a
-    /// 2.7 s statement on a test store of 11.76 M rows.
+    /// from raw <c>wait_stats</c>. A 30-day window pays most for it (#8549): 2.2 s of a 2.7 s statement on a test store of 11.76 M rows.
     /// </summary>
     private const string WaitPerSpellingRaw = """
         WITH wait_per_spelling AS (
@@ -1809,24 +1696,17 @@ public static class DailySummarySql
 
     /// <summary>
     /// <see cref="WaitPerSpellingRaw"/> over the daily wait totals (#8549). The rollup answers a day when it holds that day for the server
-    /// and the day lies WHOLLY inside <c>[$2, $3)</c>; every other day reads raw, one lateral probe each: the open day, the day or two the
-    /// refresh has not reached, a hole in the middle, and the first or last day of a window that does not start or end at midnight (a
-    /// partial day must sum only the rows inside the window, which the rollup cannot split).
-    ///
-    /// <para><b>The day boundary.</b> Daily Summary days are <c>date_trunc('day', collection_time)</c> over the naive-UTC column, so they are
-    /// UTC days, and <c>time_bucket('1 day')</c> on that column buckets to the same midnight. A day the window covers whole therefore
-    /// has the same rows in both places. A window of any other shape reads those days from raw, so the result does not depend on the
-    /// rollup's day boundary matching the window's.</para>
-    ///
-    /// <para><b>One read of the daily rows (#11247).</b> The days the rollup holds were found by a second grouped read of
-    /// <c>wait_stats_daily</c> (<c>wait_covered</c>) beside the read that returns those rows. A year of a busy server's wait types is
-    /// that read twice. The rows are now read once, into a materialized <c>wait_daily</c>, and the covered days are its distinct days.
-    /// The covered days, the rows and every other branch are the same as before.</para>
-    ///
-    /// <para>The day list is <c>generate_series</c> over the window, <c>OFFSET 0</c> so the planner keeps it as one list, and the
-    /// last instant of the window is <c>$3</c> less a microsecond, the finest step a <c>timestamp</c> holds, so a window ending a hair
-    /// past midnight still reads that day. The raw lateral term groups by the stored spelling as the raw statement does, so the
-    /// <c>rtrim</c> merge in <c>wait_per_type</c> is unchanged and the rows of both branches have the same shape.</para>
+    /// and the day lies WHOLLY inside <c>[$2, $3)</c>. Every other day reads raw, one lateral probe each: the open day, the day or two
+    /// the refresh has not reached, a hole in the middle, and the first or last day of a window that does not start or end at midnight
+    /// (a partial day must sum only the rows inside the window, which the rollup cannot split).
+    /// <para>Daily Summary days are <c>date_trunc('day', collection_time)</c> over the naive-UTC column, and <c>time_bucket('1 day')</c>
+    /// buckets to the same midnight, so a day the window covers whole has the same rows in both places.</para>
+    /// <para>The rows are read once, into a materialized <c>wait_daily</c>, and the covered days are its distinct days (#11247). A
+    /// second grouped read of <c>wait_stats_daily</c> would read a year of a busy server's wait types twice.</para>
+    /// <para>The day list is <c>generate_series</c> over the window, <c>OFFSET 0</c> so the planner keeps it as one list. The last
+    /// instant of the window is <c>$3</c> less a microsecond, the finest step a <c>timestamp</c> holds, so a window ending a hair past
+    /// midnight still reads that day. The raw lateral term groups by the stored spelling as the raw statement does, so the <c>rtrim</c>
+    /// merge in <c>wait_per_type</c> sees the same row shape from both branches.</para>
     /// </summary>
     internal const string WaitPerSpellingFromRollup = """
         WITH wait_daily AS MATERIALIZED (
@@ -1861,16 +1741,14 @@ public static class DailySummarySql
         """;
 
     /// <summary>
-    /// <see cref="WaitPerSpellingFromRollup"/> with the hourly wait totals under the days the daily rollup does not hold (#8824). A day the
-    /// daily rollup holds is answered exactly as before. Every other day (the open day, the day or two the daily refresh has not reached, a
-    /// hole) used to read raw <c>wait_stats</c> in one lateral probe, which on a busy store reads tens of thousands of blocks from disk on
-    /// the first visit of the day. Now each hour of such a day that lies WHOLLY inside <c>[$2, $3)</c> and that
-    /// <c>collect.wait_stats_hourly</c> holds for the server is read from it (the same rule the daily tier applies to a day: the rollup holds
-    /// a bucket when it has a row for it), and only the remaining hours read raw: the newest hour or two, a hole, and a partial hour at a
-    /// window edge, one probe each, clipped to the window. A day with no held hour at all keeps its single raw probe. The rows have the
-    /// shape of every other branch (day, stored spelling, summed positive delta), so the <c>rtrim</c> merge downstream is unchanged.
-    /// An hour is bucketed by <c>time_bucket('1 hour')</c> on the naive-UTC column, the same instant <c>date_trunc('hour')</c> gives, so an
-    /// hour the window covers whole has the same rows in both places.
+    /// <see cref="WaitPerSpellingFromRollup"/> with the hourly wait totals under the days the daily rollup does not hold (#8824). A day
+    /// the daily rollup holds is answered from it. For every other day (the open day, the day or two the daily refresh has not reached, a
+    /// hole), each hour that lies WHOLLY inside <c>[$2, $3)</c> and that <c>collect.wait_stats_hourly</c> holds for the server is read
+    /// from it. Only the remaining hours read raw, one probe each, clipped to the window: the newest hour or two, a hole, and a partial
+    /// hour at a window edge. A day with no held hour keeps its single raw probe, because a raw read of such a day costs tens of
+    /// thousands of blocks from disk on a busy store's first visit of the day. The rows have the shape of every other branch (day,
+    /// stored spelling, summed positive delta), so the <c>rtrim</c> merge downstream is unchanged. An hour is bucketed by
+    /// <c>time_bucket('1 hour')</c> on the naive-UTC column, the same instant <c>date_trunc('hour')</c> gives.
     /// </summary>
     internal const string WaitPerSpellingFromRollupWithHourly = """
         WITH wait_daily AS MATERIALIZED (
@@ -1936,32 +1814,32 @@ public static class DailySummarySql
         """;
 
     /// <summary>
-    /// <see cref="RangeSqlFor(RetentionTier, string)"/>'s coverage-aware form (#3653), with the wait totals read from
-    /// <c>collect.wait_stats_daily</c> for the closed days it holds when the store has it (#8549,
-    /// <see cref="RollupCoverage.HasWaitStatsDaily"/>), on the hourly and daily tiers. The raw tier is a window of a few days and reads the hours the io hourly and the wait hourly rollups hold from them and raw
-    /// only for the other hours (#11482, <see cref="RawTierQueriesCte"/>, <see cref="RawTierWaitPerSpelling"/>), each half only where its relation exists. A store without the relation (an older build's store, or one whose sweep has not made it yet) gets exactly the text it
-    /// got before: the existence probe decides, so the read can never name a relation that is not there.
+    /// <see cref="RangeSqlFor(RetentionTier, string)"/>'s coverage-aware form (#3653). On the hourly and daily tiers the wait totals read
+    /// from <c>collect.wait_stats_daily</c> for the closed days it holds when the store has it (#8549,
+    /// <see cref="RollupCoverage.HasWaitStatsDaily"/>). The raw tier reads the hours the io hourly and the wait hourly rollups hold from
+    /// them and raw only for the other hours (#11482, <see cref="RawTierQueriesCte"/>, <see cref="RawTierWaitPerSpelling"/>), each half
+    /// only where its relation exists. A store without the relation gets the plain text: the existence probe decides, so the read can
+    /// never name a relation that is not there.
     /// </summary>
     public static string RangeSqlFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
         => RangeSqlRouted(tier, coverage, windowStartUtc, out _);
 
     /// <summary>
-    /// <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> with values bound that the text otherwise reads inside the statement (#11482, #11722): <c>$9</c>
-    /// the raw tail's floor (<c>COALESCE((SELECT raw_from FROM queries_ceiling), $2)</c>, one copy, in the raw tail's row predicate) and <c>$10</c> the stored-count read
-    /// boundary (<see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, five copies in the io daily's count CTE). A scalar subquery floor is not a constant at plan
-    /// time, so TimescaleDB keeps every raw chunk in the plan and excludes them one by one when the statement runs, and the boundary's policy-job lookup is planned
-    /// with its catalog joins in every copy. Bound, the floor excludes the chunks below it at plan time and the boundary is one value. The statement's text names
-    /// <c>$9</c> and <c>$10</c> only where it carries the expression: the stitched and raw routes name neither, so <see cref="DailySummaryRangeRead.Binds(string)"/>
-    /// tells a caller what to bind. The caller reads the values with <see cref="DailySummaryRangeRead.ReadBoundsAsync"/> in the transaction that holds the statement,
-    /// so both see one snapshot and one <c>now()</c>.
-    ///
-    /// <para><b>The runs (#11722).</b> <c>$11</c> to <c>$14</c> are the ends of the longest run of consecutive whole days a daily rollup holds for the server in the
-    /// window, one run for the wait part (<c>collect.wait_stats_daily</c>) and one for the stitched daily query stats rollups. The statement reads raw rows (the wait
-    /// part) and hourly rollup rows (the query stats part) only for days the daily tier lacks, so a bound that leaves the run out of those reads changes no row, and
-    /// as a plain parameter it lets TimescaleDB drop the chunks inside the run when the statement is planned, not one by one as it runs. The wait route of a store with
-    /// or without the hourly wait rollup and the stitched daily query stats route bind them, on the daily tier only. Every other route reads as before: the non-stitched query stats routes,
-    /// the hourly and raw tiers, and a store without the daily wait rollup or on plain tables. A run is the longest one, not the span from the first held day to the
-    /// last: a hole day inside the span has no daily row and still reads raw or hourly.</para>
+    /// <see cref="RangeSqlFor(RetentionTier, RollupCoverage, DateTime)"/> with values bound that the text otherwise reads inside the
+    /// statement (#11482, #11722): <c>$9</c> the raw tail's floor (<c>COALESCE((SELECT raw_from FROM queries_ceiling), $2)</c>) and
+    /// <c>$10</c> the stored-count read boundary (<see cref="QueryStatsIoDailyCount.ReadBoundarySql"/>, five copies in the io daily's
+    /// count CTE). A scalar subquery floor is not a constant at plan time, so TimescaleDB keeps every raw chunk in the plan and excludes
+    /// them one by one at run time, and the boundary's policy-job lookup is planned with its catalog joins in every copy. Bound, the
+    /// floor excludes the chunks below it at plan time and the boundary is one value. The text names <c>$9</c> and <c>$10</c> only where
+    /// it carries the expression (the stitched and raw routes name neither), so <see cref="DailySummaryRangeRead.Binds(string)"/> tells a
+    /// caller what to bind. The caller reads the values with <see cref="DailySummaryRangeRead.ReadBoundsAsync"/> in the transaction that
+    /// holds the statement, so both see one snapshot and one <c>now()</c>.
+    /// <para><c>$11</c> to <c>$14</c> are the ends of the longest run of consecutive whole days a daily rollup holds for the server in
+    /// the window, one for the wait part (<c>collect.wait_stats_daily</c>) and one for the stitched daily query stats rollups (#11722).
+    /// The statement reads raw rows (wait part) and hourly rollup rows (query stats part) only for days the daily tier lacks, so a bound
+    /// that leaves the run out of those reads changes no row, and as a plain parameter it lets TimescaleDB drop the chunks inside the run
+    /// at plan time. Only the daily tier's wait routes and the stitched daily query stats route bind them. A run is the longest one, not
+    /// the span from the first held day to the last: a hole day inside the span has no daily row and still reads raw or hourly.</para>
     /// </summary>
     public static DailySummaryRangeRead RangeReadFor(RetentionTier tier, RollupCoverage coverage, DateTime windowStartUtc)
     {
@@ -2025,12 +1903,12 @@ public static class DailySummarySql
         TimeSpan.FromSeconds(5));
 
     /// <summary>
-    /// #11722: <paramref name="waitPart"/> with its raw <c>v_wait_stats</c> read split into a head arm (<c>collection_time &lt; $11</c>) and a tail arm
-    /// (<c>collection_time &gt;= $12</c>), each keeping every predicate of the single read. <c>[$11, $12)</c> is the longest run of whole days
-    /// <c>collect.wait_stats_daily</c> holds for the server in the window (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>), bound as plain parameters
-    /// so the raw chunks inside the run are excluded when the statement is planned. Exact: the raw read only covers days the daily rollup does not hold (the
-    /// open days of <c>wait_covered</c>, by the same whole-day rule the run read uses), so no range it reads lies inside a run of held days, and the two
-    /// arms read every row the single read read. With no run <c>$11 = $12 = $2</c> and the tail arm alone reads what the single read read.
+    /// <paramref name="waitPart"/> with its raw <c>v_wait_stats</c> read split into a head arm (<c>collection_time &lt; $11</c>) and a
+    /// tail arm (<c>collection_time &gt;= $12</c>), each keeping every predicate of the single read (#11722). <c>[$11, $12)</c> is the
+    /// longest run of whole days <c>collect.wait_stats_daily</c> holds for the server in the window
+    /// (<see cref="DailySummaryRangeRead.ReadBoundsAsync"/>), bound as plain parameters so the raw chunks inside the run are excluded at
+    /// plan time. Exact: the raw read only covers days the daily rollup does not hold, so no range it reads lies inside a run of held
+    /// days. With no run <c>$11 = $12 = $2</c> and the tail arm alone reads what the single read read.
     /// </summary>
     private static string BoundWaitIsland(string waitPart)
     {
@@ -2055,12 +1933,12 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// The CTEs that find the longest run of whole days <paramref name="arms"/> hold for the server in the window, named <c>{prefix}best</c> (one row, <c>lo</c> and
-    /// <c>hi</c>, or none). <c>$1</c> is the server, <c>$2</c> and <c>$3</c> the window. Each arm is its own <c>SELECT DISTINCT bucket</c> that keeps one row per day, and the arms are combined with
-    /// <c>UNION</c> over days only. On an uncompressed chunk the planner can skip from bucket to bucket; a compressed chunk has no skip scan, so the arm reads the
-    /// server's rows in every chunk of the window. The day rule is the one the
-    /// statement's daily read uses (<c>bucket &gt;= $2 AND bucket &lt; $3 AND bucket + 1 day &lt;= $3</c>), so a day inside the run is a day the statement reads from
-    /// the daily tier. Days are consecutive when their bucket minus their rank is one value; the longest run wins, the later one on a tie.
+    /// The CTEs that find the longest run of whole days <paramref name="arms"/> hold for the server in the window, named
+    /// <c>{prefix}best</c> (one row, <c>lo</c> and <c>hi</c>, or none). <c>$1</c> is the server, <c>$2</c> and <c>$3</c> the window. Each
+    /// arm is its own <c>SELECT DISTINCT bucket</c> that keeps one row per day, and the arms are combined with <c>UNION</c> over days
+    /// only. A compressed chunk has no skip scan, so an arm reads the server's rows in every chunk of the window. The day rule is the
+    /// statement's daily read (<c>bucket &gt;= $2 AND bucket &lt; $3 AND bucket + 1 day &lt;= $3</c>). Days are consecutive when their
+    /// bucket minus their rank is one value. The longest run wins, the later one on a tie.
     /// </summary>
     private static string IslandCtes(string prefix, IEnumerable<(string Relation, string? Predicate)> arms)
     {
@@ -2080,9 +1958,10 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// The one-row read of a route that binds its raw floor, its stored-count boundary or its runs (#11722): <c>$1</c> server, <c>$2</c> and <c>$3</c> the window. The
-    /// columns are the raw floor, the boundary, the wait run's <c>lo</c> and <c>hi</c> and the stitched query stats run's <c>lo</c> and <c>hi</c>. A column the route does
-    /// not bind is NULL, and a run that is empty is <c>$2</c> for both ends.
+    /// The one-row read of a route that binds its raw floor, its stored-count boundary or its runs (#11722): <c>$1</c> server,
+    /// <c>$2</c> and <c>$3</c> the window. The columns are the raw floor, the boundary, the wait run's <c>lo</c> and <c>hi</c> and the
+    /// stitched query stats run's <c>lo</c> and <c>hi</c>. A column the route does not bind is NULL, and an empty run is <c>$2</c> for
+    /// both ends.
     /// </summary>
     private static string IslandBoundsSql(IslandRoute islands, string rawFloor, string readBoundary)
     {
@@ -2110,9 +1989,9 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// The scalar read of the day <c>queries_ceiling</c> calls <c>raw_from</c> for <paramref name="relation"/>, for the server bound to <c>$1</c>: the day in which the
-    /// newest bucket ends (NULL when the server has none). The same expression <see cref="QueriesCteForCagg"/> writes into its ceiling CTE, from the same
-    /// registered bucket width.
+    /// The scalar read of the day <c>queries_ceiling</c> calls <c>raw_from</c> for <paramref name="relation"/>, for the server bound to
+    /// <c>$1</c>: the day in which the newest bucket ends (NULL when the server has none). The same expression
+    /// <see cref="QueriesCteForCagg"/> writes into its ceiling CTE, from the same registered bucket width.
     /// </summary>
     private static string RawFloorProbeSql(string relation)
     {

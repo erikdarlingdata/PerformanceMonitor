@@ -2744,7 +2744,8 @@ public static class FactAdvice
 
         var rem =
             "Switch these files to a fixed-size growth increment appropriate to their size (a few hundred MB " +
-            "to a few GB), so growth is predictable and bounded. Keep autogrowth ENABLED as a safety net: the " +
+            "to a few GB), so growth is predictable and bounded. The attached statement picks the step by file size and type: " +
+            FactRemediation.GrowthStepRule + " Keep autogrowth ENABLED as a safety net: the " +
             "goal is a fixed increment, not turning it off, and size files ahead of demand so it rarely fires. " +
             "Instant File Initialization makes data-file growth near-instant (it does not help the log).";
 
@@ -3737,7 +3738,7 @@ public static class FactAdvice
             Investigation:
                 "The offending files are attached (database, logical name, type, size, configured percent). Percentage growth on a large file means an ever-larger single allocation: 10% of a 200 GB file is a 20 GB extend, and every transaction that triggers it waits for the whole allocation. Log growths are always zeroed, so a large percentage log growth stalls every writer until it finishes.",
             Remediation:
-                "Switch the flagged files to a fixed-MB autogrowth so each growth is bounded and predictable: 1024 MB for data files, 64 MB for log files. A ready-to-run ALTER statement per file is attached that applies exactly that. This is a metadata-only change and is safe to run online.");
+                "Switch the flagged files to a fixed-MB autogrowth so each growth is bounded and predictable. The step follows the file's size and type: " + FactRemediation.GrowthStepRule + " A ready-to-run ALTER statement per file is attached that applies exactly that. This is a metadata-only change and is safe to run online.");
 
         t["TEMPDB_FILE_SETUP"] = new AdviceBlock(
             Headline:
