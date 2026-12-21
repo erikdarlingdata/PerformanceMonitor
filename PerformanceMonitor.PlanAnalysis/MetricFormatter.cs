@@ -4,32 +4,20 @@ using System.Globalization;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The shared shape for the two metric families that reach a human: optimizer costs
-/// and durations. Costs come out of showplan at full float precision, which reads as
-/// noise in a panel ("16.765900", "0.000000"), and durations come out as raw
-/// milliseconds, which stop being readable somewhere past a few seconds.
-///
-/// Human-display strings only. Machine-readable output — MCP tool results, plan XML
-/// round-tripping — must NOT come through here: those keep the raw values so whatever
-/// reads them can do its own arithmetic.
+/// The shared shape for the two metric families that reach a human: optimizer costs and durations. Human-display
+/// strings only. Machine-readable output (MCP results, plan XML round-tripping) keeps the raw values.
 /// </summary>
 public static class MetricFormatter
 {
     /// <summary>
-    /// Magnitude below which a cost rounds away to nothing at four decimals. Anything
-    /// under this is reported as "smaller than the smallest thing we show" rather than
-    /// rounded to "0".
+    /// Magnitude below which a cost rounds away to nothing at four decimals, and is shown as "&lt;0.0001" instead.
     /// </summary>
     private const double SmallestShownCost = 0.00005;
 
     /// <summary>
-    /// An optimizer cost (operator, subtree, I/O, CPU) with at most four decimal places,
-    /// trailing zeros stripped, and thousands separators like the rest of the UI:
-    /// 3526.210000 becomes "3,526.21", 16.765900 becomes "16.7659", 0.028900 becomes
-    /// "0.0289". Exactly zero is "0", never "0.0000".
-    ///
-    /// A non-zero cost too small to survive four decimals reads "&lt;0.0001" rather than
-    /// "0", so a cost that exists never displays as free. Never scientific notation.
+    /// An optimizer cost (operator, subtree, I/O, CPU) with at most four decimal places, trailing zeros stripped, and
+    /// thousands separators: 3526.210000 becomes "3,526.21", 0.028900 becomes "0.0289". Exactly zero is "0". A non-zero
+    /// cost too small to survive four decimals reads "&lt;0.0001", so a cost that exists never displays as free.
     /// </summary>
     public static string FormatCost(double cost, IFormatProvider? provider = null)
     {
@@ -47,37 +35,27 @@ public static class MetricFormatter
     }
 
     /// <summary>
-    /// An estimated row count as the plan viewer prints it on every surface (#8187): one decimal
-    /// with thousands separators, so the node tooltip's Estimated Rows, the arrow tooltip's
-    /// Estimated Number of Rows Per Execution and the Properties panel's Est. Rows Per Exec read
-    /// the same figure for the same estimate. The optimizer's estimates are fractional, and the
-    /// one decimal keeps 1.1 from reading as 1 on one surface and 1.1 on the next.
+    /// An estimated row count as the plan viewer prints it on every surface (#8187): one decimal with thousands
+    /// separators, so every tooltip and panel reads the same figure for the same estimate.
     /// </summary>
     public static string FormatEstimatedRows(double rows, IFormatProvider? provider = null)
         => rows.ToString("N1", provider ?? CultureInfo.CurrentCulture);
 
     /// <summary>
-    /// An operator's estimated execution count (once, plus once per estimated rebind and once per estimated
-    /// rewind) as the plan viewer prints it (#8380): thousands separators, and one decimal only when the
-    /// count has one. Rebind and rewind estimates are routinely fractional, so 10.5 rebinds is 11.5 runs and
-    /// reads "11.5" in the Properties panel, never a rounded "12" beside an Est. Rows All Execs that was
-    /// computed from 11.5. A whole count stays whole: 1,001 runs is "1,001", not "1,001.0".
+    /// An operator's estimated execution count (once, plus once per estimated rebind and rewind) as the plan viewer
+    /// prints it (#8380): thousands separators, and one decimal only when the count has one, since rebind and rewind
+    /// estimates are fractional. 11.5 reads "11.5", 1,001 reads "1,001".
     /// </summary>
     public static string FormatEstimatedExecutions(double executions, IFormatProvider? provider = null)
         => executions.ToString("#,##0.#", provider ?? CultureInfo.CurrentCulture);
 
     /// <summary>
-    /// The same ladder the statements grid already uses (under a second stays in
-    /// milliseconds like "847ms", under a minute scales to seconds with one decimal like
-    /// "3.5s", and anything longer splits into minutes and seconds like "20m 35s"), for a
-    /// duration that can be finer than a millisecond.
+    /// The same ladder the statements grid uses ("847ms", "3.5s", "20m 35s") for a duration that can be finer than a
+    /// millisecond.
     /// </summary>
     /// <remarks>
-    /// The ladder below starts at whole milliseconds, so an average CPU of 0.4ms — an ordinary
-    /// number on a healthy OLTP database — rounds to "0ms" and reports a query that ran as one that
-    /// did not. Query Store keeps microseconds, so its numbers arrive here as fractions and get two
-    /// extra rungs below 1ms; anything already counted in whole milliseconds climbs exactly the
-    /// rungs it always did, because that is what the overload below hands it.
+    /// Whole milliseconds would round an average CPU of 0.4ms to "0ms", reporting a query that ran as one that did not.
+    /// Query Store keeps microseconds, so fractions get two extra rungs below 1ms.
     /// </remarks>
     public static string FormatDuration(double ms, IFormatProvider? provider = null)
     {

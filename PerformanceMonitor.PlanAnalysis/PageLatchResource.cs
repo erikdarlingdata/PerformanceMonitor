@@ -65,9 +65,8 @@ public sealed record PageLatchAnswer(
 }
 
 /// <summary>
-/// Names what a PAGELATCH_ or PAGEIOLATCH_ wait is on, from data the monitor already stores (#9055): the request's own
-/// <c>wait_resource</c>, its plan, and the daily per-index snapshot. Nothing is looked up on the monitored server. Both
-/// apps' get_active_queries call <see cref="Describe"/>.
+/// Names what a PAGELATCH_ or PAGEIOLATCH_ wait is on, from data the monitor already stores (#9055): the request's
+/// <c>wait_resource</c>, its plan, and the daily per-index snapshot. Nothing is looked up on the monitored server.
 /// </summary>
 public static class PageLatchResource
 {
@@ -108,9 +107,8 @@ public static class PageLatchResource
 
     /// <summary>
     /// For a PAGELATCH_ or PAGEIOLATCH_ wait, <c>sys.dm_exec_requests.wait_resource</c> is the page, written
-    /// <c>database_id:file_id:page_id</c> (Microsoft's sys.dm_exec_requests documentation describes the column as the resource the request
-    /// waits on and names <c>page_resource</c> as its 8-byte form when it holds a page). Exactly three non-negative integers; anything
-    /// else, including a lock resource such as <c>KEY: 5:72057594038779904 (...)</c>, is not a page.
+    /// <c>database_id:file_id:page_id</c>. Exactly three non-negative integers: anything else, including a lock resource
+    /// such as <c>KEY: 5:72057594038779904 (...)</c>, is not a page.
     /// </summary>
     public static bool TryParse(string? waitResource, out int databaseId, out int fileId, out long pageId)
     {
@@ -126,9 +124,9 @@ public static class PageLatchResource
     }
 
     /// <summary>
-    /// Names the fixed allocation and header pages by their page number: the file header (page 0), PFS, GAM, SGAM, DCM and BCM, and the
-    /// boot page (page 9 of file 1). Every other page comes back as <see cref="DataOrIndexPage"/>, and that is a catch-all, not a proof:
-    /// an IAM page or a system table page can sit anywhere in a file, so page arithmetic cannot rule them out.
+    /// Names the fixed allocation and header pages by page number: file header, PFS, GAM, SGAM, DCM, BCM and the boot
+    /// page (page 9 of file 1). Every other page is <see cref="DataOrIndexPage"/>, a catch-all and not a proof, since an
+    /// IAM or system table page can sit anywhere in a file.
     /// </summary>
     public static string PageKind(int fileId, long pageId)
     {
@@ -192,10 +190,9 @@ public static class PageLatchResource
     }
 
     /// <summary>
-    /// The answer for one request row, or null when the wait is not a page latch or the wait resource is not a page.
-    /// <paramref name="stats"/> are the newest index snapshot's rows for the page's database (every row with a latch wait, plus at
-    /// least one row of the database so its id can be named); <paramref name="indexSnapshotTime"/> is that snapshot's time. Null
-    /// stats means the server has no index snapshot.
+    /// The answer for one request row, or null when the wait is not a page latch or the resource is not a page.
+    /// <paramref name="stats"/> are the newest index snapshot's rows for the page's database (every row with a latch wait,
+    /// plus one row of the database so its id can be named). Null stats means no index snapshot.
     /// </summary>
     public static PageLatchAnswer? Describe(
         string? waitType, string? waitResource, string? planXml, IReadOnlyList<PageLatchIndexStat>? stats, DateTime? indexSnapshotTime,

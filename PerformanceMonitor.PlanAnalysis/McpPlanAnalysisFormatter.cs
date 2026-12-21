@@ -17,20 +17,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Parses a query plan, runs the analyzer, and serializes a structured JSON result for the MCP
-/// plan-analysis tools. Shared by Lite and Dashboard — both apps' McpPlanTools call this so the
-/// (previously byte-identical) projection stays in one place. The per-app tool wrappers that fetch
-/// the plan XML (from SQL Server vs DuckDB) remain app-specific.
+/// Parses a query plan, runs the analyzer, and serializes a structured JSON result for the MCP plan-analysis tools.
+/// Shared by Lite and Dashboard. The per-app tool wrappers that fetch the plan XML stay app-specific.
 /// </summary>
 public static class McpPlanAnalysisFormatter
 {
     /// <summary>
-    /// How many operators <c>top_operators</c> carries per statement. A fixed cut rather than a caller knob
-    /// (the plan tools take no <c>limit</c>, and #3653 A15/A16 is about STATING the cut, not adding a knob):
-    /// ten operators is enough to hold the operators that own the time in any plan an LLM can reason about in
-    /// one payload, and the rest of the plan is still reachable through the warnings (every node's warnings are
-    /// in <c>warnings</c>, uncut) and the viewer. Published on every statement as <c>operators_cap</c> beside
-    /// <c>operators_returned</c> / <c>total_operators</c> / <c>truncated</c>, so the cut is never silent.
+    /// How many operators <c>top_operators</c> carries per statement (#3653 A15/A16). A fixed cut, published on every
+    /// statement as <c>operators_cap</c> beside <c>operators_returned</c> / <c>total_operators</c> / <c>truncated</c>
+    /// so it is never silent. Every node's warnings stay in <c>warnings</c>, uncut.
     /// </summary>
     public const int TopOperatorCap = 10;
 
@@ -47,20 +42,14 @@ public static class McpPlanAnalysisFormatter
     public const string StatisticsNotInPlanNote = "This plan has no record of the statistics it loaded (SQL Server before 2017 / 2016 SP2, or a plan that loaded none), so their state at compile is unknown.";
 
     /// <summary>
-    /// The two <c>top_operators</c> ranking bases, published per statement as <c>operators_ranked_by</c>
-    /// (#3653 A15/A16). A plan with runtime statistics ranks by each operator's OWN measured elapsed time
-    /// (#7887): a row-mode operator's <c>ActualElapsedMs</c> is cumulative over its subtree, so a parent is
-    /// never below its child and a rank on it lists the root path while the leaf that did the work falls
-    /// outside the cut. <see cref="PlanAnalyzer.GetOperatorOwnElapsedMs"/> takes the children off (per
-    /// thread in a parallel plan, nothing in batch mode where showplan's value is already standalone), and
-    /// the result rides on every row as <c>self_elapsed_ms</c> beside the cumulative <c>actual_elapsed_ms</c>.
-    /// An exchange has no own time: its elapsed is time spent waiting on the operators that feed and drain
-    /// it (#4690, the reason rule 35 skips exchanges), so its row carries a null <c>self_elapsed_ms</c>, the
-    /// <see cref="ExchangeSelfElapsedNote"/>, and ranks after every operator that has an own time.
-    /// An estimated plan has no measurement and ranks by the optimizer's cost SHARE. The switch was silent
-    /// before: the same key carried a measurement in one payload and an estimate in the next, and only
-    /// <c>has_actual_stats</c> hinted at which — a caller comparing two payloads' top operators was comparing
-    /// a stopwatch to a guess without being told.
+    /// The two <c>top_operators</c> ranking bases, published per statement as <c>operators_ranked_by</c> (#3653 A15/A16).
+    /// A plan with runtime statistics ranks by each operator's OWN elapsed time (#7887), because a row-mode operator's
+    /// <c>ActualElapsedMs</c> is cumulative over its subtree and a rank on it lists the root path.
+    /// <see cref="PlanAnalyzer.GetOperatorOwnElapsedMs"/> takes the children off (per thread in a parallel plan, nothing
+    /// in batch mode), and the result rides on every row as <c>self_elapsed_ms</c> beside <c>actual_elapsed_ms</c>.
+    /// An exchange has no own time (#4690, why rule 35 skips exchanges), so its row carries a null
+    /// <c>self_elapsed_ms</c>, the <see cref="ExchangeSelfElapsedNote"/>, and ranks after every operator with an own
+    /// time. An estimated plan ranks by the optimizer's cost SHARE.
     /// </summary>
     public const string RankedBySelfElapsed = "self_elapsed_ms";
 
@@ -69,62 +58,36 @@ public static class McpPlanAnalysisFormatter
 
     /// <summary>
     /// What an exchange row's <c>self_elapsed_note</c> says in place of an own-time figure (#7887). A Gather,
-    /// Distribute or Repartition Streams operator's elapsed time is time spent waiting on the operators that
-    /// feed and drain it, not work of its own, so the figure that subtracting its children would leave is
-    /// wait, and ranking on it names the exchange beside a spilling sort as the expensive operator (#4690).
-    /// The row keeps its cumulative <c>actual_elapsed_ms</c>; every other row carries this key as null.
+    /// Distribute or Repartition Streams operator's elapsed time is spent waiting on the operators that feed and drain
+    /// it, so ranking on it (#4690) would name the exchange as the expensive operator. Every other row carries this key
+    /// as null.
     /// </summary>
     public const string ExchangeSelfElapsedNote = "exchange: its elapsed time is time spent waiting on the operators that feed and drain it, not work of its own, so it has no self_elapsed_ms and ranks after every operator that has one";
 
     /// <summary>
-    /// What <c>missing_indexes[].impact</c> IS, published as <c>impact_basis</c> beside it (#3653 A15/A16): the
-    /// showplan <c>MissingIndexGroup/@Impact</c>, the optimizer's estimate of the percent by which THIS
-    /// statement's cost would fall if the index existed. It is not a share of server load, not a share of
-    /// the batch, and not measured; two statements' impacts do not add. The payload used to carry the bare
-    /// number under <c>impact</c> as though it were self-explanatory.
+    /// What <c>missing_indexes[].impact</c> IS, published as <c>impact_basis</c> beside it (#3653 A15/A16): the showplan
+    /// <c>MissingIndexGroup/@Impact</c>, the optimizer's estimate of the percent by which THIS statement's cost would
+    /// fall. Not a share of server load or the batch, not measured, and two statements' impacts do not add.
     /// </summary>
     public const string MissingIndexImpactBasis = "estimated percent reduction of this statement's cost (showplan MissingIndexGroup/@Impact; optimizer estimate, statement-scoped, not additive)";
 
     /// <summary>
-    /// The ONE caveat sentence every <c>missing_indexes[]</c> row carries, as <c>caveat</c>, beside its restored
-    /// <c>create_statement</c> (#3805). Fixed text, verbatim from the maintainer, and the SAME string on every
-    /// emitter of a missing-index suggestion on either SKU — the shared analysis engine's MISSING_INDEX advice
-    /// (<c>FactAdvice.MissingIndexCaveat</c>, a duplicated literal because <c>PerformanceMonitor.Analysis</c>
-    /// references no project; <c>McpPlanAnalysisEnvelopeTests</c> pins the two byte-identical) and, when the
-    /// PostgreSQL-target lane adopts it, its collectors. Public so they can.
-    ///
-    /// <para>What it says and why each clause is there. A missing-index request is the optimizer noticing, while
-    /// costing ONE statement, that an index it could not find would have lowered THAT statement's estimated cost.
-    /// Its <c>uses</c>-class counters (where a DMV reader exists — none does in this tree today) are
-    /// plan-cache-bounded: they reset when the cache is cleared or the instance restarts, so they are not a
-    /// lifetime figure. Its <c>impact</c> is one operator's estimated cost share, statement-scoped
-    /// (<c>impact_basis</c> beside it says exactly that). So a request is corroboration for a statement already
-    /// measured slow — it never diagnoses one, and it never drives a finding on its own. And an index is a
-    /// per-table commitment where the request was per-statement: every write pays for it, and other statements'
-    /// plans can change for the worse. <c>create_statement</c> is the parser's rendering of the request as
-    /// DDL (<see cref="ShowPlanParser"/>: key columns equality-then-inequality, then the INCLUDE list, under a
-    /// generated name) — the statement the operator TESTS, delivered with this sentence, never without it.</para>
-    ///
-    /// <para>History. #3696 (#3653 A15/A16) dropped <c>create_statement</c> from this surface and put a
-    /// "a hint, not a design" note in its place, citing a "no-missing-index-recs rule". The maintainer, on the
-    /// checklist that carried the phrase: "i never made that rule? there are several things that recommend ddl,
-    /// e.g. enabling rcsi in the analysis engine." — and then, as the spec for the restore: a suggestion is
-    /// "legitimate as corroboration when traced FROM a measured-slow query ... never a defining characteristic
-    /// of the engine and never delivered without serious caveats — including the regression risk a new index
-    /// carries." DDL recommendations are product output where the evidence supports them (the engine's RCSI
-    /// remediation is the precedent; the engine's own MISSING_INDEX finding renders this very parser statement
-    /// as <c>remediation_command</c>, so for the life of #3696 the plan tools withheld what
-    /// <c>get_analysis_findings</c> handed out). The framing moves from suppression ("hint, not a design") to
-    /// honesty ("corroboration, with caveats"); <c>impact_basis</c> — the real A15/A16 item, an unlabelled
-    /// statement-scoped percent — stays.</para>
+    /// The one caveat sentence every <c>missing_indexes[]</c> row carries as <c>caveat</c>, beside its
+    /// <c>create_statement</c> (#3805). The same string on every emitter of a missing-index suggestion:
+    /// <c>FactAdvice.MissingIndexCaveat</c> is a duplicated literal because <c>PerformanceMonitor.Analysis</c> references
+    /// no project, and <c>McpPlanAnalysisEnvelopeTests</c> pins the two byte-identical.
+    /// <para>A missing-index request is the optimizer noticing, while costing one statement, that an index would have
+    /// lowered that statement's estimated cost. Its counters are plan-cache-bounded and its <c>impact</c> is statement
+    /// scoped, so it corroborates a statement already measured slow and never drives a finding. An index is a per-table
+    /// commitment: every write pays for it and other statements' plans can change for the worse. <c>create_statement</c>
+    /// (<see cref="ShowPlanParser"/>) is the statement the operator tests, delivered only with this sentence.</para>
     /// </summary>
     public const string MissingIndexCaveat = "Missing-index requests are weak evidence: uses are plan-cache-bounded and \"impact\" is one operator's estimated cost. A request corroborates a measured-slow plan; it never drives a finding. Any new index can regress other statements and adds write cost: test it.";
 
     /// <summary>
     /// #11919: the <c>query_hash</c> a statement reports. A collected row's hash wins when the caller has one
     /// (<paramref name="known"/>, null Value when the row has none). Otherwise the plan XML's hash, except that a hash
-    /// equal to the statement's own <c>query_plan_hash</c> is the plan hash in the query hash's place (a statement text
-    /// and a plan shape do not hash alike), so it reads null and never reaches the reply as a query hash.
+    /// equal to the statement's <c>query_plan_hash</c> is the plan hash in the query hash's place, so it reads null.
     /// </summary>
     internal static string? StatementQueryHash(PlanStatement statement, KnownQueryHash? known)
     {
@@ -148,10 +111,8 @@ public static class McpPlanAnalysisFormatter
         BuildAnalysisResult(xml, serverName, source, identifier, config: null, serverMetadata: null, cancellationToken);
 
     /// <summary>
-    /// #4535: the config-aware form. A rule the host's <c>analyzer</c> section disables never attaches
-    /// its finding to <paramref name="xml"/>'s plan, so it drops out of the result's warnings/
-    /// critical_count; an overridden severity is already applied before this projects the result.
-    /// Null <paramref name="config"/> behaves exactly like the overload above.
+    /// #4535: the config-aware form. A rule the host's <c>analyzer</c> section disables never attaches its finding, so it
+    /// drops out of warnings/critical_count. Null <paramref name="config"/> behaves like the overload above.
     /// </summary>
     public static string BuildAnalysisResult(
         string xml,
@@ -163,10 +124,8 @@ public static class McpPlanAnalysisFormatter
         BuildAnalysisResult(xml, serverName, source, identifier, config, serverMetadata: null, cancellationToken);
 
     /// <summary>
-    /// #4530: the <see cref="ServerMetadata"/> overload. Passing the resolved server's metadata through
-    /// lets rule 38 (Standard Edition DOP 2 limitation) give its Warning instead of its uninformative Info
-    /// branch. The 6-argument overload forwards <c>null</c>, which <see cref="PlanAnalysisPipeline.Run"/>
-    /// treats the same as no metadata available.
+    /// #4530: the <see cref="ServerMetadata"/> overload, which lets rule 38 (Standard Edition DOP 2 limitation) give its
+    /// Warning instead of its uninformative Info branch. The 6-argument overload forwards <c>null</c>.
     /// </summary>
     public static string BuildAnalysisResult(
         string xml,
@@ -192,9 +151,9 @@ public static class McpPlanAnalysisFormatter
 
     /// <summary>
     /// #11919: the form for a plan whose collected row names the statement's query hash (a Query Store query is one
-    /// statement). <paramref name="queryHash"/> non-null replaces every statement's <c>query_hash</c> with its
-    /// <see cref="KnownQueryHash.Value"/>, null when the row has none, so every plan of one query_id reports one hash and
-    /// the hash a plan's XML carries is never read. A null <paramref name="queryHash"/> reads the plan XML.
+    /// statement). A non-null <paramref name="queryHash"/> replaces every statement's <c>query_hash</c> with its
+    /// <see cref="KnownQueryHash.Value"/> (null when the row has none), so every plan of one query_id reports one hash.
+    /// A null <paramref name="queryHash"/> reads the plan XML.
     /// </summary>
     public static string BuildAnalysisResult(
         string xml,
@@ -477,9 +436,8 @@ public static class McpPlanAnalysisFormatter
 
     /// <summary>
     /// Groups copies of one finding: the same source, type, severity, message and set of origin nodes (#11486). A finding
-    /// that matches on type, severity and message but comes from other nodes, or from the other source (the engine's own
-    /// warning and the analyzer's), is its own group, so each entry keeps the one <c>source</c> it reports. The groups keep
-    /// the order of each group's first copy in <paramref name="ordered"/>.
+    /// from other nodes or the other source (the engine's or the analyzer's) is its own group. Groups keep the order of
+    /// each group's first copy in <paramref name="ordered"/>.
     /// </summary>
     internal static List<WarningGroup> GroupWarnings(IReadOnlyList<PlanWarning> ordered, bool byOriginNodes = true)
     {
@@ -506,12 +464,10 @@ public static class McpPlanAnalysisFormatter
     }
 
     /// <summary>
-    /// The warning fields of the plan analysis an <c>analyze_server</c> drill-down attaches to a bad actor finding (#11912),
-    /// built through <see cref="GroupWarnings"/> so it reports a repeated finding the way the plan tools do: one entry per source,
-    /// severity, type and text with a <c>count</c>, most severe first. <c>warning_count</c> counts the groups,
-    /// <c>total_warning_occurrences</c> every copy and <c>critical_count</c> the Critical groups, as the plan tools count them.
-    /// The list holds at most <paramref name="cap"/> groups, and <c>warnings_left_off</c> is how many groups it does not hold
-    /// (0 when none), so <c>warning_count</c> always equals the list length plus <c>warnings_left_off</c>. Shared by Lite and Darling.
+    /// The warning fields of the plan analysis an <c>analyze_server</c> drill-down attaches to a bad actor finding
+    /// (#11912), built through <see cref="GroupWarnings"/> like the plan tools, most severe first. <c>warning_count</c>
+    /// counts groups and <c>total_warning_occurrences</c> every copy. The list holds at most <paramref name="cap"/> groups
+    /// and <c>warnings_left_off</c> is the rest, so <c>warning_count</c> equals the list length plus it.
     /// </summary>
     public static IReadOnlyDictionary<string, object?> DrillDownWarnings(IReadOnlyList<PlanWarning> warnings, int cap, int messageChars)
     {
@@ -535,17 +491,13 @@ public static class McpPlanAnalysisFormatter
     }
 
     /// <summary>
-    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). A reply that fits is returned as built.
-    /// Otherwise warning groups are left off until it fits: lowest severity first, within a severity the lowest
-    /// <c>max_benefit_percent</c> first (a group with none, an unscored finding, counts as the lowest), then the
-    /// latest statement, then the latest group. The cut is found by bisection because the size only falls as more are
-    /// left off.
-    /// <c>top_operators</c> and <c>statement_text</c> are never cut for the warnings. Only when every warning group is
-    /// off and the reply is still over are trailing statements left off, down to one. The statements that stay then get
-    /// their warning groups back: a second bisection over only the groups of the kept statements, in the same order,
-    /// leaves off as few as the budget allows. <c>budget_truncated</c> and <c>budget_note</c> say what was left off, the
-    /// statements and the warning groups of the kept statements still left off; <c>warning_count</c>,
-    /// <c>warning_occurrences</c> and the totals keep counting the whole plan.
+    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). A reply that fits is returned as built,
+    /// otherwise warning groups are left off until it fits: lowest severity first, then lowest <c>max_benefit_percent</c> (none counts as lowest), then the
+    /// latest statement, then the latest group. The cut is found by bisection because size only falls as more are left
+    /// off. <c>top_operators</c> and <c>statement_text</c> are never cut. Only when every warning group is off and the
+    /// reply is still over are trailing statements left off, down to one, and the kept statements get their groups back
+    /// by a second bisection. <c>budget_truncated</c> and <c>budget_note</c> say what was left off, and the counts keep
+    /// counting the whole plan.
     /// </summary>
     internal static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes)
     {
@@ -619,9 +571,9 @@ public static class McpPlanAnalysisFormatter
     private static int Bytes(string json) => System.Text.Encoding.UTF8.GetByteCount(json);
 
     /// <summary>
-    /// The note for a cut reply (#11486). <paramref name="groupsAvailable"/> is the warning groups of the statements still in
-    /// the reply: when all of them are off the note says so in plain words, so a reader does not take the empty
-    /// <c>warnings</c> arrays for statements that have none.
+    /// The note for a cut reply (#11486). When every warning group of the statements still in the reply
+    /// (<paramref name="groupsAvailable"/>) is off, the note says so, so empty <c>warnings</c> arrays are not read as
+    /// statements with none.
     /// </summary>
     private static string? WarningBudgetNote(int groupsOff, int groupsAvailable, int statementsOff, int statementTotal)
     {
@@ -642,8 +594,7 @@ public static class McpPlanAnalysisFormatter
 
     /// <summary>
     /// Removes the two keys that exist only when an operator's own cost is unknown (PerformanceStudio#741):
-    /// <c>cost_note</c> on a <c>top_operators</c> row and <c>not_ranked_cost_unknown</c> on a statement. Every
-    /// other key keeps its null, as before, so a payload for a plan without a capped cost is unchanged.
+    /// <c>cost_note</c> on a <c>top_operators</c> row and <c>not_ranked_cost_unknown</c> on a statement.
     /// </summary>
     private static JsonNode OmitUnsetCostKeys(JsonNode payload)
     {
@@ -704,9 +655,8 @@ public static class McpPlanAnalysisFormatter
     }
 
     /// <summary>
-    /// True for a parallelism exchange (Gather, Distribute or Repartition Streams): the same shape
-    /// <c>PlanAnalyzer.IsExchangeOperator</c> tests when rule 35 skips exchanges (#4690), whose timings are
-    /// time spent waiting on the operators around them rather than work of their own.
+    /// True for a parallelism exchange (Gather, Distribute or Repartition Streams), the shape
+    /// <c>PlanAnalyzer.IsExchangeOperator</c> tests when rule 35 skips exchanges (#4690).
     /// </summary>
     private static bool IsExchange(PlanNode node) =>
         node.PhysicalOp == "Parallelism"
