@@ -16,29 +16,19 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-table and per-index size, usage, and locking statistics (growth trending, unused-index
-/// detection, contention analysis). Extracted verbatim from Lite's
-/// RemoteCollectorService.IndexObjectStats.cs. All three DMVs are database-scoped, so collection
-/// runs ONE COMMAND PER DATABASE: on-prem enumerates accessible online databases then sends the
-/// staged body through [db].sys.sp_executesql (quote-doubled); Azure SQL DB connects per database
-/// (RunsPerDatabase). Within each database the three DMVs stage into #temps with single scans
-/// then join — the sp_IndexCleanup technique that fixed the #1135 monolithic-join timeouts —
-/// under a dedicated 300 s per-database budget (CommandTimeoutSecondsOverride; the enumeration
-/// keeps the default). sqlserver_start_time flags restart-class counter resets for the read layer, and
+/// Per-table and per-index size, usage, and locking statistics (growth trending, unused-index detection, contention
+/// analysis). All three DMVs are database-scoped, so collection runs one command per database: on-prem enumerates
+/// accessible online databases and sends the staged body through [db].sys.sp_executesql (quote-doubled), and Azure SQL
+/// DB connects per database (RunsPerDatabase). Each database stages the three DMVs into #temps with single scans, then
+/// joins them (the sp_IndexCleanup technique that fixed the #1135 monolithic-join timeouts) under a 300 s
+/// per-database budget (CommandTimeoutSecondsOverride). sqlserver_start_time flags restart-class counter resets, and
 /// answering_server_name (#8784, the answering instance's @@SERVERNAME) flags a change of node behind a listener.
 ///
-/// <para>Also captures the per-index DEFINITION metadata that monitor-side UNUSED/DUPLICATE index
-/// analysis needs (FinOps Index Analysis, Stage 1): the ordered KEY column list (with sort
-/// direction), the INCLUDE column set, the filter predicate, the uniqueness/constraint/PK/FK and
-/// table-vs-indexed-view discriminators, disabled state, and the reconstruct-a-CREATE options
-/// (compression, sequential key, fill factor, padding, lock granularity). key_columns/included_columns
-/// use sp_IndexCleanup's
-/// exact delimited STUFF/FOR XML representation so a Stage-2 analyzer's string-comparison dedupe
-/// (Exact/Reverse Duplicate, Equal-Except-Filter, Key Subset/Superset) ports cleanly, and the FK
-/// flags reproduce its "never drop an FK-supporting or FK-referenced index" protection. These come
-/// from sys.indexes/sys.index_columns/sys.columns/sys.foreign_key_columns/sys.partitions — catalog
-/// views present on every platform incl. Azure SQL DB — so they share the collector's existing
-/// per-database execution unchanged.</para>
+/// <para>It also captures the per-index definition metadata that unused and duplicate index analysis needs: key and
+/// include columns, filter, uniqueness, constraint, PK and FK flags, disabled state and the CREATE options.
+/// key_columns and included_columns use sp_IndexCleanup's delimited STUFF/FOR XML form so a string-comparison dedupe
+/// ports cleanly, and the FK flags keep its "never drop an FK-supporting or FK-referenced index" protection. The
+/// catalog views exist on every platform including Azure SQL DB.</para>
 /// </summary>
 public sealed class IndexObjectStatsCollector : CollectorDefinitionBase<IndexObjectStatsCollector.Row>
 {
@@ -110,32 +100,28 @@ public sealed class IndexObjectStatsCollector : CollectorDefinitionBase<IndexObj
         public bool? IsIndexedView { get; set; }
 
         /// <summary>
-        /// The <c>@@SERVERNAME</c> of the instance that answered (#8784). Through an availability group listener with read-only routing the
-        /// node behind one registration can change between collections, and usage counters are per instance, so a reader that subtracts one
-        /// snapshot from the next has to know when the two came from different instances. NULL on a row stored before this column existed.
+        /// The <c>@@SERVERNAME</c> of the instance that answered (#8784). Through an availability group listener with
+        /// read-only routing the node behind one registration can change between collections, and usage counters are per
+        /// instance, so a reader subtracting one snapshot from the next must know when two instances answered.
         /// </summary>
         public string? AnsweringServerName { get; set; }
 
         /// <summary>
-        /// A memory-optimized table (#8784). <c>sys.dm_db_index_usage_stats</c> holds no rows for one, so its usage counters here are always
-        /// zero and say nothing about whether it is used: a reader has to know not to call it unused. NULL on a row stored before this
-        /// column existed, on an indexed view, and on a version that has no In-Memory OLTP.
+        /// A memory-optimized table (#8784). <c>sys.dm_db_index_usage_stats</c> holds no rows for one, so its usage counters
+        /// are always zero and a reader must not call it unused. NULL on an indexed view and on a version with no In-Memory OLTP.
         /// </summary>
         public bool? IsMemoryOptimized { get; set; }
     }
 
     /// <summary>
-    /// The per-database staged body — the ordinals of its final SELECT are the read contract.
-    /// <paramref name="supportsOptimizeForSequentialKey"/> gates the SQL 2019+/Azure-only
-    /// optimize_for_sequential_key column: a typed NULL is emitted on older engines, where the
-    /// column does not exist and referencing it would fail the whole batch (mirrors
-    /// sp_IndexCleanup's @supports_optimize_for_sequential_key gate). Everything else is
-    /// engine-version-invariant.
+    /// The per-database staged body. The ordinals of its final SELECT are the read contract.
+    /// <paramref name="supportsOptimizeForSequentialKey"/> gates the SQL 2019+/Azure-only optimize_for_sequential_key
+    /// column: older engines get a typed NULL, since referencing a missing column fails the whole batch.
     ///
-    /// <para><paramref name="supportsMemoryOptimizedColumn"/> gates <c>sys.tables.is_memory_optimized</c> the same way (SQL Server 2014+, Azure
-    /// SQL DB, Managed Instance): below it the flag is a typed 0 (#9526). The body sets a 5 s <c>LOCK_TIMEOUT</c> so a DDL holding a
-    /// schema modification lock on one user object makes the database yield (error 1222, a <see cref="YieldsOnLockTimeout"/> yield) instead
-    /// of waiting for the DDL to commit.</para>
+    /// <para><paramref name="supportsMemoryOptimizedColumn"/> gates <c>sys.tables.is_memory_optimized</c> the same way
+    /// (SQL Server 2014+, Azure SQL DB, Managed Instance), with a typed 0 below it (#9526). The body sets a 5 s
+    /// <c>LOCK_TIMEOUT</c> so a DDL holding a schema modification lock on one user object makes the database yield
+    /// (error 1222, a <see cref="YieldsOnLockTimeout"/> yield) instead of waiting.</para>
     /// </summary>
     internal static string BuildPerDatabaseStatsBody(bool supportsOptimizeForSequentialKey, bool supportsMemoryOptimizedColumn = true)
     {
@@ -498,10 +484,8 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// optimize_for_sequential_key exists only on SQL Server 2019+ (major >= 15), Azure SQL DB, and
-    /// Azure SQL Managed Instance (mirrors sp_IndexCleanup's engine-edition/version gate). Unknown
-    /// version (0) fails safe to unsupported — a typed NULL is emitted rather than risk a hard bind
-    /// error against a column that may not exist on the target.
+    /// optimize_for_sequential_key exists only on SQL Server 2019+ (major >= 15), Azure SQL DB and Azure SQL Managed
+    /// Instance. An unknown version (0) is unsupported, so a typed NULL is emitted and no bind error can occur.
     /// </summary>
     private static bool SupportsOptimizeForSequentialKey(CollectorTargetInfo target) =>
         target.IsAzureSqlDb
@@ -509,9 +493,9 @@ OPTION(RECOMPILE);";
         || target.SqlMajorVersion >= 15;
 
     /// <summary>
-    /// <c>sys.tables.is_memory_optimized</c> and <c>sys.sql_modules.uses_native_compilation</c> exist from SQL Server 2014 (major 12), and on
-    /// Azure SQL DB and Managed Instance (#9526). Unknown version (0) fails safe to unsupported: a typed 0 is emitted rather than a column
-    /// that may not bind. Shared with <see cref="ObjectInventoryCollector"/>.
+    /// <c>sys.tables.is_memory_optimized</c> and <c>sys.sql_modules.uses_native_compilation</c> exist from SQL Server 2014
+    /// (major 12) and on Azure SQL DB and Managed Instance (#9526). An unknown version (0) is unsupported, so a typed 0 is
+    /// emitted. Shared with <see cref="ObjectInventoryCollector"/>.
     /// </summary>
     internal static bool SupportsInMemoryOltpColumns(CollectorTargetInfo target) =>
         target.IsAzureSqlDb
