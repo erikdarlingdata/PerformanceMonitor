@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// #5988 part B: "Resource use by tag" for one server or all servers, the twin of Lite's <c>QueryTagUsageWindow</c>. One table per section (plan cache,
-/// Query Store, procedures, blocking reports, blocking snapshots, deadlocks), never added together. Read-only: the figures come from
+/// Query Store, procedures, blocking reports, blocking snapshots, deadlocks, and PostgreSQL session samples for a PostgreSQL target), never added together. Read-only: the figures come from
 /// <see cref="ViewerDataService.GetQueryTagRollupDataAsync"/>, shaped by <see cref="QueryTagUsageView"/>.
 /// </summary>
 public sealed class QueryTagUsageWindow : Window
@@ -103,7 +103,8 @@ public sealed class QueryTagUsageWindow : Window
                them). Only a server the read found no rows for is asked the engine question: a PostgreSQL server has none of these sources, so it
                reads not_collected with the engine reason. If every server in scope is such a server, the reason is the whole answer. */
             var notCollected = QueryTagUsageView.NotCollectedReasons(servers, data);
-            if (notCollected.Count == scope.Count)
+            /* #12363: a PostgreSQL target reads not_collected in the six SQL Server sections, but it has its own PostgreSQL table, so a scope that holds one is not answered by the engine reason alone. */
+            if (notCollected.Count == scope.Count && !scope.Any(s => data.PgServerIds?.Contains(s.Id) == true))
             {
                 _message.Text = notCollected[scope[0].Id];
                 _tables.Children.Clear();

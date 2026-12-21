@@ -39,6 +39,11 @@ export const SECTIONS = [
   { name: "deadlocks", title: "Deadlocks" },
 ];
 
+/** #12363: the PostgreSQL section of the read. Its figures are counts of stored session samples, never CPU or time, so it is its own table under
+    its own heading and the page adds it to no other section. It is in the read only when the scope holds a PostgreSQL target. */
+export const PG_SECTION = { name: "pg_active_sessions", title: "PostgreSQL" };
+export const PG_NOTE = "Counts of session samples in the window, not CPU or time.";
+
 export const DEADLOCK_NOTE = "One deadlock counts once for each tag among its processes, so the deadlock rows do not add up to the total.";
 
 /** #8083: the whole page when the store defines no query tag. The link opens Manage Query Tags, which creates one. */
@@ -76,6 +81,8 @@ const MEASURE_LABELS = {
   caused_snapshots: "Caused snapshots",
   deadlocks: "Deadlocks",
   processes: "Processes",
+  active_session_samples: "Sampled active sessions",
+  waiting_session_samples: "Of which waiting",
 };
 
 /** The page's state, kept across the 60 s rebuild. `tag` is the tag id (as text) the page is opened on, or "" for every tag. */
@@ -182,6 +189,7 @@ export function sourceText(source) {
   if (/^collect\.query_store_hash_hourly \+ /.test(s)) return "hourly Query Store table, raw intervals for the edges";
   if (s === "collect.query_store_interval_wide") return "Query Store intervals";
   if (s.endsWith("_io_hourly (hourly rollup)")) return "hourly rollup";
+  if (s === "collect.pg_session_states") return "stored session samples";
   if (s === "collect.query_stats" || s === "collect.procedure_stats") return "raw collections";
   return plainText(s.replace(/collect\./g, "").replace(/_/g, " "));
 }
@@ -250,6 +258,10 @@ export function sectionCard(section, block, onTag, range = "this time range", se
     return el("div", { class: "panel", "data-section": section.name }, parts);
   }
   if (section.name === "deadlocks") parts.push(el("div", { class: "muted", text: DEADLOCK_NOTE }));
+  const pg = section.name === PG_SECTION.name;
+  if (pg) parts.push(el("div", { class: "muted", text: PG_NOTE }));
+  /* #12363: the PostgreSQL section's own sentence says why it is empty ("No active session samples in the window."). */
+  const emptyText = (b) => (pg && b.message ? plainText(b.message) : "None in " + range + ".");
   /* #6794: an hourly-rollup section says which edges the hour buckets moved (the note names the materialization ceiling). */
   const edges = edgesText(block);
   /* #6865: the fleet read leaves out the hours that wait for the hourly builder, so the section is the newest span that needs none of them. */
@@ -257,11 +269,13 @@ export function sectionCard(section, block, onTag, range = "this time range", se
   if (edges) parts.push(el("div", { class: "muted", text: edges }));
   else if (block.tier === "hourly" && block.window_end && parseUtc(block.window_end)) parts.push(el("div", { class: "muted", text: "Read from the hourly rollup up to " + localTime(block.window_end) + "." }));
   if (isEmptyBlock(block) && !Array.isArray(block.servers)) {
-    parts.push(emptyStrip("None in " + range + "."));
+    parts.push(emptyStrip(emptyText(block)));
     return el("div", { class: "panel", "data-section": section.name }, parts);
   }
   const note = statusLine(block);
   if (note) parts.push(note);
+  /* #12363: an unavailable PostgreSQL section is its sentence alone, with no table of zeros and no per-server repeat of it. */
+  if (pg && block.status === "unavailable") return el("div", { class: "panel", "data-section": section.name }, parts);
   if (isNotCollectedBlock(block) && !Array.isArray(block.servers)) return el("div", { class: "panel", "data-section": section.name }, parts);
   if (Array.isArray(block.servers)) {
     /* #7402: the sections run in the sidebar's order (favourites first, then the display name), through the one shared helper, not the connection key's order. */
@@ -271,7 +285,7 @@ export function sectionCard(section, block, onTag, range = "this time range", se
       /* #6157: the heading is the display name of the server; the read names it by its connection key. */
       parts.push(el("h4", { text: displayNameFor(servers, s.server) }));
       if (isEmptyBlock(s)) {
-        parts.push(emptyStrip("None in " + range + "."));
+        parts.push(emptyStrip(emptyText(s)));
         continue;
       }
       const sn = statusLine(s);
@@ -292,6 +306,24 @@ export function sectionCard(section, block, onTag, range = "this time range", se
     parts.push(untaggedOnly(block) ? untaggedLine(block) : sectionTable(block, onTag));
   }
   return el("div", { class: "panel", "data-section": section.name }, parts);
+}
+
+/**
+ * #12363: the page's section cards for one read. A SQL Server only read draws the six SQL Server sections as before. A read that holds the
+ * PostgreSQL section draws it last, in its own table and unit, and leaves out a SQL Server section the read did not send (a PostgreSQL only
+ * scope sends none, so six "the read sent no section" lines would only be noise).
+ */
+export function sectionCards(sections, onTag, range, servers) {
+  const find = (name) => sections.find((b) => b && b.section === name) || null;
+  const pgBlock = find(PG_SECTION.name);
+  const cards = [];
+  for (const s of SECTIONS) {
+    const block = find(s.name);
+    if (!block && pgBlock) continue;
+    cards.push(sectionCard(s, block, onTag, range, servers));
+  }
+  if (pgBlock) cards.push(sectionCard(PG_SECTION, pgBlock, onTag, range, servers));
+  return cards;
 }
 
 function currentWindow() {
@@ -413,7 +445,7 @@ export function renderQueryTagUsage(main) {
     const sections = Array.isArray(data.sections) ? data.sections : [];
     const range = rangeText(w.hours);
     if (res.kind === "empty" && sections.length === 0) return mount(body, [kept, emptyStrip("None in " + range + ".")]);
-    const cards = SECTIONS.map((s) => sectionCard(s, sections.find((b) => b && b.section === s.name) || null, openTag, range, knownServers));
+    const cards = sectionCards(sections, openTag, range, knownServers);
     mount(body, [
       kept,
       noticeStrip("Each section counts from its own source, so sections are not added together: the plan cache and Query Store count the same executions, and procedures overlap both."),
