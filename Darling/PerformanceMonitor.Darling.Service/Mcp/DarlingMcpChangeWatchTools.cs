@@ -26,10 +26,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6234: <c>get_change_watches</c>, the read of the change watch windows a recorded change opens. It lists a server's watches, open and
-/// closed, newest first, over <see cref="ChangeWatchStore.ListAsync"/>: the changes each watch names, the measures its evaluation read
-/// (the three windows' numbers and whether each moved), and its result (<c>flat</c>, <c>request_opened</c>, <c>moved_no_request</c>,
-/// <c>moved_agent_change</c> or <c>no_data</c>, with the request id when one opened; a watch that failed repeatedly has state and result <c>failed</c>). A read of the monitoring store only; the investigation agent may call it.
+/// #6234: <c>get_change_watches</c>, the change watch windows a recorded change opens, newest first, over <see cref="ChangeWatchStore.ListAsync"/>.
+/// Reads the monitoring store only. The investigation agent may call it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpChangeWatchTools
@@ -105,9 +103,8 @@ public sealed class DarlingMcpChangeWatchTools
         GetChangeWatches(postgres, server_name, state, limit, watch_id, McpResponseBudget.DefaultBytes, cancellationToken, applied_offset);
 
     /// <summary>
-    /// #8901: the read behind <c>get_change_watches</c>. Under a <paramref name="responseByteBudget"/> the answer is held to it (see
-    /// <see cref="FitToBudget"/>). The web route names no budget and keeps the whole answer, as the other web reads do: the viewer must not be
-    /// shrunk by the MCP cut.
+    /// #8901: the read behind <c>get_change_watches</c>. A <paramref name="responseByteBudget"/> holds the answer to it (see
+    /// <see cref="FitToBudget"/>). The web route names none, so the viewer is not shrunk by the MCP cut.
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "#10536: appliedOffset follows the token so the callers that pass the token by position keep binding.")]
@@ -219,8 +216,7 @@ public sealed class DarlingMcpChangeWatchTools
 
     /// <summary>
     /// One watch as the answer writes it. #11216: each instant goes through <see cref="McpHelpers.FormatUtcInstant(DateTime)"/> so it ends in Z
-    /// whatever the DateTime's kind, as the other MCP instants do. The store stamps Utc on a read, and a row built any other way (Unspecified)
-    /// answers the same text.
+    /// whatever the DateTime's kind.
     /// </summary>
     internal static object WatchEntry(ChangeWatchRow w)
     {
@@ -260,10 +256,8 @@ public sealed class DarlingMcpChangeWatchTools
     private const string WatchesCutRemedy = "Pass watch_id to read one watch in full, or state to list only the watches in one state.";
 
     /// <summary>
-    /// #8901: holds the answer to <paramref name="budgetBytes"/> by the rule the #8568 reads use. Whole watches are kept newest first and the
-    /// rest are left off (<c>budget_truncated</c>, <c>budget_note</c>, and <c>watch_count</c> rewritten to the watches kept). When the newest watch
-    /// is over the budget by itself, it is the only one kept and its <c>changes</c> are cut to the newest that fit: the watch says
-    /// <c>changes_left_out</c>, and the note says how many. A watch's changes are stored oldest first, so the newest are the last ones.
+    /// #8901: holds the answer to <paramref name="budgetBytes"/> by the rule the #8568 reads use. Whole watches are kept newest first. When the
+    /// newest alone is over the budget, its <c>changes</c> are cut to the newest that fit (stored oldest first, so the last ones).
     /// </summary>
     internal static string FitToBudget(JsonObject payload, int budgetBytes)
     {
