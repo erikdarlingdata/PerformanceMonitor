@@ -328,6 +328,83 @@ public sealed class QueryStoreTopMcpLiveTests
         await AssertRawEqualsTableAsync(connection, WindowStart, clampedStart, null, null, ct);
     }
 
+    /// <summary>
+    /// #1907 / #12489: two snapshots of one interval stored with the SAME <c>collection_time</c> are what the raw read's
+    /// <c>ORDER BY collection_time DESC, execution_count DESC</c> tie-break resolves, to the one carrying the larger count. Without
+    /// it the survivor is whichever row the engine emits first. Two identities, the lower count written first for one and last for
+    /// the other, so a read that keeps either the first or the last row written fails one of them.
+    /// </summary>
+    [Fact]
+    public async Task TheRawRead_KeepsTheHigherExecutionCountSnapshot_WhenTwoSnapshotsShareACollectionTime()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #1907 tie-break live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenMigratedAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+        var interval = WindowStart.AddDays(1).AddHours(2);
+        var collectedAt = interval.AddMinutes(10);
+        await SeedTieSnapshotAsync(runner, queryId: 71, executionCount: 10, interval, collectedAt, ct);
+        await SeedTieSnapshotAsync(runner, queryId: 71, executionCount: 40, interval, collectedAt, ct);
+        await SeedTieSnapshotAsync(runner, queryId: 72, executionCount: 40, interval, collectedAt, ct);
+        await SeedTieSnapshotAsync(runner, queryId: 72, executionCount: 10, interval, collectedAt, ct);
+
+        Assert.Equal(4, await ScalarLongAsync(connection, "SELECT COUNT(*) FROM collect.query_store_stats", ct));
+        Assert.Equal(1, await ScalarLongAsync(connection, "SELECT COUNT(DISTINCT collection_time) FROM collect.query_store_stats", ct));
+
+        var keys = await RawTopKeysAsync(connection, WindowStart, WindowEnd, null, null, ct);
+
+        Assert.Equal(
+            new List<(string, long, long, string, string?, long)> { ("qsTie", 71, 711, "Regular", null, 40), ("qsTie", 72, 721, "Regular", null, 40) },
+            keys.OrderBy(k => k.QueryId).ToList());
+    }
+
+    private static async Task SeedTieSnapshotAsync(
+        DarlingCollectorRunner runner, long queryId, long executionCount, DateTime interval, DateTime collectedAt, CancellationToken ct)
+    {
+        var context = new CollectorContext
+        {
+            ServerId = ServerId,
+            ServerName = "qsiw-grid-host",
+            CollectionTime = collectedAt,
+            Deltas = new CollectorDeltaCalculator(),
+        };
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "qsiw-grid", Host = "qsiw-grid-host" },
+            ConnectionString = "Server=qsiw-grid-host",
+            Target = new CollectorTargetInfo { SqlMajorVersion = 16 },
+            StorageName = "qsiw-grid-host",
+            ServerId = ServerId,
+            EngineEdition = 3,
+        };
+
+        var row = new QueryStoreCollector.Row
+        {
+            DatabaseName = "qsTie",
+            QueryId = queryId,
+            PlanId = queryId * 10 + 1,
+            ExecutionTypeDesc = "Regular",
+            FirstExecutionTime = interval,
+            LastExecutionTime = interval.AddMinutes(9),
+            QueryHash = "0x" + queryId.ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            QueryPlanHash = "0x" + (queryId * 10 + 1).ToString("X8", System.Globalization.CultureInfo.InvariantCulture),
+            ExecutionCount = executionCount,
+            AvgCpuTimeUs = 100,
+            AvgDurationUs = 200,
+            IsForcedPlan = false,
+            ForceFailureCount = 0,
+            RuntimeStatsIntervalId = 700,
+            IntervalStartTimeUtc = interval,
+        };
+
+        await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, new List<QueryStoreCollector.Row> { row }, server, collectedAt, context, ct);
+    }
+
     private const string ChunkFloorSql = @"
 SELECT MIN(range_start) AT TIME ZONE 'UTC'
 FROM timescaledb_information.chunks
