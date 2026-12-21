@@ -14,72 +14,42 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis.Baselines;
 
 /// <summary>
-/// The monitored target's clock over ONE baseline window, reduced to the three numbers the bucket SQL can
-/// key on without a time-zone database of its own (#3653 item 12, Q6): the single offset transition inside
-/// the window (or the window's end when there is none), and the UTC offset in force before and after it.
+/// The monitored target's clock over ONE baseline window, reduced to three numbers the bucket SQL can key on without a time-zone database of its own
+/// (#3653 item 12): the single offset transition inside the window (or the window's end when there is none), and the UTC offset before and after it.
 ///
-/// <para><b>The defect this exists for.</b> Both SKUs stamp <c>collection_time</c> with the service host's
-/// <c>DateTime.UtcNow</c> and the hour-of-week baseline keyed on it — <c>EXTRACT(HOUR FROM collection_time)</c>,
-/// <c>EXTRACT(DOW FROM collection_time)</c>. A store's "Tuesday 22h" bucket was therefore Tuesday 17:00 for a
-/// target at UTC−5 in winter and Tuesday 18:00 for the SAME target in summer: the bucket pooled two different
-/// local hours, and the operator reading the finding's <c>baseline_bucket</c> ("Tue 22:00") saw a time nobody on
-/// that server keeps. Erik's ruling: hour-of-week buckets key on the target's LOCAL clock; the UTC smear IS the
-/// DST defect. The clock lives in <c>server_properties.utc_offset_minutes</c> (the offset in force at the
-/// snapshot) and <c>server_properties.time_zone_id</c> (V134 — <c>CURRENT_TIMEZONE_ID()</c>, a Windows zone id such
-/// as "Eastern Standard Time", NULL on a pre-2022 engine).</para>
+/// <para>Hour-of-week baselines key on the target's LOCAL clock. Keying on UTC pooled two different local hours across a DST change, so a "Tue 22:00"
+/// bucket was a time nobody on that server keeps. The clock comes from <c>server_properties.utc_offset_minutes</c> and <c>time_zone_id</c> (V134,
+/// a Windows zone id, NULL on a pre-2022 engine).</para>
 ///
-/// <para><b>Why three numbers and not <c>AT TIME ZONE</c>.</b> Every row's <c>collection_time</c> is naive UTC, so
-/// the conversion is exact row by row — but doing it with a zone NAME in SQL would need the Windows-id → IANA
-/// mapping bound as text, PostgreSQL's own tz database for the Darling store and DuckDB's ICU extension for Lite,
-/// and a SECOND statement shape for the offset-only fallback. A real zone changes offset at most ONCE in any
-/// 30-day window (DST pairs are six months apart; the closest pair in the current tz database is a Ramadan
-/// suspension ~35 days wide), so the whole zone, over this window, IS a step function with one step:
-/// <c>collection_time + (CASE WHEN collection_time &lt; transition THEN before ELSE after END) * INTERVAL '1' MINUTE</c>.
-/// That is engine-agnostic arithmetic (<see cref="LocalCollectionTimeSql"/> runs byte-identical on PostgreSQL and
-/// DuckDB — the same <c>integer * INTERVAL '1' MINUTE</c> idiom the finding stores' recurrence read already
-/// shares), it is exact by construction, and the C# lookup (<see cref="LocalClockWindow.LocalKey"/>) uses the SAME
-/// three numbers, so the key the SQL wrote and the key the provider looks up cannot disagree. The step function
-/// also degrades honestly: no transition in the window, or a NULL zone id with only the offset, binds
-/// <c>before == after</c>; no <c>server_properties</c> row at all (a PostgreSQL target today) binds 0/0, which is
-/// exactly the UTC keying the store had before this file existed.</para>
+/// <para>Three numbers and not <c>AT TIME ZONE</c>: a zone name in SQL would need the Windows-to-IANA mapping bound as text, a different tz database per engine
+/// and a second statement shape for the offset-only fallback. A zone changes offset at most once in a 30-day window, so over this window it IS a step
+/// function: <c>collection_time + (CASE WHEN collection_time &lt; transition THEN before ELSE after END) * INTERVAL '1' MINUTE</c>. That runs byte-identical on
+/// PostgreSQL and DuckDB, and <see cref="LocalClockWindow.LocalKey"/> uses the same three numbers, so the key the SQL wrote and the key the provider looks up
+/// cannot disagree. No transition, or an offset-only fallback, binds <c>before == after</c>. No <c>server_properties</c> row binds 0/0, which is UTC keying.</para>
 ///
-/// <para><b>Nothing keyed is stored, so nothing re-buckets by migration.</b> Every baseline supply carries
-/// per-collection rows with their own <c>collection_time</c>; the hour×dow key exists only in the query text and
-/// in the providers' 1-hour cache. Existing baselines therefore "re-bucket once" automatically — the first compute
-/// after the cache expires keys on local time. That is also why the aggregates did not need a rung.</para>
+/// <para>Nothing keyed is stored: the hour and day-of-week key exists only in the query text and the providers' 1-hour cache, so no migration re-buckets.</para>
 ///
-/// <para><b>Where it lives.</b> The shared assembly, beside <see cref="BaselineMath"/> and
-/// <see cref="BaselineBucket"/>, for the same reason they do: both providers (Lite <c>BaselineProvider</c>,
-/// Darling <c>PgBaselineProvider</c>) call this ONE resolver and embed this ONE SQL expression, so the SKUs cannot
-/// drift on how a row's time becomes a bucket. Pure math with no store dependency: the providers read the two
-/// columns and hand them in; this file never opens a connection.</para>
+/// <para>Shared by Lite <c>BaselineProvider</c> and Darling <c>PgBaselineProvider</c> so the two cannot drift on how a row's time becomes a bucket.
+/// Pure math with no store dependency.</para>
 /// </summary>
 public sealed class BaselineLocalClock
 {
     /// <summary>
-    /// The bucket key's time source, for BOTH SQL dialects: <c>collection_time</c> shifted to the target's local
-    /// clock by the piecewise offset. Bound parameters, after the providers' <c>$1 server_id, $2 window start,
-    /// $3 analysis time</c>: <c>$4</c> the transition instant (naive UTC; the window end when there is none),
-    /// <c>$5</c> the offset in minutes before it, <c>$6</c> the offset after it. Parenthesized so it can be
-    /// cast (<c>…::DATE</c>) and EXTRACTed from without further bracketing.
+    /// The bucket key's time source for BOTH SQL dialects: <c>collection_time</c> shifted to the target's local clock by the piecewise offset. Bound parameters after
+    /// the providers' <c>$1 server_id, $2 window start, $3 analysis time</c>: <c>$4</c> the transition instant (naive UTC, the window end when there is none),
+    /// <c>$5</c> the offset in minutes before it, <c>$6</c> the offset after it. Parenthesized so it can be cast and EXTRACTed from.
     ///
-    /// <para>The shared <c>RobustTierScaffold</c> in each provider extracts hour, dow and date from this, so every
-    /// arm that ends in <c>clean(collection_time, v)</c> keys locally with no edit of its own; an arm with its own
-    /// <c>EXTRACT</c> (the two event-family arms) must extract from THIS and not from bare <c>collection_time</c>.
-    /// Neither engine enforces that: measured on PostgreSQL 17 through Npgsql and on DuckDB 1.5.5, a statement that
-    /// references only <c>$1..$3</c> while six parameters are bound executes without complaint — an arm that
-    /// bypassed the scaffold would key on UTC SILENTLY. The census tests in both test projects are the
-    /// enforcement.</para>
+    /// <para>The shared <c>RobustTierScaffold</c> in each provider extracts hour, dow and date from this. An arm with its own <c>EXTRACT</c> (the two event-family arms)
+    /// must extract from THIS and not from bare <c>collection_time</c>. Neither engine enforces that: a statement that references only <c>$1..$3</c> while six
+    /// parameters are bound runs without complaint and would key on UTC silently. The census tests in both test projects are the enforcement.</para>
     /// </summary>
     public const string LocalCollectionTimeSql =
         "(collection_time + (CASE WHEN collection_time" + OffsetStepSql;
 
     /// <summary>
-    /// The same expression over <c>analysis_time</c> (#4737), for the finding stores' prior-weeks read: the
-    /// persisted <c>analysis_time</c> is naive UTC like <c>collection_time</c>, and a recurrence slot on the target's
-    /// clock needs the offset in force AT EACH ROW, not one offset for the whole 21-day read. Binds <c>$4</c>,
-    /// <c>$5</c>, <c>$6</c> exactly as <see cref="LocalCollectionTimeSql"/> does. The two are built from one
-    /// <see cref="OffsetStepSql"/> so the step cannot drift between them.
+    /// The same expression over <c>analysis_time</c> (#4737) for the finding stores' prior-weeks read: a recurrence slot on the target's clock needs the offset in
+    /// force AT EACH ROW, not one offset for the whole 21-day read. Binds <c>$4</c>, <c>$5</c>, <c>$6</c> as <see cref="LocalCollectionTimeSql"/> does, and is built
+    /// from the same <see cref="OffsetStepSql"/> so the step cannot drift.
     /// </summary>
     public const string LocalAnalysisTimeSql =
         "(analysis_time + (CASE WHEN analysis_time" + OffsetStepSql;
@@ -89,9 +59,8 @@ public sealed class BaselineLocalClock
         " < $4 THEN $5 ELSE $6 END) * INTERVAL '1' MINUTE)";
 
     /// <summary>
-    /// The transition search's step. A zone's offset is sampled at this grain across the window and every change
-    /// is then bisected to the second, so a transition is found wherever it falls; only two transitions inside
-    /// the SAME hour could hide from it, and no zone has ever had that.
+    /// The transition search's step. The offset is sampled at this grain across the window and every change is bisected to the second, so only two transitions
+    /// inside the same hour could hide from it.
     /// </summary>
     private static readonly TimeSpan ScanStep = TimeSpan.FromHours(1);
 
@@ -99,9 +68,8 @@ public sealed class BaselineLocalClock
     private readonly ConcurrentDictionary<string, bool> _noted = new(StringComparer.Ordinal);
 
     /// <param name="log">
-    /// Where the ONCE-per-process notes go (Information — a configuration statement about this host, not an
-    /// event): the zone id the store holds cannot be resolved here, or a window held more than one transition.
-    /// Null discards them; the providers pass their own sink (Darling <c>ILogger</c>, Lite <c>AppLogger</c>).
+    /// Where the once-per-process notes go (Information): the stored zone id cannot be resolved here, or a window held more than one transition.
+    /// Null discards them.
     /// </param>
     public BaselineLocalClock(Action<string>? log = null)
     {
@@ -109,21 +77,15 @@ public sealed class BaselineLocalClock
     }
 
     /// <summary>
-    /// The target's clock over <c>[windowStartUtc, windowEndUtc)</c>, from the two <c>server_properties</c>
-    /// columns as the provider read them (newest row with an offset).
+    /// The target's clock over <c>[windowStartUtc, windowEndUtc)</c>, from the two <c>server_properties</c> columns as the provider read them (newest row with an offset).
     ///
-    /// <para>Preference order, and why: the zone id when present and resolvable on this host — it is the only
-    /// input that knows WHEN the offset changed inside the window, which is the whole of the DST fix; else the
-    /// stored offset as a fixed shift for the whole window (correct on every day of the window but the ones
-    /// across a transition from the snapshot's side, and the note says so once); else UTC, which is what every
-    /// bucket was before. A resolvable id whose offset at the window end disagrees with the stored offset is
-    /// still the zone's answer — the snapshot could be from the other side of the transition.</para>
+    /// <para>Preference order: the zone id when present and resolvable on this host, because only it knows WHEN the offset changed inside the window. Else the stored
+    /// offset as a fixed shift for the whole window (the note says once that the days across a transition are off). Else UTC, the keying before this file existed.
+    /// A resolvable id whose offset at the window end disagrees with the stored offset is still the zone's answer, since the snapshot could be from the other side of the transition.</para>
     /// </summary>
     /// <param name="timeZoneId">
-    /// <c>server_properties.time_zone_id</c>: a Windows zone id ("Eastern Standard Time") on a 2022+ engine, NULL
-    /// before. Resolved with <see cref="TimeZoneInfo.FindSystemTimeZoneById"/>, which accepts Windows ids on
-    /// Linux and macOS as well as Windows when ICU is present — the Darling service image (Debian aspnet) has it;
-    /// an invariant-globalization host does not, and lands on the offset fallback with the note.
+    /// <c>server_properties.time_zone_id</c>: a Windows zone id on a 2022+ engine, NULL before. <see cref="TimeZoneInfo.FindSystemTimeZoneById"/> accepts Windows ids on
+    /// Linux and macOS when ICU is present. An invariant-globalization host lands on the offset fallback with the note.
     /// </param>
     /// <param name="utcOffsetMinutes"><c>server_properties.utc_offset_minutes</c>: the offset in force at the snapshot.</param>
     /// <param name="windowStartUtc">The baseline window's inclusive start (<c>$2</c>), naive UTC.</param>
@@ -153,11 +115,9 @@ public sealed class BaselineLocalClock
     }
 
     /// <summary>
-    /// The zone's offset step inside the window. Samples the offset hourly from start to end, bisects every
-    /// change to the second, and returns the ONE step the SQL can express. More than one step in a window is a
-    /// zone the tz database says does not exist today; if it ever does, the NEWEST step is kept — the analysis
-    /// time's own segment and the freshest history stay exact, the rows before the earlier step are off by that
-    /// earlier shift — and the note says so once rather than pooling silently.
+    /// The zone's offset step inside the window: samples the offset hourly, bisects every change to the second, and returns the ONE step the SQL can express.
+    /// More than one step is a zone the tz database says does not exist today. If it ever does, the NEWEST step is kept (the analysis time's own segment stays exact)
+    /// and the note says so once rather than pooling silently.
     /// </summary>
     private LocalClockWindow FromZone(TimeZoneInfo zone, string timeZoneId, DateTime windowStartUtc, DateTime windowEndUtc)
     {
@@ -203,10 +163,8 @@ public sealed class BaselineLocalClock
     }
 
     /// <summary>
-    /// Bisects <c>(before, after]</c> — <paramref name="before"/> still has the old offset, <paramref name="after"/>
-    /// already has <paramref name="newOffset"/> — down to one second and returns the first instant with the new
-    /// offset. Consistent with the SQL's <c>collection_time &lt; $4 THEN before</c>: a row stamped exactly at the
-    /// transition is on the new side, as <see cref="TimeZoneInfo.GetUtcOffset(DateTime)"/> also says it is.
+    /// Bisects <c>(before, after]</c> down to one second and returns the first instant with <paramref name="newOffset"/>. Consistent with the SQL's
+    /// <c>collection_time &lt; $4 THEN before</c>: a row stamped exactly at the transition is on the new side, as <see cref="TimeZoneInfo.GetUtcOffset(DateTime)"/> says.
     /// </summary>
     private static DateTime FirstInstantWithOffset(TimeZoneInfo zone, DateTime before, DateTime after, int newOffset)
     {
@@ -271,10 +229,9 @@ public sealed class BaselineLocalClock
 }
 
 /// <summary>
-/// One baseline window's clock as the SQL binds it and the lookup reads it: <c>$4</c>, <c>$5</c>, <c>$6</c> of
-/// <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>. <see cref="TransitionAtUtc"/> is naive UTC
-/// (Kind Unspecified, so Npgsql maps it to <c>timestamp</c> like the window bounds). A window with no step
-/// carries the window end as its transition and equal offsets — the CASE then never matters, which is the point.
+/// One baseline window's clock as the SQL binds it (<c>$4</c>, <c>$5</c>, <c>$6</c> of <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>).
+/// <see cref="TransitionAtUtc"/> is naive UTC (Kind Unspecified, so Npgsql maps it to <c>timestamp</c>). A window with no step carries the window end as its
+/// transition and equal offsets.
 /// </summary>
 public sealed record LocalClockWindow(DateTime TransitionAtUtc, int OffsetBeforeMinutes, int OffsetAfterMinutes)
 {
@@ -296,10 +253,8 @@ public sealed record LocalClockWindow(DateTime TransitionAtUtc, int OffsetBefore
         => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).AddMinutes(OffsetMinutesAt(utc));
 
     /// <summary>
-    /// The bucket key for an instant: local hour and local day-of-week (Sunday 0, the <c>EXTRACT(DOW)</c> and
-    /// <see cref="DayOfWeek"/> convention both engines share). The day is the LOCAL date's — Wednesday 03:00 UTC
-    /// at UTC−5 is Tuesday 22h — which is what makes this the same key the scaffold's <c>EXTRACT(DOW FROM …)</c>
-    /// over the shifted time produces.
+    /// The bucket key for an instant: local hour and local day-of-week (Sunday 0, the <c>EXTRACT(DOW)</c> and <see cref="DayOfWeek"/> convention both engines share).
+    /// The day is the LOCAL date's (Wednesday 03:00 UTC at UTC-5 is Tuesday 22h), the same key the scaffold's <c>EXTRACT(DOW FROM ...)</c> over the shifted time produces.
     /// </summary>
     public (int HourOfDay, int DayOfWeek) LocalKey(DateTime utc)
     {
