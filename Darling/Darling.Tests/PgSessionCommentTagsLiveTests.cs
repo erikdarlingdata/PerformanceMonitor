@@ -185,6 +185,13 @@ public sealed class PgSessionCommentTagsLiveTests
             Assert.Equal("comment_postgres_only", refused.RootElement.GetProperty("refusal").GetString());
             using var refusedDry = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(store, null, "comment", "route=/cart*", cart, 100, SqlServer, 168, TimeProvider.System, c.Ct));
             Assert.Equal("comment_postgres_only", refusedDry.RootElement.GetProperty("refusal").GetString());
+
+            /* The collector keeps no per-request trace key, so a rule naming one is refused on create and on a dry run, on a PostgreSQL server too. */
+            using var traceCreate = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.CreateCore(store, "comment", "traceparent=00-*", cart, 10, true, PgServer, "test", c.Ct));
+            Assert.Equal("invalid", traceCreate.RootElement.GetProperty("status").GetString());
+            Assert.Equal("trace_key_not_kept", traceCreate.RootElement.GetProperty("refusal").GetString());
+            using var traceDry = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(store, null, "comment", "TraceState", cart, 100, PgServer, 168, TimeProvider.System, c.Ct));
+            Assert.Equal("trace_key_not_kept", traceDry.RootElement.GetProperty("refusal").GetString());
         });
     }
 

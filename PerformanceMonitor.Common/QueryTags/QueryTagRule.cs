@@ -77,6 +77,8 @@ public enum QueryTagRuleError
     PatternTooLong = 2,
     TextTagNamesTag = 3,
     TagMissing = 4,
+    /// <summary>A <c>comment</c> rule names <c>traceparent</c> or <c>tracestate</c>, which the collector does not keep (#12363).</summary>
+    TraceKeyNotKept = 5,
 }
 
 /// <summary>Validates a <see cref="QueryTagRule"/> before a store saves it.</summary>
@@ -100,6 +102,15 @@ public static class QueryTagRuleValidator
         if (rule.Pattern.Length > QueryTagLimits.MaxPatternLength)
         {
             return QueryTagRuleError.PatternTooLong;
+        }
+
+        if (rule.Field == QueryTagRuleField.Comment)
+        {
+            var eq = rule.Pattern.IndexOf('=', StringComparison.Ordinal);
+            if (PgQueryComment.IsTraceKey(eq < 0 ? rule.Pattern : rule.Pattern[..eq]))
+            {
+                return QueryTagRuleError.TraceKeyNotKept;
+            }
         }
 
         return rule.TagId is null ? QueryTagRuleError.TagMissing : QueryTagRuleError.None;

@@ -74,8 +74,8 @@ public static class PgQueryComment
                 continue;
             }
 
-            var key = part[..cut].Trim().ToLowerInvariant();
-            if (key.Length == 0 || key.Length > MaxKeyLength || key.Contains(' ', StringComparison.Ordinal) || !seen.Add(key))
+            var key = StripNul(part[..cut]).Trim().ToLowerInvariant();
+            if (key.Length == 0 || key.Length > MaxKeyLength || key.Contains(' ', StringComparison.Ordinal) || IsTraceKey(key) || !seen.Add(key))
             {
                 continue;
             }
@@ -220,15 +220,25 @@ public static class PgQueryComment
         return null;
     }
 
+    /// <summary>
+    /// Whether <paramref name="key"/> (any case) is a W3C trace key that sqlcommenter writes into a statement comment. Its value is unique to
+    /// each request, so the collector never keeps it: stored, every sample would be its own group in the tag rollup (#12363).
+    /// </summary>
+    public static bool IsTraceKey(string? key) =>
+        string.Equals(key?.Trim(), "traceparent", StringComparison.OrdinalIgnoreCase) || string.Equals(key?.Trim(), "tracestate", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A decoded <c>%00</c> is U+0000, which a JSON string carries as <c>\u0000</c> and PostgreSQL jsonb refuses (22P05), failing the whole COPY batch (#12363).</summary>
+    private static string StripNul(string value) => value.Contains('\0', StringComparison.Ordinal) ? value.Replace("\0", string.Empty, StringComparison.Ordinal) : value;
+
     private static string Decode(string value)
     {
         try
         {
-            return Uri.UnescapeDataString(value);
+            return StripNul(Uri.UnescapeDataString(value));
         }
         catch (UriFormatException)
         {
-            return value;
+            return StripNul(value);
         }
     }
 

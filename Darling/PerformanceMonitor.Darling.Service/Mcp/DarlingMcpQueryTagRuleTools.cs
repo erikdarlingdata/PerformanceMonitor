@@ -628,6 +628,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         QueryTagRuleError.PatternTooLong => "pattern_too_long",
         QueryTagRuleError.TextTagNamesTag => "text_tag_names_tag",
         QueryTagRuleError.TagMissing => "tag_missing",
+        QueryTagRuleError.TraceKeyNotKept => "trace_key_not_kept",
         _ => "invalid",
     };
 
@@ -637,6 +638,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         QueryTagRuleError.PatternTooLong => string.Create(CultureInfo.InvariantCulture, $"The pattern is longer than {QueryTagLimits.MaxPatternLength} characters."),
         QueryTagRuleError.TextTagNamesTag => "A text_tag rule reads its tag from the query text, so it must not have a tag_id.",
         QueryTagRuleError.TagMissing => "This field needs a tag_id: the tag the rule applies. Only text_tag takes none.",
+        QueryTagRuleError.TraceKeyNotKept => "The collector does not keep per-request trace keys (traceparent, tracestate), so a comment rule naming one would never match. Nothing was written.",
         _ => "The rule is not valid.",
     };
 
