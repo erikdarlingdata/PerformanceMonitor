@@ -17,46 +17,29 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time scrub of the legacy <c>state_unavailable:</c> evidence line in
-/// <c>collect.plan_force_actions.detail</c>, for a row an older build wrote before #4326/#4363 fixed the
-/// PRODUCERS (<c>PgPlanForceActionStore.TryGetTargetStatesAsync</c> and <c>ForcePlanBotPolicy.Blockers</c>)
-/// to stop putting raw exception text there (Erik: "Yes, one-time scrub" — #4346). <c>JournalAsync</c>
-/// itself does not sanitize — it writes whatever <c>Detail</c> it is given — so a new row is safe only
-/// because the producers that build it are; this scrub exists for the rows written before they were.
+/// One-time scrub of the legacy <c>state_unavailable:</c> evidence line in <c>collect.plan_force_actions.detail</c>, for
+/// rows an older build wrote before #4326/#4363 stopped the producers (<c>PgPlanForceActionStore.TryGetTargetStatesAsync</c>
+/// and <c>ForcePlanBotPolicy.Blockers</c>) from putting raw exception text there (#4346). <c>JournalAsync</c> does not
+/// sanitize, so a new row is safe only because its producers are.
 ///
-/// <para><b>Why this method reads <c>detail</c> raw.</b> Every OTHER reader of this table is built on
-/// <c>PgPlanForceActionStore.ReadRecord</c> (#4376), which already applies
-/// <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/> on the way OUT — so a caller of
-/// <c>GetRecentActionsAsync</c>/<c>GetPendingReviewsAsync</c> never sees the legacy text, but the STORED row
-/// still carries it. A scrub built on those readers could never find what it exists to fix. This class is
-/// therefore the one reader of the raw column
-/// (#4377/#4384): its own SELECT reads <c>detail</c> directly, decides with the SAME
-/// <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/> the readers use — no second copy of the
-/// allow-list — and writes back only that function's output. It never returns a <c>detail</c> string to a
-/// caller; the public surface is counts only (see <see cref="Summary"/>).</para>
+/// <para>This class is the one reader of the raw column (#4377/#4384). Every other reader goes through
+/// <c>PgPlanForceActionStore.ReadRecord</c> (#4376), which applies <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>
+/// on the way out, so a scrub built on those readers could never find what it fixes. Its own SELECT reads <c>detail</c>
+/// directly, decides with the same <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>, and writes back only that
+/// output. The public surface is counts only (see <see cref="Summary"/>).</para>
 ///
-/// <para><b>The marker</b> reuses <c>collect.collector_state</c> (V44) under the fleet-sentinel
-/// <c>server_id</c> (<see cref="DarlingObservability.FleetServerId"/>), the same shape
-/// <see cref="PgSettingScrub"/> and <c>PgSelfAlertDeliveryStampStore</c> already use for store-wide one-shot
-/// state — no new migration rung. Unlike <see cref="PgSettingScrub"/>'s versioned marker, the sanitizer here
-/// has no rules version to track (one fixed allow-list, #4376), so the marker's value is a fixed literal; a
-/// future change to the allow-list that needs a second pass is a new key, not a version bump on this one.</para>
+/// <para>The marker reuses <c>collect.collector_state</c> (V44) under the fleet-sentinel <c>server_id</c>
+/// (<see cref="DarlingObservability.FleetServerId"/>), like <see cref="PgSettingScrub"/>. The sanitizer has one fixed
+/// allow-list (#4376), so the value is a fixed literal, and a later allow-list change that needs another pass is a new
+/// key.</para>
 ///
-/// <para><b>Not a hypertable.</b> <c>collect.plan_force_actions</c> is a plain PostgreSQL table with a
-/// <c>bigint GENERATED ALWAYS AS IDENTITY</c> primary key (V107) — never converted (see
-/// <c>DarlingRetention</c>'s remarks on why the journal keeps DELETE-based retention). So unlike
-/// <see cref="PgSettingScrub"/>'s (server, day) grouping around TimescaleDB's compressed-chunk decompress
-/// limit, this scrub batches purely by row count: an ordinary keyed UPDATE against <c>action_id</c>, safe on
-/// any batch size the store can hold in one transaction, with <see cref="MaxKeysPerUpdate"/> as a courtesy
-/// cap rather than a workaround for anything.</para>
+/// <para><c>collect.plan_force_actions</c> is a plain table with a <c>bigint GENERATED ALWAYS AS IDENTITY</c> key (V107),
+/// never converted (see <c>DarlingRetention</c>), so batches are by row count with an ordinary keyed UPDATE on
+/// <c>action_id</c>. <see cref="MaxKeysPerUpdate"/> is a courtesy cap.</para>
 ///
-/// <para><b>Failure is isolated and retried, never fatal.</b> The candidate read and each batch are
-/// independent; a batch that throws is logged once at WARNING (SQLSTATE only, never the exception's own
-/// text, which could carry the very secret being scrubbed), and the run STOPS — it does not attempt any
-/// later batch this pass. The marker is written ONLY when every batch this run touched succeeded — a run
-/// that failed even one batch leaves the marker unset, so the next service start retries every batch, not
-/// just the ones that failed (cheap and correct: a row already scrubbed contributes nothing to the coarse
-/// filter's next pass).</para>
+/// <para>A batch that throws is logged once at WARNING (SQLSTATE only, since the exception text could carry the secret
+/// being scrubbed) and the run stops. The marker is written only when every batch succeeded, so the next start retries
+/// all of them.</para>
 /// </summary>
 public static class PlanForceActionDetailScrub
 {
@@ -119,16 +102,13 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
 
-    /// <summary>The coarse filter: a superset of every row the sanitizer could possibly change — any row
-    /// whose <c>detail</c> mentions the block's prefix at all. Over-inclusive on purpose (a row whose ONLY
-    /// <c>state_unavailable:</c> block is already the safe post-fix shape matches this filter too); the
-    /// fine-grained decision is <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>, run per
-    /// candidate row below — this is the one and only exempted raw read of the column (#4377/#4384).
+    /// <summary>The coarse filter: a superset of every row the sanitizer could change, any row whose <c>detail</c> mentions
+    /// the block's prefix. Over-inclusive on purpose. The fine decision is
+    /// <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>, run per candidate row. This is the one exempted raw read
+    /// of the column (#4377/#4384).
     ///
-    /// <para>Named <c>LegacyDetailCandidateSql</c>, not the bare <c>CandidateSql</c> the census's
-    /// earlier revision guarded on: <c>PgSettingScrub</c> and <c>QueryStoreBackfill</c> each declare their
-    /// own unrelated <c>CandidateSql</c> field, and a guard matching that bare name fails on the real tree
-    /// before the census even runs. This name cannot collide with either.</para></summary>
+    /// <para>Named <c>LegacyDetailCandidateSql</c> because <c>PgSettingScrub</c> and <c>QueryStoreBackfill</c> each declare
+    /// an unrelated <c>CandidateSql</c>, and a guard matching that bare name fails on the real tree.</para></summary>
     private const string LegacyDetailCandidateSql = @"
 SELECT action_id, detail
 FROM collect.plan_force_actions
@@ -144,9 +124,8 @@ FROM batch b
 WHERE t.action_id = b.action_id";
 
     /// <summary>
-    /// Runs the scrub once against <paramref name="postgres"/>, or returns <see cref="Summary.NoOp"/> at
-    /// once if the marker already recorded completion. Never returns or logs <c>detail</c> text — see the
-    /// type remarks' contract.
+    /// Runs the scrub once against <paramref name="postgres"/>, or returns <see cref="Summary.NoOp"/> at once if the marker
+    /// recorded completion. Never returns or logs <c>detail</c> text.
     /// </summary>
     public static async Task<Summary> RunAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
