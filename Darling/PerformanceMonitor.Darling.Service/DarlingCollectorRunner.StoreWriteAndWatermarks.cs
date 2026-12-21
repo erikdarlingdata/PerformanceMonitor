@@ -32,13 +32,8 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingCollectorRunner
 {
     /// <summary>
-    /// Writes the per-item app-log lines for probe failures, capped at
-    /// <see cref="EnumeratedCollectorDriver.MaxLoggedProbeFailures"/> with the suppressed remainder as a count. The
-    /// collection_log row carries the summary note, and this is where the per-database error text lands ("see the app log").
-    /// Lite's twin is <c>RemoteCollectorService.LogEnumerationProbeFailures</c>, with the same shared templates.
-    ///
-    /// <para>Serves both an enumeration's second result set (#1837) and a payload collector's trailing one (#1851), which
-    /// reaches this by probing databases inside its own server-side cursor.</para>
+    /// Writes per-item app-log lines for probe failures, capped at <see cref="EnumeratedCollectorDriver.MaxLoggedProbeFailures"/>
+    /// with the rest as a count (#1837, #1851). Lite's twin is <c>RemoteCollectorService.LogEnumerationProbeFailures</c>.
     /// </summary>
     internal void LogEnumerationProbeFailures<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -75,13 +70,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// Writes ONE batch (one enumerated item, or the whole result set for a plain collector) to Postgres as a single binary
-    /// COPY on the caller's open connection (#1556). All three collection paths route here. A batch is atomic and independent:
-    /// on a mid-run abort the batches already written stay committed. An empty batch opens no COPY and returns 0.
-    ///
-    /// <para>Collectors that divert large text payloads into the hash-keyed dimension tables (#1767: query_stats,
-    /// procedure_stats) wrap the COPY and the dimension upsert in ONE transaction, so no reader sees a fact row whose digest
-    /// has no dimension row. For every other collector completing the importer is the commit.</para>
+    /// Writes ONE batch to Postgres as a single binary COPY on the caller's open connection (#1556). Batches are atomic and
+    /// independent. An empty batch opens no COPY and returns 0. Collectors that divert large text into hash-keyed dimension
+    /// tables (#1767) wrap the COPY and the dimension upsert in one transaction, so no fact row lacks its dimension row.
     /// </summary>
     /// <summary>#12116: pg_cron's read with no job and no finished run is still a job list (an empty one), so its empty batch is not skipped before the change gate.</summary>
     private static bool StoresEmptyBatch(ICollectorSchemaInfo definition) =>
@@ -247,18 +238,12 @@ public sealed partial class DarlingCollectorRunner
         CollectorFaultCopyPhase.For(fault) != StoreCopyPhase.Unknown;
 
     /// <summary>
-    /// The keyed pre-insert dedupe (#4487): reads the batch's natural keys back from <c>collect.job_history</c> (only
-    /// <see cref="JobHistoryCollector"/> implements <see cref="INaturalKeyDedupedCollector{TRow}"/>) and drops any row this
-    /// server already stored under the current or a returning epoch, before the COPY.
+    /// The keyed pre-insert dedupe (#4487): reads the batch's natural keys back from <c>collect.job_history</c> and drops any
+    /// row this server already stored under the current or a returning epoch, before the COPY.
     ///
-    /// <para><b>The read.</b> A keyed join against <c>idx_job_history_server_run (server_id, run_datetime DESC, instance_id
-    /// DESC)</c>, bounded on <c>collection_time &gt;= batch's MIN(run_datetime) - 1 day</c> for chunk exclusion. The bound is on
-    /// <c>collection_time</c> (the hypertable's UTC partitioning column) anchored on <c>run_datetime</c> (the target's local
-    /// clock). The two are within 14h of each other and a row cannot be collected before its run started, so one day of slack
-    /// is safe in either direction.</para>
-    ///
-    /// <para><b>Once per batch.</b> Called from <see cref="WriteBatchAsync{TRow}"/> before the #3099 retry loop, so a re-attempt
-    /// reuses the filtered list. Re-reading on retry could re-admit a row a slower first attempt had already committed.</para>
+    /// <para>The read is bounded on collection_time (the partitioning column) at the batch's MIN(run_datetime) - 1 day. The two
+    /// clocks are within 14h and a row cannot be collected before its run started, so one day is safe either way. It runs once
+    /// per batch, before the #3099 retry loop: re-reading on retry could re-admit a row a slower first attempt committed.</para>
     /// </summary>
     private async Task<List<TRow>> DropAlreadyStoredJobHistoryRowsAsync<TRow>(
         NpgsqlConnection pgConnection,
@@ -346,11 +331,9 @@ public sealed partial class DarlingCollectorRunner
         "AND deadlock_time = ANY($2::timestamp[]) AND collection_time >= $3";
 
     /// <summary>
-    /// The exact-identity pre-insert dedupe: reads the stored graphs of this server at the batch's identity times (one query)
-    /// and drops any row whose microsecond time and full graph text a stored row carries, before the COPY. The
-    /// <c>collection_time</c> floor is the earliest batch event time minus one day, since a deadlock cannot be collected before
-    /// it happened and the day absorbs the target-to-store clock gap. Called before the #3099 retry loop. A failed read fails the
-    /// batch rather than risk a duplicate.
+    /// The exact-identity pre-insert dedupe: drops any row whose microsecond time and full graph text a stored row carries,
+    /// before the COPY. The <c>collection_time</c> floor is the earliest batch event time minus one day, which absorbs the
+    /// target-to-store clock gap. Runs before the #3099 retry loop. A failed read fails the batch rather than risk a duplicate.
     /// </summary>
     private async Task<List<TRow>> DropAlreadyStoredIdentityRowsAsync<TRow>(
         NpgsqlConnection pgConnection,
@@ -401,13 +384,8 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// Records this batch's over-cap cached plans in <c>collect.oversized_plan_backlog</c> so the low-frequency sweep can go
-    /// back for their content (#3392).
-    ///
-    /// <para>The definition decides: <c>DescribeOversizedPlan</c> knows the plan fetch's arguments (statement offsets for
-    /// <c>query_stats</c>, module-grain literals for <c>procedure_stats</c>), and the deferred fetch must pass the same ones.
-    /// Nothing over the cap means no connection. The store write is failure-isolated in
-    /// <see cref="OversizedPlanBacklog.RecordSightingsAsync"/>: an unwritten backlog is a plan we will not go back for, never a
-    /// reason to fail a cycle that stored every row it read.</para>
+    /// back for their content (#3392). The definition supplies the fetch arguments the deferred fetch must reuse. The write
+    /// is failure-isolated in <see cref="OversizedPlanBacklog.RecordSightingsAsync"/>, so it never fails a cycle.
     /// </summary>
     private async Task RecordOversizedPlanSightingsAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -436,10 +414,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// Buffers the query keys and callers this batch saw, which the tag map step flushes to <c>collect.query_tag_sightings</c>
-    /// and resolves (#5985, part of #5971). The definition decides what a row saw (<c>DescribeQueryTagSightings</c>). This only
-    /// gathers them into <see cref="QueryTagSightings"/> in memory, since it runs for nearly every batch. A buffer at its cap
-    /// flushes, and that flush never throws, so it cannot fail the cycle.
+    /// Buffers the query keys and callers this batch saw for the tag map step (#5985, #5971). In memory only, since it runs
+    /// for nearly every batch. A buffer at its cap flushes, and that flush never throws.
     /// </summary>
     private async Task RecordQueryTagSightingsAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -475,14 +451,9 @@ public sealed partial class DarlingCollectorRunner
         "memory and nothing was committed, so a successful re-attempt costs no sample.";
 
     /// <summary>
-    /// The collection_log note for a cycle that stored its rows only after a re-attempt (#3099). <c>{0}</c> = how many of the
-    /// cycle's writes needed one.
-    ///
-    /// <para>The status stays SUCCESS and the note makes the re-attempt visible. A new status value would be read as a failure by
-    /// every consumer of <c>status IN ('SUCCESS', 'SKIPPED')</c> (Lite's collection-health read, the self-alert evaluator's
-    /// <c>last_success</c> and <c>recent_success</c>, both MCP readers and the viewer's two) and would suppress
-    /// <c>last_success</c> for a cycle that stored every row. Recording it also keeps the collection_log ERROR rows' measurement
-    /// (#3099's in-window versus out-window error-rate ratio) checkable.</para>
+    /// The collection_log note for a cycle that stored its rows only after a re-attempt (#3099). <c>{0}</c> = how many writes
+    /// needed one. The status stays SUCCESS: a new status value would be read as a failure by every consumer of
+    /// <c>status IN ('SUCCESS', 'SKIPPED')</c> and would suppress <c>last_success</c>.
     /// </summary>
     internal const string StoreWriteReattemptNoteFormat =
         "{0} store write(s) this cycle stored their rows only on a re-attempt after a transport fault " +
@@ -503,8 +474,7 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// The collection_log note for a cycle whose Query Store batches stored their raw rows but missed the interval table
-    /// (#3953), in <see cref="StoreWriteReattemptNoteFormat"/>'s shape. The batches are queued for replay, and the note keeps a
-    /// failing apply visible on a cycle that otherwise reads as a success.
+    /// (#3953). The batches are queued for replay.
     /// </summary>
     internal const string QueryStoreIntervalMissNoteFormat =
         "{0} Query Store batch(es) this cycle stored their raw rows but missed the interval table; they are " +
@@ -522,8 +492,7 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// #8541: the note for a <c>query_store_hints</c> cycle that stored no row and skipped at least one database as a readable
-    /// secondary, because every database whose Query Store is on was one. Null otherwise. The readable-secondary judgment reads
-    /// it from the run's row, so it does not depend on a <c>query_store_health</c> capture that retention removes.
+    /// secondary, because every database whose Query Store is on was one. Null otherwise.
     /// </summary>
     internal static string? QueryStoreSecondaryNote(int secondaryDatabases, long rowsWritten) =>
         secondaryDatabases > 0 && rowsWritten == 0 ? PerformanceMonitor.Collectors.CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote : null;
@@ -547,20 +516,13 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// ONE attempt at the batch: the binary COPY, and for the diverting collectors the transaction that wraps it and its
-    /// dimension flush (for query_stats also the hour ledger's count, #4605, which commits with the rows or not at all).
-    /// Separate from <see cref="WriteBatchAsync"/> so the importer and transaction are disposed before the re-attempt runs.
-    /// A retry inside a failed attempt's transaction would fail on 25P02, not on anything to do with the store.
+    /// dimension flush (#4605). Separate from <see cref="WriteBatchAsync"/> so the importer and transaction are disposed
+    /// before the re-attempt runs: a retry inside a failed attempt's transaction would fail on 25P02.
     ///
-    /// <para>The stamped phase makes a re-attempt sound, and only the start phase is. #3095's <c>StoreCopyPhase</c> transition
-    /// sits inside the COPY block, so <c>Start</c> means the importer never came back: no row started, so
-    /// <c>COPY ... FROM STDIN</c> cannot have committed, and <c>WritePayload</c> never ran, so no
-    /// <c>CollectorDeltaCalculator</c> baseline moved for a row whose counters moved (#5449).
-    /// <see cref="StoreWriteReattempt.IsSafeToReattempt"/> requires that value positively.</para>
-    ///
-    /// <para>The row loop must never be re-run. Past the transition a fault may have sent rows or lost a commit
-    /// acknowledgment, and every baseline the loop reached has advanced, so a second pass would derive each delta against its
-    /// new baseline and write a zero. A zero delta reads as an idle interval, carries no error and never self-corrects.
-    /// <c>WritePayload</c> is not a pure function of its row.</para>
+    /// <para>A re-attempt is sound only from the Start phase (#3095's <c>StoreCopyPhase</c>): the importer never came back, so no
+    /// row committed and no <c>CollectorDeltaCalculator</c> baseline moved (#5449).
+    /// <see cref="StoreWriteReattempt.IsSafeToReattempt"/> requires it. Never re-run the row loop past that point: baselines
+    /// have advanced, so a second pass would write a zero delta that reads as an idle interval and never self-corrects.</para>
     /// </summary>
     private async Task<int> CopyBatchOnceAsync<TRow>(
         NpgsqlConnection pgConnection,
@@ -1047,14 +1009,10 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// Runs a collector definition against one monitored server's live connection and RETURNS the shredded rows without writing
-    /// them to the store: the read-only "fetch phase only" twin of <see cref="RunAsync"/>, for an on-demand read (the live
-    /// Current Active Queries snapshot the <c>fetch_active_queries</c> command serves). It builds the same
-    /// <see cref="CollectorContext"/> the scheduled sweep builds, so the live query matches the collector's, then opens one
-    /// SqlClient connection and runs the definition's single query and shredder. Only the single-statement path is supported
-    /// (no per-database or per-item enumeration, no supplemental query), since it exists for <see cref="QuerySnapshotsCollector"/>.
-    /// A collector that does not apply to the target yields an empty list. A <c>SqlException</c> propagates to the caller, which
-    /// maps it to a command outcome (timeout, permission, error) as the actual-plan handler does.
+    /// The read-only "fetch phase only" twin of <see cref="RunAsync"/>: runs the definition's single query and shredder against
+    /// one server's live connection and returns the rows without storing them (the <c>fetch_active_queries</c> command). Only
+    /// the single-statement path is supported, since it exists for <see cref="QuerySnapshotsCollector"/>. A collector that does
+    /// not apply to the target yields an empty list. A <c>SqlException</c> propagates to the caller.
     /// </summary>
     public async Task<List<TRow>> FetchRowsAsync<TRow>(
         ICollectorDefinition<TRow> definition,
@@ -1125,9 +1083,8 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// The server-scoped watermark SQL for a definition with a UTC twin beside its watermark column (#3778): both maxima in one
-    /// statement, twin first, so the caller prefers the twin and falls to the declared column without a second round trip. One
-    /// scan of the same rows makes "the twin is NULL, so use the local stamp" a statement about the store, not a race between
-    /// two reads. Same predicates as <see cref="BuildServerWatermarkSql"/>.
+    /// statement, twin first. One scan makes "the twin is NULL, so use the local stamp" a fact about the store, not a race
+    /// between two reads. Same predicates as <see cref="BuildServerWatermarkSql"/>.
     /// </summary>
     internal static string BuildServerWatermarkPairSql(string tableName, string columnName, string utcColumnName, bool bounded) =>
         bounded
@@ -1148,11 +1105,10 @@ public sealed partial class DarlingCollectorRunner
     /// newest <c>collection_time</c> among the rows at that value inside the bound. Same bounded predicates as
     /// <see cref="BuildServerWatermarkForDatabaseSql"/> (<c>collection_time</c> last as $3).
     ///
-    /// <para>#5684: one pass. The newest row by (<c>last_execution_time</c> DESC, <c>collection_time</c> DESC) is the answer.
-    /// <c>IS NOT NULL</c> stands in for <c>MAX</c> ignoring NULLs, since PostgreSQL sorts NULLs first in a descending sort. An
-    /// empty or all-NULL window returns no row, and <see cref="ReadLastCollectedTimeAndWitnessForDatabaseAsync"/> reads both as
-    /// (null, null, succeeded). The leading <see cref="QueryStoreWatermarkReader.SeedMarker"/> (#5707) is what the read-counting
-    /// tests match.</para>
+    /// <para>#5684: one pass. <c>IS NOT NULL</c> stands in for <c>MAX</c> ignoring NULLs, since PostgreSQL sorts NULLs first in a
+    /// descending sort. An empty or all-NULL window returns no row, which
+    /// <see cref="ReadLastCollectedTimeAndWitnessForDatabaseAsync"/> reads as (null, null, succeeded). The leading
+    /// <see cref="QueryStoreWatermarkReader.SeedMarker"/> (#5707) is what the read-counting tests match.</para>
     /// </summary>
     internal static string BuildServerWatermarkWithWitnessForDatabaseSql(string tableName, string columnName, string databaseColumnName) =>
         $"{QueryStoreWatermarkReader.SeedMarker} SELECT {columnName}, collection_time FROM {tableName} "
@@ -1161,10 +1117,8 @@ public sealed partial class DarlingCollectorRunner
         + $"ORDER BY {columnName} DESC, collection_time DESC LIMIT 1";
 
     /// <summary>
-    /// The numeric (bigint identity) watermark SQL behind <see cref="GetLastCollectedInstanceIdAsync"/>
-    /// (job_history's <c>instance_id</c>), exposed for the same reason as the timestamp builders above. Bounds
-    /// on <c>collection_time</c> — job_history's partitioning column — never on <paramref name="columnName"/>
-    /// itself, which does not partition the table and so cannot prune a chunk (#4197).
+    /// The numeric (bigint identity) watermark SQL behind <see cref="GetLastCollectedInstanceIdAsync"/>. Bounds on
+    /// <c>collection_time</c>, the partitioning column, never on <paramref name="columnName"/>, which cannot prune a chunk (#4197).
     /// </summary>
     internal static string BuildServerWatermarkInstanceIdSql(string tableName, string columnName, bool bounded) =>
         bounded
@@ -1175,39 +1129,18 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// True when this cycle will OVERWRITE the server-scoped watermark before any query is built, so
-    /// <see cref="GetLastCollectedTimeAsync"/>'s answer would be read by nothing and the round trip can be
-    /// skipped (#2797).
+    /// <see cref="GetLastCollectedTimeAsync"/>'s answer would be read by nothing and the round trip can be skipped (#2797).
     ///
-    /// <para><b>This is a DISPATCH-PATH question, not a watermark-column one, and that is the whole issue.</b>
-    /// #2797 proposed gating on <c>PerDatabaseWatermarkColumn is not null</c> alone — the signal the per-item
-    /// paths already key on. That reads plausibly and would ship a data-correctness bug. Four collectors
-    /// declare BOTH watermark columns (query_store, deadlocks, blocked_process_report,
-    /// long_query_completions) and all four declare <c>RunsPerDatabase =&gt; target.IsAzureSqlDb</c>, but only
-    /// query_store overrides <see cref="ICollectorDefinition{TRow}.BuildEnumerationQuery"/>; the other three
-    /// inherit <c>CollectorDefinitionBase</c>'s <c>=&gt; null</c>. (ssrs_execution_log, #1119, declares both too
-    /// and enumerates everywhere it applies, so it never takes the server-scoped path.) So OFF Azure — which
-    /// is the entire on-prem and RDS fleet — three of the four fall through to the plain server-scoped path
-    /// and genuinely CONSUME this value. Gating on the column alone would hand them a null watermark on every cycle and make them
-    /// re-collect their whole first-run window forever: #2795's defect, arrived at from the other side.</para>
+    /// <para>This is a dispatch-path question, not a watermark-column one. query_store, deadlocks, blocked_process_report and
+    /// long_query_completions all declare both watermark columns and <c>RunsPerDatabase =&gt; target.IsAzureSqlDb</c>, but only
+    /// query_store overrides <see cref="ICollectorDefinition{TRow}.BuildEnumerationQuery"/>. Off Azure the other three take the
+    /// plain server-scoped path and consume this value, so gating on the column alone would hand them a null watermark every
+    /// cycle and re-collect their first-run window forever (#2795).</para>
     ///
-    /// <para><b>The three paths.</b> <see cref="RunAsync"/> dispatches down exactly one of them.
-    /// <see cref="ICollectorDefinition{TRow}.RunsPerDatabase"/> opens a connection per database and assigns
-    /// <c>context.Watermark</c> from <see cref="GetLastCollectedTimeForDatabaseAsync"/> inside the loop; a
-    /// non-null <see cref="ICollectorDefinition{TRow}.BuildEnumerationQuery"/> drives the enumerated loop,
-    /// which assigns <c>context.Watermark</c> inside its <c>perItemWatermark</c> delegate; anything else
-    /// reads the server-scoped value this method guards. Both fan-out paths wire their per-item refresh only
-    /// when BOTH watermark columns are declared, which is why that conjunct belongs here too: a collector
-    /// that enumerates with no <c>PerDatabaseWatermarkColumn</c> keeps the server-wide value and still
-    /// consumes it.</para>
-    ///
-    /// <para><b>Derived, not declared, so it cannot drift.</b> The enumeration half asks the definition's own
-    /// <c>BuildEnumerationQuery</c> rather than a second flag mirroring it — a hand-maintained "enumerates"
-    /// signal would just relocate the bug the moment the two disagreed. The price is that the question is
-    /// asked against a probe context rather than the cycle's own (which cannot exist yet — see the call
-    /// site), and that is sound only while null-ness is a function of
-    /// <see cref="CollectorContext.Target"/> alone. That is not assumed: <c>ServerWatermarkDispatchGateTests</c>
-    /// varies Watermark, NumericWatermark, HasCollectedBefore, State and ExcludedDatabases across every
-    /// definition in <see cref="CollectorCatalog.All"/> and fails if any of them moves the answer.</para>
+    /// <para>Both fan-out paths wire their per-item refresh only when both watermark columns are declared, hence that conjunct.
+    /// The enumeration half asks the definition's own <c>BuildEnumerationQuery</c> against a probe context so it cannot drift
+    /// from a second flag. That is sound only while null-ness depends on <see cref="CollectorContext.Target"/> alone, which
+    /// <c>ServerWatermarkDispatchGateTests</c> enforces across <see cref="CollectorCatalog.All"/>.</para>
     /// </summary>
     internal static bool ServerWatermarkIsDiscarded<TRow>(
         ICollectorDefinition<TRow> definition, CollectorContext dispatchProbe) =>
@@ -1217,26 +1150,17 @@ public sealed partial class DarlingCollectorRunner
             || definition.BuildEnumerationQuery(dispatchProbe) is not null);
 
     /// <summary>
-    /// Gets the most recent value of a timestamp column from Postgres for incremental collection.
-    /// Returns null on first run or if the query fails (caller uses a fallback window) — the
-    /// Postgres twin of Lite's GetLastCollectedTimeAsync.
+    /// Gets the most recent value of a timestamp column from Postgres for incremental collection. Returns null on first run or
+    /// if the query fails (caller uses a fallback window). The Postgres twin of Lite's GetLastCollectedTimeAsync.
     ///
-    /// <para><paramref name="collectedSince"/> bounds the read on <c>collection_time</c> — the
-    /// PARTITIONING column, so the bound actually prunes chunks. This is #2344's bound applied to the
-    /// SERVER-scoped read; #2344 fixed only the per-database sibling
-    /// (<see cref="GetLastCollectedTimeForDatabaseAsync"/>), and query_store declares BOTH watermark
-    /// columns, so it kept paying the unbounded cost here on every cycle. Pass
-    /// <see cref="WatermarkPolicy.ReadFloor"/> only from a caller whose value is clamped, and read that
-    /// method's remarks for why the bound provably changes no answer. Null keeps the unbounded
-    /// behaviour, which stays correct for any reader whose watermark is NOT clamped.</para>
+    /// <para><paramref name="collectedSince"/> bounds the read on <c>collection_time</c>, the partitioning column, so the bound
+    /// prunes chunks (#2344 did this for the per-database sibling <see cref="GetLastCollectedTimeForDatabaseAsync"/>). Pass
+    /// <see cref="WatermarkPolicy.ReadFloor"/> only from a caller whose value is clamped. Null keeps the unbounded read, which is
+    /// correct for any reader whose watermark is not clamped.</para>
     ///
-    /// <para>Measured on use1 before the bound (query_store_stats, 62.5 GB, 19 chunks): 40.7 s and
-    /// 50.6 s cold, 9.3 s warm, against Npgsql's 30 s default CommandTimeout — so the read was being
-    /// cancelled mid-flight, which the store's own log recorded 2,092 times in one day while the
-    /// per-database bounded sibling was cancelled 17 times. Every one of those cancellations returned
-    /// null here, and null is indistinguishable from a first run: the caller fell back to
-    /// query_store's 60-minute window instead of the ~5-minute incremental one, re-collected what it
-    /// already had, and grew the table that made the next read slower.</para>
+    /// <para>Unbounded, this read took 9 to 50 s on a 62.5 GB query_store_stats table against Npgsql's 30 s default
+    /// CommandTimeout. A cancelled read returned null, which looks like a first run, so the caller re-collected a 60-minute
+    /// window instead of the incremental one.</para>
     /// </summary>
     public async Task<DateTime?> GetLastCollectedTimeAsync(
         int serverId, string tableName, string columnName, CancellationToken cancellationToken,
@@ -1347,28 +1271,19 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// The watermark read for a definition that declares a UTC twin beside its watermark column (#3778):
-    /// <c>MAX(utcColumnName)</c> and <c>MAX(columnName)</c> in one round trip, returning the twin's value with
-    /// <c>FromUtcColumn = true</c> when the store holds at least one row carrying it, else the declared column's
-    /// value with <c>false</c>, else <c>(null, false)</c> — the first-run fallback, exactly as
-    /// <see cref="GetLastCollectedTimeAsync"/> signals it. The caller puts the pair on
-    /// <see cref="CollectorContext.Watermark"/> and <see cref="CollectorContext.WatermarkFromUtcColumn"/>, and
-    /// the definition's dedup compares each row IN THAT FRAME. Only <c>cpu_utilization</c> declares a twin
-    /// today; every other definition still goes through <see cref="GetLastCollectedTimeAsync"/> and its
-    /// unchanged SQL.
+    /// The watermark read for a definition that declares a UTC twin beside its watermark column (#3778): <c>MAX(utcColumnName)</c>
+    /// and <c>MAX(columnName)</c> in one round trip. Returns the twin's value with <c>FromUtcColumn = true</c> when any stored
+    /// row carries it, else the declared column's value with <c>false</c>, else <c>(null, false)</c> (the first-run fallback).
+    /// The definition's dedup compares each row in that frame. Only <c>cpu_utilization</c> declares a twin today.
     ///
-    /// <para><b>Why the twin wins whenever it exists, without comparing the two maxima.</b> The twin is NULL on
-    /// every row written before Darling V134 and non-null on every row the collector has written since, so
-    /// "the newest row with a twin" and "the newest row" are the same row once any post-rung row exists —
-    /// collection is append-only in time. Comparing <c>MAX(sample_time_utc)</c> against <c>MAX(sample_time)</c>
-    /// to decide would itself be the cross-frame comparison this read exists to avoid.</para>
+    /// <para>The twin wins whenever it exists without comparing the two maxima: it is NULL on every row written before Darling
+    /// V134 and non-null on every row since, and collection is append-only in time. Comparing them would be the cross-frame
+    /// comparison this read exists to avoid.</para>
     ///
-    /// <para>Same bound, same deadline, same failure contract as the sibling: <paramref name="collectedSince"/>
-    /// predicates on the partitioning column (null for the CPU collector, whose watermark is never clamped;
-    /// <c>ServerWatermarkReadFloorTests</c> requires every reader in this family to accept it), the command
-    /// deadline is explicit rather than Npgsql's default, and a failed read logs and returns the first-run
-    /// pair rather than throwing — saying so, because a silent null here is a duplicate hour per server per
-    /// cycle for as long as it lasts, not merely a re-collected window.</para>
+    /// <para>Same bound and failure contract as the sibling: <paramref name="collectedSince"/> predicates on the partitioning
+    /// column (null for the CPU collector, whose watermark is never clamped, and <c>ServerWatermarkReadFloorTests</c> requires
+    /// every reader in this family to accept it), and a failed read logs and returns the first-run pair. A silent null here
+    /// costs a duplicate hour per server per cycle.</para>
     /// </summary>
     public async Task<(DateTime? Value, bool FromUtcColumn)> GetLastCollectedTimeWithFrameAsync(
         int serverId, string tableName, string columnName, string utcColumnName, CancellationToken cancellationToken,
@@ -1472,12 +1387,11 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// The stored per-server state for one collector's declared keys (#1962) — the sibling of
-    /// <see cref="GetLastCollectedTimeAsync"/> for state no MAX() over the collected rows can produce.
-    /// Read only for the collectors that declare keys, so it costs the rest nothing. An empty result on
-    /// failure is the SAFE direction: every definition treats absent state as its conservative path
-    /// (default_trace_events re-reads the whole rollover set), so a broken read costs time, never events.
-    /// Lite's twin is <c>RemoteCollectorService.GetCollectorStateAsync</c> — same table, same columns.
+    /// The stored per-server state for one collector's declared keys (#1962), the sibling of
+    /// <see cref="GetLastCollectedTimeAsync"/> for state no MAX() over the collected rows can produce. An empty result on
+    /// failure is the safe direction: absent state sends every definition down its conservative path (default_trace_events
+    /// re-reads the whole rollover set), so a broken read costs time, never events. Lite's twin is
+    /// <c>RemoteCollectorService.GetCollectorStateAsync</c>.
     /// </summary>
     public async Task<Dictionary<string, string>> GetCollectorStateAsync(
         int serverId, string collectorName, CancellationToken cancellationToken)
