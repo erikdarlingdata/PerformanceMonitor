@@ -44,10 +44,9 @@ public sealed record ArchiveLayoutInfo(
 
 /// <summary>
 /// Reads how the archive's parquet files are laid out (#9421): row groups, mixed-server groups, files the one-time re-cut still
-/// owes and leftover swap files. It reads <c>parquet_metadata</c> (the footer) of each file on its own in-memory DuckDB connection
-/// and never row data. It takes neither the store's write lock nor the process-wide archive lock, so collection and compaction go
-/// on. A file that is gone when it is opened (a swap or retention removed it) is skipped. The read stops at its time budget and
-/// says it is partial.
+/// owes and leftover swap files. It reads only the footer (<c>parquet_metadata</c>) of each file on its own in-memory DuckDB
+/// connection, taking neither the store's write lock nor the archive lock, so collection and compaction go on. A file gone when
+/// opened is skipped. The read stops at its time budget and says it is partial.
 /// </summary>
 internal sealed class ArchiveLayoutReader
 {

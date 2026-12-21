@@ -13,37 +13,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Keeps the size-triggered database reset from deleting <c>monitor.duckdb</c> out from under a collection
-/// that is still running (#2594).
+/// Keeps the size-triggered database reset from deleting <c>monitor.duckdb</c> out from under a running collection (#2594).
 ///
-/// <para><b>Why this is not the existing read/write lock.</b> <see cref="DuckDbInitializer.AcquireReadLock()"/>
-/// is a <see cref="ReaderWriterLockSlim"/>, which is thread-affine and cannot be held across an <c>await</c> —
-/// and a collection is almost entirely awaits. Holding it for a collection's lifetime would also block the
-/// alert and mute stores, which take the write lock for their own reasons, for as long as the slowest
-/// collector runs. Measured in the field: <c>index_object_stats</c> across thirteen databases took
-/// <b>55 seconds</b> on one server, so that is the scale of stall it would introduce.</para>
+/// <para>Not the read/write lock: <see cref="DuckDbInitializer.AcquireReadLock()"/> is a <see cref="ReaderWriterLockSlim"/>,
+/// which is thread-affine and cannot be held across an <c>await</c>, and a collection is almost entirely awaits. Holding it
+/// would also block the alert and mute stores, which take the write lock, for as long as the slowest collector runs.</para>
 ///
-/// <para><b>What actually went wrong.</b> Two things start collections and only one of them was sequenced.
-/// <c>CollectionBackgroundService</c> runs collect-then-archive in a strict loop, so the reset cannot land
-/// mid-cycle there. But <c>MainWindow.ConnectToServer</c> — opening a server tab — calls
-/// <c>RunAllCollectorsForServerAsync</c> on a bare <c>Task.Run</c>, unsequenced against anything. When the
-/// store crossed its 512 MB threshold while such a collection was in flight, the reset deleted and recreated
-/// the database underneath it; the collection kept writing through connections that predated the reset and
-/// its final <c>collection_log</c> insert failed with <c>Table with name collection_log does not exist</c>.
-/// Nothing was lost on disk and a restart cleared it, which is exactly the signature of stale in-process
-/// state rather than a damaged store.</para>
+/// <para>Only <c>CollectionBackgroundService</c> sequences collect-then-archive. <c>MainWindow.ConnectToServer</c> calls
+/// <c>RunAllCollectorsForServerAsync</c> on a bare <c>Task.Run</c>, so a reset could delete and recreate the database under it,
+/// and the collection's final <c>collection_log</c> insert then failed with <c>Table with name collection_log does not exist</c>.</para>
 ///
-/// <para><b>The shape.</b> Collections are concurrent with each other and only excluded by a reset, so this
-/// is a many-readers/one-writer gate built on <see cref="SemaphoreSlim"/> rather than a mutex: collections
-/// do not serialise against one another, which would be a behaviour change nobody asked for.</para>
+/// <para>Collections run concurrently with each other and are excluded only by a reset, so this is a many-readers/one-writer
+/// gate on <see cref="SemaphoreSlim"/>, not a mutex.</para>
 /// </summary>
 public static class CollectionResetGate
 {
     /// <summary>
-    /// Held by a reset while it drains collections, exports, swaps the file and reinitializes the database
-    /// (not through the compaction that follows, #5733), and momentarily by a collection as it registers. A
-    /// collection that arrives during a reset waits here rather than starting against a database about to be
-    /// deleted.
+    /// Held by a reset while it drains collections, exports, swaps the file and reinitializes the database (not through the
+    /// compaction that follows, #5733), and momentarily by a collection as it registers. A collection that arrives during a reset
+    /// waits here.
     /// </summary>
     private static readonly SemaphoreSlim s_resetExclusive = new(1, 1);
 
@@ -84,12 +72,8 @@ public static class CollectionResetGate
     }
 
     /// <summary>
-    /// Takes the gate for a destructive reset, waiting for in-flight collections to drain.
-    ///
-    /// <para>Returns null when a collection is still running after <see cref="DrainTimeout"/>. That is a
-    /// deferral, not a failure: the reset is size-triggered, the store is a few megabytes over a soft
-    /// threshold, and the next tick will try again. Deleting the file on time matters far less than not
-    /// deleting it underneath a running collector.</para>
+    /// Takes the gate for a destructive reset, waiting for in-flight collections to drain. Returns null when a collection is still
+    /// running after <see cref="DrainTimeout"/>, which is a deferral: the reset is size-triggered and the next tick tries again.
     /// </summary>
     public static async Task<IDisposable?> TryBeginResetAsync(CancellationToken cancellationToken = default)
     {
