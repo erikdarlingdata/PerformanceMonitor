@@ -86,9 +86,8 @@ internal static class StatementLabel
 }
 
 /// <summary>
-/// The one process-wide Npgsql <see cref="ActivityListener"/> (#5097). It samples a command only while the
-/// calling flow runs inside a <see cref="ReadScope"/> that asked for capture, so collectors and the worker
-/// create no activity. Its callbacks never throw.
+/// The one process-wide Npgsql <see cref="ActivityListener"/> (#5097). It samples a command only while the calling flow runs
+/// inside a <see cref="ReadScope"/> that asked for capture, so collectors and the worker create no activity. Its callbacks never throw.
 /// </summary>
 internal static class ReadStatementCapture
 {
@@ -149,9 +148,8 @@ internal static class ReadStatementCapture
 
     /// <summary>
     /// Tells a statement from a physical connection open by what Npgsql puts on each (#9923). A statement carries the
-    /// <c>db.query.text</c> tag, present even when its text is empty. A connection open has no such tag and is named
-    /// <c>CONNECT &lt;database&gt;</c>. An activity that is neither is <see cref="ActivityKindSeen.Other"/>, so a missing text
-    /// alone never makes a statement.
+    /// <c>db.query.text</c> tag, even when its text is empty. A connection open has none and is named <c>CONNECT &lt;database&gt;</c>.
+    /// An activity that is neither is <see cref="ActivityKindSeen.Other"/>, so missing text alone never makes a statement.
     /// </summary>
     internal static ActivityKindSeen Classify(Activity activity, out string? sql, out long? rows)
     {

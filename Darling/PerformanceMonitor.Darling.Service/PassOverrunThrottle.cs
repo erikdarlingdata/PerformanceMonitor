@@ -11,11 +11,9 @@ using System;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #10164: the overrun log line of one kind of fleet alert pass (the self-alert step, the engine pass). A fleet that
-/// cannot finish a pass inside the 30 s cadence overruns on nearly every pass, and a Warning for each one buried the
-/// Warnings that need a person (about 30 an hour in the field report). This lets one Warning through per
-/// <see cref="MinGap"/>, carrying how many passes overran since the previous line and the longest overrun seen.
-/// The overruns in between are only counted, for the next line. Used on the sweep loop's thread only.
+/// #10164: the overrun log line of one kind of fleet alert pass (the self-alert step, the engine pass). A fleet that cannot finish a pass inside the
+/// 30 s cadence overruns on nearly every pass, and a Warning for each buried the Warnings that need a person. This lets one Warning through per
+/// <see cref="MinGap"/>, carrying the passes that overran since the previous line and the longest overrun. Used on the sweep loop's thread only.
 /// </summary>
 internal sealed class PassOverrunThrottle
 {

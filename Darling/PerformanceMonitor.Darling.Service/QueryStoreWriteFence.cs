@@ -12,20 +12,16 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #4659: tells readers that cache an answer derived from <c>query_store_stats</c> that the table changed for a
-/// server. Every Query Store batch write goes through <see cref="DarlingCollectorRunner"/>'s COPY chokepoint, which
-/// calls <see cref="BeginWrite"/> before its transaction and <see cref="EndWrite"/> in a <c>finally</c> after it: the
-/// live fan-out (one transaction per database under one collection_time), overlapped runs, retries and the backfill.
-/// A reader snapshots the fence before it reads and trusts a cached answer only if no write was in flight, the
-/// server is not poisoned and the generation has not moved. One writer per store is the product's invariant; this
-/// fence covers every writer in it.
-/// A write that exits by exception is ambiguous: a commit that faulted on the client (a timeout, a cancel, a dead
-/// socket) after COMMIT was sent may still become visible on the server later. That write is treated as "may have
-/// landed": the server stays non-quiet, so nothing is reused or stored, until a clean write proves the table
-/// state is known again. A success clears the poison only when it began with no write in flight, no failure ended
-/// during its span, and nothing else is still in flight when it ends; anything less keeps the server poisoned.
-/// This leans on one assumption: a commit that faulted on the client does not become visible minutes after a later clean
-/// write cleared the poison. The candidate-list cache (#5518) shares it and, past it, is bounded by its age limit.
+/// #4659: tells readers that cache an answer derived from <c>query_store_stats</c> that the table changed for a server.
+/// Every Query Store batch write goes through <see cref="DarlingCollectorRunner"/>'s COPY chokepoint, which calls
+/// <see cref="BeginWrite"/> before its transaction and <see cref="EndWrite"/> in a <c>finally</c>. A reader snapshots the
+/// fence before reading and trusts a cached answer only if no write was in flight, the server is not poisoned and the
+/// generation has not moved. One writer per store is the product's invariant.
+/// A write that exits by exception is ambiguous: a commit that faulted on the client after COMMIT was sent may still become
+/// visible later. It is treated as "may have landed", so the server stays non-quiet until a clean write proves the table state
+/// is known again. A success clears the poison only when it began with no write in flight, no failure ended during its span,
+/// and nothing else is in flight when it ends. This assumes a faulted commit does not become visible minutes after a later
+/// clean write cleared the poison. The candidate-list cache (#5518) shares that assumption and adds its age limit.
 /// </summary>
 public sealed class QueryStoreWriteFence
 {

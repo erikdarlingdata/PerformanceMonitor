@@ -14,35 +14,32 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #11334: remembers, for one (server, database), the plans that never ranked in the top N but keep showing up, so the fetch can take them.
+/// #11334: remembers, for one (server, database), the plans that never ranked in the top N but keep showing up, so the
+/// fetch can take them. Since #6211 a plan is fetched only when it ranks, and a cheap plan that runs every hour on a busy
+/// database never does, so a reader sees "not ranked" for a plan on screen every day. A plan seen in
+/// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> distinct runtime-stats intervals within
+/// <see cref="QueryStoreFetchSelection.PersistentWindow"/> joins the fetch set.
 ///
-/// <para><b>Why.</b> Since #6211 a plan is fetched only when it ranks in the top N of its database-hour on one of seven metrics. A cheap plan
-/// that runs every hour on a busy database never ranks (its best rank can be far past N against thousands of peers), so it never gets a
-/// <c>query_store_plan_map</c> row or a NULL-digest marker, and a reader sees "not ranked" for a plan that is on screen every day. A plan seen
-/// in <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> distinct runtime-stats intervals within
-/// <see cref="QueryStoreFetchSelection.PersistentWindow"/> joins the fetch set.</para>
+/// <para><b>In memory.</b> The collector already holds each run's interval rows, so counting costs no statement. A restart
+/// empties it. #11365: the first Query Store run per server after a start seeds every database's tracker from
+/// <c>collect.query_store_interval_wide</c> (<see cref="Seed"/>), in the background under its own deadline, so plans waiting
+/// their turn are offered again. It merges into entries runs built meanwhile (earliest start per interval wins, a plan marked
+/// done since the read began stays done). A failed seed leaves the trackers as built, and a steady plan qualifies again about
+/// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> hours after the restart.</para>
 ///
-/// <para><b>In memory, one store read per start.</b> The collector already holds each run's interval rows, so the count is kept here and costs no
-/// statement. A service restart empties it. #11365: the first Query Store run per server after a start starts a seed of every database's tracker from
-/// <c>collect.query_store_interval_wide</c> (<see cref="Seed"/>), so plans that had qualified and were waiting their turn at
-/// <see cref="QueryStoreFetchSelection.MaxPersistentPerRun"/> per run are offered again at once. The seed runs in the background, one server at a time and under its
-/// own deadline, so the run that starts it does not wait: it lands some seconds later, after one or more runs have already observed rows, and merges into the entries
-/// those runs built (the earliest start per interval wins, and a plan marked done since the read began stays done). A seed that fails or times out leaves the
-/// trackers as the runs built them, and a steady plan qualifies again about <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/> hours after the restart.</para>
+/// <para><b>Pending age (#11365).</b> It starts at the interval that made the plan qualify, its
+/// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest in the window, not its first. Counted from the
+/// first, a steady plan reads at least five hours old when it joins, which the tool guide reads as a fetch that cannot keep
+/// up. The fetch order is oldest qualification first, ties on first sighting.</para>
 ///
-/// <para><b>Pending age (#11365).</b> A plan's pending age starts at the start of the interval that made it qualify, its
-/// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest distinct interval in the window, not its first. Counted from the first, a
-/// steady plan reads at least five hours old on the run it joins the pending set, which the tool guide reads as a fetch that cannot keep up.
-/// The fetch order is oldest qualification first (the same instant the age counts from, so the age is that of the plan the fetch takes next), ties on the first sighting.</para>
+/// <para><b>Reachable pending plans (#11365).</b> A seed marks plans missing that no batch carries (idle since before the
+/// restart), and the fetch only offered a plan on a run whose batch held it. <see cref="Qualifying"/> reports which plans
+/// the store lacks, and the selection offers those without the batch. A plan the target dropped is forgotten when a
+/// fetch proves it gone.</para>
 ///
-/// <para><b>A pending plan the fetch can reach (#11365).</b> A restart seed marks plans missing that no batch carries any more (a plan idle since before the restart), and the
-/// fetch used to offer a plan only on a run whose batch held it, so such a plan was counted pending, aged with the clock and never taken until its intervals left the window.
-/// <see cref="Qualifying"/> reports which plans the store is known to lack, and the selection offers those whether or not the run's batch holds them. A plan the target no
-/// longer has is forgotten when a fetch proves it gone.</para>
-///
-/// <para><b>Bounded.</b> An entry holds at most one start time per interval in the window, and is dropped once its newest interval is older than
-/// the window. A plan that was fetched or marked is kept as a tombstone with no intervals (so the next run does not count it again) until the
-/// same prune drops it.</para>
+/// <para><b>Bounded.</b> An entry holds at most one start per interval in the window and is dropped once its newest interval
+/// is older than the window. A fetched or marked plan stays as a tombstone with no intervals so the next run does not count
+/// it again, until the same prune drops it.</para>
 /// </summary>
 internal sealed class QueryStorePersistentPlans
 {
@@ -131,10 +128,11 @@ internal sealed class QueryStorePersistentPlans
     }
 
     /// <summary>
-    /// The plans seen in enough distinct intervals in the window, oldest qualification first (the start of the <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest
-    /// interval, which is the age <see cref="Summarize"/> reports, so the head of this order is the plan the pending age describes; ties go to the earlier first sighting, then the
-    /// lower plan id), with the query of each. <c>ProbedMissing</c> is the subset the store is known to lack (<see cref="MarkProbedMissing"/>, or the seed's read): the fetch
-    /// may take those without a probe when the plan is in no batch (#11365).
+    /// The plans seen in enough distinct intervals in the window, oldest qualification first (the start of the
+    /// <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest interval, the age <see cref="Summarize"/> reports),
+    /// ties to the earlier first sighting, then the lower plan id, with the query of each. <c>ProbedMissing</c> is the subset the
+    /// store is known to lack (<see cref="MarkProbedMissing"/>, or the seed's read): the fetch may take those without a probe
+    /// when the plan is in no batch (#11365).
     /// </summary>
     internal (IReadOnlyList<long> PlanIds, IReadOnlyDictionary<long, long> QueryIds, IReadOnlySet<long> ProbedMissing) Qualifying(DateTime nowUtc)
     {
@@ -180,11 +178,11 @@ internal sealed class QueryStorePersistentPlans
     }
 
     /// <summary>
-    /// #11334: the pending set at <paramref name="nowUtc"/>. <c>Qualifying</c> counts the live plans seen in enough distinct intervals that the probe has reported missing
-    /// and that are not in <paramref name="debt"/> (the carried ranked debt is counted on its own, so a plan in both counts once), <c>OldestQualifiedAt</c> is the earliest
-    /// qualification time among them (null when none), and <c>LeftOut</c> counts the live plans that do not qualify yet (they may, as more intervals are seen, or age out of the window).
-    /// A plan's qualification time is the start of the interval that made it qualify: its <see cref="QueryStoreFetchSelection.PersistentMinIntervals"/>th-earliest distinct
-    /// interval in the window (#11365), so the age counts from when the plan became owed, not from its first sighting.
+    /// #11334: the pending set at <paramref name="nowUtc"/>. <c>Qualifying</c> counts the live plans seen in enough distinct
+    /// intervals that the probe reported missing and that are not in <paramref name="debt"/> (carried ranked debt counts on its
+    /// own, so a plan in both counts once). <c>OldestQualifiedAt</c> is the earliest qualification time among them (null when
+    /// none). <c>LeftOut</c> counts live plans that do not qualify yet. A qualification time is the start of the interval that
+    /// made the plan qualify (#11365), so the age counts from when it became owed.
     /// </summary>
     internal (int Qualifying, DateTime? OldestQualifiedAt, int LeftOut) Summarize(DateTime nowUtc, IReadOnlySet<long>? debt = null)
     {
@@ -239,9 +237,9 @@ internal sealed class QueryStorePersistentPlans
     internal sealed record SeedPlan(string Database, long PlanId, long QueryId, IReadOnlyList<(long IntervalId, DateTime StartUtc)> Intervals);
 
     /// <summary>
-    /// #11365: from here until <see cref="Seed"/> or <see cref="EndSeedRead"/>, <see cref="Forget"/> also notes plans the tracker holds no entry for. The seed lands after passes have
-    /// run, and its read began before them: a plan a pass fetched or marked since then may be in the read, and is not a plan to count again. An entry that exists is already a tombstone,
-    /// so only a plan the tracker never held needs the note. Idempotent.
+    /// #11365: from here until <see cref="Seed"/> or <see cref="EndSeedRead"/>, <see cref="Forget"/> also notes plans the tracker
+    /// holds no entry for. The seed's read began before passes that ran since, so a plan one fetched or marked may be in the read
+    /// and must not count again. An existing entry is already a tombstone. Idempotent.
     /// </summary>
     internal void BeginSeedRead()
     {
@@ -261,12 +259,13 @@ internal sealed class QueryStorePersistentPlans
     }
 
     /// <summary>
-    /// #11365: loads what the old process would have held for these plans, through the same <see cref="Observe"/> path the runs use, and marks each plan missing: the
-    /// store read that produced them is the proof that no map row or marker exists, so <see cref="Summarize"/> counts a qualifying one as pending without waiting for a probe.
+    /// #11365: loads what the old process would have held for these plans through <see cref="Observe"/>, and marks each missing:
+    /// the store read that produced them proves no map row or marker exists, so <see cref="Summarize"/> counts a qualifying one
+    /// as pending without a probe.
     ///
-    /// <para>It lands after passes have observed rows, so it merges into live entries: <see cref="Observe"/> keeps the earliest start per interval, so a pass's interval and the
-    /// seed's agree on the earlier of the two. A plan marked done since <see cref="BeginSeedRead"/> (a tombstone, or one the tracker had no entry for) is left out: the read predates the
-    /// mark, and a seed must not offer a plan the tracker already fetched or marked. A plan with no interval in the seed that a pass observed keeps what the pass counted.</para>
+    /// <para>It lands after passes have observed rows and merges into live entries (<see cref="Observe"/> keeps the earliest start
+    /// per interval). A plan marked done since <see cref="BeginSeedRead"/> is left out, since the read predates the mark. A plan
+    /// with no interval in the seed keeps what a pass counted.</para>
     /// </summary>
     internal void Seed(IEnumerable<SeedPlan> plans, DateTime nowUtc)
     {

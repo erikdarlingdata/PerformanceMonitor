@@ -22,23 +22,21 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055, step 2): one <c>DescribeDimensionKeys</c> call per cycle for
-/// <c>db.load.avg</c> grouped by <c>db.sql_tokenized</c> (the 25 busiest statements of the window) and partitioned by <c>db.wait_event</c>, stored
-/// in <c>collect.pg_wait_insights</c>.
+/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055): one <c>DescribeDimensionKeys</c> call per
+/// cycle for <c>db.load.avg</c> grouped by <c>db.sql_tokenized</c> (the busiest statements of the window) and partitioned by
+/// <c>db.wait_event</c>, stored in <c>collect.pg_wait_insights</c>.
 ///
-/// <para><b>Why <c>DescribeDimensionKeys</c> and not <c>GetResourceMetrics</c>.</b> <c>GetResourceMetrics</c> groups by one dimension group, so it
-/// gives load by statement or load by wait but never the two together, and a statement's wait is the point. <c>PartitionBy</c> is the only way
-/// to ask for both. It needs the grant <c>pi:DescribeDimensionKeys</c> beside the <c>pi:GetResourceMetrics</c> the CPU collector holds. A login
-/// without it is a PERMISSIONS outcome that names the grant (the worker's <see cref="PiMetricsUnavailableException"/> arm), not a failure, and
-/// <c>get_pg_wait_sampling</c> keeps answering from the sampler.</para>
+/// <para><c>GetResourceMetrics</c> groups by one dimension group, so it gives load by statement or by wait but never both,
+/// and <c>PartitionBy</c> is the only way to ask for both. It needs <c>pi:DescribeDimensionKeys</c> beside the
+/// <c>pi:GetResourceMetrics</c> the CPU collector holds. A login without it is a PERMISSIONS outcome naming the grant (the
+/// worker's <see cref="PiMetricsUnavailableException"/> arm), and <c>get_pg_wait_sampling</c> keeps answering from the sampler.</para>
 ///
-/// <para><b>The same client, resolution and refusal classes as <see cref="RdsCpuIngestor"/>.</b> The writer, the <c>DbiResourceId</c>, the endpoint
-/// check, Performance Insights off as a setup state (<see cref="PerformanceInsightsOffException"/>) and the authorization classification are that
-/// ingestor's, called and not copied where they were static.</para>
+/// <para>The writer, <c>DbiResourceId</c>, endpoint check, Performance Insights off as a setup state
+/// (<see cref="PerformanceInsightsOffException"/>) and authorization classification are <see cref="RdsCpuIngestor"/>'s.</para>
 ///
-/// <para><b>Resumes from the newest stored window.</b> A window starts at the stored <c>window_end</c> (at most fifteen minutes back) and ends
-/// <see cref="SettleMargin"/> behind now. The stored start and end are the REQUESTED ones, never the aligned times Performance Insights returns, so the next
-/// window starts exactly where the last one ended and no second between two windows is skipped (#12179 review).</para>
+/// <para>A window starts at the stored <c>window_end</c> (at most fifteen minutes back) and ends <see cref="SettleMargin"/>
+/// behind now. The stored start and end are the REQUESTED ones, never the aligned times Performance Insights returns, so the
+/// next window starts where the last ended and no second is skipped (#12179).</para>
 /// </summary>
 public sealed class RdsWaitInsightsIngestor
 {
@@ -61,16 +59,15 @@ public sealed class RdsWaitInsightsIngestor
     private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// #12179 review: each window ends this far behind now, because the load of the last minutes is not ingested by Performance Insights yet when the
-    /// request is made, and the next window resumes at the stored end, so what the service had not ingested by then would never be read. Five minutes is
-    /// the settle margin ruled on that review.
+    /// #12179: each window ends this far behind now. Performance Insights has not ingested the last minutes when the request is
+    /// made, and the next window resumes at the stored end, so what it had not ingested would never be read.
     /// </summary>
     internal static readonly TimeSpan SettleMargin = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// The granularity the request names (#12179 review). The read multiplies each average by the seconds between <c>window_start</c> and <c>window_end</c>,
-    /// and Performance Insights aligns a request to this period, so the one-minute period the CPU reader asks for and <see cref="MinimumWindow"/> assume is
-    /// named rather than left for the service to choose (an unset period lets it pick one to return 100 to 200 data points, and so a coarser alignment).
+    /// The granularity the request names (#12179). The read multiplies each average by the seconds between <c>window_start</c>
+    /// and <c>window_end</c>, and Performance Insights aligns a request to this period. It is named because an unset period
+    /// lets the service pick one that returns 100 to 200 data points, a coarser alignment than <see cref="MinimumWindow"/> assumes.
     /// </summary>
     internal const int PeriodInSeconds = 60;
 
@@ -257,18 +254,20 @@ public sealed class RdsWaitInsightsIngestor
     };
 
     /// <summary>
-    /// One row per statement and wait event with load. Each key's <c>Partitions</c> line up by position with the response's <c>PartitionKeys</c>, so a
-    /// partition with no load (zero) or no key stores nothing. The window stored is the REQUESTED one, whatever the answer's aligned times are: the aligned end
-    /// is at or after the requested end (AWS's documented contract), so storing it would start the next window past seconds this one never asked for
-    /// (#12179 review). The average is Performance Insights' over its aligned window and is read here as the load over the requested one.
+    /// One row per statement and wait event with load. Each key's <c>Partitions</c> line up by position with the response's
+    /// <c>PartitionKeys</c>, so a partition with no load or no key stores nothing. The window stored is the REQUESTED one:
+    /// the aligned end is at or after the requested end (AWS's documented contract), so storing it would start the next
+    /// window past seconds this one never asked for (#12179). The average is read as the load over the requested window.
     /// </summary>
     internal static List<PgWaitInsightsCollector.Row> BuildRows(DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd) =>
         BuildRows(response, requestedStart, requestedEnd, out _);
 
     /// <summary>
-    /// The rows of <see cref="BuildRows(DescribeDimensionKeysResponse, DateTime, DateTime)"/>, and in <paramref name="ownStatementsLeftOut"/> how many of the answer's statements were the service's own
-    /// (#12293): the wait sampler's sleep is Performance Insights load but not the application's, so no row is stored for it. A key with no text, or an application's own <c>pg_sleep</c>, is kept.
-    /// The 25 statements are asked for (the service's ceiling), so a window holding one of the service's own stores at most 24.
+    /// The rows of <see cref="BuildRows(DescribeDimensionKeysResponse, DateTime, DateTime)"/>, and in
+    /// <paramref name="ownStatementsLeftOut"/> how many of the answer's statements were the service's own (#12293): the wait
+    /// sampler's sleep is Performance Insights load but not the application's, so no row is stored for it. A key with no text,
+    /// or an application's own <c>pg_sleep</c>, is kept. The service's ceiling of 25 statements is asked for, so a window
+    /// holding one of the service's own stores at most 24.
     /// </summary>
     internal static List<PgWaitInsightsCollector.Row> BuildRows(
         DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd, out int ownStatementsLeftOut)

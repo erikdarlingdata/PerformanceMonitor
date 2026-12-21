@@ -20,10 +20,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The two checks <c>--prepare-provision-roles</c> makes against the store before it renders <c>provision-roles.sql</c>
-/// (#8779): the store has reached this build's schema version (a post-upgrade hook can start before the new pod has
-/// migrated), and no object in the <c>collect</c> and <c>config</c> schemas belongs to another role (the script runs as
-/// the owner and could not alter it).
+/// The two checks <c>--prepare-provision-roles</c> makes before it renders <c>provision-roles.sql</c> (#8779): the store
+/// has reached this build's schema version (a post-upgrade hook can start before the new pod migrates), and no object
+/// in the <c>collect</c> and <c>config</c> schemas belongs to another role (the script runs as the owner).
 /// </summary>
 internal static class ProvisionRolesStoreChecks
 {

@@ -15,19 +15,17 @@ using System.Threading;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Who made a read (#5793), as one short string that holds no personal data. The read record (<c>collect.slow_reads.caller</c>
-/// and <c>collect.read_latency.distinct_callers</c>) stores only what this class returns; it never receives the request, the
-/// cookie, a token or an address.
+/// Who made a read (#5793), as one short string with no personal data. The read record (<c>collect.slow_reads.caller</c> and
+/// <c>collect.read_latency.distinct_callers</c>) stores only what this class returns, never the request, cookie, token or address.
 ///
-/// <para><b>MCP:</b> the client's own <c>clientInfo</c> name and version, as in <c>claude-desktop 1.2.3</c>. The MCP host runs
+/// <para><b>MCP:</b> the client's <c>clientInfo</c> name and version, as in <c>claude-desktop 1.2.3</c>. The MCP host is
 /// stateless, so a client on the <c>initialize</c> handshake (protocol 2025-11-25 and earlier) has no client info on a tool
-/// call: the handshake ran in another request. For that client the caller is <c>ua:</c> plus the first product token of its
-/// <c>User-Agent</c> (<c>ua:node/22.3.0</c>), the one header read here. <c>unknown</c> when neither is present.</para>
+/// call. Its caller is <c>ua:</c> plus the first product token of its <c>User-Agent</c> (<c>ua:node/22.3.0</c>), the one
+/// header read here. <c>unknown</c> when neither is present.</para>
 ///
 /// <para><b>Web and composed panels:</b> <c>web:</c> plus the first 12 hex characters of an HMAC-SHA256 of the web session
-/// key, keyed by a salt drawn at random when the process starts. The salt is never stored or logged, so the stored value
-/// cannot be turned back into the session key, and it changes at every service start. Two reads in one session share the
-/// value; two sessions do not. A read with no session (a loopback server with no sign-in) records <c>web:none</c>.</para>
+/// key, keyed by a salt drawn at random at process start and never stored or logged, so the value cannot be turned back into
+/// the session key. Two reads in one session share it. A read with no session records <c>web:none</c>.</para>
 /// </summary>
 internal static class ReadCaller
 {
@@ -60,9 +58,9 @@ internal static class ReadCaller
     internal static void SetAmbientMcpToken(string? tokenIdentity) => s_ambientMcpToken.Value = tokenIdentity;
 
     /// <summary>
-    /// What the service itself knows about who made a call: the bearer token the request carried, shown as the first 8 hex
-    /// characters of its SHA-256 (<c>token 3fa9c1d2</c>), which names a token without revealing it, or <c>no token</c> when the
-    /// request carried none. The service has one token per endpoint and no token labels, so this is the whole server-side identity.
+    /// What the service knows about who made a call: the first 8 hex characters of the bearer token's SHA-256
+    /// (<c>token 3fa9c1d2</c>), which names a token without revealing it, or <c>no token</c>. The service has one token per
+    /// endpoint and no labels, so this is the whole server-side identity.
     /// </summary>
     internal static string OfMcpToken(string? bearerToken) =>
         string.IsNullOrEmpty(bearerToken)
@@ -169,12 +167,10 @@ internal static class ReadCaller
     internal static void SetAmbientMcpCaller(string? caller) => s_ambientMcpCaller.Value = caller;
 
     /// <summary>The MCP caller: client info name and version when the client sent a name, else <c>ua:</c> and the first
-    /// product token of <paramref name="userAgent"/>, else <c>unknown</c>. Every part is client-supplied text, so each one
-    /// runs through <see cref="CustomAlertEvaluator.SanitizeDisplayText"/> (#5654) before it is stored: a line break or
-    /// other control character becomes one space, and a character that reorders or hides text (U+202E and the rest of the
-    /// Unicode Format category) is dropped, so the caller <c>get_slow_reads</c> serves is the text that was stored. The
-    /// result is then cut to <see cref="MaxLength"/> on whole text elements, never inside a surrogate pair or an emoji
-    /// sequence.</summary>
+    /// product token of <paramref name="userAgent"/>, else <c>unknown</c>. Every part is client-supplied, so each runs through
+    /// <see cref="CustomAlertEvaluator.SanitizeDisplayText"/> (#5654): a line break or control character becomes one space and a
+    /// character that reorders or hides text (U+202E, the Unicode Format category) is dropped. The result is cut to
+    /// <see cref="MaxLength"/> on whole text elements, never inside a surrogate pair or an emoji sequence.</summary>
     internal static string OfMcpClient(string? clientName, string? clientVersion, string? userAgent)
     {
         var name = CustomAlertEvaluator.SanitizeDisplayText(clientName, int.MaxValue);

@@ -17,10 +17,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #7725: the order of a top-N read that left databases out (#5633 item 4). The databases the server still lists rank first, exactly as
-/// before. What the limit leaves is filled from the left-out (dropped) databases, ranked the same way, so a dropped database's rows can
-/// never push out a listed database's row, and the grid is no longer empty when the work is on record. The mark and the envelope names
-/// are <c>DroppedDatabaseMark</c> (shared with Lite).
+/// #7725: the order of a top-N read that left databases out (#5633 item 4). Databases the server still lists rank
+/// first. What the limit leaves is filled from the left-out (dropped) databases, ranked the same way, so a dropped
+/// database's rows never push out a listed database's row and the grid is not empty when the work is on record. The
+/// mark and envelope names are <c>DroppedDatabaseMark</c> (shared with Lite).
 /// </summary>
 internal static class DroppedDatabaseRows
 {
@@ -50,8 +50,8 @@ internal static class DroppedDatabaseRows
 
     /// <summary>
     /// #7725 (FinOps): marks each row object of the arrays <paramref name="arrayKeys"/> of <paramref name="payload"/> whose
-    /// <c>database_name</c> is in <paramref name="dropped"/> (<see cref="CurrentDatabaseScope.ReadDroppedAsync"/>, the one rule
-    /// #5633 uses) with <see cref="DroppedDatabaseMark.Key"/>. Mark only: the FinOps lists keep their own order.
+    /// <c>database_name</c> is in <paramref name="dropped"/> (<see cref="CurrentDatabaseScope.ReadDroppedAsync"/>) with
+    /// <see cref="DroppedDatabaseMark.Key"/>. Mark only: the FinOps lists keep their own order.
     /// </summary>
     public static void MarkByName(JsonObject payload, IReadOnlySet<string>? dropped, params string[] arrayKeys)
     {

@@ -43,10 +43,8 @@ public sealed record ResolutionChannelFlags(bool Slack, bool Teams, bool Generic
 }
 
 /// <summary>
-/// The one rule for whether a resolution goes to a channel (#5825): the route that carried the fire decides when it
-/// sets <see cref="NotificationRoute.SendResolutions"/>, and the channel's own flag decides when it does not. This
-/// answers only the setting. Whether the fire reached the destination, mute rules and the send itself are the send
-/// path's.
+/// Whether a resolution goes to a channel (#5825): the route that carried the fire decides when it sets
+/// <see cref="NotificationRoute.SendResolutions"/>, else the channel's own flag. Only the setting: delivery, mute rules and the send are the send path's.
 /// </summary>
 public static class NotificationRouteResolutions
 {
