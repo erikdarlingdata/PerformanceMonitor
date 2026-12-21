@@ -15,12 +15,9 @@ using System.Text;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// One row of the properties panel: what it says, and what the filter box and the copy menu work
-/// from. The viewer's panel is raw WPF controls with no bindings behind them, so once a row is in
-/// the visual tree its text is the only thing left to read back, which is why this is recorded
-/// separately while the panel builds rather than reconstructed later. Kept here (not in
-/// <c>PerformanceMonitor.Ui</c>, which is net10.0-windows-only) so a unit test can pin the filter
-/// match and the copy text without needing WPF.
+/// One row of the properties panel, with what the filter box and the copy menu work from. The panel is
+/// raw WPF controls with no bindings, so the text is recorded while the panel builds. Lives here, not in
+/// <c>PerformanceMonitor.Ui</c> (net10.0-windows-only), so tests can pin the filter match and copy text.
 /// </summary>
 public sealed class PropertyRow
 {
@@ -29,9 +26,8 @@ public sealed class PropertyRow
     public bool IsCode { get; init; }
 
     /// <summary>
-    /// Plain text for rows that are not a label/value pair (the per-thread breakdown, a warning
-    /// entry). Null for ordinary rows, which the copy menu renders from <see cref="Label"/> and
-    /// <see cref="Value"/>.
+    /// Plain text for rows that are not a label/value pair (the per-thread breakdown, a warning entry).
+    /// Null for ordinary rows, which the copy menu renders from <see cref="Label"/> and <see cref="Value"/>.
     /// </summary>
     public string? BlockText { get; init; }
 
@@ -54,11 +50,9 @@ public sealed class PropertySection
 }
 
 /// <summary>
-/// Pure filter-match and copy-text logic for the properties panel, shared by the Darling Viewer
-/// and Lite (both host <c>PerformanceMonitor.Ui.PlanViewerControl</c>). Mirrors
-/// PerformanceStudio's Avalonia properties panel: same filter behaviour (case-insensitive on
-/// label+value, a section whose title matches keeps every row, an empty section always hides),
-/// same "Copy all properties" text layout, same width default/clamp.
+/// Pure filter-match and copy-text logic for the properties panel, shared by the Darling Viewer and Lite.
+/// Mirrors PerformanceStudio's panel: case-insensitive filter on label+value, a section whose title
+/// matches keeps every row, an empty section hides, same "Copy all properties" layout and width clamp.
 /// </summary>
 public static class PropertyRows
 {
@@ -76,9 +70,8 @@ public static class PropertyRows
         Math.Clamp(width, MinPropertiesWidth, MaxPropertiesWidth);
 
     /// <summary>
-    /// True when a section's own title matches the filter (case-insensitive), which is what lets
-    /// typing a section name jump to that section rather than empty it: every row under a
-    /// title-matching section stays visible regardless of its own text.
+    /// True when a section's own title matches the filter (case-insensitive), so typing a section name keeps
+    /// every row under it visible.
     /// </summary>
     public static bool SectionTitleMatches(string sectionTitle, string filter) =>
         filter.Length == 0 || sectionTitle.Contains(filter, StringComparison.OrdinalIgnoreCase);
@@ -91,24 +84,19 @@ public static class PropertyRows
         sectionTitleMatches || row.SearchText.Contains(filter, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// True when a section with the given visible-row count should itself stay visible. An
-    /// empty section (no rows at all, filtered or not) is always hidden — a few sections build
-    /// with zero rows depending on the node, and an expander with nothing inside it is noise
-    /// whether or not anyone is filtering.
+    /// True when a section with this visible-row count stays visible. A section with no rows is always
+    /// hidden, since some sections build empty depending on the node.
     /// </summary>
     public static bool SectionVisible(int visibleRowCount) => visibleRowCount > 0;
 
     /// <summary>
-    /// The name of a statement's <c>StatementParameterizationType</c>. The showplan attribute carries the code the
-    /// engine also records in <c>sys.query_store_query.query_parameterization_type</c>, whose documented values are
-    /// 0 None, 1 User (explicit parameters), 2 Simple and 3 Forced. A code outside that list is given as its number,
-    /// so a value a later engine adds stays visible.
-    /// A 0 is not a plain "None": the engine writes 0 for a parameterized statement whenever the database's Query
-    /// Store is not READ_WRITE, so every 0 reads "Not recorded". When every name in the statement's parameter list is
-    /// numbered (<c>@1</c>, <c>@2</c>), the shape follows as a hint, not a verdict: simple parameterization numbers
-    /// from <c>@1</c> and forced parameterization from <c>@0</c>, but a prepared statement with numbered names
-    /// (<c>sp_executesql</c> with <c>@0</c>, or the positional names some data-access libraries emit) gives the same
-    /// plan XML, so the hint names both readings.
+    /// The name of a statement's <c>StatementParameterizationType</c>, the code the engine also records in
+    /// <c>sys.query_store_query.query_parameterization_type</c>: 0 None, 1 User, 2 Simple, 3 Forced. An
+    /// unknown code shows as its number.
+    /// A 0 reads "Not recorded", not "None": the engine writes 0 for a parameterized statement whenever the
+    /// database's Query Store is not READ_WRITE. When every parameter name is numbered (<c>@1</c>, <c>@2</c>)
+    /// a hint follows naming both readings, because simple parameterization numbers from <c>@1</c> and forced
+    /// from <c>@0</c>, but a prepared statement with numbered names gives the same plan XML.
     /// </summary>
     public static string ParameterizationTypeName(int code, IEnumerable<string> parameterNames) => code switch
     {
@@ -133,11 +121,9 @@ public static class PropertyRows
         name.Length > 1 && name[0] == '@' && name.Skip(1).All(char.IsAsciiDigit);
 
     /// <summary>
-    /// The whole panel as plain text, for "Copy all properties": the operator header, then a
-    /// line per section title with "  Label: Value" beneath it. Code values and block rows
-    /// (the per-thread breakdown, a warning entry) go out verbatim on their own lines, so a
-    /// predicate or a CREATE INDEX statement comes back pasteable rather than needing to be
-    /// re-indented first. Sections with no rows are skipped.
+    /// The whole panel as plain text for "Copy all properties": the header, then each section title with
+    /// "  Label: Value" beneath it. Code values and block rows go out verbatim on their own lines so a
+    /// predicate or CREATE INDEX statement stays pasteable. Sections with no rows are skipped.
     /// </summary>
     public static string BuildPropertiesText(
         string header, string subHeader, IReadOnlyList<PropertySection> sections)

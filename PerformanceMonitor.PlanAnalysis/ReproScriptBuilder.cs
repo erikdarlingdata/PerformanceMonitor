@@ -23,10 +23,9 @@ namespace PerformanceMonitor.PlanAnalysis;
 public static partial class ReproScriptBuilder
 {
     /// <summary>
-    /// The valid <c>SET TRANSACTION ISOLATION LEVEL</c> arguments (uppercased). A captured isolation level that
-    /// is not one of these — the snapshot collector records <c>Unspecified</c> (level 0) and <c>???</c> (out of
-    /// range) for sessions with no explicit level — is NOT valid T-SQL, so the repro skips the SET rather than
-    /// emit a statement that fails to parse (the query then runs under the connection's default isolation).
+    /// The valid <c>SET TRANSACTION ISOLATION LEVEL</c> arguments (uppercased). The snapshot collector
+    /// records <c>Unspecified</c> and <c>???</c> for sessions with no explicit level, which is not valid T-SQL,
+    /// so the repro skips the SET and the query runs under the connection's default.
     /// </summary>
     private static readonly HashSet<string> s_validIsolationLevels = new(StringComparer.Ordinal)
     {
@@ -434,12 +433,11 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Where the statement starts in text that opens with an <c>sp_executesql</c> declaration list,
-    /// such as <c>(@p1 int, @p2 decimal(18,2))SELECT …</c>. Returns 0 when the text has no list,
-    /// and -1 when the list never closes: a plan cuts statement text off at 4,000 characters, and
-    /// the declarations for a long IN list can fill all of them. The list ends at the parenthesis
-    /// that closes its first one, so the parentheses of a type are counted, not taken for the end.
-    /// A statement cannot begin with <c>(@</c>, so that opening always means a list.
+    /// Where the statement starts in text that opens with an <c>sp_executesql</c> declaration list such as
+    /// <c>(@p1 int, @p2 decimal(18,2))SELECT …</c>. Returns 0 when there is no list, and -1 when it never
+    /// closes: a plan cuts statement text at 4,000 characters and a long IN list's declarations can fill
+    /// them. Type parentheses are counted so they are not taken for the end. A statement cannot begin with
+    /// <c>(@</c>, so that opening always means a list.
     /// </summary>
     private static int DeclarationListEnd(string text)
     {
@@ -497,10 +495,9 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Makes text safe inside the header's block comment. "*/" would close the comment and
-    /// "/*" would open a nested one (T-SQL block comments nest), so both are split with a
-    /// space. Line breaks become spaces too, so each value stays on one line of the header
-    /// and cannot put GO on a line of its own there.
+    /// Makes text safe inside the header's block comment. "*/" would close it and "/*" would open a nested
+    /// one (T-SQL block comments nest), so both are split with a space. Line breaks become spaces so GO
+    /// cannot land on a line of its own.
     /// </summary>
     private static string CommentSafe(string? text)
     {
@@ -514,9 +511,8 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Validates a parameter name from plan XML as a plain @identifier. Simple and
-    /// forced parameterization name parameters @0, @1, ..., so the first character
-    /// after @ may be a digit. Anything else is dropped from the generated script.
+    /// Validates a plan-XML parameter name as a plain @identifier. Simple and forced parameterization name
+    /// parameters @0, @1, so a digit may follow the @. Anything else is dropped from the script.
     /// </summary>
     private static bool IsValidParameterName(string name)
     {
@@ -525,13 +521,10 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Validates a parameter data type from plan XML: 1 to 3 dot-separated parts,
-    /// each a bracketed name or a plain identifier, plus an optional (size),
-    /// (precision, scale) or (max) suffix. Structural, not just a character
-    /// allowlist, so a malformed type (for example one with trailing text after a
-    /// close paren) is dropped with the existing warning here, instead of riding
-    /// along inside the @params literal where SQL Server itself refuses the
-    /// combined parameter definition.
+    /// Validates a plan-XML parameter data type: 1 to 3 dot-separated parts, each a bracketed name or plain
+    /// identifier, plus an optional (size), (precision, scale) or (max). Structural, so a malformed type
+    /// (trailing text after a close paren) is dropped here, not left in the @params literal where SQL
+    /// Server refuses the combined definition.
     /// </summary>
     private static bool IsValidDataType(string dataType)
     {
@@ -544,9 +537,9 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Accepts a compiled value only when it's a single self-contained literal:
-    /// NULL, a number, a 0x binary value, or one complete N'...' string with every
-    /// embedded quote doubled. Such values can't escape the @param = value slot.
+    /// Accepts a compiled value only as a single self-contained literal: NULL, a number, a 0x binary value,
+    /// or one complete N'...' string with every embedded quote doubled. Such values cannot escape the
+    /// @param = value slot.
     /// </summary>
     private static bool IsSafeLiteral(string value)
     {
@@ -608,9 +601,8 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Matches a control character or a Unicode line/paragraph separator. A database
-    /// name has no legitimate reason to contain one; when it does, the USE line is
-    /// skipped rather than emitted with an embedded line break.
+    /// Matches a control character or a Unicode line/paragraph separator. A database name containing one
+    /// skips the USE line instead of emitting an embedded line break.
     /// </summary>
     [GeneratedRegex(@"[\p{Cc}\u2028\u2029]", RegexOptions.None, matchTimeoutMilliseconds: PlanRegex.TimeoutMilliseconds)]
     private static partial Regex DatabaseNameHasControlCharsRegex();

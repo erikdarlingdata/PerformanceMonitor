@@ -13,11 +13,11 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #6652: a left-axis title is drawn rotated along the plot's height, so on a short plot (1366x768, three
-    /// or four stacked charts) a long title ("Lock Wait Time (ms/sec)") is cut at both ends and the unit is lost.
-    /// <see cref="Fit"/> is the pure rule (shrink the font, then trim the name and keep the unit last);
-    /// <see cref="Attach"/> applies it on every render, so every chart that goes through
-    /// <see cref="ChartStyle.ApplyThemeToChart"/> gains it without touching its call sites.
+    /// A left-axis title is drawn rotated along the plot's height, so on a short plot (1366x768, three or four
+    /// stacked charts) a long title ("Lock Wait Time (ms/sec)") is cut and the unit lost (#6652).
+    /// <see cref="Fit"/> is the pure rule (shrink the font, then trim the name and keep the unit last) and
+    /// <see cref="Attach"/> applies it on every render, so every chart through
+    /// <see cref="ChartStyle.ApplyThemeToChart"/> gets it.
     /// </summary>
     public static class ChartAxisTitle
     {
@@ -60,9 +60,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #6832: the rotated title is centred on the plot, and the top and bottom tick labels sit at the plot's ends, so a title
-        /// longer than the plot minus one tick label's height runs into them (and out of the figure on a plot of 30 px). Scaled
-        /// units: a 13 point tick label is about 16 tall, plus a few for its padding.
+        /// The rotated title is centred on the plot and the top and bottom tick labels sit at its ends, so a longer
+        /// title runs into them (#6832). Scaled units: a 13 point tick label is about 16 tall, plus padding.
         /// </summary>
         public const double TickLabelClearance = 20;
 
@@ -73,9 +72,9 @@ namespace PerformanceMonitor.Ui
         public const double LeftPanelMinWidth = 80;
 
         /// <summary>
-        /// The room (scaled units) the title may use: the plot's height, less <see cref="TickLabelClearance"/>. The plot's height
-        /// is the figure's less <paramref name="chromeHeight"/>, the space the bottom ticks, legend and padding take as last
-        /// measured (<see cref="ChartLayout.ChromeHeight"/>); <see cref="ReservedHeight"/> until a render has measured it.
+        /// The room (scaled units) the title may use: the plot's height less <see cref="TickLabelClearance"/>. The
+        /// plot's height is the figure's less <paramref name="chromeHeight"/> (bottom ticks, legend, padding as last
+        /// measured, <see cref="ChartLayout.ChromeHeight"/>), or <see cref="ReservedHeight"/> before a render measures it.
         /// </summary>
         public static double AvailableFor(double figureHeight, double? chromeHeight) =>
             figureHeight - (chromeHeight ?? ReservedHeight) - TickLabelClearance;
@@ -132,9 +131,9 @@ namespace PerformanceMonitor.Ui
         public const double MinPlotHeight = 200;
 
         /// <summary>
-        /// #6832: smallest height the plot area (the data rectangle, not the chart row) may have. The row minimum above is for a chart
-        /// with a one-line legend. A ten-entry legend is three lines and a restart marker adds an entry, so the row grows by what the
-        /// legend, the bottom ticks and the padding take, and the tab scrolls instead (<see cref="Attach"/>).
+        /// Smallest height of the plot area (the data rectangle, not the chart row) (#6832). The row minimum above is
+        /// for a one-line legend. A ten-entry legend is three lines and a restart marker adds an entry, so the row grows
+        /// by what the legend, bottom ticks and padding take, and the tab scrolls instead (<see cref="Attach"/>).
         /// </summary>
         public const double MinPlotAreaHeight = 120; // #8220: 120, up from 100, the same floor the legend rule keeps (WrappedLegendLayout.MinPlotHeight)
 
@@ -142,12 +141,13 @@ namespace PerformanceMonitor.Ui
         public const double MinPlotShare = 0.55;
 
         /// <summary>
-        /// The row height that leaves <see cref="MinPlotAreaHeight"/> pixels, and <see cref="MinPlotShare"/> of the row, for the plot when everything but the plot takes <paramref name="chromeHeight"/>.
-        /// #8220: a legend beside the plot is chosen only while its whole column fits the plot's height (<see cref="WrappedLegendLayout"/>), so when the
-        /// legend is beside the plot (<paramref name="sideLegendHeight"/> is its column, padding included, 0 for a legend under the plot) the row also
-        /// stops at the chrome plus that column. Without it the minimum came from the side layout's small chrome, the row shrank until the column no
-        /// longer fit, the legend moved under the plot, that chrome raised the minimum, the row grew, and the legend moved back, on every layout pass
-        /// for ever (the Viewer's Latch and Spinlock charts at 1280x800 froze the window).
+        /// The row height that leaves <see cref="MinPlotAreaHeight"/> pixels, and <see cref="MinPlotShare"/> of the row,
+        /// for the plot when everything else takes <paramref name="chromeHeight"/>. A legend beside the plot is chosen
+        /// only while its whole column fits the plot's height (<see cref="WrappedLegendLayout"/>), so with a side legend
+        /// (<paramref name="sideLegendHeight"/> is its column, padding included, 0 under the plot) the row also stops at
+        /// the chrome plus that column. Otherwise the side layout's small chrome shrinks the row until the column
+        /// does not fit, the legend moves under the plot, its larger chrome grows the row, and the legend moves
+        /// back on every layout pass, which freezes the window (#8220).
         /// </summary>
         public static double RowMinHeightFor(double chromeHeight, double sideLegendHeight = 0) =>
             Math.Max(
@@ -178,10 +178,11 @@ namespace PerformanceMonitor.Ui
             s_chrome.TryGetValue(plot, out var c) && !double.IsNaN(c.Height) ? c.Height : null;
 
         /// <summary>
-        /// Measures every render of the chart and, when the chart sits in a star row of a Grid whose XAML minimum is
-        /// <see cref="MinPlotHeight"/> or more, raises that row's minimum to <see cref="RowMinHeightFor(double, double)"/> and the Grid's own minimum
-        /// to the rows' total, so the tab's scroll viewer scrolls instead of clipping the chart. A chart anywhere else is only measured.
-        /// Safe to call more than once per plot. Rendering happens on the UI thread; the row is adjusted after it, at background priority.
+        /// Measures every render of the chart. When the chart sits in a star row of a Grid whose XAML minimum is
+        /// <see cref="MinPlotHeight"/> or more, it raises that row's minimum to <see cref="RowMinHeightFor(double, double)"/>
+        /// and the Grid's minimum to the rows' total, so the tab's scroll viewer scrolls instead of clipping.
+        /// A chart anywhere else is only measured. Safe to call more than once per plot. The row is adjusted after
+        /// the UI-thread render, at background priority.
         /// </summary>
         public static void Attach(WpfPlot chart)
         {
@@ -287,9 +288,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The content height, margins included, of every opened <see cref="System.Windows.Controls.Expander"/> in the row. An Auto row counts
-        /// toward the Grid's floor at its closed height, so the floor follows the charts, and a snapshot grid a reader opened does not keep
-        /// the page tall after it closes. A row without an opened expander counts in full.
+        /// The content height, margins included, of every opened <see cref="System.Windows.Controls.Expander"/> in
+        /// the row. An Auto row counts toward the Grid's floor at its closed height, so a snapshot grid a reader
+        /// opened does not keep the page tall after it closes. A row without an opened expander counts in full.
         /// </summary>
         private static double OpenExpanderContentHeight(System.Windows.Controls.Grid grid, int row)
         {
@@ -303,9 +304,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// A chart inside a vertical <see cref="System.Windows.Controls.ScrollViewer"/> keeps the mouse wheel for its own
-        /// zoom: the wheel over the plot never also scrolls the tab (the scroll bar and the area around the plots scroll it).
-        /// Runs after ScottPlot's own wheel handler, so the zoom still happens.
+        /// A chart inside a vertical <see cref="System.Windows.Controls.ScrollViewer"/> keeps the mouse wheel for its
+        /// own zoom: the wheel over the plot never also scrolls the tab. Runs after ScottPlot's own wheel handler.
         /// </summary>
         public static void KeepWheelOnPlot(params WpfPlot[] charts)
         {
