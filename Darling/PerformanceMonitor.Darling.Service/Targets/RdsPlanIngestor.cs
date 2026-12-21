@@ -268,7 +268,7 @@ public sealed class RdsPlanIngestor
                 return (0, 0, 0, carry, nextPlan);
             }
 
-            var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
+            var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending, fileEndIsFinal: !moreCanArrive);
             csvRecordsDiscarded = portion.RecordsDiscarded;
             nextCarry = portion.Next;
 

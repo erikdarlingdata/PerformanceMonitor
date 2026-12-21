@@ -215,7 +215,8 @@ public sealed class RdsLogEventIngestor
 
         var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
-            carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, MonitoringLoginOf(loginConnectionString), store, slowAllowance, cancellationToken);
+            carry, chunk.Value.MoreAvailable, chunk.Value.ReadAgain && !chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck,
+            MonitoringLoginOf(loginConnectionString), store, slowAllowance, cancellationToken);
 
         /* THE MARKER MOVES HERE AND NOWHERE ELSE (#3008), and the csvlog carry moves alongside it for the
            same reason: DownloadDBLogFilePortion is consume-once, so a store failure must leave both the
@@ -269,6 +270,7 @@ public sealed class RdsLogEventIngestor
         PgLogErrorVerbosity logErrorVerbosity,
         RdsCsvlogCarry.CsvCarry carry,
         bool additionalDataPending,
+        bool fileEndIsFinal,
         string heldEntry,
         string abandonedEntry,
         PgLogZoneCheck? zoneCheck,
@@ -291,7 +293,7 @@ public sealed class RdsLogEventIngestor
                 return (0, 0, 0, carry, nextEntry, false, 0);
             }
 
-            var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
+            var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending, fileEndIsFinal);
             var entries = portion.Entries;
             csvRecordsDiscarded = portion.RecordsDiscarded;
             nextCarry = portion.Next;
