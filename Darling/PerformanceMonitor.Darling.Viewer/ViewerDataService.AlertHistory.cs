@@ -22,16 +22,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One Alerts-tab row over <c>config_alert_log</c>, mirroring Lite's <c>AlertHistoryRow</c>
-/// (Lite/Services/LocalDataService.AlertHistory.cs): the same metric-keyed value formatting
-/// (#1134), the same shared <see cref="AlertDeliveryStatus.Describe"/> behind
-/// <see cref="StatusDisplay"/> (differing only in the tray answer each SKU gives it), and the shared
-/// <see cref="AlertHistoryRowSeverity"/> / <see cref="AlertMetricClassifier"/> pair for critical/warning/resolved
-/// row emphasis (the tier the alert fired at where the row carries it, the name otherwise). Carries
-/// <see cref="ServerId"/> + <see cref="ServerName"/> so the all-servers Alert History surface (W2a)
-/// can show a Server column and key the dismiss write on (alert_time, server_id, metric_name).
-/// Darling has no parquet archive tier, so there is no <c>Source</c>/<c>IsArchived</c> split — every
-/// row is live and dismissable.
+/// One Alerts-tab row over <c>config_alert_log</c>, mirroring Lite's <c>AlertHistoryRow</c>: the same metric-keyed value
+/// formatting (#1134), the shared <see cref="AlertDeliveryStatus.Describe"/> behind <see cref="StatusDisplay"/> and the shared
+/// <see cref="AlertHistoryRowSeverity"/> / <see cref="AlertMetricClassifier"/> pair for row emphasis. Carries
+/// <see cref="ServerId"/> and <see cref="ServerName"/> so the all-servers view can show a Server column and key the dismiss
+/// write on (alert_time, server_id, metric_name). Darling has no parquet archive tier, so every row is live and dismissable.
 /// </summary>
 public sealed class ViewerAlertRow
 {
@@ -87,19 +82,15 @@ public sealed class ViewerAlertRow
     public string ResolutionSentAtDisplay =>
         ResolutionSentAt is { } sent ? sent.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " UTC" : "";
 
-    /// <summary>This row's own server's clock (its time zone where one is known, else its UTC offset; the viewer
-    /// machine's offset while none is collected), set by <see cref="ViewerDataService.GetAlertHistoryAsync"/>
-    /// from the fleet's clocks, which it reads at most once per <see cref="ViewerDataService.AlertClockLifetime"/>
-    /// (#4766). The all-servers list holds rows of many servers, so each converts on
-    /// its own clock and not on the active server tab's. Null (a row built without one) falls back to the active
-    /// server's clock.</summary>
+    /// <summary>This row's own server's clock (its time zone where known, else its UTC offset, else the viewer machine's offset),
+    /// set by <see cref="ViewerDataService.GetAlertHistoryAsync"/> from the fleet's clocks, read at most once per
+    /// <see cref="ViewerDataService.AlertClockLifetime"/> (#4766). The all-servers list mixes servers, so each row converts on its
+    /// own clock. Null falls back to the active server's clock.</summary>
     public ServerClock? Clock { get; init; }
 
-    /// <summary>Stored naive-UTC; shown in the viewer's time display mode (Server/Local/UTC), Server on this row's
-    /// own server's clock (<see cref="Clock"/>). An alert in the repeated hour after a fall-back reads the same wall
-    /// time in both of its occurrences, so it takes a space and its UTC offset ("2026-11-01 01:30:00 -05:00"), as
-    /// Lite's alert row and <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/> do for the other
-    /// grids (#4766).</summary>
+    /// <summary>Stored naive-UTC, shown in the viewer's time display mode, Server on this row's own clock (<see cref="Clock"/>).
+    /// An alert in the repeated hour after a fall-back reads the same wall time twice, so it takes a space and its UTC offset
+    /// ("2026-11-01 01:30:00 -05:00"), as Lite's alert row and <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, string)"/> do (#4766).</summary>
     public string TimeLocal => ViewerTimeHelper.FormatForDisplay(
         AlertTime, ViewerTimeHelper.DisplayZoneFor(
             MultiServerTime.EffectiveMode(ViewerTimeHelper.CurrentDisplayMode, MixedServers), Clock ?? ViewerTimeHelper.ActiveServerClock),
@@ -122,15 +113,10 @@ public sealed class ViewerAlertRow
     public string ThresholdValueDisplay => AlertMetricClassifier.FormatHistoryValue(MetricName, ThresholdValue);
 
     /// <summary>
-    /// The operator-facing delivery status, from the one shared renderer both SKUs use.
-    /// <c>producerHadTrayChannel: false</c>: this store is written by the HEADLESS service, which has no
-    /// tray and no toast code, so a stored <c>tray</c> asserts nothing that happened and must not read as
-    /// "Shown". The copy this replaces did read it that way, and with no SMTP configured its email arm
-    /// never ran — so every fired alert showed as "Shown" and every resolution as "Delivered", neither of
-    /// which had occurred.
-    ///
-    /// <para>The answer is about the PRODUCER, not this app: the viewer has its own
-    /// <c>AlertToastCoordinator</c> and does raise toasts, but it did not write these rows.</para>
+    /// The operator-facing delivery status from the one renderer both SKUs share. <c>producerHadTrayChannel: false</c>: the
+    /// HEADLESS service writes this store and has no tray or toast code, so a stored <c>tray</c> asserts nothing that happened and
+    /// must not read as "Shown". The answer is about the PRODUCER, not this app, which raises its own toasts but does not write
+    /// these rows.
     /// </summary>
     public string StatusDisplay =>
         AlertDeliveryStatus.Describe(AlertSent, NotificationType, SendError, producerHadTrayChannel: false);
@@ -178,22 +164,17 @@ public sealed class ViewerAlertRow
         AlertDetailText.SampleAgeLine(NewestSample) ?? "";
 
     /// <summary>
-    /// This row as the <see cref="AlertMuteContext"/> a <see cref="MuteRule"/> is judged against — the SAME
-    /// server name and metric name the row carries (so a rule keyed on them matches this row by construction,
-    /// whatever spelling the producing family used for <c>server_name</c>), plus the Database / Wait Type /
-    /// Job Name / Query dimensions parsed out of the stored <see cref="DetailText"/> by
+    /// This row as the <see cref="AlertMuteContext"/> a <see cref="MuteRule"/> is judged against: the SAME server name and metric
+    /// name the row carries (so a rule keyed on them matches by construction, whatever spelling the producing family used for
+    /// <c>server_name</c>), plus the Database / Wait Type / Job Name / Query dimensions parsed from <see cref="DetailText"/> by
     /// <see cref="AlertMuteContext.PopulateFromDetailText"/>.
     ///
-    /// <para>The ONE definition of "what does this alert row look like to a mute rule" on the viewer side
-    /// (#3570). Both viewer consumers go through it: the Alert History tab's "Mute This Alert" pre-fill, which
-    /// builds the rule an operator authors FROM a row, and the tray-toast filter in
-    /// <see cref="AlertToastCoordinator"/>, which decides whether a rule already in force covers a row. Two
-    /// hand-built contexts could drift — one parsing the detail text and one not — and then a rule authored
-    /// from a row would suppress the service's channels but not the very toast it was authored from.</para>
+    /// <para>The ONE definition of "what does this row look like to a mute rule" on the viewer side (#3570). Both the "Mute This
+    /// Alert" pre-fill and the tray-toast filter in <see cref="AlertToastCoordinator"/> use it. Two hand-built contexts could
+    /// drift, and a rule authored from a row would then suppress the service's channels but not the toast it came from.</para>
     ///
-    /// <para>The metric name is passed to the detail-text parse so a custom alert (<c>"Custom:&lt;id&gt;"</c>)
-    /// skips it (#3309): its detail text is a user-authored name, not DMV label/value lines, and must not be
-    /// able to forge a label line.</para>
+    /// <para>The metric name is passed to the parse so a custom alert (<c>"Custom:&lt;id&gt;"</c>) skips it (#3309): its detail
+    /// text is a user-authored name, not DMV label/value lines, and must not be able to forge a label line.</para>
     /// </summary>
     public AlertMuteContext ToMuteContext()
     {
@@ -283,17 +264,14 @@ WHERE  alert_time >= $1
 AND    alert_time < $2
 AND    dismissed = FALSE";
 
-    /// <summary>How long the alert-history reads serve the fleet's server clocks before reading them again
-    /// (#4766). The shell polls the history on every refresh tick (30s by default, 10s at the fastest), and a
-    /// server's clock only changes with a new <c>server_properties</c> row, which lands when the server connects
-    /// and once a day after that. Five minutes is the longest a server added since the last read shows the
-    /// viewer machine's offset in Server mode.</summary>
+    /// <summary>How long alert-history reads serve the fleet's server clocks before reading them again (#4766). A server's clock
+    /// changes only with a new <c>server_properties</c> row, which lands on connect and daily. Five minutes is the longest a
+    /// server added since the last read shows the viewer machine's offset in Server mode.</summary>
     internal static readonly TimeSpan AlertClockLifetime = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// Recent alerts newest first, excluding dismissed rows — the Alert History tab's read. With no
-    /// <paramref name="serverId"/> it aggregates ALL servers (the tab's default); with one it scopes to
-    /// that server (the Server filter combo). Mirrors Lite's optional-serverId GetAlertHistoryAsync.
+    /// Recent alerts newest first, excluding dismissed rows: the Alert History tab's read. With no <paramref name="serverId"/> it
+    /// covers ALL servers, with one it scopes to that server. Mirrors Lite's GetAlertHistoryAsync.
     /// </summary>
     public Task<List<ViewerAlertRow>> GetAlertHistoryAsync(
         DateTime sinceUtc, int? serverId = null, int limit = 500, CancellationToken cancellationToken = default)
@@ -362,9 +340,9 @@ AND    dismissed = FALSE";
     }
 
     /// <summary>
-    /// The findings attached to an engine alert, one display line each, oldest first (#7084 part 4): read when the alert's detail
-    /// opens, by the alert's own identity (server, metric, time). Empty for a metric no finding attaches to, with no read.
-    /// A line is the finding's time on the alert's clock, then its metric name (its story).
+    /// The findings attached to an engine alert, one display line each, oldest first (#7084 part 4), read when the alert's detail
+    /// opens by the alert's identity (server, metric, time). Empty with no read for a metric no finding attaches to. A line is the
+    /// finding's time on the alert's clock, then its metric name.
     /// </summary>
     public async Task<IReadOnlyList<string>> GetAttachedFindingsAsync(ViewerAlertRow alert, CancellationToken cancellationToken = default)
     {
@@ -449,9 +427,8 @@ AND    dismissed = FALSE";
     }
 
     /// <summary>
-    /// Marks every visible (non-dismissed) alert in the window dismissed — scoped to one server when
-    /// <paramref name="serverId"/> is set, otherwise across all servers (matching the current filter).
-    /// Returns the number of rows changed.
+    /// Marks every visible (non-dismissed) alert in the window dismissed, scoped to <paramref name="serverId"/> when set, else
+    /// across all servers. Returns the number of rows changed.
     /// </summary>
     public Task<int> DismissAllVisibleAlertsAsync(
         DateTime sinceUtc, int? serverId = null, CancellationToken cancellationToken = default)

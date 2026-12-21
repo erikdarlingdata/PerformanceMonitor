@@ -21,26 +21,20 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Blocked Process Reports grid's rows, and where a read that filled its own cap stops the grid being complete
+/// The Blocked Process Reports grid's rows, and where a read that filled its own cap leaves the grid incomplete
 /// (<see cref="ViewerDataService.ReadRecentBlockedProcessReportsAsync"/>, #4966).
 /// </summary>
 /// <param name="Rows">The merged rows, newest first, at most <see cref="ViewerDataService.BlockedProcessReportsRowCap"/>.</param>
-/// <param name="CappedSourceStartUtc">The oldest event time the XE read or the DMV read returned, for the one that returned a
-/// full page (the later, when both did): the older reports of that read are not in the grid, whatever the merged count is.
-/// Null when neither read filled its cap.</param>
+/// <param name="CappedSourceStartUtc">The oldest event time returned by the XE read or the DMV read that returned a full page
+/// (the later, when both did). Older reports of that read are not in the grid whatever the merged count is. Null when neither
+/// filled its cap.</param>
 public sealed record ViewerBlockedProcessReportsRead(List<ViewerBlockedProcessRow> Rows, DateTime? CappedSourceStartUtc);
 
 /// <summary>
-/// The Blocking-tab grid row — widened to Lite parity (W1e). All alert-consumed members (event time,
-/// database, SPID pair, wait/lock, the query pair, report XML, contentious object, Source) live on the
-/// shared <see cref="BlockedProcessAlertRow"/> base — the same shape Lite's grid row derives from — so
-/// the viewer's store reads flow through the shared XE→DMV fallback merge
-/// (<see cref="BlockedProcessReportMerge"/>) without a mapping copy. The grid-display extras below mirror
-/// Lite's <c>BlockedProcessReportRow</c> exactly. event_time is stored naive-UTC (the XE @timestamp is
-/// UTC; the DMV snapshot stamps the collector's UTC collection time), so <see cref="EventTimeLocal"/>
-/// converts to viewer-local like every other collection_time — Lite's per-server
-/// <c>ServerTimeHelper.FormatServerTime</c> becomes <see cref="ViewerTimeHelper.ForDisplay"/> (the
-/// viewer's mode-aware Server/Local/UTC text conversion).
+/// The Blocking-tab grid row, at Lite parity. Alert-consumed members live on the shared <see cref="BlockedProcessAlertRow"/>
+/// base, as in Lite, so store reads flow through the shared XE to DMV fallback merge (<see cref="BlockedProcessReportMerge"/>)
+/// without a mapping copy. The display extras mirror Lite's <c>BlockedProcessReportRow</c>. event_time is stored naive-UTC, so
+/// <see cref="EventTimeLocal"/> converts through <see cref="ViewerTimeHelper.ForDisplay"/> like every other collection_time.
 /// </summary>
 public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
 {
@@ -115,13 +109,10 @@ public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
     public bool IsLongBlock => WaitTimeMs > 30000;
 
     /// <summary>
-    /// The blocked / blocking query plans the Darling collector resolved BEST-EFFORT alongside the report
-    /// (blocked_process_reports.blocked_query_plan_xml / blocking_query_plan_xml, #1368 / V7 — from the
-    /// report's sql_handle via dm_exec_query_stats → dm_exec_text_query_plan, only when the host sets
-    /// CapturePlanXml; often NULL, and always NULL on the DMV-snapshot fallback rows and under Lite). The
-    /// Has* flags gate the two "View Plan" context items per row so a plan-less row shows them disabled
-    /// rather than shown-and-failed. The XML rides in-row (like blocked_process_report_xml already does),
-    /// so "View Plan" opens it with no second fetch.
+    /// The blocked and blocking query plans the collector resolved BEST-EFFORT alongside the report (blocked_query_plan_xml /
+    /// blocking_query_plan_xml, #1368 / V7): from the report's sql_handle via dm_exec_query_stats and dm_exec_text_query_plan, only
+    /// when the host sets CapturePlanXml. Often NULL, and always NULL on DMV-snapshot fallback rows and under Lite. The Has* flags
+    /// disable the two "View Plan" items on a plan-less row. The XML rides in-row, so "View Plan" needs no second fetch.
     /// </summary>
     public string? BlockedQueryPlanXml { get; set; }
     public string? BlockingQueryPlanXml { get; set; }
@@ -137,24 +128,18 @@ public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The XE blocked-process-report read — Lite's <c>GetRecentBlockedProcessReportsAsync</c> full
-    /// 37-column SELECT ported to Postgres, including <c>blocked_process_report_xml</c> (the block-chain /
-    /// XML-save surface needs it) and the two BEST-EFFORT plan columns (#1368 / V7) the grid's "View Plan"
-    /// items open. Same WHERE / ORDER BY event_time DESC / LIMIT 200 semantics.
+    /// The XE blocked-process-report read, Lite's <c>GetRecentBlockedProcessReportsAsync</c> SELECT ported to Postgres, including
+    /// <c>blocked_process_report_xml</c> (the block-chain and XML-save surface needs it) and the two BEST-EFFORT plan columns
+    /// (#1368 / V7) behind the grid's "View Plan" items. ORDER BY event_time DESC, LIMIT 200.
     ///
-    /// <para>Reads the BASE <c>blocked_process_reports</c> table, not <c>v_blocked_process_reports</c>
-    /// (deliberate divergence from the other blocking reads' v_-view twinning): the V7 plan columns are
-    /// projected reliably only by the base table. Postgres pins <c>SELECT *</c> in a view to the column
-    /// list at view-creation time (V4, before V7 added the plan columns), and V8 only <c>ALTER VIEW … SET
-    /// SCHEMA</c>s the view (it never re-creates it) — so on a store upgraded across the V7 boundary the
-    /// view would not expose the plan columns and this read would fail. The plan columns are Darling-only
-    /// (Lite's DuckDB view has no such column), so a plan-carrying read was never twinnable with Lite
-    /// anyway. The shared alert read (<c>DarlingAlertReadAdapter</c>) already reads this base table.</para>
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 database filter. Windows on the report's
-    /// own <c>event_time</c> (when it happened), like <see cref="BlockingPairRowsSql"/> and Lite, so "last 4
-    /// hours" lists the same reports everywhere. $5 is the <see cref="EventWindowFloor"/> for $2 — the table is
-    /// a hypertable partitioned on <c>collection_time</c>, and an event collected late is still inside the
-    /// window, so the floor has no upper bound.
+    /// <para>Reads the BASE <c>blocked_process_reports</c> table, not <c>v_blocked_process_reports</c>: Postgres pins <c>SELECT *</c>
+    /// in a view to the columns at view creation (V4, before V7 added the plan columns) and V8 only runs <c>ALTER VIEW SET SCHEMA</c>
+    /// on it, so on a store upgraded across V7 the view lacks the plan columns and this read would fail. The plan columns are
+    /// Darling-only, so the read is not twinnable with Lite anyway. <c>DarlingAlertReadAdapter</c> reads the base table too.</para>
+    ///
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 database filter. Windows on the report's own <c>event_time</c>,
+    /// like <see cref="BlockingPairRowsSql"/> and Lite. $5 is the <see cref="EventWindowFloor"/> for $2: the table is a hypertable
+    /// partitioned on <c>collection_time</c> and a late-collected event is still in the window, so the floor has no upper bound.
     /// </summary>
     public const string BlockedProcessReportsSql = """
         SELECT
@@ -209,10 +194,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The always-on DMV blocking-snapshot fallback read for the grid — Lite's
-    /// <c>AppendDmvBlockedProcessGridRowsAsync</c> 19-column SELECT ported to Postgres
-    /// (dmv_blocking_snapshots carries no report XML). Same parameters as
-    /// <see cref="BlockedProcessReportsSql"/>.
+    /// The always-on DMV blocking-snapshot fallback read for the grid, Lite's <c>AppendDmvBlockedProcessGridRowsAsync</c> SELECT
+    /// ported to Postgres (dmv_blocking_snapshots carries no report XML). Same parameters as <see cref="BlockedProcessReportsSql"/>.
     /// </summary>
     public const string DmvBlockingSnapshotsSql = """
         SELECT
@@ -252,35 +235,29 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The pair-row read for the block-chain viewer — Lite's <c>GetBlockingPairRowsAsync</c> ported to
-    /// Postgres, built from the shared <see cref="PgBlockingPairRowQuery"/> column fragments (the same
-    /// source of truth the Darling drill-down + fact collectors use, so the apex and column order can't
-    /// drift). Selects the full SQL text (the chain viewer renders it). <see cref="PgBlockingPairRowQuery.SpidFilter"/>
-    /// drops the missing-blocker sentinel so no consumer invents a SPID-0 apex. $4 is the
-    /// <see cref="EventWindowFloor"/> for $2 — <c>v_blocked_process_reports</c> is a hypertable partitioned on
-    /// <c>collection_time</c>, which this event-time window alone gives the planner nothing to exclude a
-    /// chunk on (#4229); the floor lets it skip every chunk older than the window, without being able to
-    /// drop a row (an event is collected after it happens).
+    /// The pair-row read for the block-chain viewer, Lite's <c>GetBlockingPairRowsAsync</c> ported to Postgres from the shared
+    /// <see cref="PgBlockingPairRowQuery"/> fragments (one source for the apex and column order). Selects the full SQL text.
+    /// <see cref="PgBlockingPairRowQuery.SpidFilter"/> drops the missing-blocker sentinel so no consumer invents a SPID-0 apex.
+    /// $4 is the <see cref="EventWindowFloor"/> for $2: <c>v_blocked_process_reports</c> is a hypertable partitioned on
+    /// <c>collection_time</c>, so the event-time window alone gives the planner nothing to exclude a chunk on (#4229). The floor
+    /// skips every chunk older than the window and cannot drop a row, since an event is collected after it happens.
     /// </summary>
     public const string BlockingPairRowsSql = PgBlockingPairRowQuery.WindowRowsSql;
 
     /// <summary>
-    /// Recent blocked-process events for one server — XE-preferred with the always-on DMV
-    /// snapshot as fallback, merged through the shared <see cref="BlockedProcessReportMerge"/>
-    /// (keep every XE row; append a DMV row only when no XE row covers the same
-    /// blocked/blocker SPID pair within the same minute; re-cap to the 200 newest) — EXACTLY
-    /// the alert path's semantics, on the shared row shape.
+    /// Recent blocked-process events for one server: XE-preferred with the always-on DMV snapshot as fallback, merged through
+    /// <see cref="BlockedProcessReportMerge"/> (every XE row, a DMV row only when no XE row covers the same blocked/blocker SPID
+    /// pair within the same minute, re-capped to the newest rows), the same semantics as the alert path.
     /// </summary>
     public async Task<List<ViewerBlockedProcessRow>> GetRecentBlockedProcessReportsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default) =>
         (await ReadRecentBlockedProcessReportsAsync(serverId, startUtc, endUtc, databaseNames, cancellationToken)).Rows;
 
     /// <summary>
-    /// The grid's rows (<see cref="GetRecentBlockedProcessReportsAsync"/>) and where the grid stops being complete when one
-    /// of the two reads behind it filled its own cap (#4966). Each read keeps its newest 200 rows, and the merge then drops
-    /// the DMV rows an XE report already covers and the DMV rows that repeat a pair within a minute, so the merged list can
-    /// hold fewer than 200 rows while the DMV read stopped at its LIMIT and left older reports out. The count of the merged
-    /// list cannot show that, so each read's own count is checked here, before the merge
+    /// The grid's rows (<see cref="GetRecentBlockedProcessReportsAsync"/>) and where the grid stops being complete when one of the
+    /// two reads behind it filled its own cap (#4966). The merge drops DMV rows an XE report covers and DMV rows that repeat a pair
+    /// within a minute, so the merged list can hold fewer rows than the cap while the DMV read stopped at its LIMIT and left older
+    /// reports out. The merged count cannot show that, so each read's own count is checked before the merge
     /// (<see cref="ViewerEventDataStart.CappedSourceStart"/>).
     /// </summary>
     public async Task<ViewerBlockedProcessReportsRead> ReadRecentBlockedProcessReportsAsync(
@@ -302,15 +279,12 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Where this server's coverage of the Blocked Process Reports grid starts for the window, through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its first
-    /// row in the window if that is earlier (#4966). The grid is fed by two collectors, the XE blocked_process_reports
-    /// table and the always-on DMV snapshots beside it, which stand in for it when XE collection is off (a server whose
-    /// blocked process threshold is unset); the coverage is the EARLIER of the two, so a server with only the DMV
-    /// collector running does not read as uncovered, and one whose DMV rows are quiet at the start does not read as cut.
-    /// The grid windows on the report's own event time, which can reach before the coverage (the server's first
-    /// collection stores its history), so the caller names the earlier of this and the earliest report it shows
-    /// (<see cref="ViewerEventDataStart.Of"/>). Null when neither collector holds a row or a logged run in the window, and
-    /// when the window lies wholly before both coverages. A probe that throws throws here, so the caller's notice hides.
+    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its first row in the
+    /// window if that is earlier (#4966). Two collectors feed the grid, the XE table and the DMV snapshots that stand in when XE
+    /// collection is off, and the coverage is the EARLIER of the two, so a DMV-only server does not read as uncovered. The grid
+    /// windows on event time, which can reach before the coverage, so the caller names the earlier of this and its earliest shown
+    /// report (<see cref="ViewerEventDataStart.Of"/>). Null when neither collector holds a row or a logged run in the window, or the
+    /// window lies wholly before both coverages. A probe that throws throws here, so the caller's notice hides.
     /// </summary>
     public async Task<DateTime?> GetBlockedProcessReportsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -356,13 +330,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Where the Blocking charts' data starts for the window (#5098). The Trends, Stats and Overview-lane reads draw from the XE
-    /// table when it holds a report in the window and from the DMV snapshots only when it holds none, so when it does the XE
-    /// collector alone names the start (its first logged run, or its earliest report in the window if that is earlier): the DMV
-    /// collector's longer history is not what the chart shows. With no XE report in the window it is the grid's two-source probe
-    /// (<see cref="GetBlockedProcessReportsDataStartAsync"/>). A window that starts before the collection log's horizon falls back
-    /// to the XE table rule, since the log cannot prove a first run that far back. The existence check and the probe run one after
-    /// the other, so the caller's fan-out count is unchanged. A check or probe that throws throws here.
+    /// Where the Blocking charts' data starts for the window (#5098). The charts draw from the XE table when it holds a report in
+    /// the window and from the DMV snapshots only when it holds none, so with an XE report the XE collector alone names the start
+    /// (its first logged run, or its earliest report if that is earlier). With none it is the grid's two-source probe
+    /// (<see cref="GetBlockedProcessReportsDataStartAsync"/>). A window that starts before the collection log's horizon uses the XE
+    /// table rule, since the log cannot prove a first run that far back. The two reads run one after the other, and a throw here throws.
     /// </summary>
     public async Task<DateTime?> GetBlockingChartDataStartAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -409,10 +381,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// What the daily <c>server_config</c> snapshots say about <c>blocked process threshold (s)</c> over a window (#5098), the three
-    /// inputs of <see cref="BlockingThresholdCoverage.Combine"/>: whether the newest snapshot at or before $2 read above zero, the first
-    /// snapshot in <c>($2, $3]</c> that did, and whether a snapshot read zero before the threshold was seen on (the newest one at or before $2, or one in the window dated before that first nonzero one; a zero after it means the threshold was turned off later, which is not a late start). $1 server, $2 window start, $3 window
-    /// end. Two bounded reads: the newest row at or before $2 and the rows in the window, riding the config table's server/time index.
+    /// What the daily <c>server_config</c> snapshots say about <c>blocked process threshold (s)</c> over a window (#5098), the inputs
+    /// of <see cref="BlockingThresholdCoverage.Combine"/>: whether the newest snapshot at or before $2 read above zero, the first
+    /// snapshot in <c>($2, $3]</c> that did, and whether a snapshot read zero before the threshold was seen on. A zero after it
+    /// means the threshold was turned off later, which is not a late start. $1 server, $2 window start, $3 window end.
     /// </summary>
     public const string BlockedProcessThresholdOnSql = """
         WITH before AS (
@@ -448,15 +420,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Where the XE blocked-process-report data starts for one server, as two columns: the XE collector's first logged run
-    /// in the window (or the window's start when a run exists before it, which is covered), and the earliest XE report in the
-    /// window, a self-wait report included (it still proves the XE session was capturing, so this read leaves out the
-    /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/> filter that <see cref="BlockedProcessReportsInWindowSql"/> takes, #6705).
-    /// The caller takes the earlier of the two,
-    /// through <see cref="BlockingThresholdCoverage.Combine"/>, which also folds in the threshold's history.
-    /// $1 server, $2 window start, $3 window end, $4 database filter, $5 the event-window floor on collection time. Both run
-    /// reads are bounded, the first run in <c>($2, $3]</c> and the newest run at or before $2, and ride
-    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>.
+    /// Where the XE blocked-process-report data starts for one server, as two columns: the XE collector's first logged run in the
+    /// window (or the window's start when a run exists before it), and the earliest XE report in the window. A self-wait report is
+    /// included because it still proves the XE session was capturing, so this read leaves out the
+    /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/> filter that <see cref="BlockedProcessReportsInWindowSql"/>
+    /// takes (#6705). The caller takes the earlier, through <see cref="BlockingThresholdCoverage.Combine"/>.
+    /// $1 server, $2 window start, $3 window end, $4 database filter, $5 the event-window floor on collection time.
     /// </summary>
     public const string BlockingChartXeStartSql = """
         SELECT
@@ -602,13 +571,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Fetches the blocked/blocker pair rows for a window, for the block-chain viewer to feed
-    /// <see cref="BlockingChainReconstructor"/>. Internal (not public): <see cref="BlockingPairRow"/> is
-    /// internal to the analysis assembly — a public method returning it would be CS0050 (mirror of Lite's
-    /// <c>GetBlockingPairRowsAsync</c>). Opens one pooled connection so the BPR fetch and the DMV-snapshot
-    /// append share it (the append takes a command factory, the Lite shape). Uses
-    /// <see cref="PgBlockingPairRowQuery"/> so the viewer agrees with the drill-down + fact collectors on
-    /// the apex.
+    /// Fetches the blocked/blocker pair rows for a window, for <see cref="BlockingChainReconstructor"/>. Internal because
+    /// <see cref="BlockingPairRow"/> is internal to the analysis assembly, so a public method returning it is CS0050.
+    /// One pooled connection serves the BPR fetch and the DMV-snapshot append. Uses <see cref="PgBlockingPairRowQuery"/> so the
+    /// viewer agrees with the drill-down and fact collectors on the apex.
     /// </summary>
     internal async Task<List<BlockingPairRow>> GetBlockingPairRowsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

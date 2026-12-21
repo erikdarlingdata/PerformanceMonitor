@@ -10,11 +10,7 @@ using System.Windows;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>
-/// A minimal single-line prompt reused by the tag context-menu actions (New Tag, New Child Tag, Rename).
-/// Returns the trimmed name via <see cref="TagName"/> when <see cref="Window.ShowDialog"/> is true; OK is
-/// disabled logic lives in <see cref="Ok_Click"/> so an empty name can never be committed.
-/// </summary>
+/// <summary>A single-line name prompt for the tag context-menu actions. <see cref="TagName"/> is the trimmed name when ShowDialog returns true.</summary>
 public partial class TagNameDialog : Window
 {
     /// <summary>The entered name, trimmed. Only meaningful when the dialog returned true.</summary>
