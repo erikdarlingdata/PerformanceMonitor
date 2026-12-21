@@ -15,23 +15,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// I/O broken down by who did it, to what, and why — <c>pg_stat_io</c> (PostgreSQL 16+).
-/// <para>Richer than <c>sys.dm_io_virtual_file_stats</c>, which attributes I/O to a FILE. This attributes
-/// it to a <c>(backend_type, object, context)</c> triple, so "the database is doing 40k reads/sec" becomes
-/// "autovacuum workers are doing 40k reads/sec against relations in the vacuum context" — a sentence you
-/// can act on. The context dimension in particular has no SQL Server counterpart: it separates ordinary
-/// buffer-pool traffic from sequential scans that deliberately bypass it (<c>bulkread</c>), from vacuum's
-/// ring buffer, from WAL replay.</para>
-/// <para><b>NULL is preserved and never coalesced to zero.</b> PostgreSQL uses NULL for "this counter does
-/// not apply to this combination" — the checkpointer performs no reads or hits, <c>bulkread</c> never
-/// extends a relation, the <c>normal</c> context has no ring buffer to reuse. On Aurora the write-side
-/// counters are NULL or permanently zero across the board, because backends there do not write data files;
-/// the storage layer does. Storing 0 in any of those places would claim a measurement that was never
-/// taken, and a consumer computing a write-latency average would divide by it.</para>
-/// <para>Cluster-wide, so no per-database fan-out, and valid on a standby — a replica's own read traffic
-/// and its <c>walreplay</c> context are exactly what you want when a reader is slow. Verified on Aurora
-/// 16.11 and 17.7: 25–37 rows per snapshot, which is why a per-minute cadence is affordable here where it
-/// would not be for a per-table collector.</para>
+/// I/O by who did it, to what, and why: <c>pg_stat_io</c> (PostgreSQL 16+).
+/// <para>Unlike <c>sys.dm_io_virtual_file_stats</c>, which attributes I/O to a FILE, this attributes it to a <c>(backend_type, object, context)</c> triple.
+/// The context dimension has no SQL Server counterpart: it separates ordinary buffer-pool traffic from sequential scans that bypass it (<c>bulkread</c>),
+/// vacuum's ring buffer and WAL replay.</para>
+/// <para>NULL is preserved and never coalesced to zero. PostgreSQL uses NULL for "this counter does not apply to this combination" (the checkpointer performs no reads,
+/// <c>bulkread</c> never extends a relation). On Aurora the write-side counters are NULL or zero because backends do not write data files. Storing 0 would
+/// claim a measurement never taken and a write-latency average would divide by it.</para>
+/// <para>Cluster-wide, so no per-database fan-out, and valid on a standby, where a replica's own read traffic and <c>walreplay</c> context are the finding.
+/// The small row count per snapshot is why a per-minute cadence is affordable.</para>
 /// </summary>
 public sealed class PgIoStatsCollector : PostgresCollectorDefinitionBase<PgIoStatsCollector.Row>
 {
@@ -130,9 +122,8 @@ ORDER BY backend_type, object, context";
     public override string TargetTable => "pg_io_stats";
 
     /// <summary>
-    /// <c>pg_stat_io</c> is PostgreSQL 16+. No Aurora gate and no recovery gate: it is a core view, and a
-    /// standby's own read traffic is a legitimate thing to monitor — unlike
-    /// <see cref="PgAutovacuumStatsCollector"/>, whose source reports zeros on a replica.
+    /// <c>pg_stat_io</c> is PostgreSQL 16+. No Aurora gate and no recovery gate: it is a core view and a standby's own read traffic is worth monitoring,
+    /// unlike <see cref="PgAutovacuumStatsCollector"/>, whose source reports zeros on a replica.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => target.PostgresMajorVersion >= 16;
 
