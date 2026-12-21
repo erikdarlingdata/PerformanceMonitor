@@ -417,8 +417,15 @@ public sealed partial class DarlingMcpAlertTools
                     "unavailable",
                     "No notification row is present in the store yet, so the delivery cooldown cannot be reported. The service seeds it alongside the alert-settings row on startup (or the Viewer's Settings window writes it); until then the service runs on its darling.json defaults.");
 
+            /* #12412: the PostgreSQL families sit beside the payload, not in it: a list of alert families is not a settings group the Settings page edits, and the writer ignores it on a round-trip. */
+            var postgresFamilies = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(s), McpHelpers.JsonOptions);
+
             if (string.IsNullOrWhiteSpace(server_name))
-                return JsonSerializer.Serialize(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions);
+            {
+                var global = JsonSerializer.SerializeToNode(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions)!.AsObject();
+                global["postgresql_alerts"] = postgresFamilies;
+                return global.ToJsonString(McpHelpers.JsonOptions);
+            }
 
             /* #5916: the one server's effective thresholds. Resolved after the shared snapshot so an unknown server answers
                its own error and the global read above is unchanged. */
@@ -427,6 +434,7 @@ public sealed partial class DarlingMcpAlertTools
                 return resolveError;
 
             var node = JsonSerializer.SerializeToNode(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions)!.AsObject();
+            node["postgresql_alerts"] = postgresFamilies;
             node["server_view"] = JsonSerializer.SerializeToNode(
                 await DarlingMcpThresholdOverrideTools.BuildServerViewAsync(postgres, s, resolved.ServerId, resolved.DisplayName, cancellationToken),
                 McpHelpers.JsonOptions);
@@ -488,8 +496,6 @@ public sealed partial class DarlingMcpAlertTools
            settings.json (App.LoadAlertSettings), so Lite's payload can adopt them verbatim. */
         notify_connection_down_at_startup = s.NotifyConnectionDownAtStartup,
         connection_refire_minutes = s.ConnectionRefireMinutes,
-        /* #12412: every PostgreSQL alert family the service raises, each with its settings key, on/off and bars. Read-only: a round-trip hands it back and the writer ignores it. */
-        postgresql_alerts = DarlingPgAlertFamilies.Build(s),
         cpu = new { enabled = s.CpuEnabled, threshold_percent = s.CpuThresholdPercent, mode = s.CpuMode },
         blocking = new
         {

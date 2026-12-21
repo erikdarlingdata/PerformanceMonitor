@@ -672,6 +672,9 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Equal(columns - 1, ordinals.Max());
     }
 
+    private static JsonArray PostgresFamilies(Reader.AlertSettingsReadRow row) =>
+        (JsonArray)JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(row), McpHelpers.JsonOptions)!;
+
     private static readonly string[] PostgresFamilyAlertNames =
     [
         PerformanceMonitor.Alerting.PostgresAlertEvaluator.WraparoundMetric,
@@ -700,7 +703,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     [Fact]
     public void GetAlertSettings_ListsEveryPostgresAlertFamily_WithItsSettingsKeyAndThreshold()
     {
-        var families = ((JsonArray)SerializedSettingsPayload(SampleSettingsRow())["postgresql_alerts"]!).Select(n => (JsonObject)n!).ToList();
+        var families = PostgresFamilies(SampleSettingsRow()).Select(n => (JsonObject)n!).ToList();
 
         Assert.Equal(
             PostgresFamilyAlertNames.OrderBy(n => n, StringComparer.Ordinal).ToArray(),
@@ -732,7 +735,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     public void GetAlertSettings_PostgresFamilyTurnedOff_ReadsOff()
     {
         static Dictionary<string, bool> Enabled(Reader.AlertSettingsReadRow row) =>
-            ((JsonArray)SerializedSettingsPayload(row)["postgresql_alerts"]!)
+            PostgresFamilies(row)
                 .ToDictionary(n => (string)n!["alert"]!, n => (bool)n!["enabled"]!, StringComparer.Ordinal);
 
         var on = Enabled(SampleSettingsRow() with { Enabled = true, LowDiskEnabled = true, DeadlockEnabled = true });
@@ -753,7 +756,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     public void GetAlertSettings_PostgresFamilyThresholdKeys_AreInThePerTargetList()
     {
         var wires = PerformanceMonitor.Alerting.DarlingThresholdKeys.Entries.Select(e => e.Wire).ToHashSet(StringComparer.Ordinal);
-        var named = ((JsonArray)SerializedSettingsPayload(SampleSettingsRow())["postgresql_alerts"]!)
+        var named = PostgresFamilies(SampleSettingsRow())
             .SelectMany(n => (JsonArray)n!["tunable_threshold_keys"]!)
             .Select(k => (string)k!)
             .ToList();

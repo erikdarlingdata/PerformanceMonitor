@@ -256,6 +256,12 @@ public sealed class ThresholdOverrideLiveTests
             Assert.Equal(91, Row("cpu.threshold_percent")!["effective_value"]!.GetValue<int>());
             Assert.Equal("server_override", Row("cpu.threshold_percent")!["source"]!.GetValue<string>());
             Assert.Equal("global", Row("blocking.count_threshold")!["source"]!.GetValue<string>());
+            /* #12412: every threshold key a PostgreSQL family names is a row of this per-target list, and the global read carries the same families without it. */
+            var families = json["postgresql_alerts"]!.AsArray();
+            Assert.NotEmpty(families);
+            foreach (var key in System.Linq.Enumerable.SelectMany(families, f => f!["tunable_threshold_keys"]!.AsArray()))
+                Assert.NotNull(Row(key!.GetValue<string>()));
+            Assert.Equal(families.Count, JsonNode.Parse(await DarlingMcpAlertTools.GetAlertSettings(ds, null, ct))!["postgresql_alerts"]!.AsArray().Count);
             Assert.Equal(66, view["database_overrides"]![0]!["value"]!.GetValue<double>());
             Assert.Equal("shop", view["database_overrides"]![0]!["database"]!.GetValue<string>());
 
