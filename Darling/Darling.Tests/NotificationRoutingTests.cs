@@ -496,9 +496,9 @@ public sealed class NotificationRoutingTests
 
     /// <summary>
     /// Every metric name the product delivers through a channel: the public constants, plus the string
-    /// literals <c>AlertEngine</c>, <c>DarlingWorker</c> and <c>DarlingSelfAlertEvaluator</c> fire without
-    /// one — read from SOURCE at the fire sites (an <c>AlertOutcome(</c> construction's third argument, a
-    /// <c>FireAsync(</c> call's third argument) so the census tracks the code rather than a list here.
+    /// literals <c>AlertEngine</c> and <c>DarlingWorker</c> fire without one — read from SOURCE at the fire sites (an
+    /// <c>AlertOutcome(</c> construction's third argument) so the census tracks the code rather than a list here. The
+    /// self-alert evaluator's four quoted names are listed (#12489).
     /// </summary>
     private static HashSet<string> DeliveredMetricNames()
     {
@@ -605,10 +605,9 @@ public sealed class NotificationRoutingTests
         };
 
         /* The literals: the third argument of every `new AlertOutcome(` in the shared engine and the worker
-           when it is a quoted string, and of every `FireAsync(` in the self-alert evaluator. */
+           when it is a quoted string. */
         var engine = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs");
         var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var self = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs");
 
         foreach (var source in new[] { engine, worker })
         {
@@ -618,10 +617,10 @@ public sealed class NotificationRoutingTests
             }
         }
 
-        foreach (Match m in Regex.Matches(self, "FireAsync\\(\\s*[^,]+,\\s*[^,]+,\\s*\"([^\"]+)\""))
-        {
-            names.Add(m.Groups[1].Value);
-        }
+        /* #12489: the self-alert evaluator is split into partial files and this census no longer reads its text. The
+           four self-alerts that fire with a quoted metric name at the call site are listed here, the way the
+           constant-fired ones above are. */
+        names.UnionWith(new[] { "Collection Stopped", "Collector Cost Regression", "Server Restored", "Server Unreachable" });
 
         /* Two literals the scans above cannot see: "Blocking Wait Time" and "Blocking Detected" come from the
            OpenEngineAlerts constants listed above;
