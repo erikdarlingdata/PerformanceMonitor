@@ -352,7 +352,7 @@ public sealed class QueryTagUsageBehaviourTests
         var run = Run();
         var mixed = run.GetProperty("pgMixed");
         var sections = mixed.GetProperty("sections").EnumerateArray().Select(x => x.GetString()).ToArray();
-        Assert.Equal(new[] { "plan_cache", "query_store", "procedures", "blocking_reports", "blocking_snapshots", "deadlocks", "pg_active_sessions" }, sections);
+        Assert.Equal(new[] { "plan_cache", "deadlocks", "pg_active_sessions" }, sections);
         Assert.Contains("PostgreSQL", mixed.GetProperty("headings").EnumerateArray().Select(h => h.GetString()!.Split(' ')[0]));
         Assert.Equal(new[] { "Tag", "Sampled active sessions", "Of which waiting" }, mixed.GetProperty("pgHeads").EnumerateArray().Select(h => h.GetString()).ToArray());
         Assert.Equal("Counts of session samples in the window, not CPU or time.", Assert.Single(mixed.GetProperty("pgMuted").EnumerateArray()).GetString());
