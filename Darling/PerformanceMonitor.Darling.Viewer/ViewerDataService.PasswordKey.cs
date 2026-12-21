@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Reads the published password key and the newest service state row over one pooled connection. Either part is
-    /// null when the store holds no such row; both are null on a store the service has not started against. A store
-    /// below V165 has no tables, which surfaces as the store's own error, so callers check the schema version first.
+    /// The published password key and the newest service state row over one pooled connection. Either part is null when the store holds no
+    /// such row. A store below V165 has no tables, so callers check the schema version first.
     /// </summary>
     public async Task<(PublishedPasswordKey? Key, PasswordKeyServiceState? State)> GetPublishedPasswordKeyAsync(CancellationToken ct = default)
     {

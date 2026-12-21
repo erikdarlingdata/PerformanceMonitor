@@ -17,11 +17,8 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
-/// <summary>The Memory Overview summary snapshot — the latest memory_stats row, a mirror of Lite's
-/// <c>MemoryStatsRow</c> (<c>LocalDataService.Memory.cs</c>). The eight MB metrics are
-/// <c>numeric(18,2)</c> in the store and CAST to double precision in the read for the typed GetDouble
-/// reader; the two state strings are text. Lite's computed <c>UsedPhysicalMemoryMb</c> /
-/// <c>MemoryUtilizationPercent</c> helpers are dropped — the summary strip displays only these fields.</summary>
+/// <summary>The latest memory_stats row, mirroring Lite's <c>MemoryStatsRow</c>. The eight MB metrics are
+/// <c>numeric(18,2)</c> in the store and CAST to double precision for the typed GetDouble reader.</summary>
 public sealed record MemoryStatsRow(
     DateTime CollectionTime,
     double TotalPhysicalMemoryMb,
@@ -35,44 +32,31 @@ public sealed record MemoryStatsRow(
     double BufferPoolMb,
     double PlanCacheMb);
 
-/// <summary>One point of the Memory Overview's memory-grant overlay line: total granted MB across all
-/// pools at a collection (or, for a singleton bucket, a raw collection). Lite crammed this into its
-/// mutable <c>MemoryTrendPoint.TotalGrantedMb</c> and left the other fields 0; the viewer's
-/// <see cref="MemoryTrendPoint"/> is an immutable positional record with no grant slot, so the overlay
-/// gets its own two-field record.
-/// <para>#4349: bucketed like <see cref="MemoryClerkTrendPoint"/> — <c>CollectionTime</c> is a
-/// <c>date_bin</c> bucket start, EXCEPT when every bucket the call returned holds exactly one physical
-/// collection, in which case every point is stamped at its own raw collection time instead — see
-/// <see cref="ViewerDataService.GetMemoryGrantTrendAsync"/>.</para>
+/// <summary>One point of the memory-grant overlay line: total granted MB across all pools at a collection.
+/// <para>#4349: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, except when every bucket holds exactly one
+/// collection, in which case each point is stamped at its raw collection time (see
+/// <see cref="ViewerDataService.GetMemoryGrantTrendAsync"/>).</para>
 /// </summary>
 public sealed record MemoryGrantTrendPoint(
     DateTime CollectionTime,
     double TotalGrantedMb);
 
-/// <summary>One point on a selected memory clerk's trend line: its memory footprint (MB) at a
-/// collection. Mirror of Lite's <c>MemoryClerkTrendPoint</c> — the clerk type is the dictionary key of
-/// the batched read, so it is not repeated on each point.
-/// <para>#4234: a gauge, bucketed to <see cref="TrendBudget.Chart"/>'s point budget — <c>MemoryMb</c> is the
-/// AVERAGE footprint across the bucket's collections. <c>CollectionTime</c> is a <c>date_bin</c> bucket start,
-/// EXCEPT when every bucket the call returned holds exactly one physical collection, in which case every point
-/// is stamped at its own raw collection time instead — see
-/// <see cref="ViewerDataService.GetMemoryClerkTrendsByTypesAsync"/>.</para>
+/// <summary>One point on a memory clerk's trend line (the clerk type is the dictionary key of the batched read).
+/// <para>#4234: a gauge, <c>MemoryMb</c> is the AVERAGE footprint across the bucket. <c>CollectionTime</c> is a
+/// <c>date_bin</c> bucket start, except when every bucket holds exactly one collection, in which case each point is
+/// stamped at its raw collection time (see <see cref="ViewerDataService.GetMemoryClerkTrendsByTypesAsync"/>).</para>
 /// </summary>
 public sealed record MemoryClerkTrendPoint(
     DateTime CollectionTime,
     double MemoryMb);
 
-/// <summary>One aggregated Memory Grants chart point (per collection_time/bucket + resource pool): the three
-/// sizing MB metrics, the workspace-memory ceiling (<see cref="TargetMemoryMb"/> = the semaphore's current
-/// grant target, <see cref="MaxTargetMemoryMb"/> = its hard maximum — the granted-vs-ceiling headroom
-/// signal the Dashboard's get_resource_semaphore surfaces), and the four activity counts. A mirror of Lite's
-/// <c>MemoryGrantChartPoint</c> plus the ceiling columns. MB SUMs CAST to double precision; the count SUMs
-/// CAST to bigint (Postgres <c>SUM(integer)</c> widens to bigint and <c>SUM(bigint)</c> to numeric — the CAST
-/// keeps the typed GetInt64 reader happy either way, the same reason the perfmon trend CASTs its
-/// aggregates).
-/// <para>#4349: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, EXCEPT when every bucket the call
-/// returned holds exactly one physical collection, in which case every point is stamped at its own raw
-/// collection time instead — see <see cref="ViewerDataService.GetMemoryGrantChartDataAsync"/>.</para>
+/// <summary>One aggregated Memory Grants chart point (per bucket and resource pool). <see cref="TargetMemoryMb"/> is
+/// the semaphore's current grant target and <see cref="MaxTargetMemoryMb"/> its hard maximum. MB SUMs CAST to double
+/// precision and count SUMs to bigint (Postgres widens <c>SUM(integer)</c> to bigint and <c>SUM(bigint)</c> to
+/// numeric, and the typed GetInt64 reader needs one type).
+/// <para>#4349: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, except when every bucket holds exactly one
+/// collection, in which case each point is stamped at its raw collection time (see
+/// <see cref="ViewerDataService.GetMemoryGrantChartDataAsync"/>).</para>
 /// </summary>
 public sealed record MemoryGrantChartPoint(
     DateTime CollectionTime,
@@ -98,16 +82,10 @@ public sealed record MemoryPressureEventRow(
     int? MemoryNodeId = null);
 
 /// <summary>
-/// The Memory inner tab's reads (W1j viewer copy-parity), ported from Lite's
-/// <c>LocalDataService.Memory.cs</c> / <c>LocalDataService.MemoryGrants.cs</c> to Postgres. The Overview's
-/// memory trend (Lite's <c>GetMemoryTrendAsync</c>) is REUSED as-is from
-/// <c>ViewerDataService.OverviewLanes.cs</c> (the W1d Overview lanes added it for the buffer-pool lane) —
-/// only the reads that did not already exist live here: the latest-snapshot summary, the grant overlay,
-/// the clerk picker's distinct + batched-trend reads, the grant sizing/activity chart data, and the
-/// pressure-event samples. All run against the <c>v_memory_stats</c> / <c>v_memory_grant_stats</c> /
-/// <c>v_memory_clerks</c> / <c>v_memory_pressure_events</c> passthrough views (the Darling-analysis
-/// convention); the last two views are created by migration V7 (V4/V5 left them out). Window bounds bind
-/// naive-UTC (Kind-Unspecified), like every other viewer read.
+/// The Memory inner tab's reads, ported from Lite's <c>LocalDataService.Memory.cs</c> and
+/// <c>LocalDataService.MemoryGrants.cs</c>. The Overview's memory trend is reused from
+/// <c>ViewerDataService.OverviewLanes.cs</c>. Reads run against the <c>v_memory_*</c> passthrough views
+/// (<c>v_memory_clerks</c> and <c>v_memory_pressure_events</c> come from migration V7). Window bounds bind naive-UTC.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -116,9 +94,8 @@ public sealed partial class ViewerDataService
     private readonly ViewerNameListCache _distinctMemoryClerkTypesCache = new();
 
     /// <summary>
-    /// The Overview summary snapshot — Lite's <c>GetLatestMemoryStatsAsync</c> ported to Postgres: the
-    /// most recent memory_stats row for the server (no window; ORDER BY collection_time DESC LIMIT 1).
-    /// The eight MB metrics are CAST to double precision for the typed reader. $1 server_id.
+    /// The latest memory_stats row for the server (no window). The eight MB metrics are CAST to double precision
+    /// for the typed reader. $1 server_id.
     /// </summary>
     public const string LatestMemoryStatsSql = """
         SELECT
@@ -140,18 +117,12 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Overview's memory-grant overlay — Lite's <c>GetMemoryGrantTrendAsync</c> ported to Postgres,
-    /// then bucketed (#4349) exactly like <see cref="MemoryTrendSql"/> (<c>ViewerDataService.OverviewLanes.cs</c>):
-    /// total granted MB across all pools per collection, SUM CAST to double precision, then AVERAGED per
-    /// bucket (a gauge, not an accumulating counter — no #3540 rated split applies). Lite selected four
-    /// dummy 0-columns to reuse its <c>MemoryTrendPoint</c> shape; the viewer reads only the two fields it
-    /// plots. $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
-    /// <para>#3548/#4349: the <c>per_collection</c> CTE body is <see cref="TrendBucketSql.MemoryGrantPerCollectionSql"/>,
-    /// byte-for-byte the same text the MCP tool's unbucketed <c>DarlingTrendReader.MemoryGrantTrendSql</c>
-    /// reads — the one shared per-collection read #3548 requires. This outer bucketing select is the
-    /// viewer's OWN wrapper on top of it; MCP wraps the same shared text in its own separate
-    /// <c>date_bin</c> (<c>MemoryGrantTrendBucketedSql</c>) rather than this one, so neither SKU buckets
-    /// twice.</para>
+    /// The Overview's memory-grant overlay: total granted MB across all pools per collection (SUM CAST to double
+    /// precision), AVERAGED per bucket since it is a gauge (#4349). $1 server_id, $2 window start, $3 window end
+    /// (naive UTC), $4 bucket width minutes.
+    /// <para>#3548/#4349: the <c>per_collection</c> CTE is <see cref="TrendBucketSql.MemoryGrantPerCollectionSql"/>,
+    /// the same text the MCP tool's <c>DarlingTrendReader.MemoryGrantTrendSql</c> reads. Each SKU wraps it in its own
+    /// <c>date_bin</c>, so neither buckets twice.</para>
     /// </summary>
     public const string MemoryGrantTrendSql = $$"""
         WITH per_collection AS (
@@ -168,14 +139,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The clerk picker's population read — Lite's <c>GetDistinctMemoryClerkTypesAsync</c> ported to
-    /// Postgres verbatim: every clerk_type collected for the server over the window, ranked by total
-    /// memory descending so the picker + "Top Clerks" fill see the heaviest clerks first. $1 server_id,
+    /// Every clerk_type collected for the server over the window, ranked by total memory descending. $1 server_id,
     /// $2 window start, $3 window end (naive UTC).
-    /// <para>#4234: memoized through <see cref="_distinctMemoryClerkTypesCache"/> — keyed on (server, window
-    /// length) for <see cref="ViewerNameListCache.Ttl"/>, so the full-window DISTINCT behind this runs at most
-    /// once per 15 minutes rather than on every 1-minute auto-refresh, exactly like
-    /// <c>GetDistinctWaitTypesAsync</c>.</para>
+    /// <para>#4234: memoized through <see cref="_distinctMemoryClerkTypesCache"/> (keyed on server and window length for
+    /// <see cref="ViewerNameListCache.Ttl"/>), so the full-window DISTINCT does not run on every auto-refresh.</para>
     /// </summary>
     public const string DistinctMemoryClerkTypesSql = """
         SELECT
@@ -189,20 +156,12 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Lite's batched <c>GetMemoryClerkTrendsByTypesAsync</c> body, ported to Postgres, then bucketed (#4234):
-    /// the trend for ALL selected clerk types in ONE query (replacing an N+1 loop), grouped by clerk type and
-    /// <c>date_bin</c> bucket. The <c>clerk_type IN (...)</c> list is built dynamically from <c>$4</c> onward
-    /// (server_id/start/end take <c>$1</c>/<c>$2</c>/<c>$3</c>, the bucket width takes the trailing parameter
-    /// after the list, exactly like <c>WaitTrendsSql</c>), exactly like Lite's numbering. memory_mb is
-    /// <c>numeric(18,2)</c> in the store, CAST to double precision for the typed reader. A caller passing
-    /// <paramref name="typeCount"/> = 0 is a bug the <see cref="GetMemoryClerkTrendsByTypesAsync"/> guard
-    /// prevents.
-    /// <para>#4234: a gauge — <c>memory_mb</c> is the AVERAGE footprint across the bucket's collections, not a
-    /// summed-delta rate (a clerk's memory_mb is a point-in-time reading, not an accumulating counter).
-    /// <c>first_collection_time</c> (<c>MIN(collection_time)</c>) and <c>collection_count</c> (<c>COUNT(*)</c>)
-    /// ride along per bucket, exactly like <c>WaitTrendsSql</c>, so the caller can tell a true singleton bucket
-    /// from one the bucketing merged.</para>
-    /// $4.. clerk types, last $ the bucket width in minutes.
+    /// The trend for all selected clerk types in one query (#4234), grouped by clerk type and <c>date_bin</c> bucket.
+    /// The <c>clerk_type IN (...)</c> list is built from <c>$4</c> onward and the bucket width is the trailing
+    /// parameter, like <c>WaitTrendsSql</c>. memory_mb is <c>numeric(18,2)</c> in the store, CAST to double precision.
+    /// <paramref name="typeCount"/> = 0 is prevented by the guard in <see cref="GetMemoryClerkTrendsByTypesAsync"/>.
+    /// <para>A gauge: <c>memory_mb</c> is the AVERAGE across the bucket. <c>first_collection_time</c> and
+    /// <c>collection_count</c> ride along so the caller can tell a true singleton bucket from a merged one.</para>
     /// </summary>
     public static string MemoryClerkTrendsSql(int typeCount) => ServerTrendSql.MemoryClerks(typeCount);
 
@@ -212,14 +171,11 @@ public sealed partial class ViewerDataService
     public const string MemoryGrantChartDataSql = TrendBucketSql.MemoryGrantChartDataSql;
 
     /// <summary>
-    /// The Memory Pressure Events samples — Lite's <c>GetMemoryPressureEventsAsync</c> ported to Postgres:
-    /// the RING_BUFFER_RESOURCE_MONITOR samples over the window, windowed on <c>sample_time</c> (the
-    /// payload's own clock, not collection_time — the memory_pressure_events index keys on it). $1
-    /// server_id, $2 window start, $3 window end (naive UTC). $4 is the <see cref="EventWindowFloor"/> for
-    /// $2 — <c>v_memory_pressure_events</c> is a hypertable partitioned on <c>collection_time</c>, which this
-    /// sample-time window alone gives the planner nothing to exclude a chunk on (#4229); the floor lets it
-    /// skip every chunk older than the window, without being able to drop a row (a sample is collected at
-    /// or after its own <c>sample_time</c>).
+    /// The RING_BUFFER_RESOURCE_MONITOR samples over the window, windowed on <c>sample_time</c> (the payload's own
+    /// clock, which the memory_pressure_events index keys on). $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// $4 is the <see cref="EventWindowFloor"/> for $2: <c>v_memory_pressure_events</c> is a hypertable partitioned on
+    /// <c>collection_time</c>, so the floor lets the planner skip older chunks (#4229) without dropping a row (a sample
+    /// is collected at or after its own <c>sample_time</c>).
     /// </summary>
     public const string MemoryPressureEventsSql = """
         SELECT
@@ -316,10 +272,9 @@ public sealed partial class ViewerDataService
         return items;
     }
 
-    /// <summary>The distinct clerk types collected for one server in the window, ranked by total memory
-    /// descending — feeds the clerk picker's population + "Top Clerks" fill.
-    /// <para><paramref name="nowUtc"/> is the cache's clock seam — null uses the wall clock; a test passes an
-    /// explicit time to fast-forward past the TTL without sleeping.</para>
+    /// <summary>The distinct clerk types collected in the window, ranked by total memory descending.
+    /// <para><paramref name="nowUtc"/> is the cache's clock seam: null uses the wall clock, a test passes a time to
+    /// pass the TTL without sleeping.</para>
     /// </summary>
     public async Task<List<string>> GetDistinctMemoryClerkTypesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? nowUtc = null, CancellationToken cancellationToken = default)
@@ -357,10 +312,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>The memory trend for every selected clerk type in one query, grouped by clerk type.
     /// Empty selection returns an empty map without touching the store.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES (clerk type), exactly
-    /// like <c>GetWaitStatsTrendsByTypesAsync</c> — see its remarks for the width and singleton-stamping rules,
-    /// which this read shares verbatim (only the metric itself differs: an averaged gauge here, a summed-delta
-    /// rate there).</para>
+    /// <para>#4234: buckets per series like <c>GetWaitStatsTrendsByTypesAsync</c> (see its remarks for width and
+    /// singleton-stamping), with an averaged gauge as the metric.</para>
     /// </summary>
     public async Task<Dictionary<string, List<MemoryClerkTrendPoint>>> GetMemoryClerkTrendsByTypesAsync(
         int serverId, List<string> clerkTypes, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -425,11 +378,8 @@ public sealed partial class ViewerDataService
         return result;
     }
 
-    /// <summary>The per-pool grant sizing + activity chart data over the window (the Memory Grants
-    /// sub-tab's two charts). Bucketed to <see cref="TrendBudget.Chart"/>'s point budget PER POOL (#4349);
-    /// a bucket holding exactly one physical collection is stamped at that collection's own raw time
-    /// rather than the bucket grid when EVERY bucket this call returned (across every pool) is such a
-    /// singleton (ruling item 3).</summary>
+    /// <summary>The per-pool grant sizing and activity chart data over the window, bucketed per pool (#4349). Points are
+    /// stamped at their raw collection time when every bucket the call returned (across all pools) holds one collection.</summary>
     public async Task<List<MemoryGrantChartPoint>> GetMemoryGrantChartDataAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -496,11 +446,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Where this server's memory pressure events coverage starts for the window the chart draws (#4966), through the shared probe
-    /// over its named source (<see cref="DataWindowFloor.Source.ForMemoryPressureEvents"/>, probed on <c>sample_time</c> like the read
-    /// below). The table is sparse, so its edge is the purge's cutoff and never its oldest row. The caller works the window out once and
-    /// hands the same start to this probe and to <see cref="GetMemoryPressureEventsAsync"/>. Null when the window holds no event and no
-    /// logged run, when it lies wholly before the coverage, and for a window of 90 minutes or less, which makes no probe call.
+    /// Where memory pressure events coverage starts for the window (#4966), through <see cref="DataWindowFloor.Source.ForMemoryPressureEvents"/>
+    /// (probed on <c>sample_time</c> like the read below). The table is sparse, so its edge is the purge cutoff and never its
+    /// oldest row. The caller hands the same start to this probe and to <see cref="GetMemoryPressureEventsAsync"/>. Null for a
+    /// window of 90 minutes or less, which makes no probe call.
     /// </summary>
     public Task<DateTime?> GetMemoryPressureEventsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForMemoryPressureEvents(), serverId, startUtc, endUtc,

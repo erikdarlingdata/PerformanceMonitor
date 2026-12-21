@@ -18,12 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One Query-Store-by-Duration grid row — the viewer copy of Lite's <c>QueryStoreRow</c>
-/// (LocalDataService.QueryStore.cs). A (database, query_id, plan_id, query_hash, execution outcome, replica
-/// role) group's interval averages + min/max spreads over the window, with the latest captured query text.
-/// Duration / CPU / CLR are converted to ms (from us) in SQL; memory-grant pages are converted to MB
-/// in SQL; reads/writes/rows/tempdb pages / log bytes stay raw. The View-Plan surface is deferred, so
-/// unlike Lite there is no QueryPlanText/HasQueryPlan (the collected query_plan_text is not read).
+/// One Query-Store-by-Duration grid row, the viewer copy of Lite's <c>QueryStoreRow</c>. A (database, query_id, plan_id, query_hash, execution outcome,
+/// replica role) group's interval averages and min/max spreads over the window, with the latest captured query text. Duration / CPU / CLR are converted
+/// to ms and memory-grant pages to MB in SQL. Reads/writes/rows/tempdb pages/log bytes stay raw.
 /// </summary>
 public sealed class ViewerQueryStoreRow : QueryTagRowBase
 {
@@ -32,10 +29,9 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
     public long PlanId { get; set; }
 
     /// <summary>
-    /// The replica role SQL Server 2022+ attributed these runtime stats to ('Primary', 'Secondary',
-    /// 'Geo Secondary', 'Geo HA Secondary'), a GROUP BY key so an AG's shared Query Store does not
-    /// blend replicas into one row. NULL/blank = the server did not attribute it (pre-2022, or a 2022
-    /// standalone) — expected, and deliberately not coalesced.
+    /// The replica role SQL Server 2022+ attributed these runtime stats to ('Primary', 'Secondary', 'Geo Secondary', 'Geo HA Secondary'), a GROUP BY key
+    /// so an AG's shared Query Store does not blend replicas into one row. NULL/blank means the server did not attribute it (pre-2022 or a 2022
+    /// standalone), expected and not coalesced.
     /// </summary>
     public string? ReplicaRole { get; set; }
     public string QueryHash { get; set; } = "";
@@ -93,12 +89,9 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
     public double AvgNumPhysicalIoReads { get; set; }
     public double MinNumPhysicalIoReads { get; set; }
     public double MaxNumPhysicalIoReads { get; set; }
-    /// <summary>Query Store returns <c>datetimeoffset</c> and <c>QueryStoreCollector</c> normalises both
-    /// execution stamps through <c>((DateTimeOffset)…).UtcDateTime</c> before storing, so
-    /// <c>query_store_stats.first_execution_time</c> and <c>last_execution_time</c> are naive UTC —
-    /// unlike the <c>sys.dm_exec_*</c> stamps, which are the server's own clock. They therefore convert
-    /// through <see cref="ViewerDataService.FormatStoredUtc"/> rather than through the server-clock
-    /// renderer.</summary>
+    /// <summary>Query Store returns <c>datetimeoffset</c> and <c>QueryStoreCollector</c> normalises both execution stamps through
+    /// <c>((DateTimeOffset)...).UtcDateTime</c>, so <c>first_execution_time</c> and <c>last_execution_time</c> are naive UTC, unlike the
+    /// <c>sys.dm_exec_*</c> stamps. They convert through <see cref="ViewerDataService.FormatStoredUtc"/>, not the server-clock renderer.</summary>
     public string FirstExecutionTimeLocal => ViewerDataService.FormatStoredUtc(FirstExecutionTime);
 
     /// <inheritdoc cref="FirstExecutionTimeLocal"/>
@@ -110,17 +103,12 @@ public sealed class ViewerQueryStoreRow : QueryTagRowBase
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The Query-Store-by-Duration read — Lite's <c>GetQueryStoreTopQueriesAsync</c> ported to Postgres
-    /// against the base <c>query_store_stats</c> table (the store name; Lite reads its
-    /// <c>v_query_store_stats</c> view). Group by (database, query_id, plan_id, query_hash), average the
-    /// per-interval metrics + carry min/max spreads, rank by the plan's total duration,
-    /// <c>SUM(avg_duration_us * execution_count)</c>, descending (every avg column is averaged weighted by
-    /// execution_count), over-fetch by 5 for the WAITFOR trim, and cap
-    /// at top. Viewer deviations: <c>SUM(execution_count)</c> CAST to bigint; the query_plan_text column
-    /// is not selected (plan surfacing deferred); the forced-plan flag folds through Postgres
-    /// <c>bool_or(is_forced_plan)</c> (Postgres has no <c>MAX(boolean)</c> aggregate, unlike DuckDB).
-    /// Every avg/min/max metric column is stored as bigint, so each is CAST to double precision before
-    /// the AVG/scale arithmetic (matching Lite's DuckDB casts).
+    /// The Query-Store-by-Duration read, Lite's <c>GetQueryStoreTopQueriesAsync</c> ported to Postgres against the base <c>query_store_stats</c> table
+    /// (Lite reads its <c>v_query_store_stats</c> view). Groups by (database, query_id, plan_id, query_hash), averages the per-interval metrics weighted by
+    /// execution_count, carries min/max spreads, ranks by <c>SUM(avg_duration_us * execution_count)</c> descending, and over-fetches by 5 for the WAITFOR trim.
+    /// Differences from Lite: <c>SUM(execution_count)</c> is CAST to bigint, <c>query_plan_text</c> is not selected, and the forced-plan flag folds through
+    /// <c>bool_or(is_forced_plan)</c> (Postgres has no <c>MAX(boolean)</c>). Every avg/min/max column is stored as bigint, so each is CAST to
+    /// double precision before the AVG/scale arithmetic, as Lite does.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 top.
     /// </summary>
     public const string QueryStoreTopSql = QueryStoreTopRawPrefix + QueryStoreTopSuffix;
@@ -134,9 +122,7 @@ public sealed partial class ViewerDataService
     private const string CollectionCeilingSql = QueryStoreIntervalWide.CollectionCeilingSql;
 
     /// <summary>
-    /// The raw read's head (#3953 split it off <see cref="QueryStoreTopSql"/>'s prior single-string form,
-    /// byte-identical — the split itself changes nothing about the text a raw call sends): the interval dedupe
-    /// over the server's raw Query Store slice. <see cref="QueryStoreTopSuffix"/> is shared with
+    /// The raw read's head (#3953): the interval dedupe over the server's raw Query Store slice. <see cref="QueryStoreTopSuffix"/> is shared with
     /// <see cref="QueryStoreTopTableSql"/>, so the two reads cannot drift above <c>ranked</c>.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 top, $5 database filter.
     /// </summary>
@@ -214,20 +200,18 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// #9373: where the by-keys statements' prefilter goes. Every interval-table arm and the <c>query_store_grid_daily</c> arm of a table or
-    /// rollup prefix carries this token after its database list ($5). <see cref="WithByKeysFilter"/> fills it for a by-keys statement and
-    /// <see cref="WithoutByKeysFilter"/> empties it for the keys statements and the one-statement read, so one prefix serves all of them.
+    /// #9373: where the by-keys statements' prefilter goes. Every interval-table arm and the <c>query_store_grid_daily</c> arm of a table or rollup prefix
+    /// carries this token after its database list ($5). <see cref="WithByKeysFilter"/> fills it for a by-keys statement and <see cref="WithoutByKeysFilter"/>
+    /// empties it for the keys statements and the one-statement read.
     /// </summary>
     private const string ByKeysSlot = "/*BYKEYS*/";
 
     /// <summary>
     /// #9373: the by-keys statements' arms bounded to the kept keys' database names and query ids, as the NULL-able arrays
-    /// <paramref name="databaseParameter"/> and <paramref name="queryIdParameter"/> (<see cref="TableReadKeys.AddFilterParameters"/>). Both are
-    /// superset filters on columns of the dedupe: these prefixes read rows with a literal <c>rn</c> of 1 and no window, so a row is kept or
-    /// dropped on its own columns. Every row <see cref="KeyMatch"/> and the two <c>EXISTS</c> branches above can match has its database name
-    /// among the kept keys' and its query id among theirs, so the rows kept, their <c>rn</c> and the page do not change. A kept key with a NULL
-    /// database name or query id cannot match a plain equality, so the caller binds both arrays NULL for it, the filter is true, and the
-    /// arms read as they did before (the second <c>EXISTS</c> branch finds those keys).
+    /// <paramref name="databaseParameter"/> and <paramref name="queryIdParameter"/> (<see cref="TableReadKeys.AddFilterParameters"/>). Both are superset
+    /// filters on the dedupe's own columns (these prefixes read rows with a literal <c>rn</c> of 1 and no window), so every row <see cref="KeyMatch"/> and
+    /// the two <c>EXISTS</c> branches can match is kept and the page does not change. A kept key with a NULL database name or query id cannot match a plain
+    /// equality, so the caller binds both arrays NULL, the filter is true, and the second <c>EXISTS</c> branch finds those keys.
     /// </summary>
     private static string WithByKeysFilter(string prefix, int databaseParameter, int queryIdParameter) =>
         prefix.Replace(ByKeysSlot,
@@ -244,19 +228,17 @@ public sealed partial class ViewerDataService
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// #11061: <paramref name="prefix"/> with every <c>query_store_interval_wide</c> arm read once per distinct kept (database_name, query_id)
-    /// pair: a LATERAL subquery over the arm's own predicates plus the two equalities, under the distinct pairs of the keys' $6 and $7. Each
-    /// arm is then one search per key on the (server_id, database_name, query_id, first_execution_time) index of every leaf. With the two
-    /// <c>ANY</c> arrays of <see cref="WithByKeysFilter"/> a PostgreSQL 18 planner can read each leaf in one pass of the unique identity index
-    /// instead, where query_id sits behind the interval id, so the search reads the index pages of every row of the kept databases in the
-    /// leaf, the edge leaves that return no row included. <c>OFFSET 0</c> keeps the subquery from being pulled up, so the join stays a per-key nested loop, and
-    /// the arm's whole WHERE sits inside it because the subquery takes no qual from outside. The pairs are distinct so a key kept with two
-    /// plans reads its rows once. Every row such an arm drops has a database name or query id outside the kept keys', which no
-    /// <see cref="KeyMatch"/> can match, so the page is the same. A NULL in either column matches no equality: a round with such a key reads
-    /// the <see cref="WithByKeysFilter"/> text (<see cref="ReadTablePageByKeysAsync"/>). The <c>query_store_grid_daily</c> arm keeps its slot.
-    /// <para>Every <c>FROM query_store_interval_wide</c> of <paramref name="prefix"/> must be rewritten, and no interval arm may keep its slot
-    /// afterwards, or it throws: an arm the pattern misses (an aliased <c>FROM</c>, a slot gone) would read its rows with no key filter
-    /// at all, and the page would still look right.</para>
+    /// #11061: <paramref name="prefix"/> with every <c>query_store_interval_wide</c> arm read once per distinct kept (database_name, query_id) pair: a LATERAL
+    /// subquery over the arm's own predicates plus the two equalities, under the distinct pairs of the keys' $6 and $7. Each arm is one search per key on the
+    /// (server_id, database_name, query_id, first_execution_time) index of every leaf. With the two <c>ANY</c> arrays of <see cref="WithByKeysFilter"/> a
+    /// PostgreSQL 18 planner can read each leaf in one pass of the unique identity index, where query_id sits behind the interval id, so the search reads the
+    /// index pages of every row of the kept databases in the leaf. <c>OFFSET 0</c> keeps the subquery from being pulled up, so the join stays a per-key
+    /// nested loop, and the arm's whole WHERE sits inside it because the subquery takes no qual from outside. The pairs are distinct so a key kept with two plans
+    /// reads its rows once. Every row such an arm drops has a database name or query id outside the kept keys', which no <see cref="KeyMatch"/> can match.
+    /// A NULL in either column matches no equality, so a round with such a key reads the <see cref="WithByKeysFilter"/> text
+    /// (<see cref="ReadTablePageByKeysAsync"/>). The <c>query_store_grid_daily</c> arm keeps its slot.
+    /// <para>Every <c>FROM query_store_interval_wide</c> of <paramref name="prefix"/> must be rewritten and no interval arm may keep its slot, or it throws:
+    /// an arm the pattern misses (an aliased <c>FROM</c>, a slot gone) would read its rows with no key filter and the page would still look right.</para>
     /// </summary>
     internal static string WithPerKeyIntervalArms(string prefix)
     {
@@ -292,10 +274,9 @@ public sealed partial class ViewerDataService
         @"\bFROM\s+(?:collect\.)?query_store_interval_wide\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// #11061: the per-key text of a by-keys statement (<see cref="WithPerKeyIntervalArms"/>), for a round whose kept keys have no NULL
-    /// database name or query id. <paramref name="TakesFilterParameters"/> is whether it still reads the filter arrays of
-    /// <see cref="TableReadKeys.AddFilterParameters"/>: a rollup text does (its <c>query_store_grid_daily</c> arm), a table text has no arm left
-    /// that does, and a bind with more parameters than the text names is refused.
+    /// #11061: the per-key text of a by-keys statement (<see cref="WithPerKeyIntervalArms"/>), for a round whose kept keys have no NULL database name or query id.
+    /// <paramref name="TakesFilterParameters"/> is whether it still reads the filter arrays of <see cref="TableReadKeys.AddFilterParameters"/>: a rollup text does
+    /// (its <c>query_store_grid_daily</c> arm), a table text has no such arm, and a bind with more parameters than the text names is refused.
     /// </summary>
     internal readonly record struct PerKeyStatement(string Sql, bool TakesFilterParameters);
 
@@ -306,34 +287,22 @@ public sealed partial class ViewerDataService
     private const int RollupByKeysFilterParameter = 14;
 
     /// <summary>
-    /// The table read's head (#3953): <c>query_store_interval_wide</c> already holds the latest snapshot per
-    /// interval, every outcome — the raw prefix's ROW_NUMBER dedupe above, maintained as the table is written
-    /// (<see cref="QueryStoreIntervalWide.UpsertSql"/> keeps only the running maximum under
-    /// <c>(collection_time DESC, execution_count DESC)</c> per identity) — so this reads it directly and sets
-    /// <c>rn</c> to a literal 1 rather than computing a rank. $2 is the gate's own clamp,
-    /// <c>max(window start, raw's chunk floor)</c> (review D4R H3): raw chunks drop whole, so bounding the table
-    /// read there reaches further back only where raw has already dropped the chunk. The clamp is a
-    /// <c>collection_time</c> and the window is placed by the interval's start (#7776), so at the clamp itself the
-    /// table read leaves out the intervals that started before the floor and were collected after it, which raw still
-    /// holds: the one interval straddling the floor, at the edge of what raw retains. $3 is nullable: NULL is an open end (a WPF
-    /// preset), which reads through whatever the table currently holds; a literal end (a custom range, MCP
-    /// <c>as_of</c>) bounds it exactly as raw's own $3 does.
-    /// <para><b>The <c>first_execution_time</c> floor (#4605).</b> Neither the unique key (it leads with
-    /// <c>server_id</c>) nor <c>idx_query_store_interval_wide_first_exec</c> serves <c>collection_time</c>, so
-    /// this read walked all of the server's rows. <c>first_execution_time</c> is a key column of that unique key, so
-    /// <c>first_execution_time &gt;= $2 - </c><see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> filters its
-    /// entries before the heap, and it drops no row: every stored row has
-    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, and
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is that bound plus an hour (the argument is in
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>'s summary). A static readonly rather than a const
-    /// because the interval literal is derived from that TimeSpan; <c>$$"""</c> keeps <c>$1</c> literal.</para>
-    /// <para><b>The upper bound (#5523, #7776).</b> A window with an end ($3 not NULL) also carries
-    /// <c>first_execution_time &lt;= $3 + </c><see cref="QueryStoreIntervalWide.IntervalStartFirstExecMarginSql"/>, so the
-    /// <c>(server_id, first_execution_time)</c> btree scans a range finite at both ends instead of everything newer than
-    /// the window start. An open end (NULL) reads to now, as before. The window is placed by the interval's start
-    /// (<c>COALESCE(interval_start_time_utc, collection_time)</c>, #7776), so the margin is the one the duration trend's start-placed
-    /// arm uses: an interval that starts before $3 can have a first execution up to its own length (a day) after it. It was
-    /// <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/> while the window was placed by <c>collection_time</c>.</para>
+    /// The table read's head (#3953): <c>query_store_interval_wide</c> already holds the latest snapshot per interval, every outcome (the raw prefix's
+    /// ROW_NUMBER dedupe, maintained as the table is written by <see cref="QueryStoreIntervalWide.UpsertSql"/>), so this reads it directly with <c>rn</c> as a
+    /// literal 1. $2 is the gate's clamp, <c>max(window start, raw's chunk floor)</c>: raw chunks drop whole, so bounding the table read there reaches further
+    /// back only where raw has dropped the chunk. The clamp is a <c>collection_time</c> and the window is placed by the interval's start (#7776), so at the clamp
+    /// the table read leaves out the one interval that started before the floor and was collected after it, which raw still holds. $3 is nullable: NULL is an
+    /// open end (a WPF preset) and reads through whatever the table holds, while a literal end (a custom range, MCP <c>as_of</c>) bounds it as raw's $3 does.
+    /// <para><b>The <c>first_execution_time</c> floor (#4605).</b> Neither the unique key (it leads with <c>server_id</c>) nor
+    /// <c>idx_query_store_interval_wide_first_exec</c> serves <c>collection_time</c>, so a scan would walk all of the server's rows.
+    /// <c>first_execution_time</c> is a key column of that unique key, so <c>first_execution_time &gt;= $2 - </c><see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>
+    /// filters entries before the heap and drops no row: every stored row has <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>,
+    /// and <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is that bound plus an hour (see <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>).
+    /// A static readonly because the interval literal derives from that TimeSpan, and <c>$$"""</c> keeps <c>$1</c> literal.</para>
+    /// <para><b>The upper bound (#5523, #7776).</b> A window with an end ($3 not NULL) also carries <c>first_execution_time &lt;= $3 + </c>
+    /// <see cref="QueryStoreIntervalWide.IntervalStartFirstExecMarginSql"/>, so the <c>(server_id, first_execution_time)</c> btree scans a range finite at both
+    /// ends. An open end (NULL) reads to now. The window is placed by the interval's start (<c>COALESCE(interval_start_time_utc, collection_time)</c>), so an interval
+    /// that starts before $3 can have a first execution up to its own length (a day) after it.</para>
     /// </summary>
     private static readonly string QueryStoreTopTablePrefix = $$"""
         WITH deduped AS NOT MATERIALIZED (
@@ -363,13 +332,12 @@ public sealed partial class ViewerDataService
     private const string QueryStoreTopTableSplitTrailing = "            AND   ($5::text[] IS NULL OR database_name = ANY($5))\n            " + ByKeysSlot;
 
     /// <summary>
-    /// <see cref="QueryStoreTopTablePrefix"/> with the window as two arms (#9283), for a store whose
-    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built: rows with an interval start take the one hour
-    /// <c>first_execution_time</c> floor, rows without one keep the <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> floor and read
-    /// through the partial index (<see cref="QueryStoreIntervalWide.IntervalStartSplitSql"/>), as the MCP top read does since #9276. The
-    /// Viewer's window can have no end, so both arms take the helper's open end form ($3 NULL reads to now). The rows, columns and
-    /// parameters are <see cref="QueryStoreTopTablePrefix"/>'s, and a statement built on it keeps the <c>deduped</c> name the keys, tag and
-    /// self-statement slots read. The closed-day rollup prefix has the same split in <see cref="QueryStoreTopRollupSplitPrefix"/> (#9287).
+    /// <see cref="QueryStoreTopTablePrefix"/> with the window as two arms (#9283), for a store whose <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>
+    /// is built: rows with an interval start take the one hour <c>first_execution_time</c> floor, rows without one keep the
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> floor and read through the partial index (<see cref="QueryStoreIntervalWide.IntervalStartSplitSql"/>),
+    /// as the MCP top read does (#9276). The Viewer's window can have no end, so both arms take the helper's open end form ($3 NULL reads to now). Rows, columns
+    /// and parameters are <see cref="QueryStoreTopTablePrefix"/>'s, and a statement built on it keeps the <c>deduped</c> name the keys, tag and self-statement
+    /// slots read. The closed-day rollup prefix has the same split in <see cref="QueryStoreTopRollupSplitPrefix"/> (#9287).
     /// </summary>
     private static readonly string QueryStoreTopTableSplitPrefix = $$"""
         WITH deduped AS NOT MATERIALIZED (
@@ -452,15 +420,13 @@ public sealed partial class ViewerDataService
     private const string QueryStoreTopSuffix = QueryStoreTopRawRankedHead + "\n" + QueryStoreTopTail;
 
     /// <summary>
-    /// #8549: the raw read's <c>ranked</c>, in two steps so the window function sorts narrow rows, as <see cref="QueryStoreTopTableRankedHead"/>
-    /// does for the interval table. One step ranked the groups over a dedupe of <c>SELECT *</c>: the window sorted every row of the
-    /// window at its full width, and on a field store that sort wrote 136,690 temp blocks (about 1 GB) and took 10.1 s. <c>deduped</c>
-    /// (in <see cref="QueryStoreTopRawPrefix"/>) now carries the group key and the two columns the rank needs, <c>keys</c> ranks and keeps the
-    /// candidate limit ($6) with the self-statement slot and the tag filter before it (#7736), and <c>wide</c> dedupes the full rows of
-    /// the kept groups only. <c>wide</c> keeps a row's whole dedupe partition or none of it: its filter is on the partition's own columns
-    /// (database_name, query_id, plan_id, execution_type_desc, replica_role, matched NULL-safe), all in PARTITION BY, so every partition it
-    /// ranks has all the rows it has in <c>deduped</c> and <c>rn</c> picks the same row. <c>ranked</c> then matches each kept row to its group
-    /// on all six columns (<see cref="KeyMatch"/>, query_hash included). The rows, their groups and the candidate count are the one-step read's.
+    /// #8549: the raw read's <c>ranked</c>, in two steps so the window function sorts narrow rows, as <see cref="QueryStoreTopTableRankedHead"/> does for the
+    /// interval table. One step ranked a dedupe of <c>SELECT *</c>, so the window sorted every row of the window at full width and spilled to temp files.
+    /// <c>deduped</c> (in <see cref="QueryStoreTopRawPrefix"/>) carries the group key and the two columns the rank needs, <c>keys</c> ranks and keeps the
+    /// candidate limit ($6) with the self-statement slot and the tag filter before it (#7736), and <c>wide</c> dedupes the full rows of the kept groups only.
+    /// <c>wide</c> keeps a row's whole dedupe partition or none of it: its filter is on the partition's own columns (database_name, query_id, plan_id,
+    /// execution_type_desc, replica_role, matched NULL-safe), all in PARTITION BY, so <c>rn</c> picks the same row as in <c>deduped</c>. <c>ranked</c> then matches
+    /// each kept row to its group on all six columns (<see cref="KeyMatch"/>, query_hash included). Rows, groups and candidate count are the one-step read's.
     /// </summary>
     private const string QueryStoreTopRawRankedHead = $$"""
         keys AS (
@@ -529,16 +495,13 @@ public sealed partial class ViewerDataService
         "\n                  AND   COALESCE(k.replica_role, '') = COALESCE(deduped.replica_role, '') AND (k.replica_role IS NULL) = (deduped.replica_role IS NULL)";
 
     /// <summary>
-    /// #8549: the interval-table read's <c>ranked</c>, in two steps so the sort carries narrow rows. One step (the raw read's
-    /// shape) grouped the table's wide rows: on a field store the Query Store grid over 30 days sorted about 1.29 million
-    /// rows per worker, 453 bytes wide, into external merges that wrote 1.8 GB of temp files, for 115,093 groups of which 250
-    /// were kept, and took 32.7 s cold. <c>keys</c> groups and ranks on the group key and the columns the rank needs, so its
-    /// sort or hash aggregate is narrow, and keeps the candidate limit ($6); the self-statement slot and the tag filter stay
-    /// there, before that limit (#7736). <c>ranked</c> then reads the same rows again and aggregates only the groups <c>keys</c>
-    /// kept. The rows, their keys and the candidate count are the one-step read's: <c>keys</c> ranks by the same expression and
-    /// tie-breaks, and the match to a kept key is NULL-safe (<see cref="KeyMatch"/>), because replica_role is NULL off an
-    /// availability group. <c>deduped</c> is <c>NOT MATERIALIZED</c> in <see cref="QueryStoreTopTablePrefix"/>: this reads it
-    /// twice, and a materialized copy of every wide row is the temp file this exists to avoid.
+    /// #8549: the interval-table read's <c>ranked</c>, in two steps so the sort carries narrow rows. One step (the raw read's shape) grouped the table's wide
+    /// rows and sorted them into external merges that wrote GBs of temp files for a 30 day grid that kept a few hundred of over a hundred thousand groups.
+    /// <c>keys</c> groups and ranks on the group key and the columns the rank needs, so its sort or hash aggregate is narrow, and keeps the candidate limit ($6).
+    /// The self-statement slot and the tag filter stay there, before that limit (#7736). <c>ranked</c> then reads the same rows again and aggregates only the
+    /// groups <c>keys</c> kept. Rows, keys and candidate count are the one-step read's: <c>keys</c> ranks by the same expression and tie-breaks, and the match
+    /// to a kept key is NULL-safe (<see cref="KeyMatch"/>), because replica_role is NULL off an availability group. <c>deduped</c> is <c>NOT MATERIALIZED</c> in
+    /// <see cref="QueryStoreTopTablePrefix"/>: this reads it twice, and a materialized copy of every wide row is the temp file this exists to avoid.
     /// </summary>
     private const string QueryStoreTopTableKeysCte = $$"""
         keys AS (
@@ -733,20 +696,18 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The table twin of <see cref="QueryStoreTopSql"/> (#3953): <see cref="QueryStoreTopTablePrefix"/> reading
-    /// <c>query_store_interval_wide</c> instead of the raw dedupe, with the two-step <see cref="QueryStoreTopTableRankedHead"/> (#8549)
-    /// and the <see cref="QueryStoreTopTail"/> the raw read shares, so the two reads cannot drift below <c>ranked</c>.
-    /// Chosen per call by <see cref="QueryStoreIntervalWide.ReadsTableAsync"/>; never used for <see cref="QueryStoreComparisonSql"/>.
-    /// $1 server_id, $2 the gate's clamp (<c>max(window start, raw's chunk floor)</c>), $3 window end (naive
-    /// UTC, NULL for an open/preset end), $4 top, $5 database filter.
-    /// <para>A static readonly (#4605), declared AFTER <see cref="QueryStoreTopTablePrefix"/> on purpose: static
-    /// initializers run in textual order, so declared above it this would concatenate a null prefix.</para>
+    /// The table twin of <see cref="QueryStoreTopSql"/> (#3953): <see cref="QueryStoreTopTablePrefix"/> reading <c>query_store_interval_wide</c> instead of the raw
+    /// dedupe, with the two-step <see cref="QueryStoreTopTableRankedHead"/> (#8549) and the <see cref="QueryStoreTopTail"/> the raw read shares, so the two
+    /// reads cannot drift below <c>ranked</c>. Chosen per call by <see cref="QueryStoreIntervalWide.ReadsTableAsync"/>, never used for <see cref="QueryStoreComparisonSql"/>.
+    /// $1 server_id, $2 the gate's clamp (<c>max(window start, raw's chunk floor)</c>), $3 window end (naive UTC, NULL for an open/preset end), $4 top, $5 database filter.
+    /// <para>A static readonly (#4605), declared AFTER <see cref="QueryStoreTopTablePrefix"/> on purpose: static initializers run in textual order, so declared
+    /// above it this would concatenate a null prefix.</para>
     /// </summary>
     public static readonly string QueryStoreTopTableSql = WithoutByKeysFilter(QueryStoreTopTablePrefix) + QueryStoreTopTableRankedHead + "\n" + QueryStoreTopTail;
 
     /// <summary>
-    /// #8549: the first statement of the grid's table read: the kept keys, one row per key, ranked and limited exactly as the one-statement
-    /// read's <c>keys</c> is (<see cref="QueryStoreTopTableKeysCte"/>, with the self-statement slot and the tag filter before the limit).
+    /// #8549: the first statement of the grid's table read: the kept keys, one row per key, ranked and limited as the one-statement read's <c>keys</c> is
+    /// (<see cref="QueryStoreTopTableKeysCte"/>, with the self-statement slot and the tag filter before the limit).
     /// $1 server_id, $2 the read start, $3 window end (NULL for an open end), $4 unused, $5 database filter, $6 the candidate limit.
     /// </summary>
     public static readonly string QueryStoreTopTableKeysSql = TableKeysSql(QueryStoreTopTablePrefix);
@@ -762,14 +723,13 @@ public sealed partial class ViewerDataService
         + "ORDER BY rank_cost DESC, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role";
 
     /// <summary>
-    /// #8549: the grid's table read with the kept keys bound as arrays (<c>unnest</c>), run in the same transaction as
-    /// <see cref="QueryStoreTopTableKeysSql"/> so both see one snapshot. The per-key join is the one-statement read's (the <c>EXISTS</c> on
-    /// <c>keys</c> with <see cref="KeyMatch"/>), because bounding the first branch with <c>ANY</c> arrays sent the planner to the unique
-    /// identity index with a 1 to 3 row estimate per leaf (about 3,500 to 4,000 rows actual): on a field store 61,611 reads, 18.2 s. The
-    /// caller runs this statement with index scans off, so each leaf is a Bitmap Heap Scan over the db_query_first_exec index per key.
-    /// $1 server_id, $2 the read start, $3 window end, $4 top, $5 database filter, $6 to $11 the keys' six columns as parallel arrays
-    /// (database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role), $12 the kept keys' distinct database names and $13 their
-    /// distinct query ids (#9373, <see cref="WithByKeysFilter"/>), each NULL when a kept key has a NULL in either of the two columns.
+    /// #8549: the grid's table read with the kept keys bound as arrays (<c>unnest</c>), run in the same transaction as <see cref="QueryStoreTopTableKeysSql"/>
+    /// so both see one snapshot. The per-key join is the one-statement read's (the <c>EXISTS</c> on <c>keys</c> with <see cref="KeyMatch"/>), because bounding the
+    /// first branch with <c>ANY</c> arrays sent the planner to the unique identity index with a 1 to 3 row estimate per leaf against thousands of actual rows.
+    /// The caller runs this statement with index scans off, so each leaf is a Bitmap Heap Scan over the db_query_first_exec index per key.
+    /// $1 server_id, $2 the read start, $3 window end, $4 top, $5 database filter, $6 to $11 the keys' six columns as parallel arrays (database_name, query_id,
+    /// plan_id, query_hash, execution_type_desc, replica_role), $12 the kept keys' distinct database names and $13 their distinct query ids (#9373,
+    /// <see cref="WithByKeysFilter"/>), each NULL when a kept key has a NULL in either column.
     /// </summary>
     public static readonly string QueryStoreTopTableByKeysSql = TableByKeysSql(QueryStoreTopTablePrefix);
 
@@ -798,15 +758,13 @@ public sealed partial class ViewerDataService
         + ",\n" + QueryStoreTopTail;
 
     /// <summary>
-    /// #9111: the grid's <c>deduped</c> when a run of whole built UTC days lies inside the window. Three arms stacked: the interval table
-    /// from the read start up to the run, the interval table from the end of the run to the window's end, and
-    /// <c>query_store_grid_daily</c> for the run itself. Every arm projects the grid's group columns and the same recombinable parts
-    /// (<see cref="QueryStoreClosedDayRollup.GridValueColumns"/>): the execution count, each weighted average as its product
-    /// <c>avg_x * execution_count</c>, each minimum and maximum, and the plan-state columns. The aggregates above it are the
-    /// interval-table read's own with each weighted product read from its column (<see cref="OverRollupParts"/>), so a day comes out the
-    /// same from either source. The interval arms carry the interval-table read's window and <c>first_execution_time</c> bounds with the
-    /// run's edge in place of the window's, so the partitions of the run's days are not read. <paramref name="runStart"/> and
-    /// <paramref name="runEnd"/> are the parameters holding the run's first midnight and the midnight after its last day.
+    /// #9111: the grid's <c>deduped</c> when a run of whole built UTC days lies inside the window. Three arms stacked: the interval table from the read start
+    /// up to the run, the interval table from the end of the run to the window's end, and <c>query_store_grid_daily</c> for the run itself. Every arm projects the
+    /// grid's group columns and the same recombinable parts (<see cref="QueryStoreClosedDayRollup.GridValueColumns"/>): the execution count, each weighted average
+    /// as its product <c>avg_x * execution_count</c>, each minimum and maximum, and the plan-state columns. The aggregates above are the interval-table read's
+    /// with each weighted product read from its column (<see cref="OverRollupParts"/>), so a day comes out the same from either source. The interval arms carry
+    /// the window and <c>first_execution_time</c> bounds with the run's edge in place of the window's, so the run's day partitions are not read.
+    /// <paramref name="runStart"/> and <paramref name="runEnd"/> are the parameters holding the run's first midnight and the midnight after its last day.
     /// </summary>
     private static string QueryStoreTopRollupPrefix(string runStart, string runEnd) => $$"""
         WITH deduped AS NOT MATERIALIZED (
@@ -885,21 +843,17 @@ public sealed partial class ViewerDataService
         + ",\n" + QueryStoreTopTail;
 
     /// <summary>
-    /// <see cref="QueryStoreTopRollupPrefix"/> with each interval-table arm as two (#9287), for a store whose
-    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built, the way <see cref="QueryStoreTopTableSplitPrefix"/> does it for
-    /// the one-arm window (#9283). Rows with an interval start take the one hour <c>first_execution_time</c> floor
-    /// (<see cref="QueryStoreIntervalWide.IntervalStartSlackSql"/>, QueryStoreIntervalWide.cs:885-894 gives the argument), rows without one keep
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> and read through the partial index, and their upper bound stays
-    /// <see cref="QueryStoreIntervalWide.IntervalStartFirstExecMarginSql"/>. Measured cold, three day partitions returned no rows and cost 37 to 38
-    /// percent of each statement: the floor day before the window (the 26 hour floor), the first rollup day's own partition (reached by the margin
-    /// arm's 25 hour upper slack) and the last rollup day on the open arm (its 26 hour floor).
-    /// <para><paramref name="startUpperSlackSql"/> is the upper slack of the two arms with an interval start, an interval literal. In the margin arm
-    /// such a row has <c>interval_start_time_utc &lt; runStart</c>, and its <c>first_execution_time</c> is an end time inside its interval
-    /// (QueryStoreIntervalWide.cs:885-894), so never after <c>interval_start_time_utc + span</c>: <c>first_execution_time &lt; runStart + longest span</c>.
-    /// The bound is that span plus the hour of slack the floor uses. The open arm's row has <c>interval_start_time_utc &lt; $3</c> when $3 is set, so
-    /// <c>first_execution_time &lt; $3 + longest span</c> by the same argument, and a NULL $3 has no bound. The span is
-    /// <see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>'s (QueryStoreIntervalWide.cs:810-828), a day where it cannot be trusted,
-    /// which makes the slack the 25 hours the arms had.</para>
+    /// <see cref="QueryStoreTopRollupPrefix"/> with each interval-table arm as two (#9287), for a store whose <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>
+    /// is built, as <see cref="QueryStoreTopTableSplitPrefix"/> does for the one-arm window (#9283). Rows with an interval start take the one hour
+    /// <c>first_execution_time</c> floor (<see cref="QueryStoreIntervalWide.IntervalStartSlackSql"/>), rows without one keep <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>
+    /// and read through the partial index, and their upper bound stays <see cref="QueryStoreIntervalWide.IntervalStartFirstExecMarginSql"/>. Three day partitions
+    /// returned no rows on a cold read: the floor day before the window, the first rollup day's own partition (reached by the margin arm's upper slack) and the
+    /// last rollup day on the open arm.
+    /// <para><paramref name="startUpperSlackSql"/> is the upper slack of the two arms with an interval start, an interval literal. In the margin arm such a row has
+    /// <c>interval_start_time_utc &lt; runStart</c> and its <c>first_execution_time</c> is an end time inside its interval, so never after
+    /// <c>interval_start_time_utc + span</c>: <c>first_execution_time &lt; runStart + longest span</c>. The bound is that span plus the hour of slack the floor uses.
+    /// The open arm's row has <c>interval_start_time_utc &lt; $3</c> when $3 is set, so <c>first_execution_time &lt; $3 + longest span</c> by the same argument,
+    /// and a NULL $3 has no bound. The span is <see cref="QueryStoreIntervalWide.ResolveLongestIntervalSpanAsync"/>'s, a day where it cannot be trusted.</para>
     /// </summary>
     private static string QueryStoreTopRollupSplitPrefix(string runStart, string runEnd, string startUpperSlackSql) => $$"""
         WITH deduped AS NOT MATERIALIZED (
@@ -990,10 +944,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #11061: the per-key text of the grid's by-keys statement (<paramref name="rollup"/> for a read with a served run), or null while
-    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/> is not built and valid. Each per-key arm is one search per pair,
-    /// and without that index each search is a range scan of the server's window, up to <see cref="TopFill.FinalCandidates"/> times a round,
-    /// where the by-keys text reads the window once. Until the background step builds it (and on a store that never does) every round
-    /// reads the by-keys text. Read in the caller's transaction, never cached, as <c>splitBuilt</c> is.
+    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/> is not built and valid. Without that index each per-key search is a range scan of the
+    /// server's window, up to <see cref="TopFill.FinalCandidates"/> times a round, where the by-keys text reads the window once, so every round reads the by-keys
+    /// text until the background step builds it. Read in the caller's transaction, never cached, as <c>splitBuilt</c> is.
     /// </summary>
     internal static async Task<PerKeyStatement?> ResolvePerKeyStatementAsync(
         Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, bool rollup, bool splitBuilt, TimeSpan longestSpan, CancellationToken cancellationToken)
@@ -1017,9 +970,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #9287: the two statements of a read served from the closed-day rollup. With <paramref name="splitBuilt"/> (the partial index of
-    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built) the split pair, whose arms with an interval start are bounded above
-    /// by <paramref name="longestSpan"/> plus an hour (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>, a day where it cannot be
-    /// trusted). Without the index, <see cref="QueryStoreTopRollupKeysSql"/> and <see cref="QueryStoreTopRollupByKeysSql"/>, as before.
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built) the split pair, whose arms with an interval start are bounded above by
+    /// <paramref name="longestSpan"/> plus an hour (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>, a day where it cannot be trusted).
+    /// Without the index, <see cref="QueryStoreTopRollupKeysSql"/> and <see cref="QueryStoreTopRollupByKeysSql"/>.
     /// </summary>
     internal static (string KeysSql, string TopSql) QueryStoreTopRollupStatements(bool splitBuilt, TimeSpan longestSpan)
     {

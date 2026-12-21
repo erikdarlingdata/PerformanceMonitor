@@ -31,9 +31,10 @@ public sealed partial class ViewerDataService
         List<string> Notes);
 
     /// <summary>
-    /// The candidates <c>get_pg_index_candidates</c> ranks, from the same composition (<see cref="PgIndexCandidateComposition.ComposeAsync"/>): the newest qualstats predicate rows and the
-    /// newest foreign key capture of the window, the stored indexes and the write rate of the tables they name, and the state each source read in (#12277). Only the answer for a source that
-    /// returned no rows is this surface's own (<see cref="PgIndexSourceMissAsync"/>), because the service's envelope helpers are not referenced here.
+    /// The candidates <c>get_pg_index_candidates</c> ranks, from the same composition (<see cref="PgIndexCandidateComposition.ComposeAsync"/>):
+    /// the newest qualstats predicate rows and foreign key capture of the window, the stored indexes and write rate of the tables they
+    /// name, and the state each source read in (#12277). Only the answer for a source that returned no rows is this surface's own
+    /// (<see cref="PgIndexSourceMissAsync"/>), because the viewer does not reference the service's envelope helpers.
     /// </summary>
     public async Task<PgIndexCandidateRead> GetPgIndexCandidatesAsync(
         int serverId, string serverName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -46,10 +47,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The state of a source that returned no rows, as the service words it: the engine gate (<c>not_collected</c>), then the collector's named skip or failed run (<c>precondition</c>), then
-    /// <c>empty</c> when the collector logged a clean run in the window, else <c>unavailable</c>. The engine and run facts are the stored ones the service reads (the same SQL, the same
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> and <see cref="CollectorRuntimePrecondition.CollectionOutcomeMessage"/>), and an Aurora target's extension census comes from the one shared read (<see cref="ExtensionsNotOffered.ForCollectorAsync"/>, #12336). A read that fails makes no claim, so the source falls
-    /// to <c>unavailable</c>, which is never an all-clear.
+    /// The state of a source that returned no rows, worded as the service words it: the engine gate (<c>not_collected</c>), then the
+    /// collector's named skip or failed run (<c>precondition</c>), then <c>empty</c> when the collector logged a clean run in the window,
+    /// else <c>unavailable</c>. The facts are the stored ones the service reads (<see cref="CollectorEngineCapability.NotCollectedMessage"/>,
+    /// <see cref="CollectorRuntimePrecondition.CollectionOutcomeMessage"/>, and <see cref="ExtensionsNotOffered.ForCollectorAsync"/> for an
+    /// Aurora target, #12336). A failed read makes no claim, so the source falls to <c>unavailable</c>, never an all-clear.
     /// </summary>
     internal static async Task<PgIndexCandidateComposition.SourceResult> PgIndexSourceMissAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string source, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
