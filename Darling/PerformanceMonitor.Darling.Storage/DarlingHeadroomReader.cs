@@ -22,13 +22,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// What the PerfCast CPU projection reads for one server (#10524): hourly CPU from the minute samples, the CPU count samples under
 /// the CpuAttribution count rule, and hourly Batch Requests/sec.
 /// <list type="bullet">
-/// <item><see cref="CpuCountSource"/> is "cpu_count" (cpu_scheduler_stats, one value per collection), "server_properties" (the
-/// server_properties cpu_count captures, when the window has no cpu_scheduler_stats row), "vcore_count" (an Azure SQL Database,
-/// where the stored cpu_count is the schedulers it can see and its service objective's vCores are what it is given), or null when
-/// no count applies (an Azure SQL Database whose newest capture names no vCores, a DTU-model objective or an elastic pool, or no
-/// count collected).</item>
+/// <item><see cref="CpuCountSource"/> is "cpu_count" (cpu_scheduler_stats), "server_properties" (captures, when the window has no
+/// cpu_scheduler_stats row), "vcore_count" (an Azure SQL Database, where the stored cpu_count is the schedulers it can see and its
+/// service objective's vCores are what it is given), or null when no count applies (a DTU-model objective, an elastic pool, or none
+/// collected).</item>
 /// <item><see cref="LoadCollectionsWithoutInterval"/> counts the load collections left out of Batch Requests/sec because they carry
-/// no sample interval (rows written before the interval column).</item>
+/// no sample interval.</item>
 /// <item><see cref="ClockCaptures"/> are the server_properties captures' UTC offset and time zone id over the window, the same
 /// captures as the count series (#10588), so the projection keys its hours on the server's local clock. When the count series'
 /// seed before the window has no offset, the newest capture before the window that has one comes first (#10629).</item>
@@ -45,10 +44,9 @@ public sealed record HeadroomCpuRead(
     IReadOnlyList<ServerClockCapture>? ClockCaptures = null)
 {
     /// <summary>
-    /// The read's own assumptions, which <c>get_headroom_projection</c> and the Viewer's PerfCast tab both list after the engine's
-    /// (#10529), in this order: cpu_count_source (an Azure SQL Database's vcore_count, or no count on a DTU-model objective or an elastic
-    /// pool), load_without_interval (load collections left out of Batch Requests/sec) and load_source_missing (no hourly Batch
-    /// Requests/sec, so no queries multiplier). Empty when none applies.
+    /// The read's own assumptions, which <c>get_headroom_projection</c> and the Viewer's PerfCast tab list after the engine's (#10529), in
+    /// order: cpu_count_source, load_without_interval and load_source_missing (no hourly Batch Requests/sec, so no queries multiplier).
+    /// Empty when none applies.
     /// </summary>
     public IReadOnlyList<PerfCastAssumption> ReadAssumptions()
     {
@@ -66,20 +64,20 @@ public sealed record HeadroomCpuRead(
 }
 
 /// <summary>
-/// The store read behind <c>get_headroom_projection</c> (#10524): one server's minute CPU aggregated to hours in the store, its CPU
-/// count samples and its hourly Batch Requests/sec, inside [start, end). CPU and CPU counts come from the raw tables. Batch
-/// Requests/sec comes from the per-collection <c>perfmon_interval_baseline</c> view (a continuous aggregate on TimescaleDB, a plain
-/// view without it), and a store without that view answers with no load source.
-/// <para>A window that does not start on the hour has a partial first and last hour: each holds only the samples inside
-/// [start, end), and counts, like every hour, only when 30 distinct minutes of it were sampled.</para>
+/// The store read behind <c>get_headroom_projection</c> (#10524): one server's minute CPU aggregated to hours, its CPU count samples
+/// and its hourly Batch Requests/sec, inside [start, end). CPU and CPU counts come from the raw tables. Batch Requests/sec comes from
+/// the <c>perfmon_interval_baseline</c> view (a continuous aggregate on TimescaleDB, a plain view without it), and a store without that
+/// view answers with no load source.
+/// <para>A window that does not start on the hour has a partial first and last hour holding only the samples inside [start, end). Like
+/// every hour, it counts only when 30 distinct minutes of it were sampled.</para>
 /// </summary>
 public static partial class DarlingHeadroomReader
 {
-    /// <summary>Hourly CPU by sample time (<c>sample_time_utc</c>, else <c>collection_time</c> on rows written before that column):
-    /// the distinct sampled minutes in each hour, their mean and their continuous 95th percentile (percentile_cont, the same as
-    /// <see cref="CpuHourSample.FromMinutes"/>). A ring-buffer catch-up collection lands its minutes in the hours they were sampled,
-    /// and Azure SQL Database's 15 second rows count once per minute. Only rows collected before the window end are read, and the
-    /// collection_time floor two hours under the start keeps the read on the window's chunks.</summary>
+    /// <summary>Hourly CPU by sample time (<c>sample_time_utc</c>, else <c>collection_time</c>): the distinct sampled minutes in each
+    /// hour, their mean and their continuous 95th percentile (the same as <see cref="CpuHourSample.FromMinutes"/>). A ring-buffer
+    /// catch-up collection lands its minutes in the hours they were sampled, and Azure SQL Database's 15 second rows count once per
+    /// minute. Only rows collected before the window end are read, and the collection_time floor two hours under the start keeps the read
+    /// on the window's chunks.</summary>
     internal const string CpuHoursSql = @"
 SELECT
     date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) AS hour_utc,
@@ -113,9 +111,8 @@ ORDER BY hour_utc";
 
     /// <summary>One CPU count per collection, every collection inside [start, end) and the newest one before start. The newest one
     /// before start is carried only when the window holds a collection of its own (<see cref="ReadAsync"/> drops it otherwise), so
-    /// the hours before the window's first collection carry the count the server had going in, and a window with no collection
-    /// (that collector off or failing) is counted from the server_properties captures. A collection written before #5710 can be
-    /// split over several rows, so the highest of them stands for it.</summary>
+    /// the hours before the window's first collection carry the count the server had going in. A window with no collection is counted
+    /// from the server_properties captures. A collection written before #5710 can span several rows, so the highest stands for it.</summary>
     internal const string CpuCountsSql = @"
 SELECT
     s.collection_time,
@@ -195,11 +192,9 @@ ORDER BY b.bucket";
     /// read takes, so a test can hold it. Unset in production.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeLoadHoursRead = new();
 
-    /// <summary>Test seam (#11404): runs just before the CPU hours read, the CPU counts read, the properties read, the properties
-    /// series read and the clock seed read, with the statement's text (<see cref="CpuHoursSql"/>, <see cref="CpuCountsSql"/>,
-    /// <see cref="PropertiesSql"/>, <see cref="PropertiesSeriesSql"/>, <see cref="ClockSeedSql"/>) and the token the read takes, once
-    /// the statement holds its slot (<see cref="StatementSlots"/>), so a test can hold one and see which of the others start while it
-    /// is held. Unset in production.</summary>
+    /// <summary>Test seam (#11404): runs just before each read (<see cref="CpuHoursSql"/>, <see cref="CpuCountsSql"/>,
+    /// <see cref="PropertiesSql"/>, <see cref="PropertiesSeriesSql"/>, <see cref="ClockSeedSql"/>) with its statement text and the token,
+    /// once it holds its slot (<see cref="StatementSlots"/>), so a test can hold one and see which others start. Unset in production.</summary>
     internal static readonly AsyncLocal<Func<string, CancellationToken, Task>?> TestOnlyBeforeRead = new();
 
     /// <summary>Test seam (#11404): called with each statement's text and its <see cref="StatementPhase"/> as the statement asks for
@@ -267,19 +262,16 @@ ORDER BY b.bucket";
         Action<IReadOnlyList<CpuHourSample>>? afterCpuHours, CancellationToken cancellationToken) =>
         ReadAsync(postgres, serverId, start, end, commandTimeoutSeconds, afterCpuHours, FullParallelism, cancellationToken);
 
-    /// <summary>Reads one server's CPU, CPU counts and load inside [<paramref name="start"/>, <paramref name="end"/>). The CPU hours
-    /// read, the CPU counts read (<see cref="ReadCpuCountsAsync(NpgsqlDataSource, int, DateTime, DateTime, int, int, CancellationToken)"/>)
-    /// and the load read start together (#11404): none takes another's rows, and the CPU counts read is the longest. The clock seed read
-    /// follows the counts read, which holds the capture it needs.
-    /// <paramref name="parallelism"/> is the most statements open at once, so a caller that counts the connections it opens (a gate, a
-    /// semaphore, a pool of its own) passes the number it reserved: <see cref="FullParallelism"/> starts the four reads together, and a
-    /// smaller number starts that many in the order hours, counts, properties, load and runs each of the others as an earlier one ends.
-    /// At 1 the statements run one after another. A number outside 1 to <see cref="FullParallelism"/> is taken as the nearest of them.
-    /// The rows are the same at every width.
-    /// <paramref name="afterCpuHours"/> is called with the CPU hours the moment their read ends, whether or not the counts and load reads
-    /// have, so a caller whose work needs only those hours starts it then. It runs on the read's own flow, so it starts work and returns.
-    /// The reads still running when one fails or the caller cancels are cancelled and awaited before the call ends, so no command of
-    /// the read outlives it.</summary>
+    /// <summary>Reads one server's CPU, CPU counts and load inside [<paramref name="start"/>, <paramref name="end"/>). The CPU hours,
+    /// CPU counts (<see cref="ReadCpuCountsAsync(NpgsqlDataSource, int, DateTime, DateTime, int, int, CancellationToken)"/>) and load
+    /// reads start together (#11404), and the clock seed read follows the counts read, which holds the capture it needs.
+    /// <paramref name="parallelism"/> is the most statements open at once, so a caller that counts its connections passes the number it
+    /// reserved. <see cref="FullParallelism"/> starts all four reads, a smaller number starts that many in the order hours, counts,
+    /// properties, load and runs the others as one ends, and a number outside 1 to <see cref="FullParallelism"/> is clamped. The rows are
+    /// the same at every width.
+    /// <paramref name="afterCpuHours"/> is called with the CPU hours the moment their read ends, so a caller whose work needs only those
+    /// hours starts it then. It runs on the read's own flow, so it starts work and returns.
+    /// Reads still running when one fails or the caller cancels are cancelled and awaited before the call ends.</summary>
     public static async Task<HeadroomCpuRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds,
         Action<IReadOnlyList<CpuHourSample>>? afterCpuHours, int parallelism, CancellationToken cancellationToken)
@@ -419,11 +411,10 @@ ORDER BY b.bucket";
     /// <summary>
     /// The CPU count read over [<paramref name="start"/>, <paramref name="end"/>), shared by the projection and the PerfCast resize read
     /// (#10534), so both rule the same samples: the cpu_scheduler_stats counts, the engine edition of the newest properties capture, the
-    /// properties series and <see cref="ApplyCountRule"/>. Also returns the series' clock captures, unseeded. The counts read and the
-    /// properties read start together (#11404), and the series read starts when the properties read ends: it keeps the vCores only on
-    /// an engine whose hardware is the host's, which the properties read's engine edition says. At most two of its statements are
-    /// open at once, and at most <paramref name="parallelism"/> (the counts read, then the properties read, then the series read when
-    /// it is 1). The statements still running when one fails or the caller cancels are cancelled and awaited before the call ends.
+    /// properties series and <see cref="ApplyCountRule"/>. Also returns the series' clock captures, unseeded. The counts and properties
+    /// reads start together (#11404), and the series read starts when the properties read ends, because it keeps the vCores only on an
+    /// engine whose hardware is the host's, which the engine edition says. At most <paramref name="parallelism"/> statements are open at
+    /// once. Statements still running when one fails or the caller cancels are cancelled and awaited before the call ends.
     /// </summary>
     internal static async Task<(IReadOnlyList<CpuCountSample> Counts, string? Source, int? EngineEdition, List<ServerClockCapture> Clock)> ReadCpuCountsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, int parallelism, CancellationToken cancellationToken)
@@ -553,11 +544,10 @@ ORDER BY b.bucket";
 
     /// <summary>
     /// The CPU count rule, CpuAttribution's (<see cref="ServerHardwareScope.OwnCpuCount"/>): the stored cpu_count, except on an Azure
-    /// SQL Database, where the count is its vcore_count and a DTU-model objective or an elastic pool has none. On an Azure SQL
-    /// Database the properties captures are the count samples, each at its own time, so a vCore scale is a count change whenever
-    /// it was captured, and when the newest capture names no vCores (a switch to a DTU-model objective or an elastic pool) no count
-    /// applies. On every other engine the cpu_scheduler_stats counts are the samples, and when none is left the properties
-    /// captures' cpu_count are.
+    /// SQL Database, where the count is its vcore_count and a DTU-model objective or an elastic pool has none. There the properties
+    /// captures are the count samples, so a vCore scale is a count change whenever it was captured, and when the newest capture names no
+    /// vCores no count applies. On every other engine the cpu_scheduler_stats counts are the samples, and when none is left the
+    /// properties captures' cpu_count are.
     /// </summary>
     /// <param name="samples">The cpu_scheduler_stats counts, one per collection, empty when the window holds no collection.</param>
     /// <param name="engineEdition">The engine edition of the newest properties capture.</param>

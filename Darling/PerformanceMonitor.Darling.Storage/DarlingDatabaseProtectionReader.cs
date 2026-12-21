@@ -18,9 +18,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One database in the newest capture (#6873), as the collector stored it. Times are UTC. The state words are the collector's:
-/// <c>checkdb_state</c> (checked, never, unknown), <c>full_backup_state</c> and <c>log_backup_state</c> (recorded, none_in_window,
-/// not_expected, unavailable). No overdue judgment is stored: <see cref="DatabaseProtectionBands"/> makes it.
+/// One database in the newest capture (#6873), as the collector stored it. Times are UTC. No overdue judgment is stored:
+/// <see cref="DatabaseProtectionBands"/> makes it.
 /// </summary>
 public sealed record DatabaseProtectionFact(
     string DatabaseName,
@@ -57,20 +56,16 @@ public sealed record DatabaseProtectionRead(IReadOnlyList<DatabaseProtectionFact
 
 /// <summary>
 /// #6873: per-database last good CHECKDB and last full and log backup, from <c>collect.database_protection</c> (V223). One pass stamps one
-/// <c>collection_time</c> for every database, so the newest capture in the window is the current set of databases: a dropped database
-/// leaves the next capture and is not listed, though its older rows stay until retention. Bounded by <c>server_id</c> and the window
-/// on <c>collection_time</c> (<c>idx_database_protection_time</c>).
+/// <c>collection_time</c>, so the newest capture is the current set of databases. Bounded by <c>server_id</c> and
+/// <c>collection_time</c> (<c>idx_database_protection_time</c>).
 /// </summary>
 public static class DarlingDatabaseProtectionReader
 {
     /// <summary>
-    /// #10163: the columns after <c>collection_time</c> that both database protection reads (this one and the fleet read) select, from a relation
-    /// aliased <c>r</c> that carries <c>group_full_time</c> and <c>group_log_time</c>: the newest full and log backup on ANY monitored replica
-    /// of the same Availability Group database (NULL for a database outside a group). A backup is recorded only in the msdb of the replica that took it,
-    /// so a primary whose backups run on a secondary sees none of its own. The time is the newer of the replica's own and the group's, and a
-    /// <c>none_in_window</c> state with a group time reads <c>recorded</c>, so <see cref="DatabaseProtectionBands"/> judges the database on what
-    /// the group did. Any other state (<c>not_expected</c>, <c>unavailable</c>) is the replica's own and stays. A database outside a group has NULL
-    /// group times, so <c>GREATEST</c> returns its own time and every state stands as stored.
+    /// #10163: the columns after <c>collection_time</c> that both protection reads select from a relation aliased <c>r</c> carrying
+    /// <c>group_full_time</c> and <c>group_log_time</c>, the newest backup on ANY monitored replica of the same AG database. A backup is
+    /// recorded only in the msdb of the replica that took it, so each time is the newer of the replica's and the group's, and
+    /// <c>none_in_window</c> with a group time reads <c>recorded</c>. Other states stay as stored.
     /// </summary>
     public const string RolledColumnsSql = @"
        r.database_name, r.state_desc, r.recovery_model_desc, r.create_date, r.replica_role, r.platform,
@@ -128,9 +123,8 @@ ORDER BY lower(r.database_name), r.database_name";
         "SELECT server_id, excluded_databases FROM config.config_monitored_servers WHERE cardinality(excluded_databases) > 0";
 
     /// <summary>
-    /// Reads the newest capture of one server in the window <paramref name="start"/> to <paramref name="end"/> (UTC), without the databases on the
-    /// server's Excluded Databases list (<see cref="WithoutExcluded"/>). <see cref="DatabaseProtectionRead.NewestCapture"/> is the capture's time
-    /// even when the list leaves none of its databases.
+    /// Reads the newest capture of one server in the window (UTC), without the databases on its Excluded Databases list
+    /// (<see cref="WithoutExcluded"/>). <see cref="DatabaseProtectionRead.NewestCapture"/> is set even when the list leaves none.
     /// </summary>
     public static async Task<DatabaseProtectionRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end,
@@ -149,9 +143,8 @@ ORDER BY lower(r.database_name), r.database_name";
     }
 
     /// <summary>
-    /// The newest capture's rows of one server as stored (<see cref="NewestCaptureSql"/>), before the Excluded Databases list is applied. The one read
-    /// <see cref="ReadAsync"/> makes of the capture, so a caller that read every server's list once (<see cref="ReadFleetExcludedAsync"/>) applies it
-    /// with <see cref="WithoutExcluded"/> and gets what <see cref="ReadAsync"/> returns (#11968).
+    /// The newest capture's rows of one server as stored, before the Excluded Databases list is applied. A caller that read every
+    /// server's list once applies it with <see cref="WithoutExcluded"/> and gets what <see cref="ReadAsync"/> returns (#11968).
     /// </summary>
     public static async Task<(List<DatabaseProtectionFact> Databases, DateTime? NewestCapture)> ReadNewestCaptureRowsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end,
@@ -188,13 +181,10 @@ ORDER BY lower(r.database_name), r.database_name";
     }
 
     /// <summary>
-    /// #10465: the facts without the databases the server's Excluded Databases list names (<c>config.config_monitored_servers.excluded_databases</c>,
-    /// what the server editor and <c>set_server_excluded_databases</c> save), matched as the collector's exclusion filter matches them
-    /// (<see cref="DatabaseNamePattern.MatchesAny"/>: an exact name or a <c>*</c> pattern, either case). The collector leaves an excluded database out
-    /// of the captures it takes after the service reads the saved list, but the newest capture can be one taken before the save, and a server whose
-    /// every database is excluded writes no newer capture at all. Filtering at read time makes a save reach every surface at once.
-    /// A platform-managed row stays: the collector reads an Azure SQL Database's one database whatever the list holds, and a platform-managed
-    /// database is never overdue.
+    /// #10465: the facts without the databases on the server's Excluded Databases list, matched as the collector matches them
+    /// (<see cref="DatabaseNamePattern.MatchesAny"/>). The newest capture can predate the save, and a server with every database excluded
+    /// writes no newer capture, so filtering at read time makes a save reach every surface. A platform-managed row stays: the collector
+    /// reads an Azure SQL Database's one database regardless, and it is never overdue.
     /// </summary>
     public static List<DatabaseProtectionFact> WithoutExcluded(IReadOnlyList<DatabaseProtectionFact> facts, IReadOnlyList<string>? excluded)
     {
