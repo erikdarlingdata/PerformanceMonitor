@@ -15,27 +15,19 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's <see cref="IAlertStateStore"/> (Phase-5 forwarding): the shared engine's restart-surviving
-/// watermarks (#1145) over the existing <see cref="DuckDbAlertHistoryStore"/> watermark methods —
-/// same <c>config_edge_trigger_watermarks</c> rows, same INSERT OR REPLACE upserts, so watermarks
-/// persisted by the pre-forwarding loop seed the engine unchanged across the upgrade.
+/// Lite's <see cref="IAlertStateStore"/>: the shared engine's restart-surviving watermarks (#1145) over the
+/// <see cref="DuckDbAlertHistoryStore"/> watermark methods (<c>config_edge_trigger_watermarks</c>).
 /// <para>
-/// THREADING: the engine is invoked on the WPF dispatcher (the 30-second overview sweep), and
-/// DuckDB.NET's I/O is synchronous under its async facade — so every store call is wrapped in
-/// <c>Task.Run</c>, exactly like <see cref="LiteAlertReadAdapter"/>, keeping the #1202 hitch class
-/// off the UI thread.
+/// The engine runs on the WPF dispatcher and DuckDB.NET's I/O is synchronous under its async facade, so every store call
+/// is wrapped in <c>Task.Run</c> like <see cref="LiteAlertReadAdapter"/> (#1202).
 /// </para>
 /// <para>
-/// LOADS are per-key (the engine seeds each server once, before its first sweep — the per-key twin
-/// of the deleted bulk <c>SeedEdgeTriggerWatermarksAsync</c>), served by filtering the store's
-/// existing bulk reads: the watermark table holds at most a few rows per server, each server is
-/// seeded once per process, and reusing the existing store methods means no new SQL surface.
-/// Restored-watermark behavior is identical — the engine loads before first use per key, so a
-/// restart cannot re-alert events still lingering in the rolling window.
+/// Loads are per key, served by filtering the store's bulk reads: the table holds a few rows per server and each server
+/// is seeded once per process. The engine loads before first use, so a restart cannot re-alert events still in the
+/// rolling window.
 /// </para>
 /// <para>
-/// <c>serverKey</c> is Lite's deterministic storage-name hash rendered as a string (the same value
-/// the read adapter parses) — mapped back to the DuckDB <c>server_id</c> int here.
+/// <c>serverKey</c> is Lite's storage-name hash as a string, mapped back to the DuckDB <c>server_id</c> int.
 /// </para>
 /// </summary>
 public sealed class LiteAlertStateStore : IAlertStateStore
@@ -95,17 +87,13 @@ public sealed class LiteAlertStateStore : IAlertStateStore
     }
 
     /// <summary>
-    /// #2203: records the state a database was just alerted about, so the next evaluation can tell a NEW
-    /// deviation from the one it already reported. This is the Lite half of #2166 — until it existed,
-    /// <c>alreadyAnnounced</c> was always false here and a database parked OFFLINE for a month alerted every
-    /// cooldown forever, which is the complaint #2166 was filed about.
+    /// #2203: records the state a database was just alerted about, so the next evaluation can tell a new deviation from
+    /// one already reported (the Lite half of #2166).
     ///
-    /// <para>UPDATE, never upsert, for the reason #2166 established on the Darling side: an INSERT would have
-    /// to invent <c>expected_state</c> (NOT NULL), and the only value available is the state being alerted ON
-    /// — so a database first observed SUSPECT would get SUSPECT written as its accepted baseline, stop
-    /// deviating, be read as recovered while still corrupt, and never alert again. Nothing is lost by
-    /// skipping the no-row case: a database with no baseline was first observed in an integrity state, and
-    /// those are never edge-suppressed, so this memory is never consulted for them.</para>
+    /// <para>UPDATE, never upsert (#2166): an INSERT would have to invent <c>expected_state</c> (NOT NULL), and the only
+    /// value available is the state being alerted on. A database first observed SUSPECT would get SUSPECT as its baseline,
+    /// stop deviating and never alert again. A database with no baseline was first seen in an integrity state, which is
+    /// never edge-suppressed, so skipping the no-row case loses nothing.</para>
     /// </summary>
     public Task SaveDatabaseStateAlertedAsync(string serverKey, string databaseName, string effectiveState)
     {
@@ -114,16 +102,13 @@ public sealed class LiteAlertStateStore : IAlertStateStore
     }
 
     /// <summary>
-    /// #2203: forgets what <see cref="SaveDatabaseStateAlertedAsync"/> recorded, on the falling edge. Without
-    /// it the memory is permanent and each database can only ever announce once: park a database OFFLINE,
-    /// restore it, park it again weeks later, and the stale memory swallows the second parking — the repeat
-    /// soft-delete workflow this alert exists for.
+    /// #2203: forgets what <see cref="SaveDatabaseStateAlertedAsync"/> recorded, on the falling edge. Without it a
+    /// database can only announce once: park it OFFLINE, restore it, park it again, and the stale memory swallows the
+    /// second parking.
     ///
-    /// <para>This is the IMMEDIATE path only. It runs off the engine's in-memory active set, which empties on
-    /// restart, so it cannot be the whole answer — the store-derived clear in
-    /// <c>LocalDataService.GetDatabaseStateDeviationsAsync</c> is what owns the invariant across restarts.
-    /// Both exist for the same reason they do in Darling: a recovery inside one process should not wait for
-    /// the next cycle's sweep.</para>
+    /// <para>This is the immediate path only. It runs off the engine's in-memory active set, which empties on restart,
+    /// so the store-derived clear in <c>LocalDataService.GetDatabaseStateDeviationsAsync</c> owns the invariant across
+    /// restarts.</para>
     /// </summary>
     public Task ClearDatabaseStateAlertedAsync(string serverKey, string databaseName)
     {
@@ -132,9 +117,7 @@ public sealed class LiteAlertStateStore : IAlertStateStore
     }
 
     /// <summary>
-    /// #2216: loads the per-fingerprint occurrence accounting for one server/metric. Wrapped in
-    /// <c>Task.Run</c> like every other method here — DuckDB.NET's I/O is synchronous under its async
-    /// facade and the engine runs on the WPF dispatcher, so an unwrapped call is a UI hitch (#1202).
+    /// #2216: loads the per-fingerprint occurrence accounting for one server/metric.
     /// </summary>
     public Task<IReadOnlyDictionary<string, IncidentOccurrenceState>> LoadIncidentOccurrencesAsync(
         string serverKey, string metricName)
@@ -154,9 +137,8 @@ public sealed class LiteAlertStateStore : IAlertStateStore
     }
 
     /// <summary>
-    /// #2216: replaces the persisted occurrence set for one server/metric — see the store method for why
-    /// the contract is replace-the-set rather than upsert-each-row, and why an empty set is the falling edge
-    /// rather than a no-op.
+    /// #2216: replaces the persisted occurrence set for one server/metric. See the store method for why it replaces the
+    /// set and why an empty set is the falling edge.
     /// </summary>
     public Task SaveIncidentOccurrencesAsync(
         string serverKey, string metricName, IReadOnlyDictionary<string, IncidentOccurrenceState> states)
@@ -180,10 +162,8 @@ public sealed class LiteAlertStateStore : IAlertStateStore
     }
 
     /// <summary>
-    /// #3282: the built-in persistence-gate record, over <c>config_alert_persistence_state</c> — Lite's twin
-    /// of Darling's V118 table, so the shared engine's CPU gate behaves the same on both SKUs. Wrapped in
-    /// <c>Task.Run</c> like every other method here: DuckDB.NET's I/O is synchronous under its async facade
-    /// and the engine runs on the WPF dispatcher, so an unwrapped call is a UI hitch (#1202).
+    /// #3282: the built-in persistence-gate record over <c>config_alert_persistence_state</c>, Lite's twin of Darling's
+    /// V118 table, so the shared engine's CPU gate behaves the same on both SKUs.
     /// </summary>
     public Task<AlertPersistenceRecord?> LoadAlertPersistenceAsync(string serverKey, string metricName)
     {

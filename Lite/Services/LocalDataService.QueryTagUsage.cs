@@ -69,9 +69,9 @@ public partial class LocalDataService
 
     /// <summary>
     /// The facts behind <c>get_resource_use_by_tag</c> (#5992), one list per source over <paramref name="serverIds"/> in the window.
-    /// Every source is grouped by its key in SQL and joined to the materialised map (<c>query_tag_map</c>) in C#: nothing evaluates a
-    /// rule here. A hash key is <see cref="QueryHashIdentity.CanonicalKey"/>, an object key is <c>database.schema.name</c> and a caller key
-    /// is <c>application, login, host, database</c> joined by U+001F, the keys the sighting hook writes.
+    /// Each source is grouped by its key in SQL and joined to the materialised map (<c>query_tag_map</c>) in C#. A hash key is
+    /// <see cref="QueryHashIdentity.CanonicalKey"/>, an object key is <c>database.schema.name</c> and a caller key is
+    /// <c>application, login, host, database</c> joined by U+001F, the keys the sighting hook writes.
     /// </summary>
     public async Task<QueryTagRollupData> GetQueryTagRollupDataAsync(IReadOnlyList<int> serverIds, DateTime startUtc, DateTime endUtc)
     {

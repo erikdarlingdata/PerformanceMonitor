@@ -18,21 +18,13 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The relations a window-floor probe (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>) may read. Each is a
-/// closed member that maps to ONE <c>v_</c> view with <c>server_id</c> and a time column (<c>collection_time</c>,
-/// <c>capture_time</c> on the three config snapshots, or <c>event_time</c> on the two event tables: the column the
-/// surface's grid filters on, <see cref="LocalDataService.QueryWindowRelationTimeColumn"/>), so no
-/// caller hands a view name, and nothing a user typed, into the probe's SQL. #4231 began with the three RAW-ONLY
-/// relations (<see cref="QueryStats"/>, <see cref="ProcedureStats"/>, <see cref="QueryStoreStats"/>): every
-/// Queries-tab grid and MCP tool that reads one has no rollup underneath it to fall back on when the requested
-/// window reaches past what the raw table actually retains. The Lite twin of Darling's Active Queries and Current
-/// Waits data-start banners adds <see cref="QuerySnapshots"/> and <see cref="WaitingTasks"/>, and #4966 adds
-/// <see cref="PlanCorrection"/> (Plan Corrections) and <see cref="MemoryPressureEvents"/> (Memory Pressure Events); the
-/// Query Heatmap reads <c>v_query_stats</c> and asks the <see cref="QueryStats"/> question. A further surface adds its
-/// own member and its arm in <c>QueryWindowRelationView</c>; <c>DataStartBannerTests</c> pins that every member names a
-/// real archive view with the column the probe windows on. The Job History tab's note adds <see cref="JobHistory"/>
-/// (#4966): its grid lists runs by the time each ran, which is the event time, and the probe measures the collector's
-/// coverage (<c>collection_time</c>, the time a run was copied from msdb).
+/// The relations a window-floor probe (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>) may read. Each is a closed member that maps
+/// to ONE <c>v_</c> view with <c>server_id</c> and a time column (<see cref="LocalDataService.QueryWindowRelationTimeColumn"/>), so nothing
+/// a user typed reaches the probe's SQL. The three raw-only relations (<see cref="QueryStats"/>, <see cref="ProcedureStats"/>,
+/// <see cref="QueryStoreStats"/>) have no rollup to fall back on when the window reaches past retained data (#4231). A new surface adds its
+/// own member and its arm in <c>QueryWindowRelationView</c>, and <c>DataStartBannerTests</c> pins that every member names a real archive
+/// view with the probe's time column. <see cref="JobHistory"/> (#4966) lists runs by event time while the probe measures the collector's
+/// coverage (<c>collection_time</c>).
 /// </summary>
 public enum QueryWindowRelation
 {
@@ -135,8 +127,7 @@ public partial class LocalDataService
 
     /// <summary>
     /// #7005: <see cref="GetQueryWindowFloorAsync"/> over every server that holds a row of <paramref name="relation"/> in the window, for a read
-    /// that spans servers (<c>get_alert_history</c> has no server argument): the EARLIEST floor any of those servers answers, because the store
-    /// holds data as far back as its oldest-reaching server. Null when no server holds a row in the window. UTC relations only.
+    /// that spans servers (<c>get_alert_history</c>): the earliest floor any of those servers answers. Null when no server holds a row. UTC relations only.
     /// </summary>
     public async Task<DateTime?> GetFleetWindowFloorAsync(QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, IReadOnlyCollection<int>? serverIds = null)
     {
@@ -181,9 +172,8 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// #7005: whether a relation's collector stores a row every cycle, so a server with no row of it was never collected (the periodic
-    /// collectors the MCP trends read), as against the event and snapshot tables, which hold a row only when something happened and whose
-    /// collector runs are what show the store covered a window.
+    /// #7005: whether a relation's collector stores a row every cycle, so a server with no row of it was never collected, as against the
+    /// event and snapshot tables, which hold a row only when something happened and whose collector runs show the store covered a window.
     /// </summary>
     internal static bool QueryWindowRelationStoresEveryCycle(QueryWindowRelation relation) => relation is
         QueryWindowRelation.WaitStats or QueryWindowRelation.LatchStats or QueryWindowRelation.SpinlockStats
@@ -239,17 +229,11 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The collector whose runs <c>collection_log</c> records for a relation the probe reads by coverage
-    /// (<see cref="QueryWindowRelation.QuerySnapshots"/>, <see cref="QueryWindowRelation.WaitingTasks"/>,
-    /// <see cref="QueryWindowRelation.PlanCorrection"/>, <see cref="QueryWindowRelation.MemoryPressureEvents"/>,
-    /// <see cref="QueryWindowRelation.ProcedureStats"/> (#5449: the collector stores a row only for a procedure that did
-    /// work in a cycle), and #4966's System Events, Config Changes, Long Queries and Job History relations), or null for
-    /// the two Queries-tab relations that store every cycle (<see cref="QueryWindowRelation.QueryStats"/>, which the Query
-    /// Heatmap reads, and <see cref="QueryWindowRelation.QueryStoreStats"/>) and
-    /// <see cref="QueryWindowRelation.CollectionLog"/>, which keep the row-only probe. A closed map, so nothing a caller
-    /// passes reaches the probe's SQL. For ProcedureStats the floor is the earlier of the first row and the first run in the
-    /// window: the log and the table share one archive horizon, so a run can never lie before rows retention already
-    /// dropped, and the earlier of the two cannot report coverage the table lost.
+    /// The collector whose runs <c>collection_log</c> records for a relation the probe reads by coverage, or null for
+    /// <see cref="QueryWindowRelation.QueryStats"/>, <see cref="QueryWindowRelation.QueryStoreStats"/> and
+    /// <see cref="QueryWindowRelation.CollectionLog"/>, which keep the row-only probe. A closed map, so nothing a caller passes reaches the
+    /// probe's SQL. For ProcedureStats (#5449) the floor is the earlier of the first row and the first run in the window: the log and the
+    /// table share one archive horizon, so the earlier of the two cannot report coverage the table lost.
     /// </summary>
     internal static string? QueryWindowRelationCollector(QueryWindowRelation relation) => relation switch
     {
@@ -299,34 +283,17 @@ public partial class LocalDataService
     };
 
     /// <summary>
-    /// The time column of a relation's view that the probe compares against the window (#4966): the column the surface's
-    /// grid filters on, so a banner never names a time later than the earliest row its grid shows. That is
-    /// <c>collection_time</c> for most relations, <c>capture_time</c> for the three config snapshots (their collectors stamp
-    /// it instead, <c>ICollectorSchemaInfo.PrefixTimeColumnName</c>, and the archive purges by it), and <c>event_time</c>
-    /// for the event relations (#4989): the System Events grids that read system_health events, the Default Trace grid and
-    /// the Blocked Process Reports grid's XE reports filter on the event's own time, not on the time a run stored it. The
-    /// Deadlocks grid filters on <c>deadlock_time</c> in the same way (#4966). Both are the XE <c>@timestamp</c>, UTC, so
-    /// neither is a server-clock relation (<see cref="QueryWindowRelationTimeIsServerLocal"/> stays false for them), a
-    /// first run of either collector stores only <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/>
-    /// of history, and the archive still purges both tables by <c>collection_time</c>. The always-on DMV blocking
-    /// snapshots' <c>event_time</c> is their own <c>collection_time</c>, so that relation keeps <c>collection_time</c>.
-    /// A server's first run can store events from
-    /// before itself, every row stamped with that run's <c>collection_time</c> while its <c>event_time</c> is older, and the
-    /// probe reading <c>collection_time</c> there named the run above rows from before it. How far back depends on the
-    /// collector: the Default Trace's first run stores the history the trace files already hold, which can go back days,
-    /// while a first run of the system_health collector (and of Long Queries) reads back only
-    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/>, 10 minutes. Long Queries stays on
-    /// <c>collection_time</c>, the column its grid filters on; the grid's notice also takes the oldest completion it shows
-    /// into account (<c>ServerTab.EarlierOfFloorAndRowShown</c>). The archive still purges those two tables by
-    /// <c>collection_time</c>. The system_health <c>event_time</c> is the XE <c>@timestamp</c>,
-    /// UTC, like every other column here. The Default Trace's <c>event_time</c> is the exception: it is the monitored server's
-    /// wall clock as stored (its grid converts each row through the server's clock), so the probe does the same
-    /// (<see cref="QueryWindowRelationTimeIsServerLocal"/>, #4989): it reads that relation's rows over the grid's padded
-    /// server-local window, converts each one to UTC through the clock, and compares the converted times with the UTC
-    /// window. Memory Pressure Events windows on <c>sample_time</c> (the ring-buffer event's own time, which can sit long
-    /// before the first collection that stored it), so the probe asks the question the chart's own read asks. A closed map,
-    /// so nothing a caller passes reaches the probe's SQL. The collector's own runs in <c>v_collection_log</c> always read
-    /// <c>collection_time</c>, which is UTC.
+    /// The time column of a relation's view that the probe compares against the window (#4966), the column the surface's grid filters on,
+    /// so a banner never names a time later than the earliest row its grid shows. <c>collection_time</c> for most relations,
+    /// <c>capture_time</c> for the three config snapshots (<c>ICollectorSchemaInfo.PrefixTimeColumnName</c>), <c>event_time</c> for the
+    /// event relations (#4989), <c>deadlock_time</c> for Deadlocks and <c>sample_time</c> for Memory Pressure Events. These are the XE
+    /// <c>@timestamp</c> and UTC, so <see cref="QueryWindowRelationTimeIsServerLocal"/> stays false for them. A server's first run can store events
+    /// older than itself (the Default Trace holds days, system_health reads back
+    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/>), so reading <c>collection_time</c> there would name the run above
+    /// older rows. Long Queries stays on <c>collection_time</c> and its grid notice also considers the oldest completion shown
+    /// (<c>ServerTab.EarlierOfFloorAndRowShown</c>). The Default Trace's <c>event_time</c> is the server's wall clock as stored, so the probe converts it
+    /// as its grid does (#4989). The archive purges these tables by <c>collection_time</c>. A closed map, so nothing a caller passes reaches the
+    /// probe's SQL. The collector's runs in <c>v_collection_log</c> always read <c>collection_time</c>, UTC.
     /// </summary>
     internal static string QueryWindowRelationTimeColumn(QueryWindowRelation relation) => relation switch
     {
@@ -338,13 +305,10 @@ public partial class LocalDataService
     };
 
     /// <summary>
-    /// The second relation whose coverage also feeds a grid (#4966), or null for every grid fed by one collector. Only the
-    /// Blocked Process Reports grid has one: it lists the XE collector's reports and, beside them, the always-on DMV blocking
-    /// snapshots (<see cref="GetRecentBlockedProcessReportsAsync"/>), which stand in for the XE reports where no blocked process
-    /// threshold is set. The probe answers the EARLIER of the two collectors' coverage
-    /// (<see cref="EarlierCoverageFloor"/>), so with XE collection off a range the DMV collector covers gets no notice, and one that
-    /// starts before the DMV collector's coverage names it. The same rule as the Darling viewer's Blocked Process Reports grid.
-    /// A closed map, so nothing a caller passes reaches the probe's SQL.
+    /// The second relation whose coverage also feeds a grid (#4966), or null. Only the Blocked Process Reports grid has one: it lists the XE
+    /// collector's reports and the always-on DMV blocking snapshots (<see cref="GetRecentBlockedProcessReportsAsync"/>), which stand in
+    /// where no blocked process threshold is set. The probe answers the earlier of the two coverages (<see cref="EarlierCoverageFloor"/>),
+    /// as the Darling viewer's grid does. A closed map, so nothing a caller passes reaches the probe's SQL.
     /// </summary>
     internal static QueryWindowRelation? QueryWindowRelationAlsoCoveredBy(QueryWindowRelation relation) =>
         relation == QueryWindowRelation.BlockedProcessReports ? QueryWindowRelation.DmvBlockingSnapshots : null;
@@ -358,83 +322,41 @@ public partial class LocalDataService
         first is DateTime a && second is DateTime b ? (a >= b ? a : b) : first ?? second;
 
     /// <summary>
-    /// Whether the relation's time column (<see cref="QueryWindowRelationTimeColumn"/>) holds the monitored server's LOCAL
-    /// wall-clock time instead of UTC (#4989). Only the Default Trace does: <c>ft.StartTime</c> is stored as the trace wrote
-    /// it, and <see cref="GetDefaultTraceEventsAsync"/> converts each row to UTC through the server's clock. Every other
-    /// relation's column is UTC, system_health's included (the XE <c>@timestamp</c>), and keeps the probe's single-query path.
+    /// Whether the relation's time column (<see cref="QueryWindowRelationTimeColumn"/>) holds the monitored server's LOCAL wall-clock time
+    /// instead of UTC (#4989). Only the Default Trace does: <c>ft.StartTime</c> is stored as the trace wrote it, and
+    /// <see cref="GetDefaultTraceEventsAsync"/> converts each row to UTC through the server's clock.
     /// </summary>
     internal static bool QueryWindowRelationTimeIsServerLocal(QueryWindowRelation relation) =>
         relation == QueryWindowRelation.DefaultTraceEvents;
 
     /// <summary>
-    /// Where this server's data starts for the requested window, as far as any caller needs to know it. NULL when
-    /// the server holds no row after <paramref name="startUtc"/> and at or before <paramref name="endUtc"/> at all (nothing was
-    /// read; for the coverage surfaces, Active Queries, Current Waits, Plan Corrections and Memory Pressure Events, no
-    /// row and no logged run of the collector either).
-    /// <paramref name="startUtc"/> itself when the server also holds a row AT OR BEFORE the window's start (the window was
-    /// served whole). Otherwise the server's first row inside the window (the data starts late). ONE probe shared by
-    /// every Queries-tab grid (<c>Lite/Controls/ServerTab.*</c>), the Active Queries, Current Waits, Plan Corrections,
-    /// Query Heatmap and Memory Pressure Events banners and every MCP tool that reads one of the <see cref="QueryWindowRelation"/> relations
-    /// (<c>get_top_queries_by_cpu</c>, <c>get_top_procedures_by_cpu</c>, <c>get_query_store_top</c>), so there is
-    /// one place that computes the floor rather than near-identical copies that can drift apart. Twin of Darling's
-    /// <c>DarlingDataReader.GetQueryStoreWindowFloorAsync</c> (#2364) and of #4953's <c>DataWindowFloor</c>: Lite's
-    /// a custom range can start before the archive's oldest month
-    /// (<see cref="RetentionService.ArchiveRetentionMonths"/>), and a server added mid-window has less history than
-    /// the window asks for regardless of the setting. The silent cut #2364 fixed on Darling's
-    /// <c>query_store_stats</c> can happen on any of these relations.
-    ///
-    /// <para>Reads the <c>v_</c> view, not the bare table: on a store with archived history that view is the
-    /// hot table UNION ALL the parquet archive (<see cref="Database.DuckDbInitializer.CreateArchiveViewsAsync"/>),
-    /// so a row found here is a row of everything the matching grid or tool read, archive included, never just
-    /// the hot table's.</para>
-    ///
-    /// <para><b>Why it is not the oldest row.</b> Finding the server's oldest row means an unbounded
-    /// <c>MIN(collection_time)</c>, and DuckDB has no <c>(server_id, collection_time)</c> index to stop at the first
-    /// row, so it reads every archived row for the server. No caller needs it: a caller compares the result with the
-    /// window's start (<see cref="Mcp.McpQueryTools.IsWindowTruncated"/>) and, to word the window it covered,
-    /// clamps it (<see cref="Mcp.McpQueryTools.EffectiveWindowStart"/>), and any floor at or before the start gives
-    /// the same output. Whether the data reaches back to the start is the whole question, and the first row inside
-    /// the window alone cannot answer it on a sparse table (waiting_tasks holds a row only while something waits: a
-    /// quiet first stretch puts the window's own first row far past its start while older rows are stored, and a
-    /// probe that read only the window would raise a false banner).</para>
-    ///
-    /// <para><b>Active Queries, Current Waits, Plan Corrections, Memory Pressure Events and Procedure Stats read
-    /// coverage, not rows.</b> procedure_stats holds a row only for a procedure that did work in a cycle (#5449),
-    /// query_snapshots and waiting_tasks hold a row only while something runs or waits, plan_correction only
-    /// while the engine has a recommendation, and memory_pressure_events only where the ring buffer logged an event
-    /// (windowed on <c>sample_time</c>, see <see cref="QueryWindowRelationTimeColumn"/>), so a server idle overnight, or
-    /// one whose first waiting task came days after it was added, has no row near the window's start though the store
-    /// covered it. For these the collector's runs in <c>v_collection_log</c> count as well as rows: a run proves the collector was collecting
-    /// then. The log survives exactly as long as the table: it is archived and deleted by the same single horizon
-    /// (<see cref="RetentionService.ArchiveRetentionMonths"/>, the same monthly files), so a run older than the
-    /// window means the table's rows from then on are still held, and the first run inside the window is where
-    /// coverage starts, whether that is the server's first collection or the retention edge, whichever is later.
-    /// For these the probe answers NULL when the window holds no row and no run, the window's start when a
-    /// row or run sits at or before it, and otherwise the first row or run inside the window, whichever is
-    /// earlier. A covered window that holds no row (the collector ran, nothing waited) answers the start, so it
-    /// shows no banner.</para>
-    ///
-    /// <para><b>The two steps.</b> The first is bounded on both sides, so DuckDB's zone-map statistics prune every
-    /// row group and parquet file outside the window; it ends the probe when the window holds no row (NULL, never
-    /// an old row or the start, either of which would read as the window having been served) or when its first row
-    /// is already at the start. Only when that first row sits after the start does a second query ask whether the
-    /// server holds ANY row before the start, <c>LIMIT 1</c>, which stops at the first hit.</para>
-    ///
-    /// <para><b>A time column in the server's wall clock (the Default Trace, #4989).</b> The Default Trace's <c>event_time</c>
-    /// is the monitored server's local time as stored, and its grid (<see cref="GetDefaultTraceEventsAsync"/>) converts each
-    /// row to UTC through the server's clock, so the probe does too, through <paramref name="serverClock"/>: the server's OWN
-    /// clock (#4766), or <see cref="ServerTimeHelper.ActiveServerClock"/> when it is <c>null</c>, which is what that grid
-    /// falls back to. For that relation the two steps above read the candidate rows in the grid's padded server-local window,
-    /// convert each to UTC with the offset at the row's own date (so the answer is exact across a daylight-saving change), and
-    /// take the earlier of the first row and the collector's first run, which is UTC, in C#
-    /// (<c>GetServerLocalQueryWindowFloorAsync</c>). Every UTC relation, system_health's included (the XE <c>@timestamp</c>),
-    /// keeps the single-query path and ignores the clock.</para>
-    ///
-    /// <para><b>A grid fed by two collectors (the Blocked Process Reports grid, #4966).</b> The grid lists the XE collector's
-    /// reports and, beside them, the always-on DMV blocking snapshots, so for it the answer is the earlier of the two
-    /// collectors' (<see cref="QueryWindowRelationAlsoCoveredBy"/>, <see cref="EarlierCoverageFloor"/>): a null answer from
-    /// one (no row and no logged run of that collector in the window) gives way to the other's. A tool that reads only the
-    /// first collector's rows (the report XML) passes <c>includeAlsoCovered: false</c> to probe that collector alone.</para>
+    /// Where this server's data starts for the requested window. NULL when the server holds no row after <paramref name="startUtc"/> and at
+    /// or before <paramref name="endUtc"/> (for the coverage relations, no row and no logged run of the collector). <paramref name="startUtc"/>
+    /// when the server also holds a row at or before the window's start (the window was served whole). Otherwise the first row inside the window
+    /// (the data starts late). One probe shared by every Queries-tab grid, the banners and every MCP tool that reads a
+    /// <see cref="QueryWindowRelation"/>, so the floor has one definition. Twin of Darling's <c>DarlingDataReader.GetQueryStoreWindowFloorAsync</c>
+    /// (#2364) and #4953's <c>DataWindowFloor</c>: a custom range can start before the archive's oldest month
+    /// (<see cref="RetentionService.ArchiveRetentionMonths"/>), and a server added mid-window has less history than the window asks for.
+    /// <para>Reads the <c>v_</c> view (hot table UNION ALL the parquet archive, <see cref="Database.DuckDbInitializer.CreateArchiveViewsAsync"/>),
+    /// so a row found here is a row the matching grid or tool reads.</para>
+    /// <para>It is not the oldest row: an unbounded <c>MIN(collection_time)</c> reads every archived row for the server because DuckDB has no
+    /// <c>(server_id, collection_time)</c> index. Callers only compare the result with the window's start
+    /// (<see cref="Mcp.McpQueryTools.IsWindowTruncated"/>, <see cref="Mcp.McpQueryTools.EffectiveWindowStart"/>), so any floor at or before it is the
+    /// same answer. The first row inside the window alone cannot answer it on a sparse table, where a false banner would rise.</para>
+    /// <para>Active Queries, Current Waits, Plan Corrections, Memory Pressure Events and Procedure Stats read coverage, not rows (#5449): they
+    /// hold a row only when something happened, so an idle server has no row near the window's start though the store covered it. A run in
+    /// <c>v_collection_log</c> proves the collector was collecting, and the log shares the table's archive horizon
+    /// (<see cref="RetentionService.ArchiveRetentionMonths"/>). The answer is NULL for no row and no run, the window's start when a row or run
+    /// sits at or before it, else the earlier first row or run inside the window.</para>
+    /// <para>Two steps: the first is bounded on both sides so DuckDB's zone maps prune row groups and files outside the window. It ends the probe
+    /// when the window holds no row (NULL) or its first row is at the start. Only otherwise does a <c>LIMIT 1</c> query ask whether any row
+    /// sits before the start.</para>
+    /// <para>The Default Trace (#4989) stores its server-local time, so the probe converts through <paramref name="serverClock"/>: the server's own
+    /// clock (#4766), or <see cref="ServerTimeHelper.ActiveServerClock"/> when <c>null</c>, as its grid does (<c>GetServerLocalQueryWindowFloorAsync</c>).
+    /// Every UTC relation keeps the single-query path and ignores the clock.</para>
+    /// <para>The Blocked Process Reports grid (#4966) takes the earlier of two collectors' answers
+    /// (<see cref="QueryWindowRelationAlsoCoveredBy"/>, <see cref="EarlierCoverageFloor"/>). A tool that reads only the first collector's report XML passes
+    /// <c>includeAlsoCovered: false</c>.</para>
     /// </summary>
     public async Task<DateTime?> GetQueryWindowFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock = null, bool includeAlsoCovered = true, DateTime? rowsNotBeforeUtc = null, CancellationToken cancellationToken = default)
     {
@@ -595,20 +517,15 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// <see cref="GetQueryWindowFloorAsync"/> for a relation whose time column is the monitored server's wall clock (#4989:
-    /// the Default Trace's <c>event_time</c>). It answers what the UTC path answers, from the rows the grid shows
-    /// (<see cref="GetDefaultTraceEventsAsync"/>), so a banner never names a time later than the earliest row its grid shows.
+    /// <see cref="GetQueryWindowFloorAsync"/> for a relation whose time column is the monitored server's wall clock (#4989, the Default
+    /// Trace's <c>event_time</c>). It answers what the UTC path answers from the rows the grid shows (<see cref="GetDefaultTraceEventsAsync"/>).
     /// <list type="number">
-    /// <item>The candidate rows are read over the grid's pre-filter: the server-local bounds of the UTC window, an hour wider
-    /// on each side, which covers a daylight-saving change inside the span. Each row is converted to UTC through
-    /// <paramref name="clock"/>, which takes the offset in force at the row's own date (#4766), and the converted times give
-    /// the earliest row after <paramref name="startUtc"/> and at or before <paramref name="endUtc"/>, and whether a row sits at
-    /// or before the start. The scan reads the one column over a span the grid reads whole.</item>
-    /// <item>The collector's runs in <c>v_collection_log</c> are UTC, so they are not converted: the earlier of the first run
-    /// and the first row is taken here, in C#, not by one SQL <c>LEAST</c> over a wall-clock column and a UTC one.</item>
-    /// <item>When that first time is after the start, the server holds an older row if the scan found one that converts to a
-    /// time at or before the start, or if any row sits below the pre-filter's lower bound (more than an hour before the start at
-    /// any offset the clock holds, so it needs no conversion). Then an older run of the collector counts, as on the UTC path.</item>
+    /// <item>The candidate rows are read over the grid's pre-filter: the server-local bounds of the UTC window, an hour wider on each side to
+    /// cover a daylight-saving change. Each row is converted to UTC through <paramref name="clock"/> at the offset of the row's own date (#4766),
+    /// giving the earliest row in (<paramref name="startUtc"/>, <paramref name="endUtc"/>] and whether a row sits at or before the start.</item>
+    /// <item>The collector's runs in <c>v_collection_log</c> are UTC and not converted: the earlier of the first run and the first row is taken in C#.</item>
+    /// <item>When that first time is after the start, the server holds an older row if the scan found one converting to at or before the start, or any
+    /// row sits below the pre-filter's lower bound. Then an older run of the collector counts, as on the UTC path.</item>
     /// </list>
     /// </summary>
     private static async Task<DateTime?> GetServerLocalQueryWindowFloorAsync(

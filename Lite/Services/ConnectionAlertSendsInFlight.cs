@@ -13,21 +13,14 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Which servers have a "Server Unreachable" send still running (#4795), so the connection loop does not send the
-/// same retry twice. The loop hands a send off and moves on: it never waits on SMTP or a webhook, and a send can take
-/// the whole SMTP timeout. The retry's due time only moves when the send's answer has been recorded, so until then
-/// every 30 second tick would still find the retry due and send it again, and if the slow send then got through,
-/// both would.
-///
-/// <para>The loop calls <see cref="Begin"/> right before it hands a send to the step that records its answer, and
-/// that step calls <see cref="End"/> in a <c>finally</c>, so no exit leaves a server held. Its retry time for the
-/// policy comes from <see cref="RetryDueUtc"/>: none while a send is running, the tracker's due time otherwise. The
-/// tracker itself is left alone (no clear at dispatch), because clearing it would also end the failed-send streak,
-/// and the next failure would wait a minute again instead of doubling.</para>
-///
-/// <para>Counted rather than a plain set, so two sends for one server that overlap (it went down, came back and went
-/// down again inside one slow send) hold the retry until the last of them ends. Touched only from the UI thread, like
-/// the connection dictionaries beside it in <c>MainWindow</c>.</para>
+/// Which servers have a "Server Unreachable" send still running (#4795), so the loop does not send the same retry
+/// twice. The loop never waits on SMTP or a webhook, and the retry's due time moves only when the send's answer is
+/// recorded.
+/// <para><see cref="Begin"/> runs before the hand-off and <see cref="End"/> in a <c>finally</c>. <see cref="RetryDueUtc"/>
+/// is none while a send runs. The tracker is not cleared at dispatch: that would end the failed-send streak, and the
+/// next failure would wait a minute instead of doubling.</para>
+/// <para>Counted, so overlapping sends for one server hold the retry until the last ends. UI thread only, like the
+/// connection dictionaries in <c>MainWindow</c>.</para>
 /// </summary>
 public sealed class ConnectionAlertSendsInFlight
 {
@@ -56,11 +49,9 @@ public sealed class ConnectionAlertSendsInFlight
         }
     }
 
-    /// <summary>When the server's retry is due, for
-    /// <see cref="PerformanceMonitor.Common.ConnectionAlertPolicy.Decide"/>: null while a send for it is running (the
-    /// retry is already on its way), otherwise what <paramref name="retries"/> holds as of <paramref name="nowUtc"/>
-    /// (#4732: a due time a backward clock step left too far ahead comes back as <paramref name="nowUtc"/>, so the
-    /// caller passes the same clock reading it gives the policy).</summary>
+    /// <summary>When the server's retry is due, for <see cref="PerformanceMonitor.Common.ConnectionAlertPolicy.Decide"/>:
+    /// null while a send runs, otherwise what <paramref name="retries"/> holds at <paramref name="nowUtc"/> (#4732: a due
+    /// time a backward clock step left too far ahead comes back as <paramref name="nowUtc"/>).</summary>
     public DateTime? RetryDueUtc(string serverId, FailedSendRetryTracker retries, DateTime nowUtc) =>
         _running.ContainsKey(serverId) ? null : retries.DueUtc(serverId, nowUtc);
 }

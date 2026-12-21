@@ -20,27 +20,21 @@ using AlertContextBuilders = PerformanceMonitor.Alerting.AlertContextBuilders;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's <see cref="IAlertDeliverer"/> (Phase-5 forwarding): the pre-forwarding loop's per-fire
-/// delivery block moved behind the engine seam, verbatim —
+/// Lite's <see cref="IAlertDeliverer"/>:
 /// <list type="number">
-/// <item>the TRAY TOAST first (skipped when muted, exactly the old <c>if (!isMuted)</c> gates):
-/// title = the metric name, message = <c>"{server}: {ShortMessage}"</c> (the engine carries each
-/// metric's exact old toast body), icon = Error for "Deadlocks Detected"/"Poison Wait" and Warning
-/// for everything else, always the snoozable balloon — marshaled to the WPF dispatcher because the
-/// tray icon is a UI element;</item>
-/// <item>then the email/webhook/history send: the #1236 per-server delivery-mode override
-/// (from <c>servers.json</c> via <see cref="ServerManager"/>) resolved against the global
-/// <c>App.AlertDeliveryMode</c>; an incident-carrying alert in Per-event mode is split into one send per
-/// distinct incident (<see cref="PerEventNotification.Splits"/>, the rule Darling's deliverer reads too, capped at
-/// <c>App.AlertPerEventMaxPerCycle</c> with a "+N more" trailer), and every other alert is ONE
-/// <see cref="EmailAlertService.TrySendAlertEmailAsync"/> call with the outcome's numerics.</item>
+/// <item>the tray toast first (skipped when muted): title is the metric name, message is
+/// <c>"{server}: {ShortMessage}"</c>, icon is Error for "Deadlocks Detected" and "Poison Wait" and Warning otherwise,
+/// marshaled to the WPF dispatcher because the tray icon is a UI element;</item>
+/// <item>then the email/webhook/history send, using the per-server delivery-mode override (#1236, from
+/// <c>servers.json</c> via <see cref="ServerManager"/>) over the global <c>App.AlertDeliveryMode</c>. An
+/// incident-carrying alert in Per-event mode splits into one send per distinct incident
+/// (<see cref="PerEventNotification.Splits"/>, capped at <c>App.AlertPerEventMaxPerCycle</c> with a "+N more"
+/// trailer). Every other alert is one <see cref="EmailAlertService.TrySendAlertEmailAsync"/> call.</item>
 /// </list>
-/// <see cref="EmailAlertService.TrySendAlertEmailAsync"/> keeps Lite's history-row semantics
-/// unchanged: one combined <c>config_alert_log</c> row per send, written even when muted
-/// (flagged muted, channels skipped). Throws only the caller's own cancellation (#4752) — a broken
-/// toast or send must not abort the engine's sweep, but an engine that is stopping must not be told
-/// its abandoned delivery failed, and the row for it is not written. Resolution ("Resolved/Cleared") toasts deliberately do NOT flow through here;
-/// they ride the engine's resolution callback because Lite records no history row for them.
+/// <see cref="EmailAlertService.TrySendAlertEmailAsync"/> writes one <c>config_alert_log</c> row per send, even when
+/// muted (flagged muted, channels skipped). Throws only the caller's own cancellation (#4752): a broken toast or send
+/// must not abort the engine's sweep, but a stopping engine must not be told its delivery failed. Resolution toasts do
+/// not flow through here, they ride the engine's resolution callback because Lite records no history row for them.
 /// </summary>
 public sealed class LiteAlertDeliverer : IAlertDeliverer
 {
@@ -181,25 +175,19 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
         DeliverAndReportAsync(outcome, cancellationToken);
 
     /// <summary>
-    /// The delivery, reporting what the channels did (#4752). Written by hand rather than inherited, because
-    /// the interface declares the member REQUIRED (CONTRIBUTING, Two-Store Parity: a defaulted member leaves the
-    /// implementer you forgot quietly doing nothing).
+    /// The delivery, reporting what the channels did (#4752). Written by hand rather than inherited, because the
+    /// interface declares the member REQUIRED (CONTRIBUTING, Two-Store Parity).
     ///
-    /// <para><b>What comes back.</b> On a combined send (the direct road every metric but the three that carry
-    /// incidents takes, and Summary mode for those three) the exact <see cref="AlertDelivery"/>
-    /// <c>EmailAlertService.TrySendAlertEmailAsync</c> wrote the history row with, so the engine can tell "every
-    /// channel failed" (<see cref="FailedSendBackoff.EveryChannelFailed"/>) from a delivery and try the failed
-    /// alert again sooner than its cooldown. With no email or webhook configured that delivery is the tray
-    /// toast's, and a muted alert attempts nothing: neither is a failure, and neither is retried. On a Per-event
-    /// split there are N sends and N rows, and the answer is the one <see cref="FailedSendBackoff.ReportForSplit"/>
-    /// picks (#4822), as Darling's deliverer answers it: a delivery that reached a channel, else a failed one so
-    /// the engine tries the alert again, else <c>null</c> when no send was attempted. <c>null</c> is
-    /// "unreported", never "failed": the engine reads it as delivered. A send that threw anything but the caller's
-    /// cancel answers <see cref="AlertDelivery.DelivererFailed"/> (#8246): nothing is known to have reached anyone, so
-    /// the engine tries the alert again.</para>
+    /// <para>On a combined send, the <see cref="AlertDelivery"/> that <c>EmailAlertService.TrySendAlertEmailAsync</c>
+    /// wrote the history row with, so the engine can tell "every channel failed"
+    /// (<see cref="FailedSendBackoff.EveryChannelFailed"/>) and retry sooner than the cooldown. With no email or webhook
+    /// configured the delivery is the toast's, and a muted alert attempts nothing: neither is a failure. On a Per-event
+    /// split the answer is the one <see cref="FailedSendBackoff.ReportForSplit"/> picks (#4822), as in Darling. <c>null</c>
+    /// is "unreported", never "failed": the engine reads it as delivered. A send that threw anything but the caller's
+    /// cancel answers <see cref="AlertDelivery.DelivererFailed"/> (#8246) so the engine retries.</para>
     ///
-    /// <para>The caller's own cancel leaves as the <see cref="OperationCanceledException"/> it is, before any
-    /// history row is written (see <see cref="EmailAlertService.TrySendAlertEmailAsync"/>).</para>
+    /// <para>The caller's own cancel leaves as the <see cref="OperationCanceledException"/> before any history row is
+    /// written.</para>
     /// </summary>
     public async Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
     {
@@ -293,11 +281,9 @@ public sealed class LiteAlertDeliverer : IAlertDeliverer
     }
 
     /// <summary>
-    /// The toast icon: Error when the alert fired Critical, Warning when it fired Warning, and only for an alert that
-    /// carries no graded tier the old loop's by-name table (deadlocks, poison waits are Error, everything else Warning).
-    /// #10092: the toast now prints this icon's word, and a Warning-graded Poison Wait must not read "Critical" over a grid
-    /// row that says "Warning". The decision is the one the grid and the Viewer's toast read
-    /// (<see cref="AlertHistoryRowSeverity.DescribeFired"/> over the context's severity override).
+    /// The toast icon: Error when the alert fired Critical, Warning when it fired Warning. An alert with no graded tier
+    /// is Error for deadlocks and poison waits, Warning otherwise. #10092: the icon's word must match the grid row, so
+    /// the decision is <see cref="AlertHistoryRowSeverity.DescribeFired"/> over the context's severity override.
     /// </summary>
     internal static BalloonIcon ToastIconFor(string metricName, AlertContext? context) =>
         AlertHistoryRowSeverity.DescribeFired(metricName, context?.SeverityOverride).Severity == "critical"

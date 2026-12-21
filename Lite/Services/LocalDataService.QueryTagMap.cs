@@ -22,12 +22,11 @@ namespace PerformanceMonitorLite.Services;
 public sealed record QueryTagMapPass(bool Rebuilt, int KeysResolved, int KeysTagged);
 
 /// <summary>
-/// One server's extend cursor, held in memory by the caller (#9308: a copy is stored in <c>collector_state</c> with the rules version it was built at). Keys are read strictly after
-/// (<see cref="Since"/>, <see cref="AfterKind"/>, <see cref="AfterKey"/>) in (last_seen, key_kind, key) order. After a pass that
-/// finished under the cap it is the pass clock minus <see cref="Overlap"/> with empty kind and key; after a pass that hit the
-/// cap it is the last key read, so the next pass continues after it. <see cref="RebuiltAt"/> is the clock at this server's last
-/// rebuild (an extend carries it forward); a cursor stored before the field existed has none and reads as
-/// <see cref="DateTime.MinValue"/>, "rebuilt long ago", so it is due for the weekly staggered rebuild.
+/// One server's extend cursor, held in memory by the caller (#9308: a copy is stored in <c>collector_state</c> with the rules version it was built at).
+/// Keys are read strictly after (<see cref="Since"/>, <see cref="AfterKind"/>, <see cref="AfterKey"/>) in (last_seen, key_kind, key) order.
+/// After a pass under the cap it is the pass clock minus <see cref="Overlap"/> with empty kind and key. After a pass that hit the cap
+/// it is the last key read. <see cref="RebuiltAt"/> is the clock at this server's last rebuild, and a stored cursor without it reads as
+/// <see cref="DateTime.MinValue"/>, so it is due for the weekly staggered rebuild.
 /// </summary>
 public sealed record QueryTagMapCursor(DateTime Since, string AfterKind, string AfterKey, DateTime RebuiltAt = default)
 {
@@ -80,27 +79,19 @@ public partial class LocalDataService
     internal Action? AfterQueryTagMapReadForTests { get; set; }
 
     /// <summary>
-    /// #5990: the tag map pass. Reads the tags, hand assignments, rules and sightings and gives every sighted key its one
-    /// tag with the shared <see cref="QueryTagResolver"/> (Lite has no matching of its own). When <c>rules_version</c> is
-    /// ahead of <c>built_version</c> the pass REBUILDS: it replaces every map row in one transaction and sets
-    /// <c>built_version</c> to the version it built from, so a rule written meanwhile makes the next pass rebuild again.
-    /// Otherwise it EXTENDS: it resolves only the keys whose sighting was last seen at or after
-    /// <paramref name="cursors"/> (per server; a missing server starts at the epoch) and upserts or removes their map rows.
-    /// Each server resolves at most <paramref name="keyCap"/> keys (default <see cref="QueryTagLimits.MaxKeysPerServerPerPass"/>),
-    /// oldest first, and its cursor moves on past the last key read. The method updates <paramref name="cursors"/> once the
-    /// pass has committed.
-    /// #9308: a pass that extends also rebuilds ONE server when its last rebuild (the cursor's <c>RebuiltAt</c>) is
-    /// <see cref="QueryTagMapCursor.MaxRebuildAge"/> old, the oldest due server, so a key whose sightings retention deleted
-    /// leaves the map. Lite rebuilds one server in the same transaction as the extends, so it takes the one-a-pass shape
-    /// Darling does. <paramref name="serviceAge"/> is how long the collector service has run; the staggered rebuild waits for
-    /// <see cref="QueryTagMapCursor.RebuildStartupGrace"/>, and a null age never staggers.
-    /// A failed age rebuild must not stop every server's extend. Lite writes the rebuild and the extends in ONE transaction, so
-    /// the failure rolls back the whole pass. When the pass had an age-picked server and <paramref name="ageBackoffUntil"/> is
-    /// given, the server is recorded there for <see cref="QueryTagMapCursor.AgeRebuildBackoff"/> (it is left out of the age pick
-    /// until then) and the pass runs once more with no age rebuild, so every server still extends. A rebuild that commits clears
-    /// its server's entry. A second failure propagates to the caller, as before.
-    /// A key that resolves to no tag has no map row (it reads as untagged). The write takes effect in this pass, never
-    /// inside the rule or assignment write.
+    /// #5990: the tag map pass. Gives every sighted key its one tag with the shared <see cref="QueryTagResolver"/>. When <c>rules_version</c>
+    /// is ahead of <c>built_version</c> the pass REBUILDS: it replaces every map row in one transaction and sets <c>built_version</c> to the
+    /// version it built from. Otherwise it EXTENDS: it resolves only keys whose sighting was last seen at or after <paramref name="cursors"/>
+    /// (per server, a missing server starts at the epoch) and upserts or removes their map rows. Each server resolves at most
+    /// <paramref name="keyCap"/> keys (default <see cref="QueryTagLimits.MaxKeysPerServerPerPass"/>), oldest first. <paramref name="cursors"/>
+    /// is updated once the pass has committed.
+    /// <para>#9308: an extend also rebuilds the oldest due server (last rebuild <see cref="QueryTagMapCursor.MaxRebuildAge"/> old), so keys
+    /// whose sightings retention deleted leave the map. <paramref name="serviceAge"/> is how long the service has run: the staggered rebuild
+    /// waits for <see cref="QueryTagMapCursor.RebuildStartupGrace"/>, and a null age never staggers.</para>
+    /// <para>Lite writes the rebuild and the extends in ONE transaction, so a failed age rebuild rolls back the whole pass. When
+    /// <paramref name="ageBackoffUntil"/> is given, that server is recorded there for <see cref="QueryTagMapCursor.AgeRebuildBackoff"/> and the
+    /// pass runs once more with no age rebuild, so every server still extends. A second failure propagates.</para>
+    /// A key that resolves to no tag has no map row. The write takes effect in this pass, never inside the rule or assignment write.
     /// </summary>
     public async Task<QueryTagMapPass> BuildQueryTagMapAsync(
         IDictionary<int, QueryTagMapCursor>? cursors = null, int keyCap = QueryTagLimits.MaxKeysPerServerPerPass, TimeSpan? serviceAge = null,
@@ -284,9 +275,8 @@ ON CONFLICT (id) DO UPDATE SET built_version = excluded.built_version";
 
     /// <summary>
     /// Reads the sightings of the keys a pass resolves, one server at a time. A rebuild reads every key. An extend reads up to
-    /// <paramref name="cap"/> keys per server, oldest first by (last_seen, key_kind, key), strictly after the server's cursor, and
-    /// returns the cursor for that server's next pass: the last key read when the page was full, otherwise the pass clock
-    /// minus <see cref="QueryTagMapCursor.Overlap"/>.
+    /// <paramref name="cap"/> keys per server, oldest first by (last_seen, key_kind, key), strictly after the server's cursor, and returns
+    /// that server's next cursor: the last key read when the page was full, else the pass clock minus <see cref="QueryTagMapCursor.Overlap"/>.
     /// </summary>
     private static async Task<(List<(int ServerId, QueryTagKeyKind Kind, string Key, QueryTagSighting Sighting)> Rows, Dictionary<int, QueryTagMapCursor> Next)>
         ReadQuerySightingsAsync(
