@@ -52,8 +52,8 @@ namespace PerformanceMonitor.Ui
 
         public void ShowStillStarting(string oldVersion) =>
             MessageBox.Show(
-                $"The running version ({oldVersion}) of {_appName} is still starting.\n\n" +
-                "Try again in a few seconds.",
+                $"A previous version ({oldVersion}) of {_appName} is still starting, so it can't be closed yet.\n\n" +
+                "Wait for it to finish starting, then open this version again. If it does not finish, close it first.",
                 $"{_appName} — Update",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);

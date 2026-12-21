@@ -92,6 +92,16 @@ public sealed record LiteStartupPlan(bool Headless, bool Stop, bool PrintMcpToke
     }
 
     /// <summary>
+    /// A headless start that ends in the single-instance check without failing (a hand-off that surfaces the running
+    /// instance, or a skipped notice, #12563) runs before <see cref="AppLogger.Initialize"/>, so the lines the check
+    /// buffered would never reach disk. This writes them to <paramref name="logDirectory"/>. A start with a window shows
+    /// its notices and writes nothing.
+    /// </summary>
+    /// <returns>True when the lines were written.</returns>
+    public bool WritesStartLogAfterHandoffExit(string logDirectory) =>
+        Headless && StartFailureLog.WriteBuffered(logDirectory);
+
+    /// <summary>
     /// What a failed initialization does. A start with a window shows the error dialog and stays open. A headless start
     /// has no one to read a dialog, and a process that stays up with no listener would hold the single-instance mutex
     /// for good, so <c>--stop</c> would find nobody and a task's restart-on-failure would never fire. It shuts down with
@@ -368,6 +378,13 @@ public static class StartFailureLog
     public static bool Write(string reason, string logDirectory)
     {
         AppLogger.Error("SingleInstance", $"Start failed: {reason}");
+        return WriteBuffered(logDirectory);
+    }
+
+    /// <summary>Writes everything buffered so far to <paramref name="logDirectory"/>, creating it.</summary>
+    /// <returns>True when the lines were written.</returns>
+    public static bool WriteBuffered(string logDirectory)
+    {
         try
         {
             Directory.CreateDirectory(logDirectory);
@@ -384,7 +401,7 @@ public static class StartFailureLog
 
 /// <summary>
 /// #9142: the upgrade handoff's dialogs for a headless start, which has no one to answer them. It never asks: the start
-/// takes over without confirming (see <see cref="LiteStartupPlan.ConfirmsHandoffWithoutAsking"/>), and the two cases that
+/// takes over without confirming (see <see cref="LiteStartupPlan.ConfirmsHandoffWithoutAsking"/>), and the cases that
 /// would raise a dialog are logged and end the start.
 /// </summary>
 public sealed class HeadlessHandoffPrompts : IHandoffPrompts
@@ -401,5 +418,5 @@ public sealed class HeadlessHandoffPrompts : IHandoffPrompts
         HeadlessUi.Skips($"the \"close the elevated instance\" notice (version {oldVersion} is running elevated; stop it, then start this one)");
 
     public void ShowStillStarting(string oldVersion) =>
-        HeadlessUi.Skips($"the \"still starting\" notice (version {oldVersion} has not opened its upgrade listener; start this one again in a few seconds)");
+        HeadlessUi.Skips($"the \"still starting\" notice (version {oldVersion} is still starting, so it was not closed; wait for it to finish starting and start this one again, or close it first if it does not finish)");
 }

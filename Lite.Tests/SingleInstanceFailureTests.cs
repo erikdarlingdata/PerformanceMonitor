@@ -216,7 +216,7 @@ public sealed class SingleInstanceStillStartingTests
 {
     private const int Session = 2;
 
-    private sealed class RecordingPrompts : IHandoffPrompts, IProcessInspector
+    internal sealed class RecordingPrompts : IHandoffPrompts, IProcessInspector
     {
         public System.Collections.Generic.List<string> Events { get; } = new();
 
@@ -235,15 +235,15 @@ public sealed class SingleInstanceStillStartingTests
         public bool CanElevateSameUser() => false;
     }
 
-    /* The mutex is held by the running older instance: opened, not created, and free for the takeover to acquire once that
-       instance is gone. */
-    private static Mutex HeldByOlderInstance(string name, out bool createdNew)
+    /* Reports the mutex as opened, not created, as when an older instance holds it. Nothing owns it, so the takeover acquires
+       it at once. */
+    internal static Mutex HeldByOlderInstance(string name, out bool createdNew)
     {
         createdNew = false;
         return new Mutex(false, name);
     }
 
-    private static Process StartPeer() =>
+    internal static Process StartPeer() =>
         Process.Start(new ProcessStartInfo("ping", "-n 30 127.0.0.1")
         {
             UseShellExecute = false,
@@ -269,7 +269,7 @@ public sealed class SingleInstanceStillStartingTests
         });
     }
 
-    private static void KillQuietly(Process peer)
+    internal static void KillQuietly(Process peer)
     {
         try { peer.Kill(); } catch (InvalidOperationException) { /* already exited */ }
     }
@@ -319,6 +319,81 @@ public sealed class SingleInstanceStillStartingTests
         {
             KillQuietly(peer);
         }
+    }
+}
+
+/// <summary>
+/// #12563: a headless start that ends because the old instance is still starting runs before the logger is initialized, so the
+/// skipped-notice line it buffered reaches disk only when the start writes the start log folder. Collection
+/// <c>app-logger-statics</c>: the test drains the process-wide log buffer and sets the headless statics.
+/// </summary>
+[Collection("app-logger-statics")]
+public sealed class HeadlessStillStartingLogTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "HeadlessStillStartingLog_" + Guid.NewGuid().ToString("N"));
+    private readonly bool _wasHeadless = HeadlessUi.IsHeadless;
+    private readonly Action<string> _wasInfo = HeadlessUi.Info;
+
+    public void Dispose()
+    {
+        HeadlessUi.IsHeadless = _wasHeadless;
+        HeadlessUi.Info = _wasInfo;
+        try
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
+        catch
+        {
+            /* Best-effort test cleanup. */
+        }
+    }
+
+    [Fact]
+    public void AHeadlessStart_EndedByAStillStartingOldInstance_LeavesItsSkipLineInTheStartLogFolder()
+    {
+        var logs = Path.Combine(_root, "logs");
+        HeadlessUi.IsHeadless = true;
+        HeadlessUi.Info = message => AppLogger.Info("Headless", message);
+        AppLogger.DrainBufferedLines();
+        using var peer = SingleInstanceStillStartingTests.StartPeer();
+        try
+        {
+            var inspector = new SingleInstanceStillStartingTests.RecordingPrompts();
+            var unique = Guid.NewGuid().ToString("N");
+            using var coordinator = new SingleInstanceCoordinator(new SingleInstanceOptions
+            {
+                MutexName = $"HeadlessStillStartingLogTests_Mutex_{unique}",
+                ProcessName = peer.ProcessName,
+                ExitEventName = $"HeadlessStillStartingLogTests_Exit_{unique}",
+                Prompts = new HeadlessHandoffPrompts(),
+                Inspector = inspector,
+                CreateMutex = SingleInstanceStillStartingTests.HeldByOlderInstance,
+                AutoConfirm = true,
+                CurrentSessionId = 2,
+                SessionIdOf = p => p.Id == peer.Id ? 2 : null,
+            });
+
+            Assert.False(coordinator.TryBecomeOwner());
+            Assert.Null(coordinator.FailureReason);
+            Assert.True(new LiteStartupPlan(Headless: true, Stop: false).WritesStartLogAfterHandoffExit(logs));
+        }
+        finally
+        {
+            SingleInstanceStillStartingTests.KillQuietly(peer);
+        }
+
+        var text = string.Concat(Directory.GetFiles(logs, "lite_*.log").Select(File.ReadAllText));
+        Assert.Contains("[Headless]", text);
+    }
+
+    [Fact]
+    public void AStartWithAWindow_WritesNoStartLog()
+    {
+        var logs = Path.Combine(_root, "logs");
+
+        Assert.False(new LiteStartupPlan(Headless: false, Stop: false).WritesStartLogAfterHandoffExit(logs));
+        Assert.False(Directory.Exists(logs));
     }
 }
 
