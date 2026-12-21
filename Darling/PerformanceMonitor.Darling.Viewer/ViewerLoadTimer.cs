@@ -16,14 +16,11 @@ using System.Windows.Threading;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Walk finding D15: times one inner-tab load by phase, so a slow tab leaves one log line saying where the time went
-/// (the store reads, in the order they finished, against the time left over once the last one was in: the client's
-/// shaping and binding) instead of a bare "it took 20 seconds". A load that finishes inside
+/// Times one inner-tab load by phase, so a slow tab leaves one log line saying where the time went. A load that finishes inside
 /// <see cref="SlowLoadThresholdMs"/> logs nothing.
 ///
-/// <para>Phases may overlap (the grid read, the slicer read and the data-start probe run side by side), so each one is
-/// timed from the moment it is handed to <see cref="Track{T}"/> to the moment it completes, and the client share is
-/// whatever is left after the LAST phase completed, not a sum.</para>
+/// <para>Phases may overlap, so each is timed from the moment it is handed to <see cref="Track{T}"/> to the moment it completes,
+/// and the client share is whatever is left after the LAST phase completed, not a sum.</para>
 /// </summary>
 public sealed class ViewerLoadTimer
 {
@@ -182,11 +179,9 @@ public sealed class ViewerLoadTimer
         return result!;
     }
 
-    /// <summary>#8549: waits for the dispatcher to finish the layout and render pass the load's binds queued, and books the wait as the step
-    /// "layout and render". A grid's rows are measured and drawn after the load's own code has returned, at a lower priority than the code that set
-    /// the items, so a load's clock stopped before that pass and the first open of a tab with a big grid wrote no line for the seconds it took. It
-    /// waits at <see cref="DispatcherPriority.Background"/>, behind the render pass and ahead of idle work. Off the UI thread, or once the
-    /// dispatcher is shutting down, there is no pass to wait for and it returns at once.</summary>
+    /// <summary>#8549: waits for the dispatcher to finish the layout and render pass the load's binds queued, and books the wait as
+    /// the step "layout and render". A grid's rows are measured and drawn after the load's own code returns. It waits at
+    /// <see cref="DispatcherPriority.Background"/>. Off the UI thread, or once the dispatcher is shutting down, it returns at once.</summary>
     internal async Task SettleLayoutAsync(Dispatcher dispatcher)
     {
         if (!dispatcher.CheckAccess() || dispatcher.HasShutdownStarted)
@@ -205,12 +200,10 @@ public sealed class ViewerLoadTimer
         }
     }
 
-    /// <summary>#10111: waits for the dispatcher to run out of work the load's binds queued after the stamp, and books the wait as the step
-    /// "render to idle". <see cref="SettleLayoutAsync"/> stops at <see cref="DispatcherPriority.Background"/>, so work a bind queued to run behind it
-    /// (a grid's deferred container work, a chart's late draw) ran after the load's clock had stopped and no line named it. This waits at
-    /// <see cref="DispatcherPriority.ContextIdle"/>, the next level down, so a slow tab's line says how long the panel kept the UI thread busy
-    /// after the stamp. The caller stamps first, so the stamp waits no longer than it did. Off the UI thread, or once the dispatcher is shutting
-    /// down, there is nothing to wait for and it returns at once.</summary>
+    /// <summary>#10111: waits for the dispatcher to run out of work the binds queued after the stamp (a grid's deferred container
+    /// work, a chart's late draw), and books the wait as the step "render to idle". It waits at
+    /// <see cref="DispatcherPriority.ContextIdle"/>, below <see cref="SettleLayoutAsync"/>'s Background. Off the UI thread, or once
+    /// the dispatcher is shutting down, it returns at once.</summary>
     internal async Task SettleIdleAsync(Dispatcher dispatcher)
     {
         if (!dispatcher.CheckAccess() || dispatcher.HasShutdownStarted)

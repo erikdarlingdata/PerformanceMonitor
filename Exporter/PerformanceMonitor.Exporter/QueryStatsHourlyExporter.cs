@@ -5,12 +5,10 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports the `query_stats_hourly` window table from the shared run-scoped query_stats raw
-/// window (<see cref="QueryStatsWindowCache"/>) rather than a dedicated store read:
-/// it collapses the store-side hourly rollup (<see cref="SqlBuilder.QueryStatsHourlySql"/>) into
-/// <see cref="SqlBuilder.QueryStatsHourlyDuckDbSql"/>, run in DuckDB over `query_stats_raw`.
-/// COPYs the result to Parquet with today's ordering (source_store, then <see
-/// cref="SqlBuilder.TimeColumn"/>).
+/// Exports the `query_stats_hourly` window table from the shared run-scoped query_stats raw window
+/// (<see cref="QueryStatsWindowCache"/>) instead of a dedicated store read. <see cref="SqlBuilder.QueryStatsHourlyDuckDbSql"/>
+/// runs the store-side rollup (<see cref="SqlBuilder.QueryStatsHourlySql"/>) in DuckDB over `query_stats_raw` and COPYs it to
+/// Parquet ordered by source_store, then <see cref="SqlBuilder.TimeColumn"/>.
 /// </summary>
 public static class QueryStatsHourlyExporter
 {

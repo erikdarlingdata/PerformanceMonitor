@@ -21,15 +21,8 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The grid copy/export + Copy-Repro-Script + XML-save handlers (W1e / W1f), copied from Lite's
-/// <c>ServerTab.CopyExport.cs</c> / <c>ServerTab.Plans.cs</c>. Copy/Export delegate to the shared
-/// PerformanceMonitor.Ui <see cref="DataGridExport"/>; the XML-save buttons write the row's stored graph /
-/// report XML to a file. <see cref="CopyReproScript_Click"/> builds a paste-ready T-SQL repro from the query
-/// grids' STORED row fields (no live connection — Active Queries best-effort fetches its stored plan from
-/// Postgres by the row's natural key (#4239), like Top Queries / Query Store, EXCEPT when the row already
-/// carries the plan in-row (the live "Current Active Queries" grid); Top Queries / Query Store best-effort
-/// read the collector's STORED plan from Postgres to enrich parameters). Only Lite's "Get Actual Plan" (a
-/// LIVE re-execution) stays omitted; the stored-plan "View Plan" host lives in ViewerServerTab.Plans.cs.
+/// Grid copy/export, Copy Repro Script and XML-save handlers, copied from Lite's <c>ServerTab.CopyExport.cs</c>.
+/// Repro scripts come from STORED row fields and the stored plan in Postgres (#4239), never a live connection.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -46,14 +39,8 @@ public partial class ViewerServerTab
         DataGridExport.ExportToCsv(sender, _server.DisplayName, ViewerExportSettings.CsvSeparator);
 
     /// <summary>
-    /// "Copy Repro Script" for the query grids — builds a paste-ready T-SQL reproduction from the row's STORED
-    /// fields and copies it to the clipboard. NO live SQL connection: Active Queries carries its query text /
-    /// isolation in-row and best-effort reads its STORED plan from Postgres by the row's natural key (#4239),
-    /// EXCEPT when the row already carries the plan in-row (the live "Current Active Queries" grid); Top
-    /// Queries / Query Store best-effort read their STORED plan from Postgres (a read via
-    /// <see cref="ViewerDataService"/>, not a live re-exec) to enrich the extracted parameters, then fall back
-    /// to a plan-less repro. (Lite fetches these plans live from the monitored server — the viewer reads the
-    /// collector's stored copy, its only seam-difference; Lite's "Get Actual Plan" has no equivalent.)
+    /// "Copy Repro Script" for the query grids: builds T-SQL from the row's STORED fields, with no live SQL connection.
+    /// The stored plan (in-row, else a best-effort Postgres read, #4239) enriches the parameters, else the repro is plan-less.
     /// </summary>
     private async void CopyReproScript_Click(object sender, RoutedEventArgs e)
     {
@@ -96,14 +83,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Maps a query-grid row to a repro script built from its STORED fields (pure, unit-tested). Active Queries
-    /// uses its isolation in-row and the caller's <paramref name="enrichedPlanXml"/> for the plan (#4239 — the
-    /// caller resolves it in-row-first from the live grid, else a best-effort store fetch by natural key,
-    /// matching Top Queries / Query Store); Top Queries / Query Store likewise use the caller's best-effort
-    /// stored <paramref name="enrichedPlanXml"/>. Null → a plan-less repro, which ReproScriptBuilder still
-    /// produces with a "plan not available" note. Returns null for a row with no query text (comparison
-    /// aggregates / procedures) or an unsupported row type — the caller then no-ops, exactly like Lite's
-    /// default branch. NO row type here reads a live connection.
+    /// Maps a query-grid row to a repro script built from its STORED fields. <paramref name="enrichedPlanXml"/> is the
+    /// caller's best-effort stored plan (#4239), and null gives a plan-less repro. Returns null for a row with no query
+    /// text or an unsupported row type, so the caller no-ops.
     /// </summary>
     internal static string? BuildReproScriptForRow(object row, string? enrichedPlanXml, string productName)
     {

@@ -115,12 +115,10 @@ public sealed record PgExtensionCensusGridRow(
 }
 
 /// <summary>
-/// #6388: the panels the web had and the Viewer lacked. Resource Semaphore Pressure and Resource Semaphore sit on a new
-/// Memory &gt; Resource Semaphore sub-tab (the web puts them on its Memory Grants tab), Plan Cache by Type under the Plan Cache
-/// chart, and Sessions by Application under the Session Stats chart. Each grid shows the rows the shared store read returns
-/// (<see cref="ViewerDataService"/>'s <c>WebSqlPanels</c> reads), over the toolbar's window where the web's panel has one.
-/// An empty grid says so in the neighbours' words, and the engine-gap note replaces them where the collector does not run on
-/// this server.
+/// #6388: the panels the web had and the Viewer lacked. Resource Semaphore Pressure and Resource Semaphore sit on the Memory &gt;
+/// Resource Semaphore sub-tab, Plan Cache by Type under the Plan Cache chart, and Sessions by Application under the Session
+/// Stats chart. Each grid shows the rows of the shared <see cref="ViewerDataService"/> <c>WebSqlPanels</c> read, over the toolbar
+/// window where the web panel has one. Where the collector does not run on this server, the engine-gap note replaces the grid.
 /// </summary>
 public partial class ViewerServerTab
 {

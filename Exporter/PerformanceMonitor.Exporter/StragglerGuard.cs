@@ -4,33 +4,27 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// The result of one straggler-guard check: the last observed count of open writing
-/// transactions that started before the window's collection cutoff, and the total time spent
-/// waiting for them to close. `WaitSeconds` is 0 when the first check already found none.
+/// The result of one straggler-guard check: the last count of open writing transactions that started before the
+/// window's collection cutoff, and the total seconds waited. `WaitSeconds` is 0 when the first check found none.
 /// </summary>
 public sealed record StragglerGuardResult(long LastCount, double WaitSeconds);
 
 /// <summary>
-/// Before a window is read, checks whether another session (not this exporter) still has an open writing transaction
-/// that started before the window's collection cutoff. If so, it waits and re-checks, up to a bounded number of tries,
-/// then proceeds regardless: this guard only warns, it never fails or blocks a run past its cap. `WaitAsync` is
-/// injectable so tests never sleep for real.
+/// Before a window is read, checks whether another session still has an open writing transaction that started before the
+/// window's collection cutoff. If so it waits and re-checks, up to a bounded number of tries, then proceeds regardless:
+/// it only warns. `WaitAsync` is injectable so tests never sleep for real.
 ///
-/// The export's login is not a member of `pg_read_all_stats` and not the store owner, so for the collectors' sessions
-/// `pg_stat_activity` shows it NULL `state`, `backend_xid` and `xact_start`, and a count it runs itself is always 0. A
-/// Darling store therefore has `collect.export_straggler_count`, a SECURITY DEFINER function that runs the same count as
-/// the store owner and returns only the number. Once per run the guard probes for that function and its EXECUTE
-/// privilege (the export's deployment grants EXECUTE to its login). When either is missing, or the probe fails, it counts
-/// from `pg_stat_activity` as before and prints <see cref="FallbackLine"/> once.
+/// The export's login is neither in `pg_read_all_stats` nor the store owner, so `pg_stat_activity` shows it NULL `state`,
+/// `backend_xid` and `xact_start` for the collectors' sessions and its own count is always 0. A Darling store has
+/// `collect.export_straggler_count`, a SECURITY DEFINER function that runs the same count as the owner. Once per run the guard
+/// probes for that function and its EXECUTE privilege. When either is missing, or the probe fails, it counts from
+/// `pg_stat_activity` and prints <see cref="FallbackLine"/> once.
 /// </summary>
 public static class StragglerGuard
 {
     /// <summary>
-    /// `/* darling-export:straggler_guard */` tags the statement for easy identification in
-    /// pg_stat_statements/logs. `backend_xid IS NOT NULL` limits the count to sessions that
-    /// have actually written something (assigned a transaction ID), so Darling's own long
-    /// MCP reads never count, and `application_name IS DISTINCT FROM @application_name`
-    /// (the exporter's own `application_name`) excludes the exporter's own connections.
+    /// The count statement, tagged `/* darling-export:straggler_guard */`. `backend_xid IS NOT NULL` limits it to sessions that
+    /// have written, so Darling's own long MCP reads never count, and the `application_name` test excludes the exporter's own connections.
     /// Darling's `ExportStragglerCountFunction` runs this same predicate: change both together.
     /// </summary>
     public const string Sql = """
@@ -72,11 +66,9 @@ public static class StragglerGuard
     public static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// Runs the guard for one window. <paramref name="collectionTo"/> is the window's `--to`
-    /// for the fresh family, or `--to + 2h` for Query Store (the same cutoff the exporter
-    /// query itself trusts for a complete read). <paramref name="waitAsync"/> defaults to a
-    /// real `Task.Delay`; tests pass a no-op so the up-to-5-minute wait never actually runs. The count function is probed
-    /// once, before the first check; <paramref name="output"/> gets <see cref="FallbackLine"/> when the guard falls back.
+    /// Runs the guard for one window. <paramref name="collectionTo"/> is the window's `--to` for the fresh family,
+    /// or `--to + 2h` for Query Store. <paramref name="waitAsync"/> defaults to `Task.Delay`, tests pass a no-op.
+    /// <paramref name="output"/> gets <see cref="FallbackLine"/> when the guard falls back.
     /// </summary>
     public static async Task<StragglerGuardResult> CheckAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
@@ -150,9 +142,8 @@ public static class StragglerGuard
     }
 
     /// <summary>
-    /// One count, through the function or from `pg_stat_activity`. Both statements bind the same two parameters.
-    /// `@collection_to` is a timestamptz holding the UTC instant, so its comparison with `xact_start` does not depend on
-    /// the session's TimeZone (a zone-less value is read in that zone).
+    /// One count, through the function or from `pg_stat_activity`, both binding the same two parameters.
+    /// `@collection_to` is a timestamptz so the `xact_start` comparison does not depend on the session's TimeZone.
     /// </summary>
     internal static async Task<long> CountStragglersAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, DateTime collectionTo, bool useFunction, CancellationToken ct)

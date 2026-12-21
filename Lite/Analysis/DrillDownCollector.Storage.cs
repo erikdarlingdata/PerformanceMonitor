@@ -72,22 +72,18 @@ LIMIT 10";
     }
 
     /// <summary>
-    /// True when the finding is about the write figure alone (#7449): that figure covers log files and tempdb only, so the
-    /// drill-down lists those files by write stall. A finding that also carries the read fact, or neither, gets every file
-    /// ordered by read stall, the read figure's own scope.
+    /// True when the finding is about the write figure alone (#7449). That figure covers log files and tempdb only, so the drill-down lists
+    /// those files by write stall. Any other finding gets every file ordered by read stall.
     /// </summary>
     private static bool ServesWriteLatencyOnly(AnalysisFinding finding) =>
         finding.PathKeys.Contains("IO_WRITE_LATENCY_MS", StringComparer.Ordinal)
         && !finding.PathKeys.Contains("IO_READ_LATENCY_MS", StringComparer.Ordinal);
 
     /// <summary>
-    /// Lists the large (>= 10 GB) data/log files on PERCENTAGE autogrowth (WS3), latest
-    /// snapshot per file within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's
-    /// end (#3896), excluding system databases — and attaches a copy-paste
-    /// ALTER DATABASE ... MODIFY FILE fix per file (FILEGROWTH set to a size-tiered fixed MB).
-    /// Same structured fields + SHARED renderer as the Dashboard collector so the copy-paste
-    /// is byte-identical across apps. Lite is advise/copy-paste only — there is no Apply, so
-    /// this drill-down IS the fix surface.
+    /// Lists the large (>= 10 GB) data/log files on PERCENTAGE autogrowth (WS3), latest snapshot per file within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896), excluding system databases.
+    /// Attaches a copy-paste ALTER DATABASE ... MODIFY FILE fix per file (FILEGROWTH a size-tiered fixed MB), rendered by the renderer shared with
+    /// Dashboard. Lite has no Apply, so this drill-down is the fix surface.
     /// </summary>
     private async Task CollectAutogrowthPercentFiles(AnalysisFinding finding, AnalysisContext context)
     {

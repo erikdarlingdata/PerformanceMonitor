@@ -14,15 +14,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-row double-click execution-history drill-downs — a port of Lite's <c>ServerTab.Grids.cs</c>
-/// <c>*Grid_MouseDoubleClick</c> handlers: double-clicking a Top Queries / Top Procedures / Query Store row
-/// opens that item's history window (<see cref="QueryStatsHistoryWindow"/> / <see cref="ProcedureHistoryWindow"/>
-/// / <see cref="QueryStoreHistoryWindow"/>), showing its metric trend + per-collection snapshot grid over the
-/// toolbar's current window (<see cref="GetWindowUtc"/>). This is a DIFFERENT event from #1409's grid
-/// SelectionChanged slicer overlay (ViewerServerTab.SlicerOverlay.cs) — both are wired on the same three grids
-/// and coexist (a double-click also selects the row, so the overlay updates too). The row → window-parameter
-/// mapping (which fields identify the double-clicked item, and when a row can't open a window) is factored into
-/// pure static <c>Map*HistoryKey</c> methods so it is unit-testable without WPF.
+/// The per-row double-click execution-history drill-downs for Top Queries, Top Procedures and Query Store rows
+/// (<see cref="QueryStatsHistoryWindow"/> / <see cref="ProcedureHistoryWindow"/> / <see cref="QueryStoreHistoryWindow"/>)
+/// over the toolbar's window (<see cref="GetWindowUtc"/>). Separate from #1409's SelectionChanged slicer overlay
+/// (ViewerServerTab.SlicerOverlay.cs), and both coexist on the same grids. The row to window-key mapping is in pure static
+/// <c>Map*HistoryKey</c> methods so it is unit-testable without WPF.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -39,9 +35,8 @@ public partial class ViewerServerTab
     public sealed record QueryStoreHistoryKey(string DatabaseName, long QueryId, long PlanId, string QueryText);
 
     /// <summary>
-    /// Wires the three query grids' MouseDoubleClick to their history windows. Called from the constructor
-    /// after InitializeComponent, so the named grids exist. Subscribed for the life of the tab (the grids are
-    /// never re-created); no unsubscribe needed — the same lifetime rule <see cref="WireSlicerOverlays"/> uses.
+    /// Wires the three query grids' MouseDoubleClick to their history windows. Called from the constructor after
+    /// InitializeComponent. The grids are never re-created, so there is no unsubscribe (as <see cref="WireSlicerOverlays"/>).
     /// </summary>
     private void WireHistoryDrillDowns()
     {
@@ -53,9 +48,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// #12273: a double-click on a row of a PostgreSQL grid that carries a queryid opens <see cref="PgQueryDetailWindow"/> for that id over the toolbar's
-    /// window. The five grids are Top Query Shapes, Captured Plans, Predicate Stats, Sampled Waits and OS CPU by Query. A row with no statement (id 0)
-    /// or no id opens nothing. Each row maps its id through <see cref="PgQueryDetailSections.KeyFor(string?)"/>, which keeps it as the text of an int64.
+    /// #12273: a double-click on a PostgreSQL grid row that carries a queryid opens <see cref="PgQueryDetailWindow"/> over the
+    /// toolbar's window. A row with no statement (id 0) or no id opens nothing. The id goes through
+    /// <see cref="PgQueryDetailSections.KeyFor(string?)"/>, which keeps it as the text of an int64.
     /// </summary>
     private void WirePgQueryDetailDrillDowns()
     {
@@ -100,11 +95,9 @@ public partial class ViewerServerTab
             ? null
             : new QueryStoreHistoryKey(row.DatabaseName, row.QueryId, row.PlanId, row.QueryText);
 
-    /// <summary>Maps a Query Store Regressions grid row to a Query Store history-window key (the window is
-    /// query-scoped), or null when the row can't open one (missing database or a zero query_id) — mirrors the
-    /// Dashboard's <c>QueryStoreRegressionsDataGrid_MouseDoubleClick</c> guard. The regression row aggregates
-    /// over plans (it carries baseline/recent plan COUNTS, not a single plan_id), so plan_id is 0 — the same
-    /// "no specific plan to seed" value the Dashboard passes. Pure + static.</summary>
+    /// <summary>Maps a Query Store Regressions grid row to a Query Store history-window key, or null when the row can't open
+    /// one (missing database or a zero query_id), as the Dashboard's <c>QueryStoreRegressionsDataGrid_MouseDoubleClick</c> does.
+    /// The row aggregates over plans, so plan_id is 0, the Dashboard's "no specific plan to seed" value.</summary>
     internal static QueryStoreHistoryKey? MapQueryStoreRegressionHistoryKey(ViewerQueryStoreRegressionRow? row)
         => row is null || string.IsNullOrEmpty(row.DatabaseName) || row.QueryId == 0
             ? null

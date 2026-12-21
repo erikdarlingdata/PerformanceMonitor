@@ -16,14 +16,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's minimal file-based application logger — a faithful port of Lite's front-end
-/// <c>AppLogger</c> (buffered, thread-safe, daily-rotated), added so the sidebar's "View Log" /
-/// "Open Log Folder" buttons have a real target. Before this the viewer wrote no application log of
-/// its own (diagnostics went to <see cref="System.Diagnostics.Debug"/> output), which is invisible to
-/// an operator collecting logs for a bug report. Writes one file per day under the viewer's per-user
-/// directory (%APPDATA%\PerformanceMonitorDarling\logs\darling-viewer_yyyyMMdd.log) — the same
-/// Darling-branded Roaming folder <see cref="ViewerPreferencesStore"/> and
-/// <see cref="ViewerAppSettingsStore"/> already use — so all viewer state sits in one place.
+/// The viewer's minimal file-based application logger, a port of Lite's front-end <c>AppLogger</c> (buffered, thread-safe,
+/// daily-rotated). Writes one file per day under %APPDATA%\PerformanceMonitorDarling\logs\darling-viewer_yyyyMMdd.log, the same
+/// Roaming folder <see cref="ViewerPreferencesStore"/> and <see cref="ViewerAppSettingsStore"/> use.
 /// </summary>
 public static class ViewerLogger
 {
@@ -45,9 +40,8 @@ public static class ViewerLogger
         "logs");
 
     /// <summary>
-    /// Points the logger at a directory (default <see cref="DefaultLogDirectory"/>) and starts the 5-second
-    /// flush timer. Safe to call once on startup; a failure to create the directory leaves the logger a
-    /// silent no-op rather than crashing the app.
+    /// Points the logger at a directory (default <see cref="DefaultLogDirectory"/>) and starts the flush timer. A failure to create
+    /// the directory leaves the logger a silent no-op rather than crashing the app.
     /// </summary>
     public static void Initialize(string? logDirectory = null)
     {
@@ -98,10 +92,8 @@ public static class ViewerLogger
     }
 
     /// <summary>
-    /// The one sink every method here, an exception's <c>Stack:</c> and <c>Inner[...]</c> lines included, funnels through. The
-    /// whole assembled line is cleaned with the rule Lite's <c>AppLogger</c> and Darling's file log apply
-    /// (<see cref="LogLineText.Clean"/>, #9768): a message's continuation lines are written indented rather than in column 0,
-    /// and any other control character a server's text carries is written as '.', so no text can start a forged entry.
+    /// The one sink every method here funnels through. The whole line is cleaned with <see cref="LogLineText.Clean"/> (#9768):
+    /// continuation lines are indented and other control characters written as '.', so no text can start a forged entry.
     /// </summary>
     private static void Log(string level, string source, string message)
     {

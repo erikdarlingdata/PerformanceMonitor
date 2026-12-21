@@ -11,11 +11,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #8549: the first-open clock of a fleet tab (Alert History, FinOps). A fleet tab's first open spent time before its own load began: the wait
-/// behind another fleet tab's refresh in the shell's fleet lane (<see cref="ViewerRefreshLanes"/>) and, for FinOps, the picker's server read. The
-/// load's own clock started inside the loader, so a first open that took five seconds wrote no SlowLoad line when the loader itself took two. This
-/// clock starts when the shell makes the tab visible, is handed to the tab's first load, and so counts the whole wait. The server tab does the same
-/// with its own clock (<c>ViewerServerTab.BeginFirstOpen</c>).
+/// #8549: the first-open clock of a fleet tab (Alert History, FinOps). It starts when the shell makes the tab visible and is handed
+/// to the tab's first load, so it counts the wait behind <see cref="ViewerRefreshLanes"/> and the picker's server read that the
+/// load's own clock misses. The server tab does the same (<c>ViewerServerTab.BeginFirstOpen</c>).
 /// </summary>
 internal sealed class ViewerFirstOpen
 {

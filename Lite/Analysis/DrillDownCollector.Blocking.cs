@@ -159,9 +159,7 @@ LIMIT 5").Replace("{SCOPE}", SeparatelyMonitoredScope.BprFilter(context.Separate
     }
 
     /// <summary>
-    /// Reconstructs blocking chains (same logic as the collector) and surfaces the top 3
-    /// by magnitude — apex, depth, victim count, and the level-by-level structure that the
-    /// flat top_blocking_chains list cannot show.
+    /// Reconstructs blocking chains (same logic as the collector) and surfaces the top 3 by magnitude.
     /// </summary>
     private async Task CollectReconstructedBlockingChains(AnalysisFinding finding, AnalysisContext context)
     {
@@ -175,15 +173,10 @@ LIMIT 5").Replace("{SCOPE}", SeparatelyMonitoredScope.BprFilter(context.Separate
         using var cmd = connection.CreateCommand();
         /* #9346: a master target leaves out the pairs of databases monitored as their own targets, cut inside both reads before their 5,000-row cap. */
         var separate = context.SeparatelyMonitoredDatabases is { Count: > 0 } scopedList ? scopedList : null;
-        // SpidFilter keeps Lite's drill-down, fact collector, and viewer fetch in lockstep on the apex
-        // (Lite maps a missing blocker to spid 0 — see BlockingPairRowQuery). #9340: like the BLOCKING_CHAIN fact, both reads cut a pair
-        // whose two sessions are both the monitor's own, before the cap, so the evidence never shows the monitor's own chain.
-        // The pair-rows come back WITHOUT statement
-        // text (#5361): up to 5,000 rows of whole text, 131 times the bytes of the 500-character cut this read carried
-        // before #5320, to print the levels of three chains. The reconstruction picks the rows, and
-        // BlockingPairRowQuery.ReadChainLevelTextAsync then reads the whole text of only the levels shown, by event key;
-        // the drill-down payload judges it and cuts it in C# (#5320). The shared reader mapping is unaffected (same
-        // column order, empty text in the two text columns).
+        // SpidFilter keeps the apex in lockstep with the fact collector and viewer fetch (Lite maps a missing blocker to spid 0, see BlockingPairRowQuery).
+        // #9340: both reads cut a pair whose two sessions are both the monitor's own, before the cap.
+        // The pair-rows come back without statement text (#5361, #5320): whole text for up to 5,000 rows is far larger than the 500-character cut.
+        // BlockingPairRowQuery.ReadChainLevelTextAsync reads the whole text of only the levels shown, by event key. Column order is unchanged.
         cmd.CommandText = $@"
 SELECT
     {BlockingPairRowQuery.LeadingColumns},

@@ -11,11 +11,10 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The failures read in slices of collection time, a compare's of both windows (#9994) and a window's own (#11656). A database predicate cannot skip any part of the Parquet archive,
-/// so a read in slices of databases decodes the whole window once per slice, and a slow hold shrinks the next slice, which multiplies
-/// the scans. A collection time predicate skips the row groups outside the slice, so the slices of one read add up to one scan. A read
-/// whose plan reads archive files takes its rows from the reduced source (#11734, <see cref="QueryStoreReducedSource.Kind.Failures"/>):
-/// the derived newest-row files in place of every raw row, so a slice no longer opens every kept archive file and the read is normally one hold.
+/// The failures read in slices of collection time, a compare's of both windows (#9994) and a window's own (#11656). A database predicate
+/// cannot skip Parquet archive data, so slices of databases decode the whole window once per slice. A collection time predicate skips row
+/// groups outside the slice, so the slices add up to one scan. A read whose plan reads archive files takes its rows from the reduced source
+/// (#11734, <see cref="QueryStoreReducedSource.Kind.Failures"/>), normally in one hold.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -29,11 +28,9 @@ public partial class DuckDbFactCollector
     private const double FailureSliceMaxDays = 8.0;
 
     /// <summary>
-    /// The most days the first slice spans on the reduced source (#11734) when the first hold's source reads no source raw whole: a statement
-    /// over the derived files reads a few rows for each interval and not every raw row, so it costs a small part of a raw slice and the usual
-    /// union (a week of window and 14 days before it) is one hold. A union longer than this has its first slice cut here, and the slices after it
-    /// follow the width rule from the first hold's time. When that source reads any source raw whole (a source with no derived file), the first
-    /// slice is <see cref="FailureSliceStartDays"/> wide, so the first hold reads a bounded part of those raw rows.
+    /// The most days the first slice spans on the reduced source (#11734) when no source reads raw whole, so the usual union is one hold. A longer
+    /// union is cut here and later slices follow the width rule. When any source reads raw whole, the first slice is
+    /// <see cref="FailureSliceStartDays"/> wide.
     /// </summary>
     private const double FailureSliceReducedFirstMaxDays = 35.0;
 
@@ -44,13 +41,11 @@ public partial class DuckDbFactCollector
     private static readonly DateTime FailureSliceOpenAbove = new(9000, 1, 1);
 
     /// <summary>
-    /// One slice of the compare's failure read: the interval-dedup winner of each interval, for each window, among the non-Regular rows
-    /// the slice holds. $1 server, $2 the earlier window start, $3 the later window end, $4 the slice's first collection time
-    /// (inclusive), $5 its end (exclusive), then for each window (the first from $6, the second from $8) its start and its end, then
-    /// the secondary-database names. The first column is <c>win</c> (0 the first window, 1 the second). A window's winners are the
-    /// rows <see cref="FailureChain"/>'s dedup keeps over the slice, whole, so a client that keeps the best winner of each interval
-    /// over the slices holds the rows the dedup keeps over every row, and runs the statement's own steps over them
-    /// (<see cref="FailuresThatRose"/>).
+    /// One slice of the compare's failure read: each window's interval-dedup winner among the non-Regular rows of the slice. $1 server, $2 the earlier
+    /// window start, $3 the later window end, $4 the slice start (inclusive), $5 its end (exclusive), then each window's start and end
+    /// (first from $6, second from $8), then the secondary-database names. The first column <c>win</c> is 0 or 1. The winners are the rows
+    /// <see cref="FailureChain"/>'s dedup keeps over the slice, so a client keeping the best winner per interval over all slices
+    /// gets the dedup's rows and runs the rest of the statement over them (<see cref="FailuresThatRose"/>).
     /// </summary>
     internal static readonly string PlanRegressionFailureSliceSql = BuildPlanRegressionFailureSliceSql(2);
 
@@ -101,9 +96,8 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
         FailureInterval Interval, long? ExecutionCount, DateTime LastExecutionTime, DateTime CollectionTime, long? CollectionId);
 
     /// <summary>
-    /// True when <paramref name="candidate"/> is ranked above <paramref name="kept"/> by the dedup's order: the later collection time,
-    /// then the larger execution count, then the larger collection id, a NULL below every number as the statement's descending order
-    /// puts it.
+    /// True when <paramref name="candidate"/> ranks above <paramref name="kept"/> in the dedup's order: later collection time, then larger
+    /// execution count, then larger collection id, NULL below every number as the descending order puts it.
     /// </summary>
     private static bool OutranksInDedup(in FailureWinner candidate, in FailureWinner kept)
     {
@@ -126,10 +120,8 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
     }
 
     /// <summary>
-    /// The queries whose timeouts or errors rose in one window, from the dedup winners of its intervals: the statement's aggregate,
-    /// rise and high steps (<see cref="FailureChain"/>, <see cref="FailureResultSelect"/>) run over them. A winner counts toward the
-    /// recent figure when it was last executed in the recent window and toward the baseline otherwise, a NULL execution count counts
-    /// nothing, and a query with no timeout or error that rose is no row. The rows are in no order.
+    /// The queries whose timeouts or errors rose in one window, from the dedup winners of its intervals, through the statement's aggregate, rise
+    /// and high steps (<see cref="FailureChain"/>, <see cref="FailureResultSelect"/>). A NULL execution count counts nothing. The rows are in no order.
     /// </summary>
     private static List<PlanRegressionFailureRule.Failure> FailuresThatRose(IEnumerable<FailureWinner> winners, FailureWindowBounds window)
     {
@@ -176,29 +168,20 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
         baseline == 0 || (double)recent / window.RecentHours >= multiple * (double)baseline / window.BaselineHours;
 
     /// <summary>
-    /// Reads the failures of two windows of one server for a compare (#9994, #11484) in slices of collection time: day-aligned slices
-    /// over the windows' union, the first open below and the last open above, each under a hold of the store's read lock of its own,
-    /// so no hold lasts as long as the scan and a writer waiting for the lock gets in between two slices. A slice's statement reads the
-    /// non-Regular rows collected in it, with no database predicate, and returns each window's dedup winner of each interval
-    /// (<see cref="PlanRegressionFailureSliceSql"/>). The read keeps, for each window and interval, the winner ranked highest across the
-    /// slices (<see cref="OutranksInDedup"/>), and runs the statement's aggregate, rise and high steps and its order and limit over them
-    /// (<see cref="FailuresThatRose"/>, <see cref="InFailureOrder"/>), so each window's rows are the rows
-    /// <see cref="ReadPlanRegressionFailuresForBothAsync"/> returns for it, column for column and in its order.
+    /// Reads the failures of two windows of one server for a compare (#9994, #11484) in day-aligned slices of collection time over the windows'
+    /// union, the first open below and the last open above. Each slice runs under its own hold of the store's read lock, so a waiting writer gets
+    /// in between slices. Each window's rows equal <see cref="ReadPlanRegressionFailuresForBothAsync"/>'s, column for column and in its order.
     /// <para>
     /// The first slice spans <see cref="FailureSliceStartDays"/> days, or on the reduced source (#11734) the whole union up to
-    /// <see cref="FailureSliceReducedFirstMaxDays"/> when the first hold's source reads no source raw whole
-    /// (<see cref="QueryStoreReducedSource.ReadsRawArchiveFiles"/>), and a hold builds its own source (the source is built in the hold's read
-    /// transaction, so a derived file it names cannot be replaced before its statement reads it, and the first hold sets its slice's end from
-    /// the source it is given). Each next slice spans the days the last hold's time says
-    /// <paramref name="holdTarget"/> can read (the last width times the target over the hold's time), from
-    /// <see cref="FailureSliceMinDays"/> to <see cref="FailureSliceMaxDays"/>, so a slow hold shrinks a slice to one day and no
-    /// further: the read takes at most one hold for each day of the windows' union, however many databases the store has. The hold's
-    /// time is the test seams' when one is set (<see cref="SetHoldTimeForTests"/>, <see cref="SetHoldActualForTests"/>), else the
-    /// time it ran.
+    /// <see cref="FailureSliceReducedFirstMaxDays"/> when no source reads raw whole (<see cref="QueryStoreReducedSource.ReadsRawArchiveFiles"/>).
+    /// A hold builds its own source in its read transaction, so a derived file it names cannot be replaced before its statement reads it.
+    /// Each next slice spans the days the last hold's time says <paramref name="holdTarget"/> can read, between
+    /// <see cref="FailureSliceMinDays"/> and <see cref="FailureSliceMaxDays"/>. The hold's time is the test seams' when one is set
+    /// (<see cref="SetHoldTimeForTests"/>, <see cref="SetHoldActualForTests"/>), else the time it ran.
     /// </para>
-    /// <paramref name="inFirstHold"/> runs inside the first hold before its statement, <paramref name="inSlice"/> inside each slice's
-    /// hold before its statement, and <paramref name="betweenSlices"/> before each hold after the first, holding no lock. The time
-    /// returned is the read's lock waits, its statements, its longest hold, and the rows its statements returned.
+    /// <paramref name="inFirstHold"/> runs inside the first hold before its statement, <paramref name="inSlice"/> inside each slice's hold
+    /// before its statement, and <paramref name="betweenSlices"/> before each later hold, holding no lock. The time returned is the read's
+    /// lock waits, statements, longest hold, and rows.
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> First, List<PlanRegressionFailureRule.Failure> Second, PlanRegressionStatementTime Time)>
         ReadPlanRegressionFailuresForBothInSlicesAsync(
@@ -211,15 +194,11 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
     }
 
     /// <summary>
-    /// Reads one window's failures (#6267, #11656) in the slices of collection time the compare's read takes
-    /// (<see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/>) for its one window: the same day-aligned slices, width rule,
-    /// hold target (<see cref="PlanRegressionComparePairHoldTarget"/> when <paramref name="holdTarget"/> is null), yield between holds
-    /// and client-side choice of each interval's winner across slices, with the slice statement of the one window
-    /// (<see cref="PlanRegressionFailureOneWindowSliceSql"/>). A collection time predicate skips the row groups outside a slice, where
-    /// a read in slices of databases (<see cref="ReadPlanRegressionFailuresByDatabaseAsync"/>) decodes the whole window once for each
-    /// slice, so the slices add up to one scan. The rows are the rows the read by database returns, column for column and in its
-    /// order. <paramref name="inFirstHold"/> runs inside the first slice's hold before its statement, <paramref name="inSlice"/> inside
-    /// each slice's hold before its statement, and <paramref name="betweenSlices"/> before each hold after the first, holding no lock.
+    /// Reads one window's failures (#6267, #11656) in the slices of <see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/> with the
+    /// one-window slice statement (<see cref="PlanRegressionFailureOneWindowSliceSql"/>). <paramref name="holdTarget"/> defaults to
+    /// <see cref="PlanRegressionComparePairHoldTarget"/>. The rows equal <see cref="ReadPlanRegressionFailuresByDatabaseAsync"/>'s, in its order.
+    /// <paramref name="inFirstHold"/> runs inside the first slice's hold before its statement, <paramref name="inSlice"/> inside each slice's
+    /// hold, and <paramref name="betweenSlices"/> before each later hold, holding no lock.
     /// </summary>
     internal static async Task<(List<PlanRegressionFailureRule.Failure> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInSlicesAsync(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, TimeSpan? holdTarget, Action? betweenSlices, Action? inFirstHold,
@@ -231,10 +210,9 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
     }
 
     /// <summary>
-    /// The slices of collection time over <paramref name="windows"/> (one or two, the first window's rows first): the read of
-    /// <see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/> and of <see cref="ReadPlanRegressionFailuresInSlicesAsync"/>.
-    /// <paramref name="context"/> gives the server, the secondary-replica scope and the call's token. The time's rows are the rows the
-    /// statements returned.
+    /// The slices of collection time over <paramref name="windows"/> (one or two, the first window's rows first), for
+    /// <see cref="ReadPlanRegressionFailuresForBothInSlicesAsync"/> and <see cref="ReadPlanRegressionFailuresInSlicesAsync"/>.
+    /// <paramref name="context"/> gives the server, the secondary-replica scope and the call's token.
     /// </summary>
     private static async Task<(List<PlanRegressionFailureRule.Failure>[] Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionFailuresInTimeSlicesAsync(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan, FailureWindowBounds[] windows, TimeSpan? holdTarget,
@@ -347,8 +325,8 @@ SELECT 0 AS win, {IntervalWinnerColumns} FROM winners_0 WHERE rn = 1{(windows ==
 
     /// <summary>
     /// Runs the slice statement of <paramref name="windows"/> (<see cref="PlanRegressionFailureSliceSql"/> for two,
-    /// <see cref="PlanRegressionFailureOneWindowSliceSql"/> for one) for the slice [<paramref name="sliceFrom"/>, <paramref name="sliceTo"/>)
-    /// on the caller's open connection. With a <paramref name="source"/> (#11734) the statement reads it in place of the archive's raw files.
+    /// <see cref="PlanRegressionFailureOneWindowSliceSql"/> for one) for [<paramref name="sliceFrom"/>, <paramref name="sliceTo"/>)
+    /// on the caller's open connection. With a <paramref name="source"/> (#11734) it reads that in place of the archive's raw files.
     /// </summary>
     private static async Task<List<(int Win, FailureWinner Winner)>> ReadFailureSliceAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, DateTime unionStart, DateTime unionEnd,

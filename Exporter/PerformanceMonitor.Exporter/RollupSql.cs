@@ -44,22 +44,19 @@ public enum RollupRuleKind
     ArgMaxBy,
 }
 
-/// <summary>One rollup rule: a kind plus the column(s) it applies to. For <see
-/// cref="RollupRuleKind.CountFalse"/> and <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be
-/// `"column=alias"` to pin an output name that doesn't follow the `<column>_<suffix>`
-/// convention; <see cref="RollupRuleKind.ArgMaxBy"/>'s first entry is the order column instead
-/// of a `column=alias` pair.
-/// <paramref name="AbsentColumnType"/> marks a late-added rule (#12053): its columns are not required of the store's
-/// shape. <see cref="HourlyRollupExporter"/> adds the ones a store lacks to `raw` as NULL columns of this DuckDB type, so
-/// an Exporter run against a store that has not reached the schema version that added them still exports the table, with
-/// those columns NULL, instead of failing it.</summary>
+/// <summary>One rollup rule: a kind plus the column(s) it applies to. For <see cref="RollupRuleKind.CountFalse"/> and
+/// <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be `"column=alias"` to pin an output name that does not follow the
+/// `<column>_<suffix>` convention. The first entry of <see cref="RollupRuleKind.ArgMaxBy"/> is the order column instead of a
+/// `column=alias` pair.
+/// <paramref name="AbsentColumnType"/> marks a late-added rule (#12053): its columns are not required of the store's shape.
+/// <see cref="HourlyRollupExporter"/> adds the ones a store lacks to `raw` as NULL columns of this DuckDB type, so a store
+/// that has not reached the schema version that added them still exports the table with those columns NULL.</summary>
 public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns, string? AbsentColumnType = null);
 
 /// <summary>
-/// One hourly rollup: the output table name, the source table it reads (informational --
-/// <see cref="RollupSql.Build"/> always reads from a table named `raw`), the time column, the
-/// group key beyond `server_name`/`hour` (which <see cref="RollupSql.Build"/> always adds), and
-/// the rules that turn source columns into rollup columns.
+/// One hourly rollup: the output table name, the source table (informational: <see cref="RollupSql.Build"/> always reads a
+/// table named `raw`), the time column, the group key beyond `server_name`/`hour` (which <see cref="RollupSql.Build"/> always
+/// adds), and the rules that turn source columns into rollup columns.
 /// </summary>
 public sealed record RollupSpec(
     string Name,
@@ -76,12 +73,10 @@ public sealed record RollupSpec(
 }
 
 /// <summary>
-/// Pure SQL generation for the H (hourly rollup) grain. <see cref="Build"/> turns a <see cref="RollupSpec"/> into a
-/// single DuckDB SELECT over a table named `raw`; it has no I/O and no dependency on how `raw` gets populated.
-/// `source_store` is emitted as a typed NULL placeholder; the exporters (<c>HourlyRollupExporter</c>,
-/// <c>ChangeOnlyExporter</c>) run `UPDATE rolled SET source_store = '&lt;store&gt;'` right after `CREATE TABLE rolled
-/// AS...`, so the store name lives in exactly one place (the exporter's `store` argument). Anything that writes this
-/// SQL's output without that step writes NULL source_store and per-store views downstream miss it.
+/// Pure SQL generation for the hourly rollup grain. <see cref="Build"/> turns a <see cref="RollupSpec"/> into one DuckDB SELECT
+/// over a table named `raw`, with no I/O. `source_store` is a typed NULL placeholder: the exporters (<c>HourlyRollupExporter</c>,
+/// <c>ChangeOnlyExporter</c>) run `UPDATE rolled SET source_store = '&lt;store&gt;'` right after `CREATE TABLE rolled AS...`, so
+/// the store name lives in one place. Output written without that step has a NULL source_store and per-store views miss it.
 /// </summary>
 public static class RollupSql
 {
@@ -89,16 +84,13 @@ public static class RollupSql
 
     /// <summary>
     /// The value of <paramref name="target"/> at the row with the largest <paramref name="order"/>, NULL included. A plain
-    /// `arg_max(target, order)` skips rows where target is NULL, so when the last sample of the hour is NULL it returns the
-    /// last non-NULL one instead (measured on DuckDB: a NULL last sample came back as the earlier value). Packing the
-    /// value in a struct makes the row, not the value, decide.
+    /// `arg_max(target, order)` skips NULL targets and returns the last non-NULL value, so a struct makes the row decide.
     /// </summary>
     private static string ArgMax(string target, string order) => $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)})).v";
 
     /// <summary>
-    /// As <see cref="ArgMax"/>, over the rows where <paramref name="target"/> is not NULL: the value at the latest row that
-    /// has one. A counter a collector fills on one capture in several (#12053) is NULL on most rows, so the hour's last row
-    /// would give a NULL `_last` most hours. For a column that is never NULL the filter drops nothing and the row is the same.
+    /// As <see cref="ArgMax"/>, over the rows where <paramref name="target"/> is not NULL. A counter filled on one capture in
+    /// several (#12053) is NULL on most rows, so the hour's last row would give a NULL `_last` most hours.
     /// </summary>
     private static string ArgMaxNonNull(string target, string order) =>
         $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
@@ -129,11 +121,9 @@ public static class RollupSql
     }
 
     /// <summary>
-    /// Builds the DuckDB SQL for a spec directly, over a table called `raw`. With <paramref name="windowFrom"/> set and
-    /// a spec that has Counter rules, rows of `raw` before it are bridge samples: each key's last sample before the
-    /// window. They feed only the counters' `_delta_hour_bridged` (the step from that sample into the window's first
-    /// hour); every other aggregate, `_delta_in_hour` included, sees the window's own rows alone, and a bridge sample is
-    /// never counted. Without <paramref name="windowFrom"/> every row of `raw` is a window row.
+    /// Builds the DuckDB SQL for a spec over a table called `raw`. With <paramref name="windowFrom"/> set, rows of `raw` before it
+    /// are bridge samples (each key's last sample before the window). They feed only the counters' `_delta_hour_bridged`.
+    /// Every other aggregate sees the window's own rows alone.
     /// </summary>
     public static string Build(RollupSpec spec, DateTime? windowFrom = null)
     {

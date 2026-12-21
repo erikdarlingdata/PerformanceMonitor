@@ -26,28 +26,19 @@ public sealed record DarlingTag(int Id, string Name, int? ParentId, int SortOrde
 public sealed record DarlingTagAssignment(int ServerId, int TagId);
 
 /// <summary>
-/// The fleet-tag store surface (V32 <c>config.server_tags</c> + <c>config.server_tag_map</c>): the
-/// viewer's user-authored visual organization of a large server list.
+/// The fleet-tag store surface (V32 <c>config.server_tags</c> + <c>config.server_tag_map</c>): the viewer's user-authored organization of a large server list.
 ///
-/// <para><b>Direct writes, not the command queue.</b> The viewer's default seat is <c>admin</c>, which
-/// holds write on the config tables, and it already writes <c>config_monitored_servers</c> directly. The
-/// <c>config_command</c> queue exists for imperative actions only the SERVICE can perform — reaching a
-/// monitored SQL Server, flipping service state — and a tag write is plain store state, so
-/// routing them through the queue would buy nothing and cost an enqueue-and-poll round trip per edit. The service
-/// does read tags, but only to resolve tag-scoped custom alert rules (#3350, #3367) through
-/// <c>CustomAlertRuleStore.ListTagMembersSql</c>, and it re-reads membership on its own cache refresh, so a tag
-/// write needs no reload beacon either.
-/// Every write goes through <see cref="ExecuteWriteAsync"/>, so a read-only <c>viewer</c> seat degrades
-/// to <see cref="ViewerReadOnlyException"/> rather than a raw 42501.</para>
+/// <para>Direct writes, not the command queue. The viewer's default seat is <c>admin</c>, which holds write on the config tables and already writes
+/// <c>config_monitored_servers</c> directly. The <c>config_command</c> queue is for actions only the service can perform (reaching a monitored SQL Server,
+/// flipping service state), and a tag write is plain store state. The service reads tags only to resolve tag-scoped custom alert rules (#3350, #3367)
+/// through <c>CustomAlertRuleStore.ListTagMembersSql</c> and re-reads membership on its own cache refresh, so no reload beacon is needed.
+/// Every write goes through <see cref="ExecuteWriteAsync"/>, so a read-only <c>viewer</c> seat gets <see cref="ViewerReadOnlyException"/> rather than a raw 42501.</para>
 ///
-/// <para><b>Never grant the queue as a workaround.</b> If a read-only seat trips 42501 here, the fix is
-/// the UI gate, NOT <c>GRANT INSERT ON config.config_command</c> — the enqueuer picks the command type
-/// freely and the executor runs as superuser, so that grant is full service control.</para>
+/// <para>Never grant the queue as a workaround. If a read-only seat trips 42501 here, the fix is the UI gate, not <c>GRANT INSERT ON config.config_command</c>:
+/// the enqueuer picks the command type freely and the executor runs as superuser, so that grant is full service control.</para>
 ///
-/// <para>Bare table names resolve through the connection's search_path to the <c>config</c> schema, the
-/// same as every other config write in this service. The SQL and the depth, cycle, name and colour rules live
-/// in <c>ServerTagStore</c> and <c>ServerTagRules</c> (Storage), shared with the MCP tools; this class is thin
-/// wrappers over them.</para>
+/// <para>Bare table names resolve through the connection's search_path to the <c>config</c> schema, as every other config write does. The SQL and the depth,
+/// cycle, name and colour rules live in <c>ServerTagStore</c> and <c>ServerTagRules</c> (Storage), shared with the MCP tools.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {

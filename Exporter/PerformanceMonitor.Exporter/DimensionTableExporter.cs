@@ -7,18 +7,11 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports the two content dimension tables (`plan_shape`, `query_text`). Each is a union of
-/// two key sources: query_stats (part B's original behavior, digest already known) and Query
-/// Store (added alongside query_store_stats support: a plan/text key here resolves through
-/// query_store_plan_map / query_store_text instead of query_stats' own digest columns). When
-/// both sources produce the same key, the query_stats row wins; the surviving row's `origin`
-/// column records which source it came from. Content for the two sources is fetched in bounded
-/// batches (500 keys/digests at a time), so at most one batch's worth of plan XML or query text
-/// is ever held in memory: a raw window can have tens of millions of query_stats rows and
-/// hundreds of thousands of Query Store rows, but only a small number of distinct keys.
-/// Keys already recorded as exported in the local state store (see StateStore) are dropped
-/// before any content lookup runs, so a re-run of an overlapping window does not re-fetch and
-/// re-write content it already wrote once.
+/// Exports the two content dimension tables (`plan_shape`, `query_text`). Each is a union of query_stats keys and Query Store
+/// keys (resolved through query_store_plan_map / query_store_text). When both produce the same key, the query_stats row wins
+/// and the row's `origin` column records its source. Content is fetched in bounded batches, so at most one batch of plan XML or
+/// query text is held in memory. Keys already recorded as exported in the state store (see StateStore) are dropped before any
+/// content lookup, so a re-run of an overlapping window does not re-fetch them.
 /// </summary>
 public static class DimensionTableExporter
 {
@@ -278,13 +271,9 @@ public static class DimensionTableExporter
                         }
                         timings.AddPhase(ExportPhases.RowAppendMs, Stopwatch.GetTimestamp() - appendStart);
 
-                        // Features are keyed by plan content, so they get parsed once per distinct digest, whether
-                        // that digest resolved to real content or an empty Query Store shell (a shell
-                        // still gets its one no_statements feature row, because features are keyed by content, not
-                        // by whether plan_shape wrote a row for it).
-                        // A digest with no content in the store (its content row was purged, or never written) has
-                        // nothing to parse: it gets no feature row and is not recorded, so it is not mistaken for a plan
-                        // that failed to parse.
+                        // Features are keyed by plan content, so each distinct digest is parsed once, including an empty Query Store shell (it
+                        // still gets its one no_statements feature row). A digest with no content in the store has nothing to parse: it gets no
+                        // feature row and is not recorded, so it is not mistaken for a plan that failed to parse.
                         if (content is not null && unknownDigests.Contains(hex))
                         {
                             var result = timings.Parse(() => PlanFeatureExtractor.Extract(hex, content));
@@ -392,12 +381,9 @@ public static class DimensionTableExporter
     }
 
     /// <summary>
-    /// Appends one plan_shape row, or counts the key as missing content and appends nothing. A row with no plan is not
-    /// written, because the loader keeps the first row per key and a NULL row would block the real plan from a later
-    /// run. An empty Query Store shell (content with no &lt;Stmt element at all) counts as missing content too: SQL
-    /// Server's own empty capture must not block a real plan from landing under the same key later, even though
-    /// features are still extracted for it below (features are keyed by content, not by whether plan_shape wrote a
-    /// row).
+    /// Appends one plan_shape row, or counts the key as missing content and appends nothing. The loader keeps the first row per
+    /// key, so a NULL row would block the real plan from a later run. An empty Query Store shell (content with no &lt;Stmt element)
+    /// counts as missing too, though features are still extracted for it (they are keyed by content).
     /// </summary>
     private static bool AppendPlanRow(DuckDBAppender appender, string store, PlanKey key, string? hex, string? content, ref long missingContentCount)
     {
@@ -939,12 +925,9 @@ public static class DimensionTableExporter
     }
 
     /// <summary>
-    /// reads the plan-key rows from the DuckDB raw-window cache (<see
-    /// cref="SqlBuilder.QueryStorePlanShapeKeyDuckDbSql"/>) instead of a second store read.
-    /// The window predicate is already baked into the cached `query_store_raw` table, so this
-    /// query carries no `@from`/`@to` parameters. <see cref="SqlBuilder.QueryStorePlanShapeKeySql"/>
-    /// stays in <see cref="SqlBuilder"/> only as a test oracle -- no code path here passes it
-    /// to an NpgsqlCommand.
+    /// Reads the plan-key rows from the DuckDB raw-window cache (<see cref="SqlBuilder.QueryStorePlanShapeKeyDuckDbSql"/>). The
+    /// window predicate is baked into the cached `query_store_raw` table, so this query has no `@from`/`@to` parameters.
+    /// <see cref="SqlBuilder.QueryStorePlanShapeKeySql"/> stays in <see cref="SqlBuilder"/> only as a test oracle.
     /// </summary>
     private static async Task ReadQueryStorePlanKeysAsync(QueryStoreRawWindowCache rawWindowCache, ExportTimings timings, CancellationToken ct, Action<DuckDBDataReader> onRow)
     {
@@ -997,10 +980,8 @@ public static class DimensionTableExporter
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 
     /// <summary>
-    /// DuckDB.NET (1.5.5) hands back a BLOB column computed by an aggregate (e.g. <c>min()</c>)
-    /// as a <see cref="Stream"/>, not a value castable to <c>byte[]</c> -- unlike a BLOB column
-    /// read straight off a table, which does support <c>GetFieldValue&lt;byte[]&gt;</c>. Read it
-    /// via <see cref="DuckDBDataReader.GetStream"/> and copy it out instead of casting.
+    /// DuckDB.NET (1.5.5) returns a BLOB column computed by an aggregate (e.g. <c>min()</c>) as a <see cref="Stream"/>, not a
+    /// value castable to <c>byte[]</c>, so read it via <see cref="DuckDBDataReader.GetStream"/> and copy it out.
     /// </summary>
     internal static byte[] ReadDuckBlob(DuckDBDataReader reader, int ordinal)
     {
@@ -1011,10 +992,8 @@ public static class DimensionTableExporter
     }
 
     /// <summary>
-    /// reads the plan-shape key rows from the DuckDB query_stats raw-window cache (<see
-    /// cref="SqlBuilder.PlanShapeKeyDuckDbSql"/>) instead of a second store read. The window
-    /// predicate is already baked into the cached `query_stats_raw` table, so this query
-    /// carries no `@from`/`@to` parameters.
+    /// Reads the plan-shape key rows from the DuckDB query_stats raw-window cache (<see cref="SqlBuilder.PlanShapeKeyDuckDbSql"/>).
+    /// The window predicate is baked into the cached `query_stats_raw` table, so this query has no `@from`/`@to` parameters.
     /// </summary>
     private static async Task ReadPlanShapeKeysFromQueryStatsAsync(QueryStatsWindowCache windowCache, ExportTimings timings, CancellationToken ct, Action<DuckDBDataReader> onRow)
     {
@@ -1065,11 +1044,10 @@ public static class DimensionTableExporter
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NpgsqlConnection, object> RoutedPlanContentByConnection = new();
 
     /// <summary>
-    /// Whether the store behind <paramref name="connection"/> keeps plan content in the routed layout (<c>collect.plan_content</c> and the
-    /// stamp column <c>content_day</c>). Asked once per connection: the layout does not change inside a run. A routed store reads
-    /// <c>collect.query_plan_dim_seen</c> and <c>collect.plan_content</c>, so a login that cannot SELECT from either fails here with an
-    /// <see cref="InvalidOperationException"/> naming each missing table and the grant. The legacy read is never a fallback for a missing
-    /// grant: it would leave out every routed plan's content without a word. The failure is not cached, so each fetch reports it again.
+    /// Whether the store behind <paramref name="connection"/> keeps plan content in the routed layout (<c>collect.plan_content</c>
+    /// and the stamp column <c>content_day</c>). Asked once per connection. A login that cannot SELECT from the routed tables fails
+    /// with an <see cref="InvalidOperationException"/> naming each missing table and the grant. The legacy read is never a fallback,
+    /// because it would leave out every routed plan's content without a word. The failure is not cached.
     /// </summary>
     internal static async Task<bool> HasRoutedPlanContentAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -1159,8 +1137,7 @@ public static class DimensionTableExporter
 /// <summary>
 /// The plan-fetch gate: fetch a plan's XML only when its accumulated executions reach <see
 /// cref="PlanFetchThreshold.MinExecutions"/> or its accumulated CPU reaches <see cref="PlanFetchThreshold.MinCpuUs"/>.
-/// Keys below the threshold wait in the state store's `plan_fetch_pending` table, and are fetched in a later hour once
-/// they cross it.
+/// Keys below the threshold wait in the state store's `plan_fetch_pending` table.
 /// </summary>
 internal static class PlanFetchGate
 {
@@ -1184,10 +1161,9 @@ internal static class PlanFetchGate
 }
 
 /// <summary>
-/// Holds the set of dimension keys each export actually wrote to Parquet for this run, keyed
-/// by store, so <see cref="ExportRunner"/> can pass them to <see cref="StateStore.RecordExportedKeys"/>
-/// only after the whole run (and, when --upload is given, the upload) has succeeded. A static
-/// per-store dictionary is safe here because the exporter process runs one export at a time.
+/// Holds the dimension keys each export wrote to Parquet this run, keyed by store, so <see cref="ExportRunner"/> can pass them
+/// to <see cref="StateStore.RecordExportedKeys"/> only after the whole run (and the upload, with --upload) has succeeded. The
+/// static dictionary is safe because the exporter process runs one export at a time.
 /// </summary>
 public static class PendingKeyRecorder
 {

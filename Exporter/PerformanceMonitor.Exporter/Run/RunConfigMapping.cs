@@ -12,13 +12,10 @@ public static class RunConfigMapping
     /// <summary>
     /// The settings for <paramref name="config"/>, loaded from <paramref name="configPath"/>. Throws a
     /// <see cref="ConfigException"/> (exit 2) for a config the scheduler cannot run yet.
-    /// <para>The child call. When the config says only what today's `export` flags can say (a dpapi_file password, the
-    /// default host, port and database, and any application_name), the child is the flags-only
-    /// `export ...` call, with the application name always, and the login pair only when the login is not the default
-    /// darling one. Otherwise the child is `export --config F ...`: the config then carries the login, the host and the
-    /// application name, and the per-call flags are the same. A destination the `--upload` value cannot express (an S3 endpoint,
-    /// path style, checksum or credentials, or Azure Blob) also makes the child `export --config F`, with `--upload-destination`
-    /// in place of `--upload`, so the child reads the destination from the same file.</para>
+    /// <para>The child is the flags-only `export ...` call when the config says only what the flags can say (a dpapi_file
+    /// password, the default host, port and database, any application_name). The login pair is added only for a non-default
+    /// login. Otherwise, or when the destination cannot be an `--upload` value (S3 endpoint, path style, checksum or credentials,
+    /// Azure Blob), the child is `export --config F ...` and reads those from the file.</para>
     /// </summary>
     public static RunSettings ToRunSettings(ExporterConfig config, string configPath)
     {
@@ -126,11 +123,10 @@ public static class RunConfigMapping
     }
 
     /// <summary>
-    /// How the child uploads to `destination`. An s3 destination with only a bucket, a prefix and a region is the child's
-    /// `--upload s3://bucket[/prefix]` with the destination's region as `--aws-region`, or none when unset (the AWS SDK then
-    /// resolves it from its own chain). local is the folder (joined with its prefix) as `--upload`. No destination is the
-    /// default, the local folder next to paths.out. Every other form (an S3 endpoint, path style, checksum or credentials, and
-    /// azure_blob) is FromConfig: the child reads the destination from the config file. hive_store_folder is refused.
+    /// How the child uploads to `destination`. A bare s3 bucket, prefix and region is `--upload s3://bucket[/prefix]` with
+    /// `--aws-region` (none when unset, so the AWS SDK resolves it). local is the folder joined with its prefix. No destination
+    /// is the local folder next to paths.out. Every other form is FromConfig: the child reads the config file.
+    /// hive_store_folder is refused.
     /// </summary>
     internal static (string? Upload, string? Region, bool FromConfig) UploadFor(ExporterConfig config)
     {
@@ -174,9 +170,8 @@ public static class RunConfigMapping
         local.Prefix.Length == 0 ? local.Path : Path.Combine(local.Path, local.Prefix.Replace('/', Path.DirectorySeparatorChar));
 
     /// <summary>
-    /// The local folder `run` uploads to, with the config key that names it: the destination's path (joined with its
-    /// prefix), or the default `landing` folder next to paths.out when there is no destination. Null for every other
-    /// destination, which has no folder to check.
+    /// The local folder `run` uploads to, with the config key that names it: the destination's path joined with its prefix,
+    /// or the default `landing` folder next to paths.out. Null for every other destination.
     /// </summary>
     public static (string Root, string Key)? LocalUploadRoot(ExporterConfig config)
     {

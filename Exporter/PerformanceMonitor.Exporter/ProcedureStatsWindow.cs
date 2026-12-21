@@ -6,15 +6,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// loads one export window's `collect.procedure_stats` rows into an on-disk DuckDB temp file, ONE store read
-/// shared by `procedure_stats_hourly`, the procedure plan keys and the oversized-plan count, replacing the three
-/// separate store-side passes that used to read `collect.procedure_stats` three times per window (<see
-/// cref="SqlBuilder.ProcedureStatsHourlySql"/>, <see cref="SqlBuilder.ProcedurePlanKeySql"/>, <see
-/// cref="SqlBuilder.ProcedurePlanOversizedCountSql"/> -- all three stay in <see cref="SqlBuilder"/> only as test
-/// oracles). Mirrors <see cref="QueryStatsWindow"/>: a plain projection, streamed into DuckDB via the
-/// appender, with every GROUP BY/min/max derived from the cached table afterward. The projection never carries
-/// `query_plan_xml`/`query_plan_xml_bytes` content itself: only needs their nullness, and `IS NULL`
-/// on a TOASTed column checks the null bitmap without detoasting, so the two booleans read no TOAST.
+/// Loads one export window's `collect.procedure_stats` rows into an on-disk DuckDB temp file: ONE store read shared by
+/// `procedure_stats_hourly`, the procedure plan keys and the oversized-plan count. <see cref="SqlBuilder.ProcedureStatsHourlySql"/>,
+/// <see cref="SqlBuilder.ProcedurePlanKeySql"/> and <see cref="SqlBuilder.ProcedurePlanOversizedCountSql"/> stay in
+/// <see cref="SqlBuilder"/> only as test oracles. Mirrors <see cref="QueryStatsWindow"/>: a plain projection streamed through
+/// the appender, with every GROUP BY/min/max derived afterward. The projection carries only the nullness of
+/// `query_plan_xml`/`query_plan_xml_bytes`, and `IS NULL` on a TOASTed column checks the null bitmap without detoasting.
 /// </summary>
 public static class ProcedureStatsWindow
 {
@@ -84,17 +81,11 @@ public static class ProcedureStatsWindow
     internal static string DuckDbTypeFor(string column) => RawColumnTypes[column];
 
     /// <summary>
-    /// Opens a fresh on-disk DuckDB file and streams the raw window from the store into a
-    /// `procedure_stats_raw` table. Unlike <see cref="QueryStoreWindow"/>/<see
-    /// cref="QueryStatsWindow"/>, this window runs no <see
-    /// cref="QueryStoreWindow.AssertCCollationAsync"/> check: every downstream DuckDB query
-    /// over `procedure_stats_raw` (the hourly rollup, the procedure plan keys, the
-    /// oversized-plan count) either aggregates numeric/timestamp columns or GROUP BYs text
-    /// columns by plain equality -- no `min()`/`max()`/sort over text, which is the only case
-    /// where PostgreSQL's collation-dependent text order could disagree with DuckDB's byte
-    /// order. `query_plan_digest` is a BLOB key, not text, so the C-collation trap the Query
-    /// Store queries guard against does not apply here. Caller owns and must delete the
-    /// returned temp file path.
+    /// Opens a fresh on-disk DuckDB file and streams the raw window from the store into `procedure_stats_raw`. Unlike
+    /// <see cref="QueryStoreWindow"/>/<see cref="QueryStatsWindow"/> it runs no <see cref="QueryStoreWindow.AssertCCollationAsync"/>:
+    /// every downstream query aggregates numeric/timestamp columns or GROUPs BY text by plain equality, with no min/max/sort over
+    /// text, the only case where PostgreSQL's collation order could disagree with DuckDB's byte order. `query_plan_digest` is a
+    /// BLOB key. The caller owns and must delete the returned temp file.
     /// </summary>
     public static async Task<string> BuildRawWindowFileAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)

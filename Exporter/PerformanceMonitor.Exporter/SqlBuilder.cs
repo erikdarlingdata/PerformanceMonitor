@@ -10,10 +10,9 @@ public static class SqlBuilder
     public static string QuoteIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
 
     /// <summary>
-    /// The `@from` / `@to` parameters for a window read over `collection_time`. Store timestamp columns are
-    /// naive UTC `timestamp`, not `timestamptz`: a Kind=Utc DateTime makes Npgsql infer timestamptz and Postgres
-    /// silently shifts the value by the session's time zone, so the Kind must be Unspecified here to bind it as
-    /// a plain timestamp. The bounds are passed through exactly (minute precision for a sub-hour window).
+    /// The `@from` / `@to` parameters for a window read over `collection_time`. Store timestamp columns are naive UTC
+    /// `timestamp`. A Kind=Utc DateTime makes Npgsql infer timestamptz and Postgres shifts the value by the session time
+    /// zone, so the Kind is Unspecified here. The bounds pass through exactly.
     /// </summary>
     public static Npgsql.NpgsqlParameter[] WindowParameters(DateTime fromUtc, DateTime toUtc) =>
     [
@@ -22,9 +21,8 @@ public static class SqlBuilder
     ];
 
     /// <summary>
-    /// Builds the SELECT for a raw table: an explicit, ordinal-ordered column list (discovered
-    /// at runtime, minus server_id) filtered on the export window. Every raw table's time
-    /// column is collection_time.
+    /// The SELECT for a raw table: an explicit, ordinal-ordered column list (minus server_id) filtered on the export window.
+    /// Every raw table's time column is collection_time.
     /// </summary>
     public static string BuildRawSelect(string table, IReadOnlyList<string> columns)
     {
@@ -39,9 +37,8 @@ public static class SqlBuilder
     }
 
     /// <summary>
-    /// The information_schema query that discovers a raw table's exportable columns, in
-    /// ordinal order, with server_id excluded (server_id is local to one store and must
-    /// never leave it).
+    /// The information_schema query that discovers a raw table's exportable columns in ordinal order. server_id is excluded
+    /// because it is local to one store and must never leave it.
     /// </summary>
     public const string RawColumnDiscoverySql =
         "/* darling-export:raw.column_discovery */ SELECT column_name FROM information_schema.columns " +
@@ -49,29 +46,19 @@ public static class SqlBuilder
         "ORDER BY ordinal_position";
 
     /// <summary>
-    /// query_stats rolled up to the hour. Excludes rows where sample_interval_seconds = 0:
-    /// the collector writes that when it could not compute a real delta (first sighting of
-    /// the counter, a counter reset, or a collection gap), and the delta columns are 0 in
-    /// that case, so summing them in would silently understate the hour.
+    /// query_stats rolled up to the hour. Rows with sample_interval_seconds = 0 are excluded: the collector writes that when it
+    /// could not compute a delta (first sighting, counter reset, collection gap), and the delta columns are 0 then.
     ///
-    /// Beyond the grain's sums and per-sample min/max, every row also carries the plan's DMV attributes as of the LAST
-    /// counted sample of the hour ("counted" means a sample the sums cover, so not an interval-0 one). ALL of them come from
-    /// ONE source row: several rows share a collection_time inside one group (the collector keys a row by sql_handle, statement
-    /// offsets and plan_handle, none of which is in the grain), so the row is picked by a total order, `collection_time`, then
-    /// `plan_handle`, `sql_handle`, `statement_start_offset`, `statement_end_offset`, a NULL sorting before any value. Here that
-    /// is `array_agg(c ORDER BY ...)[1]` per column; in DuckDB one `arg_max` over a struct of every attribute, because a
-    /// per-column `arg_max` would break the tie column by column (and skips a NULL attribute, which a NULL in the last
-    /// sample must not do). The attributes are `creation_time`, `plan_generation_num`, `sql_handle`, `plan_handle`, the statement offsets, the lifetime
-    /// totals and the per-execution `min_*`/`max_*` pairs, under the store's own column names. Those `min_*`/`max_*` are NOT
-    /// `worker_time_min`/`worker_time_max` above, which are the smallest and largest per-sample DELTA: they are DMV lifetime
-    /// values, since the plan was cached (`creation_time` says when that lifetime began), as of the hour's last sample.
-    /// They are attributes, not part of the grain, so the row count per hour is the same with or without them. The
-    /// handles are the hex text the store holds, exported as is so they compare equal to the same column elsewhere.
+    /// Every row also carries the plan's DMV attributes as of the LAST counted sample of the hour (not an interval-0 one), ALL
+    /// from ONE source row. Several rows share a collection_time in a group (the collector keys a row by sql_handle,
+    /// statement offsets and plan_handle), so the row is picked by a total order: `collection_time`, `plan_handle`, `sql_handle`,
+    /// `statement_start_offset`, `statement_end_offset`, NULL first. Here that is `array_agg(c ORDER BY ...)[1]` per column. In
+    /// DuckDB it is one `arg_max` over a struct, because a per-column `arg_max` breaks ties column by column and skips a NULL.
+    /// The `min_*`/`max_*` attributes are NOT `worker_time_min`/`worker_time_max` (per-sample deltas). They are DMV lifetime
+    /// values since the plan was cached (`creation_time`). The handles are exported as the store's hex text.
     ///
-    /// kept only as a test oracle. No code path passes this to an NpgsqlCommand any more --
-    /// <see cref="QueryStatsHourlyDuckDbSql"/> computes the identical rollup in DuckDB, over
-    /// the single query_stats read shared with plan_shape/query_text (<see
-    /// cref="QueryStatsWindowCache"/>).
+    /// Kept only as a test oracle: <see cref="QueryStatsHourlyDuckDbSql"/> computes the same rollup in DuckDB over the shared
+    /// query_stats read (<see cref="QueryStatsWindowCache"/>).
     /// </summary>
     public const string QueryStatsHourlySql = """
         /* darling-export:query_stats_hourly */
@@ -127,13 +114,10 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// the single store read shared by `query_stats_hourly`, `plan_shape` (origin
-    /// query_stats) and `query_text` (origin query_stats) -- a plain projection of
-    /// `collect.query_stats` over the export window, with no GROUP BY, sort or key derivation
-    /// on the store side. Every rollup and key below runs against the DuckDB-side
-    /// `query_stats_raw` table this loads (see <see cref="QueryStatsWindow"/>,
-    /// <see cref="QueryStatsWindowCache"/>), replacing three separate store reads with one.
-    /// <see cref="QueryStatsHourlySql"/> stays as the store-side form of the hourly rollup.
+    /// The single store read shared by `query_stats_hourly`, `plan_shape` (origin query_stats) and `query_text` (origin
+    /// query_stats): a plain projection of `collect.query_stats` over the export window, with no GROUP BY, sort or key
+    /// derivation. Every rollup and key runs in DuckDB against the `query_stats_raw` table it loads (see
+    /// <see cref="QueryStatsWindow"/>, <see cref="QueryStatsWindowCache"/>).
     /// </summary>
     public const string QueryStatsWindowSql = """
         /* darling-export:query_stats.window */
@@ -156,12 +140,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// <see cref="QueryStatsHourlySql"/>'s rollup, run in DuckDB over the already-loaded `query_stats_raw` table
-    /// instead of a second read of `collect.query_stats`. The window predicate is already applied by the raw read, so
-    /// this only re-applies the hourly query's own `sample_interval_seconds IS DISTINCT FROM 0` filter.
-    /// `sum(...)::bigint` in Postgres becomes `CAST(sum(...) AS BIGINT)` in DuckDB: both are exact integer sums (every
-    /// delta column here is bigint -- verified against the Darling PgMigrations/GoldenCollectorSchema DDL), and both
-    /// casts raise on overflow rather than silently wrapping.
+    /// <see cref="QueryStatsHourlySql"/>'s rollup, run in DuckDB over the loaded `query_stats_raw` table. The raw read already
+    /// applied the window predicate, so this re-applies only the `sample_interval_seconds IS DISTINCT FROM 0` filter.
+    /// `CAST(sum(...) AS BIGINT)` is an exact integer sum over bigint deltas and raises on overflow rather than wrapping.
     /// </summary>
     public const string QueryStatsHourlyDuckDbSql = """
         SELECT * EXCLUDE (last_row), last_row.*
@@ -183,9 +164,8 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// procedure_stats rolled up to the hour. procedure_stats has no rows column and no
-    /// plan-hash column in the raw table, so this rollup does not have them either. Same
-    /// sample_interval_seconds = 0 exclusion rule as query_stats, and for the same reason.
+    /// procedure_stats rolled up to the hour. The raw table has no rows column and no plan-hash column, so the rollup has
+    /// neither. The sample_interval_seconds = 0 exclusion is the same as query_stats.
     /// </summary>
     public const string ProcedureStatsHourlySql = """
         /* darling-export:procedure_stats_hourly */
@@ -228,15 +208,11 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// the single store read shared by `procedure_stats_hourly`, the procedure plan keys and the oversized-plan
-    /// count -- a plain projection of `collect.procedure_stats` over the export window, with no GROUP BY, sort or key
-    /// derivation on the store side. `(query_plan_xml IS NULL) AS plan_xml_is_null` and `(query_plan_xml_bytes IS NOT
-    /// NULL) AS has_plan_xml_bytes` never read the XML content itself -- `IS NULL` on a TOASTed column checks the null
-    /// bitmap and does not detoast. Every rollup, key and count below runs against the DuckDB-side
-    /// `procedure_stats_raw` table this loads (see <see cref="ProcedureStatsWindow"/>, <see
-    /// cref="ProcedureStatsWindowCache"/>), replacing three separate store reads (<see
-    /// cref="ProcedureStatsHourlySql"/>, <see cref="ProcedurePlanKeySql"/>, <see
-    /// cref="ProcedurePlanOversizedCountSql"/>) with one.
+    /// The single store read shared by `procedure_stats_hourly`, the procedure plan keys and the oversized-plan count: a plain
+    /// projection of `collect.procedure_stats` over the export window, with no GROUP BY, sort or key derivation. The
+    /// `(query_plan_xml IS NULL)` and `(query_plan_xml_bytes IS NOT NULL)` booleans never read the XML content: `IS NULL` on a
+    /// TOASTed column checks the null bitmap and does not detoast. Every rollup, key and count runs in DuckDB against the
+    /// `procedure_stats_raw` table it loads (see <see cref="ProcedureStatsWindow"/>, <see cref="ProcedureStatsWindowCache"/>).
     /// </summary>
     public const string ProcedureStatsWindowSql = """
         /* darling-export:procedure_stats.window */
@@ -257,12 +233,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// <see cref="ProcedureStatsHourlySql"/>'s rollup, run in DuckDB over the already-loaded `procedure_stats_raw`
-    /// table instead of a second read of `collect.procedure_stats`. The window predicate is already applied by the raw
-    /// read, so this only re-applies the hourly query's own `sample_interval_seconds IS DISTINCT FROM 0` filter.
-    /// `sum(...)::bigint` in Postgres becomes `CAST(sum(...) AS BIGINT)` in DuckDB: every delta column here is bigint
-    /// (verified against <c>ProcedureStatsCollector.cs</c>'s column definitions), and both casts raise on overflow
-    /// rather than silently wrapping.
+    /// <see cref="ProcedureStatsHourlySql"/>'s rollup, run in DuckDB over the loaded `procedure_stats_raw` table. The raw read
+    /// already applied the window predicate, so this re-applies only the `sample_interval_seconds IS DISTINCT FROM 0` filter.
+    /// `CAST(sum(...) AS BIGINT)` is an exact integer sum over bigint deltas and raises on overflow rather than wrapping.
     /// </summary>
     public const string ProcedureStatsHourlyDuckDbSql = """
         SELECT * EXCLUDE (last_row), last_row.*
@@ -284,16 +257,13 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// <see cref="ProcedurePlanKeySql"/>'s key, run in DuckDB over `procedure_stats_raw` instead of a second read
-    /// of `collect.procedure_stats`. Same grouping as the store-side query -- one row per distinct (server, database,
-    /// schema, object, type, digest) tuple, with first/last collection_time -- so <see cref="ProcedurePlanExporter"/>
-    /// still groups these into (object, shape) keys downstream exactly as it does today. `query_plan_digest` is a
-    /// plain GROUP BY column here (not aggregated), so no BLOB min()/collation concern applies to this query; ORDER BY
-    /// the key columns makes the output order deterministic for the caller's first-in-order-wins reads of the object
-    /// type, Q6). Procedure plan reuse: each row also carries the plan identity (`plan_handle`, `cached_time`) of one
-    /// raw row of that (object, digest) group. When a digest was seen under several identities in the window, the row
-    /// with the latest collection_time wins, then the smallest plan_handle (NULLs last), then the latest cached_time,
-    /// so the pick is deterministic. `plan_handle` is the text form Darling stores (`0x...`), not a binary value.
+    /// <see cref="ProcedurePlanKeySql"/>'s key, run in DuckDB over `procedure_stats_raw`: one row per distinct (server, database,
+    /// schema, object, type, digest) tuple with first/last collection_time, which <see cref="ProcedurePlanExporter"/> groups into
+    /// (object, shape) keys. `query_plan_digest` is a plain GROUP BY column, so no BLOB min() or collation concern applies.
+    /// ORDER BY the key columns keeps the output order deterministic for the caller's first-in-order-wins read of the object type.
+    /// Each row also carries the plan identity (`plan_handle`, `cached_time`) of one raw row of its (object, digest) group: the
+    /// latest collection_time, then the smallest plan_handle (NULLs last), then the latest cached_time. `plan_handle` is the
+    /// text form the store holds (`0x...`).
     /// </summary>
     public const string ProcedurePlanKeyDuckDbSql = """
         SELECT server_name, database_name, schema_name, object_name, object_type, query_plan_digest,
@@ -314,10 +284,8 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// <see cref="ProcedurePlanOversizedCountSql"/>'s count, run in DuckDB over
-    /// `procedure_stats_raw` instead of a second read of `collect.procedure_stats`.
-    /// `plan_xml_is_null` and `has_plan_xml_bytes` are the two booleans <see
-    /// cref="ProcedureStatsWindowSql"/> projects in place of the XML content itself.
+    /// <see cref="ProcedurePlanOversizedCountSql"/>'s count, run in DuckDB over `procedure_stats_raw`. `plan_xml_is_null` and
+    /// `has_plan_xml_bytes` are the booleans <see cref="ProcedureStatsWindowSql"/> projects in place of the XML.
     /// </summary>
     public const string ProcedurePlanOversizedCountDuckDbSql = """
         SELECT count(*)
@@ -326,19 +294,14 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// The window's distinct (server_name, query_plan_hash) keys, with a deterministic example digest per key (min(),
-    /// not sorted output) and the first/last collection_time seen for that key. Rows with a NULL plan hash or a NULL
-    /// plan digest are excluded: they have no plan to attach. Keyed by plan hash rather than digest because showplan
-    /// XML differs on every compile, so digests barely repeat within a plan hash (one day on one store had 302,106
-    /// distinct plan digests but only 4,247 distinct plan hashes). Runs in DuckDB over `query_stats_raw`, the one
-    /// <see cref="QueryStatsWindowSql"/> read shared with query_stats_hourly and query_text, so the store sees no
-    /// GROUP BY. `min(query_plan_digest)` over BLOB compares as unsigned bytes. ORDER BY the key columns makes the
-    /// output order deterministic for the caller's first-row-wins merge, same as the Query Store key queries.
-    /// Plan-fetch gate: the last two columns are this window's totals for the key, `executions` =
-    /// sum(delta_execution_count) and `cpu_us` = sum(delta_worker_time) (worker time is in microseconds). The delta
-    /// columns are the exporter's own per-sample deltas, 0 when the collector could not compute a real one, so a
-    /// plan's first-ever sample adds nothing (a conservative undercount: it can only delay a plan's fetch by one
-    /// sample).
+    /// The window's distinct (server_name, query_plan_hash) keys, with a deterministic example digest per key (min(), not sorted
+    /// output) and the first/last collection_time seen. Rows with a NULL plan hash or NULL plan digest have no plan to attach and
+    /// are excluded. Keyed by plan hash because showplan XML differs on every compile, so digests barely repeat within a plan hash.
+    /// Runs in DuckDB over `query_stats_raw`, the <see cref="QueryStatsWindowSql"/> read shared with query_stats_hourly and
+    /// query_text. `min(query_plan_digest)` over BLOB compares as unsigned bytes. ORDER BY the key columns keeps the output order
+    /// deterministic for the caller's first-row-wins merge. Plan-fetch gate: `executions` = sum(delta_execution_count) and
+    /// `cpu_us` = sum(delta_worker_time), in microseconds. The deltas are 0 when the collector could not compute one, so a plan's
+    /// first sample adds nothing, which can only delay its fetch by one sample.
     /// </summary>
     public const string PlanShapeKeyDuckDbSql = """
         SELECT server_name, query_plan_hash, min(collection_time) AS first_seen, max(collection_time) AS last_seen,
@@ -352,12 +315,11 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// The window's distinct (server_name, database_name, query_hash) keys, with a deterministic example text digest
-    /// per key and the first/last collection_time seen. Rows with a NULL query_text_digest are excluded. Runs in DuckDB
-    /// over `query_stats_raw`, the one <see cref="QueryStatsWindowSql"/> read shared with query_stats_hourly and
-    /// plan_shape. A store-side GROUP BY for this key used to spill about 1.5 GB of temp per call on a large store.
-    /// `min(query_text_digest)` over BLOB compares as unsigned bytes (see <see cref="PlanShapeKeyDuckDbSql"/>). ORDER
-    /// BY the key columns makes the output order deterministic for the caller's first-row-wins merge.
+    /// The window's distinct (server_name, database_name, query_hash) keys, with a deterministic example text digest per key
+    /// and the first/last collection_time seen. Rows with a NULL query_text_digest are excluded. Runs in DuckDB over
+    /// `query_stats_raw` (<see cref="QueryStatsWindowSql"/>) because a store-side GROUP BY for this key spills a large amount of
+    /// temp. `min(query_text_digest)` over BLOB compares as unsigned bytes (see <see cref="PlanShapeKeyDuckDbSql"/>). ORDER BY
+    /// the key columns keeps the output order deterministic for the caller's first-row-wins merge.
     /// </summary>
     public const string QueryTextKeyDuckDbSql = """
         SELECT server_name, database_name, query_hash, min(collection_time) AS first_seen, max(collection_time) AS last_seen,
@@ -369,15 +331,12 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// Query Store's distinct (server_id, server_name, database_name, query_plan_hash) plan
-    /// keys for the window, widened by 2 hours past --to on collection_time the same way
-    /// <see cref="QueryStoreStatsRawSql"/> is (a late snapshot of an interval that started
-    /// just before --to can still carry a key the window needs), and filtered on
-    /// interval_start_time_utc for the true window boundary. One key per (server_name,
-    /// query_plan_hash): example_database_name/example_plan_id are the smallest
-    /// (database_name, plan_id) pair for that key, used to resolve one example plan through
-    /// query_store_plan_map. server_id is kept so the caller can look up plan_map by
-    /// (server_id, database_name, plan_id); it never reaches the output file.
+    /// Query Store's distinct (server_id, server_name, database_name, query_plan_hash) plan keys for the window. The
+    /// collection_time bound is widened 2 hours past --to like <see cref="QueryStoreStatsRawSql"/> (a late snapshot of an
+    /// interval that started just before --to can carry a key the window needs), and interval_start_time_utc gives the true
+    /// boundary. example_database_name/example_plan_id are the smallest (database_name, plan_id) pair for the key, and
+    /// resolve one example plan through query_store_plan_map. server_id is kept for the plan_map lookup and never reaches the
+    /// output file.
     /// </summary>
     public const string QueryStorePlanShapeKeySql = """
         /* darling-export:query_store_plan_shape.key */
@@ -392,21 +351,17 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// the plan-key query, run in DuckDB over the already-loaded <c>query_store_raw</c> table (the rows of <see
-    /// cref="QueryStoreStatsRawSql"/>, before dedup) instead of a second read of <c>collect.query_store_stats</c> on
-    /// the store. The window predicate is already applied by the raw read, so this only re-applies the key queries'
-    /// own NOT NULL filter. `first(... ORDER BY database_name ASC NULLS LAST, plan_id ASC NULLS LAST)` reproduces
-    /// PostgreSQL's `(array_agg(x ORDER BY database_name, plan_id))[1]` exactly (both default to NULLS LAST; DuckDB's
-    /// `first()` returns the first value including NULL). Because production's collation is libc 'C' (verified: both
-    /// stores' `datcollate = 'C'`, no column collation on `database_name`), PostgreSQL text order equals DuckDB byte
-    /// order here -- no collation-rank join is needed (see AssertCCollationAsync, which is a hard precondition of this
-    /// query ever running). ORDER BY the key columns makes the output order deterministic for the caller's
-    /// first-row-wins merge. Plan-fetch gate: the last two columns are this window's totals for the key. The collector
-    /// re-fetches each interval 1-3 times as counters grow, so only the latest snapshot per interval is complete; `rn
-    /// = 1` marks it with the same partition as <see cref="BuildQueryStoreDedupSql"/>, and the totals sum over those
-    /// rows only: `executions` = sum(execution_count), `cpu_us` = sum(avg_cpu_time_us * execution_count). The product
-    /// is summed as HUGEINT and clamped to the BIGINT range, so a pathological row cannot overflow. The other columns
-    /// still aggregate over every snapshot, as before.
+    /// The plan-key query, run in DuckDB over the loaded <c>query_store_raw</c> table (the rows of <see
+    /// cref="QueryStoreStatsRawSql"/>, before dedup). The raw read already applied the window predicate, so this re-applies only
+    /// the key queries' NOT NULL filter. `first(... ORDER BY database_name ASC NULLS LAST, plan_id ASC NULLS LAST)` reproduces
+    /// PostgreSQL's `(array_agg(x ORDER BY database_name, plan_id))[1]` (both default to NULLS LAST, and DuckDB's `first()` returns the first value including NULL).
+    /// The store's collation is libc 'C', so PostgreSQL text order equals DuckDB byte order and no collation-rank join is needed.
+    /// AssertCCollationAsync is a hard precondition of this query. ORDER BY the key columns keeps the output order deterministic
+    /// for the caller's first-row-wins merge. Plan-fetch gate: the collector re-fetches each interval 1-3 times as counters
+    /// grow, so only the latest snapshot per interval is complete. `rn = 1` marks it, with the same partition as
+    /// <see cref="BuildQueryStoreDedupSql"/>, and `executions` = sum(execution_count) and `cpu_us` = sum(avg_cpu_time_us *
+    /// execution_count) sum over those rows only. The product is summed as HUGEINT and clamped to BIGINT. The other columns
+    /// aggregate over every snapshot.
     /// </summary>
     public const string QueryStorePlanShapeKeyDuckDbSql = """
         SELECT server_id, server_name, query_plan_hash,
@@ -431,10 +386,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// Query Store's distinct (server_name, database_name, query_hash) text keys for the
-    /// window, same window rule as <see cref="QueryStorePlanShapeKeySql"/>. One key per
-    /// (server_name, database_name, query_hash); example_query_id is the smallest query_id
-    /// for that key, used to resolve one example text through query_store_text.
+    /// Query Store's distinct (server_name, database_name, query_hash) text keys for the window, with the same window rule as
+    /// <see cref="QueryStorePlanShapeKeySql"/>. example_query_id is the smallest query_id for the key, and resolves one
+    /// example text through query_store_text.
     /// </summary>
     public const string QueryStoreTextKeySql = """
         /* darling-export:query_store_text.key */
@@ -448,11 +402,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// the text-key query, run in DuckDB over <c>query_store_raw</c> (see <see
-    /// cref="QueryStorePlanShapeKeyDuckDbSql"/> for why this reproduces
-    /// <see cref="QueryStoreTextKeySql"/> exactly). `(array_agg(query_id ORDER BY
-    /// query_id))[1]` equals `min(query_id)` under NULLS LAST: both pick the smallest
-    /// non-NULL id, or NULL only when every id in the group is NULL.
+    /// The text-key query, run in DuckDB over <c>query_store_raw</c> (see <see cref="QueryStorePlanShapeKeyDuckDbSql"/>).
+    /// `(array_agg(query_id ORDER BY query_id))[1]` equals `min(query_id)` under NULLS LAST: the smallest non-NULL id, or NULL
+    /// only when every id in the group is NULL.
     /// </summary>
     public const string QueryStoreTextKeyDuckDbSql = """
         SELECT server_id, server_name, database_name, query_hash,
@@ -465,10 +417,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// The window's distinct (server_name, database_name, schema_name, object_name, object_type, query_plan_digest)
-    /// keys from procedure_stats, with first/last collection_time. Rows with a NULL digest are excluded: they
-    /// have no plan to attach (a size-cap row, or a pre-digest row). Inline query_plan_xml rows are ignored here:
-    /// on both live stores every current row resolves through query_plan_digest, none carry inline XML.
+    /// The window's distinct (server_name, database_name, schema_name, object_name, object_type, query_plan_digest) keys from
+    /// procedure_stats, with first/last collection_time. Rows with a NULL digest have no plan to attach and are excluded.
+    /// Inline query_plan_xml rows are ignored: every current row resolves through query_plan_digest.
     /// </summary>
     public const string ProcedurePlanKeySql = """
         /* darling-export:procedure_plan.key */
@@ -492,10 +443,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// The collation guard: before the Query Store keys are computed in DuckDB, assert that the store's default
-    /// collation is C/POSIX and that `collect.query_store_stats.database_name` carries no column-level override. If
-    /// either check fails, PostgreSQL text order may not equal DuckDB byte order, and the plan_shape/ query_text Query
-    /// Store key derivation below would silently pick the wrong example row.
+    /// The collation guard: before the Query Store keys are computed in DuckDB, assert that the store's default collation is
+    /// C/POSIX and that `collect.query_store_stats.database_name` has no column-level override. Otherwise PostgreSQL text order
+    /// may differ from DuckDB byte order and the key derivation would pick the wrong example row.
     /// </summary>
     public const string DatabaseCollationCheckSql = """
         /* darling-export:collation_check */
@@ -514,15 +464,12 @@ public static class SqlBuilder
         "/* darling-export:plan_shape.content */ SELECT digest, query_plan_xml, query_plan_gz FROM collect.query_plan_dim WHERE digest = ANY(@digests)";
 
     /// <summary>
-    /// True when the store holds plan content in the routed layout: <c>collect.plan_content</c> exists and the plan stamp table
+    /// True when the store holds plan content in the routed layout: <c>collect.plan_content</c> exists and
     /// <c>collect.query_plan_dim_seen</c> carries its <c>content_day</c> column. Run once per connection, it picks
-    /// <see cref="PlanDimRoutedBatchSql"/> over <see cref="PlanDimBatchSql"/>. The row has three columns: the layout answer, then
-    /// whether the current user can SELECT every column <see cref="PlanDimRoutedBatchSql"/> reads from <c>collect.query_plan_dim_seen</c>
-    /// (digest, content_day) and from <c>collect.plan_content</c> (digest, day, query_plan_xml, query_plan_gz). The routed read needs
-    /// those grants, so a routed store whose user lacks one is an error, never a reason to read the legacy table. The check is per column
-    /// (#11571): a table-level SELECT passes it and so do column grants on exactly those columns, but a login missing any one of them
-    /// fails, which <c>has_any_column_privilege</c> would not catch. The columns are looked up in pg_attribute by number, so a table that
-    /// lacks one of them (a store before the routed layout) answers false rather than raising an error.
+    /// <see cref="PlanDimRoutedBatchSql"/> over <see cref="PlanDimBatchSql"/>. The other columns say whether the current user can
+    /// SELECT every column the routed read needs, so a routed store whose user lacks a grant is an error, never a reason to read
+    /// the legacy table. The check is per column (#11571): <c>has_any_column_privilege</c> would pass a login missing one of them.
+    /// Columns are looked up in pg_attribute by number, so a table that lacks one answers false rather than raising.
     /// </summary>
     public const string PlanContentRoutedProbeSql = """
         /* darling-export:plan_shape.routed_probe */
@@ -541,14 +488,13 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// The routed twin of <see cref="PlanDimBatchSql"/>: one row per digest that has content, read where the digest's stamp routes it,
-    /// in one statement. A stamp with a <c>content_day</c> probes the one day partition of <c>collect.plan_content</c> that holds that day,
-    /// so a superseded copy of the digest in an older partition is never read, and a stamp with a NULL <c>content_day</c> (or a digest
-    /// with no stamp) reads its <c>collect.query_plan_dim</c> row. A digest whose content is gone returns no row, as
-    /// <see cref="PlanDimBatchSql"/> does, so the rows fetched are the rows found. The stamp join stays a <c>LEFT JOIN</c> (a digest with
-    /// no stamp still reads its <c>query_plan_dim</c> row) and the content probe is an inner <c>JOIN LATERAL</c>. The
-    /// Exporter does not reference the store project, so the form is written here after the one <c>PayloadDimensions.RoutedPlanContentLateral</c>
-    /// builds, with that read's <c>LEFT JOIN LATERAL</c> made inner.
+    /// The routed twin of <see cref="PlanDimBatchSql"/>: one row per digest that has content, read where the digest's stamp
+    /// routes it. A stamp with a <c>content_day</c> probes the one day partition of <c>collect.plan_content</c> that holds that
+    /// day, so a superseded copy in an older partition is never read. A stamp with a NULL <c>content_day</c> (or no stamp) reads
+    /// its <c>collect.query_plan_dim</c> row. A digest whose content is gone returns no row. The stamp join stays a
+    /// <c>LEFT JOIN</c> and the content probe is an inner <c>JOIN LATERAL</c>. The Exporter does not reference the store
+    /// project, so the form is written here after <c>PayloadDimensions.RoutedPlanContentLateral</c> with its LEFT JOIN LATERAL
+    /// made inner.
     /// </summary>
     public const string PlanDimRoutedBatchSql = """
         /* darling-export:plan_shape.content */
@@ -576,15 +522,11 @@ public static class SqlBuilder
         "/* darling-export:query_text.content */ SELECT digest, query_text FROM collect.query_text_dim WHERE digest = ANY(@digests)";
 
     /// <summary>
-    /// The raw Query Store window select, minus server_id/collection_id/query_text/
-    /// query_plan_text (excluded per the exporter's brief: query_text and query_plan_text are
-    /// always NULL in this table, content lives elsewhere, and collection_id/server_id are
-    /// local to one store). server_id IS kept, unlike the raw-table pattern, because the
-    /// caller needs it in DuckDB to look up plan_map/text rows by (server_id, database_name,
-    /// plan_id / query_id); it is dropped from the final Parquet output in the dedup step.
-    /// Filtered on both collection_time (widened by 2 hours past --to to catch a late final
-    /// snapshot) and interval_start_time_utc (the true window boundary: an interval belongs
-    /// to the window it STARTED in, not the window it happened to be collected in).
+    /// The raw Query Store window select, minus server_id/collection_id/query_text/query_plan_text (query_text and
+    /// query_plan_text are always NULL here, and collection_id/server_id are local to one store). server_id IS kept because
+    /// DuckDB needs it to look up plan_map/text rows by (server_id, database_name, plan_id / query_id), and the dedup step drops
+    /// it from the Parquet output. Filtered on collection_time (widened 2 hours past --to to catch a late final snapshot) and on
+    /// interval_start_time_utc, the true boundary: an interval belongs to the window it STARTED in.
     /// </summary>
     public const string QueryStoreStatsRawSql = """
         /* darling-export:query_store_stats.window */
@@ -609,15 +551,14 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// The Query Store window read from Darling's own deduplicated table (V145, `collect.query_store_interval_wide`:
-    /// one row per interval identity, the latest snapshot). Same columns in the same order and types as <see
-    /// cref="QueryStoreStatsRawSql"/> (`QueryStoreWindow.RawColumns`), except `server_name`, which the table does not
-    /// carry: it comes back NULL here and DuckDB fills it from <see cref="QueryStoreWideNamesSql"/>. Selected by
-    /// `first_execution_time`, the partition key, which lies in `[interval_start, interval_start + 1 h)` for every
-    /// interval; for whole-hour `@from`/`@to` that selects exactly the window's rows. No `interval_start_time_utc`
-    /// filter here: the loader validates it in DuckDB and falls back to the raw read when a row is outside the window.
-    /// Run by <see cref="QueryStoreWideReadSetupSql"/>'s transaction so the planner uses a bitmap heap scan. the
-    /// The planner then uses a bitmap heap scan.    /// </summary>
+    /// The Query Store window read from the deduplicated table `collect.query_store_interval_wide` (V145: one row per interval
+    /// identity, the latest snapshot). It has the columns of <see cref="QueryStoreStatsRawSql"/> (`QueryStoreWindow.RawColumns`)
+    /// except `server_name`, which the table does not carry: it is NULL here and DuckDB fills it from
+    /// <see cref="QueryStoreWideNamesSql"/>. Selected by the partition key `first_execution_time`, which lies in
+    /// `[interval_start, interval_start + 1 h)`, so whole-hour `@from`/`@to` select exactly the window's rows. There is no
+    /// `interval_start_time_utc` filter: the loader validates it in DuckDB and falls back to the raw read when a row is outside
+    /// the window. Run in <see cref="QueryStoreWideReadSetupSql"/>'s transaction so the planner uses a bitmap heap scan.
+    /// </summary>
     public const string QueryStoreStatsWideSql = """
         /* darling-export:query_store_stats.wide */
         SELECT server_id, CAST(NULL AS text) AS server_name, database_name, query_id, plan_id, execution_type_desc,
@@ -640,10 +581,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// First statement of the wide read's transaction (<see cref="QueryStoreStatsWideSql"/>): read-only, and no plain
-    /// index scan. Measured on a large store: the planner estimates 10-38k rows for an hour that holds
-    /// 200-380k and picks an index scan (one random page per row, 31 s); a bitmap heap scan reads the same rows in 1.7 s.
-    /// `SET LOCAL` ends with the transaction, so the session's other statements are unaffected.
+    /// First statement of the wide read's transaction (<see cref="QueryStoreStatsWideSql"/>): read-only, and no plain index scan.
+    /// The planner underestimates the rows of an hour and picks an index scan (one random page per row), which a bitmap heap
+    /// scan beats by a wide margin. `SET LOCAL` ends with the transaction.
     /// </summary>
     public const string QueryStoreWideReadSetupSql = """
         /* darling-export:query_store_stats.wide.setup */
@@ -679,9 +619,9 @@ public static class SqlBuilder
 
     /// <summary>
     /// `server_name` for the wide rows' servers. The wide table does not carry it, so it comes from the raw table, which the
-    /// export login can read: one index probe per server on `idx_query_store_stats_time (server_id, collection_time)`, within
-    /// the same collection_time bounds the raw read uses. This is the value the raw read returns. The monitored-server registry
-    /// is not read. A NULL name (no raw row in the bounds) makes the loader fall back to raw as `server_unmapped`.
+    /// export login can read: one index probe per server on `idx_query_store_stats_time (server_id, collection_time)` within the
+    /// raw read's collection_time bounds. The monitored-server registry is not read. A NULL name (no raw row in the bounds)
+    /// makes the loader fall back to raw as `server_unmapped`.
     /// </summary>
     public const string QueryStoreWideNamesSql = """
         /* darling-export:query_store_stats.wide.names */
@@ -699,15 +639,11 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// The DuckDB dedup query run against the raw window loaded by <see
-    /// cref="QueryStoreStatsRawSql"/>: the collector re-fetches each 60-minute Query Store
-    /// interval 1-3 times as counters grow, so only the snapshot with the greatest
-    /// collection_time per (server_name, database_name, query_id, plan_id,
-    /// runtime_stats_interval_id, execution_type_desc, replica_role) is complete.
-    /// snapshot_count records how many snapshots were collapsed into that row.
-    /// server_id is kept (needed for the plan_map/text lookups) but dropped by the caller
-    /// before writing the final Parquet output; collection_time itself is renamed to
-    /// last_collection_time in the output.
+    /// The DuckDB dedup query over the raw window loaded by <see cref="QueryStoreStatsRawSql"/>: the collector re-fetches each
+    /// 60-minute Query Store interval 1-3 times as counters grow, so only the snapshot with the greatest collection_time per
+    /// (server_name, database_name, query_id, plan_id, runtime_stats_interval_id, execution_type_desc, replica_role) is complete.
+    /// snapshot_count is how many snapshots collapsed into the row. The caller drops server_id before writing, and
+    /// collection_time is renamed last_collection_time.
     /// </summary>
     public static string BuildQueryStoreDedupSql(string rawTable) => $"""
         /* darling-export:query_store_stats.dedup */
@@ -732,9 +668,8 @@ public static class SqlBuilder
     private static string QuoteDuckIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
 
     /// <summary>
-    /// Looks up plan_map rows for a batch of (server_id, database_name, plan_id) triples, run
-    /// against the store in batches (sized by DimensionTableExporter) by binding three parallel arrays
-    /// and joining them with unnest.
+    /// Looks up plan_map rows for a batch of (server_id, database_name, plan_id) triples by binding three parallel arrays and
+    /// joining them with unnest. DimensionTableExporter sizes the batches.
     /// </summary>
     public const string QueryStorePlanMapBatchSql = """
         /* darling-export:query_store_plan_map.content */
@@ -757,10 +692,9 @@ public static class SqlBuilder
         """;
 
     /// <summary>
-    /// Batch primary-key fetch of the Postgres store's `pg_statement_text` dimension: probes `(server_id, queryid)` in
-    /// a `unnest(...)` join, the same shape as <see cref="QueryStoreTextBatchSql"/> above, and carries the tag so
-    /// pg_stat_statements deltas can name it. `server_id` is kept only so the caller can map back to `server_name` in
-    /// DuckDB (it never lands in the Parquet output).
+    /// Batch primary-key fetch of the Postgres store's `pg_statement_text` dimension: probes `(server_id, queryid)` in an
+    /// `unnest(...)` join like <see cref="QueryStoreTextBatchSql"/> and carries the tag so pg_stat_statements deltas can name it.
+    /// `server_id` is kept so the caller can map back to `server_name` in DuckDB and never lands in the Parquet output.
     /// </summary>
     public const string PgStatementTextBatchSql = """
         /* darling-export:opt.pg_statement_text */
@@ -793,11 +727,10 @@ public static class SqlBuilder
 
     /// <summary>
     /// The information_schema query that discovers an optional table's exportable columns: schema-aware (bound by
-    /// <c>@schema</c>/<c>@table</c>, unlike <see cref="RawColumnDiscoverySql"/>, which is hard-coded to collect), in
-    /// ordinal order, excluding server_id and collection_id (store-local ids that never leave the store), any identity
-    /// column, and any column whose default starts with <c>nextval(</c> (a store-local sequence). SQL
-    /// Server/PostgreSQL target-side ids such as query_id, plan_id and queryid are NOT excluded — they belong to the
-    /// monitored server, not the store, and stay in the projection.
+    /// <c>@schema</c>/<c>@table</c>, unlike <see cref="RawColumnDiscoverySql"/>), in ordinal order. It excludes server_id and
+    /// collection_id (store-local ids that never leave the store), identity columns, and columns whose default starts with
+    /// <c>nextval(</c> (a store-local sequence). Target-side ids such as query_id, plan_id and queryid stay: they belong to the
+    /// monitored server, not the store.
     /// </summary>
     public const string OptionalColumnDiscoverySql =
         "/* darling-export:opt.column_discovery */ SELECT column_name, data_type, udt_name FROM information_schema.columns " +
@@ -809,8 +742,8 @@ public static class SqlBuilder
 
     /// <summary>
     /// The discovery read for a table whose identity or serial columns are real keys (<see
-    /// cref="OptionalTable.KeepIdentityColumns"/>): the same read as <see cref="OptionalColumnDiscoverySql"/> without the
-    /// identity and serial filters. <c>server_id</c> and <c>collection_id</c> are still left out.
+    /// cref="OptionalTable.KeepIdentityColumns"/>): <see cref="OptionalColumnDiscoverySql"/> without the identity and serial
+    /// filters. <c>server_id</c> and <c>collection_id</c> are still left out.
     /// </summary>
     public const string OptionalColumnDiscoveryKeepingIdentitySql =
         "/* darling-export:opt.column_discovery */ SELECT column_name, data_type, udt_name FROM information_schema.columns " +
@@ -823,11 +756,10 @@ public static class SqlBuilder
         table.KeepIdentityColumns ? OptionalColumnDiscoveryKeepingIdentitySql : OptionalColumnDiscoverySql;
 
     /// <summary>
-    /// Builds the SELECT for an optional table: an explicit, ordinal-ordered column list (as discovered by <see
-    /// cref="OptionalColumnDiscoverySql"/>), tagged so pg_stat_statements deltas can name the table, against <c><see
-    /// cref="OptionalTable.Schema"/>.&lt;table&gt;</c>. A window table is filtered on its time column for the export
-    /// window; a snapshot table (kind <see cref="OptionalTableKind.Snapshot"/>, for example <c>servers</c>) carries no
-    /// WHERE at all — it is read whole. Never emits ORDER BY, GROUP BY or DISTINCT.
+    /// The SELECT for an optional table: an explicit, ordinal-ordered column list (from <see cref="OptionalColumnDiscoverySql"/>),
+    /// tagged so pg_stat_statements deltas can name the table, against <c><see cref="OptionalTable.Schema"/>.&lt;table&gt;</c>.
+    /// A window table is filtered on its time column. A snapshot table (<see cref="OptionalTableKind.Snapshot"/>, for example
+    /// <c>servers</c>) has no WHERE and is read whole. Never emits ORDER BY, GROUP BY or DISTINCT.
     /// </summary>
     public static string BuildOptionalSelect(OptionalTable table, IReadOnlyList<string> columns)
     {
@@ -835,12 +767,11 @@ public static class SqlBuilder
     }
 
     /// <summary>
-    /// Builds the SELECT for an optional table, applying a column policy as a store-side projection. <paramref
-    /// name="policy"/> null is byte-identical to the unchanged overload above. <c>Drop</c> leaves the column out of
-    /// the projection. <c>KeepWhen</c> wraps it in <c>CASE WHEN &lt;predicate&gt; THEN left("c", N) END AS "c"</c> (or
-    /// just the column, with no CASE, when there is no TruncateChars). <c>KeepOnly</c> restricts the projection to the
-    /// discovered columns intersected with the list, in discovery order -- a discovered column not on the list is
-    /// dropped, and a list column not discovered is ignored.
+    /// The SELECT for an optional table with a column policy applied as a store-side projection. A null
+    /// <paramref name="policy"/> gives the same SQL as the overload above. <c>Drop</c> leaves the column out. <c>KeepWhen</c>
+    /// wraps it in <c>CASE WHEN &lt;predicate&gt; THEN left("c", N) END AS "c"</c> (just the column when there is no
+    /// TruncateChars). <c>KeepOnly</c> keeps the discovered columns that are on the list, in discovery order, and ignores a list
+    /// column that was not discovered.
     /// </summary>
     public static string BuildOptionalSelect(OptionalTable table, IReadOnlyList<DiscoveredColumn> columns, TablePolicy? policy)
     {
