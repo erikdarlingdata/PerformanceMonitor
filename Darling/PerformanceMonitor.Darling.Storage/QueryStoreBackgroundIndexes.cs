@@ -17,27 +17,20 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The Query Store read indexes built in the background after the service is up rather than by a migration rung (#4605's BRIN,
-/// #4952's, #5507's, #5807's and #5957's btrees), and the machinery they share: the state read, the build-or-skip decision, the
-/// invalid-leftover drop, the build and the delayed start. It also builds the #6043 statement-text index: <c>collect.pg_statement_text</c>
-/// is a plain table, so a migration rung would build it with a write-blocking <c>CREATE INDEX</c>.
-/// <para>Migrations run in one transaction and block startup, and <c>CREATE INDEX CONCURRENTLY</c> cannot run inside a transaction
-/// (25001). An applied rung never changes, so each ensure is idempotent and runs on every start.</para>
-/// <para><see cref="RunDelayedAsync"/> waits <see cref="StartDelay"/> once, then ensures each index in <see cref="All"/> in order, each on
-/// its own connection and failure-isolated: a store's volume sits at its IOPS cap for about 15 minutes after an install or restart, and
-/// builds that each read a whole table must not stack on it or on each other. One attempt is made per start, and a failure or
-/// interrupted build is retried at the next start.</para>
-/// <para>An interrupted <c>CREATE INDEX CONCURRENTLY</c> leaves an INVALID index that <c>IF NOT EXISTS</c> would silently keep, so
-/// <see cref="EnsureAsync"/> reads validity first and drops an INVALID leftover before building. A build that fails (not one cut
-/// short by a service stop) also drops its own leftover at once under a short deadline, because an INVALID index is kept up by every
-/// insert and read by none (#11061). On a stop the drop is left to the next start, since <c>DROP INDEX CONCURRENTLY</c> waits on other
-/// transactions and would hold the stop up.</para>
-/// <para>Every index is built <c>CREATE INDEX CONCURRENTLY</c> (<see cref="IndexSpec.PlainCreateSql"/>). TimescaleDB refuses
-/// <c>CONCURRENTLY</c> on a hypertable, so a spec whose table is a hypertable is skipped with a warning. The per-chunk alternative
-/// (<c>timescaledb.transaction_per_chunk</c>) takes a ShareLock on each chunk and the collector's COPY into it waits behind it under a
-/// 10 s deadline. The Query Store backfill writes backdated rows into older chunks, so no chunk of the hypertable
-/// <c>collect.query_store_stats</c> is safe to lock and no spec targets it. The partial index for the legacy-row check is built on the
-/// start path instead (<c>PgTableTuning</c>).</para>
+/// Query Store read indexes built in the background after startup instead of by a migration rung, and the machinery they share.
+/// <c>CREATE INDEX CONCURRENTLY</c> cannot run inside a migration's transaction (25001), and a rung would block startup.
+/// <c>collect.pg_statement_text</c> (#6043) is a plain table, so a rung would build its index with a write-blocking build.
+/// <para><see cref="RunDelayedAsync"/> waits <see cref="StartDelay"/> once, then ensures each index in <see cref="All"/> in order,
+/// each on its own connection and failure-isolated: a store's volume sits at its IOPS cap for about 15 minutes after an install or
+/// restart, and whole-table builds must not stack on it. A failure or interrupted build is retried at the next start.</para>
+/// <para>An interrupted build leaves an INVALID index that <c>IF NOT EXISTS</c> would keep, so <see cref="EnsureAsync"/> reads
+/// validity first and drops a leftover. A failed build drops its own leftover at once under a short deadline, because an INVALID
+/// index is kept up by every insert and read by none (#11061). A service stop leaves the drop to the next start, since
+/// <c>DROP INDEX CONCURRENTLY</c> waits on other transactions and would hold the stop up.</para>
+/// <para>TimescaleDB refuses <c>CONCURRENTLY</c> on a hypertable, so such a spec is skipped with a warning.
+/// <c>timescaledb.transaction_per_chunk</c> is not an alternative: it ShareLocks each chunk and the collector's COPY waits behind it.
+/// The Query Store backfill writes into older chunks, so no spec targets the hypertable <c>collect.query_store_stats</c>.
+/// Its legacy-row partial index is built on the start path (<c>PgTableTuning</c>).</para>
 /// </summary>
 public static class QueryStoreBackgroundIndexes
 {
@@ -45,9 +38,8 @@ public static class QueryStoreBackgroundIndexes
     public static readonly TimeSpan StartDelay = TimeSpan.FromMinutes(20);
 
     /// <summary>
-    /// Command deadline for a build and a drop, in seconds. A build reads a whole heap (about 108 s at 25 GB for the BRIN, several
-    /// minutes at a full 10 days' retention). Two hours leaves headroom on a slow volume and still bounds a build stuck behind a long
-    /// transaction. Shutdown cancels it sooner.
+    /// Command deadline for a build and a drop, in seconds. A build reads a whole heap (about 108 s at 25 GB for the BRIN).
+    /// Two hours bounds a build stuck behind a long transaction. Shutdown cancels it sooner.
     /// </summary>
     public const int BuildTimeoutSeconds = 7200;
 
@@ -108,15 +100,8 @@ public static class QueryStoreBackgroundIndexes
     /// <param name="PlainDropSql">The drop of an INVALID leftover on a plain table.</param>
     /// <param name="MinimumServerVersionNum">The first <c>server_version_num</c> that may build it, 0 for any.</param>
     /// <param name="BelowMinimumReason">Why a server below the floor must not build it, for the log.</param>
-    /// <param name="IndexDefinition">
-    /// What follows <c>ON &lt;table&gt;</c> in the index's definition. The partitioned path (#5571) builds the parent <c>ON ONLY</c> and
-    /// each leaf's child from it. Empty for a spec never aimed at a partitioned table.
-    /// </param>
-    /// <param name="Swap">
-    /// Null for an index built under its own name. A spec that widens an existing index (#11356) carries the swap plan:
-    /// <see cref="PlainCreateSql"/> and <see cref="PlainDropSql"/> name the temporary index, and <see cref="EnsureSwappedAsync"/> runs the
-    /// build, the drop of the old index and the rename.
-    /// </param>
+    /// <param name="IndexDefinition">What follows <c>ON &lt;table&gt;</c> in the definition. The partitioned path (#5571) builds the parent <c>ON ONLY</c> and each leaf's child from it. Empty for a spec never aimed at a partitioned table.</param>
+    /// <param name="Swap">Null for an index built under its own name. A spec that widens an existing index (#11356) carries the swap plan, run by <see cref="EnsureSwappedAsync"/>.</param>
     public sealed record IndexSpec(
         string IndexName,
         string TableName,
@@ -128,9 +113,8 @@ public static class QueryStoreBackgroundIndexes
         IndexSwap? Swap = null);
 
     /// <summary>
-    /// How an index under <see cref="IndexSpec.IndexName"/> is replaced by a wider one with the same key (#11356). The name is the same
-    /// before and after, so a swap is finished by the index's definition: the index under the name is the finished one when it is valid,
-    /// unique, <c>NULLS NOT DISTINCT</c> and its <c>INCLUDE</c> list is <paramref name="IncludeColumns"/>, in order.
+    /// Replaces an index with a wider one of the same key (#11356). The name is unchanged, so the swap is finished when the index under
+    /// it is valid, unique, <c>NULLS NOT DISTINCT</c> and its <c>INCLUDE</c> list is <paramref name="IncludeColumns"/>, in order.
     /// </summary>
     /// <param name="TemporaryIndexName">The schema-qualified name the wider index is built under while the old one is in use.</param>
     /// <param name="DropOldSql">Drops the old index, <c>CONCURRENTLY</c> and <c>IF EXISTS</c> so a step that already ran is a no-op.</param>
@@ -143,16 +127,11 @@ public static class QueryStoreBackgroundIndexes
         IReadOnlyList<string> IncludeColumns);
 
     /// <summary>
-    /// A btree on <c>collect.query_store_interval_wide (server_id, first_execution_time)</c> (#4952), built <c>CONCURRENTLY</c> (the table
-    /// is a plain heap).
-    /// <para>The per-server table reads bound <c>first_execution_time</c> (#4861), but in the unique key it is the seventh column, behind
-    /// <c>database_name</c>, <c>runtime_stats_interval_id</c>, <c>plan_id</c>, <c>query_id</c> and <c>replica_role</c>, so the bound cannot
-    /// narrow the range and the scan tests it on every index entry the server has (4.3 s and 32,787 index blocks of a 7.7 s read at 24 h,
-    /// and 28 s at 168 h when the planner walked in index order with random heap fetches). The other index on the column does not lead with
-    /// <c>server_id</c>. This one does, so the bound becomes the range.</para>
-    /// <para>HOT: <c>first_execution_time</c> is part of the upsert's identity and <c>server_id</c> is its first key, so
-    /// <c>ON CONFLICT ... DO UPDATE</c> rewrites neither and an update stays heap-only (the regression class of #4250). The live tests pin
-    /// the catalog fact and a rolled-back update.</para>
+    /// A btree on <c>collect.query_store_interval_wide (server_id, first_execution_time)</c> (#4952), built <c>CONCURRENTLY</c>.
+    /// <para>In the unique key <c>first_execution_time</c> is the seventh column, so the per-server read's bound (#4861) cannot narrow
+    /// the range and the scan tests every index entry the server has (7.7 s at 24 h, 28 s at 168 h). This index leads with
+    /// <c>server_id</c>, so the bound becomes the range.</para>
+    /// <para>HOT: both columns are part of the upsert's identity, so an update stays heap-only (#4250). The live tests pin it.</para>
     /// </summary>
     public static readonly IndexSpec WideServerFirstExec = new(
         WideServerFirstExecIndexName,
@@ -165,15 +144,10 @@ public static class QueryStoreBackgroundIndexes
     /// <summary>
     /// A PARTIAL btree on <c>collect.query_store_interval_wide (server_id, first_execution_time) WHERE execution_type_desc &lt;&gt;
     /// 'Regular'</c> (#5506), built per partition by the partitioned path.
-    /// <para>The Query Store regressions read reports Aborted and Exception runs beside the Regular cost for the 7-day baseline and the
-    /// recent window (<see cref="QueryStoreRegressionBaseline.WideArmsSql"/>, its <c>nonregular_rows</c> arm). Those rows are a small
-    /// share of the table, and without this index the arm walks every row the server has in the window. The read's predicate is
-    /// <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/>, the index's own text, so the planner can match them.</para>
-    /// <para>No INCLUDE list, on purpose. The read also needs <c>execution_count</c>, <c>avg_cpu_time_us</c>, <c>avg_duration_us</c> and
-    /// <c>last_execution_time</c>, but the upsert's DO UPDATE rewrites every one of them, and a column in an index's key, INCLUDE list or
-    /// predicate makes every update of that row non-HOT (the #4250 class, which <c>QueryStoreIntervalWideBrinIndexLiveTests</c> censuses
-    /// over every spec in <see cref="All"/>). The few non-Regular rows the range finds are read from the heap. Until the index is built
-    /// the read still answers, more slowly, because the statement names no index.</para>
+    /// <para>The regressions read's <c>nonregular_rows</c> arm (<see cref="QueryStoreRegressionBaseline.WideArmsSql"/>) matches
+    /// <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/>, the index's own text, so the planner can use it.</para>
+    /// <para>No INCLUDE list: the upsert's DO UPDATE rewrites the columns the read needs, and a column in an index's key, INCLUDE list or
+    /// predicate makes every update non-HOT (#4250, censused by <c>QueryStoreIntervalWideBrinIndexLiveTests</c>).</para>
     /// </summary>
     public static readonly IndexSpec WideNonRegularFirstExec = new(
         WideNonRegularFirstExecIndexName,
@@ -186,29 +160,13 @@ public static class QueryStoreBackgroundIndexes
     /// <summary>
     /// A PARTIAL btree on <c>collect.query_store_interval_wide (server_id, first_execution_time) WHERE interval_start_time_utc IS
     /// NULL</c> (#9276), built per partition by the partitioned path, the twin of <see cref="WideNonRegularFirstExec"/>.
-    ///
-    /// <para><b>Why.</b> The Query Store top read (<c>DarlingDataReader.QueryStoreTopTableSplitSql</c>) places a window by the
-    /// interval's start, and bounds <c>first_execution_time</c> below so the <c>(server_id, first_execution_time)</c> btree
-    /// narrows the range before the heap. A row WITH an interval start has a first execution no earlier than that start (an hour
-    /// of slack), so its floor is one hour under the window. A row WITHOUT one (the legacy shape, or a catalog join miss) is
-    /// placed by <c>collection_time</c> and needs the 26 hour floor (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>),
-    /// and one floor for both arms was that 26 hours: about half the heap pages a first call read were rows the window then
-    /// dropped (3286 cold blocks at 24 h where an hour's floor reads 1611). With this index the NULL-start arm is one range over
-    /// the few rows that have no start, so the other arm can take the short floor.</para>
-    ///
-    /// <para><b>HOT.</b> PostgreSQL decides heap-only updates by whether an indexed column's VALUE changes (a column named in the
-    /// index predicate counts as indexed; an equal value, and NULL to NULL, counts as unchanged), not by whether the upsert's SET
-    /// list names the column. The upsert writes <c>interval_start_time_utc = EXCLUDED.interval_start_time_utc</c>, but an
-    /// interval's start does not change between fetches of the same interval: it changes only when a NULL left by a catalog join
-    /// miss is filled, which is rare. So every ordinary update stays HOT; the rare fill is one non-HOT update. The write is
-    /// unconditional, so a later fetch that carries a NULL start would also clear a start that was filled: that update is non-HOT too,
-    /// and the row moves back to the other arm, so reads stay correct. The one place the
-    /// HOT census in <c>QueryStoreIntervalWideBrinIndexLiveTests</c> exempts a predicate-only column is this pair.
-    /// <c>QueryStoreTopSplitLiveTests.TheUpsertsSetList_StaysHot_WhenTheIntervalStartIsUnchanged_AndNotWhenANullStartIsFilled</c>
-    /// proves an unchanged start is HOT and a filled NULL start is not; <c>QueryStoreBackgroundIndexesLiveTests</c> proves the
-    /// whole set list stays HOT with the start unchanged.</para>
-    ///
-    /// <para><b>Until it is built</b> the read keeps its single 26 hour floor and the statement it had before.</para>
+    /// <para>The top read (<c>DarlingDataReader.QueryStoreTopTableSplitSql</c>) places a row with an interval start by it and one
+    /// without by <c>collection_time</c>, which needs the 26 hour floor (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>).
+    /// With this index the NULL-start arm is one range over the few rows that have no start, so the other arm takes a one hour floor.</para>
+    /// <para>HOT: PostgreSQL decides heap-only updates by whether an indexed column's VALUE changes (a predicate column counts as
+    /// indexed). An interval's start changes only when a NULL left by a catalog join miss is filled, so ordinary updates stay HOT.
+    /// <c>QueryStoreIntervalWideBrinIndexLiveTests</c> exempts a predicate-only column for this pair, and
+    /// <c>QueryStoreTopSplitLiveTests.TheUpsertsSetList_StaysHot_WhenTheIntervalStartIsUnchanged_AndNotWhenANullStartIsFilled</c> pins it.</para>
     /// </summary>
     public static readonly IndexSpec WideNullStartFirstExec = new(
         WideNullStartFirstExecIndexName,
@@ -219,28 +177,13 @@ public static class QueryStoreBackgroundIndexes
         IndexDefinition: "(server_id, first_execution_time) WHERE interval_start_time_utc IS NULL");
 
     /// <summary>
-    /// A btree on <c>collect.query_store_interval_latest (server_id, first_execution_time)</c> (#5507), built
-    /// <c>CONCURRENTLY</c> (the table is a plain heap), the twin of <see cref="WideServerFirstExec"/>.
-    ///
-    /// <para><b>Why.</b> <c>PlanRegressionDaily</c>'s per-day build, the live half of the PLAN_REGRESSION fact, its
-    /// table route (<c>PlanRegressionTableSql</c>), the drill-down table twin and the read gate's floor all bound
-    /// <c>server_id</c> and <c>first_execution_time</c> on
-    /// this table. In <c>ux_query_store_interval_latest</c> <c>first_execution_time</c> is the last of seven columns,
-    /// behind five other key columns, three of them high-cardinality (<c>runtime_stats_interval_id</c>,
-    /// <c>plan_id</c>, <c>query_id</c>; <c>database_name</c> and <c>replica_role</c> are not), so the bound cannot
-    /// narrow the range and the scan reads every index entry
-    /// the server has. V153's <c>idx_query_store_interval_latest_first_exec</c> leads with <c>first_execution_time</c>
-    /// alone, so it serves the retention purge (#4608) but not a per-server read. This index leads with
-    /// <c>server_id</c>, so the bound becomes the range and a build reads only its server's two days. V153's index
-    /// stays: the purge needs it.</para>
-    ///
-    /// <para><b>Why not a rung.</b> A rung would build inside the startup transaction, which cancels after
-    /// <c>MigrationCommandTimeoutSeconds</c> (300 s) of backend silence, so a large store would fail every start. The
-    /// background build has no such limit; until it is valid, builds run at today's cost.</para>
-    ///
-    /// <para><b>HOT.</b> As on the wide table: the upsert never rewrites <c>server_id</c> or
-    /// <c>first_execution_time</c>, so an update stays heap-only; the live tests pin the catalog fact and a
-    /// rolled-back update.</para>
+    /// A btree on <c>collect.query_store_interval_latest (server_id, first_execution_time)</c> (#5507), built <c>CONCURRENTLY</c>,
+    /// the twin of <see cref="WideServerFirstExec"/>.
+    /// <para>The per-day plan regression reads bound <c>server_id</c> and <c>first_execution_time</c>, but in
+    /// <c>ux_query_store_interval_latest</c> the latter is seventh, so the scan reads every index entry the server has. V153's
+    /// <c>idx_query_store_interval_latest_first_exec</c> leads with <c>first_execution_time</c> alone and stays for the retention purge (#4608).</para>
+    /// <para>No rung: a rung builds inside the startup transaction, which cancels after <c>MigrationCommandTimeoutSeconds</c> of backend silence.</para>
+    /// <para>HOT: the upsert never rewrites either column. The live tests pin it.</para>
     /// </summary>
     public static readonly IndexSpec LatestServerFirstExec = new(
         LatestServerFirstExecIndexName,
@@ -252,28 +195,14 @@ public static class QueryStoreBackgroundIndexes
 
     /// <summary>
     /// A btree on <c>collect.query_store_interval_wide (server_id, database_name, query_id, first_execution_time)</c>
-    /// (#5807), built per partition by the partitioned path (the table is day-partitioned since V171).
-    ///
-    /// <para><b>Why.</b> <c>get_query_store_query_history</c>'s table read (<c>DarlingMcpQueryStoreHistoryTools.HistoryTableSql</c>)
-    /// asks for ONE query: <c>server_id</c>, <c>database_name</c> and <c>query_id</c> by equality, <c>first_execution_time</c>
-    /// bounded both sides. In <c>ux_query_store_interval_wide</c> <c>query_id</c> is the fifth column, behind
-    /// <c>runtime_stats_interval_id</c> and <c>plan_id</c>, so that index narrows on the server and the database only and
-    /// the read tests <c>query_id</c> on every entry the database has in the window; <see cref="WideServerFirstExec"/>
-    /// narrows on the server and the time range only. Either way the read's cost tracks the database's row count, not the
-    /// query's (25.5 s on one call on a large store). This index puts the three equalities first and the bound last, so the
-    /// read is one range per partition its bound reaches, holding only that query's rows.</para>
-    ///
-    /// <para><b>Why not reorder the unique key.</b> The upsert's ON CONFLICT names the key's columns, not its order, so a
-    /// reordered unique index would serve too, but changing it means building a second unique index of all eight columns
-    /// (about three times this index's size on the live test's rows), swapping it in as the arbiter while the writer runs,
-    /// and dropping the first: a larger build and a riskier step than adding this four-column index.</para>
-    ///
-    /// <para><b>HOT.</b> All four columns are part of the upsert's identity (<c>QueryStoreIntervalWide.IdentityColumns</c>),
-    /// so <c>ON CONFLICT ... DO UPDATE</c> rewrites none of them and an update stays heap-only; the HOT census in
-    /// <c>QueryStoreIntervalWideBrinIndexLiveTests</c> covers every spec in <see cref="All"/>.</para>
-    ///
-    /// <para><b>Until it is built</b> the read is unchanged: the statement names no index, so the planner keeps its
-    /// old plan on a store that lacks this one.</para>
+    /// (#5807), built per partition by the partitioned path.
+    /// <para><c>get_query_store_query_history</c>'s table read (<c>DarlingMcpQueryStoreHistoryTools.HistoryTableSql</c>) fixes
+    /// <c>server_id</c>, <c>database_name</c> and <c>query_id</c> by equality and bounds <c>first_execution_time</c>. In
+    /// <c>ux_query_store_interval_wide</c> <c>query_id</c> is fifth, so the read's cost tracks the database's row count (25.5 s on a
+    /// large store). This index puts the equalities first, so the read is one range per partition.</para>
+    /// <para>The unique key is not reordered: that needs a second eight-column unique index swapped in as the arbiter while the writer runs.</para>
+    /// <para>HOT: all four columns are upsert identity (<c>QueryStoreIntervalWide.IdentityColumns</c>), covered by the census in
+    /// <c>QueryStoreIntervalWideBrinIndexLiveTests</c>.</para>
     /// </summary>
     public static readonly IndexSpec WideDatabaseQueryFirstExec = new(
         WideDatabaseQueryFirstExecIndexName,
@@ -285,28 +214,12 @@ public static class QueryStoreBackgroundIndexes
 
     /// <summary>
     /// A btree on <c>collect.query_store_interval_latest (server_id, database_name, query_id, first_execution_time)</c>
-    /// (#5957), the latest table's twin of <see cref="WideDatabaseQueryFirstExec"/>, built per partition by the partitioned
-    /// path (the table is day-partitioned like the wide one).
-    ///
-    /// <para><b>Why.</b> The PLAN_REGRESSION drill-down's table read (<c>PgDrillDownCollector.RegressedQueriesTableSql</c>)
-    /// re-runs the detection for the fact's top offenders only (#3902): <c>server_id</c> by equality, <c>database_name</c>
-    /// and <c>query_id</c> by <c>= ANY</c>, and <c>first_execution_time</c> bounded below over the 14-day comparison window.
-    /// In <c>ux_query_store_interval_latest</c> <c>query_id</c> is the fifth column, behind <c>runtime_stats_interval_id</c>
-    /// and <c>plan_id</c>, and <see cref="LatestServerFirstExec"/> narrows on the server and the time only, so the read took
-    /// every row the server had in 14 days and kept five queries' rows: 50,464 pages read from disk per call on a 42-server
-    /// store, run on almost every pass of every server. This index puts the equalities first and the bound last, so the read
-    /// is one range per offender per partition the bound reaches.</para>
-    ///
-    /// <para><b>Write cost.</b> The table already carries the unique key, V153's <c>first_execution_time</c> index and
-    /// <see cref="LatestServerFirstExec"/>; this is a fourth btree of four narrow columns, maintained on each new interval row.
-    /// An update of an existing interval stays heap-only (HOT): all four columns are part of the upsert's identity, so
-    /// <c>ON CONFLICT ... DO UPDATE</c> rewrites none of them. Pinned by
-    /// <c>QueryStoreBackgroundIndexesLiveTests.TheLatestUpsertsWholeSetList_StaysHotWithTheLatestBtreePresent_AndNotWithABtreeOnASetColumn</c>,
-    /// which builds every spec in <see cref="All"/> and asserts the whole SET list updates HOT (a btree on a SET column is
-    /// its control); the wide census does not cover this table.</para>
-    ///
-    /// <para><b>Until it is built</b> the read is unchanged: the statement names no index, so the planner keeps its old plan
-    /// on a store that lacks this one.</para>
+    /// (#5957), built per partition by the partitioned path, the latest table's twin of <see cref="WideDatabaseQueryFirstExec"/>.
+    /// <para>The PLAN_REGRESSION drill-down's table read (<c>PgDrillDownCollector.RegressedQueriesTableSql</c>, #3902) takes
+    /// <c>server_id</c> by equality, <c>database_name</c> and <c>query_id</c> by <c>= ANY</c>, and bounds <c>first_execution_time</c>.
+    /// Without it the read took every row the server had in 14 days and kept five queries' rows (50,464 pages per call).</para>
+    /// <para>HOT: all four columns are upsert identity. <c>QueryStoreBackgroundIndexesLiveTests.TheLatestUpsertsWholeSetList_StaysHotWithTheLatestBtreePresent_AndNotWithABtreeOnASetColumn</c>
+    /// pins it (the wide census does not cover this table).</para>
     /// </summary>
     public static readonly IndexSpec LatestDatabaseQueryFirstExec = new(
         LatestDatabaseQueryFirstExecIndexName,
@@ -317,15 +230,10 @@ public static class QueryStoreBackgroundIndexes
         IndexDefinition: "(server_id, database_name, query_id, first_execution_time)");
 
     /// <summary>
-    /// A btree on <c>collect.pg_statement_text (server_id, last_seen)</c> (#6043), built <c>CONCURRENTLY</c> (a plain table).
-    ///
-    /// <para><b>Why.</b> <see cref="PgStatementText.IsDueSql"/> asks <c>max(last_seen) ... WHERE server_id = $1</c>. The only
-    /// index on <c>last_seen</c> (<c>idx_pg_statement_text_last_seen</c>) does not lead with <c>server_id</c>, so the planner
-    /// walked it backwards through every other server's newer rows: 19.7 million pages a day on a 50-server store, a 114 ms
-    /// mean and a 6.8 s worst case. With <c>server_id</c> first the max is the last entry of one server's range. The older
-    /// index stays: <c>PruneSql</c> reads by <c>last_seen</c> across all servers.</para>
-    ///
-    /// <para><b>Until it is built</b> the statement is unchanged and the planner keeps its old plan.</para>
+    /// A btree on <c>collect.pg_statement_text (server_id, last_seen)</c> (#6043), built <c>CONCURRENTLY</c>.
+    /// <para><see cref="PgStatementText.IsDueSql"/> asks <c>max(last_seen) ... WHERE server_id = $1</c>. The only existing
+    /// <c>last_seen</c> index (<c>idx_pg_statement_text_last_seen</c>) does not lead with <c>server_id</c>, so the planner walked it
+    /// through every other server's newer rows (19.7 million pages a day on a 50-server store). It stays for <c>PruneSql</c>.</para>
     /// </summary>
     public static readonly IndexSpec StatementTextServerLastSeen = new(
         StatementTextServerLastSeenIndexName,
@@ -337,20 +245,12 @@ public static class QueryStoreBackgroundIndexes
 
     /// <summary>
     /// A partial btree on <c>collect.pg_statement_text (server_id, queryid) WHERE own_entries IS NOT NULL</c> (#12091), built
-    /// <c>CONCURRENTLY</c> (a plain table).
-    ///
-    /// <para><b>Why.</b> The sampler-sleep filter (#12088, <c>PgWaitSamplingCollector.NotSamplerSleepOnStats</c>) anti-joins each statement row to
-    /// the text row of the same <c>(server_id, queryid)</c> and keeps the row unless the text row's <c>own_entries</c> holds a sampler sleep. Only a
-    /// text row with <c>own_entries</c> set can ever match, and fewer than one text row in a thousand has it. Without this index the planner either
-    /// probes the primary key once per statement row (reading the heap to throw the row away on <c>own_entries IS NOT NULL</c>) or builds the hash side
-    /// with a scan of the whole text table. The filter already says <c>own_entries IS NOT NULL</c>, so the planner proves the index predicate with no
-    /// change to any read. <c>get_pg_top_queries</c> and a fleet-wide Custom Views statement measure carry the filter.</para>
-    ///
-    /// <para><b>Why in the background and not a rung.</b> A rung runs in the ladder's one transaction, where <c>CREATE INDEX CONCURRENTLY</c> is
-    /// refused (25001), so a plain <c>CREATE INDEX</c> would take a ShareLock for one read of the 6 million row heap and block the hourly text upsert
-    /// for that long. The concurrent build blocks no writes. Only the few rows with <c>own_entries</c> are written to the index.</para>
-    ///
-    /// <para><b>Until it is built</b> the statements are unchanged and the planner keeps its old plan: they name no index.</para>
+    /// <c>CONCURRENTLY</c>.
+    /// <para>The sampler-sleep filter (#12088, <c>PgWaitSamplingCollector.NotSamplerSleepOnStats</c>) anti-joins each statement row to
+    /// its text row, and only a text row with <c>own_entries</c> set (under one in a thousand) can match. Without the index the planner
+    /// probes the primary key per statement row or hashes the whole text table. The filter already says <c>own_entries IS NOT NULL</c>,
+    /// so the planner proves the predicate with no change to any read.</para>
+    /// <para>Not a rung: a rung's plain <c>CREATE INDEX</c> would block the hourly text upsert for a read of the 6 million row heap.</para>
     /// </summary>
     public static readonly IndexSpec StatementTextOwnEntries = new(
         StatementTextOwnEntriesIndexName,
@@ -361,21 +261,13 @@ public static class QueryStoreBackgroundIndexes
         IndexDefinition: "(server_id, queryid) WHERE own_entries IS NOT NULL");
 
     /// <summary>
-    /// A covering btree on <c>collect.query_store_grid_daily (server_id, day_utc)</c> that carries what the grid's ranking statement reads
-    /// (#11061), built <c>CONCURRENTLY</c> (the table is a plain heap).
-    ///
-    /// <para><b>Why.</b> The Query Store grid's keys statement (<c>QueryStoreTopRollupKeysSql</c>) ranks every group of the window by
-    /// <c>SUM(avg_duration_us_wsum)</c>. For the closed days it reads, from each daily row, the six group columns and that one sum, and nothing
-    /// else, but the rows are wide (33 more double precision columns and the plan-state columns), so a bitmap heap scan loaded a wide page for about each
-    /// 57 rows: on #11061's lab store 7,395 heap blocks for 420,000 rows. This index holds those seven columns for the same rows, so the planner takes an
-    /// Index Only Scan over a quarter of the width. The ranking is fixed (<c>RankByDuration</c>, not chosen per sort), so one sum is the whole
-    /// INCLUDE list. The by-keys statement reads the wide rows of its kept keys through <c>idx_query_store_grid_daily_query</c> and does not use this
-    /// index. The unique index has the six group columns too but no sum, so it cannot serve the read alone.</para>
-    ///
-    /// <para><b>HOT is not in play.</b> The tick writes the table by deleting a (server, day) and inserting it again
-    /// (<see cref="QueryStoreClosedDayRollup"/>), never by updating a row, so a column in the INCLUDE list costs no heap-only update.</para>
-    ///
-    /// <para><b>Until it is built</b> the statement is unchanged and reads the heap, as before: it names no index.</para>
+    /// A covering btree on <c>collect.query_store_grid_daily (server_id, day_utc)</c> that carries what the grid's ranking statement
+    /// reads (#11061), built <c>CONCURRENTLY</c>.
+    /// <para><c>QueryStoreTopRollupKeysSql</c> ranks every group of the window by <c>SUM(avg_duration_us_wsum)</c>, reading only the six
+    /// group columns and that sum from wide daily rows. A bitmap heap scan read 7,395 heap blocks for 420,000 rows. This index holds
+    /// those seven columns, so the planner takes an Index Only Scan. The ranking is fixed (<c>RankByDuration</c>), so one sum is the
+    /// whole INCLUDE list. The unique index has no sum, and the by-keys statement reads through <c>idx_query_store_grid_daily_query</c>.</para>
+    /// <para>HOT is not in play: <see cref="QueryStoreClosedDayRollup"/> deletes and re-inserts a (server, day), never updates a row.</para>
     /// </summary>
     public static readonly IndexSpec GridDailyRanking = new(
         GridDailyRankingIndexName,
@@ -392,13 +284,11 @@ public static class QueryStoreBackgroundIndexes
     public const string HostHourlyUniqueWideIndexName = "collect.ux_query_stats_host_hourly_wide";
 
     /// <summary>
-    /// The columns that the three analysis statements reading <c>collect.query_stats_host_hourly</c> need and the key does not hold (#11356):
-    /// <c>PgFactCollector.QueryStatsHostHourlySql</c> and <c>QuerySpillsRankedHostHourlySql</c> select <c>total_spills</c>, <c>max_dop</c>,
-    /// <c>total_executions</c> and <c>total_cpu_us</c>, and <c>BadActorHostHourlySql</c> selects those four and also <c>total_elapsed_us</c> and
-    /// <c>total_reads</c>. All three filter on <c>raw_rows</c>. <c>database_name</c> and <c>query_hash</c> are selected too, but they are key columns,
-    /// and PostgreSQL refuses an <c>INCLUDE</c> column that the key already holds. The list is the union of the three statements' columns, so a
-    /// change to one of them that reads another column of the table needs the list changed with it, and every store then swaps the index again,
-    /// because <see cref="IsFinished"/> compares the list exactly.
+    /// The columns the three analysis statements reading <c>collect.query_stats_host_hourly</c> need and the key does not hold (#11356):
+    /// <c>PgFactCollector.QueryStatsHostHourlySql</c>, <c>QuerySpillsRankedHostHourlySql</c> and <c>BadActorHostHourlySql</c>, all
+    /// filtering on <c>raw_rows</c>. <c>database_name</c> and <c>query_hash</c> are left out because PostgreSQL refuses an
+    /// <c>INCLUDE</c> column the key holds. A change to one statement that reads another column needs the list changed too, and
+    /// every store then swaps the index again, because <see cref="IsFinished"/> compares the list exactly.
     /// </summary>
     public static readonly IReadOnlyList<string> HostHourlyUniqueIncludeColumns =
         ["total_spills", "max_dop", "total_executions", "total_cpu_us", "total_elapsed_us", "total_reads", "raw_rows"];
@@ -409,27 +299,17 @@ public static class QueryStoreBackgroundIndexes
         + "INCLUDE (total_spills, max_dop, total_executions, total_cpu_us, total_elapsed_us, total_reads, raw_rows) NULLS NOT DISTINCT";
 
     /// <summary>
-    /// The unique index of the hourly host rollup, widened in place so the query facts read of the rollup's middle hours is an Index Only
-    /// Scan (#11356), built <c>CONCURRENTLY</c> (the table is a plain heap) and swapped in under the same name.
-    ///
-    /// <para><b>Why.</b> <c>QueryStatsHostHourlySql</c>, <c>QuerySpillsRankedHostHourlySql</c> and <c>BadActorHostHourlySql</c> read value columns and
-    /// the key's <c>server_id</c> and <c>bucket</c> for a window of whole hours. The key was already in the index, but the value columns were not,
-    /// so each hour's rows were read from the heap through a bitmap scan. The same key with <c>INCLUDE</c> of
-    /// <see cref="HostHourlyUniqueIncludeColumns"/> serves all three from the index alone. The index grows and the builder writes a little
-    /// more WAL, which the PR for #11356 measures. The top queries read of the MCP service (#9164) selects every column of
-    /// <see cref="QueryStatsHostHourly.ValueColumns"/>, including the text keys and digests, so it stays on the heap and the list does not try to cover it.</para>
-    ///
-    /// <para><b>The swap.</b> V287 created the narrow index under this name and a rung never changes, so the wider one is built beside it under
-    /// <see cref="HostHourlyUniqueWideIndexName"/>, checked valid, and then the narrow one is dropped (<c>DROP INDEX CONCURRENTLY</c>) and the wide one
-    /// renamed. At every point one valid unique index on the key exists, so the builder's delete and insert of an hour never run unprotected.
-    /// <see cref="EnsureSwappedAsync"/> finishes or cleans up a swap that a stop left at any step.</para>
-    ///
-    /// <para><b>No arbiter.</b> The builder deletes an hour and inserts it again with no <c>ON CONFLICT</c>
-    /// (<see cref="QueryStatsHostHourly.BuildHourSql"/>), so no statement names the index as an arbiter. The only <c>ON CONFLICT</c> in the
-    /// file is on the build ledger, a different table.</para>
-    ///
-    /// <para><b>An older build</b> runs V287's <c>CREATE UNIQUE INDEX IF NOT EXISTS ux_query_stats_host_hourly</c> only when its ladder is below V287,
-    /// and where it does run, the statement finds the wide index under the name and keeps it. The key and the uniqueness are unchanged.</para>
+    /// The unique index of the hourly host rollup, widened in place so the three analysis reads of whole hours are Index Only Scans
+    /// (#11356), built <c>CONCURRENTLY</c> and swapped in under the same name.
+    /// <para>The same key with <c>INCLUDE</c> of <see cref="HostHourlyUniqueIncludeColumns"/> serves them from the index alone. The MCP
+    /// top queries read (#9164) selects every column of <see cref="QueryStatsHostHourly.ValueColumns"/>, so it stays on the heap.</para>
+    /// <para>V287 created the narrow index and a rung never changes, so the wide one is built under
+    /// <see cref="HostHourlyUniqueWideIndexName"/>, checked valid, then the narrow one is dropped and the wide one renamed. One valid
+    /// unique index on the key exists throughout, so the builder's delete and insert of an hour never run unprotected.
+    /// <see cref="EnsureSwappedAsync"/> finishes or cleans up a swap a stop left at any step.</para>
+    /// <para>No statement names the index as an arbiter: the builder (<see cref="QueryStatsHostHourly.BuildHourSql"/>) deletes and
+    /// inserts with no <c>ON CONFLICT</c>.</para>
+    /// <para>V287's <c>CREATE UNIQUE INDEX IF NOT EXISTS ux_query_stats_host_hourly</c> finds the wide index under the name and keeps it.</para>
     /// </summary>
     public static readonly IndexSpec HostHourlyUnique = new(
         HostHourlyUniqueIndexName,
@@ -479,8 +359,8 @@ SELECT
 
     /// <summary>
     /// Whether <paramref name="spec"/>'s index is built and valid on the store behind <paramref name="connection"/> (#9276), for a
-    /// read that chooses its statement by it. Run inside the read's own transaction when it has one. Never cached: the build
-    /// runs in the background after a start, and a read that finds the index gone takes the shape that needs none.
+    /// read that chooses its statement by it. Never cached: the build runs in the background, and a read that finds the index
+    /// gone takes the shape that needs none.
     /// </summary>
     public static async Task<bool> IsBuiltAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, IndexSpec spec, int timeoutSeconds, CancellationToken cancellationToken)
@@ -504,11 +384,9 @@ SELECT EXISTS
 );";
 
     /// <summary>
-    /// Whether <paramref name="tableName"/> (<c>schema.table</c>) is a TimescaleDB hypertable. Safe on a store where the
-    /// extension is not installed: the information view is looked up first with <c>to_regclass</c>, which answers NULL for a
-    /// missing relation instead of throwing, and a store without the view answers false. An installed extension is not a
-    /// hypertable: a store can have the extension and still run in plain-PostgreSQL mode with plain heap tables (#7152).
-    /// Each of the two catalog reads runs under <paramref name="timeoutSeconds"/>, which a caller with a tighter bound passes.
+    /// Whether <paramref name="tableName"/> (<c>schema.table</c>) is a TimescaleDB hypertable. Safe without the extension:
+    /// <c>to_regclass</c> answers NULL for a missing view instead of throwing. An installed extension is not a hypertable, since a
+    /// store can run in plain-PostgreSQL mode with plain heap tables (#7152). Each catalog read runs under <paramref name="timeoutSeconds"/>.
     /// </summary>
     internal static async Task<bool> IsHypertableAsync(NpgsqlConnection connection, string tableName, CancellationToken cancellationToken, int timeoutSeconds = CatalogReadTimeoutSeconds)
     {
@@ -574,11 +452,9 @@ SELECT EXISTS
     }
 
     /// <summary>
-    /// The background entry point: waits <paramref name="delay"/>, then makes one <see cref="EnsureAsync"/> attempt
-    /// per spec, in order, each on its own connection, and never throws. A failure of one index is a Warning and the
-    /// next index still runs; the next service start retries it. Cancellation (shutdown) ends it quietly, and the line
-    /// it logs names the index in progress (before the delay is over, every index the run would have built); an error
-    /// raised while shutting down is logged the same way, at Information.
+    /// The background entry point: waits <paramref name="delay"/>, then makes one <see cref="EnsureAsync"/> attempt per spec, in order,
+    /// each on its own connection, and never throws. A failure of one index is a Warning and the next index still runs. Cancellation
+    /// ends it quietly, and an error raised while shutting down is logged at Information.
     /// </summary>
     public static Task RunDelayedAsync(
         NpgsqlDataSource postgres,
@@ -810,18 +686,15 @@ WHERE i.indexrelid = to_regclass($1);";
         && string.Equals(shape.IncludedColumns, string.Join(",", swap.IncludeColumns), StringComparison.Ordinal);
 
     /// <summary>
-    /// #11356: the swap of <see cref="IndexSwap"/>, from whatever state a stop left it in. The index under the final name is the finished one
-    /// when its definition says so (<see cref="IsFinished"/>). Otherwise, in order:
+    /// The swap of <see cref="IndexSwap"/> (#11356), from whatever state a stop left it in. The index under the final name is the
+    /// finished one when <see cref="IsFinished"/> says so. Otherwise, in order:
     /// <list type="number">
-    /// <item>an index under the temporary name that is not a finished one (an INVALID leftover of an interrupted build) is dropped;</item>
-    /// <item>with none under the temporary name, the wide index is built there <c>CONCURRENTLY</c> and read back valid, else the build's own failure path drops the
-    /// leftover and the swap throws, so the next start tries again;</item>
-    /// <item>the old index under the final name is dropped, <c>IF EXISTS</c> (a drop a stop interrupted leaves it INVALID, still under the name);</item>
-    /// <item>the temporary index is renamed, under the partitioned path's short <c>lock_timeout</c> retry, so the rename never queues behind a long read of the index.</item>
+    /// <item>an unfinished index under the temporary name (an INVALID leftover) is dropped;</item>
+    /// <item>with none there, the wide index is built there <c>CONCURRENTLY</c> and read back valid, else the build's failure path drops the leftover and the swap throws;</item>
+    /// <item>the old index under the final name is dropped, <c>IF EXISTS</c> (an interrupted drop leaves it INVALID);</item>
+    /// <item>the temporary index is renamed under the partitioned path's short <c>lock_timeout</c> retry, so it never queues behind a long read.</item>
     /// </list>
-    /// A valid wide index under the temporary name is never rebuilt: both indexes valid means the stop came after the build, and the swap goes on at step 3;
-    /// no old index and a valid wide one under the temporary name means it came after the drop, and the swap goes on at step 4. Each step and the whole swap are
-    /// logged with their durations.
+    /// A valid wide index under the temporary name is never rebuilt: the swap resumes at step 3, or at step 4 when no old index remains.
     /// </summary>
     internal static async Task EnsureSwappedAsync(
         NpgsqlConnection connection, IndexSpec spec, IndexSwap swap, ILogger logger, LockRetryPlan retryPlan, CancellationToken cancellationToken)
@@ -902,15 +775,11 @@ WHERE i.indexrelid = to_regclass($1);";
     internal const int FailedBuildDropTimeoutSeconds = 30;
 
     /// <summary>
-    /// #11061: a <c>CREATE INDEX CONCURRENTLY</c> that fails part way (a statement timeout, a deadlock, a full disk) leaves its index
-    /// INVALID. Inserts keep maintaining it and no read uses it, so a leftover costs write time for nothing until the next start's
-    /// state check drops it. The build's own failure path drops it now, on a fresh command under a deadline of its own, since the
-    /// caller's token may be the thing that ended the build. The deadline is linked to <paramref name="cancellationToken"/>, so a
-    /// stop that arrives while <c>DROP INDEX CONCURRENTLY</c> waits on other transactions ends the wait at once instead of holding the
-    /// stop up for the deadline. The drop is skipped when the index turned out valid (the failure came after the build committed)
-    /// and when no catalog row exists at all, which logs nothing. A drop that fails or is cancelled is a Warning and the original
-    /// failure still propagates: the next start's check covers the leftover as before. The caller does not call this when its own
-    /// token is already cancelled.
+    /// A <c>CREATE INDEX CONCURRENTLY</c> that fails part way (#11061) leaves an INVALID index that inserts maintain and no read uses.
+    /// The failure path drops it now, on a fresh command under its own deadline, since the caller's token may be what ended the build.
+    /// The deadline is linked to <paramref name="cancellationToken"/>, so a stop ends a wait on other transactions at once. The drop
+    /// is skipped when the index turned out valid or no catalog row exists. A failed drop is a Warning, the original failure still
+    /// propagates, and the next start's check covers the leftover. The caller skips this when its own token is already cancelled.
     /// </summary>
     private static async Task DropInvalidLeftoverOfFailedBuildAsync(
         NpgsqlConnection connection, string indexName, string dropSql, ILogger logger, CancellationToken cancellationToken)
@@ -967,16 +836,13 @@ WHERE t.isleaf
 ORDER BY c.relname;";
 
     /// <summary>
-    /// The partitioned path (#5571). <c>CREATE INDEX CONCURRENTLY</c> is refused on a partitioned table, so the parent
-    /// index is created <c>ON ONLY</c> (catalog only, INVALID until every leaf has a child), then each leaf without an
-    /// attached child gets a <c>CONCURRENTLY</c> build on the leaf (an INVALID leftover of an interrupted build dropped
-    /// first) and an <c>ALTER INDEX ... ATTACH PARTITION</c>. The parent turns VALID by itself when the last leaf attaches.
-    /// A partition made afterwards builds its own child at ATTACH, on an empty table, so this runs to completion once.
-    /// The two short statements that take a parent-level lock run in a transaction under a 1 s <c>lock_timeout</c> (#9313: a queued
-    /// lock request stalls every later reader and writer of that table, so each attempt is short). A
-    /// timeout is retried within the start (#9313, <see cref="LockRetryPlan"/>): a leaf whose ATTACH still times out keeps its
-    /// valid child, the later leaves go on, and one come-back pass retries it. Only a leaf still unattached after that throws
-    /// (the delayed task logs it and the next start retries). A valid unattached child is attached as it is, never rebuilt.
+    /// The partitioned path (#5571). <c>CREATE INDEX CONCURRENTLY</c> is refused on a partitioned table, so the parent index is
+    /// created <c>ON ONLY</c> (INVALID until every leaf has a child), then each leaf without an attached child gets a
+    /// <c>CONCURRENTLY</c> build (an INVALID leftover dropped first) and an <c>ALTER INDEX ... ATTACH PARTITION</c>. The parent turns
+    /// VALID when the last leaf attaches. A later partition builds its own child at ATTACH, on an empty table.
+    /// <para>The statements that take a parent-level lock run under a 1 s <c>lock_timeout</c>, because a queued lock request stalls every
+    /// later reader and writer of the table (#9313). A timeout is retried within the start (<see cref="LockRetryPlan"/>), and a leaf
+    /// still unattached after one come-back pass throws for the next start. A valid unattached child is attached, never rebuilt.</para>
     /// </summary>
     internal static async Task EnsurePartitionedAsync(
         NpgsqlConnection connection, IndexSpec spec, ILogger logger, CancellationToken cancellationToken,
