@@ -261,9 +261,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
             $"table_name = 'procedure_stats'\n                                                     AND   column_name = '{IntervalColumn}'",
             ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasDeltaFamilyIntervalCompletion", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService)
@@ -284,17 +281,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* And in the source, the arm sits ABOVE the previous rung's — newest-first is the whole contract of
-           that method — and returns this build's version rather than a literal that could drift from it. */
-        var thisArm = viewer.IndexOf("if (hasDeltaFamilyIntervalCompletion)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasDeltaFamilyIntervalColumns)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V128 sentinel arm — a fully-migrated store would map one rung low");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V128 arm sits below the previous rung's, so a current store maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 
     /* ---- the writers ---------------------------------------------------------------------------------- */

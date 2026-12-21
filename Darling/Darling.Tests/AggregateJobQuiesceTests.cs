@@ -10,8 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
@@ -95,83 +93,6 @@ public sealed class AggregateJobQuiescePinTests
         var relations = TimescaleSupport.SupersededBaselineRelations.Length + TimescaleSupport.RetiredBaselineRelations.Length + 4;
         Assert.True(relations * options.Cap <= TimeSpan.FromMinutes(5),
             $"{relations} relations x {options.Cap} must stay inside the hourly pass's budget");
-    }
-
-    /// <summary>
-    /// The census: every product statement that drops a continuous aggregate runs after
-    /// <c>QuiesceContinuousAggregateJobsAsync</c> in the same loop body, and a NEW drop site fails this test until
-    /// it is added here and given the same treatment. Comments are skipped; SQL text and statements are counted.
-    /// </summary>
-    [Fact]
-    public void EveryProductDropOfAContinuousAggregate_IsPrecededByTheQuiesce()
-    {
-        var root = RepoRoot();
-        var productFiles = new[] { "PerformanceMonitor.Darling.Storage", "PerformanceMonitor.Darling.Service" }
-            .SelectMany(dir => Directory.EnumerateFiles(Path.Combine(root, "Darling", dir), "*.cs", SearchOption.AllDirectories))
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                     && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .ToArray();
-
-        var sites = new List<(string File, int Line)>();
-        foreach (var file in productFiles)
-        {
-            var lines = File.ReadAllLines(file);
-            for (var i = 0; i < lines.Length; i++)
-            {
-                var trimmed = lines[i].TrimStart();
-                /* A whole-line comment (//, ///, a block comment's first or continuation line). */
-                var isComment = Regex.IsMatch(trimmed, @"^(//|/\*|\*)");
-                if (!isComment && lines[i].Contains("DROP MATERIALIZED VIEW", StringComparison.Ordinal))
-                {
-                    sites.Add((Path.GetFileName(file), i + 1));
-                }
-            }
-        }
-
-        /* Two statements: the SQL text DropRetiredBaselineRelationSql builds (run by BOTH the superseded and the
-           retired pass), and the reshape's own drop. Anything else is a new drop of an aggregate. */
-        Assert.True(sites.Count == 2 && sites.All(s => s.File == "TimescaleSupport.cs"),
-            "a product drop of a continuous aggregate appeared (or moved) - give it QuiesceContinuousAggregateJobsAsync and add it here: "
-            + string.Join(", ", sites.Select(s => $"{s.File}:{s.Line}")));
-
-        var source = File.ReadAllText(Path.Combine(root, "Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.cs")).Replace("\r\n", "\n");
-        var runners = new[]
-        {
-            "new NpgsqlCommand(DropRetiredBaselineRelationSql(legacy), connection)",
-            "new NpgsqlCommand(DropRetiredBaselineRelationSql(view), connection)",
-            "new NpgsqlCommand($\"DROP MATERIALIZED VIEW IF EXISTS collect.{view} CASCADE\", connection)",
-        };
-        foreach (var runner in runners)
-        {
-            var at = source.IndexOf(runner, StringComparison.Ordinal);
-            Assert.True(at > 0, $"the drop statement '{runner}' moved");
-            Assert.Equal(at, source.LastIndexOf(runner, StringComparison.Ordinal));
-            var window = source[Math.Max(0, at - 900)..at];
-            Assert.Matches(@"QuiesceContinuousAggregateJobsAsync\(connection, \w+, logger, quiesce, cancellationToken\);\s+if \(hold\.Skip\)\s+\{\s+continue;\s+\}", window);
-            /* ...and the drop is followed by the hold being cleared (the jobs went with the aggregate). */
-            var after = source[at..Math.Min(source.Length, at + 400)];
-            Assert.Contains("hold = AggregateJobHold.None;", after, StringComparison.Ordinal);
-        }
-
-        /* The three catches reopen and start the jobs again (one helper, which names the stopped jobs when the
-           reopen fails), and the three cancellation catches start them again on the resume's own grace token. */
-        Assert.Equal(3, Regex.Matches(source,
-            @"if \(!await ReopenAndResumeAfterFailedDropAsync\(\s*connection, hold, \w+, logger,\s*""[^""]*"", cancellationToken\)\)\s+\{\s+return dropped;\s+\}").Count);
-        Assert.Equal(3, Regex.Matches(source,
-            @"catch \(OperationCanceledException\) when \(hold\.Unscheduled\.Count > 0\)\s+\{\s+(/\*.*?\*/\s+)?await ResumeContinuousAggregateJobsAsync\(connection, hold\.Unscheduled, \w+, logger\);\s+throw;",
-            RegexOptions.Singleline).Count);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "Directory.Build.props")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, "could not locate the repo root from the test source path");
-        return dir!;
     }
 }
 

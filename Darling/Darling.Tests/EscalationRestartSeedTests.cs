@@ -209,7 +209,7 @@ public sealed class EscalationRestartSeedTests
     [Fact]
     public void EveryResolutionTitleThePinNamesIsTheOneTheEngineEmits_NotAFreshLiteral()
     {
-        var source = System.IO.File.ReadAllText(RepoFile("PerformanceMonitor.Alerting/AlertEngine.cs"));
+        var source = Darling.Tests.RepoFile.ReadRepoFile(RepoFile("PerformanceMonitor.Alerting/AlertEngine.cs"));
 
         /* A resolution row is stored under its title, so a title edited at one site alone would make the seed
            stop matching it. The engine names each through EscalationSeed; no bare literal may reappear. */

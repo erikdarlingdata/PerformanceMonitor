@@ -274,16 +274,20 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     }
 
     /// <summary>
-    /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, at most <paramref name="maxDays"/>, each
-    /// day in slices that each hold the read lock on their own (#12495). Returns the days built. A day whose build fails is cataloged unusable.
-    /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
+    /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, each day in slices that each hold the
+    /// read lock on their own (#12495). A pass tries at most <paramref name="maxDays"/> days and, after <see cref="BudgetFloorTries"/>, stops
+    /// once it has used <paramref name="budget"/> (null: no limit), checked between days (#12496). Returns the days built. A day whose build
+    /// fails is cataloged unusable. <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
-        Action<string>? afterStep = null)
+        Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null)
     {
-        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>The days a pass tries before its budget can end it, so a store with many servers still builds the days a fixed pass built.</summary>
+    internal const int BudgetFloorTries = 4;
 
     /// <summary>The longest hold of a pass that goes to the log at information level.</summary>
     internal static readonly TimeSpan LongHoldLogThreshold = TimeSpan.FromSeconds(1);
@@ -309,6 +313,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
             afterStep?.Invoke(step);
             return result;
         }
+
+        /// <summary>The store's archive view generation, which a hot store reset moves. Read inside a hold, so no reset runs while it is read.</summary>
+        internal long ArchiveViewGeneration => duckDb.ArchiveViewGeneration;
 
         internal void ReportLongest()
         {
@@ -386,12 +393,13 @@ AND   c.day < CAST($3 AS DATE)";
     }
 
     private static int Build(
-        DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, CancellationToken cancellationToken)
+        DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, TimeSpan? budget, TimeProvider time,
+        CancellationToken cancellationToken)
     {
         var holds = new PassHolds(duckDb, logger, afterStep, cancellationToken);
         try
         {
-            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, cancellationToken);
+            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, cancellationToken);
         }
         finally
         {
@@ -400,8 +408,10 @@ AND   c.day < CAST($3 AS DATE)";
     }
 
     private static int BuildPass(
-        PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken)
+        PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, TimeSpan? budget, TimeProvider time,
+        CancellationToken cancellationToken)
     {
+        var started = time.GetTimestamp();
         var today = nowUtc.Date;
         var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
@@ -433,10 +443,19 @@ AND   c.day < CAST($3 AS DATE)";
         }
 
         var built = 0;
+        var attempted = 0;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
         foreach (var (serverId, day) in due.OrderByDescending(d => d.Day).Take(maxDays))
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            /* The budget ends a pass between days, after the floor of tries, a failed try or an uncataloged day counting as one (#12496). */
+            if (attempted >= BudgetFloorTries && budget is { } limit && time.GetElapsedTime(started) >= limit)
+            {
+                break;
+            }
+
+            attempted++;
             var dayStart = DateTime.SpecifyKind(day, DateTimeKind.Unspecified);
             try
             {
@@ -496,15 +515,17 @@ AND   c.day < CAST($3 AS DATE)";
     /// <summary>
     /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
     /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
-    /// fingerprint, else the day stays unbuilt (false) and a day stopped part way has no row, so it is read from its rows.
+    /// fingerprint and no hot store reset ran since it (#12496), else the day stays unbuilt (false) and is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {
         var dayEnd = dayStart.AddDays(1);
         var usable = false;
         var fingerprint = "";
+        var generation = 0L;
         holds.Run("day prepare", connection =>
         {
+            generation = holds.ArchiveViewGeneration;
             (usable, fingerprint) = PrepareDay(connection, serverId, dayStart, dayEnd);
             return 0;
         });
@@ -516,7 +537,8 @@ AND   c.day < CAST($3 AS DATE)";
             holds.Run("day texts", connection => InTransactionDo(connection, () => InsertTexts(connection, serverId, dayStart, dayEnd)));
         }
 
-        return holds.Run("day catalog", connection => InTransaction(connection, () => InsertCatalogRowIfUnchanged(connection, serverId, dayStart, dayEnd, usable, fingerprint)));
+        return holds.Run("day catalog", connection => holds.ArchiveViewGeneration == generation
+            && InTransaction(connection, () => InsertCatalogRowIfUnchanged(connection, serverId, dayStart, dayEnd, usable, fingerprint)));
     }
 
     private static T InTransaction<T>(DuckDBConnection connection, Func<T> body)

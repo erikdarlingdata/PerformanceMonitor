@@ -60,7 +60,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     /// <summary>One snapshot: the text inline, or (with <paramref name="viaDimension"/>) held once in the dimension and referenced by its digest.</summary>
     private void Snapshot(
         DuckDBConnection connection, DateTime at, DateTime? intervalStart, string? database, long? queryId, long? intervalId, long? executions,
-        string? module, string? text, bool viaDimension, DateTime? firstExecution = null, DateTime? sharedFirstExecution = null)
+        string? module, string? text, bool viaDimension, DateTime? firstExecution = null, DateTime? sharedFirstExecution = null, int serverId = ServerId)
     {
         if (viaDimension && text is not null)
         {
@@ -75,7 +75,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
               SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE(CAST($13 AS TIMESTAMP), $9, $12),
                      CASE WHEN $11 THEN NULL ELSE CAST($10 AS VARCHAR) END,
                      CASE WHEN $11 AND $10 IS NOT NULL THEN unhex(sha256($10)) END",
-            _nextId--, at, ServerId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at, sharedFirstExecution);
+            _nextId--, at, serverId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at, sharedFirstExecution);
     }
 
     /// <summary>The seed of every test: nine closed days, each with the shapes the reads dedup and filter on.</summary>
@@ -1092,6 +1092,224 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             connection.Open();
             Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, CountOf(connection, "SELECT MAX(version) FROM schema_version"));
             Assert.Equal((long)ObjectUsageDaySums.AllTables.Length, CountOf(connection, ObjectUsageDaySums.TablesPresentSql));
+        }
+    }
+
+    /// <summary>A clock that moves a fixed step at every reading, so a pass spends its budget by the days it starts and never by wall time.</summary>
+    private sealed class SteppedTime(TimeSpan step) : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _ticks += step.Ticks;
+    }
+
+    /// <summary>A clock a test moves by hand, so a seam can spend a pass's budget at a chosen step.</summary>
+    private sealed class ManualTime : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
+
+    /// <summary>Three servers with <paramref name="days"/> closed days each, one snapshot a day, none built.</summary>
+    private async Task SeedServersWithClosedDaysAsync(int days)
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            foreach (var server in new[] { ServerId, ServerId + 1, ServerId + 2 })
+            {
+                for (var d = 2; d < 2 + days; d++)
+                {
+                    var at = _today.AddDays(-d).AddHours(3);
+                    Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false, serverId: server);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APassWithATimeBudget_StopsAtTheBudgetAfterItsFloorWhenEachDayIsSlow_BuildsMoreWhenEachIsQuick_AndKeepsItsCap()
+    {
+        await SeedServersWithClosedDaysAsync(days: 4);
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+        var budget = TimeSpan.FromSeconds(20);
+
+        /* Every reading of the slow clock is past the budget: the pass builds the floor of days it always tries, and stops. */
+        var slow = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, slow);
+
+        /* A quick clock never reaches the budget, so the count cap is what ends the pass. */
+        var capped = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 2, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(2, capped);
+
+        var quick = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
+        Assert.True(quick > ObjectUsageDaySums.BudgetFloorTries, $"a pass of quick days builds more than the floor, built {quick}");
+        Assert.Equal(12 - slow - capped, quick);
+
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Assert.Equal(12L, CountOf(c, "SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+        }
+    }
+
+    [Fact]
+    public async Task ABudgetSpentByTheScansBeforeTheFirstDay_StillLetsThePassTryItsFloorOfDays()
+    {
+        await SeedServersWithClosedDaysAsync(days: 3);
+        var clock = new ManualTime();
+        var tries = 0;
+
+        /* The clock passes the budget at the first due scan, before any day starts. */
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                if (step == "due scan")
+                {
+                    clock.Advance(TimeSpan.FromMinutes(5));
+                }
+                else if (step == "day prepare")
+                {
+                    tries++;
+                }
+            },
+            budget: TimeSpan.FromSeconds(20), time: clock);
+
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, tries);
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, built);
+    }
+
+    [Fact]
+    public async Task APassWhoseEveryDayFails_StopsAtTheBudgetAfterItsFloorOfTries_WhileAQuickOneTriesEachDay()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            /* Days whose rows hold no count: a day's catalog row then has a null sum, which the column refuses for the build and for the unusable mark alike. */
+            for (var d = 2; d <= 7; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, null, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+
+            Run(c, "ALTER TABLE object_usage_day_catalog ALTER COLUMN exec_sum SET NOT NULL");
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+        var budget = TimeSpan.FromSeconds(20);
+
+        /* Each try starts with its prepare slice, whether the day then builds or fails. */
+        var slowTries = 0;
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
+            afterStep: step => slowTries += step == "day prepare" ? 1 : 0, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, built);
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, slowTries);
+
+        var quickTries = 0;
+        await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
+            afterStep: step => quickTries += step == "day prepare" ? 1 : 0, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(6, quickTries);
+    }
+
+    /// <summary>Seeds one snapshot a day on the closed days <paramref name="from"/> to <paramref name="to"/> back, older than the recent days every pass rescans.</summary>
+    private async Task SeedOldDaysAsync(int from, int to)
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            for (var d = from; d <= to; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APassStoppedByItsBudget_LeavesItsUntriedOldDays_ForTheResumedPassToBuild()
+    {
+        const int Oldest = 11;
+        var oldDays = Oldest - ObjectUsageDaySums.RecentDays;
+        await SeedOldDaysAsync(from: ObjectUsageDaySums.RecentDays + 1, to: Oldest);
+        var store = _store!;
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+
+        /* Every reading of the slow clock is past the budget: the pass tries its floor of days, newest first, and stops with the older days untried. */
+        var first = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
+            budget: TimeSpan.FromSeconds(20), time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, first);
+
+        /* The newest built day loses its catalog row. A pass that rescans from the floor finds it due again, and the resumed pass reads only the days the first one left. */
+        var newest = _today.AddDays(-(ObjectUsageDaySums.RecentDays + 1));
+        using (store.AcquireReadLock())
+        using (var c = store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "DELETE FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, newest);
+        }
+
+        var second = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct);
+        Assert.Equal(oldDays - ObjectUsageDaySums.BudgetFloorTries, second);
+        Assert.Equal(0L, CatalogRowsOf(newest));
+        for (var d = ObjectUsageDaySums.RecentDays + 2; d <= Oldest; d++)
+        {
+            Assert.Equal(1L, CatalogRowsOf(_today.AddDays(-d)));
+        }
+    }
+
+    [Fact]
+    public async Task AnOldDayLeftUncatalogedByAMovedArchiveViewGeneration_IsBuiltByTheNextPass_BesideTheDaysTheCapLeft()
+    {
+        const int Oldest = 8;
+        await SeedOldDaysAsync(from: ObjectUsageDaySums.RecentDays + 1, to: Oldest);
+        var store = _store!;
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+        var bumped = false;
+
+        /* The generation moves after the newest old day's statements slice, so its catalog slice writes no row, and the cap ends the pass after two tries. */
+        var first = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 2, nowUtc: now, cancellationToken: ct,
+            afterStep: step =>
+            {
+                if (step == "day statements" && !bumped)
+                {
+                    store.BumpArchiveViewGeneration();
+                    bumped = true;
+                }
+            });
+        Assert.True(bumped, "the generation never moved, so the pass proves nothing");
+        Assert.Equal(1, first);
+
+        var uncataloged = _today.AddDays(-(ObjectUsageDaySums.RecentDays + 1));
+        Assert.Equal(0L, CatalogRowsOf(uncataloged));
+
+        var second = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct);
+        Assert.Equal(Oldest - ObjectUsageDaySums.RecentDays - first, second);
+        for (var d = ObjectUsageDaySums.RecentDays + 1; d <= Oldest; d++)
+        {
+            Assert.Equal(1L, CatalogRowsOf(_today.AddDays(-d)));
         }
     }
 }
