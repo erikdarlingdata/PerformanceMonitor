@@ -26,11 +26,9 @@ namespace PerformanceMonitor.Notifications;
 public partial class WebhookAlertService
 {
     /// <summary>
-    /// Splits a synthesized advice paragraph ("Investigation: ..." / "Remediation: ...") into a
-    /// (label, value) pair on the first ": ". Falls back to ("Detail", paragraph) when there is no
-    /// leading label. Depends on advice prose containing no interior blank-line break so each
-    /// Body chunk is a single labelled paragraph (audited safe for the current FactAdvice blocks);
-    /// a future block with a paragraph break degrades to the "Detail" fallback rather than breaking.
+    /// Splits a synthesized advice paragraph ("Investigation: ..." / "Remediation: ...") into a (label, value) pair on the
+    /// first ": ", or ("Detail", paragraph) when there is no leading label. Assumes advice prose has no interior blank-line
+    /// break, so each Body chunk is one labelled paragraph. A paragraph break degrades to the "Detail" fallback.
     /// </summary>
     private static (string Label, string Value) SplitProseLabel(string paragraph)
     {
@@ -100,14 +98,12 @@ public partial class WebhookAlertService
     /// <summary>
     /// The health entries a send to <paramref name="destination"/> is counted against, on every send path (the fan-out's
     /// four channels, a resolution, a notice, a report notice, a PagerDuty resolve): every entry that names the
-    /// destination. The settings row's own (null) when the destination is its URL or key for <paramref name="channel"/>,
-    /// and each route's, enabled or disabled, whose destination it is: an alert that fired through a route is resolved
-    /// after the operator turns the route off, and its outcome is still the route's. A send to one place is a send from
-    /// every configured place that names it, so a failure raises each of these counts and a delivery clears each
-    /// (<see cref="ClearDestination"/>), and each reaches <see cref="FailingChannelThreshold"/> at the cadence of the
-    /// sends to the place, not a share of it. Empty for a destination that no configured channel names (a route's URL
-    /// that was edited away): its outcome is logged and counted nowhere, because no entry a host could announce belongs
-    /// to it.
+    /// destination. That is the settings row's own (null) when the destination is its URL or key for
+    /// <paramref name="channel"/>, and each route's, enabled or not, whose destination it is: an alert that fired through a
+    /// route is resolved after the operator turns the route off, and its outcome is still the route's. A failure raises
+    /// each of these counts and a delivery clears each (<see cref="ClearDestination"/>), so each reaches
+    /// <see cref="FailingChannelThreshold"/> at the cadence of the sends to the place. Empty for a destination no
+    /// configured channel names (a route's URL that was edited away): its outcome is logged and counted nowhere.
     /// </summary>
     private static List<int?> EntriesNaming(IAlertSettings delivery, string channel, string destination)
     {
@@ -156,10 +152,9 @@ public partial class WebhookAlertService
 
     /// <summary>
     /// A send that came back with an error text: count it against every entry that names its destination
-    /// (<paramref name="entries"/>, from <see cref="EntriesNaming"/>), keep it as each one's last error, and log each
-    /// entry loudly for its first <see cref="FailingChannelThreshold"/> failures in a row, then on every 50th (#7225: one
-    /// copy for the four webhook channels). The log line names the route, never the URL. A destination no entry names
-    /// is logged once and counted nowhere.
+    /// (<paramref name="entries"/>, from <see cref="EntriesNaming"/>), keep it as each one's last error, and log each entry
+    /// loudly for its first <see cref="FailingChannelThreshold"/> failures in a row, then on every 50th (#7225). The log
+    /// line names the route, never the URL. A destination no entry names is logged once and counted nowhere.
     /// </summary>
     private void RecordChannelFailure(string channel, List<int?> entries, string error)
     {
@@ -203,9 +198,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// #8245: an alert email that the relay refused, counted against the Email entry (<see cref="NotificationRouter.EmailChannel"/>,
-    /// no route: every route's email goes through the one relay the settings row names). Not logged here: the email core logs
-    /// its own failures at its own cadence.
+    /// #8245: an alert email the relay refused, counted against the Email entry (<see cref="NotificationRouter.EmailChannel"/>,
+    /// no route: every route's email goes through the one relay the settings row names). Not logged here: the email core
+    /// logs its own failures at its own cadence.
     /// </summary>
     internal void RecordEmailFailure(string error)
     {
@@ -231,10 +226,10 @@ public partial class WebhookAlertService
 
     /// <summary>
     /// A send was delivered: clear the count and last error of every entry that names its destination
-    /// (<paramref name="entries"/>, from <see cref="EntriesNaming"/>), creating each so a destination a send has gone to
-    /// is listed. They are the entries a failure to the destination is counted against, so no count survives a working
-    /// delivery to its place, which would raise the failing signal across it. Returns the label and the count of each
-    /// cleared entry that was failing. A destination with no entry is named by nothing, so nothing is cleared.
+    /// (<paramref name="entries"/>, from <see cref="EntriesNaming"/>), creating each so a destination a send has gone to is
+    /// listed. These are the entries a failure is counted against, so no count survives a working delivery and raises the
+    /// failing signal. Returns the label and count of each cleared entry that was failing. A destination with no entry
+    /// clears nothing.
     /// </summary>
     private List<(string Label, int Failures)> ClearDestination(string channel, List<int?> entries)
     {
@@ -254,17 +249,16 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Posts a JSON payload to a webhook URL, giving up after <paramref name="postTimeout"/>. Returns null on
-    /// success, error message on failure; a timeout is an error message, and a cancelled
-    /// <paramref name="cancellationToken"/> is not one — it propagates as the cancellation it is. A test can hang
-    /// an endpoint and wait 200 ms for the answer instead of <see cref="WebhookPostTimeout"/>.
+    /// Posts a JSON payload to a webhook URL, giving up after <paramref name="postTimeout"/>. Returns null on success, else
+    /// the error message. A timeout is an error message, and a cancelled <paramref name="cancellationToken"/> propagates
+    /// as the cancellation. A test can hang an endpoint and wait 200 ms instead of <see cref="WebhookPostTimeout"/>.
     /// </summary>
     /// <param name="headers">
-    /// The generic channel's operator-authored request headers. <c>null</c> — what Teams/Slack pass — sends
-    /// exactly today's request (no custom headers, no User-Agent); those two endpoints need neither.
+    /// The generic channel's operator-authored request headers. <c>null</c> (Teams and Slack) sends no custom headers and
+    /// no User-Agent.
     /// </param>
     /// <param name="cancellationToken">
-    /// #4752: the caller's token, so a service that is stopping can end a post in flight.
+    /// #4752: the caller's token, so a stopping service can end a post in flight.
     /// </param>
     internal static Task<string?> PostWebhookAsync(
         string webhookUrl,
@@ -295,22 +289,22 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// What one post came back with (#8244): the error text to record (null when delivered); whether the endpoint answered
-    /// HTTP 429; and, when it did, the wait its <c>Retry-After</c> asks for (<see cref="DefaultRetryAfter"/> when it sent
-    /// none). A 429 whose ask is within the caller's retry bound is reported with its body unread, so the caller can hold
-    /// the destination and post once more before anything is counted or logged; any other 429 is a failed post like the
-    /// rest, body read and logged, and the ask rides along so the caller can hold the destination.
+    /// What one post came back with (#8244): the error text to record (null when delivered), whether the endpoint answered
+    /// HTTP 429, and the wait its <c>Retry-After</c> asks for (<see cref="DefaultRetryAfter"/> when it sent none). A 429
+    /// within the caller's retry bound is reported with its body unread, so the caller can hold the destination and post
+    /// once more before anything is counted or logged. Any other 429 is a failed post, body read and logged, and the ask
+    /// rides along so the caller can hold the destination.
     /// </summary>
     private readonly record struct WebhookPostOutcome(string? Error, bool RateLimited, TimeSpan RetryAfter, int? StatusCode = null);
 
     /// <summary>
     /// One post, with the client stated: <paramref name="client"/> null picks the pooled client for the proxy and the
-    /// redirect rule; a caller that holds its own client (the rate-limit test seam) passes it. Everything else is
+    /// redirect rule, and a caller with its own client (the rate-limit test seam) passes it. Otherwise
     /// <see cref="PostWebhookAsync(string, string, string?, IReadOnlyDictionary{string, string}?, TimeSpan, WebhookSendSigning?, CancellationToken, ILogger?, bool)"/>'s
-    /// contract, except for an HTTP 429 within <paramref name="retryBound"/>, which comes back as
-    /// <see cref="WebhookPostOutcome.RateLimited"/> with nothing read or logged. With no bound (the interactive Test
-    /// buttons, a retry's own answer) a 429 is a failed post like any other. <paramref name="clock"/> is what a
-    /// date-form <c>Retry-After</c> is read against; null reads the wall clock.
+    /// contract, except an HTTP 429 within <paramref name="retryBound"/> comes back as
+    /// <see cref="WebhookPostOutcome.RateLimited"/> with nothing read or logged. With no bound (the interactive Test buttons,
+    /// a retry's own answer) a 429 is a failed post. <paramref name="clock"/> is what a date-form <c>Retry-After</c> is
+    /// read against, and null reads the wall clock.
     /// </summary>
     private static async Task<WebhookPostOutcome> PostOnceAsync(
         HttpClient? client,
@@ -426,10 +420,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// One test post (#9636): the same post the Test buttons make, answered as a <see cref="TestSendResult"/> with the HTTP status the
-    /// endpoint returned (also on success) and, when the post threw, the exception's type. <paramref name="includeBody"/> adds the
-    /// endpoint's response body to a failure's text, as the Viewer's Test buttons show it. A cancelled <paramref name="cancellationToken"/>
-    /// propagates as the cancellation it is.
+    /// One test post (#9636): the post the Test buttons make, answered as a <see cref="TestSendResult"/> with the HTTP status
+    /// the endpoint returned (also on success) and, when the post threw, the exception's type. <paramref name="includeBody"/>
+    /// adds the endpoint's response body to a failure's text, as the Viewer's Test buttons show it. A cancelled
+    /// <paramref name="cancellationToken"/> propagates as the cancellation.
     /// </summary>
     internal static async Task<TestSendResult> PostTestAsync(
         string webhookUrl,
@@ -467,10 +461,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Applies the operator's headers to the request, routing content headers (a Content-Type override) onto
-    /// the content — setting one on <see cref="HttpRequestMessage.Headers"/> is rejected, so a naive add would
-    /// silently drop it. Values are added without validation: they are the operator's own, and a strict parse
-    /// would reject perfectly good tokens (CR/LF is already rejected upstream in <see cref="TryParseHeaders"/>).
+    /// Applies the operator's headers to the request, routing content headers (a Content-Type override) onto the content,
+    /// because setting one on <see cref="HttpRequestMessage.Headers"/> is rejected and would silently drop it. Values are
+    /// added without validation: they are the operator's own, and a strict parse would reject good tokens (CR/LF is
+    /// rejected upstream in <see cref="TryParseHeaders"/>).
     /// </summary>
     internal static void ApplyHeaders(HttpRequestMessage request, HttpContent content, IReadOnlyDictionary<string, string> headers)
     {

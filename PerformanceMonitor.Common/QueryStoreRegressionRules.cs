@@ -35,11 +35,10 @@ public static class QueryStoreRegressionRules
     public const int CostMinAddedCpuMs = 1_000;
 
     /// <summary>
-    /// #6781: the cost test, as one SQL boolean over a row with <c>base_cpu_ms</c>, <c>recent_cpu_ms</c> (ms per run) and
-    /// <c>recent_execs</c> (a run count) under <paramref name="alias"/>. One text for
-    /// Darling's read (the MCP tool and the Viewer, every tier) and Lite's, PostgreSQL and DuckDB alike. Regular CPU per run more
-    /// than <see cref="CostGatePercent"/>% above the baseline AND at least <see cref="CostMinAddedCpuMs"/> ms of added CPU over
-    /// the window. A baseline with no CPU (no ratio) is false, as the CPU test alone was.
+    /// #6781: the cost test as one SQL boolean for Darling's read and Lite's, over a row with <c>base_cpu_ms</c>,
+    /// <c>recent_cpu_ms</c> (ms per run) and <c>recent_execs</c> under <paramref name="alias"/>. True when Regular CPU per run
+    /// is more than <see cref="CostGatePercent"/>% above the baseline AND at least <see cref="CostMinAddedCpuMs"/> ms of CPU
+    /// were added over the window. A baseline with no CPU (no ratio) is false.
     /// </summary>
     public static string CostTestSql(string alias) =>
         $"COALESCE(({alias}.recent_cpu_ms - {alias}.base_cpu_ms) * 100.0 / NULLIF({alias}.base_cpu_ms, 0) > {CostGatePercent}"
@@ -61,10 +60,10 @@ public static class QueryStoreRegressionRules
     public const int GradeMinAddedPerRunMs = 1_000;
 
     /// <summary>
-    /// #7592: true for a cost row too small to grade above LOW: under <see cref="GradeMinAddedDurationMs"/> of added duration over
-    /// the window AND under <see cref="GradeMinAddedPerRunMs"/> of added duration per run. One text for Darling's read and Lite's,
-    /// over a row with <c>base_dur_ms</c>, <c>recent_dur_ms</c> (ms per run) and <c>recent_execs</c> under <paramref name="alias"/>.
-    /// A NULL figure is false, so the percent bands decide, as they did before.
+    /// #7592: true for a cost row too small to grade above LOW: under <see cref="GradeMinAddedDurationMs"/> of added duration
+    /// over the window AND under <see cref="GradeMinAddedPerRunMs"/> per run. One text for Darling's read and Lite's, over a
+    /// row with <c>base_dur_ms</c>, <c>recent_dur_ms</c> (ms per run) and <c>recent_execs</c> under <paramref name="alias"/>.
+    /// A NULL figure is false, so the percent bands decide.
     /// </summary>
     public static string GradeFloorSql(string alias) =>
         $"COALESCE(({alias}.recent_dur_ms - {alias}.base_dur_ms) * {alias}.recent_execs < {GradeMinAddedDurationMs}"
@@ -126,10 +125,9 @@ public static class QueryStoreRegressionRules
 
     /// <summary>
     /// The closing sentence(s) of the regressions read's <c>truncation_note</c> for a store whose data starts at
-    /// <paramref name="effectiveStart"/> (#6750), by one comparison for Darling and Lite. <paramref name="baselineEnd"/> is the
-    /// recent window's start, where the baseline ends. Before it, the baseline holds part of its span
-    /// (<see cref="BaselineWindowTail"/>). At or after it the baseline is empty (<see cref="EmptyBaselineTail"/>), and strictly
-    /// after it the recent window is cut too (<see cref="RecentCutTail"/>, then <see cref="RecentHoursHeldTail"/>).
+    /// <paramref name="effectiveStart"/> (#6750). <paramref name="baselineEnd"/> is the recent window's start, where the
+    /// baseline ends. Before it: <see cref="BaselineWindowTail"/>. At or after it: <see cref="EmptyBaselineTail"/>, and
+    /// strictly after it the recent window is cut too (<see cref="RecentCutTail"/>, then <see cref="RecentHoursHeldTail"/>).
     /// </summary>
     public static string TailFor(DateTime effectiveStart, DateTime baselineEnd)
     {

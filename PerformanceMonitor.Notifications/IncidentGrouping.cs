@@ -16,33 +16,26 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Brings a stored <c>contentious_object</c> label to the <c>blocked_process_report</c> collector's
-/// conventions before it becomes an incident identity (#1876).
+/// Brings a stored <c>contentious_object</c> label to the <c>blocked_process_report</c> collector's conventions before it becomes
+/// an incident identity (#1876).
 ///
 /// <para>
-/// Two collectors write that column and they never agreed. <c>blocked_process_report</c> writes a plain
-/// <c>schema.object</c>, or an <c>Unresolved: key lock, database: Foo</c> sentinel when the lookup failed.
-/// <c>dmv_blocking_snapshots</c> writes a <c>QUOTENAME</c>'d <c>[schema].[object]</c>, and for a KEY, PAGE
-/// or RID lock — which it does not resolve at all — the RAW wait resource. Both feed one list into
-/// <see cref="BlockingIncidentGrouper"/>, which hashes the label into the incident's dedup key, so the
-/// same contended table blocking the same way alerted twice depending on which collector saw it.
+/// Two collectors write that column. <c>blocked_process_report</c> writes a plain <c>schema.object</c>, or an
+/// <c>Unresolved: key lock, database: Foo</c> sentinel when the lookup failed. <c>dmv_blocking_snapshots</c> writes a
+/// <c>QUOTENAME</c>'d <c>[schema].[object]</c>, and for a KEY, PAGE or RID lock the raw wait resource. Both feed
+/// <see cref="BlockingIncidentGrouper"/>, which hashes the label into the dedup key, so one contended table alerted twice.
 /// </para>
 ///
 /// <para>
-/// The raw wait resource is the worse half. <c>KEY: 5:72057594041991168 (8194443284a0)</c> carries a hobt
-/// id and a per-VALUE lock hash, so it is not merely a second identity for the object — it is a NEW
-/// identity for almost every row, which turns one recurring unresolvable lock into an unbounded stream of
-/// one-occurrence incidents. Collapsing it to the sentinel gives those rows the same
-/// (lock type, database) grouping the report side has always had.
+/// The raw wait resource (<c>KEY: 5:72057594041991168 (8194443284a0)</c>) carries a hobt id and a per-value lock hash, so it is a
+/// new identity for almost every row. Collapsing it to the sentinel gives those rows the (lock type, database) grouping the
+/// report side has.
 /// </para>
 ///
 /// <para>
-/// Deliberately a total, idempotent function on the column rather than a DMV-only transform, because one
-/// read surface — the <c>top_blocking_chains</c> drill-down — <c>UNION</c>s the two sources and cannot
-/// tell them apart by then. A label already in report form has no bracket to strip and cannot match the
-/// wait-resource shape (that pattern requires an ALL-CAPS leading token, which <c>Unresolved: </c> is
-/// not, and a plain <c>schema.object</c> has no <c>": "</c> at all), so it is returned untouched. Only
-/// DMV-shaped values change, which is what keeps the fingerprint churn on the fallback path.
+/// A total, idempotent function on the column, because the <c>top_blocking_chains</c> drill-down <c>UNION</c>s the two sources
+/// and cannot tell them apart. A label already in report form has no bracket to strip and cannot match the wait-resource shape
+/// (an ALL-CAPS leading token), so it is returned untouched.
 /// </para>
 /// </summary>
 public static class ContentiousObjectLabel
@@ -54,9 +47,8 @@ public static class ContentiousObjectLabel
     public const string UnknownDatabase = "unknown";
 
     /// <summary>
-    /// A wait resource's leading type token: ALL CAPS, then <c>": "</c>. Matches <c>KEY: </c>,
-    /// <c>PAGE: </c>, <c>ALLOCATION_UNIT: </c>; deliberately does NOT match <c>Unresolved: </c>, whose
-    /// token is mixed case, nor a plain <c>schema.object</c>, which has no colon.
+    /// A wait resource's leading type token: ALL CAPS, then <c>": "</c>. Matches <c>KEY: </c>, <c>PAGE: </c>,
+    /// <c>ALLOCATION_UNIT: </c>. Does not match <c>Unresolved: </c> (mixed case) or a plain <c>schema.object</c> (no colon).
     /// </summary>
     private static readonly Regex s_waitResource =
         new(@"^[A-Z][A-Z0-9_]*: ", RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -194,25 +186,20 @@ public static class ContentiousObjectLabel
 }
 
 /// <summary>
-/// Groups raw blocked-process rows into distinct incidents (#1140 / #1141). Today's alert lists the
-/// same blocking chain several times (one row per sample, differing only by wait time) and caps the
-/// list at a few rows while the count says more — gotqn's report. This collapses rows that share an
-/// incident identity into one group carrying the true occurrence count and wait range, and attaches
-/// the stable dedup fingerprint. Both apps' live "Blocking Detected" builders call this, so the
-/// grouping + fingerprint are identical across Lite and Dashboard.
+/// Groups raw blocked-process rows into distinct incidents (#1140, #1141). One blocking chain appeared several times in an alert
+/// (one row per sample, differing by wait time). This collapses rows sharing an incident identity into one group with the true
+/// occurrence count and wait range, and attaches the stable dedup fingerprint. Both apps' "Blocking Detected" builders call it.
 /// <para>
-/// Incident identity (volatile fields excluded): the resolved contentious object when available
-/// (Dashboard's <c>contentious_object</c> / Lite's event-resolved object — stable across index
-/// rebuilds), else database + literal-stripped blocked/blocking query pair, matching plan §4.2.
+/// Incident identity (volatile fields excluded): the resolved contentious object when available (stable across index rebuilds),
+/// else database + literal-stripped blocked/blocking query pair.
 /// </para>
 /// </summary>
 public static class BlockingIncidentGrouper
 {
     /// <summary>One blocked-process sample projected from each app's row model into a shared shape.</summary>
     /// <param name="Attachment">
-    /// #3330: this sample's own blocked-process report, so the incident it groups into can attach its own
-    /// rather than the first one in the window. Null on a DMV-snapshot row, which has no report — that is
-    /// why the group takes the first sample with one rather than its representative's.
+    /// #3330: this sample's own blocked-process report, so the incident it groups into attaches its own rather than the first in the
+    /// window. Null on a DMV-snapshot row, which has no report, so the group takes the first sample with one.
     /// </param>
     public readonly record struct BlockedEvent(
         string? Database,
@@ -240,13 +227,12 @@ public static class BlockingIncidentGrouper
     private static readonly Regex s_whitespace = new(@"\s+", RegexOptions.Compiled);
 
     /// <summary>
-    /// Collapses the events into one group per distinct incident, preserving input order of first
-    /// appearance, with the highest occurrence count first. Empty input returns an empty list.
+    /// Collapses the events into one group per distinct incident, in order of first appearance, with the highest occurrence count
+    /// first. Empty input returns an empty list.
     /// </summary>
-    /// <param name="cutStatement">How the per-event card cuts a blocked or blocking statement (#5320). A caller
-    /// whose events carry raw statement text passes a judge-then-cut (this project cannot reference the statement
-    /// filter); null keeps the plain cut, for events whose text is already judged. The group's identity never
-    /// reads it.</param>
+    /// <param name="cutStatement">How the per-event card cuts a blocked or blocking statement (#5320). A caller whose events carry raw
+    /// statement text passes a judge-then-cut (this project cannot reference the statement filter), null keeps the plain cut. The
+    /// group's identity never reads it.</param>
     public static List<BlockingGroup> Group(
         string serverName, IEnumerable<BlockedEvent> events, Func<string, string>? cutStatement = null)
     {
@@ -411,9 +397,8 @@ public static class BlockingIncidentGrouper
 internal static class IncidentDatabaseHelpers
 {
     /// <summary>
-    /// The grouper's <c>UnknownDatabase</c> sentinel means "the row carried none" (#2361). It is fine as a
-    /// display string and wrong as a data member: a consumer routing on <c>Database</c> would file tickets
-    /// against a database literally named "unknown".
+    /// The grouper's <c>UnknownDatabase</c> sentinel means "the row carried none" (#2361). Fine as a display string, wrong as a data
+    /// member: a consumer routing on <c>Database</c> would file tickets against a database named "unknown".
     /// </summary>
     internal static string? NormalizeDatabase(string? database) =>
         string.IsNullOrWhiteSpace(database)
@@ -422,9 +407,8 @@ internal static class IncidentDatabaseHelpers
             : database;
 
     /// <summary>
-    /// Pulls the #2109 <c>Database</c> fact off an incident's detail fields (#2361) — the value a consumer was
-    /// otherwise string-searching the payload for. Label match is case-insensitive; the first wins, because a
-    /// deadlock graph spanning several databases already ships them as one CSV rather than repeated fields.
+    /// Pulls the #2109 <c>Database</c> fact off an incident's detail fields (#2361). Label match is case-insensitive and the first
+    /// wins, because a deadlock graph spanning several databases ships them as one CSV.
     /// </summary>
     internal static string? DatabaseFromFields(IReadOnlyList<AlertIncidentField>? fields)
     {
@@ -446,21 +430,18 @@ internal static class IncidentDatabaseHelpers
 }
 
 /// <summary>
-/// Groups deadlock events by the sorted set of fully-qualified objects involved (#1140). One
-/// deadlock spanning multiple databases/objects is a single incident listing them all; recurrences
-/// over the same object set collapse to one fingerprint with the occurrence count. Both apps feed
-/// the per-event object lists (Dashboard from <c>DeadlockItem.ObjectNames</c>, Lite via
-/// <see cref="DeadlockObjectExtractor"/>) so the fingerprint is identical across them.
+/// Groups deadlock events by the sorted set of fully-qualified objects involved (#1140). A deadlock spanning several
+/// databases or objects is one incident, and recurrences over the same object set collapse to one fingerprint with the
+/// occurrence count. Dashboard (<c>DeadlockItem.ObjectNames</c>) and Lite (<see cref="DeadlockObjectExtractor"/>) feed the
+/// object lists, so the fingerprint is identical across them.
 /// </summary>
 public static class DeadlockIncidentGrouper
 {
     /// <summary>One deadlock event projected to the distinct fully-qualified objects it involved, plus
     /// optional forensic detail (Victim SQL / Processes) carried onto the incident for per-event cards.</summary>
     /// <param name="Attachment">
-    /// #3330: this event's own deadlock graph, so the incident it groups into can attach its own rather than
-    /// the first one in the window. An event with no parseable graph has no objects either, so it never
-    /// reaches an incident at all — which is why, unlike the blocking arm, a deadlock incident always ends
-    /// up with one.
+    /// #3330: this event's own deadlock graph, so the incident attaches its own rather than the first in the window. An event with no
+    /// parseable graph has no objects and never reaches an incident, so a deadlock incident always has one.
     /// </param>
     public readonly record struct DeadlockEvent(
         IReadOnlyList<string> Objects,
@@ -471,9 +452,9 @@ public static class DeadlockIncidentGrouper
     public sealed record DeadlockGroup(IReadOnlyList<string> Objects, int OccurrenceCount, AlertIncident Incident);
 
     /// <summary>
-    /// Collapses events sharing an involved-object set into one group (highest occurrence count first).
-    /// Events with no parseable objects are skipped (no fingerprintable identity); the builder still
-    /// displays them. Empty input returns an empty list.
+    /// Collapses events sharing an involved-object set into one group (highest occurrence count first). Events with no parseable
+    /// objects have no fingerprintable identity and are skipped, though the builder still displays them. Empty input returns an
+    /// empty list.
     /// </summary>
     public static List<DeadlockGroup> Group(string serverName, IEnumerable<DeadlockEvent> events)
     {
