@@ -118,7 +118,7 @@ SELECT /* PerformanceMonitorLite */
     is_local = ars.is_local,
     last_connect_error_number = ars.last_connect_error_number,
     last_connect_error_description = ars.last_connect_error_description,
-    last_connect_error_timestamp = ars.last_connect_error_timestamp,
+    last_connect_error_time = ars.last_connect_error_timestamp,
     group_id = CONVERT(nvarchar(36), ag.group_id)
 FROM #pm_dag_replicas AS ar
 JOIN #pm_dag_groups AS ag
