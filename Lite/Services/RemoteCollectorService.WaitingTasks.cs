@@ -16,9 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects point-in-time waiting tasks via the shared <see cref="WaitingTasksCollector"/>
-    /// definition (smallint widening, the NULL resource_description placeholder, and the
-    /// exclusion splice live there — the cross-SKU parity contract).
+    /// Collects point-in-time waiting tasks via <see cref="WaitingTasksCollector"/>.
     /// </summary>
     private Task<int> CollectWaitingTasksAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(WaitingTasksCollector.Instance, server, cancellationToken);

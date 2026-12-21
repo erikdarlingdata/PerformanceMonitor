@@ -11,10 +11,9 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Which pattern fields a mute rule can use for a given metric (#9639). One list, read by the Mute Rule window (which shows only
-/// those boxes) and by the MCP mute-rule tools (which refuse the others), so the two cannot disagree about what a rule keeps. A
-/// pattern for a dimension the metric's alert never carries would match nothing, and the window drops it on Save.
-/// A null or "(any)" metric allows every field.
+/// Which pattern fields a mute rule can use for a given metric (#9639). The Mute Rule window shows only those boxes and the MCP
+/// mute-rule tools refuse the others, so the two agree on what a rule keeps. A pattern for a dimension the metric's alert never
+/// carries would match nothing. A null or "(any)" metric allows every field.
 /// </summary>
 internal static class MuteRulePatternFields
 {

@@ -16,19 +16,14 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Builds the query snapshots SQL with or without live query plan support — forwards to the
-    /// shared <see cref="QuerySnapshotsCollector"/> templates so the live snapshot button
-    /// (ServerTab) and the scheduled collector keep building identical SQL (#857 Azure #req
-    /// staging included).
+    /// Builds the query snapshots SQL with or without live query plan support from the shared <see cref="QuerySnapshotsCollector"/>
+    /// templates, so the live snapshot button (ServerTab) and the scheduled collector build identical SQL (#857).
     /// </summary>
     internal static string BuildQuerySnapshotsQuery(bool supportsLiveQueryPlan, bool isAzureSqlDatabase)
         => QuerySnapshotsCollector.BuildSnapshotQuery(supportsLiveQueryPlan, isAzureSqlDatabase);
 
     /// <summary>
-    /// Collects currently running queries via the shared <see cref="QuerySnapshotsCollector"/>
-    /// definition (the CDC-capture detection, the live-plan version gate, the Azure #req staging
-    /// from #857, and the #1286 memory/tempdb/transaction triage columns live there — the
-    /// cross-SKU parity contract).
+    /// Collects currently running queries via the shared <see cref="QuerySnapshotsCollector"/> definition.
     /// </summary>
     private Task<int> CollectQuerySnapshotsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, server, cancellationToken);

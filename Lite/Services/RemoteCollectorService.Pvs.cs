@@ -16,9 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects ADR persistent version store pressure via the shared <see cref="PvsStatsCollector"/>
-    /// definition (the 2019+ version gate, the single 2022-only column, the Azure SQL DB variant and the
-    /// one-row-per-database OUTER APPLY shape live there — the cross-SKU parity contract).
+    /// Collects ADR persistent version store pressure via the shared <see cref="PvsStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectPvsStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(PvsStatsCollector.Instance, server, cancellationToken);

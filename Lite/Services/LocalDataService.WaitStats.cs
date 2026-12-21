@@ -35,13 +35,8 @@ public partial class LocalDataService
     public const int WaitStatsGridCap = 50;
 
     /// <summary>
-    /// Gets aggregated wait stats for a server over a time period, sorted by delta wait time, capped at
-    /// <paramref name="limit"/> wait types.
-    ///
-    /// <para>The cap is a PARAMETER with the grid's value as its default (#3541 A3). It was <c>LIMIT 50</c>
-    /// while <c>get_wait_stats</c> advertised a <c>limit</c> up to 1,000 and applied it with <c>Take(limit)</c>,
-    /// so a caller asking for every wait type on a server that had observed 80 silently got 50. The MCP tool
-    /// passes <c>limit + 1</c> and reads the extra row as truncation; the grids pass nothing.</para>
+    /// Aggregated wait stats for a server over a time period, sorted by delta wait time, capped at
+    /// <paramref name="limit"/> wait types. The MCP tool passes <c>limit + 1</c> and reads the extra row as truncation (#3541).
     /// </summary>
     public async Task<List<WaitStatsRow>> GetWaitStatsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = WaitStatsGridCap)
     {
@@ -93,15 +88,9 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// Whether this server has EVER recorded a wait sample, ignoring any window.
-    /// <para>Lets an empty get_wait_types say WHICH kind of nothing it found. "No wait types in the last N
-    /// hours" is true both of a quiet window and of a server nothing has been stored for, and those want
-    /// opposite responses — widen the window, versus go find out why collection is not running. Reads
-    /// <c>v_wait_stats</c>, the same source <see cref="GetDistinctWaitTypesAsync"/> reads. Deliberately
-    /// does NOT apply the ignored-wait-type exclusion the read applies: the question here is whether the
-    /// COLLECTOR has stored anything, not whether anything survives the display filter. Darling's twin is
-    /// <c>DarlingDataReader.HasAnyWaitStatAsync</c>; the two must stay in step so a user moving between the
-    /// SKUs is not told a different story about the same state.</para>
+    /// Whether this server has EVER recorded a wait sample, ignoring any window, so an empty get_wait_types can tell a quiet
+    /// window from a server nothing is stored for. Reads <c>v_wait_stats</c> and skips the ignored-wait-type exclusion on purpose.
+    /// Darling's twin is <c>DarlingDataReader.HasAnyWaitStatAsync</c>.
     /// </summary>
     public async Task<bool> HasAnyWaitStatAsync(int serverId)
     {
@@ -119,10 +108,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Gets the distinct wait types that have been collected for a server.
-    /// <para>Uncached: MCP's wait-type tools call this directly so an MCP answer is never stale by
-    /// <see cref="LiteNameListCache.Ttl"/>. The picker's memoized entry point is
-    /// <see cref="GetDistinctWaitTypesForPickerAsync"/>.</para>
+    /// The distinct wait types collected for a server. Uncached so an MCP answer is never stale by
+    /// <see cref="LiteNameListCache.Ttl"/>. The picker uses <see cref="GetDistinctWaitTypesForPickerAsync"/>.
     /// </summary>
     public async Task<List<string>> GetDistinctWaitTypesAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
@@ -160,14 +147,8 @@ ORDER BY SUM(delta_wait_time_ms) DESC";
     }
 
     /// <summary>
-    /// Picker-only entry point for <see cref="GetDistinctWaitTypesAsync"/>: checks
-    /// <see cref="_distinctWaitTypesCache"/> first, falls back to the shared uncached read, then memoizes it.
-    /// <para>#4234: keyed on (server, window length) for <see cref="LiteNameListCache.Ttl"/>, so the
-    /// full-window read behind this runs at most once per 15 minutes rather than on every 1-minute
-    /// auto-refresh. Only <c>ServerTab</c>'s picker goes through this cache — MCP shares the same underlying
-    /// read but calls <see cref="GetDistinctWaitTypesAsync"/> directly so it never sees a cached answer.
-    /// <paramref name="nowUtc"/> is the cache's clock seam — null uses the wall clock; a test passes an
-    /// explicit time to fast-forward past the TTL without sleeping.</para>
+    /// Picker-only entry point for <see cref="GetDistinctWaitTypesAsync"/>, memoized per (server, window length) for
+    /// <see cref="LiteNameListCache.Ttl"/> (#4234). <paramref name="nowUtc"/> is the cache's clock seam for tests.
     /// </summary>
     public async Task<List<string>> GetDistinctWaitTypesForPickerAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, DateTime? nowUtc = null)
     {
@@ -258,10 +239,9 @@ ORDER BY collection_time";
     }
 
     /// <summary>
-    /// The bucketed batched-trend statement text (#4234), pulled out of <see cref="GetWaitStatsTrendsByTypesAsync"/>
-    /// so its shape (the bucket width in its own trailing parameter, after the dynamic <c>wait_type IN (...)</c>
-    /// list so that list's <c>$4..</c> numbering does not shift) is checkable without a live DuckDB. Darling's
-    /// twin is <c>ViewerDataService.WaitTrendsSql</c>.
+    /// The bucketed batched-trend statement text (#4234), split out of <see cref="GetWaitStatsTrendsByTypesAsync"/>
+    /// so its shape is checkable without a live DuckDB. The bucket width is the trailing parameter, after the dynamic
+    /// <c>wait_type IN (...)</c> list, so that list's <c>$4..</c> numbering does not shift. Darling's twin is <c>ViewerDataService.WaitTrendsSql</c>.
     /// </summary>
     internal static string WaitTrendsSql(int waitTypeCount)
     {
@@ -318,20 +298,11 @@ ORDER BY wait_type, 2";
     }
 
     /// <summary>
-    /// Batched sibling of <see cref="GetWaitStatsTrendAsync"/>: fetches the per-second trend for
-    /// ALL selected wait types in ONE query (replacing an N+1 query-per-type loop), grouped by type.
-    /// The LAG window is partitioned by wait_type so each type's per-second rate is computed independently.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES (the ruling's own
-    /// wording, not the MCP convention of dividing one shared budget across every line a call draws), so the
-    /// pin is rows &lt;= budget * series count; <c>seriesCount</c> is therefore always 1 into
-    /// <see cref="TrendBuckets.AutoMinutes"/>. A bucket's rate is its summed wait over its summed rated
-    /// seconds (time-weighted, never an average of per-collection rates), and a bucket with no rated
-    /// collection is dropped (<c>HAVING</c>), same as the per-collection read always dropped that collection.
-    /// When EVERY bucket the whole call returned holds exactly one physical collection, each point is stamped
-    /// at its bucket's <c>first_collection_time</c> (that one collection's own raw time) instead of
-    /// <c>bucket_start</c>, a <c>time_bucket</c> grid line; a single merged bucket anywhere (any wait type)
-    /// keeps <c>bucket_start</c> throughout. Darling's twin is <c>ViewerDataService.WaitTrendsSql</c> /
-    /// <c>GetWaitStatsTrendsByTypesAsync</c> (#4234, PR #4304).</para>
+    /// Batched sibling of <see cref="GetWaitStatsTrendAsync"/>: the per-second trend for all selected wait types in one query.
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series, so <c>seriesCount</c> is always 1 into
+    /// <see cref="TrendBuckets.AutoMinutes"/>. A bucket's rate is summed wait over summed rated seconds, and a bucket with no
+    /// rated collection is dropped (<c>HAVING</c>). When every bucket holds exactly one collection, points are stamped at
+    /// <c>first_collection_time</c> instead of <c>bucket_start</c>. Darling's twin is <c>ViewerDataService.WaitTrendsSql</c> (PR #4304).</para>
     /// </summary>
     public async Task<Dictionary<string, List<WaitStatsTrendPoint>>> GetWaitStatsTrendsByTypesAsync(int serverId, List<string> waitTypes, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -473,16 +444,12 @@ ORDER BY wait_type, 2";
     }
 
     /// <summary>
-    /// The bucketed total-wait trend statement text (#4234), pulled out of <see cref="GetTotalWaitTrendAsync"/>
+    /// The bucketed total-wait trend statement text (#4234), split out of <see cref="GetTotalWaitTrendAsync"/>
     /// so its shape is checkable without a live DuckDB. $1 server_id, $2/$3 the UTC window (also the GREATEST
-    /// clamp), $4 the bucket width in minutes. <paramref name="exclude"/> is the caller's own
-    /// <c>ignored_wait_types.json</c> exclusion clause (<see cref="IgnoredWaitTypes.BuildExclusionClause"/>),
-    /// safe-identifier literals rather than a parameter, exactly as the per-collection read always inlined it.
-    /// <para>A collection's rate is undefined (#3540) when EVERY wait type it reported that pass stored a 0
-    /// interval (a restart) — <c>rated</c> nulls that collection's contribution rather than reading it as 0 —
-    /// and a bucket's rate is its SUMMED rated wait over its SUMMED rated seconds (time-weighted, never an
-    /// average of per-collection rates); a bucket with no rated collection is dropped by <c>HAVING</c>, the
-    /// same as the per-collection read always dropped that one collection.</para>
+    /// clamp), $4 the bucket width in minutes. <paramref name="exclude"/> is the <c>ignored_wait_types.json</c> exclusion clause
+    /// (<see cref="IgnoredWaitTypes.BuildExclusionClause"/>), inlined as safe-identifier literals.
+    /// <para>A collection's rate is undefined (#3540) when every wait type it reported stored a 0 interval (a restart), so <c>rated</c>
+    /// nulls it. A bucket's rate is summed rated wait over summed rated seconds, and a bucket with no rated collection is dropped by <c>HAVING</c>.</para>
     /// </summary>
     internal static string TotalWaitTrendSql(string exclude) => $@"
 WITH per_collection AS
@@ -535,15 +502,10 @@ HAVING COUNT(rated_seconds) > 0
 ORDER BY 1";
 
     /// <summary>
-    /// Accumulated poison wait per wait type over the alert's window (#3539 A4) — the DuckDB twin of
-    /// <c>DarlingAlertReadAdapter.PoisonWaitsSql</c>, over <c>v_wait_stats</c>, for
-    /// <see cref="LiteAlertReadAdapter.GetPoisonWaitAccumulationAsync"/>. The Darling text carries the
-    /// full rationale (no LIMIT, no <c>delta_waiting_tasks &gt; 0</c> filter, every observed type returned,
-    /// how (0, 0) rows are treated); this is that text in DuckDB's dialect and nothing else.
-    /// <para>Dialect: DuckDB's <c>SUM(BIGINT)</c> is a HUGEINT, so both sums are CAST back to BIGINT for
-    /// <c>GetInt64</c>; <c>$2</c> is a naive-UTC <see cref="DateTime"/> parameter exactly as the retired
-    /// read bound it, computed from the CALLER's window so the read's cutoff and the evaluator's denominator
-    /// are the same number by construction.</para>
+    /// Accumulated poison wait per wait type over the alert's window (#3539), the DuckDB twin of
+    /// <c>DarlingAlertReadAdapter.PoisonWaitsSql</c>, for <see cref="LiteAlertReadAdapter.GetPoisonWaitAccumulationAsync"/>.
+    /// The Darling text holds the rationale. DuckDB's <c>SUM(BIGINT)</c> is a HUGEINT, so both sums are CAST back to BIGINT for
+    /// <c>GetInt64</c>. <c>$2</c> is a naive-UTC <see cref="DateTime"/> computed from the caller's window.
     /// </summary>
     /* #7256: this alert-tick read has a window of minutes; it reads the hot table alone when the Parquet archive of
        wait_stats holds nothing that new, instead of opening every archive file. */
@@ -731,10 +693,9 @@ LIMIT 500";
     }
 
     /// <summary>
-    /// Gets ALL query snapshots in a time range (for chain walking).
-    /// Used when a chain wait type (LCK_M_*, LATCH_EX/UP) needs blocking chain traversal.
-    /// #7573: a grid leaves the monitor's own sessions out, but the chain walk passes <paramref name="includeMonitor"/> so a chain
-    /// headed by a monitor session can still be walked to its head.
+    /// ALL query snapshots in a time range, for chain walking when a chain wait type (LCK_M_*, LATCH_EX/UP) needs it.
+    /// A grid leaves the monitor's own sessions out, but the chain walk passes <paramref name="includeMonitor"/> so a chain
+    /// headed by a monitor session can be walked to its head (#7573).
     /// </summary>
     public async Task<List<QuerySnapshotRow>> GetAllQuerySnapshotsInRangeAsync(
         int serverId, int hoursBack = 24,
@@ -869,33 +830,17 @@ LIMIT 2000";
     private static readonly TimeSpan LatestSnapshotFreshness = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// Gets long-running queries from the latest collection snapshot.
-    /// Returns sessions whose total elapsed time exceeds the given threshold, and — since #3653 (A5, Q5) — how
-    /// many over-threshold sessions the <paramref name="exclusions"/> opt-out knob removed from the same snapshot,
-    /// split by the arm that removed them (program-name prefix / exact login).
-    ///
-    /// <para><b>The knob is applied IN the read, ahead of <c>LIMIT</c>.</b> The read is longest-elapsed first and
-    /// capped at <paramref name="maxResults"/> (default 5); the sessions an operator excludes here are permanent
-    /// background requests, i.e. the longest-running on the server by construction, so a post-read filter would
-    /// let them fill the cap on every sweep and hide the real long-running query behind them. The <c>candidates</c>
-    /// CTE flags each over-threshold row once per arm, the outer query keeps the unflagged ones under the cap, and
-    /// the two excluded counts are uncorrelated scalars over the same CTE — one statement, one snapshot, so the
-    /// counts and the rows describe the same instant. The counts are DISTINCT <c>session_id</c>s (one collection
-    /// of one server, where the production read's (server_id, session_id, tran_start_time) identity collapses to
-    /// <c>session_id</c>; a MARS session with two request rows is one session), and the login count is taken
-    /// <c>AND NOT</c> the program flag so a session matching both arms counts once, under the prefix. An arm with
-    /// no entries is the literal <c>FALSE</c>, and with both empty the rows are exactly what the pre-knob read
-    /// returned.</para>
-    ///
-    /// <para><b>#3742: <paramref name="excludedDatabases"/> is the CTE's third flag, for the same reason.</b>
-    /// Until #3742 the adapter above this read applied the database list in C#, AFTER <c>LIMIT</c> — exactly the
-    /// shape the paragraph above refuses for the knob — so an excluded reporting database whose ETL held the five
-    /// longest sessions consumed the page and the alert came back short or empty while un-excluded long-running
-    /// sessions existed. The list now rides this statement as <c>excluded_by_database</c> (exact, case-insensitive,
-    /// one <c>ILIKE</c> term per entry through the same builder, operands appended after the knob's so no ordinal
-    /// the knob bound moves), the outer <c>WHERE</c> drops it with the knob's two, and its count is taken <c>AND
-    /// NOT</c> both knob flags — the database arm is last, so a session the knob would have removed anyway is the
-    /// knob's, and the three counts sum to the sessions removed. Null or empty spells the arm <c>FALSE</c>.</para>
+    /// Long-running queries from the latest collection snapshot: sessions whose total elapsed time exceeds the threshold, plus how
+    /// many over-threshold sessions the <paramref name="exclusions"/> knob removed from the same snapshot, split by arm
+    /// (program-name prefix / exact login) (#3653).
+    /// <para>The knob and <paramref name="excludedDatabases"/> (#3742) are applied in the read, ahead of <c>LIMIT</c>.
+    /// Excluded sessions are the longest-running by construction, so a post-read filter lets them fill the cap and hide the
+    /// real long-running query. The <c>candidates</c> CTE flags each row once per arm, the outer query keeps the unflagged
+    /// ones under the cap, and the excluded counts are scalars over the same CTE, so rows and counts describe one snapshot.
+    /// Counts are DISTINCT <c>session_id</c> (a MARS session with two request rows is one session). Each count is taken
+    /// <c>AND NOT</c> the earlier arms (program, login, database), so a session matching several arms counts once and the counts sum
+    /// to the sessions removed. An arm with no entries is the literal <c>FALSE</c>. Database entries match exact and case-insensitive
+    /// (<c>ILIKE</c>), with operands appended after the knob's so no bound ordinal moves.</para>
     /// </summary>
     public async Task<LongRunningQueryReadResult> GetLongRunningQueriesAsync(
         int serverId,
@@ -924,14 +869,10 @@ LIMIT 2000";
 
         var thresholdMs = (long)thresholdMinutes * 60 * 1000;
 
-        // sp_server_diagnostics usually sits in SP_SERVER_DIAGNOSTICS_SLEEP, but it also does Extended Events work,
-        // so it can be captured in a different wait (e.g. PREEMPTIVE_XE_GETTARGETSTATE) where the wait-type match
-        // alone misses it and the alert fires; the query-text match (case-insensitive, NULL-safe) catches it
-        // regardless of the wait it happens to be in at capture time.
-        // A request that is running and not waiting has a NULL wait_type. Each wait-type filter keeps it
-        // (wait_type IS NULL OR ...): an opt-out drops the waits it names, and a request with no current wait is in
-        // none of them. Without the NULL arm a long query would leave the read on every sample that catches it
-        // running, and the alert would clear while it still runs.
+        // sp_server_diagnostics usually sits in SP_SERVER_DIAGNOSTICS_SLEEP but also does Extended Events work, so it can be
+        // captured in another wait (e.g. PREEMPTIVE_XE_GETTARGETSTATE). The case-insensitive, NULL-safe query-text match catches it.
+        // A running request that is not waiting has a NULL wait_type. Each wait-type filter keeps it (wait_type IS NULL OR ...),
+        // otherwise a long query leaves the read on every sample that catches it running and the alert clears while it still runs.
         string spServerDiagnosticsFilter = excludeSpServerDiagnostics
             ? "AND (r.wait_type IS NULL OR r.wait_type NOT LIKE N'%SP_SERVER_DIAGNOSTICS%') AND (r.query_text IS NULL OR r.query_text NOT ILIKE N'%sp_server_diagnostics%')" : "";
         string waitForFilter = excludeWaitFor
