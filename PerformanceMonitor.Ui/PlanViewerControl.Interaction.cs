@@ -56,10 +56,8 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Selects the operator with <paramref name="nodeId"/> and scrolls it into view, so a warning
-    /// header's link can take you to where it came from (#4534). Returns false when the plan has no
-    /// such operator, which is what keeps a stale or wrong origin from silently scrolling somewhere
-    /// arbitrary.
+    /// Selects the operator with <paramref name="nodeId"/> and scrolls it into view, so a warning header's link can take you
+    /// to its origin (#4534). Returns false when the plan has no such operator.
     /// </summary>
     private bool TryNavigateToNode(int nodeId)
     {
@@ -69,11 +67,8 @@ public partial class PlanViewerControl
                 continue;
 
             SelectNode(border, node);
-            // Defer the scroll to Loaded priority, same as ZoomToMinimapNode (#4622): SelectNode opens
-            // the properties panel when it wasn't already open, narrowing PlanScrollViewer by roughly
-            // 400px, so scrolling right here would center against the pre-panel viewport and land the
-            // node off to one side instead (#4641). ScrollNodeIntoView reads the viewport itself, so
-            // deferring the call is the only change needed.
+            // Deferred to Loaded priority like ZoomToMinimapNode (#4622): SelectNode may open the properties panel and narrow
+            // PlanScrollViewer, so scrolling now would center against the old viewport (#4641).
             Dispatcher.BeginInvoke(new Action(() => ScrollNodeIntoView(node)), DispatcherPriority.Loaded);
             return true;
         }
@@ -82,12 +77,10 @@ public partial class PlanViewerControl
     }
 
     /// <summary>
-    /// Centres the operator in the viewport: its own middle, half a node's width and height in from
-    /// its layout position, not its top-left corner (#8449). Node coordinates are unscaled layout
-    /// positions, so <see cref="MinimapLayout.GetNodeCenterOffset"/> multiplies them by the zoom level
-    /// to get canvas pixels, the same offset the minimap's double-click scrolls to; the offset is then
-    /// clamped, because asking a ScrollViewer for a negative offset on a plan smaller than the viewport
-    /// just leaves it where it was and looks like the navigation did nothing.
+    /// Centres the operator in the viewport: its own middle, not its top-left corner (#8449).
+    /// <see cref="MinimapLayout.GetNodeCenterOffset"/> scales layout positions by the zoom level, as the minimap's
+    /// double-click does. The offset is clamped because a negative ScrollViewer offset on a plan smaller than the
+    /// viewport is ignored and looks like nothing happened.
     /// </summary>
     private void ScrollNodeIntoView(PlanNode node)
     {

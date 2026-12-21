@@ -9,11 +9,8 @@
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Long Queries grid says over its empty rows (Lite and the Darling Viewer). The collector is opt-in and off by
-/// default, so an empty grid on a server whose trace is off is not "no long queries ran" (the Viewer listed 21 runs of a
-/// 50 second statement on a server Lite was not tracing). The sentence says why the rows are empty, not the generic "No data
-/// for the selected time range." that read as a bug. The banner above the grid carries the switch and the box to tick, so the
-/// grid does not repeat them: one short sentence that sits on one line in the empty-hint style.
+/// What the Long Queries grid says over its empty rows. The collector is opt-in and off by default, so an empty grid with
+/// the trace off is not "no long queries ran". The banner above the grid carries the switch, so this is one short sentence.
 /// </summary>
 public static class LongQueriesEmptyText
 {

@@ -9,10 +9,9 @@
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Whether the plan viewer's Plan Insights panel opens expanded. The panel's cards take up to 220 px, under a 36 px toolbar and over the
-/// query text expander's header, so in a viewer under <see cref="ExpandedFromHeight"/> px an expanded panel leaves the plan graph less than
-/// half the height, and in a 900x600 window about 130 px. Under that height the panel starts collapsed and the graph gets the room; the
-/// person opens the panel when they want it. At that height or more it starts expanded, as it does in a full-size window.
+/// Whether the plan viewer's Plan Insights panel opens expanded. Its cards take up to 220 px, so in a viewer under
+/// <see cref="ExpandedFromHeight"/> px an expanded panel leaves the plan graph under half the height. Below that height
+/// the panel starts collapsed. At or above it starts expanded.
 /// </summary>
 public static class PlanInsightsLayout
 {

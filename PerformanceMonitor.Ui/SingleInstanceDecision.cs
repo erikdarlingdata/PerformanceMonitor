@@ -11,10 +11,8 @@ using System;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// What a launching instance should do when it finds the single-instance mutex already held
-    /// (version-aware upgrade handoff). Pure decision over already-measured inputs — no Win32, no
-    /// processes — so it is fully unit-testable; the messy measurement lives in
-    /// <see cref="IProcessInspector"/> and the orchestration in <see cref="SingleInstanceCoordinator"/>.
+    /// What a launching instance does when the single-instance mutex is already held. A pure decision over measured inputs,
+    /// see <see cref="IProcessInspector"/> and <see cref="SingleInstanceCoordinator"/>.
     /// </summary>
     public enum HandoffAction
     {
@@ -36,11 +34,11 @@ namespace PerformanceMonitor.Ui
     /// </summary>
     public static class SingleInstanceDecision
     {
-        /// <param name="ourVersion">This (launching) build's release version, or null if it couldn't be resolved.</param>
-        /// <param name="otherVersion">The running instance's release version read from its on-disk exe, or null if unreadable.</param>
-        /// <param name="ourIntegrityLevel">This process's mandatory-integrity RID (e.g. 0x3000 = High).</param>
-        /// <param name="otherIntegrityLevel">The running instance's integrity RID, or null if it couldn't be measured.</param>
-        /// <param name="canElevateSameUser">Whether the current user could elevate in place (split-token admin / already elevated).</param>
+        /// <param name="ourVersion">This build's release version, or null if unresolved.</param>
+        /// <param name="otherVersion">The running instance's release version, or null if unreadable.</param>
+        /// <param name="ourIntegrityLevel">This process's mandatory-integrity RID (0x3000 = High).</param>
+        /// <param name="otherIntegrityLevel">The running instance's integrity RID, or null if unmeasured.</param>
+        /// <param name="canElevateSameUser">Whether the current user could elevate in place.</param>
         public static HandoffAction Decide(
             Version? ourVersion,
             Version? otherVersion,
@@ -83,13 +81,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Parses a ProductVersion / InformationalVersion string to its numeric core for comparison.
-        /// Strips any SemVer pre-release (<c>-rc1</c>) or build (<c>+sha</c>) suffix and parses the
-        /// leading <c>X.Y[.Z[.W]]</c> with <see cref="Version"/> — deliberately dependency-free.
-        /// Consequence: two builds that share the same numeric <c>&lt;Version&gt;</c> (e.g. two nightlies,
-        /// or rc1→rc2) compare equal → "surface", which is also the right call for a normal double-launch.
-        /// Real release upgrades bump <c>&lt;Version&gt;</c>, so the upgrade case is covered. Returns null
-        /// if there is no parseable numeric core.
+        /// Parses a ProductVersion string to its numeric core: strips a SemVer pre-release or build suffix, then parses
+        /// the leading <c>X.Y[.Z[.W]]</c>. Builds sharing one numeric version compare equal. Null when nothing parses.
         /// </summary>
         public static Version? ParseProductVersion(string? raw)
         {
