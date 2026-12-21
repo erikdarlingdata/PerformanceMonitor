@@ -8,11 +8,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The long-query completion MCP tool (#1496) — get_long_query_completions — over Lite's DuckDB store. The
-/// Lite twin of Darling's <see cref="PerformanceMonitor.Darling.Service.Mcp.DarlingMcpLongQueryTools"/>,
-/// field-for-field, so the cross-app MCP inventory stays in parity. Returns the longest completed queries
-/// (rpc/batch over the trace's duration threshold) plus attentions (cancels/timeouts) from the opt-in
-/// PerformanceMonitor_Lite_{id}_LongQueryCompletions XE session this install makes, ordered by duration DESC.
+/// The long-query completion MCP tool, get_long_query_completions (#1496), over Lite's DuckDB store. The twin of Darling's
+/// <see cref="PerformanceMonitor.Darling.Service.Mcp.DarlingMcpLongQueryTools"/>, field for field. Returns the longest completed
+/// queries plus attentions from the opt-in PerformanceMonitor_Lite_{id}_LongQueryCompletions XE session, ordered by duration DESC.
 /// </summary>
 [McpServerToolType]
 public sealed class McpLongQueryTools

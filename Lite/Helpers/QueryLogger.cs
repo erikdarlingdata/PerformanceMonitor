@@ -14,9 +14,7 @@ using System.Threading;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Logs slow queries to a dedicated log file for performance analysis.
-/// Covers both DuckDB reads and SQL Server collector queries.
-/// Usage: using var _ = QueryLogger.StartQuery("context", sql, source: "DuckDB");
+/// Logs slow queries (DuckDB reads and SQL Server collector queries) to a dedicated log file.
 /// </summary>
 public static class QueryLogger
 {
@@ -98,9 +96,8 @@ public static class QueryLogger
     }
 
     /// <summary>
-    /// Test seam (#11777): called with the context name of every timed read that starts inside the setting async flow, so a
-    /// test counts how many times a read ran, or fails it, without a hook on the DuckDB driver. Per flow, so a test running
-    /// beside it sees none of its reads. Null in the app.
+    /// Test seam (#11777): called with the context name of every timed read that starts inside the setting async flow, so a test counts reads
+    /// or fails one without a hook on the DuckDB driver. Null in the app.
     /// </summary>
     internal static AsyncLocal<Action<string>?> QueryStartedForTests { get; } = new();
 

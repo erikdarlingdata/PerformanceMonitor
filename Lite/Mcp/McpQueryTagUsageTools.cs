@@ -11,10 +11,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// <c>get_resource_use_by_tag</c> (#5992): who is using what, rolled up by query tag. The Lite twin of Darling's tool (#5983), with the
-/// same name, parameters, sections and output shape. A STORED read over the materialised tag map (<c>query_tag_map</c>): nothing
-/// evaluates a rule at read time. Thin over <see cref="LocalDataService.GetQueryTagRollupDataAsync"/> and <see cref="QueryTagRollup"/>,
-/// the readers the Lite UI (#5993) calls too. Omit server_name for the all-servers view.
+/// <c>get_resource_use_by_tag</c> (#5992): resource use rolled up by query tag. The Lite twin of Darling's tool (#5983), with the
+/// same name, parameters and output shape. A stored read over the materialised tag map (<c>query_tag_map</c>): no rule is
+/// evaluated at read time. Uses <see cref="LocalDataService.GetQueryTagRollupDataAsync"/> and <see cref="QueryTagRollup"/>, as the Lite UI (#5993) does.
 /// </summary>
 [McpServerToolType]
 public sealed class McpQueryTagUsageTools
