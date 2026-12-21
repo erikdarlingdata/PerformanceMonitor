@@ -36,6 +36,9 @@ export const KEY_VIEW_GROUPS = "darling.local.viewGroups.v1";
 /** The PostgreSQL servers this browser has opened (#8554), as hashes of the route's server name (a name is never stored): the server page
  *  starts a server's first reads before its fleet card arrives, on the SQL Server tabs, unless the server is in this set. */
 export const KEY_PG_SERVERS = "darling.local.pgServers.v1";
+/** The servers whose last fleet card drew a reason sentence in the page header (#12394), as hashes of the route's server name (a name is never stored). Only a
+ *  server that needs attention has a reason, so the header's placeholder holds that line only for a server in this set. */
+export const KEY_REASON_SERVERS = "darling.local.reasonServers.v1";
 /** The server id a fleet card gave each server this browser has opened (#8554), by hash of the route's server name (a name is never stored).
  *  A saved database filter is keyed by that id, so with it the server page can apply the filter before the card arrives. */
 export const KEY_SERVER_IDS = "darling.local.serverIds.v1";
@@ -54,6 +57,7 @@ export const MAX_DB_NAME_LENGTH = 128;
 export const MAX_DB_QUERY_BYTES = 4096;
 const DB_PAIR_OVERHEAD = "&database_name=".length;
 const MAX_PG_SERVERS = 500;
+const MAX_REASON_SERVERS = 500;
 const MAX_SERVER_IDS = 500;
 
 /** The severities with a colour choice, in the order the settings list them, and the palette each falls back to. */
@@ -88,6 +92,7 @@ let dbFilters = new Map(); // server_id -> the chosen database names (1 to MAX_D
 let viewGroups = new Set(); // collapsed Custom Views sidebar groups (#6214): "my", or "folder:" + the folder's name
 let sidebarGroups = new Set(); // collapsed sidebar groups: tag ids, plus the fixed ids "favourites" and "untagged"
 let pgServers = new Set(); // hashes of the route names of servers a fleet card called PostgreSQL (#8554), oldest first
+let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
 let storeScope = null; // the front door's picked store, or null (store mode: the keys are what they always were)
 let attention = new Map(); // server_id -> { count, critical, latestMs } from the last alert read
@@ -185,6 +190,9 @@ export function reload() {
 
   const pg = readJson(KEY_PG_SERVERS);
   pgServers = new Set(pg && Array.isArray(pg.hashes) ? pg.hashes.filter(Number.isInteger).slice(-MAX_PG_SERVERS) : []);
+
+  const rs = readJson(KEY_REASON_SERVERS);
+  reasonServers = new Set(rs && Array.isArray(rs.hashes) ? rs.hashes.filter(Number.isInteger).slice(-MAX_REASON_SERVERS) : []);
 
   serverIds = new Map();
   const si = readJson(KEY_SERVER_IDS);
@@ -373,6 +381,24 @@ export function rememberEngine(routeName, isPostgres) {
     pgServers.delete(h);
   }
   writeJson(KEY_PG_SERVERS, { hashes: [...pgServers] });
+}
+
+/** True when the last fleet card this browser drew for the server named by the route had a reason sentence under the title (#12394). */
+export function isRememberedReason(routeName) {
+  return reasonServers.has(nameHash(routeName));
+}
+
+/** Notes whether the card just drawn for the server named by the route had a reason sentence: one that did adds it to the set, one that did not takes it out. */
+export function rememberReason(routeName, hasReason) {
+  const h = nameHash(routeName);
+  if (reasonServers.has(h) === (hasReason === true)) return;
+  if (hasReason === true) {
+    reasonServers.add(h);
+    if (reasonServers.size > MAX_REASON_SERVERS) reasonServers.delete(reasonServers.values().next().value);
+  } else {
+    reasonServers.delete(h);
+  }
+  writeJson(KEY_REASON_SERVERS, { hashes: [...reasonServers] });
 }
 
 /** The server id a fleet card gave the server named by the route when this browser last saw one, or null. */

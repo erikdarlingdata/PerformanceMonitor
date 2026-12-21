@@ -878,18 +878,29 @@ function serverCard(c, store, own = true) {
    wrote a collection, or the read failed) is there no date, and the page then says what is known: the window's bound. */
 export const DARK_PAST_WINDOW = "last collected more than 2 days ago";
 
-/** #12019: the tiles of the server page's header before its card arrives, so the page under them does not move down when the card lands. The
- *  same grid, the same six standard tiles and the same three text lines per tile (non-breaking spaces, so each line takes its real height), drawn
- *  hidden: the column and row count follow the page's width exactly as the real tiles do. A tile a card adds only when its server needs it (a
- *  capacity, backup or Agent alert chip) and a detail that wraps past one line are the only things the card can still add. */
-export function metricBandsPending() {
+/** #12019, #12394: the header of the server page before its card arrives, so the page under it does not move when the card lands. It draws what the
+ *  card's band draws, hidden: the engine's standard tiles in metricBands' order, each with the three text lines a real tile has (non-breaking spaces,
+ *  so each line takes its real height) in the same grid, so the column and row count follow the page's width exactly as the real tiles do. `engine` is
+ *  "sqlserver" (six standard tiles), "postgres" (those six with Uptime after them), or anything else for a server whose engine the page does not know
+ *  yet, which holds the tallest standard band (the PostgreSQL one). `holdReason` adds the reason sentence's line above the tiles: only a server that
+ *  needs attention has one, so it is true only when this browser remembers the server's last card drawing one. A tile a card adds only when its server
+ *  needs it (a capacity, backup, Agent alert, database state or restart pending chip) and a Collectors detail that wraps are the things the card can
+ *  still add, and a band that turns out shorter shrinks. */
+export function metricBandsPending(engine, holdReason) {
+  const line = () => el("span", { text: "\u00a0" });
   const tile = () =>
     el("div", { class: "metric-chip sev-Unknown" }, [
-      el("div", { class: "label" }, [el("span", { text: "\u00a0" })]),
+      el("div", { class: "label" }, [line()]),
       el("div", { class: "value", text: "\u00a0" }),
-      el("div", { class: "detail", text: "\u00a0" }),
+      el("div", { class: "detail" }, [line()]),
     ]);
-  return el("div", { class: "metric-bands pending", "aria-hidden": "true" }, [tile(), tile(), tile(), tile(), tile(), tile()]);
+  /* metricBands' standard tiles: CPU, Threads or Connections, Memory, Blocking, Deadlocks, Collectors, and a PostgreSQL target's Uptime. */
+  const tiles = [tile(), tile(), tile(), tile(), tile(), tile()];
+  if (engine !== "sqlserver") tiles.push(tile());
+  return el("div", { class: "pending", "aria-hidden": "true" }, [
+    holdReason === true ? el("div", { class: "server-reason" }, [line()]) : null,
+    el("div", { class: "metric-bands" }, tiles),
+  ]);
 }
 
 export function metricBands(c, store) {

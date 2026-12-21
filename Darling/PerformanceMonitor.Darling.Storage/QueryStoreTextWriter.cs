@@ -22,33 +22,23 @@ namespace PerformanceMonitor.Darling.Storage;
 public readonly record struct FetchedQueryText(long QueryId, string? QueryText, string? QueryHash);
 
 /// <summary>
-/// Lands what the query-text fetch returned into <see cref="QueryStoreTextStore"/> (#2150).
-///
-/// <para>Much simpler than <see cref="QueryStorePlanWriter"/>, and the difference is the whole point of
-/// keying this store the way it is keyed: there is no content dimension to write first, so there is no
-/// torn-write ordering to reason about, no digest, and no transaction — a single upsert either lands or it
-/// does not.</para>
+/// Lands what the query-text fetch returned into <see cref="QueryStoreTextStore"/> (#2150). There is no content dimension to write
+/// first, so there is no torn-write ordering, no digest, and no transaction: a single upsert lands or it does not.
 /// </summary>
 public static class QueryStoreTextWriter
 {
     /// <summary>
-    /// Lands a fetch's statement text for one database, returning the <c>query_id</c>s that stored, in the
-    /// order supplied — the caller uses them to clear its budget-carry-over set, since anything landed is
-    /// no longer missing (#2312).
+    /// Lands a fetch's statement text for one database, returning the <c>query_id</c>s that stored, in the order supplied. The caller
+    /// uses them to clear its budget-carry-over set (#2312).
     ///
-    /// <para>Rows with null text are stored as null rather than skipped. Query Store does not produce them
-    /// in practice, so this is about not having a special case to get wrong: a null in this store means "we
-    /// fetched and there was nothing", the readers already <c>COALESCE</c> onto the fact row's own column,
-    /// and the stored row is what stops the probe from re-selecting the id as missing forever.</para>
+    /// <para>Rows with null text are stored as null: a null means "we fetched and there was nothing", the readers <c>COALESCE</c>
+    /// onto the fact row's own column, and the stored row stops the probe from re-selecting the id as missing.</para>
     ///
-    /// <para>#4348: each text goes through the statement filter before it is stored, and the stored value is
-    /// the filtered one (a named statement is the marker). A text the filter could NOT judge because its
-    /// per-batch budget ran out (<see cref="SensitiveStatements.Session.TryText"/> false) is DROPPED from the
-    /// batch instead of stored: this store is write-once per (query_id, query_hash), so a stored marker would
-    /// stand for that statement for good, while an absent row is exactly what the missing-set probe reads as
-    /// "fetch me again", and the next cycle judges it under a fresh budget. A dropped id is not in the returned
-    /// list, so the caller keeps it owed. The caller's byte accounting measures the raw fetch and is not
-    /// affected. <paramref name="scrub"/> is the cycle's session; null starts a standalone one for this batch.</para>
+    /// <para>#4348: each text goes through the statement filter and the filtered value is stored (a named statement is the marker).
+    /// A text the filter could not judge because its per-batch budget ran out (<see cref="SensitiveStatements.Session.TryText"/>
+    /// false) is DROPPED, not stored: the store is write-once per (query_id, query_hash), so a stored marker would stand for good,
+    /// while an absent row reads as "fetch me again" under the next cycle's fresh budget. A dropped id is not in the returned list.
+    /// <paramref name="scrub"/> is the cycle's session, and null starts a standalone one.</para>
     /// </summary>
     public static async Task<IReadOnlyList<long>> WriteAsync(
         NpgsqlConnection connection,

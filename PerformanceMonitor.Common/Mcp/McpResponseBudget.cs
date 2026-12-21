@@ -429,9 +429,9 @@ public static class McpResponseBudget
     /// Keeps a time-binned grid inside <paramref name="budgetBytes"/> (#11910): the heatmap's cells, oldest bin first, cut to the newest
     /// WHOLE bins that fit, because a bin with some of its cells missing reads as "nothing ran there" and not as "the read stopped here".
     /// <paramref name="serialize"/> writes the reply for the cells it is given (oldest bin first), exactly as the tool answers when nothing is
-    /// cut, and that is what comes back when the cells fit. A cut reply is the same reply for the kept cells plus <c>budget_truncated</c> true
-    /// and <c>budget_note</c>, which names the bin width (<c>bucket_minutes</c>) that would put the window in the bins that fit, and
-    /// <c>as_of</c> for the bins before the first one kept. At least one bin is always kept. A reply that fits carries neither key.
+    /// cut, and that is what comes back when the cells fit. A cut reply is the same reply for the kept cells plus <c>budget_truncated</c> true,
+    /// <c>truncated</c> true (#12398: either cut leaves cells out, <c>budget_truncated</c> is the budget part alone) and <c>budget_note</c>, which names the bin width (<c>bucket_minutes</c>) that would put the window in the bins that fit, and
+    /// <c>as_of</c> for the bins before the first one kept. At least one bin is always kept. A reply that fits carries neither budget key, and its <c>truncated</c> is the cell cap's.
     /// </summary>
     public static string CapBinnedGrid<TCell>(
         IReadOnlyList<TCell> cells, Func<TCell, DateTime> binOf, Func<IReadOnlyList<TCell>, string> serialize,
@@ -464,6 +464,9 @@ public static class McpResponseBudget
             var node = System.Text.Json.Nodes.JsonNode.Parse(serialize(kept))!.AsObject();
             var widerBinMinutes = Math.Min(1440, (int)Math.Ceiling(windowHours * 60 / newestBins));
             node["budget_truncated"] = true;
+            /* #12398: the serialized reply carries the cell cap's `truncated`; a budget cut leaves cells out too, so the flag is true for either cut
+               and budget_truncated stays the budget part alone, as the Query Store reads define them. */
+            node["truncated"] = true;
             node["budget_note"] = PageCutNote(
                 cells.Count, kept.Count, "newest time bins kept, whole bins only", "cells",
                 string.Create(System.Globalization.CultureInfo.InvariantCulture,

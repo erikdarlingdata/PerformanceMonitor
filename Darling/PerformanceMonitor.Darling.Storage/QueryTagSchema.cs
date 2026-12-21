@@ -11,10 +11,9 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store tables for query tags (#5977, wave 1 of #5971): the tag set, hand assignments by <c>query_hash</c> and by object,
-/// rules, the per-pass sightings of query keys and caller fields, the materialised tag map the reads join, and the one-row
-/// version state. This is the only migration of #5971; every later slice uses these tables. A query tag is never a server tag:
-/// <c>config.query_tags</c> has the shape of <c>config.server_tags</c> and is its own table.
+/// The store tables for query tags (#5977): the tag set, hand assignments by <c>query_hash</c> and by object, rules, the per-pass
+/// sightings of query keys and caller fields, the materialised tag map the reads join, and the one-row version state. A query tag
+/// is never a server tag: <c>config.query_tags</c> has the shape of <c>config.server_tags</c> and is its own table.
 /// </summary>
 public static class QueryTagSchema
 {
@@ -25,11 +24,11 @@ public static class QueryTagSchema
     public const int TextSampleMaxLength = 4000;
 
     /// <summary>
-    /// The statements that clear one server's rows from the per-server query-tag config tables, each taking <c>$1</c> = server_id.
-    /// Run at both server-removal paths in the removal's own transaction. The reason is <see cref="ServerTagStore.ClearForServerSql"/>'s:
-    /// <c>server_id</c> is a deterministic hash of host, database and read-only intent, so a removed-then-re-added server would
-    /// otherwise get its old assignments, rules and map rows back. The sightings are not here: they live in collect, which no role but the owner writes, and like every other collect table a removed server's rows are left to retention (DarlingRetention). Only that server's rows go: an assignment or rule
-    /// whose <c>server_id</c> is NULL applies to every server and stays. The tags themselves are fleet-wide and stay.
+    /// The statements that clear one server's rows from the per-server query-tag config tables, each taking <c>$1</c> = server_id, run in
+    /// the removal's own transaction at both server-removal paths. The reason is <see cref="ServerTagStore.ClearForServerSql"/>'s:
+    /// <c>server_id</c> is a deterministic hash of host, database and read-only intent, so a removed-then-re-added server would otherwise
+    /// get its old rows back. The sightings are not here: they live in collect, which only the owner writes, and are left to retention
+    /// (DarlingRetention). An assignment or rule whose <c>server_id</c> is NULL applies to every server and stays, and so do the tags.
     /// </summary>
     public static readonly string[] ClearForServerSqls =
     [

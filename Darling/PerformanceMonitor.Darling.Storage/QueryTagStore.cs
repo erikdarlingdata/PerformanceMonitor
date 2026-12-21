@@ -109,14 +109,14 @@ public sealed record QueryTagAssignResult(QueryTagAssignOutcome Outcome, QueryTa
 /// <summary>
 /// The query-tag store (V192 <c>config.query_tags</c> and <c>config.query_tag_assignments</c>, #5971) over Postgres: tags and hand
 /// assignments. Every name, colour, depth, duplicate and cycle check is the shared <see cref="TagTreeRules"/>, run against a snapshot
-/// read under a transaction-scoped advisory lock so two writers cannot both pass a check against a stale tree; the per-parent unique
-/// index is the backstop (a folded-name collision under two different parents is legal, the index is per parent).
+/// read under a transaction-scoped advisory lock so two writers cannot both pass a check against a stale tree. The per-parent unique
+/// index is the backstop (a folded-name collision under two different parents is legal).
 ///
-/// <para><b>One tag per key.</b> A hand assignment is unique per key and server scope (the V192 unique indexes), so assigning a key that
-/// already has a hand tag in the same scope moves it, in one transaction. The map is not rebuilt here: a write to tags or assignments
-/// bumps <c>config.query_tag_state.rules_version</c> through the V192 trigger, and the collector's next pass builds the map.</para>
+/// <para>A hand assignment is unique per key and server scope (the V192 unique indexes), so assigning a key that already has a hand tag
+/// in the same scope moves it, in one transaction. The map is not rebuilt here: a write bumps <c>config.query_tag_state.rules_version</c>
+/// through the V192 trigger, and the collector's next pass builds the map.</para>
 ///
-/// <para>A 42501 (the seat cannot write) is never caught here; it propagates as <see cref="PostgresException"/>.</para>
+/// <para>A 42501 (the seat cannot write) is never caught here: it propagates as <see cref="PostgresException"/>.</para>
 /// </summary>
 public sealed class QueryTagStore
 {
@@ -155,11 +155,10 @@ ORDER BY tag_id, kind, server_id NULLS FIRST, query_hash, database_name, schema_
     private const string AssignmentColumns =
         "id, tag_id, kind, server_id, query_hash, database_name, schema_name, object_name, query_id, created_at, created_by";
 
-    /// <summary>The candidate rows for a key in a server scope, locked for the write. $1 kind, $2 server_id (NULL = every server). The kind and server
-    /// match exactly; which candidate is the key is decided in .NET by <see cref="QueryTagKeyRule"/>, the rule the resolver uses (#6027), because
-    /// PostgreSQL lower() folds differently from OrdinalIgnoreCase for some non-ASCII names. The V192 unique indexes stay exact, and the find under
-    /// <see cref="AssignLockKey"/> is what keeps a case-twin row from being written. The assignments table is small and hand-made, so reading a
-    /// server-and-kind slice is fine and no index is needed.</summary>
+    /// <summary>The candidate rows for a key in a server scope, locked for the write. $1 kind, $2 server_id (NULL = every server). Kind and server
+    /// match exactly. Which candidate is the key is decided in .NET by <see cref="QueryTagKeyRule"/>, the resolver's rule (#6027), because
+    /// PostgreSQL lower() folds differently from OrdinalIgnoreCase for some non-ASCII names. The V192 unique indexes stay exact, and the find
+    /// under <see cref="AssignLockKey"/> keeps a case-twin row from being written. The table is small and hand-made, so no index is needed.</summary>
     private const string FindAssignmentSql = @"
 SELECT " + AssignmentColumns + @"
 FROM config.query_tag_assignments

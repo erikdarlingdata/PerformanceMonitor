@@ -65,6 +65,26 @@ public sealed class WebTileTruthsTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Fact]
+    public void TheServerPageHeaderPlaceholder_HoldsWhatTheEnginesRealBandDraws()
+    {
+        // #12394: the placeholder drew six tiles, and a PostgreSQL band has seven standard ones (Uptime too), so the panel grid moved down when the card arrived.
+        // It then held a reason line for every server, but only a card that needs attention draws one, so a Healthy server's page moved up. Each case compares the
+        // held head with the head fillServerHead draws for a card: the tile count of the engine's band, and a reason line only where the card has a reason.
+        var p = Run().GetProperty("pending");
+        Assert.True(p.GetProperty("held").GetBoolean());
+        foreach (var name in new[] { "sqlserverHealthy", "sqlserverRanked", "postgresHealthy", "postgresRanked", "unknownHealthy" })
+        {
+            var c = p.GetProperty(name);
+            Assert.Equal(c.GetProperty("real").GetProperty("tiles").GetInt32(), c.GetProperty("held").GetProperty("tiles").GetInt32());
+            Assert.Equal(c.GetProperty("real").GetProperty("reasonLines").GetInt32(), c.GetProperty("held").GetProperty("reasonLines").GetInt32());
+        }
+        Assert.Equal(0, p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("reasonLines").GetInt32());
+        Assert.Equal(1, p.GetProperty("sqlserverRanked").GetProperty("held").GetProperty("reasonLines").GetInt32());
+        Assert.Equal(0, p.GetProperty("sqlserverDefault").GetProperty("reasonLines").GetInt32());
+        Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
+    }
+
+    [Fact]
     public void TheProtectionTile_SaysItemsAndDatabases_NotABareCount()
     {
         var chip = Run().GetProperty("protectionChip").GetString()!;
