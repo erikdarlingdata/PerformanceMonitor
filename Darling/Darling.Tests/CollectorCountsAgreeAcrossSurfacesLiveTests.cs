@@ -201,6 +201,7 @@ VALUES ($1, $2, $3, 'pg_cpu_utilization', $4, 100, 'EXTENSION_MISSING', 'Perform
             var selfHostedViewerCard = await viewer.GetServerSummaryAsync(SelfHostedServerId, SelfHostedName, tiers, ct);
             selfHostedViewerCard.IsPostgres = true;
             Assert.Equal(selfHostedCard.CpuSource, selfHostedViewerCard.CpuSource);
+            Assert.Equal(FleetCpuSource.NoSourceForEngine, selfHostedViewerCard.CpuSource);
 
             /* The collector's runs on a target whose engine does not run it leave no CPU band, on the service's counts and on the Viewer's. */
             var read = typeof(DarlingFleetReader).GetMethod("ReadFailingCollectorCountsAsync", BindingFlags.NonPublic | BindingFlags.Static)

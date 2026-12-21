@@ -39,10 +39,10 @@ public sealed class DarlingMcpFleetTools
     [FrontDoorClass(FrontDoorToolClass.FanOut)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_fleet_overview"), Description(
-        "One pre-banded card per server (CPU, memory, blocking, deadlocks, threads), a rollup (band counts, totals, worst-first). " +
+        "One pre-banded card per server, a rollup (band counts, totals, worst-first). " +
         "Blocking/deadlock counts: last hours_back (default 1); collector-health fields use a separate scan, not hours_back. " +
         "cpu_source for a missing total_cpu_percent: NotCollected a real gap (get_collection_health), " +
-        "PerformanceInsightsOff a setup state, HostStats (self-hosted PostgreSQL, system_stats) fills total_cpu_percent, else NoSourceForEngine (or plain RDS with no CPU run yet). " +
+        "PerformanceInsightsOff a setup state, HostStats (self-hosted, system_stats) fills total_cpu_percent, NoSourceForEngine is self-hosted without it (get_pg_host_stats names the fix) or plain RDS with no CPU run yet. " +
         "PostgreSQL buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
         "Gets the whole fleet's health at a glance: one pre-banded card per monitored server (CPU, memory, " +
         "blocking, deadlocks, worker threads, and collector health, each with a Healthy/Warning/Critical band), " +
