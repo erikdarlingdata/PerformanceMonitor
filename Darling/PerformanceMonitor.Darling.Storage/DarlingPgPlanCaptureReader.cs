@@ -127,7 +127,7 @@ public static class DarlingPgPlanCaptureReader
                captured". NULL leaves the read as the top-duration page. */
             AND   ($4::bigint IS NULL OR query_id = $4)
             GROUP BY query_id, plan_hash
-            ORDER BY sum(duration_ms) DESC
+            ORDER BY sum(duration_ms) DESC NULLS LAST, max(collection_time) DESC
             LIMIT $5
         ) AS g
         LEFT JOIN LATERAL (
@@ -144,7 +144,7 @@ public static class DarlingPgPlanCaptureReader
         LEFT JOIN collect.pg_statement_text AS t
                ON  t.server_id = $1
                AND t.queryid   = g.query_id
-        ORDER BY g.total_duration_ms DESC
+        ORDER BY g.total_duration_ms DESC NULLS LAST, g.last_seen DESC
         LIMIT $5
         """;
 
@@ -176,7 +176,7 @@ public static class DarlingPgPlanCaptureReader
         AND   collection_time <= $3
         AND   query_id = $4
         AND   ($5::text IS NULL OR starts_with(lower(plan_hash), lower($5)))
-        ORDER BY (plan_json IS NOT NULL) DESC, collection_time DESC, duration_ms DESC NULLS LAST
+        ORDER BY (plan_json IS NOT NULL) DESC, (plan_source = 'auto_explain') DESC, collection_time DESC, duration_ms DESC NULLS LAST
         LIMIT 1
         """;
 

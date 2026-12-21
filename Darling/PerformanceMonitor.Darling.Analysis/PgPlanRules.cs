@@ -94,7 +94,6 @@ internal static class PgPlanRules
     public static PgPlanAnalysis Analyze(PgPlan plan, double? captureDurationMs, bool estimated = false)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        estimated = false;
 
         var nodes = plan.Root.Descendants().ToList();
         var findings = new List<PgPlanFinding>();
