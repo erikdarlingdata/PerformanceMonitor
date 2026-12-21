@@ -84,6 +84,10 @@ public static class PgVacuumRecommendations
     public const string NoLogRunsReason =
         "No automatic vacuum log run is stored for the tables read in this window: the server log is not being read, log_autovacuum_min_duration is off or higher than every run, or none of them was vacuumed";
 
+    /// <summary>#12504: the basis sentence when the store did not answer the log read for the tables read. That is not "no run is stored", so it names the failure and that a later read can try again.</summary>
+    public const string LogReadFailedReason =
+        "The automatic vacuum log runs of the tables read in this window could not be read, so the advice has no log runs behind it. A later read can try again";
+
     /// <summary>The server settings the advice names (worker count, cost limit) are read from the newest stored snapshot, also on a read of an earlier window (<c>as_of</c>).</summary>
     public const string ConfigNote = "The server settings named here are the current ones, not the ones in force at the time of the window";
 
@@ -174,7 +178,7 @@ public static class PgVacuumRecommendations
     public static Result Build(
         IEnumerable<TableBasis> tables, IEnumerable<WraparoundBasis> wraparound, ServerBasis? server,
         IEnumerable<IndexPhaseBasis>? indexPhase, bool managedEngine, Func<string?, string?, string> qualify,
-        IEnumerable<DatabaseAgeBasis>? databaseAges = null)
+        IEnumerable<DatabaseAgeBasis>? databaseAges = null, bool logReadFailed = false)
     {
         ArgumentNullException.ThrowIfNull(tables);
         ArgumentNullException.ThrowIfNull(wraparound);
@@ -232,7 +236,7 @@ public static class PgVacuumRecommendations
             : ". Autovacuum worker progress samples are not stored for this window, so no index phase flag is given");
         basis += ". " + ConfigNote + ".";
         if (logRuns == 0)
-            basis += " " + NoLogRunsReason + ".";
+            basis += " " + (logReadFailed ? LogReadFailedReason : NoLogRunsReason) + ".";
         return new Result(items, basis, progressCollected, LargeTableCaveat, FreezeListNote(databaseAges, wraparoundList));
     }
 
