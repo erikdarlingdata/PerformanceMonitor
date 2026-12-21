@@ -17,18 +17,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side read for the long-query completion MCP tool (<see cref="DarlingMcpLongQueryTools"/>) — the
-/// SAME collected data the viewer's <c>ViewerDataService.LongQueries.cs</c> reads, adapted here so the MCP
-/// host never references the WPF viewer project (#1496). A STORED read (no live monitored-server hit),
-/// keyed by <c>server_id</c> and windowed on the event's own naive-UTC <c>event_time</c> (#7900), with the
-/// <see cref="EventWindowFloor"/> for the window start as a <c>collection_time</c> bound ($7), over the BASE
-/// <c>long_query_completions</c> table (a post-V14 collector has no <c>v_*</c> passthrough view). Ordered by
-/// duration DESC (NULLS LAST so attentions, whose duration is NULL, follow the ranked completions). The SQL
-/// is a public const so Darling.Tests can pin the dialect + columns without a live Postgres. $1 server_id,
-/// $2/$3 window (naive UTC), $4 row cap, $5 the chosen databases (#5244: one text[], NULL for every
-/// database). $6 include_monitor: false (the default) leaves out the monitor's own statements, the rows whose stored
-/// <c>client_app_name</c> starts with the monitor's program name prefix (#7416 item 11), a prefix match so a user's application that
-/// merely contains the words is kept. On an idle server every row is otherwise one of the monitor's own.
+/// Service-side read for the long-query completion MCP tool (<see cref="DarlingMcpLongQueryTools"/>), the same data as the viewer's
+/// <c>ViewerDataService.LongQueries.cs</c>, adapted so the MCP host never references the WPF viewer project (#1496). A stored read
+/// windowed on the event's naive-UTC <c>event_time</c> (#7900) with the <see cref="EventWindowFloor"/> as a <c>collection_time</c>
+/// bound ($7), over the base <c>long_query_completions</c> table (no <c>v_*</c> view). Ordered by duration DESC, NULLS LAST so attentions follow.
+/// The SQL is a public const so Darling.Tests can pin it. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the chosen databases
+/// (#5244: one text[], NULL for all). $6 include_monitor: false leaves out rows whose <c>client_app_name</c> starts with the monitor's
+/// program name prefix (#7416), a prefix match so a user's application that merely contains the words is kept.
 /// </summary>
 internal static class DarlingLongQueryReader
 {
@@ -99,18 +94,10 @@ internal static class DarlingLongQueryReader
         """;
 
     /// <summary>
-    /// The <paramref name="cap"/> SLOWEST completions over the window (attentions, whose duration is NULL,
-    /// sort last). Callers detecting truncation pass <c>limit + 1</c> and read the extra row as the signal.
-    ///
-    /// <para>The cap is a PARAMETER, not a literal (#3541 A3). It was <c>LIMIT 200</c> under a tool that
-    /// advertised <c>limit</c> and applied it with <c>Take(limit)</c> — harmless while nobody asked for more
-    /// than 200, invisible when they did. The ORDERING is the load-bearing half of this read and is the one
-    /// both SKUs now share: the population a completions tool must keep is the window's slowest, because a
-    /// newest-first cap re-ranked afterwards can omit the slowest run in the window entirely, which is what
-    /// Lite's twin did until this change.</para>
-    ///
-    /// <para><paramref name="databases"/> (#5244) narrows the read to the chosen databases BEFORE the cap, so the
-    /// page is the slowest N of those databases. <see cref="DatabaseFilter.All"/> (the default) is every database.</para>
+    /// The <paramref name="cap"/> slowest completions over the window (attentions, whose duration is NULL, sort last).
+    /// Callers detecting truncation pass <c>limit + 1</c> and read the extra row as the signal.
+    /// <para>The cap is a parameter (#3541). The ordering matters: a newest-first cap re-ranked afterwards can omit the window's slowest run.</para>
+    /// <para><paramref name="databases"/> (#5244) narrows the read before the cap, so the page is the slowest N of those databases.</para>
     /// </summary>
     public static Task<List<LongQueryReadRow>> GetRecentLongQueryCompletionsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, bool includeMonitor = false, CancellationToken cancellationToken = default) =>
