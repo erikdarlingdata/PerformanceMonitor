@@ -330,7 +330,7 @@ public interface IAlertEngineSettings
     int PvsFloorGb { get; }
 
     /// <summary>
-    /// The rise gate: a file growing at least this many MB per hour, averaged over
+    /// The rise gate: a file growing at least this many MB PER HOUR, averaged over
     /// <see cref="FileGrowthLookbackMinutes"/> (#2349, unit fixed by #3539 A8c). Primary rather than the level, for
     /// #2157's reason: a level alone re-pages every cooldown about a size that has been true for a week.
     ///
