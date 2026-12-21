@@ -984,6 +984,7 @@ public sealed class AlertReadFailureSurfaceTests
         ["Could not save the High CPU incident's opening instant"] = "a write (#7085): the opened-at instant a restart bounds its seed with; a failed save costs the restart bound (the seed then reads unbounded, as for a legacy incident) and never the opening page",
         ["The tempdb file read for the TempDB Space context failed for {Server}: {Message}"] = "#8882: a footnote read that runs only when the TempDB Space alert is about to fire, after the condition was read and counted; a failure leaves the alert context as it was",
         ["Could not save what the {Metric} alert fired for"] = "a write (#8884): the newest restart or dump instant the Instance Restarted and Memory Dumps alerts fired for; the record was read and counted before the alert was judged, and a dropped save costs only a repeat page for that one event after a restart, never a missed one",
+        ["Report Failure could not read its last fire for server {Key}; starting from the lookback"] = "bookkeeping about an alert (the Report Failure seed read from the alert history); a failure falls back to the lookback window and costs at most one repeat announcement after a restart, never a missed one",
         ["Alert resolution callback failed"] = "the delivery path",
         ["Connection-change self-alert delivery failed"] = "the delivery path",
         ["Store disk-pressure self-alert failed"] = "handed its evidence as parameters; the read is counted in DarlingWorker",
