@@ -17,10 +17,8 @@ namespace PerformanceMonitor.Common;
 public static class ZoneLabelText
 {
     /// <summary>
-    /// #9094: the Last Collect row wraps (a dated stamp with its state word is wider than the room beside the label), and a narrow
-    /// card broke the Server Time offset in two, "(UTC" on one line and "-05:00)" on the next. A word joiner (U+2060) between "UTC"
-    /// and the sign removes that break point, so the offset moves to the next line whole. A card's own display text only: the time
-    /// formatters keep their plain text.
+    /// A narrow Last Collect card wrapped the Server Time offset between "(UTC" and "-05:00)" (#9094). A word joiner
+    /// (U+2060) between "UTC" and the sign removes that break point. For a card's display text only, not the time formatters.
     /// </summary>
     public static string KeepWhole(string text) =>
         text.Replace("UTC+", "UTC\u2060+", StringComparison.Ordinal).Replace("UTC-", "UTC\u2060-", StringComparison.Ordinal);

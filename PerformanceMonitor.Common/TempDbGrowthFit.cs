@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Alerting;
 /// <summary>One volume (and one kind of file on it) where tempdb's next autogrowth is larger than the free space.</summary>
 /// <param name="Volume">The volume's mount point.</param>
 /// <param name="IsLog">True for the log file's growth, false for the data files'.</param>
-/// <param name="FileNames">The files whose growth is judged: every growing data file when they grow together, the one with the largest step otherwise.</param>
+/// <param name="FileNames">The files whose growth is judged: every growing data file when they grow together, otherwise the one with the largest step.</param>
 /// <param name="NeededMb">The next growth, in MB.</param>
 /// <param name="FreeMb">The volume's free space, in MB.</param>
 public sealed record TempDbGrowthShortfall(string Volume, bool IsLog, IReadOnlyList<string> FileNames, double NeededMb, double FreeMb)
@@ -50,15 +50,13 @@ public sealed class TempDbGrowthFitResult
 }
 
 /// <summary>
-/// The arithmetic behind the TempDB Growth Won't Fit alert (#8882), kept apart from the engine so both stores' reads feed one rule.
-///
-/// <para><b>A file's next growth.</b> The fixed step, or the percent step applied to the file's current size. When the file has a ceiling,
-/// the step is cut to the room left under it, which is zero at the ceiling. A file whose step is zero cannot grow. A file with no step
-/// figure (a row stored before the column was read, a percent step with no size) is unknown, not zero.</para>
-///
-/// <para><b>Per volume.</b> Data files that grow together (<see cref="TempDbFileInfo.IsAutogrowAllFiles"/>) need the sum of their steps at
-/// once. Otherwise the file that fills first grows alone, so the largest single step is what has to fit. The log file's step is judged on
-/// its own. Each is held against the volume's free space from the same collection. Files with no readable volume are skipped.</para>
+/// The arithmetic behind the TempDB Growth Won't Fit alert (#8882), shared so both stores' reads feed one rule.
+/// <para>A file's next growth is the fixed step, or the percent step on its current size, cut to the room under its
+/// ceiling (zero at the ceiling). A file with no step figure (a row stored before the column, a percent step with no
+/// size) is unknown, not zero.</para>
+/// <para>Per volume, data files that grow together (<see cref="TempDbFileInfo.IsAutogrowAllFiles"/>) need the sum of their
+/// steps. Otherwise the largest single step has to fit. The log file is judged on its own. Each is held against the
+/// volume's free space from the same collection. Files with no readable volume are skipped.</para>
 /// </summary>
 public static class TempDbGrowthFit
 {
