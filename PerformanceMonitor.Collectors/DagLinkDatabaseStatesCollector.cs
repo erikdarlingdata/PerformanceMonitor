@@ -18,7 +18,8 @@ namespace PerformanceMonitor.Collectors;
 /// Distributed availability group (DAG) link DATABASE state (#12342): one row per distributed AG, member AG and database, from
 /// <c>sys.dm_hadr_database_replica_states</c> for the DAG's own group_id. The database-grain half of the DAG link, beside
 /// <see cref="DagLinkStatesCollector"/>. On the global primary the rows describe the forwarder's copy of each database (log send
-/// queue, redo queue, secondary lag), and on the forwarder they describe its own side of the link.
+/// queue, redo queue, secondary lag). The forwarder reads ZERO rows here: against a real DAG its
+/// <c>sys.dm_hadr_database_replica_states</c> carries rows for its own ordinary group only, none for the DAG's group_id (#12342).
 ///
 /// <para>A separate collector and table from <see cref="AgDatabaseReplicaStatesCollector"/>, which keeps its
 /// <c>COALESCE(ag.is_distributed, 0) = 0</c> filter so no ordinary-group reader changes its answer (#12342).</para>
@@ -31,8 +32,9 @@ namespace PerformanceMonitor.Collectors;
 ///
 /// <para>The DMV and the two catalog views are staged into #temp tables before the join (#8889), and every column reads
 /// null-tolerantly because the catalog returns only cached metadata under WSFC quorum loss. Version floor and the Azure SQL Database
-/// gate are those of <see cref="DagLinkStatesCollector"/>. On a forwarder the DMV carries only the local replica's rows, so a
-/// complete picture of the link needs the global primary monitored too.</para>
+/// gate are those of <see cref="DagLinkStatesCollector"/>. On a forwarder the DAG has no database rows at all, so the link's database
+/// figures need the global primary monitored. While the link is down the global primary's row reads NOT SYNCHRONIZING and NOT_HEALTHY
+/// with <c>log_send_queue_size</c> NULL, and <c>secondary_lag_seconds</c> keeps growing as staleness once writes are pending.</para>
 /// </summary>
 public sealed class DagLinkDatabaseStatesCollector : CollectorDefinitionBase<DagLinkDatabaseStatesCollector.Row>
 {
