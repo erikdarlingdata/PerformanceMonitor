@@ -23,26 +23,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The health-overview MCP tools — get_server_summary (Lite's one-shot per-server health), get_daily_summary
-/// (the Dashboard's daily rollup for ONE day) and get_daily_summary_range (#2484: the same rollup across a
-/// span of days, which is what the Performance Calendar's month grid draws) — served over Darling's Postgres
-/// store, the same names those SKUs expose. All read through <see cref="DarlingHealthReader"/> (STORED reads,
-/// no live monitored-server hit). get_server_summary is the fast "is this server OK" check — current SQL CPU,
-/// memory, recent blocking, recent deadlocks — before drilling in; the two daily reads fold a day's signals
-/// into the SHARED composite health band (<c>DailyHealthBandCalculator</c>), so an agent gets the same
-/// Healthy / Warning / Critical verdict the Performance Calendar shows.
+/// The health-overview MCP tools: get_server_summary (Lite's one-shot per-server health), get_daily_summary (the Dashboard's rollup for ONE
+/// day) and get_daily_summary_range (#2484, the same rollup across a span of days, which the Performance Calendar's month grid draws). All
+/// STORED reads through <see cref="DarlingHealthReader"/>. The two daily reads fold a day's signals into the shared band
+/// (<c>DailyHealthBandCalculator</c>), so an agent gets the same Healthy / Warning / Critical verdict the Performance Calendar shows.
 ///
-/// <para><b>Why the range is a SIBLING rather than a wider get_daily_summary.</b> Three reasons, and the first
-/// is mechanical. (1) The response SHAPE is the contract: get_daily_summary returns a flat object of scalars,
-/// which is what a stat tile consumes and what its own description promises; a range returns rows. A single
-/// tool that returned either depending on whether a span argument arrived would make every consumer branch on
-/// a parameter it may not have sent. (2) They are different questions with different defaults: "how was
-/// Tuesday" versus "which of the last thirty days were bad", the second of which is a screening read whose
-/// answer is the shape of the month rather than one day's numbers. (3) get_daily_summary is a shipped name on
-/// both SKUs; changing its payload shape would break callers for no gain. The two share the ONE aggregate
-/// underneath (<c>DailySummarySql.RangeSql</c>), which is what stops them ever disagreeing about a day. The web
-/// server page used to fetch both, the tile beside the month grid; since #3905 it draws the tile from the
-/// range's anchor-day row, one fetch for two panels, which changes neither tool.</para>
+/// <para>The range is a sibling of get_daily_summary, not a wider one: the response SHAPE is the contract (a flat object of scalars for a stat
+/// tile against rows for a range), the questions and defaults differ, and get_daily_summary is a shipped name on both SKUs. Both share one
+/// aggregate (<c>DailySummarySql.RangeSql</c>) so they never disagree about a day. Since #3905 the web server page draws the tile from the range's
+/// anchor-day row.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpHealthTools
@@ -257,8 +246,8 @@ public sealed class DarlingMcpHealthTools
 
     /// <summary>
     /// get_daily_summary_range under an explicit <paramref name="responseByteBudget"/> (#8682): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest days that fit it, the web viewer's
-    /// <c>/api/read</c> mirror passes null and keeps its whole span, because the Performance Calendar draws every day it asked for.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest days that fit, the web viewer's <c>/api/read</c> mirror passes null and
+    /// keeps its whole span, because the Performance Calendar draws every day it asked for.
     /// </summary>
     internal static async Task<string> GetDailySummaryRange(
         NpgsqlDataSource postgres,

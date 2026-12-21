@@ -40,12 +40,10 @@ internal sealed record HeadroomLimitsSection(string Status, object? Limits, stri
 internal readonly record struct HeadroomLimitsListing(int Files, int Databases, int IdentityColumns);
 
 /// <summary>
-/// #10526: the SQL Server and edition limits section of <c>get_headroom_projection</c>. The facts are read through
-/// <see cref="DarlingSqlLimitsReader"/> at the tool's as_of over its lookback, judged by <see cref="SqlLimitsJudge"/> (the pure
-/// <see cref="SqlLimitsEngine"/> with the CPU slice's cores needed and queries check, mapped through <see cref="SqlLimitsSummaries"/>),
-/// the same step the Viewer's PerfCast limits table takes. The section is built once and is the
-/// same in every page, so its size is bounded here: files, databases and identity columns each list a fixed number, crossed first, and
-/// fewer when the reply's storage and limits sections together would pass <see cref="DarlingMcpHeadroomTools.SectionsBytes"/>.
+/// #10526: the SQL Server and edition limits section of <c>get_headroom_projection</c>. Facts come from <see cref="DarlingSqlLimitsReader"/>,
+/// judged by <see cref="SqlLimitsJudge"/> (the pure <see cref="SqlLimitsEngine"/>, mapped through <see cref="SqlLimitsSummaries"/>), the same
+/// step the Viewer's PerfCast limits table takes. The section is the same in every page, so files, databases and identity columns each list a
+/// fixed number, crossed first, and fewer when the storage and limits sections together would pass <see cref="DarlingMcpHeadroomTools.SectionsBytes"/>.
 /// </summary>
 internal static class DarlingMcpHeadroomLimits
 {

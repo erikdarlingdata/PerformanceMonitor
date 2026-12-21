@@ -25,10 +25,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #5632 step 1b: <c>get_forced_plans</c>, whether each Query Store force works. The collector (<c>query_store_forced_plans</c>, every
-/// five minutes) reads <c>sys.query_store_plan</c> itself, so a forced plan that never runs, or that the engine ignores, is still
-/// stored. This read joins that capture to the per-plan runs in <c>query_store_stats</c> (<see cref="DarlingForcedPlanStateReader"/>).
-/// Store-only and read-only: it never connects to a monitored server.
+/// #5632: <c>get_forced_plans</c>, whether each Query Store force works. The collector (<c>query_store_forced_plans</c>) reads
+/// <c>sys.query_store_plan</c> itself, so a forced plan that never runs, or that the engine ignores, is still stored. This read joins that
+/// capture to the per-plan runs in <c>query_store_stats</c> (<see cref="DarlingForcedPlanStateReader"/>). Store-only and read-only.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpForcedPlanTools
@@ -40,9 +39,8 @@ public sealed class DarlingMcpForcedPlanTools
     internal const int MaxOtherPlans = 5;
 
     /// <summary>
-    /// #7010: the window-floor notice of one of the two raw capture tables over [<paramref name="start"/>, <paramref name="end"/>]. Both reads
-    /// take the newest capture of each database IN the window, so hours_back is a data window and a window past the store's data is cut.
-    /// A failed probe answers <see cref="McpWindowNotice.Unavailable"/>, which costs the notice and never the rows.
+    /// #7010: the window-floor notice of one of the two raw capture tables. Both reads take the newest capture of each database IN the window, so
+    /// hours_back is a data window. A failed probe answers <see cref="McpWindowNotice.Unavailable"/>, costing the notice and never the rows.
     /// </summary>
     private static Task<McpWindowNotice> NoticeAsync(
         NpgsqlDataSource postgres, string serverName, string table, DateTime start, DateTime end, bool emptyAnswer, CancellationToken cancellationToken) =>
@@ -53,8 +51,7 @@ public sealed class DarlingMcpForcedPlanTools
     /// <summary>
     /// #7010: the answer for a window with no capture in it, once the engine-capability and Query Store checks have each said nothing. That is
     /// "could have it, does not now" (<c>unavailable</c>, #6753), not a true negative when the store does not reach back to the window, so it
-    /// carries the notice under <c>hints</c>. Built here, behind the <c>??</c> chain of its caller, so the notice probe runs only when those
-    /// two checks did not answer and the caller keeps no pass-through of a value no shared producer built.
+    /// carries the notice under <c>hints</c>. Built here so the notice probe runs only when those two checks did not answer.
     /// </summary>
     private static async Task<string> NoCaptureAnswerAsync(
         NpgsqlDataSource postgres, string serverName, string table, string captureName, string where, int hoursBack, DateTime start, DateTime end,
@@ -132,11 +129,10 @@ public sealed class DarlingMcpForcedPlanTools
         GetForcedPlans(postgres, server_name, hours_back, as_of, databases, null, null, MaxListed, 0, cancellationToken, responseByteBudget: null);
 
     /// <summary>
-    /// #6560: the same read with a page and a plan filter. <paramref name="queryId"/> and <paramref name="planId"/> narrow the READ (before the reader's
-    /// <see cref="DarlingForcedPlanStateReader.MaxForces"/> cap, so a force past it is still found), so with either set <c>total_forces</c> and
-    /// <c>state_counts</c> describe the matching forces; without them <c>total_forces</c> is the count under that cap. <paramref name="limit"/> (1 to <see cref="MaxListed"/>) and <paramref name="offset"/> page the ordered list.
-    /// #8568: under a <paramref name="responseByteBudget"/> the page also ends at the last force that fits it, and <c>next_offset</c> starts at the first one left out;
-    /// the web route and any caller that names no budget keep the page exactly.
+    /// #6560: the same read with a page and a plan filter. <paramref name="queryId"/> and <paramref name="planId"/> narrow the READ before the
+    /// <see cref="DarlingForcedPlanStateReader.MaxForces"/> cap, so a force past it is still found, and <c>total_forces</c> and
+    /// <c>state_counts</c> describe the matching forces. <paramref name="limit"/> (1 to <see cref="MaxListed"/>) and <paramref name="offset"/> page the list.
+    /// #8568: under a <paramref name="responseByteBudget"/> the page also ends at the last force that fits, and <c>next_offset</c> starts at the first left out.
     /// </summary>
     internal static async Task<string> GetForcedPlans(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
@@ -386,10 +382,9 @@ public sealed class DarlingMcpForcedPlanTools
     internal const string HintsTargetFactsSql = "SELECT sql_engine_edition, sql_major_version, engine_kind, postgres_major_version FROM servers WHERE server_id = $1";
 
     /// <summary>
-    /// The <c>not_collected</c> envelope when the hints collector does not run on this server, or <c>null</c> when it does (or when the
-    /// registry cannot be read, so the caller keeps its own answer). The engine and readable-secondary reasons come from
-    /// <see cref="DarlingEngineCapability.NotCollectedStatusAsync"/>; the version floor is asked of the collector itself
-    /// (<see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>), which is the gate that stops it running.
+    /// The <c>not_collected</c> envelope when the hints collector does not run on this server, or <c>null</c> when it does (or the registry
+    /// cannot be read). The engine and readable-secondary reasons come from <see cref="DarlingEngineCapability.NotCollectedStatusAsync"/>; the
+    /// version floor is asked of <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>, the gate that stops it running.
     /// </summary>
     internal static async Task<string?> HintsNotCollectedStatusAsync(NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
     {
