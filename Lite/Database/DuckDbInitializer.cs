@@ -749,7 +749,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 94;
+    internal const int CurrentSchemaVersion = 95;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -3793,6 +3793,24 @@ public partial class DuckDbInitializer : IDisposable
                file (SchemaVersionTooNewException), and the column stays for the build that understands it. */
             _logger?.LogInformation("Running migration to v94: adding system_health_events.plain_notification");
             await AddMissingColumnsAsync(connection, LiteOnlyColumns.Where(c => c.Version == 94));
+        }
+
+        if (fromVersion < 95)
+        {
+            /* v95 (#12402): five empty tables for the per-day sums get_object_usage reads (ObjectUsageDaySums). The housekeeping
+               tick fills them, so this step reads no rows. Non-fatal: a store without the tables reads every row. */
+            _logger?.LogInformation("Running migration to v95: adding the object usage day sums tables");
+            try
+            {
+                foreach (var statement in ObjectUsageDaySums.TableStatements())
+                {
+                    await ExecuteNonQueryAsync(connection, statement);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Migration to v95 encountered an error (non-fatal): {Error}", ex.Message);
+            }
         }
     }
 
