@@ -119,7 +119,7 @@ public sealed class PgGenericPlanPhaseLiveTests
             await PgMigrations.MigrateAsync(connection, ct);
         }
 
-        var now = DateTime.UtcNow;
+        var now = LiveClock.NowNotAfterReal();
         await SeedAsync(store, scratch.DatabaseName, now, ct);
 
         var first = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
@@ -167,7 +167,7 @@ public sealed class PgGenericPlanPhaseLiveTests
             await PgMigrations.MigrateAsync(connection, ct);
         }
 
-        var now = DateTime.UtcNow;
+        var now = LiveClock.NowNotAfterReal();
         await SeedAsync(store, scratch.DatabaseName, now, ct);
 
         Assert.Null(await RunPhaseAsync(store, scratch.ConnectionString, 15, now, ct));
