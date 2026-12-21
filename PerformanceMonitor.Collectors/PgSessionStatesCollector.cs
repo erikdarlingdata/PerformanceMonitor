@@ -175,11 +175,11 @@ public sealed class PgSessionStatesCollector : PostgresCollectorDefinitionBase<P
         bool? CommentMaybeCut = null);
 
     /* #12363: the bounded statement text, as two select expressions over the pg_stat_activity alias <c>a</c>. Kept as constants so a live test
-       runs the very text the collector sends. The comment above their use in BuildQueryText says why the text is bounded. */
-    internal const string QueryTextSql = @"CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>' AND strpos(a.query, '/*') > 0
+       runs the very text the collector sends. The opener is written as two pieces so the SQL text holds no comment opener of its own. The comment above their use in BuildQueryText says why the text is bounded. */
+    internal const string QueryTextSql = @"CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>' AND strpos(a.query, '/' || '*') > 0
              THEN CASE WHEN length(a.query) > 2048 THEN left(a.query, 1024) ELSE a.query END END";
 
-    internal const string QueryTailSql = @"CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>' AND strpos(a.query, '/*') > 0
+    internal const string QueryTailSql = @"CASE WHEN a.backend_type = 'client backend' AND coalesce(a.query, '') <> '<insufficient privilege>' AND strpos(a.query, '/' || '*') > 0
              THEN CASE WHEN length(a.query) > 2048 THEN right(a.query, 1024) END END";
 
     /* The synthetic backend identity is the same construction pg_blocking uses, for the same reason: a pid is

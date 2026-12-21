@@ -146,7 +146,11 @@ public class PgSessionStatesCollectorDefinitionTests
     {
         foreach (var major in new[] { 13, 14, 16, 17, 18 })
         {
-            var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext(major)).Text;
+            /* #12363: the two bounded-text expressions are the one place a slice of the statement is returned, and only so the collector can parse
+               the tags out of it: ReadAsync drops the text. They are taken out here so the checks below still catch any other slice. */
+            var sql = PgSessionStatesCollector.Instance.BuildQuery(MakeContext(major)).Text
+                .Replace(PgSessionStatesCollector.QueryTextSql, string.Empty, StringComparison.Ordinal)
+                .Replace(PgSessionStatesCollector.QueryTailSql, string.Empty, StringComparison.Ordinal);
 
             /* The reference is allowed in the redaction test and in the command-tag whitelist, where the
                text is COMPARED but never emitted. What must not appear is a projection of it.
