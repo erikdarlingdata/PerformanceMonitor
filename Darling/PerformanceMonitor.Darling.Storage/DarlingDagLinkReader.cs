@@ -190,7 +190,7 @@ public static class DarlingDagLinkReader
     {
         var rows = new List<LinkStateRow>();
         await ReadNewestAsync(
-            postgres, LinkNewestInstantSql, LinkStatesSql, serverIdFilter, nowUtc, cancellationToken,
+            postgres, LinkNewestInstantSql, LinkStatesSql, serverIdFilter, nowUtc,
             reader => rows.Add(new LinkStateRow(
                 reader.GetInt32(0),
                 reader.GetString(1),
@@ -209,7 +209,7 @@ public static class DarlingDagLinkReader
                 reader.IsDBNull(14) ? null : reader.GetInt32(14),
                 DarlingAgStatesReader.Text(reader, 15),
                 reader.IsDBNull(16) ? null : reader.GetDateTime(16),
-                DarlingAgStatesReader.Text(reader, 17))));
+                DarlingAgStatesReader.Text(reader, 17))), cancellationToken);
         rows.Sort((a, b) => Compare(a.ServerName, b.ServerName, a.DagName, b.DagName, a.MemberAgName, b.MemberAgName, null, null));
         return rows;
     }
@@ -220,7 +220,7 @@ public static class DarlingDagLinkReader
     {
         var rows = new List<LinkDatabaseStateRow>();
         await ReadNewestAsync(
-            postgres, DatabaseNewestInstantSql, DatabaseStatesSql, serverIdFilter, nowUtc, cancellationToken,
+            postgres, DatabaseNewestInstantSql, DatabaseStatesSql, serverIdFilter, nowUtc,
             reader => rows.Add(new LinkDatabaseStateRow(
                 reader.GetInt32(0),
                 reader.GetString(1),
@@ -240,7 +240,7 @@ public static class DarlingDagLinkReader
                 DarlingAgStatesReader.Count(reader, 15),
                 reader.IsDBNull(16) ? null : reader.GetDateTime(16),
                 reader.IsDBNull(17) ? null : reader.GetDateTime(17),
-                DarlingAgStatesReader.Text(reader, 18))));
+                DarlingAgStatesReader.Text(reader, 18))), cancellationToken);
         rows.Sort((a, b) => Compare(a.ServerName, b.ServerName, a.DagName, b.DagName, a.MemberAgName, b.MemberAgName, a.DatabaseName, b.DatabaseName));
         return rows;
     }
@@ -248,7 +248,7 @@ public static class DarlingDagLinkReader
     /// <summary>The shared two-step: step one's instants, the staleness split, then the shared-floor read plus one own-instant read per stale server.</summary>
     private static async Task ReadNewestAsync(
         NpgsqlDataSource postgres, string instantSql, string rowSql, int? serverIdFilter, DateTime nowUtc,
-        CancellationToken cancellationToken, Action<NpgsqlDataReader> onRow)
+        Action<NpgsqlDataReader> onRow, CancellationToken cancellationToken)
     {
         var instants = await DarlingAgStatesReader.GetNewestInstantsAsync(postgres, instantSql, serverIdFilter, cancellationToken);
         var (floor, stale) = DarlingAgStatesReader.SplitCurrentAndStale(instants, nowUtc);
