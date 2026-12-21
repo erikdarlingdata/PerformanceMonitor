@@ -82,7 +82,7 @@ public sealed class StoreQueryHistoryResponseBudgetLiveTests
     }
 
     private static readonly Regex Counts = new(
-        @"^TRUNCATED: (?<read>[\d,]+) (?<noun>points|statements) were read; only (?<kept>[\d,]+) fit the 32,768-byte response budget \((?<order>[^)]+)\), so (?<left>[\d,]+) were left out\. ",
+        @"^TRUNCATED: (?<read>[\d,]+) (?<noun>points|statements) were read; only (?<kept>[\d,]+) fit the 32,768-byte response budget \((?<order>[^)]+)\), so (?<left>[\d,]+) (?:was|were) left out\.",
         RegexOptions.CultureInvariant);
 
     private static int Number(Match m, string group) => int.Parse(m.Groups[group].Value.Replace(",", "", StringComparison.Ordinal), CultureInfo.InvariantCulture);

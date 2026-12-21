@@ -267,11 +267,12 @@ public static class McpResponseBudget
 
     /// <summary>
     /// <see cref="PageCutNote(int, int, string, string)"/> with the read's own way to the rows left out (#8568), a whole
-    /// sentence in <paramref name="remedy"/>.
+    /// sentence in <paramref name="remedy"/>. Both verbs agree with their counts (#12519): <paramref name="noun"/> is the plural, or
+    /// the singular from a caller whose read can be one row.
     /// </summary>
     public static string PageCutNote(int rowsInScope, int rowsReturned, string order, string noun, string remedy) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"TRUNCATED: {rowsInScope:#,0} {noun} were read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}), so {rowsInScope - rowsReturned:#,0} were left out. {remedy}");
+            $"TRUNCATED: {rowsInScope:#,0} {noun} {CountText.WasOrWere(rowsInScope)} read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}), so {rowsInScope - rowsReturned:#,0} {CountText.WasOrWere(rowsInScope - rowsReturned)} left out. {remedy}");
 
     /// <summary>
     /// A long text field cut to a preview for the response budget (#8568): the text, whether it was cut, and the whole text's
