@@ -377,12 +377,8 @@ internal static class ComposeStoreAvailability
         return await shared.WaitAsync(cancellationToken);
     }
 
-    /// <summary>#12477: <paramref name="now"/> was read before the caller took the entry's lock, and a probe stamps
-    /// <paramref name="stampedAtUtc"/> under that lock. A stamp ahead of <paramref name="now"/> was therefore written after the caller
-    /// read the clock, by a probe that finished while the caller waited, and <see cref="CollectorCadence.IntervalElapsed"/> counts a
-    /// stamp ahead of the clock as elapsed (#4732, a backwards clock step). Left alone, that caller found the answer measured a moment
-    /// ago old and started a second probe. The clock is read again then, so the answer's age is its true one. A stamp still ahead
-    /// of the second read is a real backwards step and stays elapsed.</summary>
+    /// <summary>#12477: probes stamp under the entry's lock, so a stamp ahead of a <paramref name="now"/> read before the lock was
+    /// written after it; reread the clock so the answer's age is its true one. A stamp still ahead is a backwards step (#4732).</summary>
     private static DateTime FreshNow(DateTime now, DateTime stampedAtUtc, Func<DateTime> clock)
         => stampedAtUtc > now ? clock() : now;
 

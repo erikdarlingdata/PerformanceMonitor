@@ -152,11 +152,7 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
     }
 
     /// <summary>
-    /// #12477: a caller that read the clock before a probe finished and takes the gate's lock after it must find the answer fresh.
-    /// The probe stamps its answer under that lock, so the stamp is later than the caller's <c>now</c>, and the cadence rule counts a
-    /// stamp ahead of the clock as elapsed (a backwards clock step, #4732). The old gate then started a second probe on an answer
-    /// measured a moment before, which a loaded runner showed as two probes where the daily-summary race test expected one. The
-    /// caller's clock is held at its first read, after it returns a value, until the first probe has finished.
+    /// A caller that read the clock before a probe finished finds the answer fresh and starts no second probe (#12477).
     /// </summary>
     [Fact]
     public async Task ACallerWhoReadTheClockBeforeTheProbeFinished_FindsTheAnswerFresh_AndDoesNotProbeAgain()
