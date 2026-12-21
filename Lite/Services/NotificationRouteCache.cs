@@ -172,12 +172,15 @@ internal sealed class NotificationRouteCacheCore
     {
         do
         {
-            /* Current reloads when stale and logs a failed load itself, so nothing here can throw past a loader's catch. The flag
+            /* LoadIfStale, not Current: this loop is off the dispatcher by construction, so it must always load. Current answers
+               a thread its UI check claims with the held routes and starts nothing (the loop already holds the flag), so a pool
+               thread that check calls the UI thread would spin here without loading (#12466). LoadIfStale reloads when stale and
+               logs a failed load itself, so nothing here can throw past a loader's catch. The flag
                stays set while an Invalidate during a load still needs one more: clearing it between loads let a reader see the
                reload as finished with that load still to come. */
             do
             {
-                _ = Current;
+                _ = LoadIfStale();
             }
             while (MoreToLoad());
 
@@ -224,37 +227,54 @@ internal sealed class NotificationRouteCacheCore
                 return Volatile.Read(ref _routes);
             }
 
-            lock (_gate)
+            return LoadIfStale();
+        }
+    }
+
+    /* The loading half of Current, which never asks the UI check: the background loop calls it directly (#12466). */
+    private IReadOnlyList<NotificationRoute> LoadIfStale()
+    {
+        var loader = Volatile.Read(ref _loader);
+        if (loader is null)
+        {
+            return Array.Empty<NotificationRoute>();
+        }
+
+        if (Volatile.Read(ref _loadedVersion) == Volatile.Read(ref _version))
+        {
+            return Volatile.Read(ref _routes);
+        }
+
+        lock (_gate)
+        {
+            var version = Volatile.Read(ref _version);
+            if (_loadedVersion == version || _loader is null)
             {
-                var version = Volatile.Read(ref _version);
-                if (_loadedVersion == version || _loader is null)
-                {
-                    return _routes;
-                }
-
-                if (DateTime.UtcNow.Ticks < Volatile.Read(ref _retryAfterTicks))
-                {
-                    return _routes;
-                }
-
-                try
-                {
-                    _routes = loader();
-                    _loadedVersion = version;
-                    Volatile.Write(ref _retryAfterTicks, 0);
-                    _firstLoad.TrySetResult(true);
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("NotificationRoutes", $"Reloading the notification routes failed; the routes already loaded stay in force: {ex.Message}");
-                    Volatile.Write(ref _retryAfterTicks, (DateTime.UtcNow + _retryAfterFailure).Ticks);
-
-                    /* A failed first attempt still ends the wait: the 30 second retry window, not each alert, paces the retries. */
-                    _firstLoad.TrySetResult(true);
-                }
-
                 return _routes;
             }
+
+            if (DateTime.UtcNow.Ticks < Volatile.Read(ref _retryAfterTicks))
+            {
+                return _routes;
+            }
+
+            try
+            {
+                _routes = loader();
+                _loadedVersion = version;
+                Volatile.Write(ref _retryAfterTicks, 0);
+                _firstLoad.TrySetResult(true);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("NotificationRoutes", $"Reloading the notification routes failed; the routes already loaded stay in force: {ex.Message}");
+                Volatile.Write(ref _retryAfterTicks, (DateTime.UtcNow + _retryAfterFailure).Ticks);
+
+                /* A failed first attempt still ends the wait: the 30 second retry window, not each alert, paces the retries. */
+                _firstLoad.TrySetResult(true);
+            }
+
+            return _routes;
         }
     }
 }
