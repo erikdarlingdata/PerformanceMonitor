@@ -17,16 +17,12 @@ using PerformanceMonitor.Darling.Service.Hosting;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #4348, the web side of the statement filter's read-time sweep. The MCP host sweeps each tool's result in one
-/// call-tool filter; the web routes answer through their own writers, so the sweep runs at the top of each writer
-/// that puts a tool's string (or a body built from tool strings) on the wire: <c>ToHttpResult</c>,
-/// <c>MuteRuleToolResult</c>, and the three endpoints that write their own body (triage, the alert notebook and the
-/// fleet sweep feed). Every route then returns through one of these or is on the short named list that
-/// <c>WebRouteStatementCensusTests</c> pins.
-///
-/// <para>A body the sweep cannot read is never written. It becomes a 500 whose body is the one sentence
-/// <see cref="SensitiveStatements.JsonRefusal"/>, the same sentence the MCP host answers with, and the service log
-/// names the route.</para>
+/// #4348, the web side of the statement filter's read-time sweep. The MCP host sweeps in one call-tool filter, the web routes answer
+/// through their own writers, so the sweep runs at the top of each writer that puts a tool's string, or a body built from tool strings,
+/// on the wire: <c>ToHttpResult</c>, <c>MuteRuleToolResult</c> and the three endpoints that write their own body (triage, the alert notebook,
+/// the fleet sweep feed). Every other route is on the short list <c>WebRouteStatementCensusTests</c> pins.
+/// <para>A body the sweep cannot read is never written. It becomes a 500 with the sentence <see cref="SensitiveStatements.JsonRefusal"/>,
+/// as the MCP host answers, and the service log names the route.</para>
 /// </summary>
 internal static class DarlingWebStatementSweep
 {
