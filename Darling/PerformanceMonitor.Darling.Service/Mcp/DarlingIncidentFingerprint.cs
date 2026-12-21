@@ -15,43 +15,18 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Recomputes the #1140 alert fingerprint (the operator-visible <b>Dedup Key</b>) for STORED incident rows, so
-/// the incident readers can jump straight from "this alert" to "this incident" (#2159).
-///
-/// <para><b>What this is for.</b> The fingerprint already travels end to end — it is a fact on the alert and the
-/// reporter sets it on their Azure DevOps tickets — but no reader accepted it, so triaging from an alert meant
-/// pulling a server+time window and eyeballing rows for the one whose objects matched. That is slow and it is
-/// easy to analyze the WRONG deadlock.</para>
-///
-/// <para><b>Why it recomputes instead of reading a column.</b> Nothing persists the key on the incident row, and
-/// adding it would be a migration that back-fills nothing — historical rows would stay unsearchable, which is
-/// exactly the history an operator triages. The key is a pure function of stored data, so deriving it on read
-/// covers all retained history the moment this ships.</para>
-///
-/// <para><b>It calls the SAME groupers the alert path calls, and that is the whole design.</b> The fingerprint is
-/// a SHA-256 over normalized identity members; any divergence in how those members are derived produces a
-/// different hash and the filter silently matches NOTHING — the worst failure mode available here, because an
-/// empty result is indistinguishable from "that incident is outside the window". So this does not reimplement
-/// the derivation: it builds the same <see cref="DeadlockIncidentGrouper.DeadlockEvent"/> /
-/// <see cref="BlockingIncidentGrouper.BlockedEvent"/> the alert builders build and hands them to the same
-/// grouper. Re-deriving keys from stored rows is not novel either — the analysis drill-down
-/// (<c>AnalysisNotificationService.BuildIncidents</c>) already does it from its own stored rows.</para>
-///
-/// <para><b>THE SCOPE TRAP, and the reason this class takes a "fingerprint name" rather than a server name.</b>
-/// <see cref="AlertFingerprint"/> hashes the server name INTO the key, and the alert path passes
-/// <c>runtime.Config.DisplayName</c> — that is <c>Name</c> if set, else <c>Host</c>. The MCP resolver returns the
-/// STORAGE name (<c>servers.server_name</c>, i.e. <c>host[:database][:RO]</c>), which is a different string
-/// whenever a server carries a custom display name, or whenever the registration names a database or read-only
-/// intent. Fingerprinting with the storage name would therefore work on plain hosts and silently return nothing
-/// on exactly the servers most likely to be carefully named. Callers must pass
-/// <see cref="DarlingServerResolver.FingerprintNameOf"/>'s value, which reproduces the alert path's choice.</para>
+/// Recomputes the #1140 alert fingerprint (the <b>Dedup Key</b>) for stored incident rows, so the incident readers can
+/// filter by it (#2159). Nothing persists the key on the incident row, so it is derived on read, which covers all retained history.
+/// <para>It calls the same groupers the alert path calls. The key is a SHA-256 over normalized identity members, and
+/// any divergence makes the filter silently match nothing, which reads like "outside the window".</para>
+/// <para>The key hashes the server's display name (<c>runtime.Config.DisplayName</c>), not the storage name
+/// (<c>servers.server_name</c>). Callers must pass <see cref="DarlingServerResolver.FingerprintNameOf"/>'s value.</para>
 /// </summary>
 internal static class DarlingIncidentFingerprint
 {
     /// <summary>
-    /// Normalizes a user-pasted key for comparison. The key is lowercase SHA-256 hex, but it arrives by copy
-    /// and paste out of a ticket or an alert card, so it can carry surrounding whitespace or have been
-    /// upper-cased by whatever rendered it.
+    /// Normalizes a pasted key for comparison: lowercase SHA-256 hex, trimmed, since a ticket or alert card can add
+    /// whitespace or upper-case it.
     /// </summary>
     public static string NormalizeKey(string? dedupKey) =>
         (dedupKey ?? string.Empty).Trim().ToLowerInvariant();
@@ -63,10 +38,8 @@ internal static class DarlingIncidentFingerprint
     public static bool NoFilter(string? dedupKey) => NormalizeKey(dedupKey).Length == 0;
 
     /// <summary>
-    /// The dedup key for every deadlock row, in input order, using the same extraction and grouper the alert
-    /// path uses. A row whose graph yields no usable object has no incident and so gets <c>null</c> — it can
-    /// never match a filter, which is correct rather than a gap: an incident with no identity members is one
-    /// the alerting layer never emitted a key for either.
+    /// The dedup key for every deadlock row, in input order, with the alert path's extraction and grouper.
+    /// A row whose graph yields no usable object gets <c>null</c>: the alert layer never emitted a key for it either.
     /// </summary>
     public static List<string?> DeadlockKeys(string fingerprintName, IEnumerable<string?> graphXmls)
     {
@@ -93,16 +66,10 @@ internal static class DarlingIncidentFingerprint
 
     /// <summary>
     /// The dedup key for every blocked-process row, in input order.
-    ///
-    /// <para>Unlike the deadlock case this CANNOT be done row at a time, and the difference is load-bearing. A
-    /// blocking key comes from the identity bucket's REPRESENTATIVE — the first event with that identity — and
-    /// falls back from the contentious object to a normalized query-pair key when no object resolved. So the
-    /// whole set is grouped once, exactly as the alert path groups it, and each row is then matched back to its
-    /// group by that same identity. Grouping per row would silently make every row its own representative.</para>
-    ///
-    /// <para>The grouper also normalizes the contentious-object label internally (#1876), which is another
-    /// reason to route through it rather than hash the stored column: the stored value can be a raw lock
-    /// resource that the label normalizer resolves, and the alert's key is over the NORMALIZED form.</para>
+    /// <para>Unlike deadlocks this cannot be done row at a time: a blocking key comes from the identity bucket's first event
+    /// and falls back to a normalized query-pair key when no object resolved. So the set is grouped once, as the alert path does,
+    /// and each row is matched back by identity.</para>
+    /// <para>The grouper also normalizes the contentious-object label (#1876), and the alert's key is over the normalized form.</para>
     /// </summary>
     public static List<string?> BlockingKeys(
         string fingerprintName,
@@ -136,15 +103,10 @@ internal static class DarlingIncidentFingerprint
     }
 
     /// <summary>
-    /// The message a fingerprint filter returns when it matched nothing. Deliberately NOT the bare "empty"
-    /// status the unfiltered readers use.
-    ///
-    /// <para>An empty result here has three quite different causes and the operator cannot tell them apart from
-    /// silence: the incident is outside the window (the common one, and the fixable one), the key belongs to a
-    /// DIFFERENT server than the one resolved, or the server has been renamed since the alert fired — which
-    /// re-keys every fingerprint it has ever produced, because the display name is hashed into the key. Saying
-    /// how many rows were examined separates "nothing to match against" from "matched against plenty and found
-    /// none", which is the first thing worth knowing.</para>
+    /// The message a fingerprint filter returns when it matched nothing, not the bare "empty" status.
+    /// <para>An empty result has three causes: the incident is outside the window, the key belongs to a different server, or the
+    /// server was renamed since the alert (the display name is hashed into the key). The examined count separates
+    /// "nothing to match against" from "matched against plenty and found none".</para>
     /// </summary>
     public static string NoMatchMessage(string kind, string dedupKey, string fingerprintName, int examined) =>
         $"No {kind} in the specified time range matches dedup_key {NormalizeKey(dedupKey)}. " +

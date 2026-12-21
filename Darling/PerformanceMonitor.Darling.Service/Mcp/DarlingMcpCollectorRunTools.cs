@@ -24,11 +24,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The run-collectors-now write tool (#5941): queues a one-time collector pass for one monitored server through the same
-/// guarded request the web dashboard's buttons use (<see cref="SnapshotNowRequests"/>), waits a short while for the service
-/// to finish it, and returns the result the service wrote. Served under <c>mcp.allowWrites</c> like the other write tools. The
-/// <c>mcp</c> role holds no table privilege on the command queue; it queues through <c>config.request_snapshot_now</c>, which
-/// fixes the command type and accepts nothing but a server id and collector names.
+/// The run-collectors-now write tool (#5941): queues a one-time collector pass for one server through the guarded request the web
+/// dashboard uses (<see cref="SnapshotNowRequests"/>), waits briefly for the service, and returns its result. Served under <c>mcp.allowWrites</c>.
+/// The <c>mcp</c> role has no privilege on the command queue: <c>config.request_snapshot_now</c> fixes the command type and accepts only a
+/// server id and collector names.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCollectorRunTools

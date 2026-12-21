@@ -22,24 +22,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The two agent-change admin writes the Viewer and the web already had (#6401): <c>set_agent_actions_enabled</c> turns the service-wide
-/// agent switch (<c>config_service.agent_actions_enabled</c>) OFF (turning it on is a person's act, below), and <c>undo_agent_change</c> undoes ONE non-plan agent change (a mute
-/// rule, a custom alert rule, a threshold override or a deadlock signature merge). A plan force or unforce is undone with
-/// <c>undo_plan_change</c>, which reads the monitored server first.
-///
-/// <para><b>One copy of the logic.</b> Both call <see cref="AgentChangeUndo"/> exactly as <c>PUT /api/agent-changes/switch</c> and
-/// <c>PUT /api/agent-changes/{id}/undo</c> do, so the refusals are the web's: <c>not_found</c>, <c>already_undone</c>, <c>expired</c>,
-/// <c>not_undoable</c>, <c>changed_since</c>, <c>name_taken</c>. The tool adds one: a plan change is pointed to <c>undo_plan_change</c>.</para>
-///
-/// <para><b>Off only.</b> MCP turns agent actions off and never on, the direction the route tools keep for every change that would let agents
-/// act on more alerts or servers (#6281): a person turned agent actions off in the Viewer or on the web, and an MCP client must not be able to
-/// give agents back the actions that person took away. <c>enabled: true</c> is refused and writes nothing; a person turns them on in the
-/// Viewer (Agent changes) or on the web dashboard.</para>
-///
-/// <para><b>Admin writes.</b> Served only under <c>mcp.allowWrites</c> with a token, and in
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an investigation agent and a Level 2 or 3 agent call never get either: an agent must
-/// not turn its own brake off or take back a change it was refused. The journal actor is <c>mcp:</c> plus the token and client the request
-/// came in on (<see cref="ReadCaller.WriteIdentity"/>), never <c>person:</c> and never <c>agent:</c>.</para>
+/// The two agent-change admin writes (#6401): <c>set_agent_actions_enabled</c> turns the service-wide agent switch
+/// (<c>config_service.agent_actions_enabled</c>) off, and <c>undo_agent_change</c> undoes one non-plan agent change. A plan force or
+/// unforce is undone with <c>undo_plan_change</c>, which reads the monitored server first.
+/// <para>Both call <see cref="AgentChangeUndo"/> as <c>PUT /api/agent-changes/switch</c> and <c>PUT /api/agent-changes/{id}/undo</c> do,
+/// so the refusals are the web's. The tool adds one: a plan change is pointed to <c>undo_plan_change</c>.</para>
+/// <para>MCP turns agent actions off and never on (#6281), so an MCP client cannot give agents back actions a person took away.
+/// <c>enabled: true</c> is refused and writes nothing.</para>
+/// <para>Served only under <c>mcp.allowWrites</c> with a token, and in <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an
+/// agent cannot turn its own brake off or take back a refused change. The journal actor is <c>mcp:</c> plus the token and client
+/// (<see cref="ReadCaller.WriteIdentity"/>).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpAgentChangeAdminTools

@@ -23,23 +23,16 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9641: the four command line verbs for external alert sources (<c>--add-alert-source</c>, <c>--rotate-alert-source</c>,
-/// <c>--remove-alert-source</c>, <c>--list-alert-sources</c>, #5654) as MCP tools. They run the verbs' own code:
-/// <see cref="DarlingCliCommands.ChangeAlertSourceAsync"/> makes the change and <see cref="DarlingCliCommands.PrintAlertSourceResult"/> words the
-/// outcome, so the text an operator reads at the command line and the <c>report</c> a tool answers with are one text.
-/// <para>
-/// <b>The three writes create, change and drop a database login</b>, which the <c>mcp</c> store role cannot do. They run on the store owner's
-/// data source the worker publishes (<see cref="StoreOwnerSource"/>, the seat the web host's token routes use), not on the MCP data source, and they
-/// are served only under <c>mcp.allowWrites</c> and <c>mcp.allowServerAdmin</c> together, as <c>add_servers</c> is
-/// (<see cref="DarlingMcpWritePolicy.ServerAdminTools"/>). The list reads the registry on the MCP data source (the role holds SELECT on it) and is
-/// served like any read.
-/// </para>
-/// <para>
-/// <b>The password.</b> The answer of an add or a rotate holds the new login's password once, inside the connection strings of its
-/// <c>report</c>. Nothing here logs it, puts it in an exception message or writes it to the store: only its SCRAM verifier reaches the server
-/// (<see cref="ExternalAlertSourceAdmin"/>), and the one log line a call writes names the source and the outcome. The host's write-call log
-/// (<see cref="McpToolLatencyFilter"/>) names the tool, the caller and an outcome word, never the answer.
-/// </para>
+/// #9641: the command line verbs for external alert sources (<c>--add-alert-source</c>, <c>--rotate-alert-source</c>,
+/// <c>--remove-alert-source</c>, <c>--list-alert-sources</c>, #5654) as MCP tools. They run the verbs' own code
+/// (<see cref="DarlingCliCommands.ChangeAlertSourceAsync"/>, <see cref="DarlingCliCommands.PrintAlertSourceResult"/>), so the
+/// command line text and the tool's <c>report</c> are one text.
+/// <para>The three writes create, change and drop a database login, which the <c>mcp</c> store role cannot do. They run on the store
+/// owner's data source (<see cref="StoreOwnerSource"/>) and are served only under <c>mcp.allowWrites</c> and <c>mcp.allowServerAdmin</c>
+/// together (<see cref="DarlingMcpWritePolicy.ServerAdminTools"/>). The list reads the registry on the MCP data source.</para>
+/// <para>An add or a rotate answers with the new login's password once, inside the connection strings of its <c>report</c>. Nothing logs it,
+/// puts it in an exception message or stores it: only its SCRAM verifier reaches the server (<see cref="ExternalAlertSourceAdmin"/>).
+/// The host's write-call log (<see cref="McpToolLatencyFilter"/>) names the tool, caller and an outcome word, never the answer.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpAlertSourceTools
@@ -155,9 +148,8 @@ public sealed class DarlingMcpAlertSourceTools
     }
 
     /// <summary>
-    /// One add, rotate or remove on the owner's data source. Pure of the host: a test passes a data source and a logger. The CLI's own change and
-    /// printing code runs, so a refusal's text and a success's report are the command line's. <paramref name="verb"/> is the command line verb the
-    /// code branches on.
+    /// One add, rotate or remove on the owner's data source, so a refusal's text and a success's report are the command line's.
+    /// <paramref name="verb"/> is the command line verb the code branches on.
     /// </summary>
     internal static async Task<string> ChangeAsync(
         string toolName, string verb, NpgsqlDataSource? ownerSource, PostgresConfig? postgres, string? name, ILogger? logger, CancellationToken cancellationToken,
@@ -217,9 +209,8 @@ public sealed class DarlingMcpAlertSourceTools
     }
 
     /// <summary>
-    /// What a rotate or a remove would do, as the <c>confirm_required</c> answer, or the <c>not_registered</c> refusal when the source is not
-    /// registered. An unconfirmed call ends here either way and never reaches the change, so a source added under that name a moment later
-    /// is not rotated or removed without a confirm. Reads only.
+    /// What a rotate or a remove would do, as the <c>confirm_required</c> answer, or the <c>not_registered</c> refusal. An unconfirmed
+    /// call ends here and never reaches the change, so a source added under that name a moment later is not changed without a confirm. Reads only.
     /// </summary>
     private static async Task<string> ConfirmRequiredAsync(string verb, NpgsqlConnection connection, string name, CancellationToken cancellationToken)
     {

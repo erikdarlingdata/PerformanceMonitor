@@ -23,28 +23,19 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Custom Views v2 (#1563) MANAGEMENT tools — the one WRITE surface on Darling's MCP server. They let an MCP
-/// client list / read / validate / create / update / delete the user-authored views stored in
-/// <c>config.custom_views</c> (the same table + composer the web viewer's editor writes), and run back a single
-/// composed panel's DATA so a generated view can be checked end-to-end.
+/// The Custom Views v2 (#1563) management tools: list, read, validate, create, update and delete the views in <c>config.custom_views</c>
+/// (the table and composer the web editor writes), and run one composed panel's data so a generated view can be checked end to end.
 ///
-/// <para><b>No divergent second implementation.</b> Every tool routes through the EXISTING authority, never a
-/// parallel copy: persistence is <see cref="CustomViewStore"/> (the same typed CRUD + optimistic-concurrency +
-/// duplicate-name detection the web CRUD uses); structural validation is <see cref="DarlingWebEndpoints.ValidateDefinition"/>
-/// (the write-time authority routing through <c>ComposeSpec.TryParsePanel</c> and the hand-authored measure
-/// catalog); the panel run is the SHARED <see cref="DarlingWebEndpoints.RunComposedPanelAsync"/> that also backs
-/// the web <c>/api/compose/run</c>; and the returned view shape is the SAME
-/// <see cref="DarlingWebEndpoints.BuildFullViewNode"/> / <see cref="DarlingWebEndpoints.BuildSummariesNode"/> the
-/// REST surface serves. Validation always runs BEFORE persistence on create/update, so a stored view can always
-/// compile and render.</para>
+/// <para>Every tool routes through the existing authority. Persistence is <see cref="CustomViewStore"/>. Validation is
+/// <see cref="DarlingWebEndpoints.ValidateDefinition"/> (<c>ComposeSpec.TryParsePanel</c> and the measure catalog), and runs before persistence,
+/// so a stored view always compiles and renders. The panel run is <see cref="DarlingWebEndpoints.RunComposedPanelAsync"/>, shared with the web
+/// <c>/api/compose/run</c>. The view shape is <see cref="DarlingWebEndpoints.BuildFullViewNode"/> and
+/// <see cref="DarlingWebEndpoints.BuildSummariesNode"/>, shared with the REST surface.</para>
 ///
-/// <para><b>Security.</b> These tools connect (like every MCP tool) as the least-privilege <c>mcp</c> role, which
-/// is granted INSERT/UPDATE/DELETE on ONLY <c>config.custom_views</c> (see <see cref="DarlingManagedRoles"/>) — the
-/// same single-table write the <c>viewer</c> role carries for the web composer. A token-holder can therefore
-/// create/modify/delete custom views but still cannot reach the <c>config_command</c> service-credential pivot or
-/// the carved secret columns, and a stored view is structurally incapable of reading a config control-plane table
-/// (a composed query names only <c>collect.*</c> collector tables). Custom-view JSON carries no secrets. The
-/// widened write is deliberate and documented in the README's MCP blast-radius section.</para>
+/// <para>The tools connect as the least-privilege <c>mcp</c> role, which holds INSERT/UPDATE/DELETE on only <c>config.custom_views</c>
+/// (<see cref="DarlingManagedRoles"/>), so a token holder cannot reach the <c>config_command</c> credential pivot or the carved secret columns.
+/// A composed query names only <c>collect.*</c> tables and the view JSON carries no secrets. The README's MCP blast-radius section documents
+/// the widened write.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCustomViewTools

@@ -26,22 +26,17 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collection-state tools (#6230 part A): <c>pause_collection</c> / <c>resume_collection</c> (all collection),
-/// <c>disable_server</c> / <c>enable_server</c> (one server), <c>set_server_excluded_databases</c> and <c>set_server_xe_session_databases</c> (one server's excluded and Extended Events session
-/// databases) and <c>reload_config</c>, with <c>get_collection_state</c> to read the state before and after. The writes are served
-/// under <c>mcp.allowWrites</c> and are never offered to an investigation agent (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
+/// The collection-state tools (#6230): pause, resume, disable and enable a server, the excluded and Extended Events session databases,
+/// <c>reload_config</c>, and <c>get_collection_state</c>. Served under <c>mcp.allowWrites</c>, never offered to an investigation agent
+/// (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
 ///
-/// <para><b>One write path.</b> Pause and resume queue the same command the Viewer queues, through <c>config.request_mcp_command</c>
-/// (<see cref="DarlingMcpCommandQueue"/>): the service runs it, the row is stamped <c>mcp</c>, and the <c>mcp</c> login holds no write on the paused flag.
-/// Enable, disable and reload build the <see cref="ClaimedCommand"/> a queued command
-/// row would carry and run the plan <see cref="DarlingCommandExecutor.ResolvePlan"/> returns through
-/// <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>: the same SQL the
-/// command plane runs. The excluded-databases write is <see cref="MonitoredServerExclusions"/>, shared with the Viewer. This class owns no
-/// write SQL and no bounds of its own. A server is found the way <c>edit_server</c> and <c>remove_server</c> find one; a name that matches
-/// several servers is answered with the candidates, never picked from. Each server write logs at Warning with the tool, the server and the caller (<see cref="ReadCaller.WriteIdentity"/>: the token's fingerprint, then the client's own name).</para>
+/// <para>Pause and resume queue the Viewer's command through <c>config.request_mcp_command</c> (<see cref="DarlingMcpCommandQueue"/>).
+/// Enable, disable and reload run the plan <see cref="DarlingCommandExecutor.ResolvePlan"/> returns through
+/// <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>. The excluded-databases write is
+/// <see cref="MonitoredServerExclusions"/>. This class owns no write SQL. A name matching several servers is answered with the candidates.
+/// Each server write logs at Warning with the tool, the server and the caller (<see cref="ReadCaller.WriteIdentity"/>).</para>
 ///
-/// <para><b>Every answer says what changed, what it was, and the call that puts it back.</b> The service re-reads these on its next
-/// config poll (the reload beacon the writes bump), so there is no restart.</para>
+/// <para>Every answer says what changed, what it was, and the call that puts it back. The service re-reads the state on its next config poll.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCollectionStateTools
@@ -262,10 +257,9 @@ public sealed class DarlingMcpCollectionStateTools
     }
 
     /// <summary>
-    /// #6402: the read of the fields <c>edit_server</c> changes. It is the web edit route's own read
-    /// (<see cref="DarlingMcpServerAdminTools.PostgresServerEditStore.ReadRowAsync"/>) and the same value shape the
-    /// <c>edit_server</c> conflict answer carries (<see cref="DarlingMcpServerAdminTools.CurrentValuesOf"/>), so a read and an edit
-    /// never disagree about a field. Names the server the way <c>edit_server</c> does. Never returns a password or an AWS external ID.
+    /// #6402: the fields <c>edit_server</c> changes. It is the web edit route's read
+    /// (<see cref="DarlingMcpServerAdminTools.PostgresServerEditStore.ReadRowAsync"/>) and the shape of the <c>edit_server</c> conflict answer
+    /// (<see cref="DarlingMcpServerAdminTools.CurrentValuesOf"/>). Never returns a password or an AWS external ID.
     /// </summary>
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_server_settings"), Description(
@@ -434,9 +428,8 @@ public sealed class DarlingMcpCollectionStateTools
     }
 
     /// <summary>
-    /// enable_server or disable_server for the server with this id, and no name lookup (#9693): the <c>--edit-server</c> verb finds
-    /// its server once, by its exact name, so a rename or a removal between that and the enabled step cannot move the step to
-    /// another server whose name holds the first one's. A server that no longer exists answers <c>not_found</c>.
+    /// enable_server or disable_server by server id (#9693): the <c>--edit-server</c> verb finds its server once by exact name, so a rename or
+    /// removal in between cannot move the step to another server. A server that no longer exists answers <c>not_found</c>.
     /// </summary>
     internal static async Task<string> SetServerEnabledByIdAsync(
         NpgsqlDataSource postgres, int serverId, bool enable, ILogger? logger, CancellationToken cancellationToken)
@@ -456,9 +449,7 @@ public sealed class DarlingMcpCollectionStateTools
     }
 
     /// <summary>
-    /// The enable or disable write for <paramref name="server"/>, a row already read, by its id. A row removed since that read
-    /// answers <c>not_found</c> (#9693): the write that changes no row, or the read after it that finds none, never answers
-    /// that the server is now enabled or disabled.
+    /// The enable or disable write for <paramref name="server"/>, a row already read. A row removed since answers <c>not_found</c> (#9693).
     /// </summary>
     internal static async Task<string> ApplyEnabledToAsync(
         NpgsqlDataSource postgres, string tool, ServerRow server, bool enable, ILogger? logger, CancellationToken cancellationToken)
@@ -485,10 +476,8 @@ public sealed class DarlingMcpCollectionStateTools
     }
 
     /// <summary>
-    /// The enable_server or disable_server answer. <paramref name="rowsWritten"/> is the row count of the write, or null when
-    /// the server already had the state and nothing was written; <paramref name="enabledAfter"/> is the state read back, or null
-    /// when the row is gone. A write that changed no row and a row that is gone both answer <c>not_found</c>. Pure, so a test
-    /// reads the answer for each case without a store.
+    /// The enable_server or disable_server answer. <paramref name="rowsWritten"/> is null when the state already held and nothing was written.
+    /// <paramref name="enabledAfter"/> is null when the row is gone. A write that changed no row and a gone row both answer <c>not_found</c>.
     /// </summary>
     internal static string EnabledAnswer(string tool, ServerRow server, bool enable, int? rowsWritten, bool? enabledAfter)
     {

@@ -24,9 +24,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6874: <c>get_agent_alerts</c>, the SQL Server Agent alerts defined on an instance and the gaps in them. A STORED read of the
-/// <c>agent_alerts</c> collector through <see cref="DarlingAgentAlertReader"/>; the instance status is the pure
-/// <see cref="AgentAlertStatus.Evaluate"/>, so the Viewer can say the same words.
+/// #6874: <c>get_agent_alerts</c>, the SQL Server Agent alerts defined on an instance and the gaps in them. A stored read of the
+/// <c>agent_alerts</c> collector through <see cref="DarlingAgentAlertReader"/>, with the pure <see cref="AgentAlertStatus.Evaluate"/> status.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpAgentAlertTools
