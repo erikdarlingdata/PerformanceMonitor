@@ -391,7 +391,7 @@ public sealed class DarlingMcpQueryStoreClutterTools
                             /* #9882: another call computed this reference, over its own window in the same clock hour. */
                             fleetMedianNote += string.Create(
                                 CultureInfo.InvariantCulture,
-                                $" This reference was computed at {outcome.EndedUtc:yyyy-MM-dd HH:mm:ss} UTC over the {hours_back} hours ending {reference.WindowEndUtc:yyyy-MM-dd HH:mm:ss} UTC and took {outcome.Seconds:F1} s; one that takes over {QueryStoreClutterFleetReference.KeepAboveSeconds} s, or that a call stopped waiting for, is kept for the rest of its clock hour.");
+                                $" This reference was computed at {outcome.EndedUtc:yyyy-MM-dd HH:mm:ss} UTC over the {CountText.Plural(hours_back, "hour")} ending {reference.WindowEndUtc:yyyy-MM-dd HH:mm:ss} UTC and took {outcome.Seconds:F1} s; one that takes over {QueryStoreClutterFleetReference.KeepAboveSeconds} s, or that a call stopped waiting for, is kept for the rest of its clock hour.");
                         }
                     }
                 }
