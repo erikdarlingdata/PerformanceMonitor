@@ -79,7 +79,7 @@ try {
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
 const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
-const tab = modules.tabs.SERVER_TABS.find((t) => t.id === "vacuum");
+const tab = modules.tabs.POSTGRES_TABS.find((t) => t.id === "vacuum");
 const root = new FakeNode("main");
 modules.util.mount(root, tab.build("a", { hours: 24, label: "last 24 hours", server: "a" }));
 await flush();
