@@ -1546,7 +1546,7 @@ public class CollectorHealthRow
     /// <summary>#5666: whether the newest-runs streak could move this row's band
     /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), over the same inputs <see cref="HealthStatus"/> reads.</summary>
     internal bool RecoveryCouldChangeBand => CollectorHealthClassifier.RecoveryCouldChangeBand(
-        TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+        TotalRuns, LadderSuccessCount, LadderErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
         HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote);
 
     /// <summary>
@@ -1564,6 +1564,12 @@ public class CollectorHealthRow
     /// </summary>
     internal long LadderSuccessCount => CollectorHealthClassifier.SuccessCountForLadder(
         TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime,
+        CollectorName, HoursSinceLastSuccess, FrequencyMinutes, ErrorCount);
+
+    /// <summary>#12407: the error count the ladder reads (<see cref="CollectorHealthClassifier.ErrorCountForLadder"/>): zero for a
+    /// <c>pg_cpu_utilization</c> window that ends in the Performance Insights setup state, else <see cref="ErrorCount"/>.</summary>
+    internal long LadderErrorCount => CollectorHealthClassifier.ErrorCountForLadder(
+        TotalRuns, SuccessCount, ErrorCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime,
         CollectorName, HoursSinceLastSuccess, FrequencyMinutes);
 
     /// <summary>
@@ -1575,7 +1581,7 @@ public class CollectorHealthRow
     /// </summary>
     public string HealthStatus => CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
-            TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+            TotalRuns, LadderSuccessCount, LadderErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
         RegressedFromProductive || ProducedThenStopped);
 

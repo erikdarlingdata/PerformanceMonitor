@@ -301,8 +301,11 @@ ORDER BY a.server_id";
                 bandRuns,
                 CollectorHealthClassifier.SuccessCountForLadder(
                     bandRuns, run.SuccessRuns, run.ExtensionMissingRuns, run.LastRunUtc, run.LastNonSkipUtc, run.LastProductiveUtc,
+                    collectorName, hoursSinceLastSuccess, frequencyMinutes, run.ErrorRuns),
+                CollectorHealthClassifier.ErrorCountForLadder(
+                    bandRuns, run.SuccessRuns, run.ErrorRuns, run.ExtensionMissingRuns, run.LastRunUtc, run.LastNonSkipUtc,
                     collectorName, hoursSinceLastSuccess, frequencyMinutes),
-                run.ErrorRuns, 0, run.ExtensionMissingRuns, 0, 0, 0, 0, null, 0) == CollectorHealthClassifier.ExtensionMissing;
+                0, run.ExtensionMissingRuns, 0, 0, 0, 0, null, 0) == CollectorHealthClassifier.ExtensionMissing;
 
             /* The outcome is the newer of the two: a failure after the last success is the collector's current state; a success after the last failure means it recovered.
                A setup state (#9202) is neither: it has a remedy, and it reads the same as the one-server band and the fleet overview. */

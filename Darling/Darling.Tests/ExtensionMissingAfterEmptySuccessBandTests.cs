@@ -276,4 +276,39 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
         /* Without the error the window is the skip alone. */
         AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, runs);
     }
+
+    /// <summary>Successes that stored rows, then errors, then nothing but EXTENSION_MISSING: the errors end before the newest run.</summary>
+    private static List<Run> SuccessesThenErrorsThenExtensionMissing(DateTime now) =>
+        Hourly(now, 144, 72, "SUCCESS", 5)
+            .Concat(Hourly(now, 71, 60, "ERROR"))
+            .Concat(Hourly(now, 59, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .ToList();
+
+    /// <summary>
+    /// #12407: the errors in the window predate the newest runs, which are all EXTENSION_MISSING. For pg_cpu_utilization that is the Performance
+    /// Insights setup state on every surface, as it is when the window holds no error. Another collector keeps the success clock, so it stays FAILING.
+    /// </summary>
+    [Fact]
+    public void PgCpuUtilization_ErrorsThenOnlyExtensionMissing_PastTheStaleCutoff_BandsExtensionMissing()
+    {
+        var runs = SuccessesThenErrorsThenExtensionMissing(DateTime.UtcNow);
+
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, runs, PgCpu);
+        AssertEverySurface(CollectorHealthClassifier.Failing, runs);
+    }
+
+    /// <summary>
+    /// #12407: a pg_cpu_utilization read that fails after the setup state ends, with Performance Insights on, is a real failure: its newest
+    /// run is the error, so the window is not the setup state and the success clock bands it FAILING.
+    /// </summary>
+    [Fact]
+    public void PgCpuUtilization_AnErrorAfterTheExtensionMissingRuns_StaysFailing()
+    {
+        var now = DateTime.UtcNow;
+        var runs = SuccessesThenErrorsThenExtensionMissing(now)
+            .Append(new Run(now.AddMinutes(-1), "ERROR", 0))
+            .ToList();
+
+        AssertEverySurface(CollectorHealthClassifier.Failing, runs, PgCpu);
+    }
 }
