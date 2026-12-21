@@ -11,6 +11,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.ObjectReferences;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
@@ -24,12 +26,13 @@ public partial class LocalDataService
     /// <summary>
     /// The days of the window whose sums equal their raw rows now (a catalog fingerprint equal to the one the window's rows give), and the
     /// <c>collection_time</c> ranges of the days read from the raw rows. A store with no usable day, or no sums tables, plans the read
-    /// without sums.
+    /// without sums. With <paramref name="open"/> the plan runs on that connection, inside the caller's transaction.
     /// </summary>
-    internal async Task<ObjectUsageDayPlan> PlanObjectUsageDaysAsync(int serverId, DateTime windowStartUtc)
+    internal async Task<ObjectUsageDayPlan> PlanObjectUsageDaysAsync(int serverId, DateTime windowStartUtc, LockedConnection? open = null)
     {
         var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
-        using var connection = await OpenConnectionAsync();
+        using var own = open is null ? await OpenConnectionAsync() : null;
+        var connection = open ?? own!;
         try
         {
             using var usable = connection.CreateCommand();
@@ -60,6 +63,41 @@ public partial class LocalDataService
         }
 
         return ObjectUsageDaySums.BuildPlan(days);
+    }
+
+    /// <summary>
+    /// The executions and references reads of one window, with their plan, on one connection inside one transaction (#12402): the plan and
+    /// both reads see one snapshot, so a build of a day between them cannot change what the reads take from the sums.
+    /// <paramref name="afterPlan"/> is a test seam that runs between the plan and the reads.
+    /// </summary>
+    internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
+        int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, QueryTextScanCache? scanCache = null,
+        Func<Task>? afterPlan = null)
+    {
+        using var connection = await OpenConnectionAsync();
+        using (var begin = connection.CreateCommand())
+        {
+            begin.CommandText = "BEGIN TRANSACTION";
+            await begin.ExecuteNonQueryAsync();
+        }
+
+        var plan = phases is null
+            ? await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection)
+            : await phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection));
+        if (afterPlan is not null)
+        {
+            await afterPlan();
+        }
+
+        var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, connection);
+        var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, connection);
+        using (var commit = connection.CreateCommand())
+        {
+            commit.CommandText = "COMMIT";
+            await commit.ExecuteNonQueryAsync();
+        }
+
+        return (executions, references);
     }
 
     /// <summary>

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -56,7 +57,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
 
     /// <summary>One snapshot: the text inline, or (with <paramref name="viaDimension"/>) held once in the dimension and referenced by its digest.</summary>
     private void Snapshot(
-        DuckDBConnection connection, DateTime at, DateTime? intervalStart, string database, long? queryId, long? intervalId, long? executions,
+        DuckDBConnection connection, DateTime at, DateTime? intervalStart, string? database, long? queryId, long? intervalId, long? executions,
         string? module, string? text, bool viaDimension, DateTime? firstExecution = null)
     {
         if (viaDimension && text is not null)
@@ -69,7 +70,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             @"INSERT INTO query_store_stats
                 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
                  execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, query_text_digest)
-              SELECT $1, $2, $3, 'S', $4, CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE($9, $12),
+              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE($9, $12),
                      CASE WHEN $11 THEN NULL ELSE CAST($10 AS VARCHAR) END,
                      CASE WHEN $11 AND $10 IS NOT NULL THEN unhex(sha256($10)) END",
             _nextId--, at, ServerId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at);
@@ -110,10 +111,8 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     private async Task<LocalDataService> OpenAsync(Action<DuckDBConnection>? extra = null)
     {
         var ct = TestContext.Current.CancellationToken;
-        Directory.CreateDirectory(_root);
-        _store = new DuckDbInitializer(StorePath);
-        await _store.InitializeFromTemplateAsync();
-        using (_store.AcquireReadLock())
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
         using (var c = _store.CreateConnection())
         {
             c.Open();
@@ -121,13 +120,26 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             extra?.Invoke(c);
         }
 
-        var archive = new ArchiveService(_store, _store.ArchivePath)
-        {
-            TimestampForTests = DateTime.UtcNow.AddDays(-4).ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
-        };
-        await archive.ArchiveOldDataAsync(hotDataHours: 4 * 24);
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
         await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: ct);
         return new LocalDataService(_store);
+    }
+
+    private async Task InitStoreAsync()
+    {
+        Directory.CreateDirectory(_root);
+        _store = new DuckDbInitializer(StorePath);
+        await _store.InitializeFromTemplateAsync();
+    }
+
+    /// <summary>Moves the hot rows older than <paramref name="hotDataHours"/> into a parquet file named for <paramref name="fileDate"/>.</summary>
+    private async Task ArchiveAsync(DateTime fileDate, int hotDataHours)
+    {
+        var archive = new ArchiveService(_store!, _store!.ArchivePath)
+        {
+            TimestampForTests = fileDate.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
+        };
+        await archive.ArchiveOldDataAsync(hotDataHours: hotDataHours);
     }
 
     private static string CanonNode(JsonNode? node) => node switch
@@ -248,6 +260,147 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-6)), plan.SummedDays);
             Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
             Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-4)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task ASnapshotThatLandsOnTheNextDay_AfterTheDayWasBuilt_KeepsTheReplyTheScans()
+    {
+        /* No interval start: the first snapshot sits on day -6 when the sums are built, and the second lands on day -5 afterwards. */
+        var first = _today.AddDays(-6).AddHours(23).AddMinutes(50);
+        var service = await OpenAsync(c =>
+            Snapshot(c, first, null, "Sales", 77, null, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: first));
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, first.AddMinutes(20), null, "Sales", 77, null, 9, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: first);
+        }
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-6)), plan.SummedDays);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-4)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task ADayWhoseBuildFails_IsCatalogedUnusable_AndTheOlderDaysStillBuild()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            for (var d = 1; d <= 3; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L + 3, 5 + d, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+
+            /* The newest day holds a statement whose newest snapshot has no count, which the sums table refuses once its column is NOT NULL. */
+            var newest = _today.AddDays(-1).AddHours(5);
+            Snapshot(c, newest, newest, "Sales", 2, 199, null, "Adhoc", "select 1 from dbo.Old", viaDimension: false);
+            Run(c, "ALTER TABLE object_usage_day_statements ALTER COLUMN executions SET NOT NULL");
+        }
+
+        for (var pass = 0; pass < 3; pass++)
+        {
+            await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 1, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        }
+
+        var catalog = new List<(DateTime Day, bool Usable)>();
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            using var command = c.CreateCommand();
+            command.CommandText = "SELECT CAST(day AS TIMESTAMP), usable FROM object_usage_day_catalog WHERE server_id = $1 ORDER BY day";
+            command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                catalog.Add((reader.GetDateTime(0), reader.GetBoolean(1)));
+            }
+        }
+
+        Assert.Equal(
+            new[] { (_today.AddDays(-3), true), (_today.AddDays(-2), true), (_today.AddDays(-1), false) },
+            catalog.ToArray());
+    }
+
+    [Fact]
+    public async Task ADayCatalogedUnusableBetweenThePlanAndTheReads_DoesNotChangeTheReply()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scannedExecutions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+        var scannedReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scannedExecutions, null, null, ObjectUsageDayPlan.None);
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            /* A build that catalogs the day unusable drops its sums. */
+            using (_store!.AcquireReadLock())
+            using (var c = _store.CreateConnection())
+            {
+                c.Open();
+                var day = _today.AddDays(-3);
+                foreach (var table in new[] { "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
+                {
+                    Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+                }
+
+                Run(c, "UPDATE object_usage_day_catalog SET usable = false WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(Canon(scannedExecutions), Canon(executions));
+        Assert.Equal(Canon(scannedReferences), Canon(references));
+    }
+
+    [Fact]
+    public async Task ADayThatLosesRowsToTheRetentionPurge_IsReadFromItsRows_AndTheReplyStaysTheScans()
+    {
+        await InitStoreAsync();
+
+        /* One snapshot of day -6 goes into an archive file old enough for the retention purge. */
+        var gone = _today.AddDays(-6).AddHours(10);
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, gone, gone, "Sales", 31, 631, 40, "Adhoc", "select 1 from dbo.Gone", viaDimension: false);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddMonths(-4), hotDataHours: 5 * 24);
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        var service = new LocalDataService(_store);
+
+        var start = _today.AddDays(-8);
+        var before = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-6)), before.SummedDays);
+
+        var deleted = await new RetentionService(_store.ArchivePath).CleanupOldArchivesAndRefreshViewsAsync(_store);
+        Assert.True(deleted > 0, "the purge must remove the old archive file");
+
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-6)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
         }
     }
 }

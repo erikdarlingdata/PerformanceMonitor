@@ -219,16 +219,17 @@ JOIN wanted AS w
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases = null,
-        QueryTextScanCache? scanCache = null, ObjectUsageDayPlan? dayPlan = null)
+        QueryTextScanCache? scanCache = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null)
     {
         ArgumentNullException.ThrowIfNull(databaseName);
         ArgumentNullException.ThrowIfNull(executions);
-        dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc);
+        using var own = open is null ? await OpenConnectionAsync() : null;
+        var connection = open ?? own!;
+        dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection);
 
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);
         var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         long parseTicks = 0, executeTicks = 0, fetchTicks = 0;
-        using (var connection = await OpenConnectionAsync())
         using (var command = connection.CreateCommand())
         {
             command.CommandText = ObjectUsageStatementsSqlFor(dayPlan);
@@ -313,15 +314,16 @@ JOIN wanted AS w
     /// call's time is split (#11909) into "executions execute" (the module read's ExecuteReaderAsync to its first ReadAsync returning),
     /// "executions fetch" (the rest of that loop) and "executions" (the rest of the call: the open, the span read and the capture mode read).
     /// </summary>
-    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null)
+    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null)
     {
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         long executeTicks = 0, fetchTicks = 0;
         try
         {
             var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
-            dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc);
-            using var connection = await OpenConnectionAsync();
+            using var own = open is null ? await OpenConnectionAsync() : null;
+            var connection = open ?? own!;
+            dayPlan ??= await PlanObjectUsageDaysAsync(serverId, windowStartUtc, connection);
 
             DateTime? from = null;
             DateTime? to = null;
