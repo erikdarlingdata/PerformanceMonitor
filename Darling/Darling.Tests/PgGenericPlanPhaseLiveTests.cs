@@ -237,6 +237,57 @@ public sealed class PgGenericPlanPhaseLiveTests
         }
     }
 
+    /// <summary>
+    /// #12378: a pass of several rounds on one database signs in once. Ten of the costliest statements fail planning, so the first round stores ten
+    /// plans and a second round gates ten more. The sign-in is resolved once per connection opened, so the count of resolutions is the count of opens.
+    /// </summary>
+    [Fact]
+    public async Task APassOfTwoRoundsOnOneDatabase_OpensOneConnection()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        PgGenericPlanPhase.ForgetFailures(ServerId);
+        try
+        {
+            var now = LiveClock.NowNotAfterReal();
+            for (var i = 0; i < 10; i++)
+            {
+                await SeedStatementAsync(store, scratch.DatabaseName, now, 100 + i, 6000 + i, 90000 - i, "select * from pg_catalog.no_such_table_12378");
+            }
+
+            for (var i = 0; i < 15; i++)
+            {
+                await SeedStatementAsync(store, scratch.DatabaseName, now, 200 + i, 7000 + i, 50000 - i, "select relname from pg_catalog.pg_class where oid = $1");
+            }
+
+            var opens = 0;
+            var outcome = await PgGenericPlanPhase.RunAsync(
+                store, ServerId, _ => Task.FromResult(true), true, 17,
+                _ =>
+                {
+                    opens++;
+                    return (scratch.ConnectionString, null);
+                },
+                PgGenericPlanPhase.StoreWriter(store, null, ServerId, "s"),
+                null, now, PgGenericPlanPhase.Budget, ct);
+
+            Assert.NotNull(outcome);
+            /* Both rounds ran: round one planned ten of its twenty, round two planned the ten it still wanted. */
+            Assert.True(outcome!.Value.Planned == 15 && outcome.Value.Failed == 10, outcome.Value.Note());
+            Assert.Equal(1, opens);
+        }
+        finally
+        {
+            PgGenericPlanPhase.ForgetFailures(ServerId);
+        }
+    }
+
     [Fact]
     public async Task AGenericRowFiftySixMinutesOld_DoesNotBlockTheNextPass()
     {
