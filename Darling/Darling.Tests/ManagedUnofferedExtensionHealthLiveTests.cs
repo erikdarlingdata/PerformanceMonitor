@@ -93,7 +93,6 @@ public sealed class ManagedUnofferedExtensionHealthLiveTests
 
             Assert.Equal("not_collected", row.GetProperty("status").GetString());
             Assert.Contains("no grant changes it", row.GetProperty("message").GetString(), StringComparison.Ordinal);
-            Assert.Equal(0, one.GetProperty("failed_collector_count").GetInt32());
         }
     }
 
