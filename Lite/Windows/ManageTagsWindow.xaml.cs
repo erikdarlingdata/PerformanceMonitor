@@ -84,12 +84,9 @@ public sealed class ServerCheckItem : INotifyPropertyChanged
 }
 
 /// <summary>
-/// The bulk tag editor: a tag tree with create/rename/delete/nest on the left, and a searchable server
-/// checklist for the selected tag on the right. Every action persists immediately through
-/// <see cref="LocalDataService"/> (no dirty-tracking), and <see cref="ChangedAny"/> tells the caller to
-/// reload the sidebar tree on close. The 4-level nesting cap and cycle-safety are enforced here, mirroring
-/// the store's intent — DuckDB cannot express either. Lite has no read-only seat, so unlike the Darling
-/// viewer there is no privilege gate: the window always opens fully enabled.
+/// The bulk tag editor: a tag tree on the left, a searchable server checklist for the selected tag on the right. Every
+/// action persists immediately through <see cref="LocalDataService"/>, and <see cref="ChangedAny"/> tells the caller to
+/// reload the sidebar tree. The 4-level cap and cycle-safety are enforced here because DuckDB cannot express either.
 /// </summary>
 public partial class ManageTagsWindow : Window
 {

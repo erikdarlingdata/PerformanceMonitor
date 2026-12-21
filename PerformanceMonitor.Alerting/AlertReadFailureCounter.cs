@@ -17,145 +17,72 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Counts the store reads the alerting layer performed, failed, and SWALLOWED (#3013).
+/// Counts the store reads the alerting layer performed, failed, and swallowed (#3013).
 ///
-/// <para><b>The blind spot this closes.</b> Every condition check in the alert pass wraps its read in
-/// log-and-skip: on a failure it writes one <c>[ERROR</c> line and returns, because firing on absent
-/// evidence would fabricate an alert and resolving on it would fabricate a recovery. That posture is
-/// correct and stays. What was missing is that a swallowed read reaches NO surface a person reads —
-/// it is not a collector run, so it writes no <c>collection_log</c> row, so <c>get_collection_health</c>
-/// and every other health read stayed green while the alert pass was going blind one condition at a
-/// time. Only a grep of the service log found it.</para>
+/// <para>Every alert condition check logs and skips on a failed read, because firing or resolving on absent evidence
+/// would fabricate an alert or a recovery. A swallowed read writes no <c>collection_log</c> row, so
+/// <c>get_collection_health</c> stays green while the pass goes blind. The alert pass runs on
+/// <c>DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds</c>, far shorter than the collection budgets, so under store
+/// contention alerting fails first and collection last.</para>
 ///
-/// <para><b>Why it matters more than the raw count suggests.</b> The alert pass runs on
-/// <c>DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds</c> while the collection sweep runs on
-/// budgets an order of magnitude longer. As store latency rises the SHORT-deadline consumers cross
-/// their limit first, so the failure ordering under store contention is: alerting first, collection
-/// last. During one measured episode of store-side lock contention the service log's <c>[ERROR</c>
-/// rate rose 41 → 61 per hour, every line an alerting-side store read, while collector failures in
-/// <c>collection_log</c> FELL over the same hours (23, 7, 5, 2). Two populations moving in opposite
-/// directions, and the rising one was the invisible one.</para>
+/// <para>Every failure carries how long it waited. A read that gives up at its own command timeout was cut off
+/// by this process, while one that fails far below the bound carries a store fault. The exception text cannot
+/// separate them (a client deadline renders as a torn stream with no SQLSTATE, like a dropped connection), so the
+/// elapsed is the only discriminator. This class's population writes no <c>collection_log</c> row, so it has no
+/// other elapsed record.</para>
 ///
-/// <para><b>Every recorded failure carries how long it waited.</b> The count says a condition went blind;
-/// the elapsed says whose deadline ended it. A read that gives up AT its own command timeout was cut off
-/// by this process while the statement was still running on the store; one that fails far below the bound
-/// carries a fault the store returned. The exception text cannot separate them — a client-side deadline
-/// renders as a torn stream with no SQLSTATE, identically to a dropped connection — so the duration is the
-/// only discriminator, and a population whose elapsed clusters at a bound and never below it is
-/// client-side expiry, because a client deadline fires at its bound while a server fault lands anywhere.
-/// That argument was already available for the COLLECTOR population from <c>collection_log.duration_ms</c>;
-/// this class's population writes no <c>collection_log</c> row by design, so until the elapsed was recorded
-/// here and in the call site's log line it recorded no elapsed time anywhere and could not be classified at
-/// all.</para>
+/// <para>The call sites keep the elapsed to one awaited operation: they restart the clock between consecutive awaits.
+/// A clock started at the top of a multi-read block would report a sum, which misreads a client cutoff as a store fault.
+/// The shared-engine-sweep entry awaits a whole alert pass, so its figure is coarse. An <c>await using</c> disposal at
+/// block exit adds its own time to the last operation's. The store background-job health entry wraps five reads that
+/// swallow their own faults on a 30-second budget, so its figure is only a duration for whatever faulted.</para>
 ///
-/// <para><b>One awaited operation per figure, which the call sites maintain rather than the counter.</b>
-/// The argument above needs the elapsed to be ONE deadline's worth. A counted block often performs several
-/// awaited operations — the PostgreSQL predictor group reads four store tables, the store background-job
-/// group five reads interleaved with three applies — so a single clock started at the top of the block
-/// would report the sum of everything that ran. An ordinary client-side cutoff of the last read would then
-/// read well ABOVE the per-read bound, and an apply summed with a read can push the total BELOW it, which
-/// misreads a client cutoff as a store fault. Every site therefore restarts its clock between every pair of
-/// consecutive awaits, so the figure is the elapsed of the operation that faulted. Two residuals, both
-/// narrow: the shared-engine-sweep entry's awaited operation IS a whole alert pass, so its figure is coarse
-/// by nature and its read name says so; and an <c>await using</c> scope's disposal at block exit has no
-/// boundary of its own, so a fault there reports the last operation's elapsed plus the disposal's.</para>
+/// <para>Only Darling sets a deadline on every store read. Lite's <c>LiteAlertReadAdapter</c> reads through
+/// <c>LocalDataService</c> with none, so on Lite the elapsed only says a read became slow.</para>
 ///
-/// <para><b>And one entry the client-versus-server reading does not apply to at all.</b> The store
-/// background-job health entry names five reads that each swallow their own faults one level down and run
-/// on a 30-second budget rather than the alert pass's ten, so a timeout on any of them never reaches the
-/// block this measurement is scoped to and the ten-second bound would be the wrong comparison if it did.
-/// Its figure is a real duration for whatever actually faulted — the connection open, most likely — and
-/// nothing more. The site says so where it records.</para>
+/// <para>In memory, not persisted: a counter that had to write the store to be readable would be unavailable exactly
+/// when it matters, and every consumer is in-process. The count covers this process only, from
+/// <see cref="CountingSince"/>, and restarts at zero (see <see cref="WindowNote"/>).</para>
 ///
-/// <para><b>The discriminating reading is Darling's, and the gap is named rather than papered over.</b>
-/// Everything above needs the read to HAVE a deadline for the elapsed to say who ended it. Darling's alert
-/// pass sets one on every store read; Lite's <c>LiteAlertReadAdapter</c> reads the local store through
-/// <c>LocalDataService</c> with no command deadline. So Lite records the same measurement for the same
-/// payload shape, and on Lite it means only that a read became slow.</para>
+/// <para>Not a band. It feeds no verdict or health status (#3017): any threshold would cry wolf or say nothing is wrong,
+/// the failure mode #3013 is about.</para>
 ///
-/// <para><b>Deliberately in memory, and deliberately not persisted.</b> The thing being counted is a
-/// failure to read the store, so a counter that had to WRITE the store to be readable would be
-/// unavailable exactly when it has something to say. Every consumer of this count lives in the same
-/// process as the alert pass that produces it (both SKUs host their MCP surface in-process), so there
-/// is nothing to persist it for. The cost is stated rather than hidden: the count covers this process
-/// only, from <see cref="CountingSince"/>, and a restart takes it to zero — see
-/// <see cref="WindowNote"/>, which says so on the surface rather than leaving a reader to assume it
-/// shares the seven-day window the collector rows carry.</para>
+/// <para>Keying. Per-server counts use the alert pass's own server key, verbatim and ordinal (Darling:
+/// <c>serverId.ToString(CultureInfo.InvariantCulture)</c>, Lite: <c>serverId.ToString()</c>).
+/// <c>AlertReadFailureSurfaceTests</c> pins the agreement from source. Fleet-scoped failures
+/// (<see cref="FleetScopedReads"/>) use a null key: they count in the instance total and in no server's count, so the
+/// surface reports both numbers.</para>
 ///
-/// <para><b>Not a band.</b> This reports counts, a currency stamp and the name of the read that failed
-/// most recently. It feeds no verdict and no health status, for #3017's reason one level down: any
-/// threshold over it would have to guess how many failed reads make alerting "unhealthy", and a wrong
-/// guess on a surface like this one either cries wolf or — worse, and the failure mode #3013 is about —
-/// says nothing is wrong.</para>
+/// <para>Each count is reported with the newest-failure stamp and name that identify it (#3010): a bare count cannot
+/// separate a healed episode from a live one. There is one trio per bucket (this server, the fleet bucket, the instance
+/// newest). The fleet trio is needed because no <see cref="ReadFor"/> key reaches a null-key failure. Failures on other
+/// servers are the total less the two parts and get no trio, because a count with nothing to date it is the defect.</para>
 ///
-/// <para><b>Keying.</b> Per-server counts are held under the alert pass's own server key, verbatim and
-/// ordinal, so a reader must derive the key the same way its own SKU's alert pass does (Darling:
-/// <c>serverId.ToString(CultureInfo.InvariantCulture)</c>; Lite: <c>serverId.ToString()</c>). Both are
-/// same-process reads of the same rendering, so they agree by construction — and
-/// <c>AlertReadFailureSurfaceTests</c> pins the agreement from source rather than trusting it. Failures
-/// belonging to no server (the fleet-scoped conditions <see cref="FleetScopedReads"/> names) are
-/// recorded with a null key: they land in the instance total and
-/// in no server's count, which is why the surface reports BOTH numbers. A per-server-only figure would
-/// have given those conditions no home at all, reproducing #3013's own defect one level down.</para>
+/// <para>Thread-safety. Counters are <see cref="Interlocked"/> longs and the per-server map is a
+/// <see cref="ConcurrentDictionary{TKey,TValue}"/> of boxed holders so an increment never replaces an entry. The newest
+/// failure's stamp, name and elapsed are one immutable value swapped as a reference, because a blend of two failures
+/// would misclassify the read.</para>
 ///
-/// <para><b>Every count is reported with the stamp and the name that identify it.</b> A count on this
-/// surface never ages out of a window, so a bare number cannot separate a healed startup artefact from a
-/// live episode — <c>last_error</c>'s #3010 lesson, and it applies once per population rather than once
-/// per surface. Each of the three counts a reading carries therefore has its own newest-failure trio
-/// taken from its own bucket: this server's, the fleet bucket's, and the instance-wide newest whatever its
-/// scope. The fleet one is the load-bearing addition, because a failure recorded under a null key belongs
-/// to no server, so no <see cref="ReadFor"/> key can reach the per-server trio that would name it — a
-/// fleet-scoped failure was countable and not identifiable, on exactly the conditions the null key exists
-/// to give a home to. The fourth population, the failures on OTHER servers, is the subtraction of the two
-/// parts from the total: it gets no count and no trio here, deliberately, because this class holds no
-/// newest failure for it and a count with nothing to date it is the defect rather than the fix.</para>
-///
-/// <para><b>Thread-safety.</b> Many alert passes run concurrently across servers. Counters are
-/// <see cref="Interlocked"/> longs; the per-server map is a <see cref="ConcurrentDictionary{TKey,TValue}"/>
-/// of boxed holders so an increment never replaces an entry. The newest failure's stamp, name and elapsed
-/// are one immutable value exchanged as a reference, so those three ARE atomic together — that one is
-/// load-bearing, because the elapsed is only meaningful as the elapsed of the read the other two name, and
-/// a blend of two failures would be a wrong classification rather than a stale one.</para>
-///
-/// <para>The COUNTS are not atomic together and cannot be, but their relative ORDER is load-bearing and is
-/// stated at both ends. Two of the block's readings are cross-scope — a count read against the trio that
-/// identifies it, and a total read against the two parts subtracted from it — so a pair sampled a
-/// microsecond apart is a defect this surface can be misread on, in two specific directions. Both are
-/// closed by ordering rather than by locking: <see cref="RecordReadFailure"/> publishes a failure's
-/// identity ahead of the count it identifies and the instance total ahead of either bucket, and
-/// <see cref="ReadFor"/> mirrors it, sampling every count before its trio and the total last of the three.
-/// One half of that was wrong when the cross-scope subtraction was first written, and the assertion that
-/// found it reported about six negative readings per thousand — so neither half is a stylistic
-/// preference.</para>
+/// <para>The counts are not atomic together, so their order matters. <see cref="RecordReadFailure"/> publishes a
+/// failure's identity before its count and the instance total before either bucket. <see cref="ReadFor"/> samples every
+/// count before its trio and the total last of the three. This keeps a cross-scope subtraction from reading negative.</para>
 /// </summary>
 public sealed class AlertReadFailureCounter
 {
     /// <summary>
-    /// The process's counter — the one the alert pass writes and the MCP surfaces read.
+    /// The process's counter, which the alert pass writes and the MCP surfaces read.
     ///
-    /// <para>A static well-known instance rather than a container registration because the value is
-    /// process-global by nature and the two readers (each SKU's <c>get_collection_health</c>) are
-    /// static tool methods in a DI container built separately from the one the alert pass is
-    /// constructed in. The WRITE side is still injected — every producer takes a nullable
-    /// <see cref="AlertReadFailureCounter"/> and production passes this instance explicitly — so a
-    /// test constructs its own and cannot pollute this one.</para>
+    /// <para>Static because the readers (each SKU's <c>get_collection_health</c>) are static tool methods in a DI container
+    /// built separately from the alert pass's. Producers still take a nullable <see cref="AlertReadFailureCounter"/> and
+    /// production passes this instance, so a test constructs its own and cannot pollute this one.</para>
     /// </summary>
     public static AlertReadFailureCounter Shared { get; } = new AlertReadFailureCounter();
 
     /// <summary>
-    /// The newest failure's three facts, held as ONE immutable value so a reader cannot see a mixture.
-    ///
-    /// <para><b>Why not three fields.</b> Three independent writes — even three interlocked ones — can be
-    /// observed part-applied: two failures landing in the same bucket concurrently can leave a reader with
-    /// one failure's elapsed beside another's read name and stamp. That is not academic here. Several call
-    /// sites record with a null key, so they all share the fleet bucket, and the surface's whole claim is
-    /// that the stamp, the name and the elapsed describe ONE event — the elapsed says whose deadline ended
-    /// <em>that</em> read. A torn trio would make the classification wrong rather than merely stale, and it
-    /// would satisfy a single-threaded test perfectly; <c>TheNewestFailuresFactsAreNeverABlendOfTwo</c>
-    /// is the one that fails on it, and it does fail when the trio is published in two steps.</para>
-    ///
-    /// <para>Exchanged as a reference, so the trio moves atomically and every reader sees some failure's
-    /// consistent facts, never a blend of two.</para>
+    /// The newest failure's three facts as one immutable value, so a reader never sees a mixture. Three separate writes
+    /// can be seen part-applied, leaving one failure's elapsed beside another's name and stamp, which misclassifies the read.
+    /// Several call sites share the fleet bucket with a null key, so this happens under concurrency.
+    /// <c>TheNewestFailuresFactsAreNeverABlendOfTwo</c> fails when the trio is published in two steps.
     /// </summary>
     private sealed record LastFailure(long Ticks, string Read, long ElapsedMs);
 
@@ -207,9 +134,9 @@ public sealed class AlertReadFailureCounter
     private readonly Func<DateTime> _utcNow;
 
     /// <summary>
-    /// One recent failed or retried read with the time it was recorded (#9549). The counts above keep one stamp per
-    /// bucket, the newest failure's, and a retry carries none, so they cannot say whether a read suffered inside a given
-    /// minute. Darling's Store Checkpointer Pressure self-alert asks exactly that of every checkpoint sync in the hour.
+    /// One recent failed or retried read with the time it was recorded (#9549). The counts keep one stamp per bucket and a
+    /// retry carries none, so they cannot say whether a read suffered inside a given minute. Darling's Store Checkpointer
+    /// Pressure self-alert asks that of every checkpoint sync in the hour.
     /// </summary>
     /// <param name="AtUtc">When the failure or the retry was recorded, UTC: the moment the read (or its first attempt) ended.</param>
     /// <param name="Read">The read's short constant name, as its call site gave it.</param>
@@ -266,42 +193,15 @@ public sealed class AlertReadFailureCounter
     /// store self-alerts). A null or blank key lands in the fleet bucket and the instance total.
     /// </param>
     /// <param name="readName">
-    /// A short, CONSTANT name for the read that failed — "deadlocks", "forced-plan failures",
-    /// "collection-health self-alert". It is the actionable half of the count: which condition went
-    /// blind, rather than merely that something did.
-    ///
-    /// <para>Deliberately not the exception message. Npgsql renders both a deadline and an unreachable
-    /// backend as the same seven words, so the message adds no information the count does not already
-    /// carry — and an exception message can carry host and database names, which must not reach an MCP
-    /// response.</para>
+    /// A short constant name for the read, such as "deadlocks": which condition went blind. Not the exception message,
+    /// which Npgsql renders identically for a deadline and an unreachable backend and which can carry host and database
+    /// names that must not reach an MCP response.
     /// </param>
     /// <param name="elapsedMilliseconds">
-    /// Wall clock from the start of the read attempt to the fault, in milliseconds.
-    ///
-    /// <para><b>Why a duration is on this call at all, given the read name already says which condition
-    /// went blind.</b> The name says WHICH read failed; the elapsed says WHOSE deadline ended it. A read
-    /// that gives up at its own command timeout was cut off by this process — the statement was still
-    /// running on the store when the client stopped waiting — whereas one that fails far below the bound
-    /// carries a fault the store returned. Those two have different remedies and the exception text
-    /// cannot tell them apart: Npgsql renders a client-side deadline as a torn stream with no SQLSTATE,
-    /// which is the same rendering as a dropped connection.</para>
-    ///
-    /// <para><b>The argument this makes available.</b> A population of failures whose elapsed clusters AT
-    /// a bound and never below it is client-side deadline expiry, because a client deadline fires at its
-    /// bound while an external cancel or a server fault lands anywhere. That argument already settles the
-    /// collector population from <c>collection_log.duration_ms</c>; the alerting population writes no
-    /// <c>collection_log</c> row by design, so without this parameter and the matching log line it
-    /// recorded no elapsed time anywhere and was unclassifiable.</para>
-    ///
-    /// <para>Not compared to a threshold here, and deliberately: the bound belongs to whichever adapter
-    /// issued the read, and the two SKUs do not even have the same KIND of bound. Darling's alert pass sets
-    /// an explicit <c>CommandTimeout</c> on every store read; Lite's <c>LiteAlertReadAdapter</c> reads the
-    /// local store with no command deadline at all. So a limit baked into this shared counter would be
-    /// wrong for one of them and meaningless for the other. This records the measurement; the reader
-    /// compares it to whatever deadline their own SKU actually sets.</para>
-    ///
-    /// <para>A negative value is clamped to zero. A negative duration on a health surface reads as a
-    /// broken instrument rather than as a fast failure, and there is no reading it usefully.</para>
+    /// Wall clock from the start of the read attempt to the fault. A failure whose elapsed clusters at a bound and never
+    /// below it is client-side deadline expiry, while a server fault lands anywhere. No threshold is applied here, because
+    /// the bound belongs to the issuing adapter and the SKUs differ (Darling sets a <c>CommandTimeout</c> on every read,
+    /// Lite none). A negative value is clamped to zero.
     /// </param>
     public void RecordReadFailure(string? serverKey, string readName, long elapsedMilliseconds)
     {
@@ -345,49 +245,32 @@ public sealed class AlertReadFailureCounter
     }
 
     /// <summary>
-    /// Records one alerting-side store read that crossed its command deadline and was RETRIED once
-    /// (#3848) — the write bands' cost, counted rather than blinding an alert.
+    /// Records one alerting-side store read that crossed its command deadline and was retried once (#3848).
     ///
-    /// <para><b>Why this is a count and not a failure.</b> Every episode this counts is one the previous
-    /// design recorded through <see cref="RecordReadFailure"/>: the read crossed the ten-second deadline,
-    /// the condition was skipped for that pass, and the next pass thirty seconds later ran into the same
-    /// write band. The retry converts most of that population into answered reads. The cost must stay
-    /// VISIBLE anyway, because it is the store's write bands showing through — a store whose compression,
-    /// aggregate-materialization and checkpoint bands stall reads for twelve seconds at a time is a fact
-    /// about the store, and a fix that made it silent would have traded one blind spot for another. So
-    /// this is the number that rises where <c>ReadFailures</c> used to, and an operator reads the pair:
-    /// retries alone is a store under write pressure with alerting intact, retries plus failures is a
-    /// store where twelve seconds was not enough.</para>
+    /// <para>Each such episode was a <see cref="RecordReadFailure"/> before the retry. The retry turns most into answered
+    /// reads, but the cost stays visible because it is the store's write bands showing through. An operator reads the
+    /// pair: retries alone is write pressure with alerting intact, retries plus failures is a store where the retry
+    /// deadline was not enough.</para>
     ///
-    /// <para><b>Counted per attempt-pair, not per success.</b> A read that timed out and then answered
-    /// increments this only; a read that timed out TWICE increments this and
-    /// <see cref="RecordReadFailure"/>. The retry happened in both cases, and a counter that only
-    /// recorded the working ones would understate the cost exactly during the episodes where the band was
-    /// worst — the confident-zero shape this whole class exists to remove.</para>
+    /// <para>Counted per attempt-pair, not per success. A read that timed out and then answered increments this only. One
+    /// that timed out twice increments this and <see cref="RecordReadFailure"/>. Counting only the working ones would
+    /// understate the cost when the band was worst.</para>
     ///
-    /// <para><b>No stamp, no elapsed, and no newest-retry trio on the reading</b>, unlike every count above (the time
-    /// and the elapsed are kept only in <see cref="RecentReads"/>, which no health surface renders). Those exist
-    /// because a count of blind reads with nothing to date it cannot separate a healed episode from a live
-    /// one (#3010's lesson). A retried read is not blind: the condition WAS judged on real evidence that
-    /// arrived late, so there is no episode to attribute, and a trio here would invite exactly the reading
-    /// this paragraph refuses — that a retried read is a soft failure. <see cref="CountingSince"/> is its
-    /// currency term, the same one the block's other counts are read against.</para>
+    /// <para>No stamp, no elapsed and no newest-retry trio on the reading, unlike the counts above (time and elapsed live
+    /// only in <see cref="RecentReads"/>). A retried read is not blind: the condition was judged on real evidence that
+    /// arrived late, so there is no episode to date. <see cref="CountingSince"/> is its currency term.</para>
     /// </summary>
     /// <param name="serverKey">
-    /// The alert pass's server key, or null for a read that belongs to no server — the same keying
-    /// <see cref="RecordReadFailure"/> documents, so a retry and a failure on the same read land in the
-    /// same bucket.
+    /// The alert pass's server key, or null for a read that belongs to no server, keyed as in
+    /// <see cref="RecordReadFailure"/>.
     /// </param>
     /// <param name="readName">
-    /// The same short CONSTANT name the failure call site uses for that read. Not currently rendered on
-    /// any surface — the block publishes the retry COUNT and no newest-retry identity, for the reason
-    /// above — and taken anyway so the producer cannot record a retry it could not name, which is how a
-    /// future per-read breakdown becomes possible without re-instrumenting fourteen sites. It is kept, with the time,
-    /// in <see cref="RecentReads"/> (#9549).
+    /// The same short constant name the failure call site uses. No surface renders it. It is kept, with the time, in
+    /// <see cref="RecentReads"/> (#9549).
     /// </param>
     /// <param name="elapsedMilliseconds">
-    /// How long the first attempt ran before it crossed its deadline, in milliseconds (#9549). Kept with the retry in
-    /// <see cref="RecentReads"/>, which is the only place it is read. A negative value is clamped to zero.
+    /// How long the first attempt ran before it crossed its deadline (#9549), kept in <see cref="RecentReads"/>.
+    /// A negative value is clamped to zero.
     /// </param>
     public void RecordRetriedRead(string? serverKey, string readName, long elapsedMilliseconds = 0)
     {
@@ -406,22 +289,15 @@ public sealed class AlertReadFailureCounter
     }
 
     /// <summary>
-    /// Records one alert evaluation pass for a server — the denominator the failure count is read
-    /// against. Deliberately a raw count and not a rate: a Darling sweep of a connected server runs two
-    /// passes (the shared engine's conditions and the service's own store-polled self-alerts) where a
-    /// Lite sweep runs one, and each pass issues many reads, so no quotient of these two numbers names
-    /// anything. What the denominator is FOR is telling three failures over two hundred passes apart
-    /// from three over four.
+    /// Records one alert evaluation pass for a server, the denominator the failure count is read against. A raw count, not a
+    /// rate: a Darling sweep of a connected server runs two passes where a Lite sweep runs one, and each pass issues
+    /// many reads, so no quotient names anything. It tells three failures over two hundred passes from three over four.
     /// </summary>
     /// <remarks>
-    /// <para>Three callers today, all per-server: the shared engine's <c>EvaluateCoreAsync</c>, Darling's
-    /// <c>DarlingSelfAlertEvaluator.EvaluateStoreAlertsAsync</c>, and Darling's PostgreSQL predictor group
-    /// <c>DarlingWorker.EvaluatePostgresAlertsAsync</c>. Each is one PASS containing many independently
-    /// failure-isolated checks — isolation granularity is not pass granularity, which is why the engine's
-    /// fourteen checks and the predictor group's six are one pass each rather than twenty.</para>
-    /// <para>Nullable for symmetry with <see cref="RecordReadFailure"/>, but no caller passes null today:
-    /// every pass is per-server, and the fleet-scoped store self-alerts are polled on their own cadences
-    /// rather than as a pass over a server.</para>
+    /// <para>Callers: the shared engine's <c>EvaluateCoreAsync</c>, Darling's
+    /// <c>DarlingSelfAlertEvaluator.EvaluateStoreAlertsAsync</c>, and the PostgreSQL predictor group
+    /// <c>DarlingWorker.EvaluatePostgresAlertsAsync</c>. Each is one pass over many failure-isolated checks.</para>
+    /// <para>Nullable for symmetry with <see cref="RecordReadFailure"/>, but every pass is per-server.</para>
     /// </remarks>
     public void RecordPass(string? serverKey)
     {
@@ -435,125 +311,62 @@ public sealed class AlertReadFailureCounter
     /// <summary>
     /// One server's alerting-read health plus the instance totals it sits inside.
     /// </summary>
-    /// <param name="ServerReadFailures">Swallowed alerting-side store reads for THIS server.</param>
-    /// <param name="ServerAlertPasses">Alert evaluation passes for this server — the denominator.</param>
+    /// <param name="ServerReadFailures">Swallowed alerting-side store reads for this server.</param>
+    /// <param name="ServerAlertPasses">Alert evaluation passes for this server, the denominator.</param>
     /// <param name="InstanceReadFailures">
-    /// Swallowed alerting-side store reads across every server AND the fleet-scoped store self-alerts,
-    /// which belong to no server and appear in no per-server count.
-    ///
-    /// <para>The three populations this total spans are readable from the block rather than blended into
-    /// it: <paramref name="ServerReadFailures"/> is this server's, <paramref name="FleetReadFailures"/> is
-    /// the part belonging to no server, and the remainder — this total less those two — is what failed on
-    /// OTHER servers. That remainder is deliberately not a member here: this counter holds no newest
-    /// failure for it, and a count with nothing to date or name it is the gap the three stamps on this
-    /// record exist to close.</para>
-    ///
-    /// <para>This total LEADS its two parts by however many failures are in flight while the reading is
-    /// taken, by construction — see the publication and sampling orders in
-    /// <see cref="RecordReadFailure"/> and <see cref="ReadFor"/>. So the remainder can read a failure or
-    /// two high on a service that is failing reads concurrently, and can never read below zero. That
-    /// direction is the deliberate one: a count slightly high is a number, and a negative count on a
-    /// health surface is a broken instrument.</para>
+    /// Swallowed alerting-side store reads across every server and the fleet-scoped store self-alerts, which belong to no
+    /// server. This total less <paramref name="ServerReadFailures"/> and <paramref name="FleetReadFailures"/> is what failed
+    /// on other servers. That remainder is not a member, because the counter holds no newest failure to date it.
+    /// The total leads its two parts by the failures in flight while the reading is taken (see the orders in
+    /// <see cref="RecordReadFailure"/> and <see cref="ReadFor"/>), so the remainder can read a failure or two high and never
+    /// below zero.
     /// </param>
     /// <param name="LastFailureAtUtc">
-    /// When the newest failure for this server happened, or null if it has none. The currency term: a
-    /// nonzero count with a stamp from days ago is a healed episode, and a count with no stamp beside it
-    /// is the mistake <c>last_error</c> already taught this surface (#3010).
+    /// When the newest failure for this server happened, or null. The currency term: a nonzero count with an old stamp is
+    /// a healed episode (#3010).
     /// </param>
     /// <param name="LastFailureRead">Which read failed most recently for this server.</param>
     /// <param name="LastFailureElapsedMs">
-    /// How long the newest failing read for this server ran before it faulted, in milliseconds, or null if
-    /// it has none.
-    ///
-    /// <para>The classification term, and the reason it sits beside the stamp rather than replacing it: an
-    /// elapsed figure at the read's own command deadline says THIS PROCESS stopped waiting while the
-    /// statement was still running on the store, and one well below the bound says the store returned a
-    /// fault. Read it against the deadline the SKU documents for its alert pass — this record carries the
-    /// measurement and no threshold, because the two SKUs do not share a bound — and Lite's alerting
-    /// reads set no command deadline at all, so on Lite this is a plain duration rather than a
-    /// client-versus-server test.</para>
-    ///
-    /// <para>Null exactly when <paramref name="LastFailureAtUtc"/> is null, and from the same value rather
-    /// than from a matching test, so the pair cannot disagree even under concurrent failures: a reading
-    /// either has a newest failure with a stamp, a name and an elapsed that all describe it, or has none of
-    /// the three. One measurement beside a null stamp would be a duration belonging to no event, and one
-    /// beside ANOTHER failure's name would be worse — a confident classification of the wrong read.</para>
+    /// How long the newest failing read for this server ran before it faulted, or null if it has none. An elapsed at the
+    /// read's own command deadline means this process stopped waiting, and one well below it means the store faulted. Read
+    /// it against the deadline the SKU documents, since the record carries no threshold. Lite sets no command deadline, so
+    /// there it is a plain duration. Null exactly when <paramref name="LastFailureAtUtc"/> is null, taken from the same value so
+    /// the pair cannot disagree under concurrent failures.
     /// </param>
-    /// <param name="CountingSinceUtc">When counting began — see <see cref="CountingSince"/>.</param>
+    /// <param name="CountingSinceUtc">When counting began, see <see cref="CountingSince"/>.</param>
     /// <param name="FleetReadFailures">
-    /// Swallowed alerting-side store reads that belong to NO server — the fleet-scoped conditions named by
-    /// <see cref="FleetScopedReads"/>.
-    ///
-    /// <para>The figure that makes a nonzero <paramref name="InstanceReadFailures"/> readable from a server
-    /// whose own count is zero. Without it that total spans two populations an operator would act on
-    /// differently and cannot tell apart: a blind read on another server, which the same block on that
-    /// server answers, and a blind read on a condition that belongs to no server, which no per-server block
-    /// answers at all. Two of the conditions in that set are the store background-job health reads, whose
-    /// alerts are what would say the store itself is in trouble — so this count is most likely to be
-    /// nonzero exactly when the population it isolates is the one that matters.</para>
+    /// Swallowed alerting-side store reads that belong to no server (<see cref="FleetScopedReads"/>). It makes a nonzero
+    /// <paramref name="InstanceReadFailures"/> readable from a server whose own count is zero: a blind read on another
+    /// server is answered by that server's block, while one on a fleet condition has no per-server block.
     /// </param>
     /// <param name="FleetLastFailureAtUtc">
-    /// When the newest fleet-scoped failure happened, or null if there has been none. The currency term for
-    /// <paramref name="FleetReadFailures"/>: that count never ages out of a window, so without a stamp a
-    /// healed episode from hours ago and one still in progress read identically.
+    /// When the newest fleet-scoped failure happened, or null. The currency term for <paramref name="FleetReadFailures"/>.
     /// </param>
-    /// <param name="FleetLastFailureRead">
-    /// Which fleet-scoped read failed most recently — the one field that says WHICH of those conditions
-    /// went blind, rather than that one did.
-    /// </param>
+    /// <param name="FleetLastFailureRead">Which fleet-scoped read failed most recently.</param>
     /// <param name="FleetLastFailureElapsedMs">
-    /// How long that newest fleet-scoped read ran before it faulted, in milliseconds, or null if there has
-    /// been none.
-    ///
-    /// <para>Read it against what the named read actually is, not against the alert pass's deadline: the
-    /// store background-job health reads swallow their own faults one level down and run on their own
-    /// budget, so for that entry this is a plain duration for whatever faulted rather than evidence about
-    /// who ended it.</para>
+    /// How long that newest fleet-scoped read ran before it faulted, or null. Read it against the named read, not the alert
+    /// pass's deadline: the store background-job health reads swallow their own faults on their own budget.
     /// </param>
     /// <param name="InstanceLastFailureAtUtc">
-    /// When the newest failure ANYWHERE in this service happened, whatever its scope, or null if there has
-    /// been none. The currency term for <paramref name="InstanceReadFailures"/>, and the only one that
-    /// covers the other-server population — which has no count of its own on this record.
-    ///
-    /// <para>It makes no claim about scope: it is the newest of every failure this counter has seen, so it
-    /// may name a per-server read, a fleet-scoped one, or one on a server the caller did not ask about.
-    /// <paramref name="FleetLastFailureAtUtc"/> is the one that is attributable by construction.</para>
+    /// When the newest failure anywhere in this service happened, whatever its scope, or null. The currency term for
+    /// <paramref name="InstanceReadFailures"/>. It may name a read on a server the caller did not ask about, so only
+    /// <paramref name="FleetLastFailureAtUtc"/> is attributable by construction.
     /// </param>
     /// <param name="InstanceLastFailureRead">Which read failed most recently anywhere in this service.</param>
     /// <param name="InstanceLastFailureElapsedMs">
-    /// How long that newest failing read anywhere ran before it faulted, in milliseconds, or null if there
-    /// has been none.
+    /// How long that newest failing read anywhere ran before it faulted, or null.
     /// </param>
     /// <param name="ServerRetriedReads">
-    /// Reads for THIS server that crossed the alert pass's ten-second deadline once and were retried two
-    /// seconds later (#3848) — see <see cref="RecordRetriedRead"/>.
-    ///
-    /// <para>Read it beside <paramref name="ServerReadFailures"/>, because the two together are what the
-    /// retry made legible and neither says it alone. Retries rising with failures at zero is a store under
-    /// write pressure whose alerting is intact — the population that used to BE the failure count. Both
-    /// rising is a store where a second attempt twelve seconds later still found the band on, which is the
-    /// reading that wants the store's write schedule looked at rather than the reader's.</para>
-    ///
-    /// <para>Carries no newest-retry stamp, name or elapsed, unlike each count above, and that asymmetry
-    /// is deliberate rather than an omission: those three exist to date and attribute a condition that went
-    /// BLIND, and a retried read did not — it was judged on real evidence that arrived late. A trio here
-    /// would invite the reading that a retry is a soft failure.</para>
+    /// Reads for this server that crossed the alert pass's deadline once and were retried (#3848), see
+    /// <see cref="RecordRetriedRead"/>. Read it beside <paramref name="ServerReadFailures"/>: retries rising with failures at
+    /// zero is write pressure with alerting intact, and both rising means the retry also found the band on. It has no
+    /// newest-retry stamp, name or elapsed, because a retried read was judged on real evidence and is not blind.
     /// </param>
     /// <param name="InstanceRetriedReads">
-    /// The same count across every server on this service plus any read belonging to none, the way
-    /// <paramref name="InstanceReadFailures"/> spans its own three populations.
-    ///
-    /// <para>No fleet-scoped part is reported beside it, unlike the failure total, because nothing
-    /// records a fleet-scoped retry today, and #3854 did not change that while widening what the seam
-    /// covers: the retried population is now every store read the alert pass issues PER SERVER — the
-    /// twelve on the alert-read adapter, the six the Darling store's self-alert evaluator issues for one
-    /// server (collection signals, missing capture sessions, the two agent-status reads, and the two
-    /// Availability-Group grains), and the worker's latest-CPU read — so every one of them keys a server
-    /// bucket. The conditions <see cref="FleetScopedReads"/> names still execute their own commands
-    /// outside the seam, so a fleet part would be a structural zero, which is the confident-zero shape
-    /// this class exists to remove — the same reason the fleet bucket's pass denominator is written and
-    /// never read. Should a fleet-scoped read ever join the seam, its retries land in this total and a
-    /// fleet part becomes worth publishing.</para>
+    /// The same count across every server on this service, spanning populations as <paramref name="InstanceReadFailures"/>
+    /// does. It has no fleet part: every read behind the retry seam (#3854) keys a server bucket, and the fleet conditions
+    /// (<see cref="FleetScopedReads"/>) run their commands outside it, so a fleet part would be a structural zero. A fleet
+    /// read that joins the seam would land in this total.
     /// </param>
     public sealed record Reading(
         long ServerReadFailures,
@@ -574,16 +387,12 @@ public sealed class AlertReadFailureCounter
         long InstanceRetriedReads);
 
     /// <summary>
-    /// Reads one server's figures. An unseen key reads as zeroes, not as an absence — the surface
-    /// serializes this straight into JSON, and a null-shaped reading for a server that simply has not
-    /// failed would render as a block of nulls for a reader to interpret.
+    /// Reads one server's figures. An unseen key reads as zeroes, not null, because the surface serializes this straight
+    /// into JSON.
     ///
-    /// <para>A null or blank key is deliberately NOT a route to the fleet bucket, even though
-    /// <see cref="RecordReadFailure"/> writes there for one: this is the PER-SERVER read, and a caller
-    /// with no server in hand wants <see cref="ReadInstance"/>. The fleet bucket reaches every reader
-    /// through <c>FleetReadFailures</c> and its own newest-failure trio, which are on every reading
-    /// whatever key was asked for — those fields exist for it, and are the reason a failure belonging to
-    /// no server is nameable from a surface that requires one.</para>
+    /// <para>A null or blank key does not route to the fleet bucket as <see cref="RecordReadFailure"/> does: this is the
+    /// per-server read, and a caller with no server wants <see cref="ReadInstance"/>. The fleet bucket reaches every
+    /// reader through <c>FleetReadFailures</c> and its trio.</para>
     /// </summary>
     public Reading ReadFor(string? serverKey)
     {
@@ -666,11 +475,8 @@ public sealed class AlertReadFailureCounter
     }
 
     /// <summary>
-    /// A failure's tick count as a UTC <see cref="DateTime"/>, or null for no failure.
-    ///
-    /// <para>One helper for all three scopes rather than the expression written out three times: the three
-    /// stamps must render identically, and three copies of a <c>DateTimeKind</c> argument is three chances
-    /// for one of them to say <c>Unspecified</c> and serialize without its offset.</para>
+    /// A failure's tick count as a UTC <see cref="DateTime"/>, or null for no failure. One helper so the three stamps render
+    /// identically: an <c>Unspecified</c> kind would serialize without its offset.
     /// </summary>
     private static DateTime? Stamp(LastFailure? failure) =>
         failure is null ? null : new DateTime(failure.Ticks, DateTimeKind.Utc);
@@ -679,11 +485,8 @@ public sealed class AlertReadFailureCounter
         _byServer.TryGetValue(serverKey, out var counts) ? counts : null;
 
     /// <summary>
-    /// The instance-wide figures, for a caller with no server in hand.
-    ///
-    /// <para>Carries the whole trio, including the elapsed, so this route and the instance fields on
-    /// <see cref="Reading"/> cannot differ about which facts about the newest failure exist. A tuple
-    /// missing one of them would be a second definition of the same event.</para>
+    /// The instance-wide figures, for a caller with no server in hand. Carries the whole trio, so this route and the
+    /// instance fields on <see cref="Reading"/> cannot disagree about the newest failure.
     /// </summary>
     public (long ReadFailures, DateTime? LastFailureAtUtc, string? LastFailureRead, long? LastFailureElapsedMs) ReadInstance()
     {
@@ -700,10 +503,9 @@ public sealed class AlertReadFailureCounter
         _byServer.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
 
     /// <summary>
-    /// The sentence that names WHICH read went blind and when, or null when nothing has failed.
-    ///
-    /// <para>Display text, exactly like #3017's <c>output_finding</c>: it states a fact and recommends
-    /// nothing. Composed here so the two SKUs' tools and the web panel cannot render it three ways.</para>
+    /// The sentence that names which read went blind and when, or null when nothing has failed. Display text like #3017's
+    /// <c>output_finding</c>: it states a fact and recommends nothing. Composed here so the two SKUs and the web panel
+    /// render it the same way.
     /// </summary>
     public static string? FormatFinding(Reading reading)
     {
@@ -800,13 +602,9 @@ public sealed class AlertReadFailureCounter
     }
 
     /// <summary>
-    /// Names the newest fleet-scoped failure, or renders nothing when there has been none.
-    ///
-    /// <para>Its own sentence rather than part of the count, because the count and the name answer
-    /// different halves of one question: how much of the service total belongs to no server, and WHICH of
-    /// those conditions went blind. The read name is the only attributable one on the block — the newest
-    /// failure anywhere may be on a server the caller did not ask about, so it is reported as scope-free,
-    /// while this one belongs to the fleet bucket by construction.</para>
+    /// Names the newest fleet-scoped failure, or renders nothing when there has been none. It is its own sentence because
+    /// the newest failure anywhere may be on a server the caller did not ask about, while this one belongs to the fleet
+    /// bucket by construction.
     /// </summary>
     private static string FleetSentence(Reading reading)
     {
@@ -844,66 +642,25 @@ public sealed class AlertReadFailureCounter
     }
 
     /// <summary>
-    /// The conditions whose swallowed reads belong to NO server, named once so the note, the class
-    /// remarks and both SKUs' tool descriptions cannot disagree about the set.
+    /// The conditions whose swallowed reads belong to no server, named once so the note, the class remarks and both SKUs'
+    /// tool descriptions cannot disagree. Both <c>get_collection_health</c> descriptions concatenate this constant, which is
+    /// legal because a const-string concatenation is a compile-time constant.
     ///
-    /// <para>Referenced rather than repeated: both <c>get_collection_health</c> descriptions
-    /// concatenate this constant into their <c>Description</c> attribute, which is legal because a
-    /// const-string concatenation is a compile-time constant — so the set cannot grow in one place and
-    /// go stale in three. The first draft hand-maintained it and was wrong in both directions at once:
-    /// it listed store DISK PRESSURE, whose two feed reads are both exempt (a local filesystem read,
-    /// and a recorded-store-size lookup that is context for the alert text rather than the evidence
-    /// it is judged on), so that condition can never contribute a failure here; and it omitted the
-    /// collector-cost regression self-alert, which does. An operator reading the phantom list would
-    /// have hunted a disk-pressure read that cannot fail into this number, and would not have thought
-    /// to check the one that can.</para>
+    /// <para>Store disk pressure is not a member: its two feed reads are exempt (a local filesystem read, and a store-size
+    /// lookup that is context for the alert text), so it can never contribute a failure here. The collector-cost
+    /// regression self-alert is a member, with its census read (decides paging versus digest routing) and its digest read
+    /// (the daily report's movers), named apart because they blind different things (#3443).</para>
     ///
-    /// <para>The mute-rule reload is the member of this set whose failure leaves a cache that is correct
-    /// and STALE rather than absent — the rules already in force stay in force, so nothing is un-muted, but
-    /// a rule written or deleted during the outage is not honoured yet. Nothing else can tell that apart
-    /// from a cache that is correct and current: the rule list, every mute surface and the stale-mute
-    /// condition all read what the last successful load put there. A nonzero instance total naming this
-    /// read is the artefact, which is why it is counted rather than exempt.</para>
+    /// <para>Only the mute-rule reload is produced by both SKUs: Lite performs it, swallows its failure, and records it here.
+    /// A failed reload leaves a cache that is correct and stale, since rules already in force stay in force but a rule
+    /// written or deleted during the outage is not honoured. Nothing else tells that apart from a current cache. The other
+    /// members are Darling-only store self-alerts, listed as a shared inventory.</para>
     ///
-    /// <para>#3443 grew the collector-cost condition from one read to three, and they are named apart
-    /// rather than folded into one entry because they blind DIFFERENT things: the regression read is the
-    /// predicate's own evidence, the census read is the fan-out denominator that decides which channel a
-    /// finding reaches, and the digest read is the daily report's movers. A failure of any one of them
-    /// skips the rest of that tick, so an operator chasing a nonzero count needs to know which stage went
-    /// quiet — a blind denominator and a blind report are not the same outage.</para>
-    ///
-    /// <para>It is also the case that only ONE member of this set — the mute-rule reload — can be produced
-    /// by BOTH SKUs, and that is load-bearing for a constant both descriptions concatenate. The others are
-    /// Darling store self-alerts that have no Lite equivalent at all, so naming them there describes a
-    /// shared inventory rather than promising a Lite reading. The mute-rule reload is different: Lite
-    /// performs that read, Lite swallows its failure, and Lite's call site therefore records it here too.
-    /// A read this constant names on a SKU that cannot increment it would be this class's own defect — a
-    /// confident zero — reproduced in its documentation.</para>
-    ///
-    /// <para>#3580 added one more Darling-only member: the daily documents' DELIVERY-STAMP read, the gate
-    /// that decides whether the digest or the rollup was already delivered today. It is one read site
-    /// serving both documents (so one name here), and it is counted rather than exempt because its
-    /// swallowed failure is the gate falling back to process memory — which re-announces the document once
-    /// per restart until the store answers, the very behaviour #3580 retired. A nonzero count naming it
-    /// says the store could not be asked "was one delivered today", not that a document was lost.</para>
-    ///
-    /// <para>#3712 added the analysis singles digest read — the third daily document's span read over the
-    /// digest-routed alert-history rows, Darling-only like the other two documents. Counted on the rollup's
-    /// reasoning: its swallowed failure skips the day's tick without consuming the interval, and a fault
-    /// folded into "no singles today" would make an unreadable store read as a quiet one.</para>
-    ///
-    /// <para>#5450 added the daily collection-history audit's rollup read, Darling-only: a source whose bucket
-    /// read fails or times out is left unread and retried until the next day's slot, so a nonzero count naming
-    /// it says a source could not be asked, and a fault folded into "no thin hours" would read an unreadable
-    /// history as a complete one.</para>
-    ///
-    /// <para>#5654 added the external-alert delivery self-alert's count of the rows the drain gave up on, Darling-only:
-    /// a failed read sends no report, so the standing alert is held rather than resolved, and a nonzero count naming
-    /// it says delivery could not be checked, not that it failed.</para>
-    ///
-    /// <para>#5916 added the threshold-override reload, Darling-only (Lite has no override path): a failed reload keeps the
-    /// overrides already in force, so a nonzero count naming it says a changed override has not yet taken effect, not
-    /// that the tuned bars were lost.</para>
+    /// <para>Darling-only members added later, each counted so a fault is not folded into a quiet result:
+    /// the daily documents' delivery-stamp read (#3580, a failure falls back to process memory and re-announces once per
+    /// restart), the analysis singles digest read (#3712), the collection-history audit's rollup read (#5450), the
+    /// external-alert delivery self-alert's count of abandoned rows (#5654, a failed read holds the standing alert), and the
+    /// threshold-override reload (#5916, a failed reload keeps the overrides in force).</para>
     /// </summary>
     public const string FleetScopedReads =
         "the collector-cost regression self-alert and its two companions (the collector-cost census "
@@ -921,12 +678,9 @@ public sealed class AlertReadFailureCounter
         + "restart seed and ended-episode close reads of the alert history";
 
     /// <summary>
-    /// The window these figures cover, and the window they do NOT.
-    ///
-    /// <para>Said out loud because this block is the one part of <c>get_collection_health</c> that is not
-    /// on the response's seven-day window, and a reader who assumed it was would read a zero as "no
-    /// alerting failures in seven days" when a restart minutes ago is all it means. #3017's
-    /// <c>output_note</c> established the discipline; this is the same claim about a different window.</para>
+    /// The window these figures cover. This block is the one part of <c>get_collection_health</c> that is not on the response's
+    /// seven-day window, so a zero can mean only that a restart happened minutes ago. Same discipline as #3017's
+    /// <c>output_note</c>.
     /// </summary>
     public const string WindowNote =
         "alert_read_health is the ONLY block here not measured over the trailing seven days. It is an in-memory count since counting_since, and a restart takes it to zero. So a zero means none since counting_since, not none in seven days: check counting_since before reading a zero as reassurance. It is not persisted. "

@@ -34,9 +34,8 @@ public sealed record QueryTagTreeItem(QueryTagRow Tag, int Depth, IReadOnlyList<
 }
 
 /// <summary>
-/// The logic of the Manage Query Tags window (#5993), with no WPF in it so it can be pinned in tests. Every rule (depth, name,
-/// colour, pattern) is the store's, and so the shared <see cref="TagTreeRules"/> and <see cref="QueryTagRuleValidator"/>: this
-/// class keeps no copy and only turns a refusal into a message. A write never rebuilds the map; the note says so.
+/// The logic of the Manage Query Tags window (#5993), with no WPF so tests can pin it. Every rule is the store's
+/// (<see cref="TagTreeRules"/>, <see cref="QueryTagRuleValidator"/>). A write never rebuilds the map, and the note says so.
 /// </summary>
 public sealed class ManageQueryTagsModel(LocalDataService data)
 {
