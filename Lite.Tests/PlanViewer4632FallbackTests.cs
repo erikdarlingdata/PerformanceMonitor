@@ -27,7 +27,7 @@ namespace Lite.Tests;
 /// Brushes.OrangeRed</c> in <c>PlanViewerControl.xaml.cs</c>. A <c>StaticResource</c> to a missing key
 /// throws at load and would take the Dashboard's plan viewer down with it; <c>TryFindResource</c> does not.
 ///
-/// <para><see cref="PlanViewerCapabilityPinTests"/> (both test projects) is a source scan. This is the
+/// <para>The Plan Viewer capability checks in Darling.Tests are source scans. This is the
 /// first test that constructs a LIVE <see cref="PlanViewerControl"/> and proves the fallback actually
 /// resolves right under a theme that has the key (Lite's real Light theme). The case for a theme that lacks
 /// it was the Dashboard's real Light theme and went with the Dashboard source (#6973).</para>

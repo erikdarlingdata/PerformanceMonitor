@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Linq;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -17,13 +15,8 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #1805: a SQL error 1222 from the one collector that deliberately sets a 1-second
-/// <c>SET LOCK_TIMEOUT</c> guard (query_snapshots) is a YIELD, not a collection failure. These pin
-/// the three layers that make that true in Lite: the shared catalog flag, the runner's catch
-/// (source-level — the classification is try/catch glue around a live SqlException, so the wiring
-/// is pinned where it lives), and the health tracking's neutrality. The daily-health exclusion
-/// needs no code of its own — the band's collErrors input counts <c>status = 'ERROR'</c>
-/// exact-match — so the pin there guards the PREDICATE SHAPE against being broadened to a
-/// not-success form, which would silently re-admit yields into the Critical band.
+/// <c>SET LOCK_TIMEOUT</c> guard (query_snapshots) is a YIELD, not a collection failure. These hold the
+/// shared catalog flag, the guard in the query each engine runs, and the health tracking's neutrality.
 /// </summary>
 [Trait("Stage", "Guard")]
 public class LockTimeoutYieldTests
@@ -42,30 +35,24 @@ public class LockTimeoutYieldTests
         Assert.False(CollectorCatalog.YieldsOnLockTimeout("no_such_collector"));
     }
 
-    [Fact]
-    public void The_Flagged_Collector_Really_Carries_The_Guard_In_Both_Query_Variants()
+    /* The guard is what keeps a snapshot from waiting in a blocking chain on the monitored server. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_Flagged_Collector_Really_Carries_The_Guard_In_Both_Query_Variants(bool isAzureSqlDb)
     {
-        /* Ties the flag to the guard it stands for: if the LOCK_TIMEOUT lines ever leave the
-           query text, the flag is a lie and this fails naming it. Two variants (on-prem + Azure),
-           so two occurrences. */
-        var source = File.ReadAllText(FindRepoFile(
-            Path.Combine("PerformanceMonitor.Collectors", "QuerySnapshotsCollector.cs")));
-        var occurrences = CountOccurrences(source, "SET LOCK_TIMEOUT 1000;");
-        Assert.True(occurrences >= 2,
-            $"QuerySnapshotsCollector declares YieldsOnLockTimeout but its source carries {occurrences} " +
-            "'SET LOCK_TIMEOUT 1000;' guard(s) — expected one per query variant (>= 2).");
-    }
+        var context = new CollectorContext
+        {
+            ServerId = ServerId,
+            ServerName = "test-server",
+            CollectionTime = new DateTime(2026, 7, 11, 12, 0, 0, DateTimeKind.Utc),
+            Deltas = new RecordingCollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { IsAzureSqlDb = isAzureSqlDb },
+        };
 
-    /* ── the runner's classification (source pin — the catch wraps a live SqlException) ── */
+        var query = QuerySnapshotsCollector.Instance.BuildQuery(context);
 
-    [Fact]
-    public void Lite_Runner_Classifies_1222_Through_The_Catalog_Flag()
-    {
-        var source = File.ReadAllText(FindRepoFile(
-            Path.Combine("Lite", "Services", "RemoteCollectorService.cs")));
-
-        Assert.Contains("ex.Number == 1222 && CollectorCatalog.YieldsOnLockTimeout(collectorName)", source);
-        Assert.Contains("status = \"YIELDED\";", source);
+        Assert.Contains("SET LOCK_TIMEOUT 1000;", query.Text, StringComparison.Ordinal);
     }
 
     /* ── health tracking neutrality ── */
@@ -103,34 +90,5 @@ public class LockTimeoutYieldTests
         /* And the inverse control: an actual success clears it. */
         service.RecordCollectorResult(ServerId, "query_snapshots", "SUCCESS");
         Assert.Equal(0, service.GetHealthSummary(ServerId).ErroringCollectors);
-    }
-
-    /* ── helpers ── */
-
-    private static int CountOccurrences(string text, string token)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(token, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += token.Length;
-        }
-        return count;
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
     }
 }

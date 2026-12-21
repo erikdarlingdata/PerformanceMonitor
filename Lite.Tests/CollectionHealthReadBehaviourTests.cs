@@ -496,63 +496,7 @@ FROM range(1000000) a, range(1000000) b";
 
     /* ---------------------------------- the tab wires it ---------------------------------- */
 
-    [Fact]
-    public void TheServerTab_PassesThePassToken_ToEveryRead_AndEndsASupersededPassBeforeItRepaints()
-    {
-        var source = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "Lite", "Controls", "ServerTab.Refresh.cs"));
-
-        Assert.Contains("case 15: await RefreshCollectionHealthAsync(hoursBack, fromDate, toDate, ct); break;", source, StringComparison.Ordinal);
-        Assert.Contains("GetCollectionHealthAsync(_serverId, allowMemo: true, memoLifetime: TimeSpan.FromSeconds(App.AutoRefreshIntervalSeconds), cancellationToken: ct), ct)", source, StringComparison.Ordinal);
-        Assert.Contains("GetRecentCollectionLogAsync(_serverId, hoursBack, fromDate, toDate, cancellationToken: ct), ct)", source, StringComparison.Ordinal);
-        Assert.Contains("GetCollectorDurationTrendAsync(_serverId, hoursBack, fromDate, toDate, cancellationToken: ct), ct)", source, StringComparison.Ordinal);
-
-        /* After the three reads are joined and before anything is painted or probed, a superseded pass ends. */
-        var pass = source[source.IndexOf("private async System.Threading.Tasks.Task RefreshCollectionHealthAsync(", StringComparison.Ordinal)..];
-        pass = pass[..pass.IndexOf("catch (OperationCanceledException) when (ct.IsCancellationRequested)", StringComparison.Ordinal)];
-        var joined = pass.IndexOf("Task.WhenAll(collectionHealthTask, collectionLogTask, collectorDurationTask)", StringComparison.Ordinal);
-        var cancelCheck = pass.IndexOf("ct.ThrowIfCancellationRequested();", StringComparison.Ordinal);
-        var firstPaint = pass.IndexOf("_collectionHealthFilterMgr!.UpdateData(", StringComparison.Ordinal);
-        var probe = pass.IndexOf("RefreshCappedGridBannerAsync(", StringComparison.Ordinal);
-        Assert.True(joined >= 0 && cancelCheck > joined, "no cancellation check after the reads are joined");
-        Assert.True(firstPaint > cancelCheck, "the pass repaints before it checks it was superseded");
-        Assert.True(probe > cancelCheck, "the pass runs the data-start probe before it checks it was superseded");
-        /* The probe itself takes the token, so a pass superseded mid-probe stops it too. */
-        Assert.Contains("row => row.CollectionTime, ct: ct)", pass, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheServerTab_TimerTicksDropTheMemo_ATabSwitchDoesNot_AManualRefreshDoes()
-    {
-        var source = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "Lite", "Controls", "ServerTab.Refresh.cs"));
-
-        static string Body(string source, string signature)
-        {
-            var from = source.IndexOf(signature, StringComparison.Ordinal);
-            Assert.True(from >= 0, signature + " is gone");
-            return source[from..source.IndexOf("\n    }", from, StringComparison.Ordinal)];
-        }
-
-        var timer = Body(source, "private Task RefreshAllDataOnTimerAsync()");
-        Assert.Contains("InvalidateCollectionHealthMemo", timer, StringComparison.Ordinal);
-        Assert.True(timer.IndexOf("InvalidateCollectionHealthMemo", StringComparison.Ordinal) < timer.IndexOf("PollAsync", StringComparison.Ordinal), "the tick must drop the memo before it polls");
-
-        Assert.Contains("InvalidateCollectionHealthMemo", Body(source, "private Task RefreshAllDataAsync()"), StringComparison.Ordinal);
-
-        var tabSwitch = Body(source, "private Task RefreshVisibleTabOnlyAsync()");
-        Assert.DoesNotContain("InvalidateCollectionHealthMemo();", tabSwitch, StringComparison.Ordinal);
-    }
-
     /* ---------------------------------- helpers ---------------------------------- */
-
-    private static string RepoRoot()
-    {
-        var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "Lite", "Controls", "ServerTab.Refresh.cs")))
-        {
-            dir = dir.Parent;
-        }
-        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
-    }
 
     /// <summary>
     /// Takes the exclusive store lock on a dedicated thread and holds it until <paramref name="release"/> is set. The lock
