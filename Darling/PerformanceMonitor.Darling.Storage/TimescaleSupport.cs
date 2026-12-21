@@ -16759,33 +16759,19 @@ AND   ca.view_name = '{HeaviestHourlyRefreshView}'
 AND   js.last_run_status = 'Success'";
 
     /// <summary>
-    /// The same read pointed at every OTHER continuous aggregate refresh policy — the live feed
-    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> did not have (#3182).
+    /// The same read pointed at every OTHER continuous aggregate refresh policy (#3182), the live feed
+    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> is checked against. A light refresh running longer
+    /// than that constant lets a compression policy start while the refresh holds <c>AccessShareLock</c> (#3012).
     ///
-    /// <para><b>Why this exists at all.</b> That constant is what
-    /// <see cref="CompressionPhaseGuardMinutes"/>' declared width is CHECKED AGAINST, so a light refresh
-    /// running longer than the constant records leaves a compression policy able to start while that refresh
-    /// still holds <c>AccessShareLock</c>, which is #3012's convoy. Until #3188 the constant was arithmetic
-    /// INPUT to that width rather than a check on it, and the difference is which way the failure goes: a
-    /// longer light refresh used to widen the width silently, and now it goes red. Until #3182 nothing read a light
-    /// refresh's runtime back at all: the heaviest one had <see cref="HeaviestRefreshRuntimeSql"/> and the
-    /// other twelve had no live reading keyed to a view anywhere in the product. #2136's
-    /// <see cref="JobCadenceReadSql"/> does read their durations, but it keys on
-    /// <c>proc_name || hypertable_name</c> and a refresh policy's <c>hypertable_name</c> is the
-    /// MATERIALIZATION hypertable, so those readings cannot be attributed to a view without this join —
-    /// which is why the gap survived a check that looks like it covers them.</para>
+    /// <para><see cref="JobCadenceReadSql"/> keys on <c>proc_name || hypertable_name</c>, and a refresh policy's
+    /// <c>hypertable_name</c> is the MATERIALIZATION hypertable, so it cannot attribute a run to a view. This
+    /// join can.</para>
     ///
-    /// <para><b>Filtered to "not the heaviest" in SQL and to "hourly" in C#, which is a split rather than an
-    /// inconsistency.</b> Excluding one named view is a compile-time constant and belongs in the statement.
-    /// Deciding which views are HOURLY is <see cref="HourlyRefreshPhaseOrder"/>'s job — it is the registry
-    /// this whole grid is keyed on, a view missing from it is already a stated defect
-    /// (<see cref="RefreshPhaseMinutesFor(string)"/> throws for one), and interpolating a runtime list into a
-    /// statement would put a second copy of that registry in SQL text where nothing checks it against the
-    /// first. So the daily tier's policies come back from the read and are dropped by
-    /// <see cref="ReadOtherHourlyRefreshRuntimesAsync"/> against the registry.</para>
+    /// <para>"Not the heaviest" is filtered in SQL because it is a compile-time constant. "Hourly" is filtered in C#
+    /// by <see cref="ReadOtherHourlyRefreshRuntimesAsync"/> against <see cref="HourlyRefreshPhaseOrder"/>, so
+    /// the registry is not copied into SQL text where nothing checks it.</para>
     ///
-    /// <para><c>last_run_status = 'Success'</c> for the reason every sibling read has it: a failed run's
-    /// duration is not a runtime reading, and job failures are their own condition.</para>
+    /// <para><c>last_run_status = 'Success'</c>: a failed run's duration is not a runtime reading.</para>
     /// </summary>
     public static string OtherHourlyRefreshRuntimesSql =>
         $@"{RefreshPolicyRuntimeProjectionSql}
@@ -16793,11 +16779,9 @@ AND   ca.view_name <> '{HeaviestHourlyRefreshView}'
 AND   js.last_run_status = 'Success'";
 
     /// <summary>
-    /// Reads <see cref="HeaviestRefreshRuntimeSql"/>. Returns null when there is no reading — a fresh store
-    /// whose policy has not completed a run, a plain-PostgreSQL store, a store hiccup — never a synthesized
-    /// zero, which would read as "finished instantly" and is the honest-empty rule this store's collectors are
-    /// held to. Failure-isolated to null the same way <see cref="ReadCompressionActivityAsync"/> is to an empty
-    /// list: observability must never be able to break the sweep that carries it.
+    /// Reads <see cref="HeaviestRefreshRuntimeSql"/>. Returns null when there is no reading (fresh store, plain
+    /// PostgreSQL, store hiccup), never a synthesized zero. Failure-isolated to null like
+    /// <see cref="ReadCompressionActivityAsync"/>: observability must not break the sweep that carries it.
     /// </summary>
     public static async Task<HeaviestRefreshSlotReading?> ReadHeaviestRefreshRuntimeAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -16829,19 +16813,14 @@ AND   js.last_run_status = 'Success'";
 
     /// <summary>
     /// Reads <see cref="OtherHourlyRefreshRuntimesSql"/> and keeps the rows whose view is on
-    /// <see cref="HourlyRefreshPhaseOrder"/> — one reading per OTHER hourly refresh policy that has
-    /// completed a successful run (#3182).
+    /// <see cref="HourlyRefreshPhaseOrder"/>, one reading per OTHER hourly refresh policy with a successful run (#3182).
     ///
-    /// <para>Failure-isolated to an EMPTY LIST, the posture <see cref="ReadCompressionActivityAsync"/> and
-    /// <see cref="ReadJobCadenceReadingsAsync"/> take, rather than to a null the way the single-row heaviest
-    /// read is: a list read that found nothing and a list read that failed are the same absence of readings
-    /// to the caller, and the honest-empty rule is that neither is allowed to become a synthesized zero.</para>
+    /// <para>Failure-isolated to an EMPTY LIST like <see cref="ReadCompressionActivityAsync"/>: a failed read and an
+    /// empty read are the same absence of readings, and neither becomes a synthesized zero.</para>
     ///
-    /// <para><b>A DAILY policy's row is dropped rather than logged.</b> The statement cannot tell the tiers
-    /// apart — both use <see cref="RefreshPolicyProcName"/> — and a daily aggregate's runtime is not
-    /// something <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> bounds, so measuring it against that
-    /// constant would manufacture a finding out of a tier mismatch. Dropped silently because it is the
-    /// EXPECTED shape of the result rather than an anomaly: the daily tier is supposed to be there.</para>
+    /// <para>A DAILY policy's row is dropped silently. The statement cannot tell the tiers apart (both use
+    /// <see cref="RefreshPolicyProcName"/>) and <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> does not
+    /// bound a daily runtime.</para>
     /// </summary>
     public static async Task<IReadOnlyList<HourlyRefreshRuntimeReading>> ReadOtherHourlyRefreshRuntimesAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -16885,49 +16864,21 @@ AND   js.last_run_status = 'Success'";
     }
 
     /// <summary>
-    /// Logs <see cref="ReadHeaviestRefreshRuntimeAsync"/>'s reading at a level proportionate to what it says —
-    /// the #3044 watch, and the reason it is a LOG LINE rather than a health band or a self-alert.
+    /// Logs <see cref="ReadHeaviestRefreshRuntimeAsync"/>'s reading at a level proportionate to what it says (#3044).
     ///
-    /// <para><b>Not a band.</b> The Collection Health bands are keyed on (server, collector). This is a
-    /// store-side background job, which is neither, so there is no row for it — and #1852's inherited
-    /// constraints are that the band order and semantics do not change and that a new informational signal
-    /// never reaches the banding at all.</para>
+    /// <para>It is a log line, not a health band or a self-alert. Health bands are keyed on (server, collector) and
+    /// this is a store-side job (#1852). #2136's Store Job Over Cadence knob is an operator setting clamped [5, 100]
+    /// with no tie to the refresh slot (<see cref="RefreshSlotPercentOfHourlyCadence"/>), and its remedy text,
+    /// "extend the job's schedule_interval", is wrong here because <see cref="HourlyRefreshScheduleInterval"/> is also
+    /// the <c>end_offset</c>.</para>
     ///
-    /// <para><b>Not a second self-alert, and the reason is arithmetic rather than taste.</b> #2136's Store Job
-    /// Over Cadence already judges this job's <c>last_run_duration</c> against its own schedule interval, and
-    /// its default warning knob of 25% of a 3,600 s cadence lands on 900 s, inside the
-    /// <see cref="RefreshPhaseSlotSeconds"/> window. So an alert at the window width would fire on the same
-    /// job, the same reading and the same hour as #2136 does, which is what rules the alert form out. What
-    /// #2136 would not do is make the bound reliable: that 25% is a store-backed operator knob clamped
-    /// [5, 100] with no relationship to the grid at all since #3174 broke the derivation
-    /// (<see cref="RefreshSlotPercentOfHourlyCadence"/>), so raising it to 50 to quiet a busy store silently
-    /// moves the effective line to 1,800 s — past the invalidation point — and a re-derived grid moves the
-    /// window underneath a knob that cannot follow it.</para>
+    /// <para>Debug when routine, Warning when approaching the slot, Error at or past it, because a documented
+    /// precondition of the compression grid (#3035) is then false. It is still not an alert, since the fix is
+    /// re-deriving the grid.</para>
     ///
-    /// <para><b>That the two lines coincide is a coincidence of two independent decisions, and the clearest
-    /// evidence is that #2136 does not know this job's size.</b> Its clamp is justified in
-    /// <c>DarlingAlertSettings</c> on the grounds that "the production worst runs ~7% of cadence" — 252 s —
-    /// while <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> here records 896 s, which is <b>24.9%
-    /// of the same 3,600 s cadence</b> — so the line #2136 lands on is calibrated as though this job ran
-    /// under a third of its actual length, and nothing connects the two numbers. #2136's own remedy text —
-    /// "extend the job's schedule_interval" —
-    /// is actively wrong for this one, because <see cref="HourlyRefreshScheduleInterval"/> is also the
-    /// <c>end_offset</c> and widening it changes what the aggregate materializes without touching the slot.
-    /// A line derived from the slot, keyed on the view, naming the actual remedy, is the form that stays
-    /// correct when either of those numbers moves.</para>
-    ///
-    /// <para><b>Levels.</b> The routine band is Debug — an hourly Information line about a healthy job is
-    /// how a signal gets buried (the discipline <see cref="LogCompressionActivity"/> already states).
-    /// Approaching the slot is a Warning: still true, still time to act. At or past the slot it is an Error,
-    /// because a documented precondition of the shipped compression grid is now FALSE — the highest level a
-    /// log line has, and still not an alert, because the action it calls for is re-deriving #3035's grid
-    /// rather than anything an operator does tonight.</para>
-    ///
-    /// <para><b>The Warning names the line the run crossed (#11477).</b> The watch line is the smaller of the
-    /// slot's lead line and the io hourly's start (<see cref="HeaviestRefreshWatchLineSeconds"/>). When the io hourly's
-    /// start is the lower one the line says the run reached it and names the io hourly, so an operator reading
-    /// it knows which refresh the run now overlaps; when the lead line is the lower one the line says the run is past
-    /// that line.</para>
+    /// <para>The Warning names the line the run crossed (#11477): the smaller of the slot's lead line and the io
+    /// hourly's start (<see cref="HeaviestRefreshWatchLineSeconds"/>). When the io hourly's start is lower, the
+    /// line says the run reached it and names the io hourly.</para>
     /// </summary>
     public static void LogHeaviestRefreshSlotHeadroom(HeaviestRefreshSlotReading? reading, ILogger? logger)
     {
@@ -16978,21 +16929,14 @@ AND   js.last_run_status = 'Success'";
     private const string ApproachingSlotAdvice = "These runtimes scale with raw data volume, and at the slot width the compression phase grid has to be re-derived rather than renumbered (#3035). Its per-run history is timescaledb_information.job_history, one row per run, but only where timescaledb.enable_job_execution_logging is on — it is off by default, and with it off only FAILED runs are written (a failure is logged regardless of the GUC; a success needs it) — so a store provisioned before that GUC gained its own conf marker shows this job's successes there only once it heals, and a result holding no successful runs is that gap and not a quiet hour (#3175/#3177). The hourly collect.store_metrics series (object_kind = 'background_job') samples one reading an hour and serves a daily point that is the day's LAST, so neither answers a maximum question on its own (#3044, #3119).";
 
     /// <summary>
-    /// The steady-state deadline for the hourly job-catalog reads (#2813 review). Deliberately NOT
-    /// <see cref="SetupTimeoutSeconds"/>: that 300s budget is documented for one-time BULK SETUP — the
-    /// migrate session's first <c>migrate_data</c>, hypertable conversion — and reusing it here would let a
-    /// single stalled catalog read block the whole hourly self-alert sweep tick (disk pressure, compression
-    /// health, job cadence and this check run sequentially in it) for five minutes. That is exactly the
-    /// failure shape #2810 and #2871 removed from the analysis pass, and it would be perverse to
-    /// reintroduce it in the same release.
+    /// The steady-state deadline for the hourly job-catalog reads (#2813). It is NOT
+    /// <see cref="SetupTimeoutSeconds"/>: that 300s budget is for one-time bulk setup, and reusing it would let one
+    /// stalled catalog read block the whole hourly self-alert sweep tick for five minutes (the shape #2810 and
+    /// #2871 removed from the analysis pass).
     ///
-    /// <para>Bounded both ways. BELOW: this is a pure catalog round trip over
-    /// <c>timescaledb_information.jobs</c> and <c>chunks</c> with no hypertable scan — it returned in well
-    /// under a second on all three production stores. ABOVE: it shares an hourly tick with three sibling
-    /// checks, so its ceiling must be a small fraction of that hour rather than a fraction of a setup pass.
-    /// 30s is the value its direct sibling <see cref="ReadJobCadenceReadingsAsync"/> gets from Npgsql's
-    /// default — stated explicitly here so it is a DECISION rather than an inherited number nobody chose,
-    /// which is the whole lesson of #2810.</para>
+    /// <para>The read is a pure catalog round trip with no hypertable scan, so the ceiling is a small fraction of
+    /// the hourly tick. 30s matches the Npgsql default its sibling <see cref="ReadJobCadenceReadingsAsync"/>
+    /// inherits, stated here so it is a decision.</para>
     /// </summary>
     public const int JobCatalogReadTimeoutSeconds = 30;
 
