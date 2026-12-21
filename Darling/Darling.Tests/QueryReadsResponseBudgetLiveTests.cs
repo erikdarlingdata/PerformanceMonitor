@@ -222,7 +222,7 @@ public sealed class QueryReadsResponseBudgetLiveTests
             var note = root.GetProperty("budget_note").GetString()!;
             Assert.Contains("response budget", note, StringComparison.Ordinal);
             Assert.Contains($"only {servers.Length:#,0} fit", note, StringComparison.Ordinal);
-            Assert.Contains($"{FleetServers - servers.Length:#,0} were left out", note, StringComparison.Ordinal);
+            Assert.Contains($"{FleetServers - servers.Length:#,0} {(FleetServers - servers.Length == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
 
             /* Heaviest by CPU first, and the heaviest server is kept: the cut takes the lightest. */
             var cpu = servers.Select(s => s.GetProperty("cpu_ms").GetDouble()).ToArray();

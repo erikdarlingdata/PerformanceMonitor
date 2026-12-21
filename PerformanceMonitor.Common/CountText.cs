@@ -36,6 +36,9 @@ public static class CountText
     /// digits or more that a reply or a note puts in prose goes through here or <see cref="Plural(long, string)"/>.</summary>
     public static string Grouped(long count) => count.ToString("N0", CultureInfo.InvariantCulture);
 
+    /// <summary>"was" for a count of one, "were" for any other count, for a sentence that says how many were read or left out (#12519).</summary>
+    public static string WasOrWere(long count) => count == 1 ? "was" : "were";
+
     /// <summary>The <see cref="Plural(int, string, string)"/> form for a count the store returns as a 64-bit integer.</summary>
     public static string Plural(long count, string singular, string plural) =>
         count == 1 ? $"1 {singular}" : $"{count.ToString("N0", CultureInfo.InvariantCulture)} {plural}";

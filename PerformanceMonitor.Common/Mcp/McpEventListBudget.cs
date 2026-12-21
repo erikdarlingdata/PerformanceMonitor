@@ -23,9 +23,12 @@ public static class McpEventListBudget
     /// rows once the budget cut the page, so this names the events kept and the window's total, and leaves the way to the older
     /// events to <c>budget_note</c>.
     /// </summary>
-    public static string BudgetCutLimitNote(long shownEvents, long totalEvents) =>
-        string.Create(CultureInfo.InvariantCulture,
-            $"Showing the newest {shownEvents} of {totalEvents} events in the window. The older {Math.Max(0, totalEvents - shownEvents)} are left out, and the reply ran out of room before the row cap did. budget_note says how to read them. summary counts the whole window.");
+    public static string BudgetCutLimitNote(long shownEvents, long totalEvents)
+    {
+        var leftOut = Math.Max(0, totalEvents - shownEvents);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window. {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out, and the reply ran out of room before the row cap did. budget_note says how to read the older events. summary counts the whole window.");
+    }
 
     /// <summary>
     /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the

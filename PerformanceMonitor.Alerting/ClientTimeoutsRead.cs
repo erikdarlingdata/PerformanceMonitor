@@ -195,29 +195,32 @@ public static class ClientTimeoutsRead
 
         const string SmallerLimit = "Pass a smaller limit, which shortens matched_calls and sampled_events together. ";
 
+        /* The budget can leave every sampled event out (minimum: 0), so the read can be one event (#12519). */
+        var eventNoun = eventsReturned == 1 ? "sampled event" : "sampled events";
+
         /* The sampled events go first, so a cut matched call means none is listed: its sentence stands in for the as_of paging advice. */
         if (callsCut)
         {
             var leftOut = callsReturned - callsKept;
             var detail = FormattableString.Invariant($"matched_calls held the reply over the budget: ")
                 + (leftOut > 0
-                    ? FormattableString.Invariant($"only {callsKept:#,0} of the {callsReturned:#,0} matched calls fit (newest first) and {leftOut:#,0} were left out whole (matched_calls_left_out_for_budget)")
+                    ? FormattableString.Invariant($"only {callsKept:#,0} of the {callsReturned:#,0} matched calls fit (newest first) and {leftOut:#,0} {CountText.WasOrWere(leftOut)} left out whole (matched_calls_left_out_for_budget)")
                     : "its one matched call does not fit whole")
                 + (callTextLength is { } head
                     ? FormattableString.Invariant($", and the call listed has its statement cut to its first {head:#,0} characters (matched_calls_statement_cut_to)")
                     : "")
                 + ". " + SmallerLimit + "count, the rates and the top lists are whole.";
             return eventsCut
-                ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", "sampled events", detail)
+                ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun, detail)
                 : "TRUNCATED: " + detail;
         }
 
         /* Moving as_of back reads the oldest returned collected_at again and then older runs, so it needs a listed event to start from. */
         return eventsKept == 0
-            ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", "sampled events",
+            ? McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun,
                 "matched_calls and the blocks that stay whole leave no room for a sampled event, so none is listed to page from. " + SmallerLimit +
                 "count, the rates, the top lists and matched_calls are whole.")
-            : McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", "sampled events",
+            : McpResponseBudget.PageCutNote(eventsReturned, eventsKept, "newest collected_at first", eventNoun,
                 "Move as_of back to the oldest returned collected_at, with hours_back wide enough to reach the older events, to read them (that collector run is read again whole, so no event is skipped), or pass a smaller limit. " +
                 "If every listed event has the same collected_at, that one run alone fills the reply and its older events cannot be paged this way. " +
                 "count, the rates, the top lists and matched_calls are whole.");

@@ -78,7 +78,8 @@ public sealed class McpResponseBudget8568LiveTests
         Assert.Contains("32,768-byte response budget", note, StringComparison.Ordinal);
         Assert.Contains($"{rowsRead:#,0} ", note, StringComparison.Ordinal);
         Assert.Contains($"only {rowsReturned:#,0} fit", note, StringComparison.Ordinal);
-        Assert.Contains($"{rowsRead - rowsReturned:#,0} were left out", note, StringComparison.Ordinal);
+        var leftOut = rowsRead - rowsReturned;
+        Assert.Contains($"{leftOut:#,0} {(leftOut == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
     }
 
     [Fact]
