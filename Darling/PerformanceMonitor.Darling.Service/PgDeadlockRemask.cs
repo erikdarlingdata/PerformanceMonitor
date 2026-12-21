@@ -26,43 +26,26 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Brings the PostgreSQL deadlock reports, the deadlock alerts and the analysis findings stored before #4005 to its
-/// rules (#4012), page after page within each hourly store-maintenance tick's budget (<see cref="RunAsync"/>), the
-/// pattern #3915 set for the store log (<see cref="StoreLogSweep.RemaskStoredEventsAsync"/>).
+/// Brings the PostgreSQL deadlock reports, deadlock alerts and analysis findings stored before #4005 to its rules
+/// (#4012), page by page within each hourly store-maintenance tick's budget (<see cref="RunAsync"/>), the pattern
+/// #3915 set for the store log (<see cref="StoreLogSweep.RemaskStoredEventsAsync"/>).
 ///
-/// <para><b>What this does not rewrite.</b> <c>pg_log_events</c> holds a deadlock's ERROR line too, and a row stored
-/// before #4020 keeps its unkeyed <c>raw_line_hash</c> over the raw DETAIL. It is left as it is on purpose: #4004's
-/// ruling keeps an old row's hash until retention drops it (30 days), because re-keying it would split the entry's
-/// dedupe identity from the sightings stored since. So after this pass the deadlock reports, alerts and findings hold
-/// no raw query or raw-graph hash, and the <c>pg_log_events</c> rows from before #4020 age out within 30 days.</para>
+/// <para>Not rewritten: <c>pg_log_events</c> rows from before #4020 keep their unkeyed <c>raw_line_hash</c> until the
+/// 30 day retention drops them, because re-keying would split the entry's dedupe identity (#4004).</para>
 ///
-/// <para><b>What is left after #4005.</b> Since #4005 the collector stores each report's queries normalized, and
-/// every product read normalizes a row stored before it. The rows themselves still hold their SQL raw:
-/// <c>pg_deadlocks</c> keeps <c>victim_statement</c> and <c>graph_text</c> as the old collector wrote them, with a
-/// <c>deadlock_hash</c> over the raw graph (a test for the literals, #4004), for its 90-day retention; and a
-/// deadlock alert fired before #4005 keeps that hash and the raw victim statement in its history row's
-/// <c>context_json</c>, and in <c>detail_text</c> when it was delivered per event, for the alert log's 90 days.
-/// A role with a direct <c>SELECT</c> (#4004 names mcp's) reads them as stored.</para>
+/// <para>Stored rows still hold raw SQL: <c>pg_deadlocks</c> keeps <c>victim_statement</c>, <c>graph_text</c> and a
+/// <c>deadlock_hash</c> over the raw graph (#4004), and an alert keeps that hash and victim statement in
+/// <c>context_json</c> and <c>detail_text</c>. Every product read normalizes them already.</para>
 ///
-/// <para><b>The reports.</b> A row is still raw when <see cref="PgDeadlockLogParser.RawGraphHashSql"/> is true for
-/// it, and only such a row is rewritten, by the same statement that tests it, so a pass is safe to repeat and
-/// safe beside the collector (which writes only #4005's form). Its graph and victim statement become what every
-/// read already shows for it (<see cref="PgDeadlockLogParser.NormalizeGraph"/>,
-/// <see cref="PgDeadlockLogParser.NormalizeStatement"/>, both idempotent), so the rewrite changes nothing a
-/// reader sees but the identity: the row takes #4005's (<see cref="PgDeadlockLogParser.IdentityOf"/> over its
-/// timestamp and normalized graph), and its sightings group with any the new collector stored of the same
-/// report.</para>
+/// <para>Reports: a row is raw when <see cref="PgDeadlockLogParser.RawGraphHashSql"/> is true, and only such a row is
+/// rewritten, by the statement that tests it, so a pass is safe to repeat and safe beside the collector. The identity
+/// becomes #4005's (<see cref="PgDeadlockLogParser.IdentityOf"/>), so sightings group with the new collector's.</para>
 ///
-/// <para><b>The alerts go first</b>, because they are found through the reports: an incident's key is the raw
-/// hash of a report, and the report's text is what its normalized incident is built from
-/// (<see cref="DarlingWorker.BuildPgDeadlockIncident"/>, the live alert's own builder). Once a report is
-/// rewritten its raw hash is gone, so the report pass starts only after the alert pass is done (or has given up,
-/// #4036's round-2 review), and an alert it missed takes a keyed key rather than keeping the raw one
-/// (<see cref="RemaskAlert"/>).</para>
+/// <para>The alerts go first, because they are found through the reports: an incident's key is the raw hash of a
+/// report, and it is gone once the report is rewritten (<see cref="DarlingWorker.BuildPgDeadlockIncident"/>). An alert
+/// missed takes a keyed key (<see cref="RemaskAlert"/>, #4036).</para>
 ///
-/// <para><b>Stored analysis findings</b> are the third copy: a finding persists its deadlock drill-down and prose
-/// for 30 days, and one written before #4005 kept its exemplars' SQL raw. They are rewritten last, by the read's own
-/// normalization (<see cref="RemaskFinding"/>), so their read cannot hold the reports back (#4012's review).</para>
+/// <para>Stored analysis findings go last, by the read's own normalization (<see cref="RemaskFinding"/>).</para>
 /// </summary>
 public static class PgDeadlockRemask
 {
@@ -85,29 +68,23 @@ public static class PgDeadlockRemask
     /// cancel is the one that fires (the <c>ServiceCommandDeadlines.CliBudgetBackstopSeconds</c> rule).</summary>
     public const int CommandBackstopSeconds = StatementTimeoutSeconds + 5;
 
-    /// <summary>How many whole walks of one table a process makes that rewrite nothing but leave rows raw: an alert
-    /// row that changed between its read and its write, or a report whose rewrite failed. Bounded, so a report
-    /// that fails every time costs a few re-reads rather than a walk an hour for the life of the process; it is
-    /// left to the next process's pass, and every read normalizes it meanwhile. A walk that rewrote rows does not
-    /// count: it is progress, and the walk after it is the one that proves the table clean.</summary>
+    /// <summary>Whole walks of one table a process makes that rewrite nothing but leave rows raw (an alert row changed
+    /// between read and write, a report whose rewrite failed). Bounded so a failing report costs a few re-reads, and it is
+    /// left to the next process's pass. A walk that rewrote rows does not count.</summary>
     public const int MaxRescansPerProcess = 3;
 
     /// <summary>
-    /// Where a report slice resumes: the last collection batch it finished, one server's rows of one
-    /// <c>collection_time</c>. No hash (#4035): a raw report's hash is a test for its literals (#4004), and a cursor
-    /// sent back as a parameter lands in the store's own log under <c>log_min_duration_statement</c>.
+    /// Where a report slice resumes: the last collection batch it finished. No hash (#4035): a raw report's hash tests its
+    /// literals (#4004), and a cursor sent back as a parameter lands in the store's log under <c>log_min_duration_statement</c>.
     /// </summary>
     public readonly record struct ReportCursor(DateTime CollectionTime, int ServerId);
 
     /// <summary>
     /// Where an alert-log walk resumes (#5625): a position in <c>idx_config_alert_log_time (server_id, metric_name,
-    /// alert_time)</c> order, which is the order both alert stages walk in. <see cref="AlertTime"/> is the last
-    /// instant finished under <see cref="ServerId"/> and <see cref="MetricName"/> (rows tied at it are finished
-    /// too); null means that server and metric are still to be read from their first row. The log is not walked in
-    /// <c>alert_time</c> order across servers because no index serves that: the walk would read every row of every
-    /// server on each page. Nothing depends on the global order: no UPDATE changes <c>server_id</c>,
-    /// <c>metric_name</c> or <c>alert_time</c>, so a rewritten or dismissed row keeps its place in this index order, and
-    /// an alert written after this build is already in its final form, wherever it lands.
+    /// alert_time)</c> order. <see cref="AlertTime"/> is the last instant finished under <see cref="ServerId"/> and
+    /// <see cref="MetricName"/>, rows tied at it included, and null means that pair starts from its first row. The walk is
+    /// not in <c>alert_time</c> order across servers because no index serves that. No UPDATE changes those three columns,
+    /// so a rewritten row keeps its place.
     /// </summary>
     public readonly record struct AlertLogCursor(int ServerId, string MetricName, DateTime? AlertTime);
 
@@ -140,20 +117,15 @@ WHERE (a.server_id, a.metric_name) > ($1, $2)
 ORDER BY a.server_id, a.metric_name
 LIMIT 1";
 
-    /// <summary>How many probe statements one alert page may run besides the row reads that fill it (#5625): every
-    /// step to the next server (deadlock stage) or to the next server and metric (finding-alert stage) is one,
-    /// whatever the metric's name and whether or not rows follow it. A page that meets no row to examine still ends,
-    /// with a cursor on the place it reached, so a log whose remaining metrics hold nothing to look at costs a few
-    /// pages rather than one that runs a statement per metric.</summary>
+    /// <summary>Probe statements one alert page may run besides its row reads (#5625): one per step to the next server or
+    /// metric. A page that meets no row to examine still ends with a cursor, so a log of empty metrics costs a few pages.</summary>
     public const int MaxAlertStepsPerPage = 100;
 
     /// <summary>
-    /// One page of stored reports, in <c>(collection_time, server_id)</c> order after the cursor (<c>$1</c>/<c>$2</c>,
-    /// null for the start): <c>$3</c> rows and every row tied with the last, so a page never splits a batch and the
-    /// next resumes strictly after it. Keyed on the partitioning column so the page walks the hypertable's chunks in
-    /// order, and on nothing a raw report's text decides (#4035): neither <c>ctid</c> nor <c>xmin</c> can stand in,
-    /// because a compressed chunk's rows carry neither ("transparent decompression only supports tableoid system
-    /// column"). Only a raw row's text leaves the store; a row already in #4005's form is examined by its key alone.
+    /// One page of stored reports in <c>(collection_time, server_id)</c> order after the cursor (<c>$1</c>/<c>$2</c>):
+    /// <c>$3</c> rows and every row tied with the last, so a page never splits a batch. Keyed on the partitioning column so
+    /// the page walks chunks in order, and on nothing a raw text decides (#4035). <c>ctid</c> and <c>xmin</c> cannot stand
+    /// in: a compressed chunk's rows carry neither. Only a raw row's text leaves the store.
     /// </summary>
     public static readonly string ReportPageSql = $@"
 SELECT
@@ -187,13 +159,11 @@ CROSS JOIN LATERAL (SELECT {PgDeadlockLogParser.RawGraphHashSql("p.deadlock_hash
 ORDER BY p.collection_time, p.server_id";
 
     /// <summary>
-    /// The raw hash of the report the page read, found in the store by the row's own place rather than sent back
-    /// (#4035): <c>$1</c> server, <c>$2</c> its <c>collection_time</c>, <c>$3</c>/<c>$4</c> what the page read. Two raw
-    /// reports can share a place (one backend the victim of two deadlocks within a second, in a store written before
-    /// the upgrade), so the anchor is the place's raw hashes in order and <c>$8</c> the position of the report's own
-    /// among them, read in the same transaction by <see cref="ReportRawGraphsSql"/>; the write also checks <c>$9</c>,
-    /// how many there were. The set only shrinks, so the same count is the same set and the position names the same
-    /// report; a set changed since writes nothing, and the report waits for the next walk.
+    /// The raw hash of the report the page read, found in the store by the row's place rather than sent back (#4035):
+    /// <c>$1</c> server, <c>$2</c> <c>collection_time</c>, <c>$3</c>/<c>$4</c> what the page read. Two raw reports can share
+    /// a place (one backend the victim of two deadlocks within a second), so the anchor is the place's raw hashes in order,
+    /// <c>$8</c> the report's position among them (read by <see cref="ReportRawGraphsSql"/>), and <c>$9</c> how many there
+    /// were. A changed set writes nothing and the report waits for the next walk.
     /// </summary>
     private static readonly string ReportAnchorSql = $@"(
           SELECT a.deadlock_hash
@@ -219,11 +189,9 @@ ORDER BY p.collection_time, p.server_id";
           AND   {PgDeadlockLogParser.RawGraphHashSql("a.deadlock_hash", "a.graph_text")})";
 
     /// <summary>
-    /// The graphs of the raw reports at one place, in the order <see cref="ReportAnchorSql"/> ranks them: read in the
-    /// update's own transaction, so the position of the graph the page read is the one the write names. One graph
-    /// per hash, because a raw hash is over its graph. Not computed by the page: a report at the same place rewritten
-    /// earlier in the walk, through a sighting in an earlier batch, moves the ones ranked after it, and a position the
-    /// page computed would then name another report.
+    /// The graphs of the raw reports at one place, in the order <see cref="ReportAnchorSql"/> ranks them, read in the
+    /// update's own transaction. Not computed by the page: a report rewritten earlier in the walk moves the ones ranked
+    /// after it, so a page-computed position could name another report.
     /// </summary>
     public static readonly string ReportRawGraphsSql = $@"
 SELECT a.graph_text
@@ -237,18 +205,13 @@ GROUP BY a.deadlock_hash, a.graph_text
 ORDER BY a.deadlock_hash";
 
     /// <summary>
-    /// Rewrites every sighting of one raw report: <c>$1</c> server, <c>$2</c> the sighting the page met (the pager
-    /// walks <c>collection_time</c> upward and leaves nothing raw behind it, so no raw sighting of this report is
-    /// older), <c>$3</c>/<c>$4</c> what the page read, <c>$5</c>..<c>$7</c> the normalized values. The report's raw
-    /// hash never leaves the store (#4035): the statement takes it from the row the page read
-    /// (<see cref="ReportAnchorSql"/>). The report's timestamp and victim pid are compared with <c>=</c>, which
-    /// TimescaleDB can test a compressed batch by before it decompresses it; the anchor alone cannot be, and a
-    /// statement keyed on it alone decompresses every batch after <c>$2</c> ("tuple decompression limit exceeded",
-    /// measured on the lane's rig). A report with no timestamp or pid is rewritten in its own batch by
-    /// <see cref="ReportUpdateOwnBatchSql"/>. The raw test is part of the statement, so a row already rewritten, or
-    /// stored since, is never touched, and no raw text goes back to the store as a parameter, where
-    /// <c>log_min_duration_statement</c> would write it into the store's own log (#4012's review). The victim
-    /// statement is the graph's own victim query, so the same graph cannot carry another.
+    /// Rewrites every sighting of one raw report: <c>$1</c> server, <c>$2</c> the sighting the page met (the pager walks
+    /// <c>collection_time</c> upward, so no raw sighting is older), <c>$3</c>/<c>$4</c> what the page read, <c>$5</c>..<c>$7</c>
+    /// the normalized values. The raw hash never leaves the store (#4035): the statement takes it from
+    /// <see cref="ReportAnchorSql"/>. Timestamp and victim pid are compared with <c>=</c>, which TimescaleDB can test a
+    /// compressed batch by, and the anchor alone cannot be ("tuple decompression limit exceeded"). A report with no
+    /// timestamp or pid uses <see cref="ReportUpdateOwnBatchSql"/>. The raw test is in the statement, so a rewritten row is
+    /// never touched, and no raw text goes back as a parameter, where <c>log_min_duration_statement</c> would log it.
     /// </summary>
     public static readonly string ReportUpdateSql = $@"
 UPDATE pg_deadlocks AS d
@@ -264,9 +227,8 @@ AND   {ReportRawCountSql} = $9
 AND   {PgDeadlockLogParser.RawGraphHashSql("d.deadlock_hash", "d.graph_text")}";
 
     /// <summary>
-    /// <see cref="ReportUpdateSql"/> for a report stored with no timestamp or no victim pid, which <c>=</c> cannot
-    /// match: its sightings in the page's own batch only (<c>collection_time = $2</c>, which a compressed batch's
-    /// range is tested by), and a later sighting when the walk reaches it.
+    /// <see cref="ReportUpdateSql"/> for a report with no timestamp or victim pid, which <c>=</c> cannot match: its
+    /// sightings in the page's own batch only (<c>collection_time = $2</c>), a later sighting when the walk reaches it.
     /// </summary>
     public static readonly string ReportUpdateOwnBatchSql = $@"
 UPDATE pg_deadlocks AS d
@@ -281,25 +243,17 @@ AND   d.deadlock_hash = {ReportAnchorSql}
 AND   {ReportRawCountSql} = $9
 AND   {PgDeadlockLogParser.RawGraphHashSql("d.deadlock_hash", "d.graph_text")}";
 
-    /// <summary>One slice of deadlock alert rows of ONE server (<c>$1</c>) in <c>alert_time</c> order after <c>$2</c>
-    /// (null for the server's first row): <c>$3</c> rows and every row tied with the last, so a slice never splits one
-    /// instant's rows and the next resumes strictly after it. The server and the metric are both equalities, so the
-    /// read is one range of <c>idx_config_alert_log_time (server_id, metric_name, alert_time)</c> that starts at the
-    /// cursor and stops at the page size, on PostgreSQL 16, 17 and 18 alike (no skip scan, #5625). A page spans servers
-    /// by asking <see cref="AlertServerProbeSql"/> for the next one, never by one read over all of them: the metric
-    /// is not the index's first column, so a read over every server would walk each server's other alerts too.
-    /// By <c>alert_time</c>, not physical order (#4036): an UPDATE writes a new copy of a row, and a Viewer
-    /// dismiss-all writes one of every row, so a copy could land behind a <c>ctid</c> cursor during an otherwise clean
-    /// walk, never be read, and the stage be marked done over it. No UPDATE changes a row's <c>alert_time</c>,
-    /// <c>server_id</c> or <c>metric_name</c>. <c>ctid</c> and <c>xmin</c> are only what the write checks the row by
-    /// (the history table is a plain table, never compressed, so both are there).
-    /// <para>The same statement resolves every report-shaped key the slice's incidents carry to its stored report
-    /// (the rows after the slice's, <c>is_report</c> true): whether its hash is raw, and a raw one's text, the
-    /// earliest report where one hash covers two, as <see cref="DarlingPgDeadlockReader.DeadlocksSql"/> grouped them
-    /// when the alert fired. In SQL, from the slice's own <c>context_json</c>, so no raw hash leaves the store as a
-    /// parameter (#4035), and in one statement, so the keys looked up are the slice's own. The keys are matched as
-    /// text rather than parsed, so a context that is not JSON cannot fail the slice (<see cref="RemaskAlert"/> leaves
-    /// such a row as it is).</para></summary>
+    /// <summary>One slice of deadlock alert rows of ONE server (<c>$1</c>) in <c>alert_time</c> order after <c>$2</c>:
+    /// <c>$3</c> rows and every row tied with the last. Server and metric are equalities, so the read is one range of
+    /// <c>idx_config_alert_log_time</c> on PostgreSQL 16, 17 and 18 alike (no skip scan, #5625). A page spans servers by
+    /// asking <see cref="AlertServerProbeSql"/> for the next one. By <c>alert_time</c>, not <c>ctid</c> (#4036): an UPDATE
+    /// writes a new row copy that could land behind a <c>ctid</c> cursor and never be read. <c>ctid</c> and <c>xmin</c> are
+    /// only what the write checks the row by.
+    /// <para>The same statement resolves each report-shaped key the slice's incidents carry (<c>is_report</c> true): whether
+    /// its hash is raw, and a raw one's text, the earliest report where one hash covers two (as
+    /// <see cref="DarlingPgDeadlockReader.DeadlocksSql"/> grouped them). In SQL, so no raw hash leaves the store (#4035),
+    /// and in one statement, so the keys looked up are the slice's own. Keys are matched as text, so a context that is not
+    /// JSON cannot fail the slice (<see cref="RemaskAlert"/>).</para></summary>
     public static readonly string AlertPageSql = $@"
 WITH page AS MATERIALIZED
 (
@@ -396,9 +350,8 @@ WHERE ctid = $3::tid
 AND   xmin = $4::xid";
 
     /// <summary>
-    /// A stored report in #4005's form: the graph and victim statement every read shows for it, and the identity
-    /// the collector gives a report since, over its timestamp and that graph. Pure; the same text in gives the same
-    /// row out, and a row already in this form is left as it is by the slice's raw test, never by this.
+    /// A stored report in #4005's form: the graph and victim statement every read shows, and the identity the collector
+    /// gives a report, over its timestamp and that graph. Pure. A row already in this form is left alone by the slice's raw test.
     /// </summary>
     public static (string? VictimStatement, string GraphText, string DeadlockHash) RemaskReport(
         DateTime? occurredAt, int? victimPid, string graphText)
@@ -429,13 +382,11 @@ AND   xmin = $4::xid";
     }
 
     /// <summary>
-    /// Examines one slice of stored reports and rewrites the raw ones (#4012). Each report is its own transaction
-    /// under <see cref="StatementTimeoutSeconds"/>, and one that fails (a timeout on a very long-lived report, a
-    /// lock) is counted and left raw for the next process's pass rather than holding the rest of the table back.
-    /// Returns the cursor to resume from, null once the table's end is reached. <paramref name="rowDone"/> hears each
-    /// row's outcome as it is finished, in the page's order (#4012's review, finding 2), with the cursor to resume
-    /// from once the row closes its batch (null while the batch has rows left), so a caller canceled mid-page counts
-    /// every finished row and resumes after the last finished batch rather than reading the page again.
+    /// Examines one slice of stored reports and rewrites the raw ones (#4012). Each report is its own transaction under
+    /// <see cref="StatementTimeoutSeconds"/>, and one that fails is counted and left raw for the next process's pass.
+    /// Returns the cursor to resume from, null at the table's end. <paramref name="rowDone"/> hears each row's outcome in
+    /// page order, with the cursor to resume from once the row closes its batch (null while the batch has rows left), so a
+    /// canceled caller resumes after the last finished batch.
     /// </summary>
     public static async Task<(ReportCursor? Next, int Examined, int Rewritten, int Failed)> RemaskStoredReportsAsync(
         NpgsqlConnection connection, ReportCursor? after, Action<ReportCursor?, RowOutcome>? rowDone,
@@ -555,14 +506,12 @@ AND   xmin = $4::xid";
     }
 
     /// <summary>
-    /// The version of the rules the stored deadlock text is held to: reports, alerts, findings and finding alerts.
-    /// The raw-hash passes find what an earlier build left raw. Rows an earlier build's pass rewrote carry a hash that
-    /// is no longer over a raw graph, so those passes skip them, and their victim statements were normalized alone,
-    /// which can keep a value the graph withholds (<see cref="PgDeadlockLogParser.VictimStatementOf"/>). The repair
-    /// stages read every such row once per store, and the version is what says a store has had them: it is written to
-    /// <c>collect.collector_state</c> (the shape <see cref="PgSettingScrub"/> uses for its marker, so no migration)
-    /// when every repair stage has finished a clean walk, and a store at this version never runs them again. A change
-    /// to those rules raises the number, and the stages run once more.
+    /// The version of the rules the stored deadlock text is held to: reports, alerts, findings and finding alerts. The
+    /// raw-hash passes skip rows an earlier build rewrote (their hash is not over a raw graph), and those rows' victim
+    /// statements were normalized alone, which can keep a value the graph withholds
+    /// (<see cref="PgDeadlockLogParser.VictimStatementOf"/>). The repair stages read every such row once per store, and the
+    /// version in <c>collect.collector_state</c> (the shape <see cref="PgSettingScrub"/> uses, no migration) says a store has
+    /// had them. Raising the number runs the stages once more.
     /// </summary>
     public const int RulesVersion = PgTargetDrillDownCollector.DeadlockTextRulesVersion;
 
@@ -586,9 +535,9 @@ ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
 
     /// <summary>
-    /// <see cref="ReportPageSql"/> for the repair stage: the rows already in #4005's form come back with their
-    /// statement and graph (normalized text, what every read shows), a raw row with neither, since the raw-hash stage
-    /// owns it. Every row is returned, so the page's size and the cursor mean what they do there.
+    /// <see cref="ReportPageSql"/> for the repair stage: rows already in #4005's form come back with their statement and
+    /// graph, a raw row with neither, since the raw-hash stage owns it. Every row is returned, so page size and cursor mean
+    /// what they do there.
     /// </summary>
     public static readonly string ReportRepairPageSql = ReportPageSql
         .Replace("CASE WHEN r.raw_hash THEN p.victim_statement END", "CASE WHEN NOT COALESCE(r.raw_hash, false) THEN p.victim_statement END", StringComparison.Ordinal)
@@ -596,10 +545,9 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
     /// <summary>
     /// Sets one report's victim statement to the graph's own, in the batch the page read it in (<c>collection_time = $2</c>,
-    /// which a compressed batch's range is tested by): <c>$1</c> server, <c>$2</c> batch, <c>$3</c>/<c>$4</c> the
-    /// report's timestamp and victim pid, <c>$5</c> the new statement, <c>$6</c> the report's identity. The identity
-    /// is not a raw hash (the page only repairs a row whose hash is not over its raw graph), so it may be sent back.
-    /// A row already holding the statement is not touched, so a second pass writes nothing.
+    /// which a compressed batch's range is tested by): <c>$1</c> server, <c>$2</c> batch, <c>$3</c>/<c>$4</c> the report's
+    /// timestamp and victim pid, <c>$5</c> the new statement, <c>$6</c> the identity. The identity is not a raw hash, so it
+    /// may be sent back. A row already holding the statement is not touched.
     /// </summary>
     public const string ReportStatementUpdateSql = @"
 UPDATE pg_deadlocks AS d
@@ -613,18 +561,15 @@ AND   d.victim_statement IS DISTINCT FROM $5";
 
     /// <summary>
     /// The victim statement a stored report in #4005's form carries under <see cref="RulesVersion"/> 2: the normalized
-    /// graph's own for the victim's pid, never the stored statement normalized alone. Null when the graph carries
-    /// none. Pure; the same graph gives the same statement, and a statement this build wrote is its own result.
+    /// graph's own for the victim's pid, never the stored statement normalized alone. Null when the graph carries none. Pure.
     /// </summary>
     public static string? RepairedVictimStatement(int? victimPid, string graphText) =>
         PgDeadlockLogParser.VictimStatementOf(PgDeadlockLogParser.NormalizeGraph(graphText)?.TrimEnd('\n'), victimPid);
 
     /// <summary>
-    /// Examines one slice of stored reports and sets the victim statement of each one in #4005's form to the graph's
-    /// own (<see cref="RepairedVictimStatement"/>), where it differs: the statement an earlier build's pass wrote was
-    /// the stored one normalized alone. Same paging, cursor and per-row outcomes as
-    /// <see cref="RemaskStoredReportsAsync"/>; the report's graph, hash and identity are not touched, so no dedupe
-    /// identity moves.
+    /// Examines one slice of stored reports and sets the victim statement of each one in #4005's form to the graph's own
+    /// (<see cref="RepairedVictimStatement"/>), where it differs. Paging, cursor and per-row outcomes match
+    /// <see cref="RemaskStoredReportsAsync"/>. The graph, hash and identity are not touched.
     /// </summary>
     public static async Task<(ReportCursor? Next, int Examined, int Rewritten, int Failed)> RepairStoredReportStatementsAsync(
         NpgsqlConnection connection, ReportCursor? after, Action<ReportCursor?, RowOutcome>? rowDone,
@@ -822,18 +767,11 @@ AND   d.victim_statement IS DISTINCT FROM $5";
             : PgLogTextRedactor.WithheldStatement);
 
     /// <summary>
-    /// The property the pass adds to an incident it rebuilt from its raw report (#4036's round-2 review, finding 2),
-    /// so no walk keys it: the rebuilt key is the report's new identity, which is 32 hex like the raw hash it
-    /// replaced, and while the report is still raw it finds nothing by it, just as a raw key whose report is gone
-    /// finds nothing. The marker is its own property, never part of the key, so:
-    /// <list type="bullet">
-    /// <item>it cannot be taken for a raw or keyed hash, and no key's value changes;</item>
-    /// <item>dedupe is unchanged: the rebuilt key is the one the live alert gives the rewritten report, and the
-    /// cooldown seed's anchored <c>"DedupKey":"…"</c> match (<see cref="AlertContextSerializer.BuildDedupKeyLikePattern"/>)
-    /// is unaffected, because the marker follows the incident's other members;</item>
-    /// <item>every reader ignores it: <see cref="AlertIncidentDto"/> does not map it, and nothing in the product
-    /// deserializes an alert context with unmapped members disallowed, so it needs no store migration.</item>
-    /// </list>
+    /// The property the pass adds to an incident it rebuilt from its raw report (#4036), so no walk keys it: the rebuilt
+    /// key is the report's new identity (32 hex like the raw hash it replaced) and finds nothing while the report is still
+    /// raw. The marker is its own property, never part of the key, so no key value changes, the cooldown seed's anchored
+    /// <c>"DedupKey":"…"</c> match (<see cref="AlertContextSerializer.BuildDedupKeyLikePattern"/>) is unaffected, and
+    /// <see cref="AlertIncidentDto"/> does not map it, so it needs no store migration.
     /// </summary>
     public const string RebuiltIncidentMarker = "RemaskRebuilt4012";
 
@@ -888,9 +826,9 @@ AND   d.victim_statement IS DISTINCT FROM $5";
     }
 
     /// <summary>
-    /// The incident the live alert builds for a raw report once it is rewritten
-    /// (<see cref="DarlingWorker.BuildPgDeadlockIncident"/> over the row the read then returns): its key is the
-    /// report's new identity and its object the normalized victim statement.
+    /// The incident the live alert builds for a raw report once rewritten
+    /// (<see cref="DarlingWorker.BuildPgDeadlockIncident"/>): its key is the report's new identity and its object the
+    /// normalized victim statement.
     /// </summary>
     public static AlertIncident RemaskedIncident(
         DateTime? occurredAt, int? victimPid, int? participantCount, string graphText)
@@ -901,31 +839,23 @@ AND   d.victim_statement IS DISTINCT FROM $5";
     }
 
     /// <summary>
-    /// One stored deadlock alert brought to #4005's rules, or null when it already is (#4012). An incident whose key
-    /// names a raw report takes the incident the live alert builds for that report once rewritten, key and object
-    /// both. One whose report cannot be found has its statement normalized as it stands, and its key keyed under the
-    /// store's secret (<see cref="PgLogHashKey.DeadlockAlertKey"/>, #4012's review): such a key may be the hash of a
-    /// raw graph, a test for the literals (#4004), and once the report pass has rewritten the report, or retention
-    /// dropped it, nothing is left to rebuild the normalized identity from. Keyed, two alerts that shared a key still
-    /// do, and the value no longer has a report hash's shape, so it is not taken for one again. One whose report is
-    /// already current, or whose key is a <see cref="PgDeadlockLogParser.ReportIdentity"/> (fired since #4005 from a
-    /// normalizing read), was built from normalized text and is left as it is. A per-event row's detail item and its
-    /// <c>detail_text</c> carry the incident's key and objects as rendered (<see cref="AlertIncidentRenderer.BuildItem"/>),
-    /// and are rewritten where they carry them; every other member round-trips through the persisted projection
-    /// unchanged. Pure.
+    /// One stored deadlock alert brought to #4005's rules, or null when it already is (#4012). An incident whose key names
+    /// a raw report takes the incident the live alert builds for that report once rewritten. One whose report cannot be
+    /// found has its statement normalized and its key keyed under the store's secret
+    /// (<see cref="PgLogHashKey.DeadlockAlertKey"/>), because such a key may be the hash of a raw graph (#4004) and nothing
+    /// is left to rebuild the identity from. Keyed, two alerts that shared a key still do, and the value is not taken for a
+    /// report hash again. An alert whose report is current, or whose key is a
+    /// <see cref="PgDeadlockLogParser.ReportIdentity"/>, was built from normalized text and is left alone. A per-event
+    /// row's detail item and <c>detail_text</c> carry the key and objects as rendered
+    /// (<see cref="AlertIncidentRenderer.BuildItem"/>) and are rewritten too. Pure.
     /// </summary>
-    /// <param name="keyUnresolvedWith">The store's key, to key an unresolvable key with; null leaves such a key as it
-    /// is for now. An incident this pass rebuilt from its report carries <see cref="RebuiltIncidentMarker"/> and is
-    /// never keyed (#4036's round-2 review, finding 2): its key is the report's new identity, which finds no report
-    /// while that report is still raw, and keying it would cut it from the report it names. So the key is passed on
-    /// every walk, the first included (finding 3), and an unmarked key that finds no report is keyed in the same
-    /// write that normalizes its row, rather than bound back to the store raw.</param>
-    /// <param name="reportsMayBeRaw">True for the alert stage, which runs before the reports are rewritten: an
-    /// unmarked key that finds no report is keyed only in a row no pass has rewritten (one with an incident that
-    /// still names a raw report, or still carries a statement to normalize), where it can only be a raw hash. A row
-    /// #4022's pass rewrote carries no marker, and its rebuilt key finds nothing while its report is raw; such a row
-    /// has nothing else to rewrite, so it is not written at all, and the alert-key stage keys what is left once every
-    /// report is rewritten.</param>
+    /// <param name="keyUnresolvedWith">The store's key, to key an unresolvable key with; null leaves such a key as it is.
+    /// An incident carrying <see cref="RebuiltIncidentMarker"/> is never keyed (#4036): its key finds no report while that
+    /// report is still raw, and keying it would cut it from the report it names.</param>
+    /// <param name="reportsMayBeRaw">True for the alert stage, which runs before the reports are rewritten: an unmarked key
+    /// that finds no report is keyed only in a row no pass has rewritten, where it can only be a raw hash. A row #4022's
+    /// pass rewrote carries no marker and has nothing else to rewrite, so it is not written, and the alert-key stage keys
+    /// what is left once every report is rewritten.</param>
     public static (string ContextJson, string? DetailText)? RemaskAlert(
         string contextJson, string? detailText, Func<string, ResolvedReport> resolve, PgLogHashKey? keyUnresolvedWith,
         bool reportsMayBeRaw = false, bool repair = false)
@@ -1091,15 +1021,13 @@ AND   d.victim_statement IS DISTINCT FROM $5";
     }
 
     /// <summary>
-    /// Examines one slice of deadlock alert rows and rewrites the ones still carrying a pre-#4005 incident (#4012).
-    /// Returns the cursor to resume from, null once the log's end is reached, and how many rows changed between the
-    /// read and the write (a dismissal moves a row), which were left as they were and need the log read again.
-    /// A slice reads one server at a time through <see cref="AlertPageSql"/> (a range of the alert-log index, bounded
-    /// by the slice's size) and steps to the next server with <see cref="AlertServerProbeSql"/> until it holds
-    /// <see cref="MaxAlertRowsPerPass"/> rows or the log ends (#5625).
-    /// <paramref name="rowDone"/> hears each row's outcome, with the cursor to resume from once the row closes its
-    /// <c>alert_time</c> (null while rows of that instant are left in the page), so a cancel mid-page resumes after
-    /// the last instant finished and never skips a row tied with it.
+    /// Examines one slice of deadlock alert rows and rewrites the ones still carrying a pre-#4005 incident (#4012). Returns
+    /// the cursor to resume from (null at the log's end) and how many rows changed between read and write (a dismissal
+    /// moves a row), which are left and need the log read again. A slice reads one server at a time through
+    /// <see cref="AlertPageSql"/> and steps to the next with <see cref="AlertServerProbeSql"/> until it holds
+    /// <see cref="MaxAlertRowsPerPass"/> rows or the log ends (#5625). <paramref name="rowDone"/> hears each row's outcome,
+    /// with the cursor once the row closes its <c>alert_time</c> (null while rows of that instant are left), so a cancel
+    /// resumes after the last instant finished and skips no tied row.
     /// </summary>
     public static Task<(AlertLogCursor? NextCursor, int Examined, int Rewritten, int Raced)> RemaskStoredAlertsAsync(
         NpgsqlConnection connection, AlertLogCursor? afterCursor, PgLogHashKey? keyUnresolvedWith, bool reportsMayBeRaw,
@@ -1241,12 +1169,9 @@ AND   d.victim_statement IS DISTINCT FROM $5";
         return await reader.ReadAsync(cancellationToken) ? reader.GetInt32(0) : null;
     }
 
-    /// <summary>How many heap blocks of <c>analysis_findings</c> one slice reads (#5625): 2048 blocks of 8 KiB, 16 MiB.
-    /// The slice is bounded by the table's physical size, not by how many findings match, so a store with none to
-    /// rewrite still costs one slice a fixed read. On a 600,000-finding store (1,514 MB, none matching) the old page
-    /// read all 132,357 buffers (about 1 GB) and failed twice under the 15 s <see cref="StatementTimeoutSeconds"/>
-    /// on a cold or busy disk; 16 MiB is 1/64 of that, so a disk has to fall below about 1 MiB/s to time a slice
-    /// out, and a walk is about 65 slices on that store.</summary>
+    /// <summary>Heap blocks of <c>analysis_findings</c> one slice reads (#5625): 2048 blocks of 8 KiB. The slice is bounded
+    /// by the table's physical size, not by matches, so a store with nothing to rewrite costs a fixed read. A page that read
+    /// the whole table failed under the 15 s <see cref="StatementTimeoutSeconds"/> on a cold or busy disk.</summary>
     public const int FindingBlocksPerPass = 2048;
 
     /// <summary>The block count of <c>analysis_findings</c> now (#5625): where a block-range walk ends. Read for each
@@ -1256,11 +1181,10 @@ AND   d.victim_statement IS DISTINCT FROM $5";
 SELECT pg_catalog.pg_relation_size('analysis_findings'::regclass) / pg_catalog.current_setting('block_size')::bigint,
        pg_catalog.pg_relation_filenode('analysis_findings'::regclass)::bigint";
 
-    /// <summary>The file the block walk is reading (#5625). A <c>VACUUM FULL</c>, <c>CLUSTER</c> or <c>pg_repack</c>
-    /// of <c>analysis_findings</c> writes the live rows to a new file, packed toward block 0, so rows that sat at or
-    /// after the walk's cursor can land before it. <see cref="Filenode"/> is the file the walk's cursor belongs to
-    /// (null before its first page); <see cref="RemaskStoredFindingsAsync"/> reads the table's current one with the
-    /// block count and, when the two differ, sends the walk back to block 0 and sets <see cref="Restarted"/>.</summary>
+    /// <summary>The file the block walk is reading (#5625). A <c>VACUUM FULL</c>, <c>CLUSTER</c> or <c>pg_repack</c> of
+    /// <c>analysis_findings</c> packs live rows toward block 0, so rows after the cursor can land before it.
+    /// <see cref="Filenode"/> is the file the cursor belongs to (null before the first page). When the table's current file
+    /// differs, <see cref="RemaskStoredFindingsAsync"/> sends the walk back to block 0 and sets <see cref="Restarted"/>.</summary>
     public sealed class FindingWalk
     {
         /// <summary>The <c>pg_relation_filenode</c> of the table when the walk's cursor was last set.</summary>
@@ -1276,20 +1200,14 @@ SELECT pg_catalog.pg_relation_size('analysis_findings'::regclass) / pg_catalog.c
         }
     }
 
-    /// <summary>One page of stored analysis findings that carry a deadlock exemplar section, from one physical block
-    /// range of the table (#5625): <c>$1</c> is the first block's <c>(block,0)</c> and <c>$2</c> the end of the range,
-    /// exclusive, so the read is a TID Range Scan of <see cref="FindingBlocksPerPass"/> blocks whatever matches. It was
-    /// <c>finding_id &gt; $1 ORDER BY finding_id</c>, and the table has no index on <c>finding_id</c> (the bulk ingest
-    /// goes without it), so every page was a Seq Scan and Sort of the whole table, 1 GB on a 600,000-finding store,
-    /// and a page with nothing to find still read all of it. Only a finding whose chain holds a key the section is
-    /// attached for (the deadlock
-    /// rate fact or its anomaly, anywhere on the path, as <see cref="PgTargetDrillDownCollector"/> attaches it: #4012's
-    /// review, finding 4) is looked into, by its <c>story_path</c>, a plain column holding the chain's keys joined
-    /// with <c>" → "</c> (<c>InferenceEngine.BuildStory</c>), so every other finding's drill-down is never detoasted
-    /// (#4012's review measured the unfiltered read as a Seq Scan and Sort over every drill-down). The chain test
-    /// guards the drill-down's in a <c>CASE</c>, so it is evaluated first whatever order the planner gives the
-    /// quals. A section this build wrote, or one the pass already rewrote, says <c>sql_normalized</c> and is not
-    /// read.</summary>
+    /// <summary>One page of stored analysis findings that carry a deadlock exemplar section, from one physical block range
+    /// (#5625): <c>$1</c> is the first block's <c>(block,0)</c> and <c>$2</c> the exclusive end, a TID Range Scan of
+    /// <see cref="FindingBlocksPerPass"/> blocks. The table has no index on <c>finding_id</c> (bulk ingest goes without),
+    /// so a <c>finding_id</c> keyset was a Seq Scan and Sort of the whole table. Only a finding whose chain holds a key the
+    /// section is attached for (the deadlock rate fact or its anomaly, as <see cref="PgTargetDrillDownCollector"/> attaches
+    /// it, #4012) is looked into, by <c>story_path</c> (<c>InferenceEngine.BuildStory</c>), so other drill-downs are never
+    /// detoasted. The chain test guards the drill-down in a <c>CASE</c>, so it runs first whatever order the planner gives
+    /// the quals. A section already stamped <c>sql_normalized</c> is not read.</summary>
     public const string FindingPageSql = @"
 SELECT
     f.ctid::text,
@@ -1327,12 +1245,10 @@ WHERE ctid = $3::tid
 AND   xmin = $4::xid";
 
     /// <summary>
-    /// A stored analysis finding's deadlock exemplars brought to #4005's rules and stamped so, or null when it has
-    /// none to rewrite (#4012). Findings persist their drill-down and prose for 30 days, and one written before
-    /// #4005 kept each exemplar's victim statement, its fingerprint and graph raw, with a hash that may be over the
-    /// raw graph. This is the read's own normalization
-    /// (<see cref="PgTargetDrillDownCollector.NormalizeStoredDeadlockExemplars"/>), so the rewritten finding reads
-    /// exactly as it read before, and the stamp is what the read and a later pass leave it as it is by. Pure.
+    /// A stored analysis finding's deadlock exemplars brought to #4005's rules and stamped so, or null when it has none to
+    /// rewrite (#4012). The rewrite is the read's own normalization
+    /// (<see cref="PgTargetDrillDownCollector.NormalizeStoredDeadlockExemplars"/>), so the finding reads as before, and the
+    /// stamp is what later reads and passes leave it by. Pure.
     /// </summary>
     public static (string DrillDownJson, string StoryText)? RemaskFinding(string drillDownJson, string storyText, bool repair = false)
     {
@@ -1348,17 +1264,13 @@ AND   xmin = $4::xid";
     }
 
     /// <summary>
-    /// Examines one block range of stored analysis findings and rewrites the ones whose deadlock exemplars predate
-    /// #4005 (#4012, #5625). <paramref name="afterCursor"/> is the first block to read (null for the start) and the
-    /// returned cursor the next one, or null once the table's last block is behind it; it moves by
-    /// <see cref="FindingBlocksPerPass"/> blocks whether or not anything matched. Returns how many matching findings
-    /// were read, how many were rewritten, and how many changed between the read and the write, which were left as
-    /// they were and need the table read again. A cancel inside a slice leaves the cursor at the slice's start: the
-    /// rows it rewrote are stamped, so the next tick reads them no more. <paramref name="rowDone"/> is called with a
-    /// null cursor, for the same reason.
-    /// <paramref name="walk"/> carries the table's file across the walk's slices (#5625): when the file under a
-    /// cursor has been replaced (a table rewrite), the slice reads nothing and returns block 0, so the walk starts
-    /// again, and <see cref="FindingWalk.Restarted"/> tells the caller that walk is not a clean one.
+    /// Examines one block range of stored analysis findings and rewrites the ones whose deadlock exemplars predate #4005
+    /// (#4012, #5625). <paramref name="afterCursor"/> is the first block to read (null for the start) and the returned
+    /// cursor the next, null once the last block is behind it. It moves by <see cref="FindingBlocksPerPass"/> blocks
+    /// whether or not anything matched. A cancel inside a slice leaves the cursor at the slice's start, and the rows it
+    /// rewrote are stamped, so the next tick reads them no more. <paramref name="rowDone"/> gets a null cursor for that
+    /// reason. <paramref name="walk"/> carries the table's file across slices (#5625): when a table rewrite replaced the
+    /// file, the slice reads nothing and returns block 0, and <see cref="FindingWalk.Restarted"/> marks the walk unclean.
     /// </summary>
     public static Task<(long? NextCursor, int Examined, int Rewritten, int Raced)> RemaskStoredFindingsAsync(
         NpgsqlConnection connection, long? afterCursor, Action<long?, RowOutcome>? rowDone,
@@ -1457,11 +1369,9 @@ AND   xmin = $4::xid";
     public const int MaxFindingAlertRowsPerPass = 200;
 
     /// <summary>
-    /// The earliest <c>alert_time</c> a finding alert with a deadlock exemplar section can carry (#4036's round-2
-    /// review, finding 6): #3721 added the section (its first commit 2026-09-19 11:11 UTC, merged 11:28 UTC), so no
-    /// alert recorded before then has one to rewrite. A day earlier, because <c>alert_time</c> carries no zone, so the
-    /// bound holds for a store that recorded local time anywhere from UTC-12 to UTC+14. Every row the stage must reach
-    /// is newer; the older ones are skipped without their context being read.
+    /// The earliest <c>alert_time</c> a finding alert with a deadlock exemplar section can carry: #3721 added the section
+    /// on 2026-09-19 UTC. A day earlier, because <c>alert_time</c> carries no zone and a store may have recorded local time
+    /// from UTC-12 to UTC+14. Older rows are skipped without their context being read.
     /// </summary>
     public static readonly DateTime FindingAlertSectionSince = new(2026, 9, 18, 0, 0, 0, DateTimeKind.Unspecified);
 
@@ -1476,20 +1386,17 @@ AND   xmin = $4::xid";
     /// One slice of analysis finding alerts of ONE server (<c>$1</c>) and ONE metric (<c>$2</c>), in <c>alert_time</c>
     /// order after <c>$3</c> (null for the pair's first row): the first <c>$4</c> rows recorded since
     /// <see cref="FindingAlertSectionSince"/> and every row tied with the last (#4036: not physical order, which a
-    /// dismissal's new copy of a row can land behind). Server and metric are equalities and the time is a range, so the
-    /// read is one range of <c>idx_config_alert_log_time (server_id, metric_name, alert_time)</c> that starts at the
-    /// cursor and stops at the slice's size (#5625); an older row is never read, so its context is never detoasted
-    /// (#4036). Every row read comes back, with <c>needs</c> telling whether its context holds a deadlock exemplar
-    /// section flattened before #4005, so the walk's cursor moves over rows that need nothing; only the rows that need
-    /// work carry their <c>ctid</c>, context and finding. A finding alert flattens its drill-down into
-    /// <c>context_json</c> (<c>FindingMessageFormatter.BuildContext</c>): the section's <c>exemplars</c> as a
-    /// 300-character JSON prefix that holds the raw <c>deadlock_hash</c>, its <c>note</c> naming the raw victim
-    /// fingerprint, and the advice the prose was frozen with. The alert names its finding by server, category and the
-    /// first eight characters of its story hash (<c>FindingMessageFormatter.MetricName</c>), which is the metric the
-    /// slice reads; the finding is the newest such one analysed before the alert was recorded, within a day. A section
-    /// this build flattened (its <c>Sql Normalized</c> field) or one the pass already rewrote or withheld needs
-    /// nothing. Which metrics are <c>Analysis: </c> ones is the walk's loose scan (<see cref="AlertPairNextSql"/>), not
-    /// a range on <c>metric_name</c>, which a store with another collation could not be shown to match.
+    /// dismissal's new row copy can land behind). Server and metric are equalities and the time a range, so the read is one
+    /// range of <c>idx_config_alert_log_time</c> (#5625), and an older row's context is never detoasted. Every row read
+    /// comes back, with <c>needs</c> saying whether its context holds a deadlock exemplar section flattened before #4005,
+    /// so the cursor moves over rows that need nothing. Only rows that need work carry <c>ctid</c>, context and finding.
+    /// A finding alert flattens its drill-down into <c>context_json</c> (<c>FindingMessageFormatter.BuildContext</c>): the
+    /// <c>exemplars</c> as a 300-character JSON prefix holding the raw <c>deadlock_hash</c>, a <c>note</c> naming the raw
+    /// victim fingerprint, and the advice. The alert names its finding by server, category and the first eight characters
+    /// of its story hash (<c>FindingMessageFormatter.MetricName</c>), the metric the slice reads. The finding is the newest
+    /// such one analysed before the alert, within a day. A section with a <c>Sql Normalized</c> field, or already rewritten
+    /// or withheld, needs nothing. <c>Analysis: </c> metrics come from the walk's loose scan
+    /// (<see cref="AlertPairNextSql"/>), not a range on <c>metric_name</c>, which another collation could not be shown to match.
     /// </summary>
     public static readonly string FindingAlertPageSql = $@"
 WITH cand AS MATERIALIZED
@@ -1581,20 +1488,17 @@ AND   xmin = $3::xid";
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// One stored finding alert's deadlock exemplar section brought to #4005's rules, or null when it has none to
-    /// rewrite (#4012's review, finding 3). When the finding it was sent for is still stored
-    /// (<paramref name="findingDrillDownJson"/>), the section's fields become what the live alert flattens from that
-    /// finding's section once normalized (<see cref="PgTargetDrillDownCollector.NormalizeStoredDeadlockExemplars"/>,
-    /// the read's own), stamped <c>Sql Normalized</c>; but only when every other field the alert stored reads the
-    /// same there, the proof it is the same finding. Otherwise the fields that carry SQL (<c>Exemplars</c>,
-    /// <c>Note</c>) are withheld (<see cref="WithheldBefore4005"/>). The victim the advice prose names is replaced the
-    /// same way: by the normalized fingerprint, or withheld. Pure.
-    /// <para>#4036's round-2 review, finding 5: the section's other fields are counts, usually all 1, and fixed text,
-    /// so another stored run of the same story (an on-demand analysis, or a rerun that queued no page) passes that
-    /// test as the newest one the page finds, and its exemplars would be written over the alert's for good. So the
-    /// alert's Diagnosis must also read what <paramref name="findingDiagnosis"/> says: the same severity, confidence
-    /// and window, as <c>FindingMessageFormatter.BuildContext</c> rendered them; otherwise the finding is not taken
-    /// for the alert's, and the SQL is withheld.</para>
+    /// One stored finding alert's deadlock exemplar section brought to #4005's rules, or null when it has none to rewrite
+    /// (#4012). When its finding is still stored (<paramref name="findingDrillDownJson"/>), the section's fields become
+    /// what the live alert flattens from that finding once normalized
+    /// (<see cref="PgTargetDrillDownCollector.NormalizeStoredDeadlockExemplars"/>), stamped <c>Sql Normalized</c>, but only
+    /// when every other field the alert stored reads the same there, which proves it is the same finding. Otherwise the
+    /// fields that carry SQL (<c>Exemplars</c>, <c>Note</c>) are withheld (<see cref="WithheldBefore4005"/>). The victim the
+    /// advice prose names is replaced by the normalized fingerprint, or withheld. Pure.
+    /// <para>The other fields are counts and fixed text, so another stored run of the same story would pass that test and
+    /// overwrite the alert's exemplars (#4036). The alert's Diagnosis must also read what
+    /// <paramref name="findingDiagnosis"/> says (severity, confidence and window as
+    /// <c>FindingMessageFormatter.BuildContext</c> rendered them), otherwise the SQL is withheld.</para>
     /// </summary>
     public static string? RemaskFindingAlert(
         string contextJson, string? findingDrillDownJson, string? findingStoryText, FindingDiagnosis? findingDiagnosis,
@@ -1748,13 +1652,12 @@ AND   xmin = $3::xid";
     }
 
     /// <summary>
-    /// Examines one slice of stored finding alerts and rewrites the ones whose deadlock exemplar section was
-    /// flattened before #4005 (#4012). Returns the cursor to resume from, null once the log's end is reached, how
-    /// many alerts were examined, and how many rows changed between the read and the write.
-    /// A slice walks the alert log in index order: for each server and <c>Analysis: </c> metric (found by a loose scan,
-    /// <see cref="AlertPairNextSql"/>) one range read of <see cref="FindingAlertPageSql"/>, until
-    /// <see cref="MaxFindingAlertRowsPerPass"/> alerts are examined or the log ends (#5625). Alerts are examined
-    /// whether or not they need work, so the cursor moves on a slice that rewrites nothing.
+    /// Examines one slice of stored finding alerts and rewrites the ones whose deadlock exemplar section was flattened
+    /// before #4005 (#4012). Returns the cursor to resume from (null at the log's end), how many alerts were examined, and
+    /// how many rows changed between read and write. For each server and <c>Analysis: </c> metric (a loose scan,
+    /// <see cref="AlertPairNextSql"/>) it makes one range read of <see cref="FindingAlertPageSql"/>, until
+    /// <see cref="MaxFindingAlertRowsPerPass"/> alerts are examined or the log ends (#5625). Alerts count whether or not
+    /// they need work, so the cursor moves on a slice that rewrites nothing.
     /// </summary>
     public static Task<(AlertLogCursor? NextCursor, int Examined, int Rewritten, int Raced)> RemaskStoredFindingAlertsAsync(
         NpgsqlConnection connection, AlertLogCursor? afterCursor, Action<AlertLogCursor?, RowOutcome>? rowDone,
@@ -1980,12 +1883,10 @@ AND   xmin = $3::xid";
         }
 
         /// <summary>
-        /// A slice's budget (or the service's shutdown) cut the stage's walk. The one rule for the main stages and the
-        /// repair stages: a cut after a finished batch, or before the page's first row, leaves the cursor on a closed
-        /// batch, every finished row counted, and the walk goes on there on the next tick, so it is neither unclean
-        /// nor a new walk. A cut inside a batch makes the walk unclean: the batch is read again from its start. The
-        /// walk's counts and flag live on the stage, so a walk that spans many slices is clean only if it rewrote
-        /// nothing, left nothing and was never cut inside a batch or failed, over all of them.
+        /// A slice's budget (or the service's shutdown) cut the stage's walk. A cut after a finished batch, or before the
+        /// page's first row, leaves the cursor on a closed batch and the walk goes on there next tick, neither unclean nor new.
+        /// A cut inside a batch makes the walk unclean: the batch is read again from its start. A multi-slice walk is clean only
+        /// if it rewrote nothing, left nothing and was never cut inside a batch or failed.
         /// </summary>
         internal void CutBySlice()
         {
@@ -2099,12 +2000,10 @@ AND   xmin = $3::xid";
         public bool Done => Stages.All(stage => stage.Done);
 
         /// <summary>
-        /// Whether a tick has anything to do: a stage not done yet, or one that gave up, which
-        /// <see cref="RunAsync"/> tries again <see cref="RetryGivenUpAfter"/> later. The worker's gate (#4036's
-        /// round-2 review, finding 1): gated on <see cref="Done"/>, which a stage that gave up satisfies, a process
-        /// whose every stage had finished or given up never called <see cref="RunAsync"/> again, so the day-later
-        /// retry never ran and the rows a stage gave up on stayed raw until a restart or their retention. Cheap
-        /// while nothing is due: every stage is skipped without a statement.
+        /// Whether a tick has anything to do: a stage not done yet, or one that gave up, which <see cref="RunAsync"/> tries
+        /// again <see cref="RetryGivenUpAfter"/> later. Gated on <see cref="Done"/> alone, a stage that gave up satisfies it, so
+        /// the day-later retry never ran and the rows stayed raw until a restart or their retention (#4036). Cheap while
+        /// nothing is due.
         /// </summary>
         public bool Pending => Stages.Any(stage => !stage.Done || stage.GaveUp);
 
@@ -2114,38 +2013,29 @@ AND   xmin = $3::xid";
     }
 
     /// <summary>
-    /// One tick of the re-mask (#4012): page after page until <paramref name="cancellationToken"/> ends the tick
-    /// (the caller's <see cref="SliceBudget"/>) or every stage is done. #4012's review measured a page of 2000
-    /// compressed rows at 62-133 ms and a report's rewrite at 18 ms, so a page an hour took about 11 days for the
-    /// reports alone. A cancel keeps each walk's cursor at the last row it finished, so the next tick resumes there.
+    /// One tick of the re-mask (#4012): page after page until <paramref name="cancellationToken"/> ends the tick (the
+    /// caller's <see cref="SliceBudget"/>) or every stage is done. A cancel keeps each walk's cursor at the last row it
+    /// finished, so the next tick resumes there.
     ///
-    /// <para><b>Alerts, then reports, then findings, then finding alerts.</b> An alert is found through its report's
-    /// raw hash, which the report stage replaces, so the alerts go first; findings and their alerts last, so a slow
-    /// findings read cannot hold the reports back. The reports start once the alerts are done, by a clean walk or by
-    /// giving up (#4036's round-2 review, finding 2), never while the alerts only wait out a failure, so no report is
-    /// rewritten before its alert is rebuilt; the findings and finding alerts need nothing before them, so a failing
-    /// stage cannot starve them (<see cref="MaxConsecutiveStageFailures"/>). Once every report is rewritten by a clean
-    /// walk (not by a report stage that gave up), the alerts are walked once more
-    /// (<see cref="RemaskProgress.AlertKeys"/>): an alert the
-    /// first walk missed (it moved behind the cursor, or that stage gave up) finds no report by its raw hash and takes
-    /// a keyed key (<see cref="RemaskAlert"/>), never keeps the raw one. Not before: while a report is raw, an alert
-    /// already carrying its new identity finds no report by it either, and keying it would cut it from its
-    /// report.</para>
+    /// <para>Order is alerts, reports, findings, finding alerts. An alert is found through its report's raw hash, which the
+    /// report stage replaces, so the alerts go first. The reports start once the alerts are done, by a clean walk or by
+    /// giving up (#4036), never while the alerts only wait out a failure. Findings and finding alerts need nothing before
+    /// them, and go last so a slow findings read cannot hold the reports back (<see cref="MaxConsecutiveStageFailures"/>).
+    /// Once every report is rewritten by a clean walk, the alerts are walked once more
+    /// (<see cref="RemaskProgress.AlertKeys"/>): an alert the first walk missed takes a keyed key
+    /// (<see cref="RemaskAlert"/>). Not earlier: while a report is raw, an alert already carrying its new identity finds no
+    /// report either, and keying it would cut it from its report.</para>
     ///
-    /// <para><b>Without a log-hash key</b> (<paramref name="key"/> null: the key file's directory or ACL is not
-    /// trusted, it cannot be read, or DPAPI cannot open it on this machine) every stage runs but the alert keys, which
-    /// wait for one, say so once, and never count as done (#4012's review, finding 1): the reports, alerts, findings
-    /// and finding alerts do not need the key, and skipping them would leave their literals for their whole
-    /// retention.</para>
+    /// <para>Without a log-hash key (<paramref name="key"/> null: the key file's directory or ACL is not trusted, it
+    /// cannot be read, or DPAPI cannot open it) every stage runs but the alert keys, which wait for one and never count as
+    /// done (#4012). The other stages do not need the key, and skipping them would leave literals for their retention.</para>
     ///
-    /// <para><b>A stage is done only after a whole walk that counted no rewrite and left nothing, and that no
-    /// failure or cut inside a batch interrupted, over all of the slices it spans</b> (#4012's review, findings 2 and
-    /// 4). A budget cut after a finished batch resumes at the cursor and interrupts nothing
-    /// (<see cref="StageProgress.CutBySlice"/>, the rule <see cref="RunRepairAsync"/> follows too). Each row's outcome is counted as it is
-    /// finished, through its slice's per-row callback, so a page cut short loses none. A walk that rewrote rows is
-    /// followed by another, which catches a row an UPDATE moved behind the cursor; one that rewrote nothing but left
-    /// rows or was cut short counts toward <see cref="MaxRescansPerProcess"/>. A stage that gave up is tried again
-    /// from its start <see cref="RetryGivenUpAfter"/> later (finding 5).</para>
+    /// <para>A stage is done only after a whole walk, over all its slices, that counted no rewrite, left nothing, and had no
+    /// failure or cut inside a batch (#4012). A cut after a finished batch interrupts nothing
+    /// (<see cref="StageProgress.CutBySlice"/>, also followed by <see cref="RunRepairAsync"/>). A walk that rewrote rows is
+    /// followed by another, which catches a row an UPDATE moved behind the cursor. One that rewrote nothing but left rows
+    /// or was cut short counts toward <see cref="MaxRescansPerProcess"/>. A stage that gave up is tried again from its start
+    /// <see cref="RetryGivenUpAfter"/> later.</para>
     /// </summary>
     public static async Task RunAsync(
         NpgsqlConnection connection, RemaskProgress progress, PgLogHashKey? key, ILogger logger,
@@ -2334,14 +2224,11 @@ AND   xmin = $3::xid";
 
     /// <summary>
     /// One tick of the repair (<see cref="RulesVersion"/>), run by the worker after <see cref="RunAsync"/>. It reads the
-    /// store's marker once, and when the store is not at this version walks, in this order: the statements of the
-    /// reports in #4005's form, the alerts built from them (an incident an earlier build keyed <c>hk-</c> or <c>at-</c>
-    /// has its statement withheld), the stamped findings and the stamped finding alerts. It does not wait for the
-    /// stages of <see cref="RunAsync"/>: it skips the rows those own (a raw report) and writes the same text they do for
-    /// the rest, so neither needs the other done, and a slow stage there cannot hold this one back. A stage's
-    /// failures and retry follow <see cref="RunAsync"/>'s rules; a walk the slice's budget cut goes on at its cursor on
-    /// the next tick, and is not an unclean one. Once every stage has finished a clean walk the marker is written, and
-    /// the store never runs the stages again.
+    /// store's marker once, and when the store is not at this version walks the statements of the reports in #4005's form,
+    /// the alerts built from them (an incident keyed <c>hk-</c> or <c>at-</c> has its statement withheld), the stamped
+    /// findings and the stamped finding alerts. It does not wait for the stages of <see cref="RunAsync"/>: it skips rows
+    /// those own (a raw report) and writes the same text they do for the rest. Failures and retry follow
+    /// <see cref="RunAsync"/>'s rules. Once every stage has finished a clean walk the marker is written.
     /// </summary>
     public static async Task RunRepairAsync(
         NpgsqlConnection connection, RemaskProgress progress, ILogger logger, CancellationToken cancellationToken,
