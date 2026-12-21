@@ -25,13 +25,11 @@ using PerformanceMonitor.Common.KnownPatterns;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6398: <c>create_known_pattern</c>, <c>update_known_pattern</c> and <c>delete_known_pattern</c>, the MCP twins of the web editor's
-/// three known-pattern routes (<see cref="DarlingKnownPatternRoutes"/>). They are admin writes: served only under <c>mcp.allowWrites</c>
-/// with a token, and never offered to an investigation agent (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>), the way
-/// <c>update_alert_settings</c> is. They write through <see cref="PgKnownPatternStore"/>, the store functions the web routes call
-/// (<c>config.insert_known_pattern</c> / <c>update_known_pattern</c> / <c>delete_known_pattern</c>, EXECUTE granted to <c>mcp</c>; the role
-/// holds no INSERT/UPDATE/DELETE on the table), with the input built and refused by <see cref="PgKnownPatternStore.BuildInputAsync"/>, the
-/// one copy the routes use. Each answer carries the entry before and after and an <c>undo</c> call.
+/// #6398: <c>create_known_pattern</c>, <c>update_known_pattern</c> and <c>delete_known_pattern</c>, the MCP twins of the web
+/// editor's routes (<see cref="DarlingKnownPatternRoutes"/>). Served only under <c>mcp.allowWrites</c> with a token, and
+/// never offered to an investigation agent (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>). They write through the
+/// <c>config.*_known_pattern</c> functions (the <c>mcp</c> role holds no table privilege), with input built by
+/// <see cref="PgKnownPatternStore.BuildInputAsync"/>. Each answer carries the entry before and after and an <c>undo</c> call.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpKnownPatternWriteTools

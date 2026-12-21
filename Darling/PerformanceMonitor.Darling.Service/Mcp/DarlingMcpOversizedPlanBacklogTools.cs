@@ -22,24 +22,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read over the oversized-plan backlog (#3398) — the client surface the V121 worklist shipped without.
-///
-/// <para><b>The gap this closes was measured, not anticipated.</b> Every other half of the capture-cap work
-/// was verifiable from a shipped surface the day the fleet took the build: the cap's byte effect and the
-/// probe cache's warm-up both fell out of <c>get_collection_log</c>'s phase blocks. The sweep's FETCH half
-/// was the one piece nothing could see, and confirming that <c>captured_at</c> ever moves took hand-run SQL
-/// against the store. A store with thousands of pending rows and a fetch half that silently never fires
-/// looked identical, from every client, to a healthy one.</para>
-///
-/// <para><b>A new tool rather than a facet of an existing self-monitoring read.</b>
-/// <c>get_collection_health</c> and <c>get_collector_cost</c> both answer "what did our collectors do", and
-/// their denominators are runs. This answers "which plans did the cap cost us, and has the errand that goes
-/// back for them made progress", whose denominator is PLANS. It is also the only read here over a table the
-/// service MUTATES in place rather than appends to, which is why it takes no window.</para>
-///
-/// <para>Fleet-wide by default and per-server on request, following <c>get_collector_stall_probes</c>: the
-/// first question of any backlog is which servers appear in it at all, and the measured answer on one
-/// production store was 42 of 42.</para>
+/// The read over the oversized-plan backlog (#3398), the client surface the V121 worklist shipped without: a store with
+/// thousands of pending rows and a fetch half that never fires looked healthy from every client.
+/// <para>A separate tool, not a facet of <c>get_collection_health</c> or <c>get_collector_cost</c>, because their denominator
+/// is runs and this one's is plans. It reads a table the service mutates in place, so it takes no window.</para>
+/// <para>Fleet-wide by default and per-server on request, like <c>get_collector_stall_probes</c>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpOversizedPlanBacklogTools
@@ -291,12 +278,9 @@ public sealed class DarlingMcpOversizedPlanBacklogTools
     }
 
     /// <summary>
-    /// #8404: the sentence of the note that reads the day's drain against the sweep passes that finished in it. With
-    /// no pass finished, nothing reads against the reachable figure: a drain of zero against a reachable figure of
-    /// zero is not the cap, it is a sweep that is not running, and the sentinel's run record is the next read. The
-    /// count is of passes that finished (the record is written when a pass ends, captures during it), store-wide and
-    /// including passes that reached no server, so the reachable figure is an upper bound and a drain a little under
-    /// it on a restart day, or up to one claim above it with a pass in flight, is still the cap.
+    /// #8404: the sentence of the note that reads the day's drain against the sweep passes that finished in it. With no pass
+    /// finished, a drain of zero against a reachable figure of zero is a sweep that is not running, not the cap. The count is
+    /// store-wide and includes passes that reached no server, so the reachable figure is an upper bound.
     /// </summary>
     internal static string SweepPassesNote(int passes) =>
         passes == 0
@@ -316,13 +300,8 @@ public sealed class DarlingMcpOversizedPlanBacklogTools
               + "is the one worth a look.";
 
     /// <summary>
-    /// Renders a stored naive-UTC stamp as a round-trip ISO-8601 string, or null.
-    ///
-    /// <para>Explicit rather than left to the serializer, matching <c>get_collector_stall_probes</c>: these
-    /// columns are <c>timestamp without time zone</c> holding UTC, so they arrive with
-    /// <c>Kind=Unspecified</c> and <c>System.Text.Json</c> would write them with no offset at all — the one
-    /// rendering a caller can read as local time. The whole point of the two capture stamps is comparing
-    /// them to an instant the caller already has.</para>
+    /// Renders a stored naive-UTC stamp as a round-trip ISO-8601 string, or null. The columns are <c>timestamp without time
+    /// zone</c> holding UTC (<c>Kind=Unspecified</c>), which <c>System.Text.Json</c> would write with no offset, readable as local time.
     /// </summary>
     private static string? Stamp(DateTime? value) =>
         value.HasValue

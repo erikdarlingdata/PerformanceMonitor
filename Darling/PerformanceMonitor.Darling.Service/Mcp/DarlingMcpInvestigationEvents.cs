@@ -25,16 +25,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9259: one event type of the MCP Events extension (<c>io.modelcontextprotocol/events</c>, beta), a newly filed investigation request,
-/// served by <c>events/list</c> and <c>events/poll</c> (poll mode only: this host is stateless, so it cannot hold a stream).
-/// A client that subscribes is woken when a request opens, where today an agent long-polls <c>wait_for_investigation_requests</c>.
-/// <para>The source is the long poll's: the journal's <c>opened</c> events, read through the same catch-up read and the same cursor
-/// (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>), so a request is delivered once and a held request wakes nothing. The
-/// store is the queue and nothing is kept in memory. An event's data is the row <c>list_investigation_requests</c> returns for the
-/// request, passed through the same statement and <c>mcp.dataDetail</c> masking an answer of that tool gets.</para>
-/// <para>Served only where the investigation tools are served (<c>mcp.allowInvestigations</c> with a token, or an agent token) and
-/// only with <c>mcp.allowEvents</c> on. A caller that is not served the investigation tools sees no event type, and a poll for it is
-/// answered as an unknown event. The requests ride the same MCP route, behind the same token gate.</para>
+/// #9259: one event type of the MCP Events extension (<c>io.modelcontextprotocol/events</c>, beta), a newly filed
+/// investigation request, served by <c>events/list</c> and <c>events/poll</c> (poll mode only: this host is stateless).
+/// <para>The source is the long poll's <c>opened</c> journal events, through the same cursor
+/// (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>), so a request is delivered once. The store is the queue. An
+/// event's data is the <c>list_investigation_requests</c> row, under the same <c>mcp.dataDetail</c> masking.</para>
+/// <para>Served only where the investigation tools are served and with <c>mcp.allowEvents</c> on. Otherwise a poll is
+/// answered as an unknown event.</para>
 /// </summary>
 internal static class DarlingMcpInvestigationEvents
 {
@@ -171,10 +168,9 @@ internal static class DarlingMcpInvestigationEvents
     }
 
     /// <summary>
-    /// The <c>events/poll</c> answer. A null cursor starts now and returns no events. Otherwise it returns the <c>opened</c> events
-    /// journaled after the cursor, oldest first, at most <c>maxEvents</c> (100 at most), with the cursor past them. The cursor and the
-    /// read are the long poll's (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>), so the cursor moves past every event kind the
-    /// read met and only the opened ones are delivered.
+    /// The <c>events/poll</c> answer. A null cursor starts now and returns no events. Otherwise it returns the <c>opened</c>
+    /// events journaled after the cursor, oldest first, at most <c>maxEvents</c> (100 at most). The cursor moves past every
+    /// event kind the read met (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>).
     /// </summary>
     internal static async Task<JsonNode> PollAsync(
         JsonNode? parameters, OpenedReader read, RequestReader rows, ServerResolver resolveServer, Protector protect,
