@@ -262,7 +262,7 @@ public sealed class RdsDeadlockIngestor
                 return (0, 0, 0, 0, carry, nextReport);
             }
 
-            var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending, fileEndIsFinal: !moreCanArrive);
+            var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
             var entries = portion.Entries;
             csvRecordsDiscarded = portion.RecordsDiscarded;
             nextCarry = portion.Next;
