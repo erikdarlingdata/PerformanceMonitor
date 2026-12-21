@@ -26,6 +26,8 @@ public enum CollectorColumnType
     Boolean,
     /// <summary>A uuid (#10163: the Availability Group database identity). Darling stores <c>uuid</c>, DuckDB <c>UUID</c>.</summary>
     Guid,
+    /// <summary>A JSON document written as a string (#12363: the parsed statement-comment tags). Darling stores <c>jsonb</c>, DuckDB <c>JSON</c>.</summary>
+    Json,
 }
 
 /// <summary>

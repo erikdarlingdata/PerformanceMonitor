@@ -4390,6 +4390,8 @@ END $$;";
         new Migration(PgDagLinkTables.Version, "dag-link-tables", PgDagLinkTables.MigrationSql),
         /* V393 (#12361): collect.pg_plan_capture.plan_source, auto_explain or generic, one NOT NULL column with a constant default and a CHECK, no backfill. An older build never names the column, so a rollback keeps working but shows a generic row as if auto_explain captured it. */
         new Migration(PgPlanCaptureSource.Version, "pg-plan-capture-source", PgPlanCaptureSource.MigrationSql),
+        /* V394 (#12363): collect.pg_session_states.comment_tags (jsonb) and comment_maybe_cut, two nullable columns with no default and no backfill, a catalog change only, plus the rule field comment in ck_query_tag_rules_field. An older build never names the columns, so a rollback reads nothing differently. */
+        new Migration(PgSessionCommentTags.Version, "pg-session-comment-tags", PgSessionCommentTags.MigrationSql),
     };
 
     /// <summary>

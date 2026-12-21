@@ -83,4 +83,29 @@ public sealed class PgQueryCommentTests
 
         Assert.Equal("100%", pairs[0].Value);
     }
+
+    /// <summary>#12363: the stored tags read the leading and the trailing comment, the first value of a repeated key wins, and nothing else of the text is kept.</summary>
+    [Fact]
+    public void TagsJson_ReadsBothEnds_FirstValueWins_AndKeepsNoText()
+    {
+        Assert.Equal("""{"a":"1","b":"2","c":"3"}""", PgQueryComment.TagsJson("/* a:1,b:2 */ SELECT 'x' /* b='9',c='3' */ ;"));
+        Assert.Equal("""{"a":"1"}""", PgQueryComment.TagsJson("/* a='1' */ SELECT 1"));
+        Assert.Null(PgQueryComment.TagsJson("SELECT 1 /* just a remark */"));
+        Assert.Null(PgQueryComment.TagsJson(null));
+    }
+
+    /// <summary>#12363: a rule pattern is key=value (whole value, ignoring case, * wildcard) or key alone.</summary>
+    [Theory]
+    [InlineData("route=/cart", true)]
+    [InlineData("ROUTE=/CART", true)]
+    [InlineData("route=/ca*", true)]
+    [InlineData("route=/ord*", false)]
+    [InlineData("route", true)]
+    [InlineData("team", false)]
+    public void Matches_TakesKeyValueOrKeyAlone(string pattern, bool expected)
+    {
+        var tags = PgQueryComment.FromJson("""{"route":"/cart"}""");
+
+        Assert.Equal(expected, PgQueryComment.Matches(pattern, tags, out _));
+    }
 }

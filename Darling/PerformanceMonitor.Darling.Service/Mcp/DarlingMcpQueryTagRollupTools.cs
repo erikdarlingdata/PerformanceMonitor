@@ -569,14 +569,16 @@ public sealed class DarlingMcpQueryTagRollupTools
         {
             ["unit"] = "sampled active sessions (stored session samples counted per tag; not CPU time and not seconds, because the sample interval is not recorded per row)",
             ["window_edges"] = "(window_start, window_end]",
-            ["rules_note"] = "Tags come from the rules whose field has a PostgreSQL meaning: application (application_name), login (user), host (client address) and database. Rules on object, text and text_tag do not apply to PostgreSQL targets. pg_stat_statements strips comments, so statement-level totals are not tagged.",
+            ["rules_note"] = "Tags come from the rules whose field has a PostgreSQL meaning: application (application_name), login (user), host (client address) database and comment (a tag parsed from the statement comment, key=value or key alone). Rules on object, text and text_tag do not apply to PostgreSQL targets. pg_stat_statements strips comments, so statement-level totals are not tagged.",
         };
         try
         {
             var rules = (await new QueryTagRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListRulesAsync(cancellationToken))
                 .Select(r => r.ToRule()).ToList();
-            var facts = await DarlingQueryTagRollupReader.ReadPgSessionFactsAsync(
+            var (facts, commentMaybeCut) = await DarlingQueryTagRollupReader.ReadPgSessionFactsWithCutAsync(
                 postgres, pgScope.Select(x => x.ServerId).ToArray(), windowStart, windowEnd, rules, cancellationToken, McpCommandDeadlines.ReadSeconds);
+            /* The statement text of these samples reached the server's cut, so a trailing comment tag may be missing: counted, not guessed. */
+            disclosure["comment_maybe_cut"] = commentMaybeCut;
             var block = Wrap(section, "collect.pg_session_states", fleet, pgScope, names, tags, tagFilter, limit, facts,
                 facts.Count == 0 ? "empty" : "ok", facts.Count == 0 ? "No active session samples in the window." : null, null, new Dictionary<int, string>());
             return (Merge(block, disclosure), facts);

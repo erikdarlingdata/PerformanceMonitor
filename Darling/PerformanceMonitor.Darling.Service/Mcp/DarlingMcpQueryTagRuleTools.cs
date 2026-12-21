@@ -73,7 +73,7 @@ public sealed class DarlingMcpQueryTagRuleTools
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "create_query_tag_rule"), Description(
         "Creates a query tag rule: new queries whose application, login, host, database, object or query text matches the pattern get the rule's tag " +
-        "the next time the collector rebuilds the tag map (this call changes no map row). field is one of application, login, host, database, object, text, text_tag. " +
+        "the next time the collector rebuilds the tag map (this call changes no map row). field is one of application, login, host, database, object, text, text_tag, comment (a PostgreSQL server only: pattern key=value or key, read from the statement comment). " +
         "A pattern ignores case and uses * as its only wildcard (no regular expressions); application, login, host, database and object match the whole value " +
         "(an object is matched as database.schema.name, so start with *. to ignore the database), text matches anywhere in the first 4,000 characters of the query text. " +
         "text_tag reads a /* tag:NAME */ or -- tag:NAME comment in the query text and uses NAME as the tag: it takes no tag_id and no pattern (it is stored as /* tag:NAME */); every other field needs a tag_id " +
@@ -132,11 +132,11 @@ public sealed class DarlingMcpQueryTagRuleTools
         "and up to 25 samples with the matched field and value. It uses the same matcher the tag map builder runs. A disabled saved rule is tested as if it were enabled. " +
         "A draft is tested as a new rule would rank: its priority, and last among equals. Sightings are what the collectors saw in the window; keys the collectors have not yet sighted are not tested. " +
         "A sighting's last-seen stamp moves at most every 6 hours, so a window under 7 hours is widened to 7 and the answer says so. " +
-        "On a PostgreSQL server_id it tests against the stored session samples: application, login, host and database map to application_name, user, client address and database name; object, text and text_tag do not apply and answer not_applicable.")]
+        "On a PostgreSQL server_id it tests against the stored session samples: application, login, host and database map to application_name, user, client address and database name, and comment matches the parsed statement-comment tags (key=value or key); object, text and text_tag do not apply and answer not_applicable.")]
     public static Task<string> TestQueryTagRule(
         NpgsqlDataSource postgres,
         [Description("A saved rule to test (from list_query_tag_rules). Omit to test a draft built from field, pattern and tag_id.")] int? rule_id = null,
-        [Description("Draft: what the rule matches on (application, login, host, database, object, text, text_tag).")] string? field = null,
+        [Description("Draft: what the rule matches on (application, login, host, database, object, text, text_tag, comment).")] string? field = null,
         [Description("Draft: the pattern. Omit for text_tag.")] string? pattern = null,
         [Description("Draft: the tag the rule applies; omit for text_tag.")] int? tag_id = null,
         [Description("Draft: the rule priority (lower first); default 100.")] int priority = DefaultPriority,
@@ -154,7 +154,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         {
             if (!QueryTagRuleStore.TryParseField(field, out var parsed))
             {
-                return Refusal("invalid", "invalid_field", "field must be one of application, login, host, database, object, text, text_tag.");
+                return Refusal("invalid", "invalid_field", "field must be one of application, login, host, database, object, text, text_tag, comment.");
             }
 
             var stored = parsed == QueryTagRuleField.TextTag ? TextTagPattern : pattern;
@@ -362,6 +362,7 @@ public sealed class DarlingMcpQueryTagRuleTools
                     ["username"] = identity.Username,
                     ["client_addr"] = identity.ClientAddr,
                     ["database_name"] = identity.DatabaseName,
+                    ["comment_tags"] = identity.CommentTags is { Count: > 0 } tags ? JsonSerializer.SerializeToNode(tags) : null,
                     ["active_session_samples"] = count,
                     ["outcome"] = wins ? "would_tag" : "held_by_higher_rule",
                 });
@@ -433,7 +434,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             {
                 if (!QueryTagRuleStore.TryParseField(field, out var parsed))
                 {
-                    return Refusal("invalid", "invalid_field", "Give rule_id, or a draft with field one of application, login, host, database, object, text, text_tag.");
+                    return Refusal("invalid", "invalid_field", "Give rule_id, or a draft with field one of application, login, host, database, object, text, text_tag, comment.");
                 }
 
                 var stored = parsed == QueryTagRuleField.TextTag ? TextTagPattern : pattern;
@@ -466,6 +467,11 @@ public sealed class DarlingMcpQueryTagRuleTools
             if (serverId is int pgSid && MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(pgSid, ct)))
             {
                 return await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, requestedHours, clock, ct);
+            }
+
+            if (testRule.Field == QueryTagRuleField.Comment)
+            {
+                return CommentIsPostgresOnly();
             }
 
             var since = clock.GetUtcNow().AddHours(-windowHours);
@@ -611,8 +617,17 @@ public sealed class DarlingMcpQueryTagRuleTools
             return new Refused(UnknownServer(server));
         }
 
+        /* #12363: a comment rule reads a tag parsed from a PostgreSQL statement comment, so a SQL Server server never sees the field. */
+        if (field == QueryTagRuleField.Comment && serverId is int sqlServer && !MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(sqlServer, ct)))
+        {
+            return new Refused(CommentIsPostgresOnly());
+        }
+
         return null;
     }
+
+    private static string CommentIsPostgresOnly() => Refusal(
+        "invalid", "comment_postgres_only", "The comment field matches a tag parsed from a PostgreSQL statement comment, so it applies to PostgreSQL servers only. Nothing was written.");
 
     internal static string CodeOf(QueryTagRuleError error) => error switch
     {

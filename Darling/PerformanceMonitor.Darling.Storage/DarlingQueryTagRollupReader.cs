@@ -224,8 +224,18 @@ public static class DarlingQueryTagRollupReader
     /// </summary>
     public static async Task<List<QueryTagRollupFact>> ReadPgSessionFactsAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, IReadOnlyList<QueryTagRule> rules,
+        CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds) =>
+        (await ReadPgSessionFactsWithCutAsync(postgres, serverIds, startUtc, endUtc, rules, cancellationToken, readSeconds)).Facts;
+
+    /// <summary>
+    /// <see cref="ReadPgSessionFactsAsync"/> and the number of active session samples whose statement text reached
+    /// <c>track_activity_query_size</c> (#12363), where a trailing comment tag may have been cut. Those samples are counted here, never guessed at.
+    /// </summary>
+    public static async Task<(List<QueryTagRollupFact> Facts, long CommentMaybeCut)> ReadPgSessionFactsWithCutAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, IReadOnlyList<QueryTagRule> rules,
         CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
     {
+        long commentMaybeCut = 0;
         var sums = new Dictionary<(int ServerId, int? TagId), double[]>();
         await using var command = Command(postgres, QueryTagRollupSql.PgSessionSamplesSql, serverIds, startUtc, endUtc, readSeconds);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -236,7 +246,9 @@ public static class DarlingQueryTagRollupReader
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3),
-                reader.IsDBNull(4) ? null : reader.GetString(4));
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                PgQueryComment.FromJson(reader.IsDBNull(7) ? null : reader.GetString(7)));
+            commentMaybeCut += reader.GetInt64(8);
             var tag = PgQueryTagRules.Resolve(serverId, identity, rules);
             var key = (serverId, tag is long id ? (int?)id : null);
             if (!sums.TryGetValue(key, out var values))
@@ -249,7 +261,7 @@ public static class DarlingQueryTagRollupReader
             values[1] += Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture);
         }
 
-        return sums.Select(kv => new QueryTagRollupFact(kv.Key.ServerId, kv.Key.TagId, kv.Value)).ToList();
+        return (sums.Select(kv => new QueryTagRollupFact(kv.Key.ServerId, kv.Key.TagId, kv.Value)).ToList(), commentMaybeCut);
     }
 
     public static async Task<List<QueryTagNode>> ReadTagsAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)

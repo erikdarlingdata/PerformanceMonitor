@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -346,7 +347,7 @@ public class PgSessionStatesCollectorDefinitionTests
             "state_duration_ms", "xact_duration_ms", "query_duration_ms", "backend_duration_ms",
             "xmin_age", "xid_age", "horizon_age", "is_idle_in_transaction", "is_horizon_holder",
             "state_is_redacted", "total_sessions", "active_sessions", "idle_in_transaction_sessions",
-            "reportable_sessions",
+            "reportable_sessions", "comment_tags", "comment_maybe_cut",
         };
 
         Assert.Equal(expected, PgSessionStatesCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray());
@@ -613,5 +614,77 @@ public class PgSessionStatesCollectorDefinitionTests
         Assert.NotNull(message);
         Assert.Contains("idle in transaction", message, StringComparison.Ordinal);
         Assert.DoesNotContain("the data this read is served from", message, StringComparison.Ordinal);
+    }
+
+    private static object[] CommentRow(object queryText, object maybeCut) => new object[]
+    {
+        1L, 7, "appdb", "app_user", "checkout-worker", "10.0.0.7", "client backend", "active", DBNull.Value, DBNull.Value,
+        "SELECT", 5L, 10L, 10L, 10L, 10L, -1L, -1L, -1L, false, false, false, 3, 1, 0, 1,
+        queryText, maybeCut,
+    };
+
+    /// <summary>
+    /// #12363: the statement text is read only to parse the tags an application writes into its comment. A leading comment (marginalia) and a
+    /// trailing one (sqlcommenter appends at the end) both give tags, a statement with no comment gives null, and no part of the text reaches the
+    /// stored row: only the parsed pairs and the cut flag do.
+    /// </summary>
+    [Fact]
+    public async Task StatementCommentTags_AreParsedFromBothEnds_AndTheTextIsNeverKept()
+    {
+        var reader = new FakeCollectorDataReader(
+            CommentRow("/* app:billing */ SELECT * FROM invoices WHERE secret = 'hunter2'", false),
+            CommentRow("SELECT 1 /*controller='orders',route='%2Fcart'*/;", false),
+            CommentRow("/* app:web */ SELECT 1 /* action='show' */", false),
+            CommentRow("SELECT 1", false),
+            CommentRow(DBNull.Value, DBNull.Value));
+
+        var rows = await PgSessionStatesCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
+
+        Assert.Equal("""{"app":"billing"}""", rows[0].CommentTags);
+        Assert.Equal("""{"controller":"orders","route":"/cart"}""", rows[1].CommentTags);
+        Assert.Equal("""{"app":"web","action":"show"}""", rows[2].CommentTags);
+        Assert.Null(rows[3].CommentTags);
+        Assert.Null(rows[4].CommentTags);
+        Assert.Null(rows[4].CommentMaybeCut);
+        Assert.False(rows[0].CommentMaybeCut);
+        foreach (var row in rows)
+        {
+            Assert.DoesNotContain("hunter2", row.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("SELECT", row.CommentTags ?? string.Empty, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// #12363: pg_stat_activity.query is cut at track_activity_query_size, so a trailing comment on a long statement can be lost. The row carries
+    /// the flag instead of a guess, and the keys and values it does store are bounded (16 keys, 128 characters each).
+    /// </summary>
+    [Fact]
+    public async Task ACutStatementIsFlagged_AndTheStoredTagsAreBounded()
+    {
+        var many = "/* " + string.Join(",", Enumerable.Range(0, 20).Select(i => $"k{i}='{new string('v', 300)}'")) + " */ SELECT 1";
+        var reader = new FakeCollectorDataReader(CommentRow("SELECT " + new string('x', 1000), true), CommentRow(many, false));
+
+        var rows = await PgSessionStatesCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
+
+        Assert.True(rows[0].CommentMaybeCut);
+        Assert.Null(rows[0].CommentTags);
+        var stored = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(rows[1].CommentTags!)!;
+        Assert.Equal(16, stored.Count);
+        Assert.All(stored, kv => Assert.True(kv.Key.Length <= 128 && kv.Value.Length == 128));
+    }
+
+    /// <summary>#12363: the new columns are the last two payload values, a jsonb document and the flag, written in column order.</summary>
+    [Fact]
+    public void TheCommentColumnsAreJsonAndBoolean_AndWrittenLast()
+    {
+        var columns = PgSessionStatesCollector.Instance.PayloadColumns;
+        Assert.Equal(CollectorColumnType.Json, columns[^2].Type);
+        Assert.Equal(CollectorColumnType.Boolean, columns[^1].Type);
+
+        var writer = new RecordingCollectorRowWriter();
+        PgSessionStatesCollector.Instance.WritePayload(SampleRow() with { CommentTags = """{"app":"x"}""", CommentMaybeCut = true }, writer, MakeContext());
+
+        Assert.Equal("""{"app":"x"}""", writer.Values[^2]);
+        Assert.Equal(true, writer.Values[^1]);
     }
 }

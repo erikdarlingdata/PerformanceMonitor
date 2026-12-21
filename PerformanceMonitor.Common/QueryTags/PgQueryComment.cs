@@ -52,11 +52,18 @@ public static class PgQueryComment
             return pairs;
         }
 
-        var body = text.AsSpan(open + 2, close - open - 2);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var part in SplitOutsideQuotes(body.ToString()))
+        return ParseBody(text.Substring(open + 2, close - open - 2), new List<KeyValuePair<string, string>>(), new HashSet<string>(StringComparer.Ordinal), MaxPairs);
+    }
+
+    /// <summary>
+    /// The pairs of a comment body, appended to <paramref name="pairs"/> up to <paramref name="cap"/> pairs in all. A key already in
+    /// <paramref name="seen"/> is skipped, so the first value of a repeated key wins across blocks.
+    /// </summary>
+    private static List<KeyValuePair<string, string>> ParseBody(string body, List<KeyValuePair<string, string>> pairs, HashSet<string> seen, int cap)
+    {
+        foreach (var part in SplitOutsideQuotes(body))
         {
-            if (pairs.Count >= MaxPairs)
+            if (pairs.Count >= cap)
             {
                 break;
             }
@@ -89,6 +96,107 @@ public static class PgQueryComment
         }
 
         return pairs;
+    }
+
+    /// <summary>The most keys the session samples store for one statement.</summary>
+    public const int StoredMaxPairs = 16;
+
+    /// <summary>The longest key or value the session samples store, in characters.</summary>
+    public const int StoredMaxLength = 128;
+
+    /// <summary>
+    /// The tags the session samples store for one statement (#12363), as a JSON object <c>{"key":"value",...}</c>, or null when the statement
+    /// carries none. A leading comment (marginalia) and a trailing one (sqlcommenter appends at the end) are both read, the leading one first,
+    /// and the first value of a repeated key wins. At most <see cref="StoredMaxPairs"/> keys, each key and value cut to
+    /// <see cref="StoredMaxLength"/> characters. Only the parsed pairs leave this method: the statement text is never kept.
+    /// </summary>
+    public static string? TagsJson(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return null;
+        }
+
+        var pairs = new List<KeyValuePair<string, string>>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var open = text.IndexOf("/*", StringComparison.Ordinal);
+        var firstClose = open < 0 ? -1 : text.IndexOf("*/", open + 2, StringComparison.Ordinal);
+        if (firstClose >= 0)
+        {
+            ParseBody(text.Substring(open + 2, firstClose - open - 2), pairs, seen, StoredMaxPairs);
+        }
+
+        var trimmed = text.TrimEnd(' ', '\t', '\r', '\n', ';');
+        if (trimmed.EndsWith("*/", StringComparison.Ordinal))
+        {
+            var lastClose = trimmed.Length - 2;
+            var lastOpen = lastClose > 0 ? trimmed.LastIndexOf("/*", lastClose - 1, StringComparison.Ordinal) : -1;
+            if (lastOpen >= 0 && lastOpen != open)
+            {
+                ParseBody(trimmed.Substring(lastOpen + 2, lastClose - lastOpen - 2), pairs, seen, StoredMaxPairs);
+            }
+        }
+
+        if (pairs.Count == 0)
+        {
+            return null;
+        }
+
+        var bounded = new Dictionary<string, string>(pairs.Count, StringComparer.Ordinal);
+        foreach (var pair in pairs)
+        {
+            bounded[Cut(pair.Key)] = Cut(pair.Value);
+        }
+
+        return System.Text.Json.JsonSerializer.Serialize(bounded);
+    }
+
+    private static string Cut(string value) => value.Length > StoredMaxLength ? value[..StoredMaxLength] : value;
+
+    /// <summary>
+    /// Whether a tag rule pattern matches a session's stored tags: <c>key=value</c> matches a tag whose key equals <c>key</c> and whose value matches
+    /// <c>value</c> as a whole, ignoring case and with <c>*</c> as the wildcard, and a bare <c>key</c> matches any session that has the tag.
+    /// </summary>
+    public static bool Matches(string? pattern, IReadOnlyDictionary<string, string>? tags, out string? matched)
+    {
+        matched = null;
+        if (string.IsNullOrWhiteSpace(pattern) || tags is null || tags.Count == 0)
+        {
+            return false;
+        }
+
+        var eq = pattern.IndexOf('=', StringComparison.Ordinal);
+        var key = (eq < 0 ? pattern : pattern[..eq]).Trim().ToLowerInvariant();
+        if (!tags.TryGetValue(key, out var value))
+        {
+            return false;
+        }
+
+        if (eq < 0 || QueryTagPattern.MatchesWhole(pattern[(eq + 1)..].Trim(), value))
+        {
+            matched = key + "=" + value;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>The stored tags of <paramref name="json"/> (the <see cref="TagsJson"/> shape), or null when it is null or not that shape.</summary>
+    public static IReadOnlyDictionary<string, string>? FromJson(string? json)
+    {
+        if (string.IsNullOrEmpty(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The value of <paramref name="key"/> (case-insensitive) in <paramref name="text"/>'s first comment, or null.</summary>

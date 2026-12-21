@@ -27,6 +27,8 @@ public enum QueryTagRuleField
 #pragma warning restore CA1720
     Text = 5,
     TextTag = 6,
+    /// <summary>A tag a PostgreSQL application wrote into a statement comment (#12363): pattern <c>key=value</c> or <c>key</c> alone. PostgreSQL targets only.</summary>
+    Comment = 7,
 }
 
 /// <summary>

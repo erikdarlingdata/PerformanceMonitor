@@ -127,10 +127,11 @@ public sealed class QueryTagRuleStore
         QueryTagRuleField.Object => "object",
         QueryTagRuleField.Text => "text",
         QueryTagRuleField.TextTag => "text_tag",
+        QueryTagRuleField.Comment => "comment",
         _ => throw new ArgumentOutOfRangeException(nameof(field)),
     };
 
-    /// <summary>The field a stored (or tool-supplied) name means; false for a name that is none of the seven.</summary>
+    /// <summary>The field a stored (or tool-supplied) name means; false for a name that is none of the eight.</summary>
     public static bool TryParseField(string? name, out QueryTagRuleField field)
     {
         switch ((name ?? string.Empty).Trim().ToLowerInvariant())
@@ -142,6 +143,7 @@ public sealed class QueryTagRuleStore
             case "object": field = QueryTagRuleField.Object; return true;
             case "text": field = QueryTagRuleField.Text; return true;
             case "text_tag": field = QueryTagRuleField.TextTag; return true;
+            case "comment": field = QueryTagRuleField.Comment; return true;
             default: field = default; return false;
         }
     }
@@ -348,7 +350,8 @@ public sealed class QueryTagRuleStore
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3),
-                reader.IsDBNull(4) ? null : reader.GetString(4)), reader.GetInt64(5)));
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                PgQueryComment.FromJson(reader.IsDBNull(7) ? null : reader.GetString(7))), reader.GetInt64(5)));
         }
 
         return rows;

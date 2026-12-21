@@ -642,6 +642,7 @@ public sealed partial class DarlingCollectorRunner
            CopyCommandFor derives its column list from, so the two cannot disagree. */
         var diversionPlan = PayloadDimensions.DiversionPlanFor(definition);
         var dimensions = new PayloadDimensionBatch();
+        writer.UseJsonColumns(definition);
         if (diversionPlan.Count > 0)
         {
             writer.UseDimensions(diversionPlan, dimensions);
