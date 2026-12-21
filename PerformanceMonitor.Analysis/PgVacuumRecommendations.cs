@@ -86,7 +86,7 @@ public static class PgVacuumRecommendations
 
     /// <summary>#12485: the basis sentence when no table meets the bar for table advice (<see cref="MinBehindSamples"/> samples over the trigger, <see cref="MinLiveTuples"/> live rows). The log is read for those tables only, so an empty list says nothing about the log.</summary>
     public static readonly string NoBehindTablesNote = string.Create(CultureInfo.InvariantCulture,
-        $"No table was over its dead-tuple trigger in {MinBehindSamples} or more samples with {MinLiveTuples:N0} or more live rows, the bar for table advice, so no vacuum log runs were read for advice");
+        $"No table was over its dead-tuple trigger in {MinBehindSamples} or more samples with {MinLiveTuples:N0} or more live rows at the newest sample, the bar for table advice, so no vacuum log runs were read for the trigger advice");
 
     /// <summary>The server settings the advice names (worker count, cost limit) are read from the newest stored snapshot, also on a read of an earlier window (<c>as_of</c>).</summary>
     public const string ConfigNote = "The server settings named here are the current ones, not the ones in force at the time of the window";
