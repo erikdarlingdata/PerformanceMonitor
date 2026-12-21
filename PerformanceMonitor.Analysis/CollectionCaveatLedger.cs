@@ -17,98 +17,70 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// One analysis pass's collection outcome as the ledger remembers it: when the pass ran, what it could not
-/// read, and the family total the count is stated against (#3691, lane 45). <see cref="Failures"/> is empty
-/// on a clean pass, which is a RECORDED pass and not an absent one — the only thing that can say a family
-/// recovered.
+/// One analysis pass's collection outcome as the ledger remembers it: when the pass ran, what it could not read, and the
+/// family total the count is stated against (#3691). <see cref="Failures"/> is empty on a clean pass, which is a recorded
+/// pass and the only thing that can say a family recovered.
 ///
-/// <para>Deliberately not <see cref="CollectionCaveatState"/>, which is the per-READ value a facts call
-/// returns to its own caller. This one is dated, because a remembered pass is only readable beside the
-/// instant it ran, and it is the ledger's unit rather than a return value.</para>
+/// <para>Not <see cref="CollectionCaveatState"/>, the per-read value a facts call returns. This one is dated, because a
+/// remembered pass is only readable beside the instant it ran.</para>
 /// </summary>
 /// <param name="AnalysisTimeUtc">When the pass that produced this snapshot ran.</param>
-/// <param name="Failures">The failed family reads, one entry per failed read; empty on a clean pass.</param>
-/// <param name="FamiliesTotal">How many families the pass's collector runs — the denominator.</param>
+/// <param name="Failures">The failed family reads, one entry per failed read. Empty on a clean pass.</param>
+/// <param name="FamiliesTotal">How many families the pass's collector runs, the denominator.</param>
 public sealed record CollectionCaveatSnapshot(
     DateTime AnalysisTimeUtc,
     IReadOnlyList<CollectionFailure> Failures,
     int FamiliesTotal);
 
 /// <summary>
-/// What the last analysis passes could NOT read, remembered per server for the whole process (#3691, lane 45)
-/// — the surface a SCHEDULED pass's collection caveats reach, which until this class was one Warning line in
-/// the service log and nowhere an operator or an agent could read.
+/// What the last analysis passes could not read, remembered per server for the whole process (#3691). It is how a
+/// scheduled pass's collection caveats reach an operator or agent.
 ///
-/// <para><b>The gap this closes.</b> A pass records its failed family reads on the context, and the service
-/// copies them onto <c>LastCollectionFailures</c> / <c>LastCollectionFamilyCount</c> so the MCP tools that
-/// render off that pass can carry <c>collection_caveats</c>. That works for an MCP-triggered pass, because
-/// the tool and the pass share the injected service instance. It does NOT work for a scheduled sweep: the
-/// worker builds a FRESH analysis service per pass, so the singleton the tools were handed remembers only
-/// the passes the tools themselves started. On a fleet whose passes are all scheduled — which is every
-/// production install — those properties are permanently empty, and the fact that eleven of twenty families
-/// timed out at 03:00 lived in a log line and died there. This ledger is process-wide and static for exactly
-/// that reason: it is the one place both the per-pass service instances and the static tool methods can
-/// reach without threading a dependency through a worker that constructs its analysis service per server per
-/// pass.</para>
+/// <para>A pass records its failed family reads on the context, and the service copies them onto
+/// <c>LastCollectionFailures</c> / <c>LastCollectionFamilyCount</c> for the MCP tools. That works for an MCP-triggered pass
+/// because the tool and the pass share the injected service. A scheduled sweep builds a fresh analysis service per pass, so
+/// those properties stay empty. The ledger is process-wide and static so both the per-pass instances and the static tool
+/// methods reach it without threading a dependency through the worker.</para>
 ///
-/// <para><b>A static well-known instance, the <c>AlertReadFailureCounter.Shared</c> shape.</b> Same problem,
-/// same answer, deliberately: the value is process-global by nature, the readers are static MCP tool methods
-/// in a DI container built separately from the one the pass runs in, and the write side names
-/// <see cref="Shared"/> explicitly at its two call sites — so a test constructs its own ledger and cannot
-/// pollute the process one, which a <c>public static class</c> would have made impossible.</para>
+/// <para>A static instance (<see cref="Shared"/>, the <c>AlertReadFailureCounter.Shared</c> shape) rather than a static
+/// class, so a test constructs its own ledger and cannot pollute the process one.</para>
 ///
-/// <para><b>Bounded, and not persisted.</b> A ring of the last <see cref="MaxPassesPerServer"/> passes per
-/// server: enough to say "failed on six of the last six passes" — the difference between one timeout and a
-/// family that has been dark all night — and small enough that a fleet of fifty servers holds fifty short
-/// arrays. Nothing here is written to a store. That is a design choice, not a shortcut: this is the
-/// ANALYSIS pass's own reads of the store, so persisting it would mean writing to the store the pass just
-/// failed to read, and the honest report of a process-memory fact is the stamp that dates it. Every payload
-/// this class builds therefore carries <see cref="StartedUtc"/> and says outright that a restart forgets —
-/// the <c>alert_read_health.counting_since</c> discipline, which exists because a zero with no stamp beside
-/// it reads as reassurance.</para>
+/// <para>Bounded and not persisted: a ring of the last <see cref="MaxPassesPerServer"/> passes per server, enough to say
+/// "failed on six of the last six". This is the analysis pass's own read of the store, so persisting it would write to the
+/// store the pass just failed to read. Every payload carries <see cref="StartedUtc"/> and says a restart forgets, because a
+/// zero with no stamp reads as reassurance (the <c>alert_read_health.counting_since</c> discipline).</para>
 ///
-/// <para><b>Every pass is recorded, including a clean one.</b> A clean pass is the evidence that a family
-/// RECOVERED; recording only failures would leave the last failure looking current forever, which is
-/// <c>last_error</c>'s #3010 defect rebuilt one layer up.</para>
+/// <para>Every pass is recorded, including a clean one. A clean pass is the evidence that a family recovered. Recording only
+/// failures would leave the last failure looking current forever (#3010).</para>
 ///
-/// <para><b>Thread-safety.</b> Passes for different servers run concurrently, and the MCP tools read while
-/// they run. The per-server map is a <see cref="ConcurrentDictionary{TKey,TValue}"/> of ring holders so a
-/// record never replaces an entry, and each ring is mutated and copied under its OWN lock — per server
-/// rather than one global lock, because the contended case is fifty servers' passes landing together and
-/// none of them touches another's ring. Readers copy under the same lock and compute outside it, so a
-/// reader can never see a half-written ring and a slow serializer cannot hold a pass up.</para>
+/// <para>Thread-safety: passes for different servers run concurrently while MCP tools read. The per-server map is a
+/// <see cref="ConcurrentDictionary{TKey,TValue}"/> of ring holders, and each ring is mutated and copied under its own lock
+/// (one global lock would contend across servers). Readers copy under the lock and compute outside it.</para>
 /// </summary>
 public sealed class CollectionCaveatLedger
 {
     /// <summary>
-    /// The process's ledger — the one every analysis pass writes and the <c>get_collection_health</c> tools
-    /// on both SKUs read. See the class remarks for why this is a static instance rather than a container
-    /// registration or a static class.
+    /// The process's ledger, written by every analysis pass and read by the <c>get_collection_health</c> tools on both SKUs.
+    /// See the class remarks for why it is a static instance.
     /// </summary>
     public static CollectionCaveatLedger Shared { get; } = new CollectionCaveatLedger();
 
     /// <summary>
-    /// How many passes per server the ring holds. Twenty-four is chosen against the SHAPE of the question
-    /// the tool asks — "is this family always failing, or did it fail once?" — and the cadence that answers
-    /// it: the scheduled analysis sweep runs on the order of an hour, so twenty-four passes is about a day
-    /// of them, long enough that a nightly maintenance window's timeouts are still visible in the morning
-    /// and short enough that a week-old episode cannot be read as current. It is not a measured bar and
-    /// claims no lineage; nothing about it is a threshold anything fires on.
+    /// How many passes per server the ring holds. The scheduled sweep runs about hourly, so 24 is about a day: long enough that
+    /// a nightly maintenance window's timeouts are still visible in the morning, short enough that a week-old episode is not read
+    /// as current. Nothing fires on it.
     /// </summary>
     public const int MaxPassesPerServer = 24;
 
     /// <summary>
-    /// When this ledger began remembering — the stamp every payload it builds carries, because these are
-    /// in-memory counts and a restart takes them to nothing. An empty ledger means "no pass since this
-    /// stamp", never "no pass failed".
+    /// When this ledger began remembering. Every payload carries it because these in-memory counts reset on restart. An empty
+    /// ledger means "no pass since this stamp", never "no pass failed".
     /// </summary>
     public DateTime StartedUtc { get; } = DateTime.UtcNow;
 
     /// <summary>
-    /// One server's ring. A fixed array plus a write cursor rather than a queue, so recording a pass
-    /// allocates nothing and the oldest pass falls off by being overwritten. <c>_count</c> saturates at the
-    /// array length, which is what lets a reader state a denominator honestly on a ledger that has seen
-    /// fewer than <see cref="MaxPassesPerServer"/> passes ("2 of 2", not "2 of 24").
+    /// One server's ring: a fixed array plus a write cursor, so recording allocates nothing and the oldest pass is overwritten.
+    /// <c>_count</c> saturates at the array length so a reader can state a true denominator ("2 of 2", not "2 of 24").
     /// </summary>
     private sealed class Ring
     {
@@ -145,19 +117,15 @@ public sealed class CollectionCaveatLedger
     private readonly ConcurrentDictionary<int, Ring> _byServer = new ConcurrentDictionary<int, Ring>();
 
     /// <summary>
-    /// Records one analysis pass's collection outcome. Called from the analysis pass beside the assignment
-    /// onto the service's own <c>LastCollectionFailures</c>, on EVERY pass — a clean pass carries an empty
-    /// <paramref name="failures"/> and is still recorded, because that is the only thing that can say a
-    /// family recovered.
-    ///
-    /// <para>The failures are COPIED. The list handed in is the live context's, which the pass may still be
-    /// appending to on a path that continues after this call, and a ledger holding a reference would let a
-    /// later failure appear inside an already-recorded pass.</para>
+    /// Records one analysis pass's collection outcome, on every pass. A clean pass carries an empty
+    /// <paramref name="failures"/> and is still recorded, because it is the only thing that can say a family recovered.
+    /// The failures are copied: the list passed in is the live context's, and a held reference would let a later failure
+    /// appear inside an already-recorded pass.
     /// </summary>
     /// <param name="serverId">The server the pass ran for.</param>
-    /// <param name="serverName">Its display name, held so a reader has something to name without a store read.</param>
+    /// <param name="serverName">Its display name, so a reader has something to name without a store read.</param>
     /// <param name="analysisTimeUtc">When the pass ran.</param>
-    /// <param name="failures">The failed family reads; empty on a clean pass.</param>
+    /// <param name="failures">The failed family reads. Empty on a clean pass.</param>
     /// <param name="familiesTotal">How many families the collector runs.</param>
     public void Record(
         int serverId,
@@ -203,9 +171,8 @@ public sealed class CollectionCaveatLedger
 
     /// <summary>
     /// How many of the last <paramref name="lastN"/> passes for this server carried a failure for
-    /// <paramref name="family"/> — the persistence figure, so the tool can say "failed on 6 of the last 6
-    /// passes" instead of leaving a caller to read one entry as one event. A family whose two reads both
-    /// failed in one pass counts ONCE: the unit is the pass, not the read.
+    /// <paramref name="family"/>, so the tool can say "failed on 6 of the last 6 passes". A family whose two reads both failed
+    /// in one pass counts once: the unit is the pass.
     /// </summary>
     public int RecentPassCount(int serverId, string family, int lastN)
     {
@@ -231,9 +198,8 @@ public sealed class CollectionCaveatLedger
     }
 
     /// <summary>
-    /// The one-sentence contract that travels with every block this class builds: what layer it describes,
-    /// what a family named in it means for the findings, and that it is process memory with a start stamp
-    /// rather than a store read.
+    /// The one-sentence contract that travels with every block this class builds: the layer it describes, what a family named
+    /// in it means for the findings, and that it is process memory with a start stamp rather than a store read.
     /// </summary>
     public string Note() =>
         "The analysis pass's own reads of the collectors' tables: a DIFFERENT layer from the collector rows above, which say whether the data was written. A family here means verdicts about it are absent from analyze_server for that pass, whatever the collector's own row says. Process memory since "
@@ -241,21 +207,16 @@ public sealed class CollectionCaveatLedger
         + "; a service restart forgets, so an absent block is never evidence that every pass was clean.";
 
     /// <summary>
-    /// The <c>analysis_caveats</c> block for a server, or null when nothing is owed — no pass remembered,
-    /// or every remembered pass clean.
+    /// The <c>analysis_caveats</c> block for a server, or null when nothing is owed (no pass remembered, or every remembered
+    /// pass clean).
     ///
-    /// <para><b>Why a clean LATEST pass can still owe a block.</b> The recovery reading is the whole reason
-    /// clean passes are recorded: a family that failed on the last five passes and read fine on this one is
-    /// news, and a block that vanished the instant it recovered would leave a caller unable to tell a
-    /// recovery from a family that never failed. So the block describes the latest pass — <c>analysis_time</c>,
-    /// <c>families_failed</c> and <c>families_total</c> are ITS figures, and <c>families_failed</c> is 0 when
-    /// it was clean — while <c>entries</c> come from the newest pass that actually failed, dated separately by
-    /// <c>entries_from</c> and flagged by <c>recovered</c>. Two stamps on one block is the cost of not lying
-    /// in either direction; one stamp would have to either misdate the entries or hide the recovery.</para>
+    /// <para>A clean latest pass can still owe a block, because a family that failed on the last five passes and read fine on
+    /// this one is a recovery the caller must be able to tell from a family that never failed. The block describes the latest
+    /// pass (<c>analysis_time</c>, <c>families_failed</c> and <c>families_total</c> are its figures, and
+    /// <c>families_failed</c> is 0 when it was clean) while <c>entries</c> come from the newest pass that failed, dated by
+    /// <c>entries_from</c> and flagged by <c>recovered</c>.</para>
     ///
-    /// <para><c>failed_in_last_passes</c> is the persistence figure per family, stated as "n of m" against
-    /// the passes this ledger actually holds — never against 24, which would read as a window it may not
-    /// have reached yet.</para>
+    /// <para><c>failed_in_last_passes</c> is stated as "n of m" against the passes the ledger holds, never against 24.</para>
     /// </summary>
     public object? ToPayload(int serverId)
     {
@@ -300,12 +261,10 @@ public sealed class CollectionCaveatLedger
     }
 
     /// <summary>
-    /// Adds <c>analysis_caveats</c> to a payload object ONLY when a block is owed. With nothing owed the very
-    /// same <paramref name="payload"/> reference is returned, so the caller's serializer call is the one it
-    /// always made and a payload on a clean ledger cannot move a byte — the
-    /// <see cref="CollectionCaveats.Attach"/> contract, and it is load-bearing here for the same reason:
-    /// <c>McpHelpers.JsonOptions</c> WRITES nulls, so a literal <c>analysis_caveats = …</c> property would put
-    /// a null key on every clean server's <c>get_collection_health</c> for a caveat that was not owed.
+    /// Adds <c>analysis_caveats</c> to a payload object only when a block is owed. With nothing owed the same
+    /// <paramref name="payload"/> reference is returned, so a payload on a clean ledger cannot move a byte (the
+    /// <see cref="CollectionCaveats.Attach"/> contract). <c>McpHelpers.JsonOptions</c> writes nulls, so a literal
+    /// <c>analysis_caveats = …</c> property would put a null key on every clean server's <c>get_collection_health</c>.
     /// </summary>
     public object Attach(object payload, int serverId, JsonSerializerOptions options)
     {

@@ -14,10 +14,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #11246: where the time of one analysis pass went, by phase, in the order the phases ran. An <c>analyze_server</c> call was slow
-/// in the field and the log timed only the fact pass, so the slow phase could not be named. A phase is timed from
-/// the end of the previous one (<see cref="Mark"/>), so the phases add up to the pass and nothing falls between them. The same
-/// class serves Lite and Darling, whose services run the same pipeline.
+/// #11246: where one analysis pass spent its time, by phase. Each phase is timed from the end of the previous one
+/// (<see cref="Mark"/>), so the phases add up to the pass. Lite and Darling share it.
 /// </summary>
 public sealed class AnalysisPhaseSplit
 {
@@ -28,9 +26,8 @@ public sealed class AnalysisPhaseSplit
     public AnalysisPhaseSplit() => _last = _started;
 
     /// <summary>
-    /// Starts the clock again from now, so the next phase is timed from here. An <c>analyze_server</c> call makes its second split before the
-    /// pass runs, so the <c>finally</c> that logs the call has one on every way out, and calls this when the pass returns. Without it the
-    /// first phase after the pass holds the pass too, and <see cref="DescribeCall"/> counts that time twice (#11246).
+    /// Restarts the clock so the next phase is timed from here. Without it the first phase after the pass also holds
+    /// the pass, and <see cref="DescribeCall"/> counts that time twice (#11246).
     /// </summary>
     public void Restart() => _last = _started = Stopwatch.GetTimestamp();
 
@@ -68,9 +65,8 @@ public sealed class AnalysisPhaseSplit
     }
 
     /// <summary>
-    /// The one Information line for an on-demand <c>analyze_server</c> call: the call's total, the pass's phases, the call's own
-    /// phases after the pass (the remediation state read and the reply build, timed from the pass's return) and "other", the part of the total no phase holds. The
-    /// pass has no phases to show when it stopped before its findings (no history, an empty window), and the line says so rather than omit it.
+    /// The one Information line for an <c>analyze_server</c> call: the total, the pass's phases, the call's own phases
+    /// after the pass, and "other" (time no phase holds). A pass that stopped before its findings shows no phases and says so.
     /// </summary>
     public static string DescribeCall(string call, TimeSpan total, AnalysisPhaseSplit? pass, AnalysisPhaseSplit tail)
     {

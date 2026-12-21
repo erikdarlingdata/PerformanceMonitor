@@ -11,14 +11,13 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Merges blocked-process-report (BPR) and DMV-snapshot pair-rows into one list for reconstruction. Shared by the
-/// Dashboard and Lite block-chain paths (both feed the same source-agnostic <see cref="BlockingChainReconstructor"/>).
+/// Merges blocked-process-report (BPR) and DMV-snapshot pair-rows into one list for reconstruction, for the Dashboard and
+/// Lite block-chain paths.
 ///
-/// Both sources are kept. Reconstruction is scoped per scan (#6931), and a BPR row and a DMV row never share a scan
-/// (DMV synthesizes a negative monitor_loop, BPR loops are never negative), so an equivalent edge in the other source
-/// is not a double count. Dropping it would split a real chain: a BPR that reports only B blocks C (B's own wait on A
-/// was under the report threshold) plus a DMV snapshot of A blocks B and B blocks C would lose B to C from the
-/// snapshot, and A to B to C would never be rebuilt.
+/// Both sources are kept. Reconstruction is scoped per scan (#6931), and a BPR row and a DMV row never share a scan (DMV
+/// synthesizes a negative monitor_loop), so an equivalent edge in the other source is not a double count. Dropping it
+/// would split a real chain: a BPR with only B blocks C plus a DMV snapshot of A blocks B and B blocks C would lose B to C,
+/// and A to B to C would never be rebuilt.
 /// </summary>
 internal static class BlockingPairRowMerge
 {

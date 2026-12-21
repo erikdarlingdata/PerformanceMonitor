@@ -14,19 +14,16 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The measured-cost floors a finding must clear to PAGE (#7084). A finding under its floor is still a finding: it is
-/// persisted, shown on every read surface and recorded as before. It just does not go to a paging channel.
+/// The measured-cost floors a finding must clear to PAGE (#7084). A finding under its floor is still persisted and shown
+/// on every read surface. It just does not go to a paging channel.
 ///
-/// <para>Three families paged on a statistical move alone, with no check that the move cost anything: a write-latency
-/// anomaly over a baseline built from the slot's own routine (178 pages in 14 days on three stores), a plan-regression
-/// chain at 5 to 25 percent CPU, and a PostgreSQL wait-mix change whose top wait was 0.2 to 0.6 ms (18 pages, none
-/// real). Each floor reads a number the analysis already held for the window.</para>
+/// <para>Three families paged on a statistical move alone, with no check that it cost anything. Each floor reads a number
+/// the analysis already held for the window.</para>
 ///
 /// <list type="bullet">
 ///   <item><description><b>Write latency.</b> <c>ANOMALY_WRITE_LATENCY</c> pages only when the window's average write
-///   latency (<c>avg_latency_ms</c> on the root fact) is at or over <see cref="WriteLatencyAvgFloorMs"/>. That is the
-///   engine's own write-latency bar (<see cref="AnomalyThresholds.WriteLatencyFloorMs"/>), which until now was applied to
-///   the window PEAK only, so a window whose mean sat at 12 ms behind one 40 ms sample cleared it.</description></item>
+///   latency (<c>avg_latency_ms</c> on the root fact) is at or over <see cref="WriteLatencyAvgFloorMs"/>, the engine's own
+///   write bar (<see cref="AnomalyThresholds.WriteLatencyFloorMs"/>), applied to the window peak only.</description></item>
 ///   <item><description><b>Plan-regression chain.</b> A story with <c>PLAN_REGRESSION</c> on its path pages only when the
 ///   server's average CPU in the window (<c>CPU_SQL_PERCENT</c>'s <c>avg_total_cpu</c>) is at or over
 ///   <see cref="PlanRegressionCpuFloorPercent"/>, or when the PLAN_REGRESSION fact reports queries whose timeouts
@@ -65,9 +62,8 @@ public static class FindingPageFloor
     private const string WriteLatencyKey = "ANOMALY_WRITE_LATENCY";
 
     /// <summary>
-    /// The window figures a chain's page floor needs, read off the pass's facts while they are in hand (a fact that scored 0,
-    /// like a 15 percent CPU, is not in the story's working set). Null when the path holds no PLAN_REGRESSION: no other floor
-    /// reads this. Called by the inference engine once per story.
+    /// The window figures a chain's page floor needs, read off the pass's facts (a fact that scored 0, like a 15 percent
+    /// CPU, is not in the story's working set). Null when the path holds no PLAN_REGRESSION. Called once per story.
     /// </summary>
     public static Dictionary<string, double>? Evidence(IReadOnlyList<string> path, IEnumerable<Fact> facts)
     {
