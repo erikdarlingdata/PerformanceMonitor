@@ -9,14 +9,11 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP endpoint's live TLS-certificate facts (#5288): published by <see cref="DarlingMcpHostService"/> when
-/// it loads the certificate for its LAN listener (<c>mcp.network.tls</c>) and observed by the worker's alert
-/// sweep, which raises the "MCP TLS Certificate Expiring" self-alert from it. The twin of
-/// <see cref="WebTlsCertificateState"/>; every member lives on <see cref="ListenerTlsCertificateState"/>.
-///
-/// <para>A separate singleton rather than one shared state, so each listener publishes and clears only its
-/// own certificate and a web restart can never clear or resolve an MCP alert (or the other way round). A
-/// certificate that both listeners serve is published to both states, and the two alerts are independent.</para>
+/// The MCP endpoint's live TLS-certificate facts (#5288): published by <see cref="DarlingMcpHostService"/> when it loads
+/// the certificate for its LAN listener (<c>mcp.network.tls</c>) and observed by the worker's alert sweep for the "MCP TLS
+/// Certificate Expiring" self-alert. The twin of <see cref="WebTlsCertificateState"/>, with every member on
+/// <see cref="ListenerTlsCertificateState"/>. It is a separate singleton so a web restart can never clear or resolve an
+/// MCP alert, and the reverse.
 /// </summary>
 public sealed class McpTlsCertificateState : ListenerTlsCertificateState
 {

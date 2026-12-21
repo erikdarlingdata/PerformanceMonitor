@@ -16,15 +16,13 @@ using Microsoft.AspNetCore.Http;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #11848: the spans of one <c>/api/read/*</c> request, written to the browser as a <c>Server-Timing</c> header so the
-/// network panel (and the page's own timing code) can split "the service was slow" from "the wire was slow". The endpoint
-/// already measures each span for its latency samples; none of them reached the browser.
-/// <para>Metrics, in the order written: <c>admit</c> (the wait for a read slot, present only when the read went through
-/// admission), <c>cache</c> (the read-result cache check, <c>desc="hit"</c> or <c>desc="miss"</c>, present only when the
-/// route is cacheable), <c>store</c> (the read itself, after admission, present only when this request ran it: a cache hit
-/// or a joined read did not), <c>sweep</c> (the statement filter's pass over the body) and <c>total</c> (the whole request,
-/// to the moment the response starts). Each is <c>name;dur=&lt;milliseconds, one decimal&gt;</c>. The header carries
-/// durations and the hit or miss word and nothing else: no SQL, server name, route or argument.</para>
+/// #11848: the spans of one <c>/api/read/*</c> request, written as a <c>Server-Timing</c> header so the network panel can split
+/// "the service was slow" from "the wire was slow".
+/// <para>Metrics, in order: <c>admit</c> (the wait for a read slot, only when the read went through admission), <c>cache</c>
+/// (the read-result cache check, <c>desc="hit"</c> or <c>desc="miss"</c>, only for a cacheable route), <c>store</c> (the read
+/// itself after admission, only when this request ran it), <c>sweep</c> (the statement filter's pass over the body) and
+/// <c>total</c> (the whole request to the moment the response starts). Each is <c>name;dur=&lt;milliseconds, one decimal&gt;</c>.
+/// The header carries durations and the hit or miss word only: no SQL, server name, route or argument.</para>
 /// </summary>
 internal sealed class ReadServerTiming
 {

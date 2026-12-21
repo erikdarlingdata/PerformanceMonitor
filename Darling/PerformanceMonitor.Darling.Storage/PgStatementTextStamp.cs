@@ -21,21 +21,19 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The stamp of the stored statement text rows (#12181), a tenant of the hourly store-maintenance tick. V371 adds
-/// <c>collect.pg_statement_text.statement_fingerprint</c> with no backfill and the hourly text fetch stamps only the rows it sees again, so a row
-/// of a statement that left the target's view stays NULL for good. This step stamps those rows in batches: a keyset walk by <c>queryid</c> of
-/// one server, one short transaction per batch of <see cref="BatchSize"/> rows, bounded by <see cref="TickBudget"/> per tick.
+/// The stamp of the stored statement text rows (#12181), a tenant of the hourly store-maintenance tick. V371 adds <c>collect.pg_statement_text.statement_fingerprint</c>
+/// with no backfill and the hourly fetch stamps only rows it sees again, so a row of a statement that left the target's view stays NULL. This step stamps those rows:
+/// a keyset walk by <c>queryid</c> of one server, one short transaction per batch of <see cref="BatchSize"/> rows, bounded by <see cref="TickBudget"/> per tick.
 ///
-/// <para><b>It never waits on a row lock.</b> The text fetch upserts rows of the same table in its own order, so a stamp that waited could deadlock with
-/// it. A batch picks its rows <c>FOR UPDATE NOWAIT</c>, and a batch that meets a locked row, or waits a second for a table lock, ends that server's walk for the tick, quietly.</para>
+/// <para>It never waits on a row lock: the text fetch upserts the same table in its own order, so a waiting stamp could deadlock with it. A batch picks its rows
+/// <c>FOR UPDATE NOWAIT</c>, and one that meets a locked row, or waits a second for a table lock, ends that server's walk for the tick, quietly.</para>
 ///
-/// <para><b>The done key.</b> A walk that reaches the end writes <see cref="PgStatementText.StoredTextStampedStateKey"/> for the server, and a server
-/// with the key is not walked again: asking whether any stored text is left costs a pass over every text row. The fingerprint rollup builder opens a
-/// server's older hours on this key (see <see cref="PgStatementFingerprintHourlyBuilder"/>). No cursor is stored, so a walk that did not finish restarts
-/// from the server's first key on the next tick. Only a server with a stored text row is walked, so a server with none gets no key.</para>
+/// <para>A walk that reaches the end writes <see cref="PgStatementText.StoredTextStampedStateKey"/>, and a server with the key is not walked again (asking
+/// whether any stored text is left costs a pass over every row). The rollup builder opens a server's older hours on this key
+/// (see <see cref="PgStatementFingerprintHourlyBuilder"/>). No cursor is stored, so an unfinished walk restarts from the first key. A server with no stored text row gets no key.</para>
 ///
-/// <para><b>A withheld statement carries no fingerprint.</b> The pick leaves out the placeholder text (<see cref="PgSensitiveStatementFilter.PlaceholderText"/>)
-/// and a stored row the live filter (<see cref="PgSensitiveStatementFilter.SensitiveStatementPattern"/>) names. Such a row stays NULL and does not keep a walk from finishing.</para>
+/// <para>The pick leaves out the placeholder text (<see cref="PgSensitiveStatementFilter.PlaceholderText"/>) and a row the live filter
+/// (<see cref="PgSensitiveStatementFilter.SensitiveStatementPattern"/>) names. Such a row stays NULL and does not keep a walk from finishing.</para>
 /// </summary>
 public static class PgStatementTextStamp
 {

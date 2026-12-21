@@ -19,20 +19,17 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores the cluster shape and the pending maintenance of an Aurora or RDS PostgreSQL target (#12056): the instances that belong to it,
-/// each one's role and its parameter group status, and the maintenance actions AWS has queued. The members are what the endpoint ownership check already received from <c>DescribeDBClusters</c> or
-/// <c>DescribeDBInstances</c>, read back with <see cref="RdsEndpointVerifier.ShapeOf"/>, so this makes no new AWS call for them.
+/// Stores the cluster shape and the pending maintenance of an Aurora or RDS PostgreSQL target (#12056): the member
+/// instances, each one's role and parameter group status, and the maintenance actions AWS has queued. The members come
+/// from the ownership check's describe answer (<see cref="RdsEndpointVerifier.ShapeOf"/>), so they cost no new AWS call.
 ///
-/// <para><b>A whole snapshot per run.</b> Every row of one run shares the run's collection time (<see cref="RdsCopyWriter"/> stamps it once), and
-/// the read takes the newest collection time of the server. A member that left the cluster, or a status that changed, is gone from the
-/// next read, which appending only the new rows could not do. Each member row carries <c>observed_time</c>, the time AWS was asked, because the
-/// shape is as old as the verifier's cached answer (up to an hour).</para>
+/// <para>Every row of a run shares the run's collection time (<see cref="RdsCopyWriter"/>) and the read takes the newest,
+/// so a member that left or a status that changed disappears. Each member row carries <c>observed_time</c>, because the
+/// shape is as old as the cached verdict (up to an hour).</para>
 ///
-/// <para><b>Pending maintenance</b> is the one new call: <see cref="RdsPendingMaintenanceReader"/>, written in the same snapshot as
-/// <c>maintenance</c> rows. A refusal of its IAM action is raised after the members are stored.</para>
-///
-/// <para><b>The ownership check precedes it</b>, wrapped as the signals ingestor wraps it: a refused describe call is a
-/// <see cref="RdsControlPlaneUnavailableException"/> naming the describe actions, which the worker stores as PERMISSIONS.</para>
+/// <para>Pending maintenance is the one new call (<see cref="RdsPendingMaintenanceReader"/>), stored as <c>maintenance</c>
+/// rows. A refusal of its IAM action is raised after the members are stored. A refused describe call in the ownership check
+/// is a <see cref="RdsControlPlaneUnavailableException"/> naming the describe actions, stored as PERMISSIONS.</para>
 /// </summary>
 public sealed class RdsInstanceClusterIngestor
 {

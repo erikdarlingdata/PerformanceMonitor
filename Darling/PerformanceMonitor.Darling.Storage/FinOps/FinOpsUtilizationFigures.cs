@@ -16,10 +16,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
-/// The figures the FinOps Utilization view derives from <see cref="UtilizationEfficiencyDto"/> and the database-size
-/// totals: the stolen-memory and buffer-pool percentages, the free-space percentage, the health score and its band, and
-/// the verdict's reason text. The WPF viewer and the MCP tools both call these, so there is one copy of each rule. The
-/// two reads at the bottom give the server's monthly cost and the latest storage totals.
+/// The figures the FinOps Utilization view derives from <see cref="UtilizationEfficiencyDto"/> and the database-size totals: the stolen-memory and buffer-pool percentages,
+/// the free-space percentage, the health score and its band, and the verdict's reason text. The viewer and the MCP tools both call these. The two reads at the
+/// bottom give the server's monthly cost and the latest storage totals.
 /// </summary>
 public static class FinOpsUtilizationFigures
 {
@@ -57,9 +56,8 @@ public static class FinOpsUtilizationFigures
     }
 
     /// <summary>
-    /// The score the Utilization card shows: <see cref="HealthScore(UtilizationEfficiencyDto, decimal)"/>, or null (a dash) when the
-    /// window held no CPU sample. Memory and storage alone can read a perfect 100 beside a "No Data" card, so with no CPU sample there is
-    /// no score, not a partial one.
+    /// The score the Utilization card shows: <see cref="HealthScore(UtilizationEfficiencyDto, decimal)"/>, or null (a dash) when the window held no CPU sample.
+    /// Memory and storage alone can read a perfect 100 beside a "No Data" card, so there is no partial score.
     /// </summary>
     public static int? HealthScoreOrNull(UtilizationEfficiencyDto d, decimal freeSpacePct) =>
         HasCpuSample(d) ? HealthScore(d, freeSpacePct) : null;

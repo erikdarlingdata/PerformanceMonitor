@@ -18,22 +18,19 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
-/// One UTC hour of one server's query stats (#10534), from <c>collect.query_stats</c> (raw) or its io hourly rollup
-/// (<c>query_stats_io_hourly</c>). Every figure is null where the hour holds no row, never 0.
+/// One UTC hour of one server's query stats (#10534), from <c>collect.query_stats</c> (raw) or its io hourly rollup (<c>query_stats_io_hourly</c>).
+/// Every figure is null where the hour holds no row, never 0.
 /// <list type="bullet">
 /// <item><see cref="QueryCpuSeconds"/>: the summed worker time in seconds (raw <c>delta_worker_time</c>, rollup <c>worker_time_sum</c>).</item>
 /// <item><see cref="Executions"/>: the summed executions (raw <c>delta_execution_count</c>, rollup <c>execution_count_sum</c>).</item>
-/// <item><see cref="CollectedMinutes"/>: the minutes of the hour the collections cover, at most 60. Raw: each collection's
-/// <c>sample_interval_seconds</c> counted once per collection time, null where no collection of the hour carries an interval. Rollup:
-/// each successful query_stats run in <c>collect.collection_log</c> in the hour, counted once with the time since the server's previous
-/// successful run, and 0 when that run is past the collector's gap limit or more than two hours earlier, so null only where the hour
-/// has no run in the log.</item>
-/// <item><see cref="CoveredFromUtc"/>: the earliest start of the hour's collections, each collection's time less its interval, so before
-/// the hour when a delta collected in it covers time before it. A raw collection with no interval may cover any earlier time, so it gives
-/// 0001-01-01. A rollup run always carries an interval. Null where the hour holds no collection (a rollup hour with no run in the log).</item>
+/// <item><see cref="CollectedMinutes"/>: the minutes of the hour the collections cover, at most 60. Raw: each collection's <c>sample_interval_seconds</c> counted once per
+/// collection time, null where none carries an interval. Rollup: each successful query_stats run in <c>collect.collection_log</c> in the hour, counted once with the time since the
+/// server's previous successful run, and 0 when that run is past the collector's gap limit or more than two hours earlier, so null only where the hour has no run in the log.</item>
+/// <item><see cref="CoveredFromUtc"/>: the earliest start of the hour's collections, each one's time less its interval, so before the hour when a delta covers time before it.
+/// A raw collection with no interval may cover any earlier time, so it gives 0001-01-01. A rollup run always carries an interval. Null where the hour holds no collection.</item>
 /// </list>
-/// A negative delta is not collected: a raw row whose worker time or executions is negative is left out of that sum, and a rollup group
-/// whose <c>worker_time_min</c> or <c>execution_count_min</c> is negative is left out of that sum. An hour with only such rows gives null.
+/// A negative delta is not collected: a raw row whose worker time or executions is negative, and a rollup group whose <c>worker_time_min</c> or <c>execution_count_min</c> is negative,
+/// is left out of that sum. An hour with only such rows gives null.
 /// </summary>
 public sealed record QueryStatsHour(DateTime HourUtc, double? QueryCpuSeconds, double? Executions, double? CollectedMinutes, DateTime? CoveredFromUtc = null);
 
@@ -42,9 +39,8 @@ public sealed record QueryStatsHour(DateTime HourUtc, double? QueryCpuSeconds, d
 /// <list type="bullet">
 /// <item><see cref="QueryHours"/>: every UTC hour that meets (as_of minus lookback, as_of], oldest first, from the query stats.</item>
 /// <item><see cref="CpuCounts"/> and <see cref="CpuCountSource"/>: the CPU count samples with their sample times, read and ruled by
-/// <see cref="DarlingHeadroomReader"/>'s own count read for the projection, over the projection's window [as_of minus lookback, as_of).</item>
-/// <item><see cref="QuerySource"/>: "raw" or "stitched" (the io hourly's whole hours with raw below and above them), how the query hours
-/// were read.</item>
+/// <see cref="DarlingHeadroomReader"/>'s count read, over the projection's window [as_of minus lookback, as_of).</item>
+/// <item><see cref="QuerySource"/>: "raw" or "stitched" (the io hourly's whole hours with raw below and above them), how the query hours were read.</item>
 /// </list>
 /// </summary>
 public sealed record PerfCastResizeRead(
@@ -54,12 +50,11 @@ public sealed record PerfCastResizeRead(
     string QuerySource);
 
 /// <summary>
-/// The store read behind the PerfCast resize (#10534): per UTC hour, query CPU seconds, executions and collected minutes summed over one
-/// server, and the CPU count samples the projection reads, in one call under one deadline. Query hours split over raw and the io hourly
-/// as <see cref="PerfCastConsumerReader"/> splits them (<see cref="PerfCastConsumerReader.PlanHourly"/>): the rollup's whole hours in
-/// [from, to) and the raw rows in (start, from) and [to, end]. Where the coverage is not measured, from and to are the io hourly's own
-/// first and last buckets for the server inside the window. The lookback is clamped to <see cref="CpuHeadroomEngine.MaxLookbackDays"/>,
-/// as the projection clamps its own.
+/// The store read behind the PerfCast resize (#10534): per UTC hour, query CPU seconds, executions and collected minutes summed over one server, and the CPU count
+/// samples the projection reads, in one call under one deadline. Query hours split over raw and the io hourly as <see cref="PerfCastConsumerReader"/> does
+/// (<see cref="PerfCastConsumerReader.PlanHourly"/>): the rollup's whole hours in [from, to) and the raw rows in (start, from) and [to, end].
+/// Where coverage is not measured, from and to are the io hourly's own first and last buckets for the server in the window.
+/// The lookback is clamped to <see cref="CpuHeadroomEngine.MaxLookbackDays"/>, as the projection clamps its own.
 /// </summary>
 public static class DarlingPerfCastResizeReader
 {
@@ -135,15 +130,12 @@ AND   f.bucket >= $2
 AND   f.bucket <= $3 - interval '1 hour'";
 
     /// <summary>
-    /// $1 server_id, $2/$3 the rollup's hours [$2, $3): per hour, the minutes the server's successful query_stats runs cover. Each run in
-    /// <c>collect.collection_log</c> counts once with the time since the previous successful run, read from two hours below $2 so the
-    /// first run of the span has one. Capped at 60 as the query hours are. The log is kept
-    /// <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> days, past the 28-day lookback. The covered start is each run's
-    /// time less its interval. A run more than <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the run before it, or
-    /// with no previous run in the two-hour reach (so its previous run, if any, is past that gap too), counts with interval 0, for its
-    /// minutes and its covered start: past that gap the collector discards its baselines and stores a zero delta with no interval, so the
-    /// run covers nothing before itself, as the raw arm reads it (#10836, #10866). Every run so carries an interval, and an hour whose
-    /// runs all count 0 reads 0 minutes.
+    /// $1 server_id, $2/$3 the rollup's hours [$2, $3): per hour, the minutes the server's successful query_stats runs cover. Each run in <c>collect.collection_log</c>
+    /// counts once with the time since the previous successful run, read from two hours below $2 so the first run of the span has one. Capped at 60 as the query hours are.
+    /// The log is kept <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> days, past the 28-day lookback. The covered start is each run's time less its interval.
+    /// A run more than <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the previous run, or with none in the two-hour reach, counts with interval 0:
+    /// past that gap the collector discards its baselines and stores a zero delta with no interval, so the run covers nothing before itself, as the raw arm reads it (#10836, #10866).
+    /// An hour whose runs all count 0 reads 0 minutes.
     /// </summary>
     internal static readonly string RunsSql = $@"
 SELECT date_trunc('hour', r.collection_time) AS hour_utc,

@@ -14,23 +14,10 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// What an RDS or Aurora endpoint hostname tells us, for the log-download route (#2538).
-///
-/// <para><b>Why this has to be parsed at all.</b> A target is a connection string. The RDS API needs a
-/// <c>DBInstanceIdentifier</c> and a region, and neither appears in a connection string — but both are
-/// encoded in the endpoint hostname AWS hands out. Asking an operator to configure them separately would
-/// mean two sources of truth for the same server, and the one they typed would eventually disagree with the
-/// one they connect to.</para>
-///
-/// <para><b>The cluster/instance distinction is the part that matters.</b>
-/// <c>DownloadDBLogFilePortion</c> takes an INSTANCE identifier. An Aurora CLUSTER endpoint
-/// (<c>…​.cluster-xxxx.…</c>) names a cluster, whose writer is whatever instance currently holds that role —
-/// so a cluster endpoint cannot be used directly and has to be resolved through the API first. Reading a
-/// cluster endpoint as an instance id yields <c>DBInstanceNotFound</c> against a perfectly healthy cluster,
-/// which is a confusing way to fail.</para>
-///
-/// <para><b>Reader endpoints are called out separately</b> (<c>.cluster-ro-</c>). They round-robin across
-/// replicas, so the instance behind one is not stable between calls — and plans captured from a reader are
-/// a different workload from the writer's, not a substitute for it.</para>
+/// The RDS API needs a <c>DBInstanceIdentifier</c> and a region, and both are encoded in the endpoint hostname,
+/// so no second setting is needed. <c>DownloadDBLogFilePortion</c> takes an INSTANCE id: an Aurora CLUSTER endpoint
+/// (<c>.cluster-</c>) must be resolved through the API first, or the call fails with <c>DBInstanceNotFound</c>.
+/// Reader endpoints (<c>.cluster-ro-</c>) round-robin across replicas, so the instance behind one is not stable.
 /// </summary>
 public static class RdsEndpoint
 {

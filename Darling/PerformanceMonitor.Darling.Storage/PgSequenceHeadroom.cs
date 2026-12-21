@@ -25,10 +25,8 @@ public sealed record PgSequenceHeadroomResult(
     double? DaysToExhaustion);
 
 /// <summary>
-/// #12052: the headroom of a PostgreSQL sequence and of the key column it feeds. Pure, so the read and its tests say the same figures.
-/// Percent is of the values from the start to the end the increment moves toward, where the end is the sequence's own bound or the owning column's type
-/// bound, whichever is nearer: an <c>int4</c> key ends at 2,147,483,647 whatever its sequence allows. The start is the sequence's minimum
-/// (ascending) or maximum (descending), because the stored row carries bounds and not the START value.
+/// #12052: the headroom of a PostgreSQL sequence and of its key column. Percent is of the values from the start to the nearer of the sequence bound and the
+/// column type bound (an <c>int4</c> key ends at 2,147,483,647). The start is the minimum (ascending) or maximum (descending), because the row stores bounds, not START.
 /// </summary>
 public static class PgSequenceHeadroom
 {

@@ -16,11 +16,10 @@ using System.Text;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The confirm values a two-step MCP write hands out (#6230, <c>purge_now</c>). A value is issued by the first call, an HMAC under a
-/// key that lives only in this process, over the scope (the server a confirm is for, or the store), the plan it shows and the
-/// time it was issued, so nothing about it can be worked out before that call. The service remembers each value it issued: it is
-/// accepted for <see cref="Lifetime"/> after it was issued and once only, and only for the scope and plan it was issued for.
-/// A call whose value is unknown, expired, already used or issued for another scope or plan is refused and queues nothing.
+/// The confirm values a two-step MCP write hands out (#6230, <c>purge_now</c>). The first call issues a value, an HMAC
+/// under a key that lives only in this process, over the scope (the server, or the store), the plan it shows and the issue
+/// time. The service remembers each value: it is accepted once, for <see cref="Lifetime"/>, and only for its scope and
+/// plan. An unknown, expired, used or mismatched value is refused and queues nothing.
 /// </summary>
 internal sealed class McpConfirmTokens
 {
@@ -44,9 +43,9 @@ internal sealed class McpConfirmTokens
     internal McpConfirmTokens(TimeProvider? clock = null) => _clock = clock ?? TimeProvider.System;
 
     /// <summary>
-    /// Issues a value for <paramref name="scope"/> and <paramref name="plan"/>, valid for <see cref="Lifetime"/> and one use.
-    /// <paramref name="asked"/> marks a value issued as the state of a confirmation question, which <see cref="IsAsked"/> then tells
-    /// apart from the value a by-hand preview hands out.
+    /// Issues a value for <paramref name="scope"/> and <paramref name="plan"/>, valid for <see cref="Lifetime"/> and one
+    /// use. <paramref name="asked"/> marks the state of a confirmation question, which <see cref="IsAsked"/> tells apart
+    /// from the value a by-hand preview hands out.
     /// </summary>
     internal string Issue(string prefix, string scope, string plan, bool asked = false)
     {
@@ -68,9 +67,9 @@ internal sealed class McpConfirmTokens
     }
 
     /// <summary>
-    /// Whether <paramref name="value"/> is held for <paramref name="scope"/> now as the state of a confirmation question: issued by this
-    /// process for that scope with <c>asked</c> set, not yet used and not expired. A value a by-hand preview issued is not one. It spends
-    /// nothing, and says nothing about the plan (<see cref="TryRedeem"/> checks that when the call acts).
+    /// Whether <paramref name="value"/> is held for <paramref name="scope"/> as the state of a confirmation question:
+    /// issued by this process with <c>asked</c> set, unused and unexpired. A by-hand preview value is not one. It spends
+    /// nothing and does not check the plan (<see cref="TryRedeem"/> does when the call acts).
     /// </summary>
     internal bool IsAsked(string value, string scope)
     {

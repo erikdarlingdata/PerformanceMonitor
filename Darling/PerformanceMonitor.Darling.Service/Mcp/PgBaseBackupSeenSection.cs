@@ -30,9 +30,8 @@ internal static class PgBaseBackupSeenSection
     }
 
     /// <summary>
-    /// #12190: the <c>base_backup_seen</c> section of <c>get_pg_server_config</c>. Null for no snapshot. Otherwise a status word, the time of the disk-usage row it came from (observed_at), the file and its time when one was seen, and the text:
-    /// "seen at T (lower bound)", the unmeasured caveat that names the role when pg_wal could not be listed, or "not collected yet" for a stored row from before this read. It is
-    /// information only: nothing fires or scores from it, and the text says a missing file proves nothing.
+    /// #12190: the <c>base_backup_seen</c> section of <c>get_pg_server_config</c>. Null for no snapshot. Information only: nothing fires or scores
+    /// from it, and a missing file proves nothing.
     /// </summary>
     internal static object? Node(DarlingPgDiskUsageReader.PgDiskUsageRow? newest)
     {

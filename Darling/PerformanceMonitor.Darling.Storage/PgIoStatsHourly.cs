@@ -10,24 +10,16 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// SQL for the hourly rollup of <c>collect.pg_io_stats</c> (#5495, V170): per (server, hour, backend_type, object_type,
-/// context), the window differences <c>get_pg_io_stats</c> would sum over that hour, so a long window reads whole hours from
-/// a few thousand rollup rows plus its two raw edges instead of differencing every raw row (7 days: 907k rows, 4 to 6 s on the rig).
-/// The text, the stitch proof and the measurements are in the PR for #5495; the storage half is here, the builder and
-/// the read's fallback are <see cref="PgIoStatsHourlyBuilder"/> and <see cref="DarlingPgIoReader"/>.
+/// context), the window differences <c>get_pg_io_stats</c> would sum over that hour. The builder and the read's fallback are
+/// <see cref="PgIoStatsHourlyBuilder"/> and <see cref="DarlingPgIoReader"/>.
 ///
-/// <para><b>Why not a continuous aggregate (#5329/#5472).</b> The counters are cumulative and the read sums
-/// <c>GREATEST(x - LAG(x), 0)</c> per combination; a continuous aggregate cannot hold a window function, so the rollup is a
-/// plain table filled by the hourly maintenance tick, like V168's builder (#5448).</para>
+/// <para>Not a continuous aggregate (#5329/#5472): the read sums <c>GREATEST(x - LAG(x), 0)</c> per combination, and a continuous
+/// aggregate cannot hold a window function.</para>
 ///
-/// <para><b>What a rollup row holds, so the stitch is exact.</b> <c>i_*</c> is the sum of the differences between rows
-/// inside the hour. <c>b_*</c> is the difference of the hour's FIRST row against the combination's previous row (the
-/// last row of an earlier hour), with that row's <c>prev_ct</c>: the read adds <c>b_*</c> only when <c>prev_ct</c> is inside
-/// its window, which is exactly when the old per-window <c>LAG</c> would have seen that row. <c>l_*</c> is the hour's last row,
-/// the previous row for the first raw row of the tail edge. A counter reset or a crash restart is a negative difference
-/// that <c>GREATEST(..., 0)</c> flattens to 0 in all three, as in the raw read.</para>
-///
-/// <para><b>Plain tables, built by the service.</b> The service owns every write. The <c>collect</c> schema's blanket SELECT
-/// covers both tables; no GRANT and no provisioning change. No Lite twin: Lite has no PostgreSQL targets.</para>
+/// <para>Row columns, so the stitch is exact: <c>i_*</c> sums the differences between rows inside the hour. <c>b_*</c> is the
+/// hour's FIRST row against the combination's previous row (with that row's <c>prev_ct</c>), added only when <c>prev_ct</c> is
+/// inside the read window. <c>l_*</c> is the hour's last row, the previous row for the tail edge's first raw row. A counter reset
+/// is a negative difference that <c>GREATEST(..., 0)</c> flattens to 0.</para>
 /// </summary>
 public static class PgIoStatsHourly
 {
@@ -68,16 +60,12 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
 
     /// <summary>
     /// Builds one (server, hour): $1 server_id, $2 the hour start (naive UTC timestamp); returns the rows inserted. The caller
-    /// deletes the hour's rows first, in the same transaction. Seeds each combination's difference from the newest EARLIER rollup row
-    /// (its <c>l_*</c>), so hours must be built in order from <c>first_hour</c>. The seed is one index probe per combination
-    /// of the hour being built (<c>ORDER BY hour_start DESC LIMIT 1</c> on <c>ix_pg_io_stats_hourly_combo</c>), not a sort of every earlier
-    /// rollup row of the server: that sort made the first fill quadratic in the hours already built.
+    /// deletes the hour's rows first, in the same transaction. Seeds each combination from the newest EARLIER rollup row
+    /// (its <c>l_*</c>), so hours must be built in order from <c>first_hour</c>.
     ///
-    /// <para><b>Why an array compare.</b> The three key columns are nullable, and a NULL must match a NULL (as <c>IS NOT DISTINCT FROM</c>
-    /// did), which no index can serve: a combination new to the server, or absent for many hours, scanned back through all the server's
-    /// earlier rollup rows. Array equality treats NULL elements as equal and is btree-indexable, so the probe compares
-    /// <c>ARRAY[backend_type, object_type, context]</c> and the index holds that same expression ahead of <c>hour_start</c>. The match
-    /// and the row chosen are the same: the unique index is NULLS NOT DISTINCT, so each hour has one row per combination.</para>
+    /// <para>The three key columns are nullable and a NULL must match a NULL, which <c>IS NOT DISTINCT FROM</c> does but no index can
+    /// serve (the seed scanned every earlier row). Array equality on <c>ARRAY[backend_type, object_type, context]</c> treats NULLs as
+    /// equal and is btree-indexable. The unique index is NULLS NOT DISTINCT, so each hour has one row per combination.</para>
     /// </summary>
     public const string BuildHourSql = """
         WITH hr AS (
@@ -167,20 +155,15 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
 
     /// <summary>
     /// The count guard: $1 server_id, $2/$3 the window. Returns (h1, h2), the whole-hour span the rollup may serve, or no row.
-    /// h1 is the window start rounded up, h2 the end rounded down and capped at the built watermark; the span must be 6 hours or more,
-    /// h1 must be after the server's first built hour (earlier, the seed of the first rollup rows is unknown), and every hour's raw row
-    /// count must equal the rollup's <c>sum(row_count)</c>, for the hours in [h1, h2) AND for the hour just before h1. A late row
-    /// older than the builder's rebuild span, an unbuilt hour or a purged hour all make a count differ.
+    /// h1 is the window start rounded up, h2 the end rounded down and capped at the built watermark. The span must be 6 hours or
+    /// more, h1 must be after the server's first built hour, and every hour's raw row count must equal the rollup's
+    /// <c>sum(row_count)</c> for [h1, h2) AND for the hour just before h1.
     ///
-    /// <para><b>The hour before h1.</b> The first rollup hour's boundary difference <c>b_*</c> was taken against the newest row
-    /// before it as of the build, and the stitch adds it only when that row is inside the window, so that row is in the window's head
-    /// edge and in the hour just before h1. A row that arrived there after the build is differenced by the raw head edge AND still
-    /// missing from the stale boundary difference, which is a double count; the count of that hour catches it.</para>
+    /// <para>The hour before h1: the first rollup hour's <c>b_*</c> was taken against that hour's last row. A row arriving there
+    /// after the build would be differenced by the raw head edge and also missing from the stale <c>b_*</c>, a double count.</para>
     ///
-    /// <para><b>Bounds the planner can use.</b> The raw count is bounded on the bound parameters ($2 less the extra hour, and $3),
-    /// besides the exact hours: the exact bounds come out of a CTE column and cannot exclude a chunk of the hypertable, so without
-    /// the parameter bounds the count read every compressed chunk of the store at any window length. The rollup table is a plain
-    /// table whose unique index leads with (server_id, hour_start), so its range is already an index range.</para>
+    /// <para>The raw count is also bounded on $2 (less the extra hour) and $3: the exact hour bounds come out of a CTE column and cannot
+    /// exclude hypertable chunks, so without them the count read every compressed chunk.</para>
     /// </summary>
     public const string GuardSql = """
         WITH st AS (
@@ -217,8 +200,7 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
 
     /// <summary>
     /// The stitched read (same output columns as <see cref="DarlingPgIoReader.PgIoSql"/>): $1 server_id, $2/$3 the window,
-    /// $4 row cap, $5/$6 the (h1, h2) the guard returned. Raw rows of the two edges are differenced as before; each rollup hour is
-    /// one pseudo-row at its last row's time and values, carrying the hour's in-hour sum plus its boundary difference when the previous row is in the window.
+    /// $4 row cap, $5/$6 the (h1, h2) the guard returned. Each rollup hour is one pseudo-row at its last row's time and values.
     /// </summary>
     public const string StitchedReadSql = """
         WITH seg AS (

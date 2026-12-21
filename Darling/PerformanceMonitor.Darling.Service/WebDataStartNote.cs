@@ -22,64 +22,45 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Where the data starts, for the server page's grids (#4966). A grid or a list over a window hides a short history:
-/// a server added two days ago shows two days of rows under "last 7 days" with nothing saying so. This asks
-/// <see cref="DataWindowFloor"/> where the read's own table starts covering the server and, when that is after the
-/// window's start, adds the same three fields the tools that already carry the window floor use
-/// (<c>window_truncated</c>, <c>effective_start</c>, <c>truncation_note</c>) to the response the page reads.
+/// Where the data starts, for the server page's grids (#4966). A grid over a window hides a short history: a server added
+/// two days ago shows two days of rows under "last 7 days" with nothing saying so. This asks <see cref="DataWindowFloor"/>
+/// where the read's own table starts covering the server and, when that is after the window's start, adds the three fields
+/// the MCP tools use (<c>window_truncated</c>, <c>effective_start</c>, <c>truncation_note</c>) to the response the page reads.
+/// It wraps the web mirror <c>/api/read/{tool}</c> only, so no MCP tool's payload changes. A read the tool already answers
+/// with <c>window_truncated</c> (the Queries tab's grids) is left as written.
 ///
-/// <para><b>Why in the web layer.</b> The server page reads <c>/api/read/{tool}</c>, which returns the tool's own
-/// payload. The tools are shared with the MCP host, which gets its own notices later; this wraps the web mirror only,
-/// so no tool's payload changes. A read the tool already answers with <c>window_truncated</c> (the Queries tab's
-/// grids) is left as the tool wrote it.</para>
+/// <para>Listed reads are in <see cref="TableByRead"/>: grids over one collector table stamped with the collection time, the
+/// change histories, the memory grant and plan correction reads, the PostgreSQL window aggregates and trend grids, Captured
+/// Plans and the collection log. The memory grant reads answer a window aggregate and the newest snapshot in one payload, and
+/// the page opts the newest-snapshot panels out. Charts whose axis spans the asked range, reads of the newest snapshot, and
+/// event surfaces (blocked process reports, deadlocks, system health events, the default trace) are not listed: an event's own
+/// time can reach before the first collection, so a coverage start could name a time later than the history shown.</para>
 ///
-/// <para><b>Which reads.</b> Only a grid over one collector table whose rows are stamped with the collection time, the
-/// change histories over the config snapshot tables they diff, the memory grant and plan correction reads over their snapshot
-/// tables, or the collection log: <see cref="TableByRead"/>. The memory grant reads answer a window aggregate and the newest
-/// snapshot in one payload; the note is about the aggregate, and the page opts the newest-snapshot panels out. The PostgreSQL
-/// window aggregates (top queries, blocking, database stats, session states, I/O and replication stats) and the trend grids
-/// (database, query duration, wait and I/O trends) read one raw relation over the window, and Captured Plans reads the plan
-/// capture table by capture time. Every panel of their fanouts shows the window's own figures, so none opts out, and a stat
-/// tile draws the note beside its grid. The vacuum, horizon, slot and write tiles (freeze headroom, xmin horizon, autovacuum
-/// backlog, replication slots, checkpoints and WAL) draw it on the panels that show a window figure: a peak, a growing count, a
-/// first-to-last difference. A chart whose time axis spans the asked range already shows the empty span, a read of
-/// the newest snapshot has no window to cut, and an event surface (blocked process reports, deadlocks, system health
-/// events, the default trace) filters on the event's own time, which can reach before the first collection, so a
-/// coverage start could name a time later than the history it shows. Those are not in this list.</para>
+/// <para>Six listed reads are LISTS over time, newest first, under a row cap (<see cref="CappedByRead"/>, which adds the blocked
+/// process and Default Trace event reads). When one hits its cap the grid ends at the oldest row returned, whatever the store
+/// covers, so the note names that row (<c>effective_start</c> is the answer's <c>oldest_returned_collection_time</c>, or the
+/// earliest <c>changed_at</c> for configuration changes) and needs no store read. It shows only when that row is later than
+/// the window's start. The collection log keeps the coverage rule when a duration floor ranks its page slowest first, as that
+/// is a sample of the whole window. Aggregates, lists ranked by something other than time (<c>get_pg_predicate_stats</c>) and
+/// the SQL Server change histories (no cap) keep the coverage rule too.</para>
 ///
-/// <para><b>A capped list.</b> Six listed reads are LISTS over time, newest first, under a row cap; four read <c>collection_time</c>:
-/// <c>get_waiting_tasks</c>, <c>get_collection_log</c>, <c>get_pg_server_config_changes</c> and <c>get_plan_corrections</c>
-/// (<see cref="CappedByRead"/>, which adds the blocked process and Default Trace event reads). When one hits its cap the grid ends at the oldest row the read returned,
-/// whatever the store covers, so the note names that row (<c>effective_start</c> is the answer's
-/// <c>oldest_returned_collection_time</c>, or for the configuration changes the earliest <c>changed_at</c> on the page,
-/// and the text says the grid shows the newest rows back to it). The answer already carries the time, so this asks the
-/// store nothing. The note shows only when that oldest row is later than the window's start, by any amount: a page
-/// whose oldest row is at the start, or before it, shows the whole range and says nothing. The collection log keeps
-/// the coverage rule when a duration floor ranks its page slowest first, as it
-/// is then a sample of the whole window. The other reads keep the coverage rule: aggregates over the whole window,
-/// whose cap keeps the top rows and hides no time range; <c>get_pg_predicate_stats</c>, a list ranked by something
-/// other than time; and the SQL Server change histories, which carry no cap.</para>
+/// <para>The sentence names its times in UTC, but the page prints every time in the browser's zone, so the answer also carries
+/// the instants (<see cref="DataStartField"/> or <see cref="OldestShownField"/>, <see cref="WindowStartField"/>,
+/// <see cref="WindowEndField"/>) and the page composes the note from them. The sentence stays for any other reader.</para>
 ///
-/// <para><b>The instants as fields.</b> The note's sentence names its times in UTC. The page prints every time in the
-/// browser's zone, so the answer also carries the instants (<see cref="DataStartField"/> or
-/// <see cref="OldestShownField"/>, <see cref="WindowStartField"/>, <see cref="WindowEndField"/>) and the page composes
-/// the note from them in its own clock. The sentence stays for any other reader.</para>
-///
-/// <para><b>When it says nothing.</b> The window is covered (whether or not it holds rows: a quiet start is not a
-/// cut) and the read did not hit a row cap that cuts by time (or hit it, and its oldest row is at or before the
-/// window's start), nothing in scope holds a row or logged a run in it, the
-/// answer is an envelope other than the read's own "looked and found nothing" word (<see cref="NothingFoundStatusByRead"/>:
-/// <c>empty</c>, which is probed like rows (#6130: every PostgreSQL read's nothing-found word is <c>empty</c>, one of the five words the MCP instructions define); unavailable (the memory grant reads' no-snapshot word, top queries' no-statistics word and blocking's "the collector never ran"), not_collected, precondition (Captured Plans' "capture is not configured") and
-/// invalid are not) or an error rather than rows, the read cannot be resolved, the
-/// window is no longer than the 90-minute slack (a window that short can never be cut by the store's coverage, so the
-/// probe is not asked), or the probe fails. A failed probe costs the grid its notice, never its rows.</para>
+/// <para>It says nothing when the window is covered (rows or not: a quiet start is not a cut), the read did not hit a time
+/// cut, nothing in scope holds a row or logged a run in the window, the answer is an envelope other than the read's own
+/// "looked and found nothing" word (<see cref="NothingFoundStatusByRead"/>: <c>empty</c> is probed like rows (#6130), while
+/// <c>unavailable</c>, <c>not_collected</c>, <c>precondition</c> and <c>invalid</c> are not) or an error, the read cannot be
+/// resolved, the window is at most the 90-minute slack (too short for the store's coverage to cut), or the probe fails.
+/// A failed probe costs the grid its notice, never its rows.</para>
 /// </summary>
 internal static class WebDataStartNote
 {
     /// <summary>
-    /// The grid reads that carry the notice, each over the one collector table it reads. A closed list: each name is
-    /// a read <c>BuildReadDispatch</c> serves, each table one <see cref="DataWindowFloor.Source.TryForCollectorTable"/>
-    /// can probe, and a test holds both.
+    /// The grid reads that carry the notice, each over the one collector table it reads. A closed list: each name is a read
+    /// <c>BuildReadDispatch</c> serves and each table one <see cref="DataWindowFloor.Source.TryForCollectorTable"/> can probe,
+    /// and a test holds both.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> TableByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -190,27 +171,25 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// The name <see cref="TableByRead"/> gives the collection log. It is not a collector table
-    /// (<see cref="DataWindowFloor.Source.TryForCollectorTable"/> refuses it), so <see cref="TryGetSource"/> answers
-    /// it with <see cref="DataWindowFloor.Source.ForCollectionLog"/>: its edge is the log's own fixed horizon.
+    /// The name <see cref="TableByRead"/> gives the collection log. <see cref="DataWindowFloor.Source.TryForCollectorTable"/>
+    /// refuses it, so <see cref="TryGetSource"/> answers with <see cref="DataWindowFloor.Source.ForCollectionLog"/>.
     /// </summary>
     internal const string CollectionLogTable = "collection_log";
 
     /// <summary>
     /// The name <see cref="TableByRead"/> gives the memory pressure events. <see cref="DataWindowFloor.Source.TryForCollectorTable"/>
-    /// refuses it (its index leads with <c>sample_time</c>, not the prefix time column), so <see cref="TryGetSource"/> answers it with
+    /// refuses it (its index leads with <c>sample_time</c>), so <see cref="TryGetSource"/> answers with
     /// <see cref="DataWindowFloor.Source.ForMemoryPressureEvents"/>.
     /// </summary>
     internal const string MemoryPressureEventsTable = "memory_pressure_events";
 
     /// <summary>
     /// The listed reads whose rows are SPARSE, probed on their collector's own logged runs instead of on the table (#4966). A
-    /// blocking chain, a long transaction behind a pinned horizon and a connected replica each store a row only while it exists,
-    /// so the table's oldest row says when the first one happened, not when collection began: on a server collected for a month
-    /// whose first chain came yesterday it would name yesterday and call a covered week partial. The collector's runs are logged
-    /// whether or not they stored a row, which is what the Captures tile beside the grid counts. Each name is a collector
-    /// <see cref="DataWindowFloor.Source.ForCollectorRuns"/> accepts (it throws on any other, and a test holds each). The read
-    /// stays in <see cref="TableByRead"/> too, for the table its tool reads; this map is consulted first.
+    /// blocking chain, a long transaction behind a pinned horizon and a connected replica each store a row only while it
+    /// exists, so the table's oldest row says when the first one happened, not when collection began. The collector's runs are
+    /// logged whether or not they stored a row. Each name is a collector <see cref="DataWindowFloor.Source.ForCollectorRuns"/>
+    /// accepts (it throws on any other, and a test holds each). The read stays in <see cref="TableByRead"/> too. This map is
+    /// consulted first.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CollectorRunsByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -231,10 +210,10 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// The reads fed by MORE than one table (#4966), each with the tables its tool probes, in the tool's order. get_blocking lists the
-    /// XE blocked process reports and the always-on DMV blocking snapshots that stand in for them (<c>BlockingPageSources</c> in
-    /// DarlingMcpBlockingTools). The probe passes both to <see cref="DataWindowFloor.GetAsync"/>, which answers the EARLIER start, as the
-    /// tool and the desktop viewer do. <see cref="TableByRead"/> names the first table, so a caller that wants one source still gets one.
+    /// The reads fed by MORE than one table (#4966), each with the tables its tool probes, in the tool's order. get_blocking
+    /// lists the XE blocked process reports and the DMV blocking snapshots that stand in for them (<c>BlockingPageSources</c>
+    /// in DarlingMcpBlockingTools). The probe passes both to <see cref="DataWindowFloor.GetAsync"/>, which answers the EARLIER
+    /// start. <see cref="TableByRead"/> names the first table.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string[]> CompositeSourcesByRead = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
@@ -298,8 +277,7 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// The probe source for a table <see cref="TableByRead"/> names: the collection log's own source for
-    /// <see cref="CollectionLogTable"/>, the collector table's for every other name, false for a table the probe
-    /// cannot read by index.
+    /// <see cref="CollectionLogTable"/>, the collector table's for any other name, false for a table the probe cannot read by index.
     /// </summary>
     internal static bool TryGetSource(string table, out DataWindowFloor.Source source)
     {
@@ -320,9 +298,8 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// The <c>status</c> words a listed read answers its ROWS with. Any other <c>status</c> is an envelope
-    /// (<c>empty</c>, <c>unavailable</c>, <c>invalid</c>) and is left as it is. <c>get_pg_server_config_changes</c>
-    /// names its page <c>config_changes</c>, and the page reads an answer as an envelope only when it carries a
-    /// <c>message</c> too.
+    /// (<c>empty</c>, <c>unavailable</c>, <c>invalid</c>) and is left alone. <c>get_pg_server_config_changes</c> names its page
+    /// <c>config_changes</c>, and the page reads an answer as an envelope only when it carries a <c>message</c> too.
     /// </summary>
     private static readonly HashSet<string> RowStatuses = new(StringComparer.Ordinal)
     {
@@ -343,25 +320,22 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// The one <c>status</c> word each listed read answers with when it LOOKED and found nothing in the window (#4966): the
-    /// word a reader takes for "nothing happened". Over a short history an empty span reads as quiet when it is only short, and
-    /// empty is these grids' usual state, so an answer carrying the word goes through the coverage probe and gets the same
-    /// note rows do. Every other word (<c>unavailable</c>, <c>not_collected</c>, <c>invalid</c>) keeps its own message and gets
-    /// none: it says something other than "nothing happened".
+    /// The one <c>status</c> word each listed read answers with when it LOOKED and found nothing in the window (#4966). Over
+    /// a short history an empty span reads as quiet when it is only short, so an answer carrying the word goes through the
+    /// coverage probe and gets the same note rows do. Every other word (<c>unavailable</c>, <c>not_collected</c>,
+    /// <c>invalid</c>) keeps its own message and gets none.
     ///
-    /// <para>The change histories and the collection log answer <c>empty</c> (the PostgreSQL changes read says
-    /// <c>empty</c> too, since #6130), as do waiting tasks, plan corrections, wait sampling, kernel stats, lock stats and predicate stats: each ran its
-    /// query and found no rows in the window. The collection log's <c>empty</c> covers a quiet window and a filter that matched
-    /// nothing, and the coverage fact holds for both; its <c>unavailable</c> (never collected) stays as it is. Latch stats,
-    /// spinlock stats, wait stats, PostgreSQL wait events and PostgreSQL top queries are left out: their no-rows answer is <c>unavailable</c>. A test
-    /// reads each tool's source and holds both halves.</para>
+    /// <para>The change histories, the collection log (a quiet window and a filter that matched nothing), waiting tasks, plan
+    /// corrections, wait sampling, kernel stats, lock stats and predicate stats answer <c>empty</c> when their query found no
+    /// rows (the PostgreSQL changes read too since #6130). Latch stats, spinlock stats, wait stats, PostgreSQL wait events and
+    /// top queries are left out because their no-rows answer is <c>unavailable</c>. A test reads each tool's source and
+    /// holds both halves.</para>
     ///
-    /// <para>The PostgreSQL window reads (#4966): database stats, session states, replication stats, the four trends and Captured Plans
-    /// answer <c>empty</c>; a server with no row and no logged run in the window gets no note, whatever the word. (For the database
-    /// and wait trends and the I/O summary, a history too short to difference may also
-    /// answer it; the coverage fact holds for that case too.) Blocking answers <c>empty</c> (captures exist and none held
-    /// a chain). Never admitted: <c>unavailable</c> (blocking found no capture at all),
-    /// <c>precondition</c> (Captured Plans, capture is not configured) and <c>unavailable</c>.</para>
+    /// <para>The PostgreSQL window reads (database stats, session states, replication stats, the four trends and Captured Plans)
+    /// answer <c>empty</c>, and a server with no row and no logged run in the window gets no note whatever the word. A history
+    /// too short to difference may answer it too, and the coverage fact holds. Blocking answers <c>empty</c> when captures
+    /// exist and none held a chain. Never admitted: <c>unavailable</c> (blocking found no capture at all) and
+    /// <c>precondition</c> (Captured Plans, capture is not configured).</para>
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> NothingFoundStatusByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -436,9 +410,9 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// The listed reads whose tool takes any window length (<see cref="McpHelpers.ValidateUncappedWindow"/>), not the
-    /// 168-hour ceiling: the collection log keeps 60 days, and its tool exists to look further back than the other
-    /// reads allow, so a note that checked the shared ceiling would stay silent on exactly those windows.
+    /// The listed reads whose tool takes any window length (<see cref="McpHelpers.ValidateUncappedWindow"/>) rather than the
+    /// 168-hour ceiling: the collection log keeps 60 days, so a note that checked the shared ceiling would stay silent on
+    /// exactly the windows its tool exists for.
     /// </summary>
     private static readonly HashSet<string> UncappedWindowReads = new(StringComparer.Ordinal) { "get_collection_log" };
 
@@ -455,15 +429,11 @@ internal static class WebDataStartNote
             : DarlingReadWindow.Validate(hours, asOf, out endUtc);
 
     /// <summary>
-    /// The listed reads that LIST rows newest first under a row cap and read <c>collection_time</c>
-    /// (<c>get_waiting_tasks</c>: <c>ORDER BY collection_time DESC</c>, the cap read as <c>truncated</c> and
-    /// the end of the shown rows as <c>oldest_returned_collection_time</c>); <c>get_plan_corrections</c> pages its
-    /// recommendations the same way (<c>ORDER BY collection_time DESC</c>, the cap read as <c>truncated</c>, the same
-    /// oldest field and order word). This is a subset of <see cref="CappedByRead"/>, which also holds the two event reads that
-    /// are newest first under a cap (blocked process reports, the Default Trace). Every read in neither is an
-    /// aggregate over the whole window or a list ranked by something other than time, whose cap hides no time range;
-    /// a <c>truncated</c> flag on those answers is about rows kept by rank and does not name a time. A test holds
-    /// this list to these four reads, each name one <see cref="TableByRead"/> lists.
+    /// The listed reads that LIST rows newest first under a row cap and read <c>collection_time</c> (the cap read as
+    /// <c>truncated</c> and the end of the shown rows as <c>oldest_returned_collection_time</c>). A subset of
+    /// <see cref="CappedByRead"/>, which also holds the blocked process report and Default Trace reads. Every read in neither is
+    /// an aggregate or a list ranked by something other than time, whose cap hides no time range, and a <c>truncated</c> flag
+    /// on those names no time. A test holds this list to these four reads, each name one <see cref="TableByRead"/> lists.
     /// </summary>
     internal static readonly IReadOnlySet<string> NewestFirstCappedReads = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -475,8 +445,8 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// Reads whose tool writes the window-floor keys and whose page panel is a chart over the asked range: the page strips the
-    /// tool's keys and draws no note, because a chart shows its own empty span. They are not in <see cref="TableByRead"/>,
-    /// so nothing else would remove the tool's UTC sentence.
+    /// keys and draws no note, because a chart shows its own empty span. They are not in <see cref="TableByRead"/>, so nothing
+    /// else would remove the tool's UTC sentence.
     /// </summary>
     internal static readonly IReadOnlySet<string> StripOnlyReads = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -484,16 +454,15 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// How to find the earliest event a listed event read shows (#4966): a top-level field that already holds the page's
-    /// minimum (<paramref name="Field"/>), or the minimum of <paramref name="TimeField"/> over the rows under
-    /// <paramref name="RowsKey"/>. The coverage rule then follows <see cref="ViewerEventDataStart.Of"/>, the rule the desktop
-    /// viewer applies: an event carries its own time, and a server's first collection stores history from before it, so the
-    /// notice names the earlier of the coverage start and the earliest event shown.
+    /// How to find the earliest event a listed event read shows (#4966): a top-level field that holds the page's minimum
+    /// (<paramref name="Field"/>), or the minimum of <paramref name="TimeField"/> over the rows under
+    /// <paramref name="RowsKey"/>. The coverage rule follows <see cref="ViewerEventDataStart.Of"/>: an event carries its own
+    /// time and a first collection stores history from before it, so the notice names the earlier of the coverage start and
+    /// the earliest event shown.
     /// </summary>
     /// <remarks><paramref name="PageIsRanked"/> marks a page ranked by something other than time (the long query page is the
-    /// slowest runs): when that page is cut (<c>truncated: true</c>) it is a sample, its earliest event says nothing about the
-    /// window's start, and only the coverage start is used. The desktop viewer's Long Queries grid keeps the newest 200 by event
-    /// time, so its cap names its oldest event; this page is not that one.</remarks>
+    /// slowest runs): when cut (<c>truncated: true</c>) it is a sample whose earliest event says nothing about the window's
+    /// start, so only the coverage start is used.</remarks>
     internal sealed record EventTimeSpec(string? Field, string? RowsKey, string? TimeField, bool PageIsRanked = false);
 
     /// <summary>The event reads and where each answers its earliest event shown. Memory pressure rows are stamped
@@ -530,8 +499,8 @@ internal static class WebDataStartNote
     /// (<paramref name="TotalKey"/> null), or a total (<paramref name="TotalKey"/>) greater than the count shown
     /// (<paramref name="ShownKey"/>). The oldest row shown is <paramref name="OldestField"/>, or the minimum of
     /// <paramref name="TimeField"/> over the rows under <paramref name="RowsKey"/>. <paramref name="NewestFirstOrderWord"/>, when
-    /// set, is the only <c>order</c> word the page may carry: any other means the page is ranked by something other than
-    /// time, so its oldest row names no reach and the coverage rule applies.
+    /// set, is the only <c>order</c> word the page may carry: any other means it is ranked by something other than time, so
+    /// its oldest row names no reach and the coverage rule applies.
     /// </summary>
     internal sealed record CappedReadSpec(
         string? TotalKey, string? ShownKey, string? OldestField, string? RowsKey, string? TimeField, string? NewestFirstOrderWord);
@@ -582,9 +551,9 @@ internal static class WebDataStartNote
     private static readonly string[] ToolWindowFloorKeys = ["effective_start", "window_truncated", "truncation_note"];
 
     /// <summary>
-    /// Removes the tool's own window-floor keys from a data answer (an <c>empty</c> status keeps its copy under
-    /// <c>hints</c>, which the page does not read). The guard below then sees the payload as it was before the tool
-    /// wrote them, so a tool's <c>window_truncated: false</c> can neither hide the web's capped note nor stand in for it.
+    /// Removes the tool's own window-floor keys from a data answer (an <c>empty</c> status keeps its copy under <c>hints</c>,
+    /// which the page does not read), so a tool's <c>window_truncated: false</c> can neither hide the web's capped note nor
+    /// stand in for it.
     /// </summary>
     private static void StripToolWindowFloor(JsonObject? payload)
     {
@@ -602,16 +571,13 @@ internal static class WebDataStartNote
     /// <summary>
     /// <paramref name="result"/> with the notice fields added when <paramref name="tool"/> is a listed grid read whose
     /// window starts before its table's coverage, or is a newest-first list (<see cref="CappedByRead"/>) that
-    /// hit its row cap; otherwise <paramref name="result"/> itself, untouched.
+    /// hit its row cap. Otherwise <paramref name="result"/> itself, untouched.
     /// <paramref name="hoursBack"/> is the window the page asked for (null or below 1: none was asked), and
     /// <paramref name="asOf"/> the request's window anchor.
-    /// <para>A listed read's tool may write the same three keys itself (#4966: <c>effective_start</c>,
-    /// <c>window_truncated</c>, <c>truncation_note</c>, the MCP dialect, in UTC). The page draws its own note from the
-    /// fields this method adds, in the browser's zone, so the tool's three are removed first and the note is decided as
-    /// it was before the tool wrote them: the page gets the same answer, capped or coverage. When a note is added, the
-    /// payload that carries it is the stripped one. When no note is added (covered, a short window, a failed probe, a capped
-    /// page that reaches the start), the tool's three keys are stripped as well, so a listed read never hands the page the
-    /// tool's own UTC verdict: the page sees only the note this method writes, or none.</para>
+    /// <para>A listed read's tool may write the same three keys itself (#4966, MCP dialect, UTC). The page draws its own note
+    /// from the added fields, so the tool's three are removed first and the note is decided as if the tool had not written
+    /// them. They are stripped when no note is added too (covered, short window, failed probe, capped page that reaches the
+    /// start), so the page sees only this method's note, or none.</para>
     /// </summary>
     internal static async Task<string> AddAsync(
         NpgsqlDataSource postgres, string tool, string? server, int? hoursBack, string? asOf, string result,
@@ -792,10 +758,9 @@ internal static class WebDataStartNote
     internal const string DataStartNoteField = "data_start_note";
 
     /// <summary>
-    /// The same three instants a grid's coverage note carries (<see cref="DataStartField"/>, <see cref="WindowStartField"/>,
-    /// <see cref="WindowEndField"/>), added to a Custom Views panel's answer beside <c>notice</c> (#4966). The panel's
-    /// <c>notice</c> names its times in UTC for any other reader; the page composes it again from these in the clock its
-    /// own times are printed in. <paramref name="sentence"/> is the data-start sentence inside <c>notice</c>.
+    /// The three instants a grid's coverage note carries (<see cref="DataStartField"/>, <see cref="WindowStartField"/>,
+    /// <see cref="WindowEndField"/>), added to a Custom Views panel's answer beside <c>notice</c> (#4966). The page composes
+    /// the note again from them in its own clock. <paramref name="sentence"/> is the data-start sentence inside <c>notice</c>.
     /// </summary>
     internal static void AddComposedPanelInstants(
         JsonObject payload, string sentence, DateTime dataStartUtc, DateTime windowStartUtc, DateTime windowEndUtc)
@@ -805,11 +770,10 @@ internal static class WebDataStartNote
     }
 
     /// <summary>
-    /// The note's instants as fields beside its sentence (#4966). The sentence names them in UTC, which is all an
-    /// MCP client or any other reader of the tool's answer can use; the page prints every time in the browser's zone
-    /// (<c>localTime</c>) and so composes the note again from these (<c>util.js</c>, the way <c>keptWindowStrip</c>
-    /// composes its strip from <c>keptHours</c>), so a note above a grid reads in the grid's own clock. Each is an
-    /// ISO instant with an explicit <c>Z</c>. A page that finds one missing draws the sentence as sent.
+    /// The note's instants as fields beside its sentence (#4966). The sentence names them in UTC for an MCP client, while the
+    /// page prints times in the browser's zone (<c>localTime</c>) and composes the note again from these (<c>util.js</c>), so
+    /// a note above a grid reads in the grid's own clock. Each is an ISO instant with an explicit <c>Z</c>. A page that finds
+    /// one missing draws the sentence as sent.
     /// </summary>
     private static void AddInstants(JsonObject payload, string startField, DateTime start, DateTime windowStart, DateTime windowEnd)
     {
@@ -825,9 +789,9 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// Whether a newest-first list's answer says its row cap cut it (<see cref="CappedReadSpec"/>: <c>truncated: true</c>, or a
-    /// total greater than the count shown), and the time of the oldest row it returned, as the tool wrote it and read as UTC (the
-    /// store's times carry no zone). False for an answer that did not hit its cap, that was ranked by something other than time, or
-    /// that names no readable time: those take the coverage rule.
+    /// total greater than the count shown), and the time of its oldest returned row, read as UTC (the store's times carry no
+    /// zone). False for an answer that did not hit its cap, was ranked by something other than time, or names no readable
+    /// time: those take the coverage rule.
     /// </summary>
     private static bool TryReadCappedStart(CappedReadSpec spec, JsonObject payload, out DateTime oldestShownUtc, out string oldestText)
     {

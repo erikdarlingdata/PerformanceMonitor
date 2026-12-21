@@ -16,12 +16,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The SQL Server implementation of <see cref="ITargetProvider"/>. This is a lift of the connection,
-/// command, and parameter-mapping code that was inline in <c>DarlingCollectorRunner</c> — the
-/// behaviour is deliberately unchanged, including the throw on an unmapped parameter type.
-/// <para><see cref="Classify"/> reproduces the error numbers the runner's catch filters already use,
-/// so the two cannot disagree. It does not replace those filters in this change; it exists so the
-/// same decisions are expressible for a non-SQL-Server target.</para>
+/// The SQL Server implementation of <see cref="ITargetProvider"/>, including the throw on an unmapped parameter type.
+/// <see cref="Classify"/> reproduces the error numbers the runner's catch filters use, so the two cannot disagree.
 /// </summary>
 public sealed class SqlServerTargetProvider : ITargetProvider
 {
@@ -51,9 +47,8 @@ public sealed class SqlServerTargetProvider : ITargetProvider
     }
 
     /// <summary>
-    /// Maps a collector parameter to its SQL Server type. Throws rather than defaulting on an
-    /// unmapped type: a silently wrong parameter type yields a wrong result set, which is worse than
-    /// a failure.
+    /// Maps a collector parameter to its SQL Server type. Throws on an unmapped type: a silently wrong parameter type yields
+    /// a wrong result set.
     /// </summary>
     private static SqlParameter ToSqlParameter(CollectorParameter parameter) => parameter.Type switch
     {
@@ -66,12 +61,10 @@ public sealed class SqlServerTargetProvider : ITargetProvider
     };
 
     /// <summary>
-    /// The error numbers below are the ones the runner and worker already branch on.
-    /// <para><see cref="CollectorTargetFault.SessionMissing"/> is deliberately NOT produced here.
-    /// Whether a 297 means "the XE session is gone" or "permission denied" depends on which collector
-    /// asked and how the worker wrapped the call — the worker raises its own exception type for the XE
-    /// case before any classification happens, and that type is private to it. Keeping that decision
-    /// in the worker is correct: it is collector context, not engine semantics.</para>
+    /// The error numbers below are the ones the runner and worker branch on.
+    /// <para><see cref="CollectorTargetFault.SessionMissing"/> is NOT produced here. Whether a 297 means "the XE session is
+    /// gone" or "permission denied" depends on which collector asked, and the worker raises its own private exception type
+    /// for the XE case before classification.</para>
     /// </summary>
     public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout)
     {
@@ -124,13 +117,11 @@ public sealed class SqlServerTargetProvider : ITargetProvider
         => new SqlConnectionStringBuilder(connectionString) { InitialCatalog = databaseName }.ConnectionString;
 
     /// <summary>
-    /// Enumeration runs against <c>master</c>, which is why the plan carries its own connection string:
-    /// on an Azure SQL DB logical server the configured entry points at one user database, and
-    /// <c>sys.databases</c> there lists only itself.
-    /// <para><c>database_id &gt; 0</c> drops the resource database and <c>state_desc = 'ONLINE'</c> drops
-    /// anything a per-database connection would fail on anyway (restoring, offline, recovery pending).
-    /// This is the query Lite has always used, kept identical so both editions fan out over the same
-    /// set — a difference here would show up as one edition silently monitoring fewer databases.</para>
+    /// Enumeration runs against <c>master</c>, so the plan carries its own connection string: on an Azure SQL DB logical
+    /// server the configured entry points at one user database, and <c>sys.databases</c> there lists only itself.
+    /// <para><c>database_id &gt; 0</c> drops the resource database and <c>state_desc = 'ONLINE'</c> drops anything a
+    /// per-database connection would fail on (restoring, offline, recovery pending). Identical to Lite's query, so both
+    /// editions fan out over the same set.</para>
     /// </summary>
     public (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
         string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope)

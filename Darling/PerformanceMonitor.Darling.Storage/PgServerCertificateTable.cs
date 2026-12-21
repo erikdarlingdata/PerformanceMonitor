@@ -14,10 +14,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V387 (#12189): <c>config.pg_server_certificate</c>, one row per PostgreSQL target holding the TLS certificate the server last presented to the
-/// collector, with the time it was seen. A new empty table: nothing is scanned and no existing table is altered. One row per server, replaced in
-/// place, so there is no time series and nothing for retention to prune. A row goes with its server (<c>ON DELETE CASCADE</c>). An older build never
-/// reads or writes it, so a rollback reads nothing differently.
+/// V387 (#12189): <c>config.pg_server_certificate</c>, one row per PostgreSQL target, replaced in place, deleted with its server (<c>ON DELETE CASCADE</c>).
+/// A new empty table, so a rollback reads nothing differently.
 /// </summary>
 public static class PgServerCertificateTable
 {

@@ -9,74 +9,41 @@
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// What one AWS-API ingest cycle actually did: how many rows it stored, and whether it reached the source at
-/// all (#3017).
-///
-/// <para><b>The two are one value without this type, and that is the defect.</b> The three ingestors
-/// (<see cref="RdsPlanIngestor"/>, <see cref="RdsDeadlockIngestor"/>, <see cref="RdsCpuIngestor"/>) returned a
-/// bare <c>int</c>, and <c>DarlingCollectorRunner</c> stamped a zero with a positive claim about the source's
-/// contents — "no new deadlocks in the RDS log window", "no new Performance Insights CPU samples this cycle".
-/// A zero, though, spans two states the runner could not tell apart: the AWS API answered and the log
-/// genuinely held nothing new, or <see cref="RdsEndpoint.TryParse"/> returned null for the host, NO AWS CALL
-/// WAS MADE AT ALL, and the ingestor returned 0. The second one renders a sentence about the contents of a log
-/// nobody opened.</para>
-///
-/// <para><b>Why this rather than a second out-parameter or a sentinel row count.</b> A caller cannot take the
-/// count and drop the signal: <see cref="Rows"/> is only reachable through a value that also carries
-/// <see cref="SourceReached"/>. A negative-row sentinel would have been the same collapse with extra steps —
-/// every arithmetic consumer of the count would have to know the convention, and one that did not would file
-/// a phantom -1 into <c>collection_log</c>.</para>
-///
-/// <para><b>This is not the #2633 case and does not overlap it.</b> #2633 stopped a DENIAL arriving as a
-/// zero-row success, by rethrowing: a refusal now reaches the runner as an exception and is classified
-/// PERMISSIONS. What is left is the one door that is not a failure at all — a target this transport simply
-/// does not apply to, answering honestly and quietly. #2633's own closing sentence is the rule both halves
-/// serve: a cycle that could not look must not claim it looked.</para>
+/// What one AWS-API ingest cycle did: how many rows it stored, and whether it reached the source at all (#3017).
+/// A bare row count cannot tell "the AWS API answered and the log held nothing new" from "<see cref="RdsEndpoint.TryParse"/>
+/// returned null, no AWS call was made", so the runner would claim a log was empty that nobody opened.
+/// <see cref="Rows"/> is only reachable together with <see cref="SourceReached"/>. A refusal (#2633) reaches the runner as
+/// an exception and is classified PERMISSIONS, so this covers only a target this transport does not apply to.
 /// </summary>
 /// <param name="Rows">Rows stored. Always 0 when <paramref name="SourceReached"/> is false.</param>
-/// <param name="SourceReached">True when this cycle actually asked AWS for the source — so a
-/// <paramref name="Rows"/> of 0 is a real statement about what the source held. False when the target's host
-/// is not an RDS or Aurora endpoint, so no AWS call was made and nothing at all is known about the
-/// source.</param>
-/// <param name="ForeignZoneLines">#4046 part 1b: lines this cycle skipped as stamped in a zone other than the
-/// target's own UTC <c>log_timezone</c>, the managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgServerLogTail.ForeignZoneLinesMeasurement"/>. Always 0 for a
-/// transport that does not carry a zone-stamped prefix (<c>RdsPlanIngestor</c>, <c>RdsCpuIngestor</c>) and
-/// for a cycle where the target's setting could not be read, which keeps today's refusal instead.</param>
-/// <param name="CsvRecordsDiscarded">#4053 part c1: records the csv parser discarded as a resync fragment or a
-/// bad shape, the managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.CsvRecordsDiscardedMeasurement"/>. Always 0 for
-/// every transport but the csvlog-aware ingestors, and for a cycle that read the stderr file instead.</param>
-/// <param name="ForgedCaptures">#4053 part c3: captures the plan ingestor's csvlog route skipped as a query id or
-/// duration that did not match the guarded shape a real <c>auto_explain</c> capture always has, the
-/// managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgPlanCaptureCollector.ForgedCaptureMeasurement"/>. Always 0 for every
-/// transport but the csvlog-aware plan ingestor.</param>
-/// <param name="RaiseShapedSkipped">#4058 item 1: deadlock-shaped entries the deadlock ingestor's csvlog route
-/// skipped because <see cref="PerformanceMonitor.Collectors.PgDeadlockLogParser.IsRaiseShaped"/> found they were
-/// not written by PostgreSQL's own <c>DeadLockReport</c>, the managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgDeadlocksCollector.RaiseShapedDeadlocksSkippedMeasurement"/>. Always 0
-/// for every transport but the csvlog-aware deadlock ingestor. LAST member, added rather than inserted, for the
-/// same source-compatibility reason <see cref="PerformanceMonitor.Collectors.PgLogEntry.Location"/> gives.</param>
-/// <param name="FilesSkipped">#4708: log files that rotated between the file the previous read stopped in and the
-/// newest, and that no read opened, the managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgServerLogTail.FilesSkippedByRotationMeasurement"/>. Summed over the
-/// cycle's read passes; always 0 for a cycle whose position was already on the newest file.</param>
-/// <param name="ResumeFileMissing">#4708: true when the cycle held a position (in memory or saved) whose file RDS no
-/// longer lists, so it fell back to the newest file's last 10,000 lines, the managed-route twin of
+/// <param name="SourceReached">True when this cycle asked AWS for the source, so a <paramref name="Rows"/> of 0 is a real
+/// statement. False when the host is not an RDS or Aurora endpoint and nothing is known about the source.</param>
+/// <param name="ForeignZoneLines">#4046 part 1b: lines skipped as stamped in a zone other than the target's UTC
+/// <c>log_timezone</c>, the twin of <see cref="PerformanceMonitor.Collectors.PgServerLogTail.ForeignZoneLinesMeasurement"/>.
+/// 0 for transports without a zone-stamped prefix and when the setting could not be read.</param>
+/// <param name="CsvRecordsDiscarded">#4053 part c1: records the csv parser discarded as a resync fragment or bad shape, the twin of
+/// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.CsvRecordsDiscardedMeasurement"/>. 0 outside the csvlog-aware ingestors.</param>
+/// <param name="ForgedCaptures">#4053 part c3: captures the plan ingestor's csvlog route skipped because the query id or
+/// duration did not match the shape a real <c>auto_explain</c> capture has, the twin of
+/// <see cref="PerformanceMonitor.Collectors.PgPlanCaptureCollector.ForgedCaptureMeasurement"/>. 0 outside that ingestor.</param>
+/// <param name="RaiseShapedSkipped">#4058 item 1: deadlock-shaped entries skipped because
+/// <see cref="PerformanceMonitor.Collectors.PgDeadlockLogParser.IsRaiseShaped"/> found PostgreSQL's own <c>DeadLockReport</c> did not
+/// write them, the twin of <see cref="PerformanceMonitor.Collectors.PgDeadlocksCollector.RaiseShapedDeadlocksSkippedMeasurement"/>.
+/// 0 outside the csvlog-aware deadlock ingestor.</param>
+/// <param name="FilesSkipped">#4708: log files that rotated between the file the previous read stopped in and the newest and
+/// that no read opened, the twin of <see cref="PerformanceMonitor.Collectors.PgServerLogTail.FilesSkippedByRotationMeasurement"/>.
+/// Summed over the cycle's passes.</param>
+/// <param name="ResumeFileMissing">#4708: true when the saved or in-memory position names a file RDS does not list, so the cycle
+/// fell back to the newest file's last 10,000 lines, the twin of
 /// <see cref="PerformanceMonitor.Collectors.PgServerLogTail.ResumeFileMissingMeasurement"/>.</param>
-/// <param name="StoreMs">#9523: milliseconds the cycle spent in the monitoring store (the saved-position restore, the
-/// watermark read, the COPY and the position save), timed by <see cref="RdsStorePhase"/>. The runner books this as
-/// <c>storage_duration_ms</c> and the rest of the run, which is the AWS calls and the parse, as
-/// <c>sql_duration_ms</c>.</param>
+/// <param name="StoreMs">#9523: milliseconds in the monitoring store (position restore, watermark read, COPY, position save),
+/// timed by <see cref="RdsStorePhase"/>. The runner books it as <c>storage_duration_ms</c> and the rest as <c>sql_duration_ms</c>.</param>
 /// <param name="ErrorVerbosityReread">#12078: true when a stderr read's entries were in the other format than the
-/// <c>log_error_verbosity</c> the read was given names (<see cref="PerformanceMonitor.Collectors.PgLogEntryAssembler.SawTheOtherFormat"/>),
-/// so the runner asks the target for the setting again on its next cycle, at most once in the cache's lifetime. Always false
-/// for every transport but the stderr route of <see cref="RdsLogEventIngestor"/>.</param>
-/// <param name="SlowStatementsDropped">#12049: slow-statement rows the log-event ingestor read and left out under
-/// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/> (the cap is the cycle's: the passes of one cycle share it, #12120), the managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. Always 0 for every other ingestor.
-/// The last member, so callers that pass the earlier members by position are unaffected.</param>
+/// <c>log_error_verbosity</c> given (<see cref="PerformanceMonitor.Collectors.PgLogEntryAssembler.SawTheOtherFormat"/>), so the runner
+/// re-reads the setting on its next cycle. Only the stderr route of <see cref="RdsLogEventIngestor"/> sets it.</param>
+/// <param name="SlowStatementsDropped">#12049: slow-statement rows left out under <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/>
+/// (shared by the passes of one cycle, #12120), the twin of
+/// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. 0 for other ingestors.</param>
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
     int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0,
@@ -101,10 +68,8 @@ public readonly record struct RdsIngestOutcome(
             SlowStatementsDropped: slowStatementsDropped);
 
     /// <summary>
-    /// This cycle's outcome after another read pass (#4708): a cycle that finishes a rotated file and then reads
-    /// the newest one is two passes, and its row reports both. Counts add; the source was reached if either
-    /// pass reached it; a missing resume file on any pass stays reported, and so does a read of entries in the other
-    /// verbosity format (#12078).
+    /// This cycle's outcome after another read pass (#4708): counts add, the source was reached if either pass reached it,
+    /// and a missing resume file or a read in the other verbosity format (#12078) on any pass stays reported.
     /// </summary>
     public RdsIngestOutcome Plus(RdsIngestOutcome next)
         => new(

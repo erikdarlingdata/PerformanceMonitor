@@ -14,11 +14,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Counts the ERROR and WARN lines the service itself logs, and keeps the first <see cref="ServiceStartHistory.FirstLinesKept"/> of each (#9415),
-/// for the start history row. In process, from the service's own logging, so it needs no read of the log file and starts counting before the
-/// store is reachable. ERROR counts <see cref="LogLevel.Error"/> and <see cref="LogLevel.Critical"/>. A kept line goes through
-/// <see cref="SecretTextGuard.RedactText"/> and is cut to <see cref="ServiceStartHistory.LineLength"/> characters, because the text can carry what
-/// an exception message quotes.
+/// Counts the ERROR and WARN lines the service itself logs, and keeps the first <see cref="ServiceStartHistory.FirstLinesKept"/>
+/// of each (#9415), for the start history row. It counts in process from the service's own logging, so it starts before the store
+/// is reachable. ERROR counts <see cref="LogLevel.Error"/> and <see cref="LogLevel.Critical"/>. A kept line goes through
+/// <see cref="SecretTextGuard.RedactText"/> and is cut to <see cref="ServiceStartHistory.LineLength"/> characters, because the
+/// text can carry what an exception message quotes.
 /// </summary>
 internal sealed class ServiceLogTally
 {
