@@ -3079,8 +3079,8 @@ internal sealed class DarlingStoreUpgrade
     /// deleted after <see cref="RollbackRetentionStarts"/> starts, with a log line naming the space reclaimed. Runs on EVERY
     /// start, since that advances the countdown.
     ///
-    /// <para>Each retained copy is considered independently (#1770). One copy that could not be measured or deleted (a file
-    /// an antivirus scan holds, a lost ACL) used to abandon the sweep for every other copy, so nothing aged out.</para>
+    /// <para>Each retained copy is considered independently (#1770). One copy that cannot be measured or deleted (a file
+    /// an antivirus scan holds, a lost ACL) does not stop the others from aging out.</para>
     ///
     /// <para>Nothing ages while no cluster is at the data directory. A retained copy beside an empty data path is the store
     /// itself, moved aside by a directory swap that could not move it back, and counting starts against it would delete the
@@ -4611,7 +4611,7 @@ internal sealed class DarlingStoreUpgrade
     /// <summary>
     /// The two post-swap conf carries, with hard-link mode's removal of the retained pre-upgrade directory bound to them in
     /// a <c>finally</c>. In hard-link mode that directory SHARES files with the upgraded cluster, so it is not a rollback
-    /// copy, and a carry that threw used to leave it beside the new cluster. Only these two steps are wrapped, never the
+    /// copy, and it must go even when a carry throws. Only these two steps are wrapped, never the
     /// outer try: before the swap commits the directory can be the only copy of the store. <paramref name="setStep"/> names
     /// the step in flight for the post-commit handler. A separate method so a test can run the carries without a cluster.
     ///
@@ -4785,8 +4785,8 @@ internal sealed class DarlingStoreUpgrade
     /// says how much of that worked.
     ///
     /// <para>The data directory goes back BEFORE the runtime revert so the revert's data-major guard and live-server refusal
-    /// read the directory the store will start from. The claims come last, from what happened: they used to be one CRITICAL
-    /// line logged first, promising the directory "was never modified", false in hard-link mode.</para>
+    /// read the directory the store will start from. The claims come last, from what happened, because in hard-link mode
+    /// the directory can have been modified.</para>
     /// </summary>
     internal async Task<StoreUpgradeOutcome> RecoverFromPreCommitFailureAsync(
         UpgradeContext context,
@@ -5321,9 +5321,9 @@ internal sealed class DarlingStoreUpgrade
     /// does not mean the store works) and runs the post-upgrade analyze staging. PostgreSQL 18 carries most optimizer
     /// statistics across, so this fills the documented gaps (extended and extension-owned statistics).</para>
     ///
-    /// <para>The same-major TimescaleDB update (#1705) no longer runs here. #3908 moved it before the store opens
-    /// (<see cref="UpdateTimescaleQuiescedAsync"/>) because on the live store sessions that had loaded the old library
-    /// failed and the scheduler's killed jobs sat in crash backoff for up to an hour.</para>
+    /// <para>The same-major TimescaleDB update (#1705, #3908) runs before the store opens, in
+    /// <see cref="UpdateTimescaleQuiescedAsync"/>: on a live store, sessions that loaded the old library fail and the
+    /// scheduler's killed jobs sit in crash backoff for up to an hour.</para>
     /// </summary>
     internal async Task<StoreUpgradeOutcome> CompleteAfterStartAsync(
         StoreUpgradeOutcome outcome,

@@ -373,7 +373,7 @@ internal static readonly IReadOnlySet<string> CancellationAllowlist = new HashSe
     /// <item><description><b>503 <c>degraded</c></b>: a collection-blocking startup step failed transiently and is retried, becoming
     /// <c>ok</c> or <c>stopped</c> within <c>StartupFailureTriage.RetryBudget</c>.</description></item>
     /// <item><description><b>503 <c>stopped</c></b>: a startup step failed terminally, collection does not start for the life of this
-    /// process, and <c>detail</c> carries the critical log line. This used to answer <c>200 ok</c>.</description></item>
+    /// process, and <c>detail</c> carries the critical log line.</description></item>
     /// </list>
     /// A body-only signal would leave uptime checks reading the code as fine. A load balancer pulls the host during a store outage, the
     /// right verdict for an API whose data comes from that store, and the UI stays reachable to read the reason.
