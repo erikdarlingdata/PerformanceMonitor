@@ -11,23 +11,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The blocking chain (filled by lane 17 of #3691, design §2a / §3.10): <c>PG_BLOCKING_CHAIN</c> → <c>PG_IDLE_IN_TRANSACTION</c>
-/// (a chain whose root is idle in transaction IS the parked holder the idle fact names — the blocking leaf of §3.10,
-/// reached by name), <c>PG_BLOCKING_CHAIN</c> ↔ <c>PG_LONG_RUNNING_QUERY</c> (the same pid: the head IS the long
-/// runner, both directions so whichever outranks the other roots one story — lane 5's lesson that one direction
-/// splits stories), <c>PG_LOCK_WAIT_EVENTS</c> → <c>PG_BLOCKING_CHAIN</c> (the written event leads to the sampled chain
-/// that names the root), and <c>ANOMALY_PG_BLOCKING</c> → <c>PG_BLOCKING_CHAIN</c> (the deviation folds onto the fact
-/// that grades the duration). Predicates read the destination fact's <see cref="Fact.BaseSeverity"/>, never a bar of
-/// their own and never <see cref="Fact.Severity"/> (an amplifier must not open the edge that would then corroborate
-/// it). The Lock waits' own edges live in <c>PgTargetRelationshipGraph.Saturation.cs</c> (one source node's edges in
-/// one place): the edges FROM a Lock wait and FROM the idle fact INTO the chain are declared there, not here.
-///
-/// <para><b>Why no edge from the chain to the Lock waits.</b> The wait profile grades one wait once and a Lock wait's
-/// story already walks to saturation and to the idle holder; a chain → Lock edge would make the chain's story
-/// re-enter the saturation mesh through a node whose own edges are declared elsewhere, and the sampled chain and the
-/// measured wait fraction are two readings of the same contention (the advice says so) rather than cause and
-/// symptom. The Lock wait reaches the chain (declared in the Lock waits' file) because the chain is the reading
-/// that names the root; the chain does not need the wait to say anything it does not already say.</para>
+/// The blocking chain (#3691): <c>PG_BLOCKING_CHAIN</c> → <c>PG_IDLE_IN_TRANSACTION</c> (a chain rooted at an idle-in-transaction session IS the parked holder the idle fact names),
+/// <c>PG_BLOCKING_CHAIN</c> ↔ <c>PG_LONG_RUNNING_QUERY</c> (the same pid, both directions so whichever outranks the other roots one story),
+/// <c>PG_LOCK_WAIT_EVENTS</c> → <c>PG_BLOCKING_CHAIN</c> (the written event leads to the sampled chain that names the root), and <c>ANOMALY_PG_BLOCKING</c> → <c>PG_BLOCKING_CHAIN</c>.
+/// Predicates read the destination fact's <see cref="Fact.BaseSeverity"/>, never a bar of their own and never <see cref="Fact.Severity"/> (an amplifier must not open the edge that would then corroborate it).
+/// The edges FROM a Lock wait and FROM the idle fact INTO the chain live in <c>PgTargetRelationshipGraph.Saturation.cs</c> (one source node's edges in one place).
+/// <para>No edge from the chain to the Lock waits: the sampled chain and the measured wait fraction are two readings of the same contention, and such an edge would re-enter the saturation mesh through a node whose edges are declared elsewhere.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

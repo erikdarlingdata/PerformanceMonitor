@@ -16,13 +16,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The CPU and tempdb inner-tab charts, copied from Lite's <c>ServerTab.Charts.cs</c> (<c>UpdateCpuChart</c> and the three
-/// <c>UpdateTempDb*Chart</c> bodies) with reads on <see cref="ViewerDataService"/>. The one render-body change is the time
-/// axis: Lite shifts by its per-server <c>UtcOffsetMinutes</c>, the viewer plots each naive-UTC instant as X (#4766) and
-/// draws tick, hover and crosshair labels in <see cref="ViewerTimeHelper.CurrentDisplayZone"/>, as the shell's Overview
-/// charts do. <see cref="ViewerTimeHelper.ForDisplay"/> is for text (grids, captions, tooltips), never a chart's X.
-/// Hover tooltips and the "Show Active Queries at This Time" drill-down (wired in <c>ViewerServerTab.DrillDown.cs</c>) are
-/// kept. Chart chrome flows through <see cref="ChartStyle"/>, <see cref="ChartPalette"/> and <c>ViewerServerTab.ChartHelpers.cs</c>.
+/// The CPU and tempdb inner-tab charts, copied from Lite's <c>ServerTab.Charts.cs</c> with reads on <see cref="ViewerDataService"/>. The one render-body change is the time axis:
+/// Lite shifts by its per-server <c>UtcOffsetMinutes</c>, the viewer plots each naive-UTC instant as X (#4766) and draws tick, hover and crosshair labels in
+/// <see cref="ViewerTimeHelper.CurrentDisplayZone"/>. <see cref="ViewerTimeHelper.ForDisplay"/> is for text (grids, captions, tooltips), never a chart's X.
+/// Chart chrome flows through <see cref="ChartStyle"/>, <see cref="ChartPalette"/> and <c>ViewerServerTab.ChartHelpers.cs</c>.
 /// </summary>
 public partial class ViewerServerTab : IDisposable
 {
@@ -101,12 +98,8 @@ public partial class ViewerServerTab : IDisposable
     }
 
     /// <summary>
-    /// #8898: a chart takes the theme in its own draw method, so a theme change (a Settings pick, its live preview, or the revert on
-    /// Close) left every chart on an open tab in the old theme until its next load. Mirrors Lite's <c>ServerTab.OnThemeChanged</c>: applies
-    /// the theme to every chart the tab owns, refreshes it, and reapplies the Overview lanes' theme. The charts are the tab's
-    /// <c>WpfPlot</c> fields (one per chart in the XAML) and the PostgreSQL trend charts, which are built in code and held in a dictionary.
-    /// Subscribed in the constructor and released in <see cref="Dispose"/>, not on Unloaded: a tab control unloads a tab it switches away
-    /// from, and a handler dropped there would stop following the theme after the first switch.
+    /// #8898: applies the theme to every chart the tab owns (the <c>WpfPlot</c> fields and the code-built PostgreSQL trend charts), refreshes it, and reapplies the Overview lanes' theme.
+    /// Subscribed in the constructor and released in <see cref="Dispose"/>, not on Unloaded: a tab control unloads a tab it switches away from, and a handler dropped there would stop following the theme.
     /// </summary>
     private void OnThemeChanged(string _)
     {

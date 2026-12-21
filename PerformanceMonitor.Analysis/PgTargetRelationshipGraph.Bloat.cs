@@ -11,38 +11,16 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The bloat chain (filled by lane 13 of #3691, design §3.4): <c>PG_BLOAT_TREND</c> ↔ <c>PG_AUTOVACUUM_BACKLOG</c>
-/// on the SAME table — bloat is the DAMAGE whose cause is §3.1's backlog (dead tuples autovacuum did not
-/// reclaim are where the growth comes from) — and <c>PG_INDEX_BLOAT_TREND</c> → <c>PG_BLOAT_TREND</c> when the
-/// index's parent table is one the table trend names. Predicates read the destination fact's verdict and the
-/// two facts' object names, never a bar of their own.
-///
-/// <para><b>Why the table intersection, and what happens without names.</b> A backlog on <c>orders</c> says
-/// nothing about bloat growing on <c>events</c>; an edge on co-presence alone would tell a story whose two
-/// halves are about different tables. So the predicate intersects the backlog fact's one table
-/// (<see cref="Fact.ObjectName"/>) with the set the bloat fact names (its worst table plus its
-/// <see cref="Fact.Ranked"/> entries, through <see cref="PgTargetScorer.BloatNamedObjects"/> — they were
-/// <c>growth_bytes_&lt;schema.table&gt;</c> metadata keys before #3691 lane 43 typed the seam; the predicate's
-/// semantics did not change with its source).
-/// When the backlog fact carries no name at all the intersection cannot be tested and the edge falls back
-/// to co-presence — and the description says "a table this trend names", which in that one case is the
-/// weaker claim; <see cref="PgTargetScorer.BloatAndBacklogShareATable"/> is the single definition both the
-/// edge and the amplifier use, so they cannot disagree about which it was.</para>
-///
-/// <para><b>Why both directions between trend and backlog.</b> The inference engine roots at the highest
-/// amplified severity and walks outward, consuming what it reaches — the vacuum chain's lesson
-/// (<c>PgTargetRelationshipGraph.Vacuum.cs</c>). Which of the two leads is not fixed: a 900 MB growth over
-/// fourteen days grades higher than a table just past its trigger line, and a 40× backlog grades higher
-/// than a growth just over the 256 MiB line. One direction would leave the other fact rooting a second story
-/// about the same table. The backlog → trend edge is declared HERE, in the bloat partial, because it exists
-/// only when the trend does; the vacuum mesh's own pins are untouched (they have no bloat fact, so the edge
-/// never fires there).</para>
-///
-/// <para><b>What it does not do.</b> No edge into <c>PG_XMIN_HOLD</c> (the hold reaches bloat through the
-/// backlog, which already meshes with it — a direct edge would make the story a triangle told twice; the
-/// hold's role in the growth is the amplifier's sentence). No buffer-cache leaf (a bloated heap IS more pages
-/// for the same rows, but the buffer fact grades a server-wide miss share and cannot be attributed to one
-/// table). No config co-fire: <c>fillfactor</c> is per-object and no server knob makes a table bloat.</para>
+/// The bloat chain (#3691): <c>PG_BLOAT_TREND</c> ↔ <c>PG_AUTOVACUUM_BACKLOG</c> on the SAME table (bloat is the damage whose cause is the backlog),
+/// and <c>PG_INDEX_BLOAT_TREND</c> → <c>PG_BLOAT_TREND</c> when the index's parent table is one the table trend names.
+/// Predicates read the destination fact's verdict and the two facts' object names, never a bar of their own.
+/// <para>The predicate intersects the backlog fact's table (<see cref="Fact.ObjectName"/>) with the set the bloat fact names (its worst table plus <see cref="Fact.Ranked"/>,
+/// through <see cref="PgTargetScorer.BloatNamedObjects"/>), because an edge on co-presence alone would join two stories about different tables.
+/// When the backlog fact carries no name the edge falls back to co-presence, the weaker claim. <see cref="PgTargetScorer.BloatAndBacklogShareATable"/> is the one definition the edge and the amplifier share.</para>
+/// <para>Both directions exist because the inference engine roots at the highest amplified severity and either fact can lead (see <c>PgTargetRelationshipGraph.Vacuum.cs</c>).
+/// One direction would leave the other fact rooting a second story about the same table. The backlog → trend edge is declared here because it exists only when the trend does.</para>
+/// <para>No edge into <c>PG_XMIN_HOLD</c> (the hold reaches bloat through the backlog, so a direct edge would tell the story twice) and no buffer-cache leaf
+/// (the buffer fact grades a server-wide miss share and cannot be attributed to one table). No config co-fire: no server knob makes a table bloat.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {
