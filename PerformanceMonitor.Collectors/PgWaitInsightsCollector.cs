@@ -14,26 +14,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055). Performance Insights samples the instance's
-/// active sessions every second, so it sees the short statements that the 30 second <c>pg_stat_activity</c> sampler
+/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055). Performance Insights samples active
+/// sessions every second, so it sees the short statements that the 30 second <c>pg_stat_activity</c> sampler
 /// (<see cref="PgWaitSamplingCollector"/>) misses.
 ///
-/// <para>There is no SQL. The source is the Performance Insights API, <c>DescribeDimensionKeys</c> for <c>db.load.avg</c>
-/// grouped by <c>db.sql_tokenized</c> and partitioned by <c>db.wait_event</c>. <c>GetResourceMetrics</c> groups by one
-/// dimension only, so this needs the extra grant <c>pi:DescribeDimensionKeys</c>. The worker dispatches the name straight to
+/// <para>There is no SQL. The source is <c>DescribeDimensionKeys</c> for <c>db.load.avg</c> grouped by
+/// <c>db.sql_tokenized</c> and partitioned by <c>db.wait_event</c> (<c>GetResourceMetrics</c> groups by one dimension only,
+/// so the grant <c>pi:DescribeDimensionKeys</c> is needed). The worker dispatches straight to
 /// <c>DarlingCollectorRunner.IngestPgWaitInsightsAsync</c>, so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never
 /// run. They exist for the interface and so <see cref="PgSchemaGenerator"/> emits the table.</para>
 ///
-/// <para>One row per statement and wait event for a window, from the end of the last stored one to the cycle's time (at
-/// most fifteen minutes back). <c>active_sessions</c> is <c>db.load.avg</c> over the window. Only the busiest statements are
-/// stored.</para>
-///
-/// <para><c>sql_id</c> is <c>db.sql_tokenized.id</c> and <c>sql_text</c> is the tokenized statement. Neither is the
-/// <c>query_id</c> that <c>pg_stat_statements</c> and the sampler store, and the documentation promises no mapping, so a
-/// reader never joins them.</para>
-///
-/// <para>A plain table with no <c>query_id</c> column. It applies to Aurora and plain RDS (#12289), the two targets with
-/// Performance Insights.</para>
+/// <para><c>sql_id</c> is <c>db.sql_tokenized.id</c>, not the <c>query_id</c> of <c>pg_stat_statements</c>, and no mapping
+/// is documented, so a reader never joins them. Applies to Aurora and plain RDS (#12289).</para>
 /// </summary>
 public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<PgWaitInsightsCollector.Row>
 {
@@ -47,12 +39,11 @@ public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<Pg
     /// <param name="WindowEnd">The end of that window, UTC. The resume watermark.</param>
     /// <param name="SqlId">Performance Insights' <c>db.sql_tokenized.id</c>.</param>
     /// <param name="SqlText">The tokenized statement text.</param>
-    /// <param name="WaitEventType">PostgreSQL's wait event type (<c>IO</c>, <c>Lock</c>, <c>CPU</c> and so on).</param>
+    /// <param name="WaitEventType">PostgreSQL's wait event type.</param>
     /// <param name="WaitEvent">PostgreSQL's wait event name.</param>
     /// <param name="ActiveSessions">Average active sessions for the statement and wait over the window.</param>
     /// <param name="SqlDbId">Performance Insights' <c>db.sql_tokenized.db_id</c> as returned (#12055): the engine's statement
-    /// id, or a synthetic <c>pi-</c> id when the engine has none. Null when the answer carries no such dimension. It is never
-    /// parsed or reformatted, so a read joins it as text.</param>
+    /// id or a synthetic <c>pi-</c> id. Null when absent. Never parsed, so a read joins it as text.</param>
     public readonly record struct Row(
         System.DateTime WindowStart,
         System.DateTime WindowEnd,

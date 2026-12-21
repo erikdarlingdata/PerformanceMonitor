@@ -19,14 +19,11 @@ internal sealed record UnreadServerKey(string Key, string? DidYouMean);
 
 /// <summary>
 /// #9780: names the keys of an <c>add_servers</c> / <c>--add-server</c> entry that the add parse does not read. The parse
-/// drops an unread key, so <c>"name"</c> for <c>display_name</c> adds the server under its host name and a misspelt
-/// <c>trustServerCertifcate</c> takes the default, each silently. The answer carries the key names, and the entry is
-/// still processed.
+/// drops an unread key silently, so <c>"name"</c> for <c>display_name</c> adds the server under its host name. The answer
+/// carries the key names and the entry is still processed.
 ///
-/// <para>Darling and Lite each build one over the keys their parse reads, with the comparer their parse matches names by
-/// (Darling case-sensitive, Lite not).</para>
-///
-/// <para>Only key names are produced, so a password, client secret or external ID cannot reach the answer.</para>
+/// <para>Darling (case-sensitive) and Lite (not) each build one over the keys their parse reads. Only key names are
+/// produced, so a password, client secret or external ID cannot reach the answer.</para>
 /// </summary>
 internal sealed class AddServerEntryKeys
 {
@@ -72,8 +69,7 @@ internal sealed class AddServerEntryKeys
 
     /// <summary>
     /// An unread key as the answer carries it. The key comes from the caller's JSON and is printed on a console, so a
-    /// control or format character (a line feed, an escape, a right-to-left override, U+2028, U+2029) is written as
-    /// <c>.</c> and the key is cut at <see cref="MaxPrintedKeyLength"/> characters.
+    /// control or format character is written as <c>.</c> and the key is cut at <see cref="MaxPrintedKeyLength"/> characters.
     /// </summary>
     internal static string Printable(string key)
     {

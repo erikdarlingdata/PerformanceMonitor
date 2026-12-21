@@ -55,8 +55,7 @@ public enum McpDataDetailClass
 /// kept (not listed here)</description></item>
 /// </list>
 /// A name is matched after <see cref="Normalize"/>: lower case, with <c>_</c>, <c>-</c>, <c>.</c> and blanks removed, so
-/// <c>query_text</c>, <c>QueryText</c> and the label <c>Query Text</c> are one entry. The keyed census in the six
-/// statement-filter live classes fails when a key that carries a planted literal, login or host is missing here.
+/// <c>query_text</c>, <c>QueryText</c> and the label <c>Query Text</c> are one entry.
 /// </summary>
 public static class McpDataDetailKeys
 {

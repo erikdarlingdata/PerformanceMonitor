@@ -19,10 +19,9 @@ namespace PerformanceMonitor.Notifications;
 
 /// <summary>
 /// The connect step of a webhook post (#6231): it refuses a link-local address (169.254.0.0/16 and fe80::/10) and the
-/// cloud instance addresses fd00:ec2::254, 168.63.129.16 and 100.100.100.200 wherever the address came from (a URL's
-/// host, a DNS answer or a redirect), because the connection is checked, not the URL text. Loopback and private
-/// addresses stay allowed for internal receivers. With a proxy (#6392) the proxy's connection is checked, and what the
-/// proxy reaches is its own decision.
+/// cloud instance addresses fd00:ec2::254, 168.63.129.16 and 100.100.100.200 wherever the address came from (a URL's host, a
+/// DNS answer or a redirect), because the connection is checked, not the URL text. Loopback and private addresses stay allowed
+/// for internal receivers. With a proxy (#6392) the proxy's connection is checked.
 /// </summary>
 public static class WebhookConnectGuard
 {
