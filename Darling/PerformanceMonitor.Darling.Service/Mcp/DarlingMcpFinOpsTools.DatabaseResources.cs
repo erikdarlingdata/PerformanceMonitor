@@ -27,7 +27,7 @@ public sealed partial class DarlingMcpFinOpsTools
         "database_resources: CPU, reads, writes and I/O per database.";
 
     internal const string DatabaseResourcesViewGuide =
-        "database_resources gives one row per database: CPU ms, logical and physical reads, logical writes and executions from the query-stats window, and read and write MB and stall ms from the file-I/O window. cpu_share_pct and io_share_pct are the database's share of the server's CPU and I/O, rounded to 0.01. rows lists every database up to 500, ordered by CPU, then I/O, then name; database_count is the number of databases and truncated says when there were more. Older windows read the hourly or daily rollups, chosen by the same rule as the desktop viewer. cpu_source, top_cpu_source and io_source name the relation each figure came from, and a rollup read that spans two relations names both with the time each covers. file_io_stats has no rollup, so past raw retention the I/O figures are cut where raw ends while the CPU figures can reach further. effective_start and window_truncated name the later of the two starts, and the note says which half starts late. top_by_total and top_by_avg rank databases by total CPU and by CPU per execution, from the query-grain window, and limit caps only these two lists. top_by_total can include databases with 0 CPU that only had file I/O; a database with no executions is left out of top_by_avg, so top_by_avg is empty when no database has executions in the window; an unattributed one is left out of top_by_total. Above 72 hours, rows reads the per-database rollup and the top lists read the query-grain rollup, so one database's CPU can differ between them. avg_cpu_ms has 2 decimals and top_by_avg is ranked on it before any rounding, avg_io_mb has 4 decimals, io_total_mb has 2, and total_cpu_ms is the total behind the average. The top lists follow hours_back, while the desktop's top-consumer grids always cover 24 hours, so send hours_back=24 to match them. No cost fields.";
+        "database_resources gives one row per database: CPU ms, logical and physical reads, logical writes and executions from the query-stats window, and read and write MB and stall ms from the file-I/O window. cpu_share_pct and io_share_pct are the database's share of the server's CPU and I/O, rounded to 0.01. rows lists every database up to 500, ordered by CPU, then I/O, then name; database_count is the number of databases and truncated says when there were more. Older windows read the hourly or daily rollups, chosen by the same rule as the desktop viewer. cpu_source, top_cpu_source and io_source name the relation each figure came from, and a rollup read that spans two relations names both with the time each covers. file_io_stats has no rollup, so past raw retention the I/O figures are cut where raw ends while the CPU figures can reach further. effective_start and window_truncated name the later of the two starts, and the note says which half starts late. When the CPU half reads the hourly rollup it counts whole hours, so effective_start is at least its first served hour and window_edges_note, served_start, start_dropped_from, materialized_to and end_hour_counted_whole say the edges as get_cpu_by_database does: the partial first hour and the open last hour are not in the CPU figures. top_by_total and top_by_avg rank databases by total CPU and by CPU per execution, from the query-grain window, and limit caps only these two lists. top_by_total can include databases with 0 CPU that only had file I/O; a database with no executions is left out of top_by_avg, so top_by_avg is empty when no database has executions in the window; an unattributed one is left out of top_by_total. Above 72 hours, rows reads the per-database rollup and the top lists read the query-grain rollup, so one database's CPU can differ between them. avg_cpu_ms has 2 decimals and top_by_avg is ranked on it before any rounding, avg_io_mb has 4 decimals, io_total_mb has 2, and total_cpu_ms is the total behind the average. The top lists follow hours_back, while the desktop's top-consumer grids always cover 24 hours, so send hours_back=24 to match them. No cost fields.";
 
     /// <summary>The fixed ceiling on <c>rows</c>; <c>limit</c> caps only the two top lists.</summary>
     internal const int MaxDatabaseRows = 500;
@@ -74,6 +74,7 @@ public sealed partial class DarlingMcpFinOpsTools
            half is probed on its own and the reply says which one starts the window late. */
         var cpuRoute = await DarlingFinOpsDatabaseResourcesReader.ResolveCpuReadRouteAsync(rollups, coverage, cutoff, route);
         var notice = await DatabaseResourcesNoticeAsync(postgres, resolved.ServerName, hoursBack, cpuRoute, logger, ct);
+        var edges = HourlyCpuEdges(coverage, cpuRoute, cutoff, DateTime.UtcNow);
         /* #7725: a database the server no longer lists keeps its row (the figures are real) and is marked database_dropped, so the page can say so. */
         var dropped = await CurrentDatabaseScope.ReadDroppedAsync(postgres, resolved.ServerId, windowStartUtc: cutoff, logger: logger, cancellationToken: ct);
         var payload = JsonSerializer.SerializeToNode(new
@@ -94,7 +95,59 @@ public sealed partial class DarlingMcpFinOpsTools
             top_by_avg = byAvg.Select(TopByAvgRow).ToList(),
         }, McpHelpers.JsonOptions)!.AsObject();
         DroppedDatabaseRows.MarkByName(payload, dropped, "rows", "top_by_total", "top_by_avg");
+        if (edges is not null)
+        {
+            /* #12399: the hourly rollup counts whole hours, so the CPU half starts at the first whole hour and stops at the last built one. The
+               edge fields are get_cpu_by_database's, and effective_start is the later of the two halves' starts, as the note says. */
+            foreach (var (key, value) in edges)
+            {
+                if (value is not null)
+                {
+                    payload[key] = JsonSerializer.SerializeToNode(value, McpHelpers.JsonOptions);
+                }
+            }
+
+            var served = $"{edges["served_start"]}";
+            if (!notice.IsUnavailable && (notice.EffectiveStart is null || string.CompareOrdinal(served, notice.EffectiveStart) > 0))
+            {
+                payload["effective_start"] = served;
+            }
+        }
+
         return DarlingMcpWindowNotice.Finish(payload.ToJsonString(McpHelpers.JsonOptions), notice);
+    }
+
+    /// <summary>
+    /// #12399: the hourly edges of the CPU half, or null when no CPU read of the answer is served from an hourly rollup. A rollup tier reads
+    /// <c>bucket &gt;= start AND bucket &lt; ceiling</c>, so an unaligned start drops its partial hour and the open hour is not in the sums. When
+    /// both CPU reads are hourly the served end is cut at the earlier ceiling, and an unknown ceiling on either leaves the end unverified.
+    /// The fields are <see cref="DarlingQueryTagRollupRouting.HourlyDisclosure"/>'s, less <c>tier</c> and <c>window_end</c>, which would read
+    /// as the whole answer's when the file I/O half is raw.
+    /// </summary>
+    internal static System.Collections.Generic.Dictionary<string, object?>? HourlyCpuEdges(
+        RollupCoverage coverage, DarlingFinOpsDatabaseResourcesReader.CpuReadRoute route, DateTime cutoff, DateTime now)
+    {
+        var ceilings = new System.Collections.Generic.List<DateTime?>();
+        if (route.RowsTier == RetentionTier.Hourly)
+        {
+            ceilings.Add(coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsDbHourlyView, cutoff));
+        }
+
+        if (route.TopTier == RetentionTier.Hourly)
+        {
+            ceilings.Add(coverage.HourlyEndCeiling(coverage.IoServedHourlyFor(TimescaleSupport.QueryStatsHourlyView, cutoff), cutoff));
+        }
+
+        if (ceilings.Count == 0)
+        {
+            return null;
+        }
+
+        DateTime? ceiling = ceilings.Any(c => c is null) ? null : ceilings.Min(c => c!.Value);
+        var fields = DarlingQueryTagRollupRouting.HourlyDisclosure(cutoff, now, ceiling);
+        fields.Remove("tier");
+        fields.Remove("window_end");
+        return fields;
     }
 
     /// <summary>
