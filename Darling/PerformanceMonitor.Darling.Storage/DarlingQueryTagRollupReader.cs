@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Common.QueryTags;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -214,6 +215,41 @@ public static class DarlingQueryTagRollupReader
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
         return command;
+    }
+
+    /// <summary>
+    /// PostgreSQL (#12363): the sampled active sessions of the window, per server and tag, resolved from the session identity by the
+    /// field-mapped rules (<see cref="PgQueryTagRules"/>). A session no rule tags has a null tag and lands in the untagged row. The
+    /// window is half-open (start, end].
+    /// </summary>
+    public static async Task<List<QueryTagRollupFact>> ReadPgSessionFactsAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, IReadOnlyList<QueryTagRule> rules,
+        CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)
+    {
+        var sums = new Dictionary<(int ServerId, int? TagId), double[]>();
+        await using var command = Command(postgres, QueryTagRollupSql.PgSessionSamplesSql, serverIds, startUtc, endUtc, readSeconds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var serverId = reader.GetInt32(0);
+            var identity = new PgSessionIdentity(
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4));
+            var tag = PgQueryTagRules.Resolve(serverId, identity, rules);
+            var key = (serverId, tag is long id ? (int?)id : null);
+            if (!sums.TryGetValue(key, out var values))
+            {
+                values = new double[2];
+                sums[key] = values;
+            }
+
+            values[0] += Convert.ToDouble(reader.GetValue(5), CultureInfo.InvariantCulture);
+            values[1] += Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture);
+        }
+
+        return sums.Select(kv => new QueryTagRollupFact(kv.Key.ServerId, kv.Key.TagId, kv.Value)).ToList();
     }
 
     public static async Task<List<QueryTagNode>> ReadTagsAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)

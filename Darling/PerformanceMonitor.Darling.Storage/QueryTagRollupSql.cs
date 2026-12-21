@@ -458,6 +458,31 @@ public static class QueryTagRollupSql
         LIMIT $4
         """;
 
+    /// <summary>
+    /// PostgreSQL (#12363): the stored active-session samples of the window grouped by the session identity a tag rule can match
+    /// (<c>application_name</c>, user, client address, database), in C# resolved to a tag by <c>PgQueryTagRules</c>. The window is half-open
+    /// (start, end]. <c>collect.pg_session_states</c> is an exception table that stores a session only past the collector's floors, so
+    /// the counts are sampled sessions, never CPU time and never every active session. A redacted row has no state and counts nowhere.
+    /// </summary>
+    public const string PgSessionSamplesSql = """
+        SELECT
+            server_id,
+            application_name,
+            username,
+            client_addr,
+            database_name,
+            COUNT(*) FILTER (WHERE state = 'active')                                   AS active_session_samples,
+            COUNT(*) FILTER (WHERE state = 'active' AND wait_event_type IS NOT NULL)   AS waiting_session_samples
+        FROM collect.pg_session_states
+        WHERE server_id = ANY($1)
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   coalesce(backend_type, 'client backend') = 'client backend'
+        AND   NOT coalesce(state_is_redacted, false)
+        GROUP BY server_id, application_name, username, client_addr, database_name
+        HAVING COUNT(*) FILTER (WHERE state = 'active') > 0
+        """;
+
     /// <summary>The map rows for the deadlock processes: only the servers in the call ($1) and only the caller keys the window's processes carry ($2), never every caller row of the fleet.</summary>
     public const string CallerMapSql = """
         SELECT server_id, key, tag_id
@@ -496,6 +521,10 @@ public sealed record QueryTagRollupSection(string Name, IReadOnlyList<QueryTagRo
     /// <summary>DMV blocking snapshots.</summary>
     public static readonly QueryTagRollupSection BlockingSnapshots = new("blocking_snapshots",
         [new("blocked_ms"), new("caused_ms"), new("blocked_snapshots"), new("caused_snapshots")], "blocked_ms");
+
+    /// <summary>PostgreSQL (#12363): sampled active sessions from the stored session samples. Sample counts, not time and not CPU.</summary>
+    public static readonly QueryTagRollupSection PgActiveSessions = new("pg_active_sessions",
+        [new("active_session_samples"), new("waiting_session_samples")], "active_session_samples");
 
     /// <summary>Deadlocks: the count of graphs holding the tag (not additive) and the processes of the tag.</summary>
     public static readonly QueryTagRollupSection Deadlocks = new("deadlocks",

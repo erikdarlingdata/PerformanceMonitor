@@ -320,6 +320,40 @@ public sealed class QueryTagRuleStore
         return found;
     }
 
+    /// <summary>The registry's engine kind of one server (null when it has none or is not registered), for the PostgreSQL arm of the rule test (#12363).</summary>
+    public async Task<string?> ReadEngineKindAsync(int serverId, CancellationToken ct = default)
+    {
+        await using var command = Command("SELECT engine_kind FROM servers WHERE server_id = $1");
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        var value = await command.ExecuteScalarAsync(ct);
+        return value as string;
+    }
+
+    /// <summary>
+    /// The session identities of one PostgreSQL server's stored active-session samples since <paramref name="since"/>, with how many
+    /// samples each holds: what a rule on a PostgreSQL target is tested against (#12363). The grouping is the rollup's.
+    /// </summary>
+    public async Task<IReadOnlyList<(PgSessionIdentity Identity, long Samples)>> ReadPgSessionIdentitiesAsync(
+        int serverId, DateTime sinceUtc, DateTime untilUtc, CancellationToken ct = default)
+    {
+        var rows = new List<(PgSessionIdentity, long)>();
+        await using var command = Command(QueryTagRollupSql.PgSessionSamplesSql);
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = [serverId] });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(untilUtc, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add((new PgSessionIdentity(
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4)), reader.GetInt64(5)));
+        }
+
+        return rows;
+    }
+
     /// <summary>The hand assignments, as the resolver takes them. A row the resolver cannot use (a malformed key) is skipped.</summary>
     public async Task<IReadOnlyList<QueryTagHandAssignment>> ReadAssignmentsAsync(CancellationToken ct = default)
     {
