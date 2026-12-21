@@ -2974,6 +2974,12 @@ internal static class PgDisplay
         public DateTime LastSeen { get; init; }
         /// <summary>#12352: the duration_ms of the capture <see cref="PlanJson"/> comes from, null when it stored none. The compare window passes it on, because auto_explain JSON has no Execution Time for the JIT share rule to divide by.</summary>
         public double? LatestDurationMs { get; init; }
+        /// <summary>#12361: <c>auto_explain</c> or <c>generic</c>, as the store holds it.</summary>
+        public string PlanSource { get; init; } = PgPlanCaptureSource.AutoExplain;
+        /// <summary>#12361: the plan is an estimate from EXPLAIN (GENERIC_PLAN): no actual rows, timings or buffers, and no duration. The grid, the plan tree and the compare label it.</summary>
+        public bool IsEstimated => PlanSource == PgPlanCaptureSource.Generic;
+        /// <summary>#12361: the grid's Source column, "Estimated" beside a generic plan and "Actual" beside one the server ran.</summary>
+        public string PlanSourceText => IsEstimated ? "Estimated" : "Actual";
     }
 
     internal static CapturedPlanRow CapturedPlan(DarlingPgPlanCaptureReader.PgPlanCaptureRow row) => new()
@@ -2992,5 +2998,6 @@ internal static class PgDisplay
         FirstSeen = row.FirstSeen,
         LastSeen = row.LastSeen,
         LatestDurationMs = row.LatestDurationMs,
+        PlanSource = row.PlanSource,
     };
 }

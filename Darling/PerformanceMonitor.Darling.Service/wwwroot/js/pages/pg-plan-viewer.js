@@ -245,6 +245,10 @@ export function pgPlanCell(server, row) {
       draw();
     });
     host.appendChild(button);
+    /* #12361: a plan from EXPLAIN (GENERIC_PLAN) carries no actual rows or timings, and says so beside the button. */
+    if (row.plan_source === "generic") {
+      host.appendChild(el("span", { class: "muted", title: row.plan_note || "estimated plan (EXPLAIN GENERIC_PLAN): no actual rows or timings", text: " Estimated" }));
+    }
     if (open) dockPanelUnderRow(host, panelFor(row, key));
     else undockPanel(host);
   };

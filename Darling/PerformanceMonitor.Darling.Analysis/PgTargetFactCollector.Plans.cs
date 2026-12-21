@@ -67,6 +67,7 @@ AND   collection_time <= $3
 AND   query_id IS NOT NULL
 AND   query_id <> 0
 AND   plan_json IS NOT NULL
+AND   plan_source = 'auto_explain'
 AND   plan_json LIKE '%Seq Scan%'
 ORDER BY collection_time DESC
 LIMIT $4";
@@ -280,6 +281,7 @@ WITH captures AS (
     AND   query_id IS NOT NULL
     AND   query_id <> 0
     AND   plan_hash IS NOT NULL
+    AND   plan_source = 'auto_explain'
     GROUP BY query_id, plan_hash
 ),
 ordered AS (
@@ -422,6 +424,7 @@ WITH hashes AS (
     AND   query_id IS NOT NULL
     AND   query_id <> 0
     AND   plan_hash IS NOT NULL
+    AND   plan_source = 'auto_explain'
     GROUP BY query_id
     HAVING COUNT(DISTINCT plan_hash) >= $6
 ),

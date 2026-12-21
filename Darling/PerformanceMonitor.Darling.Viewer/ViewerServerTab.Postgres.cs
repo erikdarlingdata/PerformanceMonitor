@@ -1274,7 +1274,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        PgPlanTreeWindow.Open(Window.GetWindow(this), row.PlanJson);
+        PgPlanTreeWindow.Open(Window.GetWindow(this), row.PlanJson, row.IsEstimated);
     }
 
     /// <summary>

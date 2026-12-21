@@ -61,7 +61,20 @@ internal sealed record PgPlanComparison(
     PgPlanCompareFigure PlanningMs,
     PgPlanCompareFigure ExecutionMs,
     PgPlanAnalysis FindingsA,
-    PgPlanAnalysis FindingsB);
+    PgPlanAnalysis FindingsB,
+    bool EstimatedA = false,
+    bool EstimatedB = false)
+{
+    /// <summary>#12361: the sentence that opens a compare in which a side is an estimate, or null when both sides ran. Estimated against actual says so:
+    /// the actual figures exist on one side only, so the compare cannot show them moving.</summary>
+    public string? EstimateNote => (EstimatedA, EstimatedB) switch
+    {
+        (true, true) => "Both plans are estimated (EXPLAIN GENERIC_PLAN): neither has actual rows, timings or buffers.",
+        (true, false) => "Plan A is an estimated plan (EXPLAIN GENERIC_PLAN) and plan B is an actual plan: only the estimates can be compared, and plan A has no actual rows, timings or buffers.",
+        (false, true) => "Plan A is an actual plan and plan B is an estimated plan (EXPLAIN GENERIC_PLAN): only the estimates can be compared, and plan B has no actual rows, timings or buffers.",
+        _ => null,
+    };
+}
 
 /// <summary>
 /// Compares two captured PostgreSQL plans node by node (#12275 part 3). Nodes align by node type, relation and index name: both trees are walked
@@ -76,14 +89,20 @@ internal sealed record PgPlanComparison(
 internal static class PgPlanCompare
 {
     /// <summary>Parses both documents and compares them, or returns null when either is not a plan.</summary>
-    public static PgPlanComparison? Compare(string? planJsonA, string? planJsonB, double? captureDurationMsA = null, double? captureDurationMsB = null)
+    public static PgPlanComparison? Compare(
+        string? planJsonA, string? planJsonB, double? captureDurationMsA = null, double? captureDurationMsB = null,
+        bool estimatedA = false, bool estimatedB = false)
     {
         var a = PgPlanParser.Parse(planJsonA);
         var b = PgPlanParser.Parse(planJsonB);
-        return a is null || b is null ? null : Compare(a, b, captureDurationMsA, captureDurationMsB);
+        return a is null || b is null ? null : Compare(a, b, captureDurationMsA, captureDurationMsB, estimatedA, estimatedB);
     }
 
-    public static PgPlanComparison Compare(PgPlan a, PgPlan b, double? captureDurationMsA = null, double? captureDurationMsB = null)
+    /// <param name="estimatedA">#12361: side A is an estimated (generic) plan. Its findings skip every rule that needs measured values, and the comparison says so.</param>
+    /// <param name="estimatedB">#12361: the same for side B.</param>
+    public static PgPlanComparison Compare(
+        PgPlan a, PgPlan b, double? captureDurationMsA = null, double? captureDurationMsB = null,
+        bool estimatedA = false, bool estimatedB = false)
     {
         ArgumentNullException.ThrowIfNull(a);
         ArgumentNullException.ThrowIfNull(b);
@@ -112,8 +131,9 @@ internal static class PgPlanCompare
             rows, same, changed, added, removed,
             PgPlanCompareFigure.Of(a.PlanningTimeMs, b.PlanningTimeMs),
             PgPlanCompareFigure.Of(a.ExecutionTimeMs, b.ExecutionTimeMs),
-            PgPlanRules.Analyze(a, captureDurationMsA),
-            PgPlanRules.Analyze(b, captureDurationMsB));
+            PgPlanRules.Analyze(a, captureDurationMsA, estimatedA),
+            PgPlanRules.Analyze(b, captureDurationMsB, estimatedB),
+            estimatedA, estimatedB);
     }
 
     private static void Pair(

@@ -53,7 +53,7 @@ public delegate Task<(string Status, string Message)?> PgQueryDetailGate(string 
 /// <summary>One plan shape of the window, the plan JSON left out.</summary>
 public sealed record PgQueryDetailPlanShape(
     string? PlanHash, string? TopNodeType, int NodeCount, long Captures, double TotalDurationMs, double MaxDurationMs, double AvgDurationMs,
-    DateTime FirstSeen, DateTime LastSeen);
+    DateTime FirstSeen, DateTime LastSeen, string PlanSource = PgPlanCaptureSource.AutoExplain);
 
 /// <summary>A plan hash that first appeared after another one: the order the shapes were first seen in.</summary>
 public sealed record PgQueryDetailPlanChange(DateTime At, string? FromPlanHash, string? ToPlanHash);
@@ -345,11 +345,13 @@ public static class PgQueryDetailRead
             var shapes = captured
                 .Where(c => c.QueryId == queryId)
                 .OrderBy(c => c.FirstSeen).ThenBy(c => c.PlanHash, StringComparer.Ordinal)
-                .Select(c => new PgQueryDetailPlanShape(c.PlanHash, c.TopNodeType, c.NodeCount, c.Captures, c.TotalDurationMs, c.MaxDurationMs, c.AvgDurationMs, c.FirstSeen, c.LastSeen))
+                .Select(c => new PgQueryDetailPlanShape(c.PlanHash, c.TopNodeType, c.NodeCount, c.Captures, c.TotalDurationMs, c.MaxDurationMs, c.AvgDurationMs, c.FirstSeen, c.LastSeen, c.PlanSource))
                 .ToList();
-            for (var i = 1; i < shapes.Count; i++)
+            /* #12361: a plan change is a change in what the statement RAN. An estimated (generic) shape is not an execution, so it is listed above but never an end of a change. */
+            var executed = shapes.Where(s => s.PlanSource != PgPlanCaptureSource.Generic).ToList();
+            for (var i = 1; i < executed.Count; i++)
             {
-                changes.Add(new PgQueryDetailPlanChange(shapes[i].FirstSeen, shapes[i - 1].PlanHash, shapes[i].PlanHash));
+                changes.Add(new PgQueryDetailPlanChange(executed[i].FirstSeen, executed[i - 1].PlanHash, executed[i].PlanHash));
             }
 
             plans = shapes.Count > 0
