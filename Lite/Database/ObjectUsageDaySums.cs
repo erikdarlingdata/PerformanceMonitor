@@ -57,8 +57,6 @@ internal static class ObjectUsageDaySums
     /// collection id moved since the last pass, so an idle store is not rescanned.</summary>
     internal const int RecentDays = 3;
 
-    private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body) => Held(duckDb, body, out _);
-
     /// <summary>Runs <paramref name="body"/> on a new connection under one read-lock hold and returns how long the hold lasted.</summary>
     private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body, out TimeSpan hold)
     {
@@ -153,7 +151,7 @@ AND   collection_time >= $2 - INTERVAL '1 day'
 GROUP BY 1";
 
     /// <summary>
-    /// The builder's fingerprint of the days from $2 on: the same columns as <see cref="FingerprintSql"/> with each day's own collection_time
+    /// The builder's fingerprint of the days from $2 up to $4: the same columns as <see cref="FingerprintSql"/> with each day's own collection_time
     /// floor, the floor the catalog row of the day is built with.
     /// </summary>
     internal const string DueFingerprintSql = @"
@@ -167,6 +165,7 @@ SELECT
 FROM v_query_store_stats
 WHERE server_id = $1
 AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+AND   COALESCE(interval_start_time_utc, collection_time) < $4
 AND   collection_time >= $2 - INTERVAL '1 day'
 AND   collection_time >= CAST(CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS TIMESTAMP) - INTERVAL '1 day'
 GROUP BY 1";
@@ -249,13 +248,63 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
 
     /// <summary>
     /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, at most <paramref name="maxDays"/>. The
-    /// due scan takes one hold of the read lock for each server and each build one for each day. Returns the days built. A day whose build
-    /// fails is logged and cataloged unusable, so it is read from its rows and no longer blocks the older days.
+    /// due scan takes one short hold of the read lock for each chunk of days of each server, and a build one for each slice of a day (#12495).
+    /// Returns the days built. A day whose build fails is logged and cataloged unusable, so it is read from its rows and no longer blocks
+    /// the older days. <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
     /// </summary>
     internal static async Task<int> BuildAsync(
-        DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken)
+        DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
+        Action<string>? afterStep = null)
     {
-        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The longest hold of a pass that goes to the log at information level.</summary>
+    internal static readonly TimeSpan LongHoldLogThreshold = TimeSpan.FromSeconds(1);
+
+    /// <summary>Days of rows one due-scan hold covers, so a store with months of history is scanned in short holds (#12495).</summary>
+    internal const int ScanChunkDays = 14;
+
+    /// <summary>Runs each step of a pass under its own read-lock hold, keeps the longest hold, lets a polling writer take the lock before the next
+    /// hold asks for it, and calls the test seam once the hold has ended.</summary>
+    private sealed class PassHolds(DuckDbInitializer duckDb, ILogger? logger, Action<string>? afterStep, CancellationToken cancellationToken)
+    {
+        private TimeSpan _longest;
+        private string _longestStep = "";
+
+        internal T Run<T>(string step, Func<DuckDBConnection, T> body)
+        {
+            var result = Held(duckDb, body, out var hold);
+            logger?.LogDebug("Object usage sums step {Step} held the read lock {HoldMs} ms", step, hold.TotalMilliseconds);
+            if (hold > _longest)
+            {
+                _longest = hold;
+                _longestStep = step;
+            }
+
+            duckDb.YieldToPollingWriterAsync(cancellationToken).GetAwaiter().GetResult();
+            afterStep?.Invoke(step);
+            return result;
+        }
+
+        internal void ReportLongest()
+        {
+            if (_longest > LongHoldLogThreshold)
+            {
+                logger?.LogInformation("Object usage day sums: the longest read-lock hold of the pass was {HoldMs} ms ({Step})", (long)_longest.TotalMilliseconds, _longestStep);
+            }
+        }
+    }
+
+    private static long? Larger(long? a, long? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
+
+    private static IEnumerable<(DateTime From, DateTime To)> Chunks(DateTime from, DateTime to)
+    {
+        for (var start = from; start < to; start = start.AddDays(ScanChunkDays))
+        {
+            var end = start.AddDays(ScanChunkDays);
+            yield return (DateTime.SpecifyKind(start, DateTimeKind.Unspecified), DateTime.SpecifyKind(end < to ? end : to, DateTimeKind.Unspecified));
+        }
     }
 
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
@@ -270,17 +319,19 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
 SELECT count(*), max(collection_id)
 FROM v_query_store_stats
 WHERE server_id = $1
-AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+AND   COALESCE(interval_start_time_utc, collection_time) >= $4
 AND   COALESCE(interval_start_time_utc, collection_time) < $3
 AND   collection_time >= $2 - INTERVAL '1 day'";
 
-    private static Watermark ReadWatermark(DuckDBConnection connection, int serverId, DateTime floor, DateTime recentFrom)
+    /// <summary>The watermark of the old days from <paramref name="from"/> up to <paramref name="to"/>, under the collection floor of <paramref name="floor"/>.</summary>
+    private static Watermark ReadWatermark(DuckDBConnection connection, int serverId, DateTime floor, DateTime from, DateTime to)
     {
         using var command = connection.CreateCommand();
         command.CommandText = WatermarkSql;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = floor });
-        command.Parameters.Add(new DuckDBParameter { Value = recentFrom });
+        command.Parameters.Add(new DuckDBParameter { Value = to });
+        command.Parameters.Add(new DuckDBParameter { Value = from });
         using var reader = command.ExecuteReader();
         reader.Read();
         return new Watermark(
@@ -288,8 +339,8 @@ AND   collection_time >= $2 - INTERVAL '1 day'";
             reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
     }
 
-    /// <summary>The closed days from <paramref name="from"/> whose rows have no equal fingerprint in the catalog. $1 server_id, $2 from, $3 today.</summary>
-    private static List<DateTime> ReadDueDays(DuckDBConnection connection, int serverId, DateTime from, DateTime today)
+    /// <summary>The closed days from <paramref name="from"/> up to <paramref name="to"/> whose rows have no equal fingerprint in the catalog. $1 server_id, $2 from, $3 today, $4 to.</summary>
+    private static List<DateTime> ReadDueDays(DuckDBConnection connection, int serverId, DateTime from, DateTime to, DateTime today)
     {
         using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -308,6 +359,7 @@ AND   c.day < CAST($3 AS DATE)";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = from });
         command.Parameters.Add(new DuckDBParameter { Value = today });
+        command.Parameters.Add(new DuckDBParameter { Value = to });
         var days = new List<DateTime>();
         using var reader = command.ExecuteReader();
         while (reader.Read())
@@ -318,14 +370,29 @@ AND   c.day < CAST($3 AS DATE)";
         return days;
     }
 
-    private static int Build(DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken)
+    private static int Build(
+        DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, CancellationToken cancellationToken)
+    {
+        var holds = new PassHolds(duckDb, logger, afterStep, cancellationToken);
+        try
+        {
+            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, cancellationToken);
+        }
+        finally
+        {
+            holds.ReportLongest();
+        }
+    }
+
+    private static int BuildPass(
+        PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var today = nowUtc.Date;
         var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
         var marks = s_marks.GetOrCreateValue(duckDb);
 
-        var serverIds = Held<List<int>?>(duckDb, connection =>
+        var serverIds = holds.Run<List<int>?>("server list", connection =>
             Scalar(connection, TablesPresentSql) == AllTables.Length
                 ? ReadInts(connection, "SELECT DISTINCT server_id FROM v_query_store_stats WHERE collection_time >= $1 - INTERVAL '1 day'", floor)
                 : null);
@@ -334,29 +401,35 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         }
 
-        /* One read-lock hold per server. The old days are fingerprinted only when their watermark moved since the last pass that finished them. */
+        /* Each server's old days are fingerprinted only when their watermark moved since the last pass that finished them. A watermark and a
+           due scan cover ScanChunkDays days a hold, so no hold grows with the history a store keeps (#12495). */
         var due = new List<(int ServerId, DateTime Day)>();
         var oldScanned = new Dictionary<int, Watermark>();
         foreach (var serverId in serverIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Held(duckDb, connection =>
+            var mark = new Watermark(0, null);
+            foreach (var (chunkStart, chunkEnd) in Chunks(floor, recentFrom))
             {
-                var mark = ReadWatermark(connection, serverId, floor, recentFrom);
-                var rescanOld = !marks.TryGetValue(serverId, out var last) || last != mark;
-                foreach (var day in ReadDueDays(connection, serverId, rescanOld ? floor : recentFrom, today))
+                cancellationToken.ThrowIfCancellationRequested();
+                var part = holds.Run("watermark", connection => ReadWatermark(connection, serverId, floor, chunkStart, chunkEnd));
+                mark = new Watermark(mark.Rows + part.Rows, Larger(mark.MaxCollectionId, part.MaxCollectionId));
+            }
+
+            var rescanOld = !marks.TryGetValue(serverId, out var last) || last != mark;
+            foreach (var (chunkStart, chunkEnd) in Chunks(rescanOld ? floor : recentFrom, today))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var day in holds.Run("due scan", connection => ReadDueDays(connection, serverId, chunkStart, chunkEnd, today)))
                 {
                     due.Add((serverId, day));
                 }
+            }
 
-                if (rescanOld)
-                {
-                    oldScanned[serverId] = mark;
-                }
-
-                return 0;
-            }, out var hold);
-            logger?.LogDebug("Object usage sums due scan of server {ServerId} held the read lock {HoldMs} ms", serverId, hold.TotalMilliseconds);
+            if (rescanOld)
+            {
+                oldScanned[serverId] = mark;
+            }
         }
 
         var built = 0;
@@ -367,20 +440,18 @@ AND   c.day < CAST($3 AS DATE)";
             var dayStart = DateTime.SpecifyKind(day, DateTimeKind.Unspecified);
             try
             {
-                Held(duckDb, connection =>
+                if (BuildDay(holds, serverId, dayStart))
                 {
-                    BuildDay(connection, serverId, dayStart);
-                    return 0;
-                });
-                built++;
-                settled.Add((serverId, day));
+                    built++;
+                    settled.Add((serverId, day));
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger?.LogWarning(ex, "Could not build the object usage sums of {Day:yyyy-MM-dd} for server {ServerId}; the day is read from its rows", day, serverId);
                 try
                 {
-                    Held(duckDb, connection =>
+                    holds.Run("day unusable", connection =>
                     {
                         MarkDayUnusable(connection, serverId, dayStart);
                         return 0;
@@ -410,7 +481,7 @@ AND   c.day < CAST($3 AS DATE)";
         {
             try
             {
-                Held(duckDb, connection =>
+                holds.Run("prune", connection =>
                 {
                     Prune(connection, nowUtc);
                     return 0;
@@ -426,14 +497,60 @@ AND   c.day < CAST($3 AS DATE)";
     }
 
     /// <summary>
-    /// Builds one day's sums from the day's rows in one transaction, replacing what the day held. The caller holds the read lock. The
-    /// catalog row is written from the same snapshot as the sums, so a row that lands after it makes the fingerprints differ.
+    /// Builds one day's sums from the day's rows, replacing what the day held, in slices that each run in their own read-lock hold and
+    /// transaction (#12495): clear the day and fingerprint its rows, the statements, the modules, the texts, and last the catalog row, so a
+    /// day stopped part way has no catalog row and is read from its rows. The catalog row takes the fingerprint of the first slice, and a
+    /// day whose rows changed since then stays unbuilt (false), so the next pass builds it again and a row that lands after the first slice
+    /// makes the fingerprints differ.
     /// </summary>
-    internal static void BuildDay(DuckDBConnection connection, int serverId, DateTime dayStart)
+    private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {
         var dayEnd = dayStart.AddDays(1);
+        var usable = false;
+        var fingerprint = "";
+        holds.Run("day prepare", connection =>
+        {
+            (usable, fingerprint) = PrepareDay(connection, serverId, dayStart, dayEnd);
+            return 0;
+        });
+
+        if (usable)
+        {
+            holds.Run("day statements", connection => InTransactionDo(connection, () => InsertStatements(connection, serverId, dayStart, dayEnd)));
+            holds.Run("day modules", connection => InTransactionDo(connection, () => InsertModules(connection, serverId, dayStart, dayEnd)));
+            holds.Run("day texts", connection => InTransactionDo(connection, () => InsertTexts(connection, serverId, dayStart, dayEnd)));
+        }
+
+        return holds.Run("day catalog", connection => InTransaction(connection, () => InsertCatalogRowIfUnchanged(connection, serverId, dayStart, dayEnd, usable, fingerprint)));
+    }
+
+    private static T InTransaction<T>(DuckDBConnection connection, Func<T> body)
+    {
         Execute(connection, "BEGIN TRANSACTION");
         try
+        {
+            var result = body();
+            Execute(connection, "COMMIT");
+            return result;
+        }
+        catch
+        {
+            try { Execute(connection, "ROLLBACK"); }
+            catch (DuckDBException) { /* no transaction left to roll back */ }
+            throw;
+        }
+    }
+
+    private static int InTransactionDo(DuckDBConnection connection, Action body) =>
+        InTransaction(connection, () =>
+        {
+            body();
+            return 0;
+        });
+
+    /// <summary>The first slice of a day: clears what the day held, tells whether its rows can be summed, and fingerprints them.</summary>
+    private static (bool Usable, string Fingerprint) PrepareDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
+        InTransaction(connection, () =>
         {
             foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
             {
@@ -456,10 +573,11 @@ SELECT count(*) FROM
             /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
             var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
             var usable = straddle == 0 && nullStarts == 0;
+            return (usable, ScalarText(connection, FingerprintTextSql, serverId, dayStart, dayEnd));
+        });
 
-            if (usable)
-            {
-                Execute(connection, @"
+    private static void InsertStatements(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
+        Execute(connection, @"
 INSERT INTO object_usage_day_statements
 SELECT $1, CAST($2 AS DATE), database_name, query_id,
        CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT),
@@ -474,7 +592,8 @@ FROM
 )
 GROUP BY database_name, query_id", serverId, dayStart, dayEnd);
 
-                Execute(connection, @"
+    private static void InsertModules(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
+        Execute(connection, @"
 INSERT INTO object_usage_day_modules
 SELECT $1, CAST($2 AS DATE), database_name, struct_extract(newest, 'module_name'),
        CAST(SUM(struct_extract(newest, 'execution_count')) AS BIGINT),
@@ -491,13 +610,15 @@ WHERE struct_extract(newest, 'module_name') IS NOT NULL
 AND   struct_extract(newest, 'module_name') NOT IN ('Adhoc', 'Unknown')
 GROUP BY database_name, struct_extract(newest, 'module_name')", serverId, dayStart, dayEnd);
 
-                Execute(connection, @"
+    private static void InsertTexts(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd)
+    {
+        Execute(connection, @"
 CREATE OR REPLACE TEMP TABLE object_usage_day_text_stage AS
 SELECT database_name, query_id, hash(query_text) AS text_hash, any_value(query_text) AS query_text
 " + DayRows + @"
 AND   database_name IS NOT NULL
 GROUP BY database_name, query_id, hash(query_text)", serverId, dayStart, dayEnd);
-                Execute(connection, @"
+        Execute(connection, @"
 INSERT INTO object_usage_text_dim
 SELECT s.text_hash, any_value(s.query_text)
 FROM object_usage_day_text_stage AS s
@@ -505,19 +626,26 @@ WHERE s.text_hash IS NOT NULL
 AND   s.query_text IS NOT NULL
 AND   NOT EXISTS (SELECT 1 FROM object_usage_text_dim AS d WHERE d.text_hash = s.text_hash)
 GROUP BY s.text_hash");
-                Execute(connection, "INSERT INTO object_usage_day_texts SELECT $1, CAST($2 AS DATE), database_name, query_id, text_hash FROM object_usage_day_text_stage", serverId, dayStart);
-                Execute(connection, "DROP TABLE object_usage_day_text_stage");
-            }
+        Execute(connection, "INSERT INTO object_usage_day_texts SELECT $1, CAST($2 AS DATE), database_name, query_id, text_hash FROM object_usage_day_text_stage", serverId, dayStart);
+        Execute(connection, "DROP TABLE object_usage_day_text_stage");
+    }
 
-            InsertCatalogRow(connection, serverId, dayStart, dayEnd, usable);
-            Execute(connection, "COMMIT");
-        }
-        catch
-        {
-            try { Execute(connection, "ROLLBACK"); }
-            catch (DuckDBException) { /* no transaction left to roll back */ }
-            throw;
-        }
+    /* The rows' fingerprint as one text, so the catalog slice can tell whether the day's rows moved since the first slice. */
+    private const string FingerprintExpression = @"concat(count(*), '|', COALESCE(CAST(max(collection_id) AS VARCHAR), ''), '|', COALESCE(CAST(sum(execution_count) AS VARCHAR), ''), '|', COALESCE(CAST(min(collection_time) AS VARCHAR), ''), '|', COALESCE(CAST(max(collection_time) AS VARCHAR), ''))";
+
+    private const string FingerprintTextSql = "SELECT " + FingerprintExpression + DayRows;
+
+    /// <summary>The last slice of a day: catalogs it when its rows still have the fingerprint of the first slice, and tells whether it did.</summary>
+    private static bool InsertCatalogRowIfUnchanged(
+        DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd, bool usable, string fingerprint)
+    {
+        Execute(connection, @"
+INSERT INTO object_usage_day_catalog
+SELECT $1, CAST($2 AS DATE), count(*), max(collection_id), sum(execution_count), min(collection_time), max(collection_time), $4
+" + DayRows + @"
+HAVING count(*) > 0
+AND    " + FingerprintExpression + " = $5", serverId, dayStart, dayEnd, usable, fingerprint);
+        return Scalar(connection, "SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart) > 0;
     }
 
     /// <summary>
@@ -594,6 +722,18 @@ HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
         }
 
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private static string ScalarText(DuckDBConnection connection, string sql, params object[] parameters)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in parameters)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        }
+
+        return Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "";
     }
 
     private static void Execute(DuckDBConnection connection, string sql, params object[] parameters)

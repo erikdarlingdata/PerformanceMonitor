@@ -1071,8 +1071,8 @@ public class CollectionBackgroundService : BackgroundService
     private DateTime _lastObjectUsageChainTime = DateTime.MinValue;
     private ObjectUsageChainBuilder? _objectUsageChainBuilder;
 
-    /// <summary>#12402: how often the per-day sums pass looks for closed days with no sums, and how many days one pass builds. Each day is one hold
-    /// of the read lock, newest first, so a store from an earlier version fills its days over the passes while reads take the raw rows.</summary>
+    /// <summary>#12402: how often the per-day sums pass looks for closed days with no sums, and how many days one pass builds. Each day is built in
+    /// short holds of the read lock (#12495), newest first, so a store from an earlier version fills its days over the passes while reads take the raw rows.</summary>
     internal static readonly TimeSpan ObjectUsageDaySumsInterval = TimeSpan.FromMinutes(10);
 
     internal const int ObjectUsageDaySumsDaysPerPass = 4;

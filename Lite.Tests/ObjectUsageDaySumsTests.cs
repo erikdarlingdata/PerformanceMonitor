@@ -13,6 +13,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -330,6 +331,114 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal(
             new[] { (_today.AddDays(-3), true), (_today.AddDays(-2), true), (_today.AddDays(-1), false) },
             catalog.ToArray());
+    }
+
+    /// <summary>Asks for the store's write lock from a thread of its own, as a housekeeping writer does, and returns why it did not get it, or null.</summary>
+    private Exception? WriterOutcome()
+    {
+        Exception? failure = null;
+        var writer = new Thread(() =>
+        {
+            try
+            {
+                using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(10)))
+                {
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }) { IsBackground = true };
+        writer.Start();
+        return writer.Join(TimeSpan.FromSeconds(60)) ? failure : new TimeoutException("the writer neither got the lock nor gave up");
+    }
+
+    [Fact]
+    public async Task AWriterGetsTheWriteLock_AtEveryStepOfAPassThatBuildsDays()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        /* The builder holds the read lock for no longer than one step: a writer that asks as each step ends gets the lock at once. */
+        var steps = new List<string>();
+        await ObjectUsageDaySums.BuildAsync(
+            _store, logger: null, maxDays: 2, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                steps.Add(step);
+                Assert.Null(WriterOutcome());
+            });
+
+        Assert.Contains("server list", steps);
+        Assert.Contains("due scan", steps);
+        Assert.Equal(2, steps.Count(s => s == "day catalog"));
+        foreach (var slice in new[] { "day prepare", "day statements", "day modules", "day texts" })
+        {
+            Assert.Equal(2, steps.Count(s => s == slice));
+        }
+    }
+
+    [Fact]
+    public async Task ADayStoppedAfterItsFirstSums_HasNoCatalogRow_AndTheReadTakesItFromItsRows()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        await ArchiveAsync(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+
+        /* Newest first: the third day stops after its statements slice, so the two days before it are built and the third holds some sums and no catalog row. */
+        var statementSlices = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ObjectUsageDaySums.BuildAsync(
+            _store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                if (step == "day statements" && ++statementSlices == 3)
+                {
+                    throw new OperationCanceledException();
+                }
+            }));
+
+        var stoppedDay = _today.AddDays(-3);
+        long catalogRows;
+        long statementRows;
+        using (_store.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            catalogRows = RowCount(c, "SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", stoppedDay);
+            statementRows = RowCount(c, "SELECT count(*) FROM object_usage_day_statements WHERE server_id = $1 AND day = CAST($2 AS DATE)", stoppedDay);
+        }
+
+        Assert.Equal(0L, catalogRows);
+        Assert.True(statementRows > 0, "the day stopped before its first sums were written, so the stop proves nothing");
+
+        var service = new LocalDataService(_store);
+        var start = _today.AddDays(-6).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)), DateOnly.FromDateTime(_today.AddDays(-1)) }, plan.SummedDays.OrderBy(d => d).ToArray());
+        }
+    }
+
+    private static long RowCount(DuckDBConnection connection, string sql, DateTime day)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        command.Parameters.Add(new DuckDBParameter { Value = day });
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     [Fact]
