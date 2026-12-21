@@ -403,4 +403,82 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
         }
     }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(5)]
+    public async Task ASnapshotWithNoStartOfASummedInterval_OnAnotherDay_KeepsThatDayOutOfTheSums_AndTheReplyStaysTheScans(int daysAfter)
+    {
+        /* The interval starts on day -5, which is built. Its later snapshot has no interval start and is placed by its collection time, however far from day -5. */
+        var started = _today.AddDays(-5).AddHours(3);
+        var service = await OpenAsync(c =>
+            Snapshot(c, started.AddMinutes(10), started, "Sales", 77, 555, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false));
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            var late = _today.AddDays(-5 + daysAfter).AddHours(3).AddMinutes(50);
+            Snapshot(c, late, null, "Sales", 77, 555, 9, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: started);
+        }
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-7)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task ASnapshotWithNoStartOfAnotherInterval_DoesNotKeepACleanDayOutOfTheSums()
+    {
+        /* Day -5 is whole and built. The same statement has other intervals whose snapshots have no start, on each of the five days after it. */
+        var started = _today.AddDays(-5).AddHours(3);
+        var service = await OpenAsync(c =>
+        {
+            Snapshot(c, started.AddMinutes(10), started, "Sales", 77, 555, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false);
+            for (var after = 1; after <= 5; after++)
+            {
+                var at = _today.AddDays(-5 + after).AddHours(4);
+                Snapshot(c, at, null, "Sales", 77, 555 + after, 3, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: at);
+            }
+        });
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-4)), plan.SummedDays);
+        }
+    }
+
+    [Theory]
+    [InlineData("object_usage_day_catalog")]
+    [InlineData("object_usage_day_statements")]
+    [InlineData("object_usage_day_modules")]
+    [InlineData("object_usage_day_texts")]
+    [InlineData("object_usage_text_dim")]
+    public async Task AStoreWithoutOneOfTheSumsTables_ReadsEveryRow_AndTheReplyIsTheScans(string missing)
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        Assert.True((await service.PlanObjectUsageDaysAsync(ServerId, start)).UsesSums);
+        var scannedExecutions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+        var scannedReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scannedExecutions, null, null, ObjectUsageDayPlan.None);
+
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, $"DROP TABLE {missing}");
+        }
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start);
+        Assert.Equal(Canon(scannedExecutions), Canon(executions));
+        Assert.Equal(Canon(scannedReferences), Canon(references));
+    }
 }

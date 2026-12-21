@@ -24,7 +24,8 @@ namespace PerformanceMonitorLite.Database;
 /// Per-day sums for the statement and executions reads of <c>get_object_usage</c> (#12402). A read takes a day's sums only when the day is
 /// whole inside the window and its catalog fingerprint equals the one measured over its rows now, and reads every other day from the rows.
 /// A day with an interval whose snapshots sit on two days, or with a row that has no interval start, is cataloged unusable, and so is a day
-/// whose build fails. The sums are built from the archive union view into store tables.
+/// whose build fails. A read also keeps out every day that holds a row of an interval with a snapshot that has no interval start. The sums
+/// are built from the archive union view into store tables.
 /// </summary>
 internal static class ObjectUsageDaySums
 {
@@ -35,6 +36,14 @@ internal static class ObjectUsageDaySums
     internal const string ModulesTable = "object_usage_day_modules";
     internal const string TextsTable = "object_usage_day_texts";
     internal const string TextDimTable = "object_usage_text_dim";
+
+    /// <summary>The five tables a read or a build needs together: a store holding only some of them reads and builds nothing from the sums.</summary>
+    internal static readonly string[] AllTables = [CatalogTable, StatementsTable, ModulesTable, TextsTable, TextDimTable];
+
+    /// <summary>Counts the sums tables the store holds. Compare with <c>AllTables.Length</c>.</summary>
+    internal static readonly string TablesPresentSql =
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_name IN ("
+        + string.Join(", ", AllTables.Select(t => "'" + t + "'")) + ")";
 
     /// <summary>How many days back the builder looks for days to build.</summary>
     internal const int BuildDaysBack = 120;
@@ -133,8 +142,7 @@ AND   collection_time >= $2 - INTERVAL '1 day'";
 
     /// <summary>
     /// The fingerprint of every day of a server's rows from $2 on (the window floor $2 less a day), in the form the catalog stores it, and
-    /// the rows of the day with no interval start. A row with no start is placed by its collection time, so a later snapshot of the same
-    /// interval can land on the next day.
+    /// how many rows of the day have no interval start.
     /// </summary>
     internal const string FingerprintSql = @"
 SELECT
@@ -171,16 +179,14 @@ AND   collection_time >= CAST(CAST(COALESCE(interval_start_time_utc, collection_
 GROUP BY 1";
 
     /// <summary>
-    /// The days of a window, each with the raw rows' collection_time bounds and whether the catalog holds a usable, equal fingerprint for it.
-    /// A day is summed only when it and the two days after it hold no row without an interval start: such a row sits on the day its
-    /// collection time gives, and its interval's other snapshots can sit on an earlier day. $1 server_id, $2 the window start.
+    /// The days of a window, each with the raw rows' collection_time bounds, whether the catalog holds a usable, equal fingerprint for it,
+    /// and how many of its rows have no interval start. $1 server_id, $2 the window start.
     /// </summary>
     internal const string PlanSql = @"
 WITH c AS (" + FingerprintSql + @")
 SELECT CAST(c.day AS TIMESTAMP), c.min_ct, c.max_ct,
-       (k.day IS NOT NULL
-        AND CAST(c.day AS TIMESTAMP) >= $2
-        AND NOT EXISTS (SELECT 1 FROM c AS n WHERE n.null_starts > 0 AND n.day >= c.day AND n.day <= c.day + 2)) AS summed
+       (k.day IS NOT NULL AND CAST(c.day AS TIMESTAMP) >= $2) AS summed,
+       c.null_starts
 FROM c
 LEFT JOIN object_usage_day_catalog AS k
   ON  k.server_id = $1
@@ -192,6 +198,35 @@ LEFT JOIN object_usage_day_catalog AS k
   AND k.min_ct = c.min_ct
   AND k.max_ct = c.max_ct
 ORDER BY c.day";
+
+    /// <summary>
+    /// The days of a window that hold a row sharing the dedup key (the seven columns the reads group on) with a row of the window that has
+    /// no interval start. Such a row sits on the day its collection time gives, so its interval's other snapshots can sit on another day
+    /// whatever the distance, and a summed day holding one of them would count the interval twice. Run when <see cref="PlanSql"/> finds a
+    /// row with no start. $1 server_id, $2 the window start.
+    /// </summary>
+    internal const string TiedDaysSql = @"
+WITH starless AS
+(
+    SELECT DISTINCT " + IntervalKey + @"
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   interval_start_time_utc IS NULL
+    AND   collection_time >= $2
+)
+SELECT DISTINCT CAST(CAST(COALESCE(r.interval_start_time_utc, r.collection_time) AS DATE) AS TIMESTAMP)
+FROM v_query_store_stats AS r
+JOIN starless AS n
+  ON  r.database_name IS NOT DISTINCT FROM n.database_name
+  AND r.query_id IS NOT DISTINCT FROM n.query_id
+  AND r.plan_id IS NOT DISTINCT FROM n.plan_id
+  AND r.runtime_stats_interval_id IS NOT DISTINCT FROM n.runtime_stats_interval_id
+  AND r.first_execution_time IS NOT DISTINCT FROM n.first_execution_time
+  AND r.execution_type_desc IS NOT DISTINCT FROM n.execution_type_desc
+  AND r.replica_role IS NOT DISTINCT FROM n.replica_role
+WHERE r.server_id = $1
+AND   COALESCE(r.interval_start_time_utc, r.collection_time) >= $2
+AND   r.collection_time >= $2 - INTERVAL '1 day'";
 
     /// <summary>How many usable days a server's catalog holds. $1 server_id.</summary>
     internal const string UsableDaysSql = "SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND usable";
@@ -298,7 +333,7 @@ AND   c.day < CAST($3 AS DATE)";
         var marks = s_marks.GetOrCreateValue(duckDb);
 
         var serverIds = Held<List<int>?>(duckDb, connection =>
-            TableExists(connection, CatalogTable)
+            Scalar(connection, TablesPresentSql) == AllTables.Length
                 ? ReadInts(connection, "SELECT DISTINCT server_id FROM v_query_store_stats WHERE collection_time >= $1 - INTERVAL '1 day'", floor)
                 : null);
         if (serverIds is null)
@@ -536,9 +571,6 @@ HAVING count(*) > 0", serverId, dayStart, dayEnd, usable);
 
         Execute(connection, $"DELETE FROM {TextDimTable} AS d WHERE NOT EXISTS (SELECT 1 FROM {TextsTable} AS t WHERE t.text_hash = d.text_hash)");
     }
-
-    private static bool TableExists(DuckDBConnection connection, string table) =>
-        Scalar(connection, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main' AND table_name = $1", table) > 0;
 
     private static List<int> ReadInts(DuckDBConnection connection, string sql, params object[] parameters)
     {

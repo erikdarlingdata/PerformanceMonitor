@@ -33,9 +33,18 @@ public partial class LocalDataService
         var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
         using var own = open is null ? await OpenConnectionAsync() : null;
         var connection = open ?? own!;
-        try
+        /* A store that holds only some of the sums tables reads every row. The check runs first: a statement that fails in the caller's transaction can abort it. */
+        using (var present = connection.CreateCommand())
         {
-            using var usable = connection.CreateCommand();
+            present.CommandText = ObjectUsageDaySums.TablesPresentSql;
+            if (Convert.ToInt64(await present.ExecuteScalarAsync(), CultureInfo.InvariantCulture) != ObjectUsageDaySums.AllTables.Length)
+            {
+                return ObjectUsageDayPlan.None;
+            }
+        }
+
+        using (var usable = connection.CreateCommand())
+        {
             usable.CommandText = ObjectUsageDaySums.UsableDaysSql;
             usable.Parameters.Add(new DuckDBParameter { Value = serverId });
             if (Convert.ToInt64(await usable.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 0)
@@ -43,13 +52,9 @@ public partial class LocalDataService
                 return ObjectUsageDayPlan.None;
             }
         }
-        catch (DuckDBException)
-        {
-            /* A store whose sums tables could not be created reads every row. */
-            return ObjectUsageDayPlan.None;
-        }
 
         var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)>();
+        var anyNoStart = false;
         using (var command = connection.CreateCommand())
         {
             command.CommandText = ObjectUsageDaySums.PlanSql;
@@ -59,6 +64,30 @@ public partial class LocalDataService
             while (await reader.ReadAsync())
             {
                 days.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2), reader.GetBoolean(3)));
+                anyNoStart |= Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture) > 0;
+            }
+        }
+
+        /* A day that holds a row of an interval with a no-start snapshot is read from its rows, whichever day that snapshot sits on. */
+        if (anyNoStart)
+        {
+            var tied = new HashSet<DateTime>();
+            using var command = connection.CreateCommand();
+            command.CommandText = ObjectUsageDaySums.TiedDaysSql;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = start });
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                tied.Add(reader.GetDateTime(0));
+            }
+
+            for (var i = 0; i < days.Count; i++)
+            {
+                if (tied.Contains(days[i].Day))
+                {
+                    days[i] = (days[i].Day, days[i].MinCt, days[i].MaxCt, false);
+                }
             }
         }
 
