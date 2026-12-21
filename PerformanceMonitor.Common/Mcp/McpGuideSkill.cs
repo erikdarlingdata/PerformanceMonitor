@@ -18,17 +18,14 @@ namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
 /// #11112: the reading guides <c>get_tool_guide</c> serves, served again as one MCP skill (the
-/// <c>io.modelcontextprotocol/skills</c> extension, SEP-2640) for clients that support Skills. The skill's main document
-/// lists every guide with a one-line description, and each guide is its own file under <c>references/</c>, so a client
-/// loads only the guide a task needs and the 24,000-character answer budget of <c>get_tool_guide</c> does not apply.
+/// <c>io.modelcontextprotocol/skills</c> extension, SEP-2640). The skill's main document lists every guide, and each guide is
+/// its own file under <c>references/</c>, so the 24,000-character answer budget of <c>get_tool_guide</c> does not apply.
 ///
-/// <para><b>One source.</b> A guide file's bytes are the text <c>get_tool_guide</c> returns for that tool or topic: a
-/// tool's tail from <see cref="McpToolGuideCatalog"/> and a topic's <see cref="McpToolGuideTopic.Guide"/>. Nothing is
-/// copied into a second store, so a guide edit reaches both. The statement filter (#8320) sweeps the files when they
-/// are read (<see cref="SensitiveStatementOutputFilter.ReadResourceInstance"/>), through the same sweep that covers a
-/// tool answer. Authorization is the host's: the skill rides the same HTTP route as the tools, behind the same token gate.</para>
+/// <para>A guide file's bytes are the text <c>get_tool_guide</c> returns for that tool (<see cref="McpToolGuideCatalog"/>) or
+/// topic (<see cref="McpToolGuideTopic.Guide"/>), so a guide edit reaches both. The statement filter (#8320) sweeps the files
+/// when read (<see cref="SensitiveStatementOutputFilter.ReadResourceInstance"/>). Authorization is the host's.</para>
 ///
-/// <para><b>Order.</b> The package is built when this is called, from the tools registered so far, so a host calls
+/// <para>The package is built when this is called, from the tools registered so far, so a host calls
 /// <see cref="WithGuideSkill"/> after its last <c>WithGeminiCompatibleTools</c>.</para>
 /// </summary>
 public static class McpGuideSkill
