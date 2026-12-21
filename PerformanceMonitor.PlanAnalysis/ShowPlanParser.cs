@@ -21,16 +21,10 @@ public static class ShowPlanParser
     internal const int MaxParseDepth = 1000;
     internal const int MaxParseCharacters = 16 * 1024 * 1024;
 
-    // #4512 follow-up: the depth guard above only helps if 1,000 levels actually fit in the
-    // stack the caller happens to be running on. Measured against this parser's own recursion
-    // (a synthetic plan shaped like the deepest real one, ParseRelOp's NestedLoops descent):
-    // depth 1,000 needs ~13 MB of stack and depth 2,000 (2x margin) needs ~27 MB, on both a
-    // .NET thread-pool/ASP.NET thread (1.5 MB) and the WPF UI thread (1 MB) that call this in
-    // production. Neither has anywhere close to that: measured directly, those threads
-    // overflow at roughly depth 80 (1 MB) and depth 119 (1.5 MB) — long before MaxParseDepth
-    // fires — so the guard alone does not stop the crash it's meant to stop. Run the walk on a
-    // dedicated thread sized for MaxParseDepth with 2x margin instead, so the guard's own limit
-    // is always reachable regardless of the caller's stack.
+    // #4512: the depth guard only works if MaxParseDepth levels fit the caller's stack. Depth 1,000
+    // needs ~13 MB. The .NET thread-pool thread (1.5 MB) overflows near depth 119 and the WPF UI thread
+    // (1 MB) near depth 80, before the guard fires. So the walk runs on a dedicated thread sized for
+    // MaxParseDepth with 2x margin.
     private const int ParseThreadStackBytes = 32 * 1024 * 1024;
 
     public static ParsedPlan Parse(string xml, CancellationToken cancellationToken = default)
@@ -52,13 +46,9 @@ public static class ShowPlanParser
     }
 
     /// <summary>
-    /// The async path: a thin wrapper over the same dedicated-thread parse <see cref="Parse"/>
-    /// uses — it never walks the tree itself, so it can't bring back the stack overflow a
-    /// deeply nested plan caused when this method parsed on the caller's own continuation
-    /// thread (#4551). Enforces the same up-front <see cref="MaxParseCharacters"/> check as
-    /// <see cref="Parse"/>. Every parse caller in production today — the MCP plan tools, the
-    /// analysis passes, and the drill-downs — uses the synchronous <see cref="Parse"/>;
-    /// <see cref="PlanAnalysisPipeline.RunAsync"/> is this method's only caller.
+    /// The async path: a thin wrapper over the same dedicated-thread parse as <see cref="Parse"/>, never
+    /// walking the tree itself, so it cannot bring back the deep-plan stack overflow (#4551). Same up-front
+    /// <see cref="MaxParseCharacters"/> check. <see cref="PlanAnalysisPipeline.RunAsync"/> is its only caller.
     /// </summary>
     public static Task<ParsedPlan> ParseAsync(string xml, CancellationToken cancellationToken)
     {
@@ -89,12 +79,9 @@ public static class ShowPlanParser
                 }
                 catch (OperationCanceledException oce) when (cancellationToken.IsCancellationRequested)
                 {
-                    // Caught here (rather than inside ParseOnDedicatedThread's own try/catch)
-                    // because that catch turns everything into a ParseError, and a cancellation
-                    // must reach the caller as OperationCanceledException, not ParseError.
-                    // TrySetException (rather than TrySetCanceled) keeps this exact exception,
-                    // stack included, so both Parse's GetResult() and ParseAsync's await rethrow
-                    // it unchanged.
+                    // Caught here, not in ParseOnDedicatedThread's try/catch, because that turns everything into a
+                    // ParseError and a cancellation must reach the caller as OperationCanceledException.
+                    // TrySetException keeps the exact exception and stack for both Parse and ParseAsync to rethrow.
                     tcs.TrySetException(oce);
                 }
                 catch (Exception ex)
@@ -127,13 +114,9 @@ public static class ShowPlanParser
         return true;
     }
 
-    // This runs on the dedicated thread started by StartParseThread, not a thread-pool thread.
-    // An unhandled exception on a non-pool thread is fatal to the whole process (the runtime has
-    // nowhere to route it), so every statement below must stay inside one of the two try blocks
-    // here; nothing may run between or after them unguarded. A cancellation thrown from either
-    // try block propagates past this method to StartParseThread's lambda, which routes it to
-    // tcs.TrySetException — it must NOT be caught by the generic catch below, since that would
-    // turn it into a ParseError instead of an OperationCanceledException.
+    // Runs on a dedicated non-pool thread, where an unhandled exception is fatal to the process, so every
+    // statement stays inside one of the two try blocks. A cancellation propagates to StartParseThread's
+    // lambda (tcs.TrySetException) and must NOT be caught by the generic catch, which would make it a ParseError.
     private static void ParseOnDedicatedThread(string xml, ParsedPlan plan, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -162,22 +145,12 @@ public static class ShowPlanParser
         ParseDocument(doc, plan, cancellationToken);
     }
 
-    // Shared by the synchronous dedicated-thread path and ParseAsync. The tree walk below can
-    // throw on hostile/malformed plans (including the depth guards in ParseRelOp/
-    // ParseStatementAndChildren that stop unbounded recursion). Contain it so a bad plan becomes
-    // a ParseError, never a crash for the caller — except a cancellation, which is rethrown so
-    // the caller sees OperationCanceledException rather than a parse failure.
-    // #4560: a test-only seam so a mid-walk cancellation can be pinned deterministically instead
-    // of racing a timer against XDocument.Parse. Invoked after each statement the loop below
-    // finishes, with the running count, so a test can cancel the token from inside the callback
-    // and assert exactly how many statements were seen before the walk stopped. The walk itself
-    // runs on ParseOnDedicatedThread's own Thread (see Parse above), never the test's thread. That
-    // thread is started with Thread.Start() (never UnsafeStart()), so ExecutionContext — and this
-    // AsyncLocal — flows from whichever thread called Parse/ParseAsync into the dedicated thread.
-    // An AsyncLocal, not a plain static, keeps the hook isolated to the test that set it: other
-    // Darling.Tests classes parse plans in parallel, and a plain static field would let one test's
-    // callback observe or overwrite another's mid-parse. Tests must reset .Value in a finally
-    // block; nothing in product code ever sets it.
+    // Shared by the dedicated-thread path and ParseAsync. The walk can throw on hostile plans (including
+    // the depth guards), so contain it: a bad plan becomes a ParseError, but a cancellation is rethrown.
+    // #4560: test-only seam, invoked after each statement with the running count, so a test can cancel
+    // mid-walk deterministically. An AsyncLocal (flows into the dedicated thread because it is started with
+    // Thread.Start, not UnsafeStart) keeps one test's callback away from other classes parsing in parallel.
+    // Tests reset .Value in a finally. Product code never sets it.
     internal static readonly AsyncLocal<Action<int>?> OnStatementParsedForTest = new();
 
     private static void ParseDocument(XDocument doc, ParsedPlan plan, CancellationToken cancellationToken)
@@ -246,14 +219,10 @@ public static class ShowPlanParser
         }
     }
 
-    /// <summary>
-    /// Handles StmtSimple, StmtCond (IF/ELSE), and StmtCursor recursively.
-    /// Returns a flat list of all parseable statements found.
-    /// </summary>
+    /// <summary>Handles StmtSimple, StmtCond (IF/ELSE) and StmtCursor recursively, returning a flat list of statements.</summary>
     /// <param name="depth">
-    /// Nesting depth, carried across StoredProc/UDF sub-plan descent as well as IF/ELSE
-    /// branches, so <see cref="MaxParseDepth"/> sees the plan's TRUE nesting rather than
-    /// resetting to zero at every procedure or function boundary.
+    /// Nesting depth, carried across StoredProc/UDF sub-plan descent and IF/ELSE branches, so
+    /// <see cref="MaxParseDepth"/> sees the plan's true nesting.
     /// </param>
     private static List<PlanStatement> ParseStatementAndChildren(XElement stmtEl, int depth, CancellationToken cancellationToken)
     {
@@ -266,12 +235,9 @@ public static class ShowPlanParser
 
         if (localName == "StmtCond")
         {
-            // IF/ELSE blocks — recurse into Condition, Then, Else.
-            // XSD (StmtCondType/Condition): Condition holds the condition's OWN QueryPlan
-            // (0 or 1) plus optional UDF sub-plans — never a nested Stmt* element. That
-            // QueryPlan's statement-level facts (StatementType "COND WITH QUERY", QueryHash,
-            // QueryPlanHash, missing indexes, the root operator) live on the StmtCond element
-            // itself, so they have to be read from stmtEl, not from the QueryPlan element.
+            // IF/ELSE blocks recurse into Condition, Then, Else. Per the XSD, Condition holds its OWN QueryPlan
+            // (0 or 1) plus optional UDF sub-plans, never a nested Stmt* element. That QueryPlan's statement-level
+            // facts (StatementType "COND WITH QUERY", hashes, missing indexes, root operator) live on stmtEl.
             var condEl = stmtEl.Element(Ns + "Condition");
             if (condEl != null)
             {
@@ -433,11 +399,9 @@ public static class ShowPlanParser
         ParseSubPlans(stmt, stmtEl, depth, cancellationToken);
         if (queryPlanEl == null)
         {
-            // Statements with no QueryPlan (e.g., DECLARE/ASSIGN, or a MULTIPLE PLAN statement
-            // whose plan was never captured) still get a synthetic root node so they appear in
-            // the statement tab list. ParseStmtAttributes reads only stmtEl attributes (QueryHash,
-            // QueryPlanHash, StatementId, etc.) — none of them depend on a QueryPlan child — so it
-            // runs here too, otherwise a plan-less statement loses hashes it actually carries.
+            // A statement with no QueryPlan (DECLARE/ASSIGN, a MULTIPLE PLAN statement never captured) still gets a
+            // synthetic root node so it appears in the statement tab list. ParseStmtAttributes reads only stmtEl
+            // attributes, so it runs here too or the statement loses hashes it carries.
             ParseStmtAttributes(stmt, stmtEl);
 
             var stmtType = stmt.StatementType.Length > 0
@@ -496,18 +460,11 @@ public static class ShowPlanParser
     }
 
     /// <summary>
-    /// Reads the StoredProc/UDF sub-plan bodies hanging off <paramref name="containerEl"/> onto
-    /// <paramref name="stmt"/>. One reader shared by <see cref="ParseStatement"/> — where
-    /// StmtSimple carries the UDF/StoredProc elements directly — and the StmtCursor branch
-    /// (#4514), where a function called by the cursor's query puts the same UDF element beside
-    /// the QueryPlan under <c>CursorPlan &gt; Operation</c> instead. Before #4514 a cursor's
-    /// operation statements were built through <see cref="ParseQueryPlanAsStatement"/>, which
-    /// never read this XSD gap at all, so a function called by a cursor's query had its whole
-    /// body in the XML and the parser dropped every statement of it: not enumerated, not
-    /// analyzed, not costed.
-    /// The caller's depth carries into the body statements unchanged (#4512) — resetting it at a
-    /// sub-plan boundary would reopen the MaxParseDepth bypass this shares with the non-cursor
-    /// descent.
+    /// Reads the StoredProc/UDF sub-plan bodies under <paramref name="containerEl"/> onto
+    /// <paramref name="stmt"/>. Shared by <see cref="ParseStatement"/> (StmtSimple carries them directly)
+    /// and the StmtCursor branch, where a function called by the cursor's query puts the UDF element beside
+    /// the QueryPlan under <c>CursorPlan &gt; Operation</c> (#4514). The caller's depth carries into the body
+    /// statements, since resetting it at a sub-plan boundary would reopen the MaxParseDepth bypass (#4512).
     /// </summary>
     private static void ParseSubPlans(PlanStatement stmt, XElement containerEl, int depth, CancellationToken cancellationToken)
     {
@@ -2036,12 +1993,10 @@ public static class ShowPlanParser
     }
 
     /// <summary>
-    /// SQL Server never shows an operator's EstimatedTotalSubtreeCost above the statement's
-    /// StatementSubTreeCost: it lowers a higher one to the statement cost. A node at the statement
-    /// cost that costs MORE than its parent was lowered, so its real cost is unknown and larger.
-    /// The parent test keeps the root out (the synthetic statement node has no parent, and the real
-    /// root equals its parent), and a node that merely equals its parent is not flagged.
-    /// Only StatementSubTreeCost counts: without it there is nothing to compare against.
+    /// SQL Server lowers an operator's EstimatedTotalSubtreeCost to the StatementSubTreeCost when it is higher.
+    /// A node at the statement cost that costs MORE than its parent was lowered, so its real cost is unknown
+    /// and larger. The parent test keeps the root out (the synthetic statement node has no parent, the real
+    /// root equals its parent), and a node equal to its parent is not flagged. Needs StatementSubTreeCost.
     /// </summary>
     private static void MarkCappedCosts(PlanNode node, double statementCost)
     {
@@ -2077,13 +2032,10 @@ public static class ShowPlanParser
             ComputeNodeCosts(child, totalStatementCost);
     }
 
-    // Iterative equivalent of a depth-first walk: for each child of `element`, in document
-    // order, an element named RelOp is skipped along with its whole subtree; a matching element
-    // is yielded; then its own children are walked (pre-order) before the next sibling. An
-    // explicit stack replaces recursion here, because this walk has no depth guard of its own —
-    // MaxParseDepth bounds ParseRelOp/ParseStatementAndChildren, not this helper — so a plan with
-    // a very deep run of non-RelOp elements inside one operator could otherwise overflow the
-    // stack before any depth check ever saw it.
+    // Iterative depth-first walk: an element named RelOp is skipped with its whole subtree, a match is
+    // yielded, then its children are walked before the next sibling. An explicit stack, because MaxParseDepth
+    // bounds ParseRelOp/ParseStatementAndChildren and not this helper, so a deep run of non-RelOp elements
+    // inside one operator could overflow the stack.
     private static IEnumerable<XElement> ScopedDescendants(XElement element, XName name)
     {
         var stack = new Stack<XElement>();
@@ -2120,9 +2072,9 @@ public static class ShowPlanParser
     }
 
     /// <summary>
-    /// Strips the internal padding and hex session suffix from temp table names.
-    /// SQL Server internally pads #temp names with underscores to 116 chars, then appends a hex suffix.
-    /// e.g. "#comment_sil_vous_plait_______________________________0000000000A86" → "#comment_sil_vous_plait"
+    /// Strips the internal padding and hex session suffix from temp table names. SQL Server pads #temp names
+    /// with underscores to 116 chars, then appends a hex suffix:
+    /// "#comment_sil_vous_plait_______________________________0000000000A86" gives "#comment_sil_vous_plait".
     /// </summary>
     internal static string CleanTempTableName(string name)
     {
