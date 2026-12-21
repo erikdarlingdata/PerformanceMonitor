@@ -1842,6 +1842,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (IsFresh(databaseTimeUtc))
                 {
                     await ApplyAgDatabaseHealthAsync(serverId, serverName, databases, cancellationToken, sweepGeneration: generation);
+                    agReadClock.Restart();
                 }
 
                 /* #12342: the distributed AG link grains, each gated on its OWN snapshot time as the two AG grains are. A server with
@@ -1851,6 +1852,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (IsFresh(linkTimeUtc))
                 {
                     await ApplyDagLinkHealthAsync(serverId, serverName, links, cancellationToken, sweepGeneration: generation);
+                    agReadClock.Restart();
                 }
 
                 var (dagDatabaseTimeUtc, dagDatabases) = await ReadLatestDagDatabaseStatesAsync(postgres, serverId, cancellationToken);

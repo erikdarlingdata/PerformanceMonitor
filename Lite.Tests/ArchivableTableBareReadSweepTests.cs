@@ -73,6 +73,9 @@ public class ArchivableTableBareReadSweepTests
         [("LocalDataService.AgTopology.cs", "ag_database_replica_states")] = 2,
         [("LocalDataService.AvailabilityGroups.cs", "ag_replica_states")] = 2,
         [("LocalDataService.AvailabilityGroups.cs", "ag_database_replica_states")] = 2,
+        /* #12342: the newest distributed AG link snapshot, read the same way and skipped when it is not fresh. */
+        [("LocalDataService.DagAlerts.cs", "dag_link_states")] = 1,
+        [("LocalDataService.DagAlerts.cs", "dag_link_db_states")] = 1,
 
         /* #9596: the object usage chain's pending-database listing: the newest hot snapshot of each database against its chain. A database's
            newest snapshot is always hot, because archival moves only rows older than a week, so the hot table answers "is there a snapshot the
