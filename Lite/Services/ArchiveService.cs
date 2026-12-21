@@ -255,8 +255,9 @@ public class ArchiveService
                                           max + 1 ids continue from the restored rows.
          object_usage_day_* / object_usage_text_dim : the per-day sums of get_object_usage (#12496). They are derived from
                                           archived rows, which the reset keeps, so the restored sums still equal their days. The
-                                          catalog goes last and only after the sums tables it vouches for are back. Together the
-                                          five are kept unless they pass ObjectUsageSumsResetShare of the reset point (#12526).
+                                          catalog goes last and only after the sums tables it vouches for are back. The sums tables
+                                          and their catalog (ObjectUsageDaySums.AllTables) are kept unless they pass
+                                          ObjectUsageSumsResetShare of the reset point (#12526).
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -290,8 +291,8 @@ public class ArchiveService
     ];
 
     /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
-       as the reset point is. Past it the reset copies none of them or their catalog, so they put no floor under the store right
-       after the reset. Their days are read from their rows and rebuilt by later passes. */
+       as the reset point is. Past it the reset copies none of them or their catalog. The builder does not cap the sums it
+       rebuilds, so they can pass the share again (#12536). */
     internal const double ObjectUsageSumsResetShare = 0.2;
 
     /* The reset point the share is taken of; the process-wide limit unless a test sets another. */
@@ -2855,9 +2856,10 @@ COPY (
             DateTime.UtcNow, StoreHousekeepingHistory.KindSizeReset, outcome, rows, files, usedMb, message));
 
     /// <summary>
-    /// #12526: true when the five sums tables take no more than <see cref="ObjectUsageSumsResetShare"/> of the reset point, counted as it is:
-    /// the distinct blocks their segments and string overflow sit in (a shared block counts whole) times the block size. Run after a CHECKPOINT,
-    /// since a segment not yet in the file has no block. A measure that cannot be taken answers false: the sums rebuild, a reset that never runs does not.
+    /// #12526: true when the sums tables and their catalog (<see cref="ObjectUsageDaySums.AllTables"/>) take no more than
+    /// <see cref="ObjectUsageSumsResetShare"/> of the reset point, counted as it is: the distinct blocks their segments and string overflow
+    /// sit in (a shared block counts whole) times the block size. Run after a CHECKPOINT, since a segment not yet in the file has no block.
+    /// A measure that cannot be taken answers false: the sums rebuild, a reset that never runs does not.
     /// </summary>
     private async Task<bool> ObjectUsageSumsWithinResetShareAsync(DuckDBConnection connection)
     {
@@ -2865,9 +2867,9 @@ COPY (
         try
         {
             var blocks = string.Join(" UNION ALL ", ObjectUsageDaySums.AllTables.Select(t =>
-                $"SELECT block_id::BIGINT AS b FROM pragma_storage_info('{t}') UNION ALL SELECT unnest(additional_block_ids)::BIGINT FROM pragma_storage_info('{t}')"));
+                $"SELECT unnest(list_prepend(block_id, coalesce(additional_block_ids, [])))::BIGINT AS b FROM pragma_storage_info('{t}')"));
             using var cmd = connection.CreateCommand();
-            cmd.CommandText = $"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() LIMIT 1))::BIGINT FROM ({blocks}) WHERE b >= 0";
+            cmd.CommandText = $"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()))::BIGINT FROM ({blocks}) WHERE b >= 0";
             usedBytes = Convert.ToInt64(await cmd.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture);
         }
         catch (Exception ex)
@@ -3124,7 +3126,7 @@ COPY (
                             await checkpointCmd.ExecuteNonQueryAsync(CancellationToken.None);
                         }
 
-                        /* #12526: measured before any copy is written. Past the share none of the five is copied or named in the marker. */
+                        /* #12526: measured before any copy is written. */
                         var keepSums = await ObjectUsageSumsWithinResetShareAsync(copyConnection);
                         foreach (var table in PreservedConfigTables)
                         {
