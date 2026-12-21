@@ -124,7 +124,7 @@ public sealed class DarlingPgVacuumRecommendationsLiveTests
 
             var servedItems = served.GetProperty("items").EnumerateArray()
                 .Select(i => (i.GetProperty("kind").GetString(), i.GetProperty("target").GetString(), i.GetProperty("sql").GetString())).ToArray();
-            var sharedItems = shared.Result.Items.Select(i => (i.Kind, i.Target, i.Sql)).ToArray();
+            var sharedItems = shared.Result.Items.Select(i => ((string?)i.Kind, i.Target, i.Sql)).ToArray();
 
             Assert.NotEmpty(servedItems);
             Assert.Equal(servedItems, sharedItems);
