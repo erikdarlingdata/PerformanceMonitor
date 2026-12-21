@@ -733,8 +733,8 @@ public static class SqlBuilder
 
     /// <summary>
     /// Looks up plan_map rows for a batch of (server_id, database_name, plan_id) triples, run
-    /// against the store in batches of 500 by binding three parallel arrays and joining them
-    /// with unnest, the same batching size DimensionTableExporter uses for digest lookups.
+    /// against the store in batches (sized by DimensionTableExporter) by binding three parallel arrays
+    /// and joining them with unnest.
     /// </summary>
     public const string QueryStorePlanMapBatchSql = """
         /* darling-export:query_store_plan_map.content */

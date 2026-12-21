@@ -63,7 +63,7 @@ Before you build or run tests, read `build-and-test.md` in this folder.
    - The product's time bars, and the check behind each, are in `PERF-BARS.md` in this folder. Name the row your change moves.
    - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license), and
      the re-time rule from the `performance-optimization` skill in github.com/addyosmani/agent-skills (MIT license).
-3. Fix it in the surrounding style. Comments say why and cite the issue. Results stay identical unless the issue asks otherwise.
+3. Fix it in the surrounding style. Write comments by the comment rules in the repo `CLAUDE.md`. Results stay identical unless the issue asks otherwise.
 4. Cover it with a behaviour test that fails on the old code, and prove that once by reverting. Add live tests wherever the relations or rows read change.
 
 While you work:
