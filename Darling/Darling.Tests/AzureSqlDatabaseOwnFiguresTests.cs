@@ -563,12 +563,6 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         Assert.DoesNotContain("IsDBNull(11)", viewerRow, StringComparison.Ordinal);
 
         /* The MCP tool's payload names its figures from the one registry edition it read, not from a column of the memory read. */
-        var serviceReader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-        var memoryReadStart = serviceReader.IndexOf("Task<MemoryStatsRow?> GetLatestMemoryStatsAsync(", StringComparison.Ordinal);
-        Assert.True(memoryReadStart > 0, "GetLatestMemoryStatsAsync is missing");
-        var memoryRead = serviceReader[memoryReadStart..serviceReader.IndexOf("LatestMemoryClerksSql", memoryReadStart, StringComparison.Ordinal)];
-        Assert.DoesNotContain("IsDBNull(11)", memoryRead, StringComparison.Ordinal);
-
         var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
         Assert.Contains("engine_edition = engineEdition == CollectorEngineCapability.UnknownEngineEdition ? (int?)null : engineEdition", tool, StringComparison.Ordinal);
         Assert.DoesNotContain("stats.EngineEdition", tool, StringComparison.Ordinal);

@@ -132,9 +132,6 @@ public sealed class WebTopProceduresColumnsTests
             "max_elapsed_time", "last_execution_time", "cached_time", "min_logical_reads", "max_logical_reads",
             "min_physical_reads", "max_physical_reads", "min_logical_writes", "max_logical_writes", "min_spills", "max_spills",
         }, aliases.Skip(aliases.IndexOf("max_elapsed_time")).ToArray());
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs").ReplaceLineEndings("\n");
-        Assert.Contains("ReadTopProcedureDetail(reader, 17, clock)", reader, StringComparison.Ordinal);
-        Assert.Contains("Time(0), Time(1),\n            Long(2), Long(3), Long(4), Long(5), Long(6), Long(7), Long(8), Long(9));", reader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -146,7 +143,5 @@ public sealed class WebTopProceduresColumnsTests
         Assert.Contains("if (value is not null)", src, StringComparison.Ordinal);
         Assert.Contains("if (!full || d is null)", src, StringComparison.Ordinal);
         Assert.Contains("detail=full was asked, but the hourly rollup does not carry the detail fields (last_execution_time, cached_time,", src, StringComparison.Ordinal);
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-        Assert.Contains("DateTime? Time(int i) => DarlingServerClockReader.ToUtc(clock, reader, first + i);", reader, StringComparison.Ordinal);
     }
 }

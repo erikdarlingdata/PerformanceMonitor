@@ -39,9 +39,8 @@ namespace Lite.Tests;
 /// meta-pins Darling's declared numbers, and the <c>lite</c> filter covers Darling's test tree — so an
 /// edit that weakens Darling's guard runs this one. Raising a count or retuning a floor in one guard
 /// without the other fails: <see cref="DarlingsTwinGuard_PinsTheSameCanonicalSignature_SoNeitherSideCanFallBehind"/>
-/// reads Darling's guard as source and compares the two declarations, the technique
-/// <c>QueryStoreSliceTieBreakSourceTests.BothAppsGuardTheirOwnDedupSites_SoNeitherSideCanFallBehind</c>
-/// established after #2830 raised one side's total alone and dev went green on it.</para>
+/// reads Darling's guard as source and compares the two declarations, because #2830 raised one side's total
+/// alone and dev went green on it.</para>
 ///
 /// <para><b>Read from source, not from a constant.</b> Lite's analysis SQL is inline
 /// <c>cmd.CommandText</c> where Darling's is a named constant reachable through <c>PgFactCollector.AllSql</c>

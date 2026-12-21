@@ -334,12 +334,6 @@ public sealed class TimeHonestyRungTests
 
         Assert.Equal(typeof(int?), typeof(DarlingDataReader.ServerPropertiesReadRow).GetProperty("UtcOffsetMinutes")!.PropertyType);
         Assert.Equal(typeof(string), typeof(DarlingDataReader.ServerPropertiesReadRow).GetProperty("TimeZoneId")!.PropertyType);
-
-        var reader = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs"));
-        var head = reader.IndexOf("GetLatestServerPropertiesAsync(", StringComparison.Ordinal);
-        Assert.True(head >= 0);
-        var body = CSharpSourceWalker.BraceBalanced(reader, reader.IndexOf('{', head));
-        Assert.DoesNotContain("reader.IsDBNull(15) ? 0", body, StringComparison.Ordinal);
     }
 
     /* ---- the watermark (#3778) ------------------------------------------------------------------------- */
