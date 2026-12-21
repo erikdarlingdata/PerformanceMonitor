@@ -12,9 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// How a column filter's value list (#5565) reads its values: not at all, show only the listed values, or hide the
-/// listed values. <see cref="Hide"/> keeps a value that first appears after a refresh visible; <see cref="ShowOnly"/>
-/// keeps it out.
+/// How a column filter's value list (#5565) reads its values: not at all, show only the listed values, or hide them.
+/// <see cref="Hide"/> keeps a value that first appears after a refresh visible, <see cref="ShowOnly"/> keeps it out.
 /// </summary>
 public enum ColumnValueMode
 {
