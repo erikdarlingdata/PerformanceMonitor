@@ -20,13 +20,12 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The shared send core for alert email + webhook fan-out (Plan E E3c, Approach B).
-/// Owns the SMTP send, the per-(serverId, metricName) email cooldown (seed-from-history +
+/// The shared send core for alert email + webhook fan-out.
+/// Owns the SMTP send, the per-incident email cooldown (seed-from-history +
 /// in-memory check), the webhook fan-out, and the consecutive-failure counters + health
-/// getter. It does <b>not</b> record alert-history rows — that cadence stays in each app's
-/// per-app <c>EmailAlertService</c> orchestrator shell, which calls <see cref="TrySendAsync"/>
-/// and then writes its own rows (Lite: one combined row; Dashboard: per-channel + tray
-/// fallback). See plan §4.6.
+/// getter. It does <b>not</b> record alert-history rows: its consumers, Lite's
+/// <c>EmailAlertService</c> and Darling's <c>DarlingAlertDeliverer</c> and
+/// <c>DarlingFindingAlertSender</c>, call <see cref="TrySendAsync"/> and write their own rows.
 /// </summary>
 public sealed class EmailSendCore
 {
