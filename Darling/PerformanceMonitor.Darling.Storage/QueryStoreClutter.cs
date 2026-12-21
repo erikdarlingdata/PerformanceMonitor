@@ -16,34 +16,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The pure half of <c>get_query_store_clutter</c> (#3797): the arithmetic that turns the four arms
-/// <see cref="DarlingQueryStoreClutterReader"/> reads into per-database rows with a verdict, and the fleet
-/// reference those rows are read against. No store access, so every figure here is executable in a unit test
-/// against planted rows, and the live rig only has to prove the SQL agrees with it.
+/// The pure half of <c>get_query_store_clutter</c> (#3797): turns the four arms <see cref="DarlingQueryStoreClutterReader"/> reads
+/// into per-database rows with a verdict, and the fleet reference those rows are read against. No store access.
 ///
-/// <para><b>A verdict decomposed, never a score.</b> The issue asked for rows "ranked by a composite the
-/// payload decomposes into its three arms with each arm's raw numbers". A composite that is a NUMBER — a
-/// weighted sum of a share, a percentile and a fraction — would have to invent the weights, and the first
-/// operator to ask "why is this database a 7.3" could not be answered from the row. So the composite is the
-/// BAND (<see cref="HealthSeverity"/>, the one spelling every band on this wire uses, #3703), and beside it
-/// the <c>verdict_reasons</c> that raised it, each a token naming the arm and the threshold it crossed — the
-/// thresholds themselves published in the payload so a reader can disagree with them on the evidence. Rows
-/// are ORDERED by that band, then by the arms' raw figures, which is the ranking the issue wanted without a
-/// number nobody can audit.</para>
+/// <para>The verdict is a <see cref="HealthSeverity"/> band (#3703) plus <c>verdict_reasons</c> naming the arm and threshold crossed,
+/// never a weighted score. Rows are ordered by band, then by the arms' raw figures.</para>
 ///
-/// <para><b>Unknown means unmeasured, and it never escalates.</b> A database the window holds no runtime
-/// rows for, no fan-out run naming it, and either no configuration row or a Query Store that is OFF, has
-/// nothing this view can judge, and says so (<see cref="ReasonNotMeasured"/>) rather than reading as
-/// Healthy — the "zero is a measurement" rule (#3541 A12) applied to a band. A replica is the other
-/// Unknown: excluded by architecture, with the reason on the row, never a defect (topology ruling,
-/// 2026-09-20).</para>
+/// <para>Unknown means unmeasured and never escalates: no runtime rows, no fan-out run, and no configuration row or Query Store OFF
+/// (<see cref="ReasonNotMeasured"/>). A replica is Unknown by architecture, with the reason on the row.</para>
 ///
-/// <para><b>The thresholds are stated bars, not measured ones.</b> Production is uniform at 200 plans / 21
-/// days / 8 GB (the survey on the bus, 2026-09-20), so configuration differences will not explain clutter
-/// differences today, and the fleet had one database at 92–96% of the pass when this was written. The bars
-/// below are the first honest cut at where "a lot" starts; each is a named constant the payload echoes, and
-/// the fleet median beside every headline figure is the reference a reader should trust over the bar when
-/// the two disagree.</para>
+/// <para>The thresholds are stated bars, not measured ones. Each is a named constant the payload echoes, and the fleet median beside
+/// every headline figure is the reference to trust when the two disagree.</para>
 /// </summary>
 public static class QueryStoreClutter
 {
@@ -113,9 +96,8 @@ public static class QueryStoreClutter
     public const string ReasonNotMeasured = "not_measured";
 
     /// <summary>
-    /// A reason token in words for a person (#7416): <c>qs_off</c> reads "Query Store off". The MCP payload keeps the tokens, which a
-    /// client branches on. A token outside the closed set above is printed as it is. A band of Unknown is "not graded" (nothing was
-    /// judged: Query Store is off, the database is a read-only replica, or the window held nothing), and the row's text says so.
+    /// A reason token in words for a person (#7416). The MCP payload keeps the tokens. A token outside the closed set prints as is.
+    /// A band of Unknown is "not graded".
     /// </summary>
     public static string ReasonText(string token) => token switch
     {
@@ -200,11 +182,9 @@ public static class QueryStoreClutter
     }
 
     /// <summary>
-    /// The band and its reasons for one database, arm by arm. A replica is Unknown with the architectural
-    /// reason and NO other reason — its read cost and churn are its primary's, and its configuration is
-    /// replicated, so judging any of them here would file a defect against the wrong server. Otherwise each
-    /// measured arm contributes zero or more reasons at its own band, the verdict is the worst band any arm
-    /// reached, Healthy when arms were measured and none complained, Unknown when nothing was.
+    /// The band and reasons for one database. A replica is Unknown with the architectural reason and no other: its read cost and churn
+    /// are its primary's. Otherwise the verdict is the worst band any measured arm reached, Healthy when none complained, Unknown when
+    /// nothing was measured.
     /// </summary>
     public static (HealthSeverity Verdict, IReadOnlyList<string> Reasons) Judge(
         DarlingQueryStoreClutterReader.ReadCostRow? readCost,
@@ -375,9 +355,7 @@ public static class QueryStoreClutter
         measuredSeconds > 0 ? 3600.0 * ratedWaitMs / measuredSeconds : null;
 
     /// <summary>
-    /// The <c>QDS_*</c> wait types <c>IgnoredWaitDefaults</c> drops at collection on both SKUs — the sleep
-    /// waits (<c>QDS_ASYNC_QUEUE</c>, the two <c>*_MAIN_LOOP_SLEEP</c>s, <c>QDS_SHUTDOWN_QUEUE</c>). Derived
-    /// from the shared list rather than restated so a fifth entry there lands here the day it lands there.
+    /// The <c>QDS_*</c> wait types <c>IgnoredWaitDefaults</c> drops at collection on both SKUs, derived from the shared list.
     /// </summary>
     public static IReadOnlyList<string> ExcludedQdsWaitTypes { get; } = IgnoredWaitDefaults.All
         .Where(w => w.StartsWith("QDS_", StringComparison.OrdinalIgnoreCase))
@@ -388,10 +366,8 @@ public static class QueryStoreClutter
     public static bool IsExcludedWaitType(string waitType) => IgnoredWaitDefaults.All.Contains(waitType);
 
     /// <summary>
-    /// Whether a server's Query Store, as its latest health rows describe it, is a readable secondary's: at
-    /// least one database carries the replica bit and none has a store of its own recording. Such a server
-    /// contributes nothing to the fleet reference — its read cost and churn are its primary's. A server with
-    /// no health rows in the window is NOT called a replica; it is simply unknown.
+    /// Whether a server's latest health rows describe a readable secondary: at least one database carries the replica bit and none has
+    /// a store of its own recording. A server with no health rows in the window is unknown, not a replica.
     /// </summary>
     public static bool IsReplicaServer(IEnumerable<DarlingQueryStoreClutterReader.ConfigRow> serverConfig)
     {
@@ -412,9 +388,7 @@ public static class QueryStoreClutter
     }
 
     /// <summary>
-    /// The discrete median — PostgreSQL's <c>percentile_disc(0.5)</c> exactly: the smallest value whose
-    /// cumulative share of the sorted population reaches one half, so it is a value some row really had.
-    /// Null for an empty population.
+    /// The discrete median, PostgreSQL's <c>percentile_disc(0.5)</c>: a value some row really had. Null for an empty population.
     /// </summary>
     public static double? DiscreteMedian(IEnumerable<double> values)
     {
@@ -436,10 +410,8 @@ public static class QueryStoreClutter
         int ServersInMedian, int ReplicaServersExcluded);
 
     /// <summary>
-    /// The fleet reference over every enabled SQL Server target the fleet rows were read for, minus the
-    /// servers whose health rows say they are readable secondaries. The read-cost and churn medians are over
-    /// DATABASES (the rows the per-server list is made of), the wait median over SERVERS (the block the
-    /// overhead proxy is), each population counted beside its figure.
+    /// The fleet reference over every enabled SQL Server target, minus readable secondaries. The read-cost and churn medians are over
+    /// databases, the wait median over servers, each population counted beside its figure.
     /// </summary>
     public static FleetMedian ComputeFleetMedian(
         IReadOnlyCollection<int> fleetServerIds,
@@ -504,22 +476,12 @@ public static class QueryStoreClutter
     /* ─────────────────────────── recommendations ─────────────────────────── */
 
     /// <summary>
-    /// The prose for one database's reasons, worded as the product words the same remedies elsewhere
-    /// (<c>get_collection_health</c>'s per-database schedule override / stagger for a dominant fan-out item;
-    /// <c>get_query_store_health</c>'s knobs for the store itself). Every surface that shows these rows shows
-    /// these sentences: the MCP payload, the web server tab and the Viewer's Query Store Clutter grid read
-    /// this one method, so a remedy cannot be worded three ways.
+    /// The prose for one database's reasons, worded as the product words the same remedies elsewhere. The MCP payload, web server tab
+    /// and Viewer grid all read this method, so a remedy has one wording.
     ///
-    /// <para><b>Capture mode names the mode.</b> <c>query_capture_mode</c> is collected (V137, #3796), so the
-    /// churn arms say which of the two cases they are looking at instead of asking the reader to go and find
-    /// out: <c>ALL</c> beside churn is "switch to AUTO"; <c>AUTO</c> beside it points at the workload;
-    /// <c>CUSTOM</c> is AUTO with operator thresholds the health row does not carry; <c>NONE</c> means the
-    /// churn is inside the queries the store already holds. A NULL mode is a row captured before the rung —
-    /// never asked, and said that way rather than guessed at.</para>
-    ///
-    /// <para><b>No band is derived here.</b> These sentences explain the reasons <see cref="Judge"/> already
-    /// raised; the mode steers the WORDING and never the verdict, so a capture mode cannot silently become a
-    /// threshold nobody published.</para>
+    /// <para><c>query_capture_mode</c> (V137, #3796) picks the wording: <c>ALL</c> beside churn is "switch to AUTO", <c>AUTO</c> points
+    /// at the workload, <c>CUSTOM</c> is AUTO with thresholds the health row does not carry, <c>NONE</c> means the churn is inside
+    /// queries the store already holds. A NULL mode is said as unread. The mode steers the wording, never the verdict.</para>
     /// </summary>
     public static IReadOnlyList<string> Recommendations(DatabaseClutter row)
     {
@@ -594,10 +556,8 @@ public static class QueryStoreClutter
     }
 
     /// <summary>
-    /// The one sentence about <c>QUERY_CAPTURE_MODE</c> that both churn recommendations end on, written from
-    /// the mode the health row actually carries (V137, #3796). The four modes are the DMV's own
-    /// <c>query_capture_mode_desc</c> spellings; anything else is printed verbatim rather than mapped onto one
-    /// of them, because an unrecognised spelling is a fact about the engine and not a default to fall back to.
+    /// The sentence about <c>QUERY_CAPTURE_MODE</c> both churn recommendations end on (V137, #3796). An unrecognised mode spelling is
+    /// printed verbatim, not mapped to a default.
     /// </summary>
     public static string CaptureModeClause(DarlingQueryStoreClutterReader.ConfigRow? config)
     {

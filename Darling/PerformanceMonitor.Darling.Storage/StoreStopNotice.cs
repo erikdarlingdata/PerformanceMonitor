@@ -17,15 +17,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// What the service's stop-time store writes left unwritten because the store itself was going down (#9794).
 ///
-/// <para>A store restarted together with the service (<c>docker compose restart</c> stops both at once) is already refusing or
-/// closing connections when the service makes its last writes: the query-tag sightings flush, the last update of the start
-/// history's row and the collector-cost and read-latency flush. Each of those is a routine loss the next start makes good, not
-/// a failure of its own, so a writer handed a notice adds what it could not write here instead of logging a Warning, and the
-/// worker reports the lot as ONE Information line once the last of them has run. Each writer still tries once and inside its own
-/// budget: nothing is retried.</para>
+/// <para>A store restarted with the service (<c>docker compose restart</c>) is already refusing connections at the last writes: the
+/// query-tag sightings flush, the start history's last update and the collector-cost and read-latency flush. The next start makes each good,
+/// so a writer handed a notice adds what it could not write here instead of logging a Warning, and the worker reports the lot as ONE
+/// Information line. Each writer still tries once inside its own budget, with no retry.</para>
 ///
-/// <para>Only a failure <see cref="IsStoreUnavailable"/> recognises is taken here. Every other failure (another SQLSTATE, a budget
-/// that ran out) keeps the writer's own Warning.</para>
+/// <para>Only a failure <see cref="IsStoreUnavailable"/> recognises is taken here. Any other failure keeps the writer's own Warning.</para>
 /// </summary>
 public sealed class StoreStopNotice : IDisposable
 {
@@ -40,10 +37,9 @@ public sealed class StoreStopNotice : IDisposable
     }
 
     /// <summary>
-    /// Whether <paramref name="ex"/> is the store saying it is not there to be written to: it answered that it is shutting down
-    /// or not yet accepting connections (SQLSTATE 57P01, 57P02 or 57P03, the three a PostgreSQL going down or coming up answers
-    /// with), or nothing was listening on its port (a refused connection). A <see cref="PostgresException"/> with any other
-    /// SQLSTATE is the store answering about the statement or the login, and is not this.
+    /// Whether <paramref name="ex"/> is the store saying it is not there: shutting down or not yet accepting connections (SQLSTATE 57P01, 57P02
+    /// or 57P03), or nothing listening on its port. A <see cref="PostgresException"/> with any other SQLSTATE is the store answering about the
+    /// statement or the login, and is not this.
     /// </summary>
     public static bool IsStoreUnavailable(Exception? ex)
     {

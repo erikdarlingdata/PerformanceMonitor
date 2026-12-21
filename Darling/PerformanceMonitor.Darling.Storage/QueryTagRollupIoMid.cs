@@ -14,10 +14,10 @@ namespace PerformanceMonitor.Darling.Storage;
 public sealed record QueryTagIoMid(DateTime MidStart, DateTime MidEnd);
 
 /// <summary>
-/// #11982: the whole hours of a window the io rollup answers for <c>get_resource_use_by_tag</c> and the Viewer's tag view, where the route
-/// kept raw. The window arithmetic is the top-procedures mid route's (<c>DarlingDataReader.PlanProceduresHourlyMid</c>): raw is
-/// <c>($start, $end]</c> on <c>collection_time</c> and a bucket is <c>[hour, hour + 1)</c>, so the first whole hour is the one that starts
-/// after the window start (a bucket stamped at the start would hold a collection raw leaves out) and the mid ends at the last whole hour at or
+/// #11982: the whole hours of a window the io rollup answers for <c>get_resource_use_by_tag</c> and the Viewer's tag view. The
+/// window arithmetic is the top-procedures mid route's (<c>DarlingDataReader.PlanProceduresHourlyMid</c>): raw is
+/// <c>($start, $end]</c> on <c>collection_time</c> and a bucket is <c>[hour, hour + 1)</c>. The first whole hour starts after the
+/// window start (a bucket stamped at the start would hold a collection raw leaves out) and the mid ends at the last whole hour at or
 /// before the window end and the rollup's ceiling (the collection at that instant belongs to the raw tail). The edges stay raw.
 /// </summary>
 public static class QueryTagRollupIoMid

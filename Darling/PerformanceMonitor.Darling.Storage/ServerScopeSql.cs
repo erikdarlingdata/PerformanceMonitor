@@ -31,11 +31,10 @@ public static class ServerScopeSql
 
     /// <summary>
     /// <c>&lt;prefix&gt;server_id = ANY(ids)</c>, or, when <paramref name="unregisteredParam"/> is given, that predicate in parentheses
-    /// OR'd with <c>&lt;prefix&gt;server_name = ANY(unregistered)</c>. <paramref name="idsParam"/> is an <c>int[]</c> parameter the run
-    /// binds with the <c>server_id</c> of every registry row that carries one of the scoped names (<see cref="ResolveIdsSql"/>), read
-    /// in the same transaction as the statement, so the planner knows the ids when it plans the fact scan. An empty array matches no
-    /// registered row (it never reads as the whole fleet); the unregistered arm is the same as in <see cref="Predicate"/>. Only
-    /// parameter names reach the text; no value does.
+    /// OR'd with <c>&lt;prefix&gt;server_name = ANY(unregistered)</c>. <paramref name="idsParam"/> is an <c>int[]</c> parameter bound
+    /// with the <c>server_id</c> of every registry row carrying a scoped name (<see cref="ResolveIdsSql"/>), read in the same
+    /// transaction, so the planner knows the ids when it plans the fact scan. An empty array matches no registered row, never the
+    /// whole fleet. Only parameter names reach the text.
     /// </summary>
     public static string ResolvedPredicate(string prefix, string idsParam, string? unregisteredParam)
     {

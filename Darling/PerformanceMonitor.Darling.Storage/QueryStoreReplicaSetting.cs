@@ -13,13 +13,10 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The per-server Query Store replica setting (#6254, <c>config_monitored_servers.query_store_replica</c>): a host, optionally
-/// with a port (<c>host,port</c>), or an availability group listener name. Empty, the default, keeps today's behaviour:
-/// Query Store is read from the monitored server itself.
-///
-/// <para>The setting is a field of <see cref="ServerConnectionIdentity"/>, so every edit and connection test treats a change of it
-/// as a change of how the server is reached. <see cref="PasswordBinding.ForServer"/> binds it into a sealed password only when it
-/// is not empty, so a seal made before the setting existed still opens, and a writer who sets or changes the replica host
-/// cannot make the service send the stored password there: the password has to be entered again.</para>
+/// <c>host,port</c>, or an availability group listener name. Empty reads Query Store from the monitored server itself.
+/// It is a field of <see cref="ServerConnectionIdentity"/>, so a change counts as a change of how the server is reached.
+/// <see cref="PasswordBinding.ForServer"/> binds it into a sealed password only when not empty, so a changed replica host
+/// cannot receive the stored password: it has to be entered again.
 /// </summary>
 public static class QueryStoreReplicaSetting
 {
@@ -37,14 +34,13 @@ public static class QueryStoreReplicaSetting
     public static bool Differ(string? a, string? b) =>
         !string.Equals(Normalize(a), Normalize(b), StringComparison.Ordinal);
 
-    /// <summary>Why <paramref name="value"/> may not be a replica, or null when it may be (also null for an empty setting). The
-    /// setting becomes the <c>Data Source</c> of a connection the service opens with its own credentials, and SqlClient reads a
-    /// protocol prefix there (<c>np:</c>, <c>lpc:</c>, <c>admin:</c>) and a UNC-looking value as a named-pipe path,
-    /// which on Windows opens an SMB connection to a machine the writer names. So a replica is a plain host, <c>host,port</c>,
-    /// <c>host\instance</c> or listener name: any <c>letters:</c> prefix, and any value that starts with a backslash or slash,
-    /// is refused, read the way SqlClient reads the protocol word (white space before the colon is ignored, so "np :x" is a prefix). (An IPv6 literal goes in brackets, or is written bare.) The one prefix allowed is <c>tcp:</c> (any case, the ruling on #6254): it
-    /// forces TCP and names no other transport, so the part after it is judged by the same rules and may not be a path or carry
-    /// another prefix.</summary>
+    /// <summary>Why <paramref name="value"/> may not be a replica, or null when it may be (also null for an empty setting).
+    /// The setting becomes the <c>Data Source</c> of a connection opened with the service's own credentials, and SqlClient
+    /// reads a protocol prefix (<c>np:</c>, <c>lpc:</c>, <c>admin:</c>) or a UNC-looking value as a named-pipe path, which
+    /// opens an SMB connection to a machine the writer names. So any <c>letters:</c> prefix (white space before the colon
+    /// ignored) and any value starting with a backslash or slash is refused. A replica is a plain host, <c>host,port</c>,
+    /// <c>host\instance</c> or listener name, and an IPv6 literal goes in brackets or bare. <c>tcp:</c> is allowed (#6254):
+    /// the part after it is judged by the same rules.</summary>
     public static string? Refusal(string? value)
     {
         if (Normalize(value) is not { } text)

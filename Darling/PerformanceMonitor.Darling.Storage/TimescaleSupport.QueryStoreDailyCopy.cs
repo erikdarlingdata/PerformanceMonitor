@@ -45,43 +45,26 @@ public enum QueryStoreDailyCopyOutcome
 
 /// <summary>The marker of the Query Store corrected daily copy (#10227), one <c>collect.collector_state</c> row (server 0,
 /// <see cref="TimescaleSupport.QueryStoreDailyCopyOwner"/>, <see cref="TimescaleSupport.QueryStoreDailyCopyKey"/>).
-/// <paramref name="Floor"/> is F, pinned at the first pass and never recomputed: the copied days are below it and every clamp reads
-/// it. <paramref name="Low"/> is the lowest day the first copy has reached (it runs newest first, from F down).
-/// <paramref name="BatchDays"/> is the days per batch: halved after a batch outruns the copy's budget, down to 1; a marker without it
-/// reads as <see cref="TimescaleSupport.QueryStoreDailyCopyBatchDays"/>. <paramref name="Slices"/> is how many slices a 1-day batch
-/// is cut into (#10560): doubled after a 1-day batch or slice outruns the copy's budget, up to
-/// <see cref="TimescaleSupport.QueryStoreDailyCopyMaxSlices"/>, 1 when absent. <paramref name="SliceDay"/> is the day whose slices are
-/// under way and <paramref name="SliceNext"/> the next slice of it, null and 0 between days. <paramref name="SliceMaterialization"/> is
-/// the materialization the cursor's slices were written into: a cursor of another materialization, or with none, starts its day again
-/// at slice 0. <paramref name="BoundaryRewrite"/> is the heal's boundary day a heal cut changed (or may have changed) whose rewrite from
-/// the legacy daily has not committed yet, null when none is owed. <paramref name="BoundaryDigest"/> is that day's digest as the cut
-/// that owed it read it before it ran, in the materialization <paramref name="BoundaryMaterialization"/>: a later pass that finds the
-/// day with the same digest in the same materialization knows no cut changed it and clears the owed day without a rewrite. An owed day
-/// without them (a marker an earlier build wrote) stays owed. <paramref name="HealedMaterialization"/>,
-/// <paramref name="HealedFloor"/> and <paramref name="HealedDay"/> are what the last heal check of a done copy compared: the corrected
-/// daily's materialization, its oldest bucket after the check, and the UTC day of the check. <paramref name="AnalyzeFrom"/> is the low
-/// edge of the copied chunks still to be analyzed once the copy is whole (the chunks of [AnalyzeFrom, F)), null when none is left.
-/// <paramref name="AnalyzeCut"/> is the start of the chunk whose own ANALYZE the last pass that worked on that range was cut inside, in
-/// the materialization <paramref name="AnalyzeCutMaterialization"/>, null when that pass was not cut inside a chunk. A marker without
-/// them, or with another materialization (a rebuilt corrected daily), has no cut recorded. <paramref name="LongDay"/> is the day (#10580)
-/// of one server whose 1-day batch outran the copy's budget in the hourly pass: it cannot be cut into smaller slices, so the hourly pass
-/// leaves it to the long-batch step (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/>) and the commit that copies it
-/// clears it. When <paramref name="SliceDay"/> is the same day (#10649), the long batch is the one slice at <paramref name="SliceNext"/>: a slice
-/// of a several-server day that cannot be cut smaller, and its commit clears <paramref name="LongDay"/> while the cursor moves on. A marker
-/// without it owes no long batch. <paramref name="LongDayFailures"/> is the count of runs of the long-batch step that
-/// failed to copy <paramref name="LongDay"/>, null when none has: it is null wherever <paramref name="LongDay"/> is set to a new day or
-/// cleared, and from <see cref="TimescaleSupport.QueryStoreDailyCopyAlertAfter"/> of them the step logs an error. It is a count of its own
-/// because the hourly pass that stops at the long day records Copying, which clears the pass failure count. <paramref name="BoundaryRewritten"/> is the
-/// heal's boundary day the last commit that wrote it from the legacy daily wrote (#10581). The commit that completes the first copy
-/// writes the marker's floor into it when it is null: the copy ran on this build, so no older build's heal cut can have damaged a
-/// boundary day and there is nothing to repair. A heal pass facing a done marker without it (a marker an older build wrote) rewrites
-/// its boundary day once, so a day an older build damaged (every key kept, smaller sums) is found, and the marker then names it.
-/// A marker that carries it never has a moved boundary day rewritten for that reason. <paramref name="NewBoundaryRewrite"/> (#10637) is
-/// the second owed day of one pass: when a heal pass owes the moved one-time day in <paramref name="BoundaryRewrite"/> and also cuts, the
-/// cut recomputes the new boundary day from the partial source retention left, and this day is owed its rewrite from the legacy daily
-/// behind it. <paramref name="NewBoundaryDigest"/> and <paramref name="NewBoundaryMaterialization"/> are its digest as that cut read it
-/// before it ran, kept as the first slot keeps them. A pass that finds the first slot free moves it into that slot, so one owed day is
-/// worked at a time and the existing owed-day path decides, by the digest, whether the day changed.</summary>
+/// <paramref name="Floor"/> is F, pinned at the first pass and never recomputed. <paramref name="Low"/> is the lowest day the first
+/// copy has reached (newest first, from F down). <paramref name="BatchDays"/> halves after a batch outruns the budget, down to 1.
+/// <paramref name="Slices"/> (#10560) doubles after a 1-day batch outruns it, up to
+/// <see cref="TimescaleSupport.QueryStoreDailyCopyMaxSlices"/>. <paramref name="SliceDay"/> and <paramref name="SliceNext"/> are the
+/// cursor of the day under way, written into <paramref name="SliceMaterialization"/> (a cursor of another materialization restarts
+/// its day at slice 0). <paramref name="BoundaryRewrite"/> is the heal's boundary day still owed a rewrite from the legacy daily,
+/// with its digest and materialization in <paramref name="BoundaryDigest"/> and <paramref name="BoundaryMaterialization"/>: a later
+/// pass that finds the same digest knows no cut changed the day and clears it without a rewrite.
+/// <paramref name="HealedMaterialization"/>, <paramref name="HealedFloor"/> and <paramref name="HealedDay"/> are what the last heal
+/// check compared. <paramref name="AnalyzeFrom"/> is the low edge of the copied chunks still to be analyzed, and
+/// <paramref name="AnalyzeCut"/> the chunk whose ANALYZE the last pass was cut inside, in <paramref name="AnalyzeCutMaterialization"/>.
+/// <paramref name="LongDay"/> (#10580, #10649) is a day, or one slice of it, whose batch cannot be cut smaller and outran the budget:
+/// the hourly pass leaves it to <see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/>, and the commit that copies it
+/// clears it. <paramref name="LongDayFailures"/> counts failed long-batch runs of that day, null whenever <paramref name="LongDay"/>
+/// changes, and from <see cref="TimescaleSupport.QueryStoreDailyCopyAlertAfter"/> of them the step logs an error. It is its own count
+/// because the hourly pass that stops at the long day records Copying, which clears the pass failure count.
+/// <paramref name="BoundaryRewritten"/> (#10581) is the boundary day the last commit wrote from the legacy daily. A marker without
+/// it, written by an older build, has its boundary day rewritten once. <paramref name="NewBoundaryRewrite"/> (#10637),
+/// <paramref name="NewBoundaryDigest"/> and <paramref name="NewBoundaryMaterialization"/> are a second owed day, moved into the first
+/// slot when it is free, so one owed day is worked at a time.</summary>
 public sealed record QueryStoreDailyCopyMarker(
     DateTime Floor, DateTime LegacyFirst, DateTime Low, string State, int BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays,
     string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
@@ -277,49 +260,36 @@ public sealed record QueryStoreDailyCopyMarker(
 /// below F (the corrected daily's first whole day) are copied into the corrected daily's materialization, so the corrected daily is the
 /// deepest Query Store daily and the router reads it alone for every window. Only then does the legacy hourly freeze.
 ///
-/// <para><b>Order.</b> Newest first, from F down, in bounded batches of the marker's batch size (<see cref="QueryStoreDailyCopyBatchDays"/>
-/// days, halved after each batch that outruns the copy's budget, down to 1), each its own
-/// transaction with the marker's low edge. Once a day is cut into slices (below), the transaction is per slice, not per day: a day's
-/// slices commit one by one and only its last moves the low edge. Every commit leaves the corrected daily contiguous from its new floor to now, and until the
-/// last batch the legacy daily reaches further back, so the router reads the legacy daily alone (it is still fed: the freeze has not
-/// attached). The corrected daily's partial first day is replaced by the legacy's whole one only where the legacy daily holds it.</para>
+/// <para><b>Order.</b> Newest first, from F down, in bounded batches of the marker's batch size, each its own transaction with the
+/// marker's low edge. Every commit leaves the corrected daily contiguous from its new floor to now, and until the last batch the legacy
+/// daily reaches further back, so the router reads the legacy daily alone.</para>
 ///
-/// <para><b>Slices (#10560).</b> Both dailies bucket by day, so every row of a day shares one bucket and a day cannot be cut by time.
-/// A 1-day batch that outruns the copy's budget doubles the marker's slice count (up to <see cref="QueryStoreDailyCopyMaxSlices"/>),
-/// and from then on each day is copied in that many slices, one transaction each. A slice is a contiguous range of the day's server ids
-/// (<see cref="QueryStoreDailyCopyServerRanges"/>): server_id is the compression segmentby of both materializations, so a slice's DELETE
-/// and INSERT decompress only that range's compressed batches, where a whole-day DELETE decompresses every batch of the day in one
-/// transaction. The ranges are open at both ends, so together they cover every row of the day. Each slice deletes and inserts its own
-/// range, and its transaction writes the marker's slice cursor, the last one moving the low edge, so a slice rolled back by the budget
-/// leaves nothing. Between the slices of one day the corrected daily holds part of a day below the low edge. The router reads the legacy
-/// daily while its floor is deeper, so that partial day is not read, with one exception: while the legacy daily's own first day is
-/// copied in slices, the two floors are equal and a window over that day reads it in part until its last slice commits. A day of one
-/// server is not cut further. The slice count is kept for the days after it: each step up costs a failed pass, so starting every day at
-/// one slice again would spend those passes (and raise the error) on every large day. A day's slices count as one batch of the pass's
-/// <see cref="QueryStoreDailyCopyBatchesPerPass"/>, so a sliced copy still moves up to that many days a pass, bounded by the batch cap
-/// and the budget. A heal of a done copy honours the same cursor, so a day it healed in part is finished before it looks for days to
-/// heal again. The cursor names the materialization its slices went into, so a corrected daily rebuilt while a day is under way starts
-/// that day again at slice 0. A step-down to more slices keeps the day under way and starts it again at slice 0 of the new count: slice 0 deletes and
-/// writes its whole range, and each later slice its own, so the day ends whole whatever the earlier count wrote. A batch of one day that
-/// outruns the budget (a heal's single missing day, the short-day rewrite) goes straight to slices, since halving a day count cannot
-/// make a one-day batch smaller. A budget that runs out with no batch under way (the heal's cut, or a read before a batch) leaves a
-/// 1-day marker as it is, since more slices cannot make those shorter.</para>
+/// <para><b>Slices (#10560).</b> Both dailies bucket by day, so a day cannot be cut by time. A 1-day batch that outruns the budget
+/// doubles the slice count, and each day is then copied in that many slices of contiguous server id ranges
+/// (<see cref="QueryStoreDailyCopyServerRanges"/>), one transaction each. server_id is the compression segmentby of both
+/// materializations, so a slice's DELETE and INSERT decompress only that range's batches. The slice transaction writes the marker's
+/// cursor, and the last slice moves the low edge. Between the slices of one day the corrected daily holds part of a day below the low
+/// edge. The router reads the legacy daily while its floor is deeper, so that part is not read, except while the legacy daily's own first
+/// day is copied in slices, when the two floors are equal. The slice count is kept for later days, since each step up costs a failed
+/// pass. A day's slices count as one batch of <see cref="QueryStoreDailyCopyBatchesPerPass"/>. A step-down to more slices restarts
+/// the day at slice 0, which deletes and writes its whole range, so the day ends whole whatever the earlier count wrote. A batch of one
+/// day that outruns the budget goes straight to slices, since halving cannot shrink it. A budget that runs out with no batch under way
+/// leaves a 1-day marker as it is.</para>
 ///
-/// <para><b>Level-triggered.</b> F is pinned in the marker. While the legacy daily exists, a pass compares the legacy daily's days
-/// below F with the corrected materialization day by day and copies the days the materialization lacks, so a dropped or rebuilt
-/// corrected daily heals itself. Once the copy is whole the compare runs when the corrected daily's materialization or its oldest
-/// bucket has changed since the last compare (the marker keeps both), and otherwise once a UTC day; every other pass reads the
-/// marker, the materialization and its oldest bucket, and stops. A marker lost on a frozen store is written again with a floor no lower than the day the corrected
-/// daily's source starts, and only missing days are copied.</para>
+/// <para><b>Level-triggered.</b> F is pinned in the marker. While the legacy daily exists, a pass compares its days below F with the
+/// corrected materialization and copies the days the materialization lacks, so a dropped or rebuilt corrected daily heals itself. Once
+/// the copy is whole the compare runs when the materialization or its oldest bucket changed since the last compare, and otherwise once
+/// a UTC day. A marker lost on a frozen store is written again with a floor no lower than the day the corrected daily's source starts.</para>
 ///
 /// <para><b>One lock.</b> A session advisory lock on <see cref="QueryStoreDailyCopyLockKey"/>, taken by try-lock and held across every
-/// batch and the marker write; the slice runner (<see cref="RollupBackfill.RunSliceAsync"/>) takes the same key before it refreshes
-/// the corrected daily. A busy lock skips the pass.</para>
+/// batch and the marker write. The slice runner (<see cref="RollupBackfill.RunSliceAsync"/>) takes the same key. A busy lock skips the
+/// pass.</para>
 ///
-/// <para><b>Refusal.</b> A copy that cannot run (no materialization, a non-finalized aggregate, DML denied to the service role, a
-/// failed batch, a batch that outran the copy's budget and can still be cut smaller) counts one failed pass in <see cref="QueryStoreDailyCopyFailuresKey"/>; from <see cref="QueryStoreDailyCopyAlertAfter"/>
-/// failed passes it logs an error naming the cause. A day or slice that outran the budget and cannot be cut smaller (#10580, #10649) counts none:
-/// it is left to the long-batch step, which counts its own failed runs. The marker stays short of done, so the freeze waits.</para>
+/// <para><b>Refusal.</b> A copy that cannot run (no materialization, a non-finalized aggregate, DML denied to the service role, a failed
+/// batch, a batch that outran the budget and can still be cut smaller) counts one failed pass in
+/// <see cref="QueryStoreDailyCopyFailuresKey"/>, and from <see cref="QueryStoreDailyCopyAlertAfter"/> failed passes logs an error naming
+/// the cause. A day or slice that outran the budget and cannot be cut smaller (#10580, #10649) counts none: the long-batch step counts
+/// its own failed runs. The marker stays short of done, so the freeze waits.</para>
 /// </summary>
 public static partial class TimescaleSupport
 {
@@ -344,10 +314,10 @@ public static partial class TimescaleSupport
     public const int QueryStoreDailyCopyMaxSlices = 64;
 
     /// <summary>
-    /// The server id ranges of one day cut into at most <paramref name="slices"/> slices (#10560): the day's distinct server ids, in order,
-    /// in groups of near-equal size, each group the range from its first id to the next group's first id. The first range is open below
-    /// and the last open above (null), so the ranges cover every server id. Fewer servers than slices give one range per server, and no
-    /// server gives one open range. The legacy daily's days below F do not change, so the ranges of a day are the same on every pass.
+    /// The server id ranges of one day cut into at most <paramref name="slices"/> slices (#10560): the day's distinct server ids, in
+    /// order, in groups of near-equal size, each group the range from its first id to the next group's first id. The first range is open
+    /// below and the last open above (null), so the ranges cover every server id. The legacy daily's days below F do not change, so a
+    /// day's ranges are the same on every pass.
     /// </summary>
     internal static List<(int? From, int? To)> QueryStoreDailyCopyServerRanges(IReadOnlyList<int> serverIds, int slices)
     {
@@ -381,21 +351,17 @@ public static partial class TimescaleSupport
     public static readonly TimeSpan QueryStoreDailyCopyBatchCap = TimeSpan.FromMinutes(1);
 
     /// <summary>The budget of the work after the copy's batches (the ANALYZE, the heal stamp and the pass record), linked to the pass's.
-    /// When it runs out the ANALYZE stops at the chunk under way and the copy step returns, so the steps after it still run. The chunks
-    /// of the whole copy's [AnalyzeFrom, F) not analyzed yet stay pending in the marker for a later pass. A chunk whose own ANALYZE is cut
-    /// on two passes in a row is skipped (autovacuum has its statistics) and the chunks after it stay pending. The chunks a pass wrote
-    /// outside that range (days a heal wrote back) that the budget cuts are left to autovacuum.</summary>
+    /// When it runs out the ANALYZE stops at the chunk under way, so the steps after it still run, and the chunks of [AnalyzeFrom, F) not
+    /// analyzed yet stay pending in the marker. A chunk whose own ANALYZE is cut on two passes in a row is skipped (autovacuum has its
+    /// statistics). Chunks a heal wrote outside that range are left to autovacuum.</summary>
     public static readonly TimeSpan QueryStoreDailyCopyFinishBudget = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// #10580: the budget of the long-batch step (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>), which copies the one batch the
-    /// hourly pass cannot: a day of one server, or a slice of a several-server day that cannot be cut smaller (#10649: its range holds one
-    /// server, or the marker is at the most slices), cannot be cut into smaller slices (#10560), so when its DELETE and INSERT outrun
-    /// <see cref="QueryStoreDailyCopyBudget"/> every hourly pass rolled it back and counted a failure, and the marker never moved. The
-    /// hourly pass cannot give it more time, because its steps after the copy keep their reserve (#10609, #10610). So the batch runs
-    /// outside that pass, on its own 15 minutes. A run that fails uses the day's one attempt on that UTC day, and the next UTC day tries
-    /// again. A run that copies uses no attempt (#10649), so the next heavy slice of the same day runs on the same UTC day. Each statement of the copy still has its own 300 s command
-    /// timeout, so the DELETE and the INSERT of the day each get up to 5 of those minutes.
+    /// hourly pass cannot: a day of one server, or a slice that cannot be cut smaller (#10649), whose DELETE and INSERT outrun
+    /// <see cref="QueryStoreDailyCopyBudget"/>. The hourly pass cannot give it more time, because its steps after the copy keep their
+    /// reserve (#10609, #10610). A run that fails uses the day's one attempt on that UTC day, and the next UTC day tries again. A run
+    /// that copies uses no attempt (#10649). Each statement still has its own 300 s command timeout.
     /// </summary>
     public static readonly TimeSpan QueryStoreDailyCopyLongBatchBudget = TimeSpan.FromMinutes(15);
 
@@ -454,26 +420,22 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     }
 
     /// <summary>
-    /// The floor every refresh of the corrected daily is clamped to, or null when no copy has started. It is the marker's F, with one
-    /// exception (#10343): a frozen store (the copy whole and the legacy hourly's policy detached) whose raw table still holds rows
-    /// below F. The legacy daily is the only other holder of the days below F, and a legacy hourly that was rebuilt on a frozen store
-    /// (its CASCADE emptied the legacy daily, and a frozen hourly is never refilled) leaves the copy nothing to heal them from. Those
-    /// days still have source rows, so the floor drops to the first day the source and raw both hold whole: the midnight at or after
-    /// the later of their oldest rows, the same edge the copy's heal uses. The day those rows fall in is held only in part, so it
-    /// stays as the copy has it. A rebuilt corrected daily holds every whole day raw holds. Raw is read only when the caller's range
-    /// starts below F (<paramref name="fromUtc"/>), so a store whose raw starts at or above F (the default raw retention is far
-    /// shorter than the corrected hourly's reach, which is what the freeze waits for) clamps to F as before.
-    /// <para>#10626: every store with a marker, frozen or not, also raises the floor above F to the first midnight at or after the
-    /// interval hourly's oldest row, whatever the range's start. Source retention can leave a day at or above F held in part by the
-    /// source while the corrected daily holds it whole, and a refresh over it would replace its totals with the sums of the hours the
-    /// source still holds. The copy's heal covers only the days below F on a store that is not frozen, so nothing would put them back.
-    /// That day stays as it is, but only when the corrected daily holds a row for it: with no row there (a rebuilt corrected daily)
-    /// nothing whole can be overwritten, so the floor is that day's midnight and the refresh materializes it from the part the source
-    /// holds. Only the #10343 lowering below F is gated on a frozen store.</para>
-    /// <para>What changes on an intact store: when the legacy daily is still whole (the legacy hourly was not rebuilt), the copy
-    /// has already put every day below F in the corrected daily from the legacy daily. A refresh that starts below F now
-    /// re-materializes the whole days in [that lowest day, F) from the source, replacing the copied legacy rows with corrected
-    /// values. That is intended: as in the heal, a whole day gets corrected values and only a partial day keeps the legacy copy.</para>
+    /// The floor every refresh of the corrected daily is clamped to, or null when no copy has started. It is the marker's F, with two
+    /// exceptions.
+    /// <para>#10343: on a frozen store (the copy whole, the legacy hourly's policy detached) whose raw table still holds rows below F, the
+    /// floor drops to the first day the source and raw both hold whole (the midnight at or after the later of their oldest rows, the
+    /// edge the copy's heal uses). A rebuilt legacy hourly empties the legacy daily and a frozen hourly is never refilled, so nothing
+    /// else could heal those days. The day those rows fall in is held only in part and stays as the copy has it. Raw is read only when
+    /// the range starts below F (<paramref name="fromUtc"/>).</para>
+    /// <para>#10626: every store with a marker also raises the floor above F to the first midnight at or after the interval hourly's
+    /// oldest row. Source retention can leave a day at or above F held in part by the source while the corrected daily holds it whole,
+    /// and a refresh would replace its totals with the sums of the hours the source still holds. That day stays as it is, but only when
+    /// the corrected daily holds a row for it: with no row (a rebuilt corrected daily) nothing whole can be overwritten, so the floor is
+    /// that day's midnight and the refresh materializes it from the part the source holds. Only the #10343 lowering is gated on a frozen
+    /// store.</para>
+    /// <para>A refresh that starts below F re-materializes the whole days in [that lowest day, F) from the source, replacing the copied
+    /// legacy rows with corrected values. As in the heal, a whole day gets corrected values and only a partial day keeps the legacy
+    /// copy.</para>
     /// </summary>
     public static async Task<DateTime?> ReadQueryStoreDailyRefreshFloorAsync(
         NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null, DateTime? toUtc = null,
@@ -560,24 +522,21 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     }
 
     /// <summary>
-    /// The day a forced refresh of <paramref name="aggregateView"/> must stay above because its source's retention job can drop the source
-    /// rows under it (#10692, #10720 item 6). Returns <paramref name="floor"/> raised to the first midnight at or after the range end of
-    /// the newest source chunk that is eligible within <see cref="RetentionEligibleMargin"/>, or <paramref name="floor"/> unchanged.
-    /// <paramref name="droppable"/> is that chunk's range end, which the caller reads with <see cref="ReadDroppableSourceChunkEndAsync"/>
-    /// (null when no chunk is eligible), so it can read it before the source's oldest bucket (#10830).
-    /// <para>The retention job does not take the copy's lock and drops a chunk once its range end is older than the policy's
-    /// retention window. A refresh of [floor, to) recomputes each day from the source, so a day whose source chunk is
-    /// dropped while it runs is rebuilt from nothing and the aggregate's rows for it are deleted, with nothing to put them back. Every
-    /// chunk counts, not only the oldest: when the job is behind, two chunks are eligible, and a floor past the first leaves the second
-    /// open to the same loss.</para>
-    /// <para>The margin is one day, not the instant the chunk becomes eligible. A forced repair can run for hours, newest days first,
-    /// so the oldest days are refreshed last, and the retention job runs on its own schedule inside that span. A chunk that will be
-    /// eligible within a day counts now. The cost is that the newest day at the retention edge cannot be repaired until its chunk is
-    /// dropped. The retention span is the constant <see cref="RetentionPolicies"/> arms for the source, the same figure the policy job
-    /// carries as its <c>drop_after</c>.</para>
+    /// The day a forced refresh of <paramref name="aggregateView"/> must stay above because its source's retention job can drop the
+    /// source rows under it (#10692, #10720 item 6). Returns <paramref name="floor"/> raised to the first midnight at or after the range
+    /// end of the newest source chunk eligible within <see cref="RetentionEligibleMargin"/>, or <paramref name="floor"/> unchanged.
+    /// <paramref name="droppable"/> is that chunk's range end from <see cref="ReadDroppableSourceChunkEndAsync"/> (null when none is
+    /// eligible), read before the source's oldest bucket (#10830).
+    /// <para>The retention job does not take the copy's lock. A refresh recomputes each day from the source, so a day whose source chunk
+    /// is dropped while it runs is rebuilt from nothing and the aggregate's rows for it are deleted. Every eligible chunk counts, not
+    /// only the oldest: when the job is behind, a floor past the first leaves the second open to the same loss.</para>
+    /// <para>The margin is one day because a forced repair can run for hours, newest days first, so the oldest days are refreshed last
+    /// while the retention job runs on its own schedule. The cost is that the newest day at the retention edge cannot be repaired until
+    /// its chunk is dropped. The retention span is the constant <see cref="RetentionPolicies"/> arms for the source (the policy's
+    /// <c>drop_after</c>).</para>
     /// <para>The floor moves only when the aggregate holds a row in the part of those days that [<paramref name="fromUtc"/>,
-    /// <paramref name="toUtc"/>) covers: with no row there nothing can be deleted, and a rebuilt aggregate still fills those days from
-    /// the source until the retention takes them. This method makes that one read of the aggregate and none of the chunk catalog.</para>
+    /// <paramref name="toUtc"/>) covers: with no row nothing can be deleted. This method makes that one read of the aggregate and none
+    /// of the chunk catalog.</para>
     /// </summary>
     internal static async Task<DateTime> RaiseFloorPastDroppableSourceChunksAsync(
         NpgsqlConnection connection, DateTime? droppable, string aggregateView,
@@ -698,9 +657,9 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// The copy as the Periodic pass runs it: on the budget <see cref="QueryStoreDailyCopyBudgetFor"/> gives for <paramref name="passLeft"/>
-    /// and <paramref name="reserve"/> (the steps after the copy), linked to <paramref name="passToken"/>. A pass with too little left skips
-    /// the copy: one Information line, <see cref="QueryStoreDailyCopyOutcome.NotDue"/>, and the failure count and the marker as they were.
+    /// The copy as the Periodic pass runs it: on the budget <see cref="QueryStoreDailyCopyBudgetFor"/> gives for
+    /// <paramref name="passLeft"/> and <paramref name="reserve"/> (the steps after the copy), linked to <paramref name="passToken"/>. A
+    /// pass with too little left logs one Information line and returns <see cref="QueryStoreDailyCopyOutcome.NotDue"/>.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyInPassAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, TimeSpan passLeft, TimeSpan reserve, CancellationToken passToken)
@@ -721,13 +680,11 @@ LIMIT $3";
     /// <summary>
     /// The copy as a step of the Periodic pass: one pass of <see cref="CopyLegacyQueryStoreDailyAsync"/> on its own budget
     /// <paramref name="copyBudget"/> (linked to the pass's, cancelled by the caller), starting no new batch once <paramref name="batchCap"/>
-    /// has gone. When the copy's own budget runs out, the statement under way is cancelled and its batch rolls back; the cancel is caught
+    /// has gone. When the copy's budget runs out, the statement under way is cancelled and its batch rolls back. The cancel is caught
     /// here and counted as a failed pass with the cause "budget" (from <see cref="QueryStoreDailyCopyAlertAfter"/> in a row it logs an
-    /// error), the marker's batch size halves (down to 1 day, and from there its slice count doubles, #10560, unless no batch was under
-    /// way) and otherwise stays where the last committed batch put it, and the answer is
-    /// <see cref="QueryStoreDailyCopyOutcome.Copying"/>, so the steps after it still run and the next pass resumes from the marker. A
-    /// cancel of <paramref name="passToken"/> (the pass's budget or shutdown) propagates. <paramref name="afterBatch"/> is called with
-    /// the count of batches committed after each commit.
+    /// error), the marker's batch size halves (at 1 day its slice count doubles, #10560, unless no batch was under way), and the answer
+    /// is <see cref="QueryStoreDailyCopyOutcome.Copying"/>, so the steps after it still run. A cancel of <paramref name="passToken"/>
+    /// propagates. <paramref name="afterBatch"/> is called with the count of batches committed after each commit.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyStepAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationTokenSource copyBudget, TimeSpan batchCap,
@@ -789,15 +746,14 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// #10580: the long-batch step, outside the hourly retention pass. When the marker owes a long day (<see cref="QueryStoreDailyCopyMarker.LongDay"/>:
-    /// a day, or one slice of it, that cannot be cut smaller and outran the copy's budget, which the hourly pass then leaves alone), it runs that one batch on
-    /// <paramref name="budget"/> (<see cref="QueryStoreDailyCopyLongBatchBudget"/>), linked to <paramref name="stoppingToken"/>, and logs its
-    /// start, its finish and the duration. It takes the copy's own lock through <see cref="CopyLegacyQueryStoreDailyAsync"/>, so it never
-    /// runs beside the hourly pass's copy or the slice runner: a held lock answers <see cref="QueryStoreDailyCopyOutcome.Busy"/> and
-    /// leaves the day's attempt unused. After a failed run it does not run the same long day again on that UTC day: a budget that runs out
-    /// rolls the batch back, logs one WARNING naming the day, and the next UTC day tries again. A copied batch uses no attempt (#10649): a long
-    /// slice of a several-server day clears the long day, and the next heavy slice of the same day runs on the same UTC day. Answers <see cref="QueryStoreDailyCopyOutcome.NotDue"/> when no
-    /// day is owed or the day already ran today. <paramref name="beforeCommit"/> is the copy's own test hook.
+    /// #10580: the long-batch step, outside the hourly retention pass. When the marker owes a long day
+    /// (<see cref="QueryStoreDailyCopyMarker.LongDay"/>), it runs that one batch on <paramref name="budget"/>
+    /// (<see cref="QueryStoreDailyCopyLongBatchBudget"/>), linked to <paramref name="stoppingToken"/>, and logs its start, finish and
+    /// duration. It takes the copy's lock through <see cref="CopyLegacyQueryStoreDailyAsync"/>, so a held lock answers
+    /// <see cref="QueryStoreDailyCopyOutcome.Busy"/> and leaves the day's attempt unused. After a failed run it does not run the same day
+    /// again on that UTC day: the budget runs out, the batch rolls back, one WARNING names the day, and the next UTC day tries again. A
+    /// copied batch uses no attempt (#10649). Answers <see cref="QueryStoreDailyCopyOutcome.NotDue"/> when no day is owed or the day
+    /// already ran today. <paramref name="beforeCommit"/> is the copy's own test hook.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyLongBatchAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, TimeSpan budget, CancellationToken stoppingToken,
@@ -927,10 +883,10 @@ LIMIT $3";
     }
 
     /// <summary>#10580: counts one failed run of the long-batch step in the marker's <c>long_day_failures</c> and returns the count. The
-    /// write is outside any transaction, on a short timeout (<see cref="AfterCutTimeout"/>), and a connection the budget cut broke is closed and
-    /// opened again first, and a read or write that fails is logged at Warning, naming the day, and ignored: the returned count is then
-    /// the prior count plus one. <paramref name="current"/> is the marker the caller read
-    /// after the run, or null to read it here. The count is written only while the marker still owes <paramref name="day"/>.</summary>
+    /// write is outside any transaction, on a short timeout (<see cref="AfterCutTimeout"/>), after reopening a connection the budget broke.
+    /// A read or write that fails is logged at Warning, naming the day, and ignored: the returned count is then the prior count plus one.
+    /// <paramref name="current"/> is the marker the caller read after the run, or null to read it here. The count is written only while
+    /// the marker still owes <paramref name="day"/>.</summary>
     private static async Task<int> CountLongDayFailureAsync(
         NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyMarker? current, DateTime day, int priorFailures, CancellationToken pass)
     {
@@ -973,18 +929,14 @@ LIMIT $3";
 
     /// <summary>
     /// The next smaller batch after one outran the copy's budget, written under the copy's lock: the batch size halves down to 1 day, and
-    /// from 1 day the slice count doubles up to <see cref="QueryStoreDailyCopyMaxSlices"/> (#10560), so a day too large for the budget is
-    /// still copied, a slice at a time (#10649: a slice that outruns the budget at the most slices, or one whose range holds one server, is
-    /// deferred to the long-batch step before this runs). A batch of one day (<paramref name="failedDays"/>) goes straight to slices, whatever the batch
-    /// size: halving a day count cannot make it smaller, and each halving would cost one more failed pass. At 1 day with no batch under
-    /// way (<paramref name="failedDays"/> 0: the heal's cut or a read before a batch outran the budget) the marker stays as it is, since
-    /// more slices cannot make those shorter. A new slice count keeps the day
-    /// under way and starts it again at slice 0 (a slice of one count is not a slice of another, and a heal lists only days with no row,
-    /// so a cursor dropped here would leave the day in part for good). At the most slices the cursor stays. The deferral to the long-batch step
-    /// takes that case first, so the step-down sees it only when the deferral's marker write failed, and then the slice that outran the
-    /// budget is the next pass's first batch. Returns the new batch's description (<see cref="DescribeQueryStoreDailyCopyBatch"/>), or
-    /// null when there is no marker or the lock or the write could not be had (the size then stays as it is), and whether the marker says
-    /// the copy is whole (the batch was the heal's), read before the lock so a busy lock still names the heal.
+    /// from 1 day the slice count doubles up to <see cref="QueryStoreDailyCopyMaxSlices"/> (#10560). A batch of one day
+    /// (<paramref name="failedDays"/>) goes straight to slices, since halving cannot make it smaller. At 1 day with no batch under way
+    /// (<paramref name="failedDays"/> 0) the marker stays as it is. A new slice count keeps the day under way and restarts it at slice 0
+    /// (a slice of one count is not a slice of another, and a heal lists only days with no row, so a dropped cursor would leave the day
+    /// in part for good). At the most slices the cursor stays: the deferral to the long-batch step takes that case first (#10649), so the
+    /// step-down sees it only when the deferral's marker write failed. Returns the new batch's description
+    /// (<see cref="DescribeQueryStoreDailyCopyBatch"/>), or null when there is no marker or the lock or the write could not be had, and
+    /// whether the marker says the copy is whole (the batch was the heal's), read before the lock so a busy lock still names the heal.
     /// </summary>
     private static async Task<(string? Next, bool Whole)> StepDownQueryStoreDailyCopyBatchAsync(
         NpgsqlConnection connection, ILogger? logger, int failedDays, CancellationToken cancellationToken)
@@ -1046,20 +998,18 @@ LIMIT $3";
     /// <summary>
     /// One pass of the copy (see the type's remarks). Runs on the Periodic pass's connection before the freeze step, which attaches only
     /// once the marker is done. Never throws but for cancellation: every failure is an outcome. <paramref name="maxBatches"/> bounds the
-    /// pass (<see cref="QueryStoreDailyCopyBatchesPerPass"/> by default); the rest is the next pass's. <paramref name="capSpent"/>, read
-    /// before every batch after the first, stops the pass from starting another batch. The work after the batches (the ANALYZE, the heal
-    /// stamp and the pass record) runs on a budget of its own, <paramref name="finishBudget"/> (<see cref="QueryStoreDailyCopyFinishBudget"/>
-    /// by default) from the end of the batches, linked to <paramref name="passToken"/> when one is given: a cancel of the copy's own budget
-    /// there is not read as a batch that outran it, and a finish budget that runs out leaves the rest of that work to a later pass.
-    /// <paramref name="beforeCommit"/> is called inside each batch's transaction, after its INSERT and before its commit, with the count of
-    /// rows it inserted, and a cancel of <paramref name="cancellationToken"/> there rolls the batch back. <paramref name="batchUnderWay"/>
-    /// holds the day count of the batch whose transaction is open, 0 between batches, so a caller that catches the budget's cancel knows
-    /// whether a one-day batch outran it. <paramref name="longBatch"/> (#10580) is the long-batch step's pass
-    /// (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>): it copies the marker's long day and ends with that commit, where every other
-    /// pass leaves that day alone. In that pass <paramref name="afterBatch"/> is called only for the long day's own commit.
-    /// <paramref name="lockTimeout"/> (#10711) is a test seam: production passes null and gets <see cref="QueryStoreDailyCopyLockTimeout"/>.
-    /// A test that holds a chunk on purpose passes a short one, such as "1s", so the cut it checks does not wait out 30 s. It is
-    /// bound as a parameter of set_config, as the restore in the finally block is.
+    /// pass, the rest is the next pass's. <paramref name="capSpent"/>, read before every batch after the first, stops the pass from
+    /// starting another. The work after the batches runs on its own <paramref name="finishBudget"/>
+    /// (<see cref="QueryStoreDailyCopyFinishBudget"/> by default), linked to <paramref name="passToken"/> when one is given, so a cancel
+    /// of the copy's own budget there is not read as a batch that outran it. <paramref name="beforeCommit"/> is called inside each
+    /// batch's transaction, after its INSERT and before its commit, with the rows inserted, and a cancel of
+    /// <paramref name="cancellationToken"/> there rolls the batch back. <paramref name="batchUnderWay"/> holds the day count of the open
+    /// batch, 0 between batches, so a caller that catches the budget's cancel knows whether a one-day batch outran it.
+    /// <paramref name="longBatch"/> (#10580) is the long-batch step's pass
+    /// (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>): it copies the marker's long day and ends with that commit, and
+    /// <paramref name="afterBatch"/> is called only for that commit. <paramref name="lockTimeout"/> (#10711) is a test seam: production
+    /// passes null and gets <see cref="QueryStoreDailyCopyLockTimeout"/>, and a test that holds a chunk on purpose passes a short one. It
+    /// is bound as a parameter of set_config, as the restore in the finally block is.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> CopyLegacyQueryStoreDailyAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
@@ -1197,10 +1147,10 @@ LIMIT $3";
     private static string MaterializationIdentity((string Schema, string Name) mat) => $"{mat.Schema}.{mat.Name}";
 
     /// <summary>The pass record on the finish budget: a record the budget cut is skipped (the next pass records its own outcome), and a
-    /// cancel of the pass propagates. A pass that moved the copy on (a batch, or the pending ANALYZE advanced, recorded a cut or skipped a
-    /// chunk) records on a short timeout of its own (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) once the finish budget is spent, so
-    /// its outcome still clears the failure count, and a record that timeout cuts is logged as such. A Refused or NotDue outcome returned
-    /// before the batches never starts the finish budget, so its record runs on the pass's token.</summary>
+    /// cancel of the pass propagates. A pass that moved the copy on records on a short timeout of its own
+    /// (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) once the finish budget is spent, so its outcome still clears the failure count,
+    /// and a record that timeout cuts is logged as such. A Refused or NotDue outcome returned before the batches never starts the finish
+    /// budget, so its record runs on the pass's token.</summary>
     private static async Task RecordFinishedPassAsync(
         NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyOutcome outcome, string? cause, bool progressed,
         CancellationTokenSource finish, CancellationToken pass, bool heal = false)
@@ -1271,10 +1221,9 @@ LIMIT 1";
 
     /// <summary>
     /// The oldest bucket the materialization <paramref name="mat"/> holds, null when it holds no row. A min(bucket) over the whole
-    /// materialization is planned over every chunk, and a session's first plan of it opens and locks each one, which costs more than the
-    /// rest of the done copy's pass together on a deep corrected daily. So it reads the oldest chunk's upper edge from the chunk catalog
-    /// and the min below that edge, which plans the oldest chunk alone. Chunks do not overlap, so a row in the oldest chunk is the
-    /// minimum. An empty oldest chunk falls back to the read over every chunk.
+    /// materialization plans every chunk, and a session's first plan of it opens and locks each one, which costs more than the rest of
+    /// the done copy's pass on a deep corrected daily. So it reads the oldest chunk's upper edge from the chunk catalog and the min
+    /// below that edge, which plans the oldest chunk alone. Chunks do not overlap. An empty oldest chunk falls back to the full read.
     /// </summary>
     internal static async Task<DateTime?> ReadMaterializationOldestBucketAsync(
         NpgsqlConnection connection, (string Schema, string Name) mat, CancellationToken cancellationToken)
@@ -2323,10 +2272,9 @@ LIMIT 1";
     }
 
     /// <summary>The first marker: F is the stitch boundary of the corrected daily against the legacy daily (the corrected daily's first
-    /// whole day). On a store already frozen (the legacy hourly's policy detached and the freeze latch written), the marker was lost: F
-    /// is no lower than the day the corrected daily's source starts, and
-    /// the copy starts done, so only days the materialization lacks are copied; with no source to read that day from, F cannot be read
-    /// back and the copy refuses (the cause names it). No marker and no refusal when the corrected daily is empty.</summary>
+    /// whole day). On a store already frozen the marker was lost: F is no lower than the day the corrected daily's source starts, and the
+    /// copy starts done, so only days the materialization lacks are copied. With no source to read that day from, the copy refuses (the
+    /// cause names it). No marker and no refusal when the corrected daily is empty.</summary>
     private static async Task<(QueryStoreDailyCopyMarker? Marker, string? Refusal)> NewQueryStoreDailyCopyMarkerAsync(
         NpgsqlConnection connection, DateTime? legacyFirst, CancellationToken cancellationToken)
     {
@@ -2403,10 +2351,10 @@ LIMIT 1";
 
     /// <summary>The start of the earliest invalidation still pending for the corrected daily that overlaps [<paramref name="from"/>,
     /// <paramref name="below"/>) (#10637), or null when none does. An entry overlaps when it ends at or after <paramref name="from"/>
-    /// and starts below <paramref name="below"/>, so a drop that starts below <paramref name="from"/> and runs into the range is found.
-    /// Its start is returned as it is, never raised to <paramref name="from"/>: the day of a start below F lies outside the heal's
-    /// range, and a raise could land above the older boundary day. Both logs are read, since a source drop stays in the hypertable
-    /// log until a refresh moves it to the materialization log, and a refresh over part of it leaves the rest in the second.</summary>
+    /// and starts below <paramref name="below"/>. Its start is returned as it is, never raised to <paramref name="from"/>: the day of a
+    /// start below F lies outside the heal's range, and a raise could land above the older boundary day. Both logs are read, since a
+    /// source drop stays in the hypertable log until a refresh moves it to the materialization log, and a refresh over part of it
+    /// leaves the rest in the second.</summary>
     private static async Task<DateTime?> ReadEarliestPendingCorrectedDailyInvalidationAsync(
         NpgsqlConnection connection, DateTime from, DateTime below, CancellationToken cancellationToken)
     {
@@ -2440,14 +2388,11 @@ WHERE i.hi >= (extract(epoch FROM $1::timestamp) * 1000000)::bigint
 
     /// <summary>The days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) on which the corrected daily's materialization
     /// <paramref name="materialization"/> holds a key the legacy daily lacks, oldest first (#10560, #10692): a day the legacy daily has no
-    /// row on, or a mixed day where some corrected row has no legacy row of the same key. The key is the corrected daily's group-by
-    /// columns. It is compared as row text, the comparison the #10581 heal delete makes: a NULL renders as an empty field and an empty
-    /// string as "", so the comparison is NULL-safe and the anti join can hash. Five <c>IS NOT DISTINCT FROM</c> terms have no hash or
-    /// index to serve them, so a day whose keys all match (the common case) planned as a nested loop anti join over a materialized
-    /// day of the chunk, which on a large store ran past <see cref="SetupTimeoutSeconds"/> on every pass (#10692). A skip scan over
-    /// the materialization's bucket index (one probe per day it holds in the range), then per such day a hash anti join of that day's
-    /// corrected rows against that day's legacy rows that stops at the first corrected row with no legacy key, so the read is bounded
-    /// by the days of the range.</summary>
+    /// row on, or a mixed day where some corrected row has no legacy row of the same key. The key is compared as row text, as the #10581
+    /// heal delete does: a NULL renders as an empty field and an empty string as "", so the comparison is NULL-safe and the anti join can
+    /// hash. Five <c>IS NOT DISTINCT FROM</c> terms have no hash or index, so a day whose keys all match planned as a nested loop anti
+    /// join that ran past <see cref="SetupTimeoutSeconds"/> on a large store (#10692). A skip scan over the bucket index probes each day
+    /// once, then a hash anti join of that day's corrected rows against its legacy rows stops at the first unmatched corrected row.</summary>
     internal static string QueryStoreDailyCopyCorrectedOnlyDaysSql(string materialization) => $@"
 WITH RECURSIVE d(day) AS (
     SELECT (SELECT min(m.bucket) FROM {materialization} AS m WHERE m.bucket >= $1 AND m.bucket < $2)
@@ -2548,15 +2493,13 @@ ORDER BY d.day";
     private static readonly TimeSpan QueryStoreDailyCopyOldSessionLockWait = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// #10953: takes the copy's advisory lock on the session a reopen just opened. The copy's broken session may still hold it:
-    /// Npgsql breaks the connection when the server's answer to the cancel request is slow, which is when the old backend has not yet
-    /// stopped the statement and exited, and the lock goes only with that backend. The try-lock is tried again every 100 ms for up to
-    /// <see cref="QueryStoreDailyCopyOldSessionLockWait"/>. The wait's deadline is checked between the probes and ends only the delay
-    /// between them, never a probe under way: a statement the wait cancels while the server is slow to answer breaks the reopened
-    /// connection again (Npgsql's Cancellation Timeout), and the caller would then reopen it a second time, wait another full wait and
-    /// log a second Warning for one event (#10953). Each probe has the short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>)
-    /// linked to <paramref name="pass"/> instead, and a probe that reaches it logs the probe-failed Warning. Returns false after one
-    /// Warning (none with a null <paramref name="logger"/>) when the lock was not had in the wait or the probe failed. A cancel of
+    /// #10953: takes the copy's advisory lock on the session a reopen just opened. The copy's broken session may still hold it: Npgsql
+    /// breaks the connection when the server's answer to the cancel request is slow, and the lock goes only when the old backend exits.
+    /// The try-lock is tried every 100 ms for up to <see cref="QueryStoreDailyCopyOldSessionLockWait"/>. The deadline ends only the
+    /// delay between probes, never a probe under way: cancelling a probe while the server is slow breaks the reopened connection again,
+    /// and the caller would reopen it a second time, wait again and log a second Warning for one event. Each probe has the short timeout
+    /// (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) linked to <paramref name="pass"/> instead. Returns false after one Warning
+    /// (none with a null <paramref name="logger"/>) when the lock was not had in the wait or the probe failed. A cancel of
     /// <paramref name="pass"/> propagates.
     /// </summary>
     private static async Task<bool> RetakeCopyLockAfterReopenAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken pass)
@@ -2607,16 +2550,14 @@ ORDER BY d.day";
     }
 
     /// <summary>
-    /// #10953: after the copy's budget cancel, opens <paramref name="connection"/> again when it is no longer open, and takes the copy's
-    /// advisory lock on the new session (<see cref="RetakeCopyLockAfterReopenAsync"/>), so the writes that follow the cancel (the
-    /// step-down, the pass record, the deferral's marker write and the rest of the pass) run on a live session that holds the lock, as
-    /// the pass did before the cancel. The old session's lock goes with that session, so the pass's own unlock balances the new one.
-    /// Npgsql breaks the connection when the server's answer to the cancel request does not arrive within the connection's
-    /// Cancellation Timeout. The caller's connection object is closed and opened again, not replaced, so the steps after the copy see an
-    /// open connection. The reopen has the short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) linked to
-    /// <paramref name="pass"/>. Returns true when the connection is open (and, after a reopen, holds the lock). A reopen that fails or
-    /// reaches the timeout, or a lock that is not had, logs one Warning (none with a null <paramref name="logger"/>) and returns false,
-    /// and the caller skips its writes. A cancel of <paramref name="pass"/> propagates.
+    /// #10953: after the copy's budget cancel, opens <paramref name="connection"/> again when it is not open (Npgsql breaks it
+    /// when the cancel's answer misses the Cancellation Timeout) and takes the copy's advisory lock on the new session
+    /// (<see cref="RetakeCopyLockAfterReopenAsync"/>), so the writes after the cancel run on a live session that holds the lock. The old
+    /// session's lock goes with it, so the pass's own unlock balances the new one. The caller's connection object is reopened, not
+    /// replaced. The reopen has the short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) linked to <paramref name="pass"/>.
+    /// Returns true when the connection is open (and holds the lock). A reopen that fails or times out, or a lock not had, logs one
+    /// Warning (none with a null <paramref name="logger"/>) and returns false, and the caller skips its writes. A cancel of
+    /// <paramref name="pass"/> propagates.
     /// </summary>
     private static async Task<bool> ReopenAfterBudgetCutAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken pass)
     {
@@ -2665,10 +2606,10 @@ ORDER BY d.day";
     }
 
     /// <summary>ANALYZE of the materialization's chunks that overlap [<paramref name="from"/>, <paramref name="to"/>), oldest first, on
-    /// <paramref name="finish"/>. Left is null when every one is analyzed, or the low edge of the first chunk the budget left (the range
-    /// a later pass analyzes). CutIn names the chunk whose own ANALYZE the budget cut or whose lock wait ran out (55P03, a compression
-    /// job holding it), null when the budget ran out between statements, and CutStart and CutEnd are that chunk's range. A cancel of
-    /// <paramref name="pass"/> propagates.</summary>
+    /// <paramref name="finish"/>. Left is null when every one is analyzed, or the low edge of the first chunk the budget left. CutIn
+    /// names the chunk whose ANALYZE the budget cut or whose lock wait ran out (55P03, a compression job holding it), null when the
+    /// budget ran out between statements, and CutStart and CutEnd are that chunk's range. A cancel of <paramref name="pass"/>
+    /// propagates.</summary>
     internal static async Task<(DateTime? Left, string? CutIn, DateTime? CutStart, DateTime? CutEnd)> AnalyzeQueryStoreDailyCopyRangeAsync(
         NpgsqlConnection connection, (string Schema, string Name) mat, DateTime from, DateTime to, CancellationToken finish, CancellationToken pass)
     {
@@ -2824,9 +2765,8 @@ ORDER BY d.day";
 
     /// <summary>
     /// Undoes the copy: deletes the corrected daily's rows below F and the marker, in one transaction. Refused once the legacy hourly's
-    /// policy is detached (the legacy daily then lacks every day since the freeze, and a window below F would read it alone), and refused
-    /// when the legacy daily no longer reaches the copied low edge (the copy would be the only copy of those days). Returns null when it
-    /// ran, or the reason it refused.
+    /// policy is detached (the legacy daily then lacks every day since the freeze), and when the legacy daily does not reach the
+    /// copied low edge (the copy would be the only copy of those days). Returns null when it ran, or the reason it refused.
     /// </summary>
     public static async Task<string?> UndoQueryStoreDailyCopyAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default)
     {
