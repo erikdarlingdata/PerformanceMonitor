@@ -84,16 +84,13 @@ public static class RollupSql
 
     /// <summary>
     /// The value of <paramref name="target"/> at the row with the largest <paramref name="order"/>, NULL included. A plain
-    /// `arg_max(target, order)` skips rows where target is NULL, so when the last sample of the hour is NULL it returns the
-    /// last non-NULL one instead (measured on DuckDB: a NULL last sample came back as the earlier value). Packing the
-    /// value in a struct makes the row, not the value, decide.
+    /// `arg_max(target, order)` skips NULL targets and returns the last non-NULL value, so a struct makes the row decide.
     /// </summary>
     private static string ArgMax(string target, string order) => $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)})).v";
 
     /// <summary>
-    /// As <see cref="ArgMax"/>, over the rows where <paramref name="target"/> is not NULL: the value at the latest row that
-    /// has one. A counter a collector fills on one capture in several (#12053) is NULL on most rows, so the hour's last row
-    /// would give a NULL `_last` most hours. For a column that is never NULL the filter drops nothing and the row is the same.
+    /// As <see cref="ArgMax"/>, over the rows where <paramref name="target"/> is not NULL. A counter filled on one capture in
+    /// several (#12053) is NULL on most rows, so the hour's last row would give a NULL `_last` most hours.
     /// </summary>
     private static string ArgMaxNonNull(string target, string order) =>
         $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
@@ -124,11 +121,9 @@ public static class RollupSql
     }
 
     /// <summary>
-    /// Builds the DuckDB SQL for a spec directly, over a table called `raw`. With <paramref name="windowFrom"/> set and
-    /// a spec that has Counter rules, rows of `raw` before it are bridge samples: each key's last sample before the
-    /// window. They feed only the counters' `_delta_hour_bridged` (the step from that sample into the window's first
-    /// hour); every other aggregate, `_delta_in_hour` included, sees the window's own rows alone, and a bridge sample is
-    /// never counted. Without <paramref name="windowFrom"/> every row of `raw` is a window row.
+    /// Builds the DuckDB SQL for a spec over a table called `raw`. With <paramref name="windowFrom"/> set, rows of `raw` before it
+    /// are bridge samples (each key's last sample before the window). They feed only the counters' `_delta_hour_bridged`.
+    /// Every other aggregate sees the window's own rows alone.
     /// </summary>
     public static string Build(RollupSpec spec, DateTime? windowFrom = null)
     {
