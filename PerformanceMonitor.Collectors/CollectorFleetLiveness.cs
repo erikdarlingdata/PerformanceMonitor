@@ -291,7 +291,7 @@ ORDER BY a.server_id";
             var bandRuns = run.BandRuns ?? run.Runs;
             /* #11926: pg_cpu_utilization tells a stale lost extension from a fresh one by the age of its last success and its cadence. LastSuccessUtc is over hours_back, not the seven-day window, so the age comes from the newest run that was not a named skip: in the window that rule reads (successes then EXTENSION_MISSING alone) that is the newest success, over the same seven days.
                #12407: the same value is the age of the newest error or success, the one-server row's hours since the last non-skip run, so both forms read an error inside the cutoff as failing. */
-            var hoursSinceLastSuccess = run.LastNonSkipUtc is { } lastNonSkip ? (windowEndUtc - lastNonSkip).TotalHours : 999;
+            var hoursSinceLastNonSkip = run.LastNonSkipUtc is { } lastNonSkip ? (windowEndUtc - lastNonSkip).TotalHours : 999;
             /* The cadence is the server's resolved one (a per-server or fleet schedule override first), the value the one-server rows
                pass, so the stale cutoff is the same on both forms. A caller that does not resolve it leaves FrequencyMinutes null and gets the shipped cadence. */
             var frequencyMinutes = server.FrequencyMinutes
@@ -302,10 +302,10 @@ ORDER BY a.server_id";
                 bandRuns,
                 CollectorHealthClassifier.SuccessCountForLadder(
                     bandRuns, run.SuccessRuns, run.ExtensionMissingRuns, run.LastRunUtc, run.LastNonSkipUtc, run.LastProductiveUtc,
-                    collectorName, hoursSinceLastSuccess, frequencyMinutes, run.ErrorRuns, hoursSinceLastSuccess),
+                    collectorName, hoursSinceLastNonSkip, frequencyMinutes, run.ErrorRuns, hoursSinceLastNonSkip),
                 CollectorHealthClassifier.ErrorCountForLadder(
                     bandRuns, run.SuccessRuns, run.ErrorRuns, run.ExtensionMissingRuns, run.LastRunUtc, run.LastNonSkipUtc,
-                    collectorName, hoursSinceLastSuccess, frequencyMinutes),
+                    collectorName, hoursSinceLastNonSkip, frequencyMinutes),
                 0, run.ExtensionMissingRuns, 0, 0, 0, 0, null, 0) == CollectorHealthClassifier.ExtensionMissing;
 
             /* The outcome is the newer of the two: a failure after the last success is the collector's current state; a success after the last failure means it recovered.
@@ -414,7 +414,7 @@ ORDER BY a.server_id";
     private const string Note =
         "One row per enabled server. outcome: succeeding = the newest run in the window succeeded or no failure came after it; "
         + "failing_since_last_success = a failure is newer than the last success; failing = no success in the window; "
-        + "needs_setup = the one-server collection health band is EXTENSION_MISSING, which that read decides over the last seven days whatever hours_back is: every run found an optional extension absent, or its successes stored nothing and every run after them did (a setup state with a remedy, not a fault); "
+        + "needs_setup = the one-server collection health band is EXTENSION_MISSING, which that read decides over the last seven days whatever hours_back is: every run found an optional extension absent, or its successes stored nothing and every run after them did, or for a Performance Insights collector (pg_cpu_utilization, pg_wait_insights) every error is past the stale cutoff and every run after the last error or success found the extension absent: old errors are forgiven once the collector reports the extension missing (a setup state with a remedy, not a fault); "
         + "stopped_producing = the collector stored rows earlier in the last seven days, whatever hours_back is, and its newest runs are successes that stored nothing, past the bar the one-server read applies (three runs, and for a collector whose source is quiet on an idle server a longer quiet): last_productive_at and empty_success_runs_since say since when and for how many runs; "
         + "no_run_in_window = the collector did not run on this server in the window (a stopped service, a gate that is off, or a collector on a longer cadence than the window). "
         + "regressed_from_productive is the one-server read's flag, true for a stopped_producing row and when the collector stored rows earlier in the last seven days, whatever hours_back is, and every run since is a named skip such as EXTENSION_MISSING: that is a regression, not rest, and it reads failing_since_last_success, or failing when its last success is older than hours_back. "
