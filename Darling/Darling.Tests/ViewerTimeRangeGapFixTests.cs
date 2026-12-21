@@ -24,9 +24,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #5562, the four gaps the first Viewer pass left. R5: a FinOps picker offers only a range its "hours back from now" read can
-/// honor. R6: Job History's finished range is bounded in the SQL, before the row cap. R7: every "Showing since" banner site feeds
-/// the picker's data-start note. R8: Alert History's longest choice is the span its table keeps.
+/// #5562, gaps the first Viewer pass left. R5: a FinOps picker offers only a range its "hours back from now" read can
+/// honor. R6: Job History's finished range is bounded in the SQL, before the row cap. R8: Alert History's longest choice is the span its table keeps.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ViewerTimeRangeGapFixTests
@@ -158,8 +157,6 @@ public sealed class ViewerTimeRangeGapFixTests
             Assert.True(RollingUnitRule.Admits(TimeRangePresets.Find(assignment.Groups["id"].Value)!, RollingUnitRule.Hour), assignment.Value);
         }
     }
-
-    // ── R7: the banner sites are counted; no banner feeds a picker's data-start note ──
 
     // ── R8: Alert History's longest choice ──
 
