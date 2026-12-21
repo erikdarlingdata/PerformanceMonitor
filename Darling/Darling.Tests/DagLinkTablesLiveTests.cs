@@ -111,11 +111,11 @@ public sealed class DagLinkTablesLiveTests
             Assert.Equal(DBNull.Value, await ScalarAsync(connection, "SELECT is_local FROM collect.dag_link_states WHERE server_id = " + forwarderServer, ct));
             Assert.Equal(DBNull.Value, await ScalarAsync(connection, "SELECT connected_state_desc FROM collect.dag_link_states WHERE server_id = " + forwarderServer, ct));
 
-            Assert.Equal(2L, await CountAsync(connection, "dag_link_database_states", ct));
-            Assert.Equal(4096L, (long)(await ScalarAsync(connection, "SELECT log_send_queue_size FROM collect.dag_link_database_states WHERE database_name = 'Orders'", ct))!);
-            Assert.Equal(12L, (long)(await ScalarAsync(connection, "SELECT secondary_lag_seconds FROM collect.dag_link_database_states WHERE database_name = 'Orders'", ct))!);
-            Assert.True((bool)(await ScalarAsync(connection, "SELECT is_suspended FROM collect.dag_link_database_states WHERE database_name = 'Billing'", ct))!);
-            Assert.Equal(DBNull.Value, await ScalarAsync(connection, "SELECT log_send_queue_size FROM collect.dag_link_database_states WHERE database_name = 'Billing'", ct));
+            Assert.Equal(2L, await CountAsync(connection, "dag_link_db_states", ct));
+            Assert.Equal(4096L, (long)(await ScalarAsync(connection, "SELECT log_send_queue_size FROM collect.dag_link_db_states WHERE database_name = 'Orders'", ct))!);
+            Assert.Equal(12L, (long)(await ScalarAsync(connection, "SELECT secondary_lag_seconds FROM collect.dag_link_db_states WHERE database_name = 'Orders'", ct))!);
+            Assert.True((bool)(await ScalarAsync(connection, "SELECT is_suspended FROM collect.dag_link_db_states WHERE database_name = 'Billing'", ct))!);
+            Assert.Equal(DBNull.Value, await ScalarAsync(connection, "SELECT log_send_queue_size FROM collect.dag_link_db_states WHERE database_name = 'Billing'", ct));
 
             /* The ordinary AG tables stay empty: the link rows never land in them, so no ordinary-group read changes its answer. */
             Assert.Equal(0L, await CountAsync(connection, "ag_replica_states", ct));

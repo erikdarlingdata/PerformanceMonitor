@@ -130,9 +130,9 @@ ORDER BY
     d.name
 OPTION(RECOMPILE);";
 
-    public override string Name => "dag_link_database_states";
+    public override string Name => "dag_link_db_states";
 
-    public override string TargetTable => "dag_link_database_states";
+    public override string TargetTable => "dag_link_db_states";
 
     public override string? WatermarkColumn => null;
 

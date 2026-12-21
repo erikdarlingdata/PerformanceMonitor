@@ -10,7 +10,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// V392 (#12342): the distributed availability group link tables, <c>collect.dag_link_states</c> (one row per distributed AG and member AG) and
-/// <c>collect.dag_link_database_states</c> (one row per distributed AG, member AG and database). Two new empty tables, each with its (server, time)
+/// <c>collect.dag_link_db_states</c> (one row per distributed AG, member AG and database). Two new empty tables, each with its (server, time)
 /// index, nothing scanned and no existing table altered, so no answer of the ordinary AG tables changes. The text of each CREATE is what
 /// <c>PgSchemaGenerator</c> emits from the collector's payload columns, the shape V34 gave the ordinary AG tables. TimescaleDB hypertable conversion,
 /// compression and retention come from the collector catalog at runtime, as they do for every other collector table. An older build never reads or
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS collect.dag_link_states (
 CREATE INDEX IF NOT EXISTS idx_dag_link_states_time
     ON collect.dag_link_states(server_id, collection_time);
 
-CREATE TABLE IF NOT EXISTS collect.dag_link_database_states (
+CREATE TABLE IF NOT EXISTS collect.dag_link_db_states (
     collection_id bigint NOT NULL,
     collection_time timestamp NOT NULL,
     server_id integer NOT NULL,
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS collect.dag_link_database_states (
     group_id text
 );
 
-CREATE INDEX IF NOT EXISTS idx_dag_link_database_states_time
-    ON collect.dag_link_database_states(server_id, collection_time);
+CREATE INDEX IF NOT EXISTS idx_dag_link_db_states_time
+    ON collect.dag_link_db_states(server_id, collection_time);
 """;
 }

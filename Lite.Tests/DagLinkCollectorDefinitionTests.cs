@@ -48,7 +48,7 @@ public sealed class DagLinkCollectorDefinitionTests
 
         var azure = new CollectorTargetInfo { IsAzureSqlDb = true };
         var old = new CollectorTargetInfo { SqlMajorVersion = 12 };
-        foreach (var name in new[] { "dag_link_states", "dag_link_database_states" })
+        foreach (var name in new[] { "dag_link_states", "dag_link_db_states" })
         {
             Assert.False(CollectorCatalog.AppliesTo(name, azure));
             Assert.False(CollectorCatalog.AppliesTo(name, old));
@@ -59,7 +59,7 @@ public sealed class DagLinkCollectorDefinitionTests
     [Fact]
     public void BothCollectors_AreInTheCatalogAndTheDefaultSchedules_AndTheOrdinaryAgOnesAreUntouched()
     {
-        foreach (var name in new[] { "dag_link_states", "dag_link_database_states" })
+        foreach (var name in new[] { "dag_link_states", "dag_link_db_states" })
         {
             Assert.Contains(CollectorCatalog.All, c => c.Name == name);
             Assert.True(CollectorScheduleDefaults.All.TryGetValue(name, out var entry));

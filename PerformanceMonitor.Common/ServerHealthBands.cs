@@ -2972,7 +2972,7 @@ namespace PerformanceMonitor.Common
             string.Equals(collectorName, "ag_database_replica_states", StringComparison.Ordinal)
             || string.Equals(collectorName, "ag_replica_states", StringComparison.Ordinal)
             || string.Equals(collectorName, "dag_link_states", StringComparison.Ordinal)
-            || string.Equals(collectorName, "dag_link_database_states", StringComparison.Ordinal);
+            || string.Equals(collectorName, "dag_link_db_states", StringComparison.Ordinal);
 
         /// <summary>The sentence on an Always On collector row that a server without Always On reports as not collected (#6828, #7375). One
         /// text for <c>get_collection_health</c> in Darling and in Lite.</summary>

@@ -325,7 +325,7 @@ public sealed class ViewerCollectorScheduleLogicTests
             "blocked_process_report", "running_jobs", "session_summary_stats", "system_health_events",
             "default_trace_events", "job_history", "agent_status",
             "ag_replica_states", "ag_database_replica_states", "plan_correction", "database_states",
-            "dag_link_states", "dag_link_database_states"
+            "dag_link_states", "dag_link_db_states"
         };
 
         Assert.Equal(3, CollectorSchedulePresets.Presets.Count);

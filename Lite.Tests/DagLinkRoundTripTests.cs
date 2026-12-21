@@ -42,7 +42,7 @@ public sealed class DagLinkRoundTripTests : IClassFixture<SharedDuckDbFixture>
         await connection.OpenAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(0L, await CountAsync(connection, "dag_link_states"));
-        Assert.Equal(0L, await CountAsync(connection, "dag_link_database_states"));
+        Assert.Equal(0L, await CountAsync(connection, "dag_link_db_states"));
 
         /* Global primary side: its own group (local) and the forwarder (remote, disconnected, with the last connection error). */
         Append(connection, DagLinkStatesCollector.Instance, 1, new DagLinkStatesCollector.Row(
@@ -79,13 +79,13 @@ public sealed class DagLinkRoundTripTests : IClassFixture<SharedDuckDbFixture>
             "DAG1", "AGWEST", "Billing", false, "NOT SYNCHRONIZING", "NOT_HEALTHY", true, "SUSPEND_FROM_USER", null, null, 1024L, 0L, 62L,
             null, null, null));
 
-        Assert.Equal(2L, await CountAsync(connection, "dag_link_database_states"));
-        Assert.Equal(4096L, Convert.ToInt64(await ScalarAsync(connection, "SELECT log_send_queue_size FROM dag_link_database_states WHERE database_name = 'Orders'"), System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Equal(commit, await ScalarAsync(connection, "SELECT last_commit_time FROM dag_link_database_states WHERE database_name = 'Orders'"));
-        Assert.Equal(true, await ScalarAsync(connection, "SELECT is_suspended FROM dag_link_database_states WHERE database_name = 'Billing'"));
-        Assert.Equal("SUSPEND_FROM_USER", await ScalarAsync(connection, "SELECT suspend_reason_desc FROM dag_link_database_states WHERE database_name = 'Billing'"));
-        Assert.Equal(DBNull.Value, await ScalarAsync(connection, "SELECT log_send_queue_size FROM dag_link_database_states WHERE database_name = 'Billing'"));
-        Assert.Equal(62L, Convert.ToInt64(await ScalarAsync(connection, "SELECT secondary_lag_seconds FROM dag_link_database_states WHERE database_name = 'Billing'"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(2L, await CountAsync(connection, "dag_link_db_states"));
+        Assert.Equal(4096L, Convert.ToInt64(await ScalarAsync(connection, "SELECT log_send_queue_size FROM dag_link_db_states WHERE database_name = 'Orders'"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(commit, await ScalarAsync(connection, "SELECT last_commit_time FROM dag_link_db_states WHERE database_name = 'Orders'"));
+        Assert.Equal(true, await ScalarAsync(connection, "SELECT is_suspended FROM dag_link_db_states WHERE database_name = 'Billing'"));
+        Assert.Equal("SUSPEND_FROM_USER", await ScalarAsync(connection, "SELECT suspend_reason_desc FROM dag_link_db_states WHERE database_name = 'Billing'"));
+        Assert.Equal(DBNull.Value, await ScalarAsync(connection, "SELECT log_send_queue_size FROM dag_link_db_states WHERE database_name = 'Billing'"));
+        Assert.Equal(62L, Convert.ToInt64(await ScalarAsync(connection, "SELECT secondary_lag_seconds FROM dag_link_db_states WHERE database_name = 'Billing'"), System.Globalization.CultureInfo.InvariantCulture));
         /* The ordinary AG tables are not written by the DAG collectors. */
         Assert.Equal(0L, await CountAsync(connection, "ag_replica_states"));
         Assert.Equal(0L, await CountAsync(connection, "ag_database_replica_states"));

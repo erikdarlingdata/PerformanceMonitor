@@ -1304,7 +1304,7 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
             @"ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_lock_type, DROP COLUMN IF EXISTS blocked_lock_mode, DROP COLUMN IF EXISTS blocked_lock_relation_oid, DROP COLUMN IF EXISTS blocked_lock_relation_name;"),
         // V392 (#12342): the distributed availability group link tables, no probe sentinel (a rung after V385 adds none). The rewind drops both tables, so a re-run of V392 creates them again, empty.
         new(392, null,
-            @"DROP TABLE IF EXISTS collect.dag_link_states; DROP TABLE IF EXISTS collect.dag_link_database_states;"),
+            @"DROP TABLE IF EXISTS collect.dag_link_states; DROP TABLE IF EXISTS collect.dag_link_db_states;"),
     ];
 
     /// <summary>

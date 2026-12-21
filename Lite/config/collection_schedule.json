@@ -290,7 +290,7 @@
       "description": "Distributed availability group link state (connected state, synchronization health, last connection error between the two member groups) from sys.dm_hadr_availability_replica_states; zero rows on a server with no distributed AG (not collected on Azure SQL DB)"
     },
     {
-      "name": "dag_link_database_states",
+      "name": "dag_link_db_states",
       "enabled": true,
       "frequency_minutes": 1,
       "retention_days": 30,

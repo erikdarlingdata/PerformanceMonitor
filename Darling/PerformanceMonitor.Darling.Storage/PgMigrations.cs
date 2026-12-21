@@ -4386,7 +4386,7 @@ END $$;";
         new Migration(PgAzureResourceId.Version, "pg-azure-resource-id", PgAzureResourceId.MigrationSql),
         /* V391 (#12276): collect.pg_blocking_edges gains the lock the blocked backend waits for, four nullable columns with no default and no backfill, a catalog change only. V391 is a reserved number. An older build never names the columns, so a rollback reads nothing differently, and the rows it stores leave them NULL, which the blocking tree read shows as not captured. */
         new Migration(PgBlockingEdgeLocks.Version, "pg-blocking-edge-locks", PgBlockingEdgeLocks.MigrationSql),
-        /* V392 (#12342): collect.dag_link_states and collect.dag_link_database_states, two new empty tables with their (server, time) indexes for the distributed availability group link. Nothing is scanned and no existing table is altered. An older build never reads or writes them, so a rollback reads nothing differently. */
+        /* V392 (#12342): collect.dag_link_states and collect.dag_link_db_states, two new empty tables with their (server, time) indexes for the distributed availability group link. Nothing is scanned and no existing table is altered. An older build never reads or writes them, so a rollback reads nothing differently. */
         new Migration(PgDagLinkTables.Version, "dag-link-tables", PgDagLinkTables.MigrationSql),
     };
 
