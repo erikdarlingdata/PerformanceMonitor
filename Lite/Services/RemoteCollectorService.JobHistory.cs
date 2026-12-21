@@ -16,15 +16,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects retained SQL Agent job-run history (every step row + the job-outcome row from
-    /// msdb.dbo.sysjobhistory) via the shared <see cref="JobHistoryCollector"/> definition — the
-    /// incremental instance_id high-water-mark dedup, the run_datetime / run_duration HHMMSS decode, and
-    /// the sysjobs/syscategories joins all live there (the cross-SKU parity contract). Read-only. Not
-    /// collected on Azure SQL DB — the definition's AppliesTo (<c>!IsAzureSqlDb</c>) is the single gate,
-    /// which RunCollectorAsync consults pre-dispatch for the clean SKIPPED log. Since #2559 it does NOT gate
-    /// on msdb access: that is a grant rather than an engine capability, so this attempts and fails into
-    /// PERMISSIONS instead, and a granted permission takes effect on the next cycle rather than the next
-    /// reconnect.
+    /// Collects retained SQL Agent job-run history via the shared <see cref="JobHistoryCollector"/> definition. Read-only.
+    /// Not collected on Azure SQL DB: the definition's AppliesTo is the gate. It does not gate on msdb access (#2559), since that
+    /// is a grant: a missing grant fails into PERMISSIONS and a granted permission takes effect on the next cycle.
     /// </summary>
     private Task<int> CollectJobHistoryAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(JobHistoryCollector.Instance, server, cancellationToken);

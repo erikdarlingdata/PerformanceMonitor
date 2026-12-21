@@ -19,16 +19,12 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #5990: the in-memory buffer between the collectors and <c>query_tag_sightings</c>. A collection batch only appends here,
-/// so the per-batch path makes no store write. The buffer is keyed by the seven-part identity (server, key kind, key,
-/// database, application, login, host): <c>seen_count</c> is summed and the first text sample is kept (cut to
-/// <see cref="QueryTagLimits.TextSampleCap"/> characters by <see cref="QueryTagLimits.CutText"/>). A new row's <c>last_seen</c> is the
-/// flush clock; a re-sighting moves it at most once every six hours (#9456), to a stamp behind the map's extend window
-/// (<see cref="ReSightingBackdate"/>). The map pass flushes it in ONE upsert before it
-/// reads changed keys. A buffer holding <see cref="MaxEntries"/> entries flushes at the next append. A flush takes the WRITE lock (an
-/// upsert can collide with another writer, DuckDbInitializer's lock rule) and opens its own connection. A flush that is
-/// cancelled, or cannot get the lock in time, writes nothing and leaves its entries buffered. A write that fails is logged
-/// and its entries are dropped, with no retry: the keys are tagged a pass later, when they are sighted again.
+/// #5990: the in-memory buffer between the collectors and <c>query_tag_sightings</c>, so a collection batch makes no store write.
+/// Keyed by server, key kind, key, database, application, login and host: <c>seen_count</c> is summed and the first text sample
+/// is kept (cut by <see cref="QueryTagLimits.CutText"/>). A re-sighting moves <c>last_seen</c> at most once every six hours (#9456),
+/// to <see cref="ReSightingBackdate"/>. The map pass flushes in one upsert under the write lock, and a full buffer
+/// (<see cref="MaxEntries"/>) flushes at the next append. A cancelled or lock-starved flush leaves its entries buffered.
+/// A failed write is logged and its entries are dropped, since the keys are sighted again.
 /// </summary>
 internal sealed class QueryTagSightingBuffer
 {
@@ -37,20 +33,15 @@ internal sealed class QueryTagSightingBuffer
 
     /// <summary>
     /// How far behind the flush clock a re-sighting moves <c>last_seen</c>, as Darling's writer does. A re-sighting changes
-    /// nothing the resolver reads (the upsert keeps the row's object and text sample), so the extend has no need to read
-    /// its key again. The extend reads the keys last seen after the previous pass's clock less
-    /// <see cref="QueryTagMapCursor.Overlap"/>; a round flushes just before its pass, rounds start a minute apart, and the
-    /// overflow and shutdown flushes run between passes, so a stamp this far back stays out of the window while a flush
-    /// runs within three minutes of the previous pass. A flush later than that lets the extend read the key again, which
-    /// is harmless. A new row takes the flush clock.
+    /// nothing the resolver reads, so a stamp behind the extend window (<see cref="QueryTagMapCursor.Overlap"/> plus three
+    /// minutes) spares the extend from reading its key again. A new row takes the flush clock.
     /// </summary>
     internal static readonly TimeSpan ReSightingBackdate = QueryTagMapCursor.Overlap + TimeSpan.FromMinutes(3);
 
     /// <summary>
-    /// The least time between two moves of a re-sighted row's <c>last_seen</c> (#9456), the same width as Darling's writer. An update
-    /// in DuckDB is a delete and an insert, and the map's changed-keys read needs the stamp to move only on an insert, which still takes
-    /// the flush clock. Retention deletes on a cutoff at least a day back. The one reader that sees the difference is the rule test,
-    /// whose window never goes under <see cref="MinTestWindowHours"/>. Threaded into the SQL as a parameter.
+    /// The least time between two moves of a re-sighted row's <c>last_seen</c> (#9456), as in Darling's writer. A DuckDB update is a
+    /// delete and an insert, and the map's changed-keys read needs the stamp to move only on an insert.
+    /// Threaded into the SQL as a parameter.
     /// </summary>
     internal static readonly TimeSpan ReSightingRefreshWidth = TimeSpan.FromHours(6);
 
@@ -118,9 +109,8 @@ internal sealed class QueryTagSightingBuffer
     }
 
     /// <summary>
-    /// Writes the buffered sightings in one upsert under the write lock and empties the buffer. A cancelled token, or a write
-    /// lock not free within <paramref name="lockBudget"/> (default <see cref="LocalDataService.WriteLockBudget"/>), writes
-    /// nothing and leaves the entries buffered. A failed write is logged and its entries are dropped.
+    /// Writes the buffered sightings in one upsert under the write lock and empties the buffer. A cancelled token, or a lock not
+    /// free within <paramref name="lockBudget"/> (default <see cref="LocalDataService.WriteLockBudget"/>), leaves the entries buffered.
     /// </summary>
     internal void Flush(DuckDbInitializer duckDb, TimeSpan? lockBudget = null, CancellationToken cancellationToken = default)
     {

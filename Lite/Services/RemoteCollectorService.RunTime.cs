@@ -20,9 +20,8 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #4938: what a collector's run time and a restart need from Lite's local database. The last run of every daily
-/// collector is read from collection_log once per server, and the server's clock from its newest server_properties
-/// row, then the scheduler works from memory.
+/// #4938: the last run of every daily collector is read from collection_log once per server, and the server's clock from
+/// its newest server_properties row. The scheduler then works from memory.
 /// </summary>
 public partial class RemoteCollectorService
 {
@@ -31,19 +30,14 @@ public partial class RemoteCollectorService
     private readonly ConcurrentDictionary<string, Task<bool>> _runTimeReady = new();
 
     /// <summary>
-    /// Reads, once per server, the last run of every daily collector (effective interval of a day or more, with or
-    /// without a run time) and the server's clock, and hands both to the scheduler. After this a restart, or a tab
-    /// open, no longer makes a daily collector that ran today due.
+    /// Reads, once per server, the last run of every daily collector and the server's clock, and hands both to the
+    /// scheduler, so a restart or tab open does not re-run a daily collector that ran today.
     ///
-    /// <para><b>The statuses that count as a run: all of them.</b> Darling's connect-time last-run read
-    /// (<c>DarlingWorker.ReadCollectorWatermarksAsync</c>) has no status filter, because a failed attempt still wrote
-    /// a row and still reset the cadence clock, so this read has none either and the two apps agree. The read covers
-    /// the longest daily interval plus a day, in the live collection_log only, and each collector keeps a run only from
-    /// inside its own interval plus a day (<see cref="ScheduleManager.LastRunFloor"/>, the floor get_collection_health
-    /// applies too); a collector whose last run is older than that is due anyway.</para>
+    /// <para>Every status counts as a run, matching <c>DarlingWorker.ReadCollectorWatermarksAsync</c>: a failed attempt
+    /// still reset the cadence clock. Each collector keeps a run only from inside its own interval plus a day
+    /// (<see cref="ScheduleManager.LastRunFloor"/>, the floor get_collection_health applies too).</para>
     ///
-    /// <para>Failure-isolated: a store hiccup leaves the collectors as never run, which is how Lite started before
-    /// this read, and never stops the sweep.</para>
+    /// <para>A store failure leaves the collectors as never run and never stops the sweep.</para>
     /// </summary>
     internal async Task EnsureRunTimeReadyAsync(ServerConnection server, CancellationToken cancellationToken = default)
     {

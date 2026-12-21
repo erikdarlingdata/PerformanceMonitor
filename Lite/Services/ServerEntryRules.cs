@@ -16,9 +16,9 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #9237: the rules the Add Server window applies before it saves, with no window in them, so the window and
-/// <c>--add-server</c> run the same ones. The host rule is <see cref="ServerManager.HostRefusal"/> and the id rule is
-/// <see cref="ServerManager.FindServerIdHolder"/>. This class holds the credential rule and the connection test.
+/// #9237: the rules the Add Server window applies before it saves, shared with <c>--add-server</c>. The host rule is
+/// <see cref="ServerManager.HostRefusal"/> and the id rule is <see cref="ServerManager.FindServerIdHolder"/>. This class
+/// holds the credential rule and the connection test.
 /// </summary>
 internal static class ServerEntryRules
 {
@@ -56,8 +56,8 @@ internal static class ServerEntryRules
 
     /// <summary>
     /// The Test Connection builder before authentication is applied. The Data Source goes through
-    /// <see cref="ServerHostSetting.TcpDataSource"/>, as the collectors' own builder does, so the test does not fall back
-    /// to a named pipe over SMB with this process's Windows credentials (#6352).
+    /// <see cref="ServerHostSetting.TcpDataSource"/> so the test does not fall back to a named pipe over SMB with this
+    /// process's Windows credentials (#6352).
     /// </summary>
     internal static SqlConnectionStringBuilder BuildBaseConnectionBuilder(
         string serverName,
@@ -94,9 +94,8 @@ internal static class ServerEntryRules
     internal static bool UsesStrict(string? encryptMode) => EncryptOptionFor(encryptMode) == SqlConnectionEncryptOption.Strict;
 
     /// <summary>
-    /// The connection test <c>--add-server</c> runs: opens the server with the entry's own credentials and reads the detection
-    /// query, as the window's Test Connection does. Returns null when it connected, otherwise the failure text. The text is the
-    /// driver's message, which never carries the password.
+    /// The connection test <c>--add-server</c> runs, as the window's Test Connection does. Returns null when it connected,
+    /// otherwise the driver's message, which never carries the password.
     /// </summary>
     internal static async Task<string?> TestConnectionAsync(
         ServerConnection server, string? username, string? password, CancellationToken cancellationToken)
@@ -144,10 +143,9 @@ internal static class ServerEntryRules
     }
 
     /// <summary>
-    /// #9674: true when <paramref name="ex"/> is a <see cref="SqlException"/> (or wraps one) none of whose errors the server sent. A
-    /// server-sent error has a class below 20 and a positive number: a login failure, 4064, 40613. A reset connection (10054), a
-    /// certificate chain failure, a refused port, a timeout and other client-side errors are transport failures. Any exception that is
-    /// not a SqlException, such as a failure to build the connection before it is made, is not.
+    /// #9674: true when <paramref name="ex"/> is a <see cref="SqlException"/> (or wraps one) none of whose errors the server
+    /// sent. A server-sent error has a class below 20 and a positive number. Reset connections (10054), certificate chain
+    /// failures, refused ports and timeouts are transport failures, and so is any non-SqlException.
     /// </summary>
     internal static bool IsTransportFailure(Exception ex)
     {

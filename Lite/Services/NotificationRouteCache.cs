@@ -18,34 +18,19 @@ namespace PerformanceMonitorLite.Services;
 /// The expanded notification routes the alert path reads (#5750), loaded lazily and held until something that can change
 /// them calls <see cref="Invalidate"/>. <c>AppAlertSettings</c> is a stateless pass-through built in several places, so the
 /// cache is static: <see cref="Current"/> is what <c>IAlertSettings.NotificationRoutes</c> returns.
-///
-/// <para><b>One invalidation method, called from</b>: every write of <see cref="DuckDbNotificationRouteStore"/> (insert,
-/// update, set-enabled, delete); every <c>LocalDataService</c> tag writer that changes the tree or the assignments (reparent,
-/// delete, assign, unassign, clear-for-server), which is the path ManageTagsWindow and any other caller take; and
-/// <c>ServerManager.AddServer</c>, <c>UpdateServer</c>, <c>UpdateServerSettings</c>, <c>DeleteServer</c> and
-/// <c>ImportServersFromFile</c> (a rename changes the server's hash id). Not <c>SaveServers</c>, which also runs on
-/// last-connected and favorite updates.</para>
-///
-/// <para><b>Invalidate does no I/O itself</b>: it bumps a counter and starts ONE background reload, so it is safe to call
-/// under the DuckDB write lock the writers hold and an alert after an edit rarely waits. The background reload runs outside
-/// any lock of ours and takes the DuckDB read lock, so it waits for the write that invalidated it. It is single-flight: an
-/// Invalidate while a reload is running starts nothing new, and the running one loads once more after it finishes, so any
-/// number of edits during a reload cost one extra load. Invalidate never takes the cache's gate (a reload holds it while it
-/// waits for the read lock, and the writer holding the write lock calls Invalidate: taking it there would deadlock). When
-/// <see cref="Current"/> still finds the routes stale (the background reload has not finished, or the retry window is open),
-/// it reloads on the calling thread as before, joining a reload already in flight through the same gate.</para>
-///
-/// <para><b>The WPF dispatcher thread never loads and never takes the gate</b> (#5750 review). The 30 second status timer
-/// (<c>WebhookAlertService.GetChannelFailureCounts</c> reads the routes) and the synchronous start of an alert send both run
-/// on it, and the load takes the DuckDB read lock with no timeout. On that thread <see cref="Current"/> returns the last
-/// snapshot, and starts the background reload if one is due. <see cref="Configure"/> primes the first load the same way. An
-/// alert must still not read the empty pre-load list, which would send a scoped server's alert to the app-wide destinations:
-/// <c>EmailAlertService</c> awaits <see cref="WaitForFirstLoadAsync"/> (bounded, no thread blocked) before the send core
-/// reads the routes, and every other thread reloads inline as before.</para>
-///
-/// <para><b>A failed reload keeps the routes already in force</b> (the same posture as MuteRuleService), logs, and retries
-/// no sooner than 30 seconds later, so a broken store costs one failed read per half minute, not one per alert. A store whose
-/// tag tables cannot be read is handled inside the loader (tag-scoped routes match nothing; server-scoped ones still expand).</para>
+/// <para>Invalidated by every write of <see cref="DuckDbNotificationRouteStore"/>, every <c>LocalDataService</c> tag writer that changes
+/// the tree or assignments, and <c>ServerManager.AddServer</c>, <c>UpdateServer</c>, <c>UpdateServerSettings</c>, <c>DeleteServer</c> and
+/// <c>ImportServersFromFile</c> (a rename changes the server's hash id). Not <c>SaveServers</c>, which also runs on last-connected updates.</para>
+/// <para>Invalidate does no I/O: it bumps a counter and starts ONE background reload, so it is safe under the DuckDB write lock the
+/// writers hold. The reload takes the DuckDB read lock, so it waits for the write that invalidated it. It is single-flight, and an
+/// Invalidate during a reload costs one extra load. Invalidate never takes the cache's gate, because a reload holds it while waiting
+/// for the read lock and the writer holding the write lock calls Invalidate, which would deadlock.</para>
+/// <para>The WPF dispatcher thread never loads and never takes the gate (#5750): the 30 second status timer and the synchronous start of
+/// an alert send run on it, and the load takes the read lock with no timeout. There <see cref="Current"/> returns the last snapshot and
+/// starts the background reload if one is due. An alert must not read the empty pre-load list, which would send a scoped server's alert
+/// to the app-wide destinations, so <c>EmailAlertService</c> awaits <see cref="WaitForFirstLoadAsync"/> before the send core reads the routes.</para>
+/// <para>A failed reload keeps the routes in force (the same posture as MuteRuleService), logs, and retries no sooner than 30 seconds
+/// later. A store whose tag tables cannot be read is handled inside the loader (tag-scoped routes match nothing).</para>
 /// </summary>
 public static class NotificationRouteCache
 {
@@ -76,9 +61,8 @@ public static class NotificationRouteCache
 }
 
 /// <summary>
-/// The cache's logic as an instance, so a test can exercise the single-flight reload on its own instance: the static
-/// <see cref="NotificationRouteCache"/> is invalidated by every server and tag writer in the process, and a test that
-/// counts loads on it would count another test's Invalidate.
+/// The cache's logic as an instance, so a test can exercise the single-flight reload without counting another test's Invalidate
+/// on the static <see cref="NotificationRouteCache"/>.
 /// </summary>
 internal sealed class NotificationRouteCacheCore
 {
@@ -125,10 +109,8 @@ internal sealed class NotificationRouteCacheCore
     }
 
     /// <summary>Creates the store's tables, and only then installs the loader. <see cref="Configure"/> primes the first load at once, so
-    /// calling it before the store exists made a first start on an empty data root read a <c>notification_routes</c> table that was
-    /// not there yet, and log a WARN that read like a fault (#6458). Until this returns no loader is installed: the cache serves no
-    /// routes and nothing waits on a first load. A table that is missing AFTER this returns is a real fault, and the loader's own
-    /// failure path still logs it.</summary>
+    /// calling it before the store exists on a first start read a missing <c>notification_routes</c> table and logged a misleading
+    /// WARN (#6458). A table missing AFTER this returns is a real fault, and the loader's own failure path logs it.</summary>
     public async Task InitializeStoreThenConfigureAsync(Func<Task> initializeStore, Func<IReadOnlyList<NotificationRoute>>? loader)
     {
         try

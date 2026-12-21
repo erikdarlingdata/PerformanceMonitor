@@ -27,21 +27,18 @@ internal enum UsedDataReadFailure
 internal readonly record struct UsedDataRead(double? Mb, UsedDataReadFailure Failure);
 
 /// <summary>
-/// Tracks a run of failed data reads at the per-tick size check (#9250). Once the store file reaches the hot store reset point, each
-/// tick reads how much data the file holds, and a failed read falls back to the file ceiling with no trace. This keeps the run and
-/// writes three kinds of line: a Warning on the first failure (file size, reset point and its source, file ceiling, and the
-/// reason), a Warning with the running count every <see cref="ReportEvery"/> failed reads while the run lasts, and one Information
-/// line with the count when a read works again.
+/// Tracks a run of failed data reads at the per-tick size check (#9250). Once the store file reaches the hot store reset
+/// point, each tick reads how much data the file holds, and a failed read falls back to the file ceiling. This writes a
+/// Warning on the first failure (file size, reset point and source, ceiling, reason), a Warning with the running count every
+/// <see cref="ReportEvery"/> failed reads, and one Information line with the count when a read works again.
 ///
-/// <para>Only ticks that attempted the read are recorded. A tick with the file under the reset point attempts none, so it neither
-/// starts nor ends a run. The maintenance loop is the only caller and runs one tick at a time, so the state needs no lock.</para>
+/// <para>Only ticks that attempted the read are recorded. The maintenance loop is the only caller and runs one tick at a time,
+/// so the state needs no lock.</para>
 /// </summary>
 internal sealed class UsedDataReadRunLog(ILogger? logger)
 {
     /// <summary>
-    /// Failed reads between the count lines. The maintenance tick is <see cref="CollectionBackgroundService.HousekeepingInterval"/>,
-    /// one minute, so 60 reads is about one line an hour: enough to show the data-based reset is still not firing, without a line a
-    /// minute.
+    /// Failed reads between the count lines: one maintenance tick a minute, so about one line an hour.
     /// </summary>
     internal const int ReportEvery = 60;
 

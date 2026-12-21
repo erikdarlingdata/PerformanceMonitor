@@ -16,9 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects TempDB space usage statistics via the shared <see cref="TempDbStatsCollector"/>
-    /// definition (two result sets → one row; query text and payload order live there — the
-    /// cross-SKU parity contract).
+    /// Collects TempDB space usage via <see cref="TempDbStatsCollector"/>.
     /// </summary>
     private Task<int> CollectTempDbStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(TempDbStatsCollector.Instance, server, cancellationToken);

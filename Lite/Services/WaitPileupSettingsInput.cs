@@ -13,10 +13,9 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Validates the Settings window's Wait Pile-up boxes (#10153): the two bars as a pair and the window. The rules are the ones
-/// <see cref="WaitPileupEvaluator.ClampBars"/> and <see cref="WaitPileupEvaluator.ClampWindow"/> apply when the engine reads the
-/// settings, but a bad value is refused with a message instead of clamped, so the stored values are the ones the operator typed
-/// (the <see cref="RunnableQueueBarsInput"/> rule). Pure, so the rules are testable without a WPF window.
+/// Validates the Settings window's Wait Pile-up boxes (#10153): the two bars as a pair and the window. The rules are those of
+/// <see cref="WaitPileupEvaluator.ClampBars"/> and <see cref="WaitPileupEvaluator.ClampWindow"/>, but a bad value is refused
+/// with a message instead of clamped (the <see cref="RunnableQueueBarsInput"/> rule).
 /// </summary>
 internal static class WaitPileupSettingsInput
 {

@@ -31,20 +31,9 @@ public enum SettingsSaveOutcome
 }
 
 /// <summary>
-/// The rule the Settings window's toast follows, kept as a pure function so it can be pinned without a UI
-/// thread (#2433).
-///
-/// <para>The window used to say "Settings saved." whenever nothing objected, and "nothing objected" was
-/// answered by three bools that all meant "the boxes validated" — a different question from whether a byte
-/// reached disk, which nothing was in a position to answer at all. The ten writers each rewrote the whole
-/// document behind their own catch, so "SMTP saved, alerts did not" was a reachable state and no single
-/// sentence could have described it honestly.</para>
-///
-/// <para>The fix folded the ten rewrites into one write, which removes that state instead of describing
-/// it, and this is what is left: one ordering rule over four inputs. The rule worth writing down is that
-/// <see cref="SettingsSaveOutcome.NothingWritten"/> outranks the validation objections. A writer that
-/// rejected a value has already raised its own dialog about that value; what the user has NOT been told,
-/// and cannot find out anywhere else, is that none of it was saved.</para>
+/// The rule the Settings window's toast follows, a pure function so it can be pinned without a UI thread (#2433).
+/// <see cref="SettingsSaveOutcome.NothingWritten"/> outranks the validation objections: a writer that rejected a value has
+/// already raised its own dialog, but the user has not been told that none of it was saved.
 /// </summary>
 public static class SettingsSaveReport
 {
@@ -54,10 +43,9 @@ public static class SettingsSaveReport
     /// <param name="mcpValid">Whether the MCP port validated and could be bound.</param>
     /// <param name="webhooksValid">Whether the generic webhook configuration validated.</param>
     /// <param name="memoryLimitValid">Whether the DuckDB memory limit box was inside its range (#5457).</param>
-    /// <param name="credentialsSaved">Whether every password, webhook URL and routing key reached Windows
-    /// Credential Manager (#5772). Those writes do not go through settings.json, so a failure there is a
-    /// separate fact from <paramref name="documentWritten"/>; it is reported by
-    /// <see cref="CredentialFailureText"/> once the write above is known.</param>
+    /// <param name="credentialsSaved">Whether every password, webhook URL and routing key reached Windows Credential Manager
+    /// (#5772). Those writes bypass settings.json, so a failure is separate from <paramref name="documentWritten"/> and is
+    /// reported by <see cref="CredentialFailureText"/>.</param>
     public static SettingsSaveOutcome Classify(
         bool documentWritten,
         bool mcpChanged,
@@ -86,11 +74,9 @@ public static class SettingsSaveReport
         + "changes on this page will be gone when the window closes. The application log says why.";
 
     /// <summary>
-    /// The one dialog text for a click of Save where a password, webhook URL or routing key could not be
-    /// stored in Windows Credential Manager (#5772), or null when none failed. It is built after the write of
-    /// settings.json is known, so it never claims anything about the rest of the page before that is true:
-    /// when the document was written it says the rest of the page was saved, and when it was not it says
-    /// nothing was saved, in the one dialog.
+    /// The one dialog text for a Save where a password, webhook URL or routing key could not be stored in Windows Credential
+    /// Manager (#5772), or null when none failed. Built after the settings.json write is known, so it says the rest of the
+    /// page was saved only when the document was written.
     /// </summary>
     /// <param name="documentWritten">Whether the one write of settings.json succeeded.</param>
     /// <param name="failures">One sentence per value that was not stored, each naming the value and the reason.</param>
