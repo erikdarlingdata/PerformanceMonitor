@@ -16,30 +16,22 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// SQL Agent service status snapshot (issue #1433 Phase 2) — the current-state facts retained job
-/// history can't hold: whether the Agent service is Running/Stopped (<c>sys.dm_server_services</c>), its
-/// startup type, and the next scheduled run across all enabled jobs (<c>msdb.dbo.sysjobschedules</c>).
-/// One row per collection cycle per server; the Job History tab reads the latest row for its header
-/// ("Agent: Running · next run …"), and Darling's self-alert path raises an "Agent Not Running" alert off
-/// the same latest row (an unwatched stopped Agent on a headless 24/7 service is exactly the silent
-/// failure nobody notices).
+/// SQL Agent service status snapshot (#1433): the current-state facts retained job history can't hold. Whether the Agent
+/// is Running/Stopped (<c>sys.dm_server_services</c>), its startup type, and the next scheduled run across enabled jobs
+/// (<c>msdb.dbo.sysjobschedules</c>). One row per cycle per server. The Job History tab header reads the latest row, and
+/// Darling's self-alert path raises "Agent Not Running" off it.
 ///
-/// <para><b>Snapshot, not incremental:</b> like <c>server_properties</c> / <c>running_jobs</c> there is no
-/// watermark — each cycle overwrites the picture (readers take the newest row). <c>next_scheduled_run</c>
-/// is decoded from <c>sysjobschedules.next_run_date/next_run_time</c> via <c>msdb.dbo.agent_datetime</c>
-/// (msdb-readable, unlike the <c>syssessions</c> path RunningJobsCollector uses, so it does not add the
-/// running-jobs AWS RDS gate); the MIN over enabled jobs' future runs is the fleet-relevant "next thing
-/// that will happen".</para>
+/// <para>Snapshot, not incremental: no watermark, readers take the newest row. <c>next_scheduled_run</c> is decoded from
+/// <c>sysjobschedules.next_run_date/next_run_time</c> via <c>msdb.dbo.agent_datetime</c> (msdb-readable, unlike the
+/// <c>syssessions</c> path RunningJobsCollector uses, so no running-jobs AWS RDS gate). It is the MIN over enabled jobs'
+/// future runs.</para>
 ///
-/// <para><b>Azure SQL Database (edition 5) and AWS RDS: do NOT apply</b> — Azure SQL DB
-/// has no SQL Agent and no <c>sys.dm_server_services</c>; AWS RDS is a managed service that does not expose the
-/// OS/service-control state <c>sys.dm_server_services</c> reads. <see cref="AppliesTo"/> =
-/// <c>!IsAzureSqlDb &amp;&amp; !IsAwsRds</c>, the single authoritative gate both hosts
-/// consult, mirroring <see cref="RunningJobsCollector"/>. A login without msdb access is NOT a gate (#2559): the
-/// <c>sysjobschedules</c> next-run decode attempts and fails into PERMISSIONS (error 916), which bands
-/// NO_PERMISSIONS and raises no alert; see <see cref="CollectorTargetInfo.HasMsdbAccess"/>. On-prem and Managed Instance collect. Managed Instance returns
-/// no <c>sys.dm_server_services</c> rows, so the query itself reports it as running (#6886): the platform owns the Agent and it
-/// cannot be stopped.</para>
+/// <para>Azure SQL Database has no SQL Agent and no <c>sys.dm_server_services</c>. AWS RDS does not expose the
+/// service-control state that DMV reads. <see cref="AppliesTo"/> (<c>!IsAzureSqlDb &amp;&amp; !IsAwsRds</c>) is the one
+/// gate both hosts consult, mirroring <see cref="RunningJobsCollector"/>. A login without msdb access is not a gate
+/// (#2559): the decode fails into PERMISSIONS (error 916), which bands NO_PERMISSIONS and raises no alert (see
+/// <see cref="CollectorTargetInfo.HasMsdbAccess"/>). Managed Instance returns no <c>sys.dm_server_services</c> rows, so
+/// the query reports it as running (#6886): the platform owns the Agent.</para>
 /// </summary>
 public sealed class AgentStatusCollector : CollectorDefinitionBase<AgentStatusCollector.Row>
 {
@@ -116,13 +108,9 @@ OPTION(RECOMPILE);";
     public override string TargetTable => "agent_status";
 
     /// <summary>
-    /// Collects on SQL Server and Azure SQL Managed Instance. NOT Azure SQL Database (edition 5): no Agent
-    /// and no sys.dm_server_services there. NOT AWS RDS either: sys.dm_server_services reads OS/service-control
-    /// state that RDS (a managed service with no OS access) does not expose, so the query returns nothing
-    /// useful and would drive a false "Agent Not Running" alert. Those two gates live here in the shared
-    /// AppliesTo — the single authoritative gate both SKUs consult. A login without msdb access is NOT gated
-    /// (#2559): the next-run decode reads <c>msdb.dbo.sysjobschedules</c> and a denial lands as PERMISSIONS
-    /// (see <see cref="CollectorTargetInfo.HasMsdbAccess"/>).
+    /// SQL Server and Azure SQL Managed Instance. Not Azure SQL Database (no Agent or sys.dm_server_services). Not AWS RDS,
+    /// whose managed OS the DMV does not expose, so the query returns nothing useful and would drive a false "Agent Not
+    /// Running" alert. A login without msdb access is not gated (#2559, see <see cref="CollectorTargetInfo.HasMsdbAccess"/>).
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         !target.IsAzureSqlDb && !target.IsAwsRds;

@@ -17,26 +17,20 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// SQL Server Agent alert definitions and their counters (#6874, part of #6872): one row per alert in
-/// <c>msdb.dbo.sysalerts</c>, with the number of operators that alert notifies (<c>msdb.dbo.sysnotifications</c>),
-/// every 15 minutes. Each pass stores the whole picture, so two passes show how <c>occurrence_count</c> moved
-/// between them: an alert that fired in a window is one whose count rose, and the alert-setup status reads it that way.
+/// <c>msdb.dbo.sysalerts</c>, with the number of operators it notifies (<c>msdb.dbo.sysnotifications</c>), every 15 minutes.
+/// An alert that fired in a window is one whose <c>occurrence_count</c> rose between two passes.
 ///
-/// <para><b>An empty <c>sysalerts</c> still writes one row.</b> The reader's main finding is an instance that has no
-/// alerts for severities 19 to 25 or errors 823 to 825, and an instance with no alerts at all is the clearest case of
-/// it. A pass that wrote nothing would look the same as a pass that never ran, so when no alert exists the query returns
-/// one marker row whose <c>alert_id</c> is NULL (a LEFT JOIN from a one-row source). Every other row has an
-/// <c>alert_id</c>.</para>
+/// <para>An empty <c>sysalerts</c> still writes one marker row (NULL <c>alert_id</c>, a LEFT JOIN from a one-row source),
+/// because a pass that wrote nothing looks like a pass that never ran, and "no alerts for severities 19 to 25 or errors
+/// 823 to 825" is the reader's main finding.</para>
 ///
-/// <para><b>Where it runs.</b> Agent alerts exist only on SQL Server. <see cref="AppliesTo"/> starts from the gate
-/// <see cref="AgentStatusCollector"/> uses (no Azure SQL Database, no Amazon RDS) and also leaves out Azure SQL Managed
-/// Instance: <c>sysalerts</c> is there but empty, and <c>sp_add_alert</c> fails with "SQL Server Agent feature alerting is
-/// not supported in SQL Database Managed Instance" (measured on a test instance, 10-28). All three answer
-/// <c>not_collected</c> through the engine-capability path, which sweeps this gate over every target shape
-/// (<c>IsAzureManagedInstance</c> is already one of the swept facts).</para>
+/// <para><see cref="AppliesTo"/> starts from the <see cref="AgentStatusCollector"/> gate (no Azure SQL Database, no Amazon
+/// RDS) and also leaves out Azure SQL Managed Instance: <c>sysalerts</c> is empty and <c>sp_add_alert</c> fails with
+/// "SQL Server Agent feature alerting is not supported in SQL Database Managed Instance". All three answer
+/// <c>not_collected</c> through the engine-capability path.</para>
 ///
-/// <para><b>Cost on the target.</b> Tens of rows from msdb, read uncommitted with a one-second lock timeout (a 1222
-/// is a yield, not a failure) and a short command timeout. Nothing is written. Darling only (<see cref="IsDarlingOnly"/>):
-/// Lite has no twin.</para>
+/// <para>Cost: tens of rows from msdb, read uncommitted with a one-second lock timeout (a 1222 is a yield, not a
+/// failure) and a short command timeout. Darling only (<see cref="IsDarlingOnly"/>).</para>
 /// </summary>
 public sealed class AgentAlertsCollector : CollectorDefinitionBase<AgentAlertsCollector.Row>
 {
@@ -146,9 +140,8 @@ OPTION(RECOMPILE);";
     public override bool IsDarlingOnly => true;
 
     /// <summary>
-    /// SQL Server only: not Azure SQL Database (no Agent), not Amazon RDS (no Agent alerts), and not Azure SQL Managed
-    /// Instance (<c>sp_add_alert</c> is refused, so <c>sysalerts</c> is always empty). Starts from
-    /// <see cref="AgentStatusCollector.AppliesTo"/> so the two Agent collectors keep one definition of the first two.
+    /// SQL Server only: not Azure SQL Database (no Agent), not Amazon RDS (no Agent alerts), not Azure SQL Managed Instance
+    /// (<c>sp_add_alert</c> is refused, so <c>sysalerts</c> is empty). Starts from <see cref="AgentStatusCollector.AppliesTo"/>.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         AgentStatusCollector.Instance.AppliesTo(target) && !target.IsAzureManagedInstance;

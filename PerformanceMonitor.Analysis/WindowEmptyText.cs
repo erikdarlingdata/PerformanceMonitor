@@ -5,13 +5,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The text of the "nothing was measured in this window" answer that Lite's and Darling's analysis services give when the
-/// collector observed no time in the analysis window (#3524, #3538 A2). One composer for both products, so the wording can
-/// follow what the coverage witness knows (#6132).
-/// <para>If no collection landed in the window at all, nothing shows whether collection is still down, so the text says nothing
-/// landed and points at collection health. If a collection did land but too few for a rate (a first collection after a long
-/// outage: a rate needs two), collection is running again, and the text says when it came back and that the answer will fill in
-/// as the window collects.</para>
+/// The "nothing was measured in this window" answer Lite's and Darling's analysis services share (#3524, #3538 A2, #6132).
+/// <para>No collection in the window: the text says nothing landed and points at collection health. Too few for a rate
+/// (a rate needs two): collection is running again, and the text says when it came back.</para>
 /// </summary>
 public static class WindowEmptyText
 {
@@ -28,9 +24,8 @@ public static class WindowEmptyText
     public static string HealthPointer(bool removedByRetention) => removedByRetention ? string.Empty : CollectionHealthPointer;
 
     /// <summary>
-    /// The message for a window retention removed, answered before any fact was read (#9218). The same opening and the same
-    /// retention sentence <see cref="Compose"/> gives such a window, without the count of point-in-time facts, because none was
-    /// read: the window ends before the oldest row the store keeps, so no fact statement could find anything in it.
+    /// The message for a window retention removed, answered before any fact was read (#9218). Same opening and retention
+    /// sentence as <see cref="Compose"/>, without the fact count.
     /// </summary>
     public static string ComposeRemovedBeforeRead(AnalysisContext context, RetentionBoundary retention)
     {
@@ -48,9 +43,8 @@ public static class WindowEmptyText
         $"{retention.Describe()} The requested window for {displayName} is gone from the store, so no windowed fact (wait fractions, blocking or deadlock rates) exists to show, and no fact was read for it. audit_config reports configuration and current state.";
 
     /// <summary>
-    /// Composes the message for a window with no observed time. <paramref name="factCount"/> is how many facts the
-    /// pass still read (the point-in-time ones: configuration, trace flags, hardware), which changes the opening
-    /// sentence and nothing else.
+    /// Composes the message for a window with no observed time. <paramref name="factCount"/> is how many point-in-time
+    /// facts (configuration, trace flags, hardware) the pass still read. It changes the opening sentence only.
     /// </summary>
     public static string Compose(AnalysisContext context, double dataSpanHours, int factCount, RetentionBoundary? retention = null)
     {
