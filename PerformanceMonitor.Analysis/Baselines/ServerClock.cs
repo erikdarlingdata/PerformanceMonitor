@@ -13,21 +13,16 @@ using System.Threading;
 namespace PerformanceMonitor.Analysis.Baselines;
 
 /// <summary>
-/// A monitored server's wall clock, as the viewer needs it: naive UTC to the server's local time and back,
-/// with the offset following the server's own time zone across a daylight-saving change (#4766).
+/// A monitored server's wall clock for the viewer: naive UTC to the server's local time and back, with the offset following the server's own time zone
+/// across a daylight-saving change (#4766).
 ///
-/// <para>The viewer used to hold ONE <c>utc_offset_minutes</c> per tab and add it to every time. That is
-/// right on the snapshot's own side of a daylight-saving change and an hour off on the other, so a chart or a
-/// picker range that crossed the change showed the wrong wall clock. This type keeps the zone instead. It is
-/// not <see cref="LocalClockWindow"/>: that holds one transition inside one baseline window, and a viewer
-/// range (a year of job history, say) can cross two.</para>
+/// <para>One <c>utc_offset_minutes</c> per tab is an hour off on the far side of a change, so this keeps the zone. It is not <see cref="LocalClockWindow"/>,
+/// which holds one transition inside one baseline window while a viewer range can cross two.</para>
 ///
-/// <para><see cref="Resolve"/> picks the input in the same order <see cref="BaselineLocalClock"/> does, and
-/// looks the zone up with the same <see cref="BaselineLocalClock.TryFindZone"/>: the zone id when it resolves
-/// on this host, else the stored offset as a fixed shift, else UTC.</para>
+/// <para><see cref="Resolve"/> picks the input in the order <see cref="BaselineLocalClock"/> does and finds the zone with its
+/// <see cref="BaselineLocalClock.TryFindZone"/>: the zone id, else the stored offset as a fixed shift, else UTC.</para>
 ///
-/// <para>Every value in and out is naive: <see cref="DateTimeKind.Unspecified"/>, the frame the store keeps.
-/// The instance is immutable, so a tab can hand it to the process-wide time helper and to a background read.</para>
+/// <para>Every value in and out is naive (<see cref="DateTimeKind.Unspecified"/>). The instance is immutable, so a tab can hand it to a background read.</para>
 /// </summary>
 public sealed class ServerClock
 {
@@ -53,10 +48,7 @@ public sealed class ServerClock
     /// <summary>
     /// The zone id when it resolves on this host, else the fixed offset, else UTC.
     /// </summary>
-    /// <param name="timeZoneId">
-    /// <c>server_properties.time_zone_id</c>: a Windows zone id ("Eastern Standard Time") on a SQL Server 2022
-    /// or later engine, NULL before. Resolved by <see cref="BaselineLocalClock.TryFindZone"/>.
-    /// </param>
+    /// <param name="timeZoneId"><c>server_properties.time_zone_id</c>: a Windows zone id on SQL Server 2022 or later, NULL before.</param>
     /// <param name="utcOffsetMinutes"><c>server_properties.utc_offset_minutes</c>: the offset in force at the snapshot.</param>
     public static ServerClock Resolve(string? timeZoneId, int? utcOffsetMinutes)
     {
@@ -73,11 +65,8 @@ public sealed class ServerClock
     }
 
     /// <summary>
-    /// This clock as a <see cref="TimeZoneInfo"/>, for code that renders through a zone and cannot take a
-    /// <see cref="ServerClock"/> (the shared chart project does not reference this one): the server's own zone
-    /// when it resolved, else a custom zone at the fixed offset, else <see cref="TimeZoneInfo.Utc"/>. The
-    /// fixed-offset zone is built once per instance. An offset past the 14 hours a zone can hold (a stored value
-    /// no real server reports) is held at 14 hours rather than thrown.
+    /// This clock as a <see cref="TimeZoneInfo"/>, for code that renders through a zone and cannot take a <see cref="ServerClock"/> (the shared chart project does
+    /// not reference this one). The fixed-offset zone is built once per instance, and an offset past the 14 hours a zone can hold is held at 14 hours rather than thrown.
     /// </summary>
     public TimeZoneInfo AsTimeZone()
     {
@@ -123,13 +112,10 @@ public sealed class ServerClock
         => Shift(DateTime.SpecifyKind(utc, DateTimeKind.Unspecified), OffsetMinutesAt(utc));
 
     /// <summary>
-    /// The naive-UTC instant of a server wall-clock time, Kind Unspecified. Never throws, because a picker
-    /// can hand it any wall-clock value and a stored server-local time can land on either odd hour:
+    /// The naive-UTC instant of a server wall-clock time, Kind Unspecified. Never throws, because a picker can hand it any wall-clock value:
     /// <list type="bullet">
-    ///   <item>A SKIPPED local time (spring forward: 02:30 on the US change day never happened) moves forward
-    ///   by the gap, so it reads as 03:30 daylight time.</item>
-    ///   <item>A REPEATED local time (fall back: 01:30 happens twice) takes the FIRST occurrence, the daylight
-    ///   offset. A stored server-local time cannot say which one it was.</item>
+    ///   <item>A SKIPPED local time (spring forward) moves forward by the gap.</item>
+    ///   <item>A REPEATED local time (fall back) takes the FIRST occurrence, the daylight offset, since a stored server-local time cannot say which one it was.</item>
     /// </list>
     /// </summary>
     public DateTime ToUtc(DateTime serverLocal)
