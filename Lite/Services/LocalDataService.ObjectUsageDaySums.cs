@@ -1,0 +1,113 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitorLite.Database;
+
+namespace PerformanceMonitorLite.Services;
+
+/// <summary>
+/// The read side of the per-day sums behind <c>get_object_usage</c> (#12402, <see cref="ObjectUsageDaySums"/>): which days of a window take
+/// their sums, and the statement and executions SQL with those days' sums in place of their snapshots.
+/// </summary>
+public partial class LocalDataService
+{
+    /// <summary>
+    /// The days of the window whose sums equal their raw rows now (a catalog fingerprint equal to the one the window's rows give), and the
+    /// <c>collection_time</c> ranges of the days read from the raw rows. A store with no usable day, or no sums tables, plans the read
+    /// without sums.
+    /// </summary>
+    internal async Task<ObjectUsageDayPlan> PlanObjectUsageDaysAsync(int serverId, DateTime windowStartUtc)
+    {
+        var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
+        using var connection = await OpenConnectionAsync();
+        try
+        {
+            using var usable = connection.CreateCommand();
+            usable.CommandText = ObjectUsageDaySums.UsableDaysSql;
+            usable.Parameters.Add(new DuckDBParameter { Value = serverId });
+            if (Convert.ToInt64(await usable.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 0)
+            {
+                return ObjectUsageDayPlan.None;
+            }
+        }
+        catch (DuckDBException)
+        {
+            /* A store whose sums tables could not be created reads every row. */
+            return ObjectUsageDayPlan.None;
+        }
+
+        var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = ObjectUsageDaySums.PlanSql;
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = start });
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                days.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2), reader.GetBoolean(3)));
+            }
+        }
+
+        return ObjectUsageDaySums.BuildPlan(days);
+    }
+
+    /// <summary>
+    /// <see cref="ObjectUsageStatementsSql"/> with the plan's summed days read from the sums tables: the raw rows are limited to the plan's
+    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts.
+    /// </summary>
+    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan)
+    {
+        if (plan is null || !plan.UsesSums)
+        {
+            return ObjectUsageStatementsSql;
+        }
+
+        var days = plan.DayList;
+        return ObjectUsageStatementsSql
+            .Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate, StringComparison.Ordinal)
+            .Replace(
+                "/*SUMS_TEXTS*/",
+                " UNION ALL SELECT t.database_name, t.query_id, d.query_text"
+                + " FROM (SELECT DISTINCT database_name, query_id, text_hash FROM object_usage_day_texts WHERE server_id = $1 AND day IN (" + days + ")) AS t"
+                + " LEFT JOIN object_usage_text_dim AS d ON d.text_hash = t.text_hash",
+                StringComparison.Ordinal)
+            .Replace(
+                "/*SUMS_FROM*/deduped",
+                "(SELECT database_name, query_id, newest FROM deduped UNION ALL"
+                + " SELECT st.database_name, st.query_id, struct_pack(execution_count := st.executions, last_execution_time := st.last_execution_time)"
+                + " FROM object_usage_day_statements AS st"
+                + " JOIN wanted AS w ON w.database_name = st.database_name AND w.query_id IS NOT DISTINCT FROM st.query_id"
+                + " WHERE st.server_id = $1 AND st.day IN (" + days + ")) AS deduped",
+                StringComparison.Ordinal);
+    }
+
+    /// <summary><see cref="ObjectUsageExecutionsSql"/> with the plan's summed days' module sums in place of their snapshots.</summary>
+    internal static string ObjectUsageExecutionsSqlFor(ObjectUsageDayPlan? plan)
+    {
+        if (plan is null || !plan.UsesSums)
+        {
+            return ObjectUsageExecutionsSql;
+        }
+
+        return ObjectUsageExecutionsSql
+            .Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate, StringComparison.Ordinal)
+            .Replace(
+                "/*SUMS_FROM*/deduped",
+                "(SELECT newest FROM deduped UNION ALL"
+                + " SELECT struct_pack(module_name := m.module_name, execution_count := m.executions, last_execution_time := m.last_execution_time)"
+                + " FROM object_usage_day_modules AS m"
+                + " WHERE m.server_id = $1 AND m.database_name = $2 AND m.day IN (" + plan.DayList + ")) AS deduped",
+                StringComparison.Ordinal);
+    }
+}

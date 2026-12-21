@@ -543,6 +543,8 @@ public class CollectionBackgroundService : BackgroundService
             new HousekeepingStep("object_usage_chain", token => RunObjectUsageChainIfDueAsync(token)),
             /* #9885: after the chain's first pass, the statement parse cache get_object_usage reads is filled once per start. */
             new HousekeepingStep("object_usage_warm", token => RunObjectUsageWarmOnceAsync(token)),
+            /* #12402: the per-day sums get_object_usage takes in place of reading every snapshot. */
+            new HousekeepingStep("object_usage_day_sums", token => RunObjectUsageDaySumsIfDueAsync(token)),
         ]),
     ];
 
@@ -1092,6 +1094,41 @@ public class CollectionBackgroundService : BackgroundService
 
     private DateTime _lastObjectUsageChainTime = DateTime.MinValue;
     private ObjectUsageChainBuilder? _objectUsageChainBuilder;
+
+    /// <summary>#12402: how often the per-day sums pass looks for closed days with no sums, and how many days one pass builds. Each day is one hold
+    /// of the read lock, newest first, so a store from an earlier version fills its days over the passes while reads take the raw rows.</summary>
+    internal static readonly TimeSpan ObjectUsageDaySumsInterval = TimeSpan.FromMinutes(10);
+
+    internal const int ObjectUsageDaySumsDaysPerPass = 4;
+
+    private DateTime _lastObjectUsageDaySumsTime = DateTime.MinValue;
+
+    /// <summary>#12402: builds the sums of the closed days whose rows have no equal fingerprint in the catalog. Never throws but for a stop: a failed pass is logged and the next one retries.</summary>
+    private async Task RunObjectUsageDaySumsIfDueAsync(CancellationToken stoppingToken)
+    {
+        if (_duckDb == null || !HousekeepingIsDue(_lastObjectUsageDaySumsTime, ObjectUsageDaySumsInterval, DateTime.UtcNow))
+        {
+            return;
+        }
+
+        try
+        {
+            var built = await ObjectUsageDaySums.BuildAsync(_duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken);
+            _lastObjectUsageDaySumsTime = DateTime.UtcNow;
+            if (built > 0)
+            {
+                _logger?.LogInformation("Object usage day sums: built {Days} days", built);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Object usage day sums pass failed; the next pass retries");
+        }
+    }
 
     /// <summary>
     /// #9596: builds the chain of every database that is behind (a store from an earlier version backfills each database from its oldest stored
