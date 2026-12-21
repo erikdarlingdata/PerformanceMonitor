@@ -115,8 +115,10 @@ internal static class QueryStoreDerivedFiles
             return [];
         }
 
-        /* #12342: the period-anchored names (ArchiveFileNames), so another table whose name ends with this one's is not a source. */
-        return ArchiveFileNames.EnumeratePaths(archivePath, Table)
+        /* MatchType.Simple: '?' is exactly one character, as it is in the views' own part glob. */
+        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
+        return new[] { $"*_{Table}.parquet", $"*_{Table}_pt???.parquet" }
+            .SelectMany(pattern => Directory.EnumerateFiles(archivePath, pattern, exact))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();

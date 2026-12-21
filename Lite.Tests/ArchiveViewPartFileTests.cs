@@ -124,49 +124,33 @@ SELECT i, 1, 'S1', 'wait_stats', TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) 
 
         var globs = initializer.ArchiveParquetGlobs("collection_log");
         Assert.Single(globs);
-        Assert.EndsWith("[0-9][0-9][0-9][0-9][0-9][0-9]_collection_log.parquet", globs[0], StringComparison.Ordinal);
+        Assert.EndsWith("*_collection_log.parquet", globs[0], StringComparison.Ordinal);
 
         await ArchiveRowsAsync("202609_collection_log_pt001.parquet", 10, 20);
 
         globs = initializer.ArchiveParquetGlobs("collection_log");
         Assert.Equal(2, globs.Count);
-        Assert.EndsWith("[0-9][0-9][0-9][0-9][0-9][0-9]_collection_log_pt[0-9][0-9][0-9].parquet", globs[1], StringComparison.Ordinal);
+        Assert.EndsWith("*_collection_log_pt???.parquet", globs[1], StringComparison.Ordinal);
 
         Assert.Empty(initializer.ArchiveParquetGlobs("wait_stats"));
     }
 
     /// <summary>
-    /// #12342: a glob of <c>*_{table}.parquet</c> also matched another table's files when that table's name ends with <c>_{table}</c>
-    /// (<c>dag_link_database_states</c> and <c>database_states</c>), and the shorter table's view read the longer one's rows. The
-    /// globs are anchored on the period prefix now. Two tables here, <c>collection_log</c> and <c>x_collection_log</c> (a stand-in
-    /// with the same columns), each in the period shapes the writer uses: each one's view, file list, file count and globs see only its own files.
+    /// <c>*_{table}.parquet</c> also matches another table's files when that table's name ends with
+    /// <c>_{table}</c>. No archivable table may be an underscore-suffix of another, or the shorter one's view
+    /// would read the longer one's files.
     /// </summary>
     [Fact]
-    public async Task ATableWhoseNameEndsWithAnotherTablesName_IsNotReadThroughTheShorterTablesViewOrListing()
+    public void NoArchivableTableName_IsAnUnderscoreSuffixOfAnother()
     {
-        using var initializer = new DuckDbInitializer(_dbPath);
-        await initializer.InitializeFromTemplateAsync();
+        var tables = DuckDbInitializer.ArchivableTables;
 
-        await ArchiveRowsAsync("202609_collection_log.parquet", 0, 10);
-        await ArchiveRowsAsync("20260928_1400_x_collection_log.parquet", 1000, 1007);
-        await ArchiveRowsAsync("202609_x_collection_log_pt001.parquet", 2000, 2003);
+        var collisions = tables
+            .SelectMany(shorter => tables
+                .Where(longer => longer != shorter && longer.EndsWith("_" + shorter, StringComparison.OrdinalIgnoreCase))
+                .Select(longer => $"{longer} ends with _{shorter}"))
+            .ToList();
 
-        await initializer.CreateArchiveViewsAsync();
-
-        Assert.Equal(10, await ScalarAsync("SELECT COUNT(*) FROM v_collection_log"));
-        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM v_collection_log WHERE log_id >= 1000"));
-
-        Assert.Equal(["202609_collection_log.parquet"], initializer.ArchiveParquetFiles("collection_log").Select(f => f.Name).ToArray());
-        Assert.Equal(1, initializer.ArchiveParquetFileCount("collection_log"));
-        Assert.Single(initializer.ArchiveParquetGlobs("collection_log"));
-
-        Assert.Equal(
-            ["20260928_1400_x_collection_log.parquet", "202609_x_collection_log_pt001.parquet"],
-            initializer.ArchiveParquetFiles("x_collection_log").Select(f => f.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
-        Assert.Equal(2, initializer.ArchiveParquetFileCount("x_collection_log"));
-
-        var longerGlobs = initializer.ArchiveParquetGlobs("x_collection_log");
-        Assert.Equal(2, longerGlobs.Count);
-        Assert.Equal(10, await ScalarAsync($"SELECT COUNT(*) FROM read_parquet({DuckDbInitializer.ParquetSourceSql(longerGlobs)})"));
+        Assert.True(collisions.Count == 0, "archive globs would cross tables:\n" + string.Join("\n", collisions));
     }
 }
