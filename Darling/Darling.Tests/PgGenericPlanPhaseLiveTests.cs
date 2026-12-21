@@ -329,15 +329,8 @@ public sealed class PgGenericPlanPhaseLiveTests
                never leaves, so the old pass, which kept the first database's connection until the end, fails here. */
             long BackendsOnceClosed()
             {
-                var until = DateTime.UtcNow.AddSeconds(5);
-                var held = Backends();
-                while (held > 0 && DateTime.UtcNow < until)
-                {
-                    Thread.Sleep(20);
-                    held = Backends();
-                }
-
-                return held;
+                TestWait.TryWaitUntil(() => Backends() == 0, TimeSpan.FromSeconds(5));
+                return Backends();
             }
 
             var heldAtSignIn = new List<long>();
