@@ -16,51 +16,34 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Retained SQL Agent job-run history — every step row AND the job-outcome (step_id 0) row from
-/// <c>msdb.dbo.sysjobhistory</c>, snapshotted incrementally into a retained <c>job_history</c> table so
-/// the fleet-wide "Job History" tab can show up to a year of runs with per-step results, retries,
-/// durations, and color-coded failures/long-runtimes (issue #1433). The run_datetime / run_duration
-/// HHMMSS-integer decode idioms and the sysjobs/syscategories joins are the proven ones from the
-/// live-msdb <c>FailedJobsQuery</c> and <c>RunningJobsCollector</c>, ported into the shared collector
-/// library so both SKUs (portable Lite → DuckDB, Darling → Postgres) collect it from one definition.
+/// Retained SQL Agent job-run history: every step row and the job-outcome (step_id 0) row from
+/// <c>msdb.dbo.sysjobhistory</c>, snapshotted incrementally into <c>job_history</c> for the fleet-wide Job History tab
+/// (#1433). The run_datetime and run_duration HHMMSS-integer decode idioms and the sysjobs/syscategories joins are
+/// shared with <c>FailedJobsQuery</c> and <c>RunningJobsCollector</c>.
 ///
-/// <para><b>STATEFUL dedup on a numeric high-water mark (must-handle):</b> unlike the timestamp-watermark
-/// event collectors, this dedups on <c>sysjobhistory.instance_id</c> — a unique monotonic IDENTITY that
-/// survives server-side <c>sp_purge_jobhistory</c>. The host reads MAX(instance_id) already collected for
-/// the server (<see cref="CollectorContext.NumericWatermark"/>) and this filters
-/// <c>jh.instance_id &gt; @last_instance_id</c>, so each run's rows are collected exactly once — no gaps,
-/// no duplicates — even as msdb prunes its own history. The FIRST run backfills everything currently in
-/// sysjobhistory (bounded by msdb's own history cap), the same first-run-collects-all choice
-/// <see cref="DefaultTraceEventsCollector"/> makes.</para>
+/// <para>It dedups on <c>sysjobhistory.instance_id</c>, a unique monotonic identity that survives server-side
+/// <c>sp_purge_jobhistory</c>. The host reads MAX(instance_id) already collected (<see cref="CollectorContext.NumericWatermark"/>)
+/// and the query filters <c>jh.instance_id &gt; @last_instance_id</c>, so rows are collected once even as msdb prunes
+/// its history. The first run backfills everything in sysjobhistory, like <see cref="DefaultTraceEventsCollector"/>.</para>
 ///
-/// <para><b>Lite archival-emptied edge (must-handle):</b> a quiet server's hot <c>job_history</c> table can
-/// be emptied by Lite's parquet archival while the parquet tier still holds the rows, so MAX(instance_id)
-/// comes back null even though history exists. Re-collecting all of sysjobhistory then would re-insert rows
-/// already in parquet, and <c>v_job_history</c> UNIONs hot + parquet with no dedup, so those rows would
-/// DOUBLE-COUNT. This declares <c>run_datetime</c> as its <see cref="WatermarkColumn"/> too, so the host
-/// sets <see cref="CollectorContext.HasCollectedBefore"/> when the numeric watermark is null: on an
-/// archival-emptied (necessarily quiet) server the query falls back to a BOUNDED recent
-/// <see cref="ArchivalEmptyFallbackHours"/>-hour run_datetime window (computed server-side against
-/// GETDATE(), since run_datetime is the server's LOCAL wall clock) — far smaller than any retention
-/// horizon, so it re-reads only genuinely-recent runs not yet archived and never re-scans parquet. Darling
-/// has no parquet tier, so this branch never triggers there. Ports the Dashboard-collector idiom
-/// <see cref="DefaultTraceEventsCollector.ArchivalEmptyFallbackHours"/> uses.</para>
+/// <para>Lite's parquet archival can empty a quiet server's hot <c>job_history</c> table while parquet still holds the
+/// rows, so MAX(instance_id) is null. Re-collecting everything would double-count, because <c>v_job_history</c> UNIONs
+/// hot and parquet with no dedup. <c>run_datetime</c> is also the <see cref="WatermarkColumn"/>, so the host sets
+/// <see cref="CollectorContext.HasCollectedBefore"/> when the numeric watermark is null, and the query falls back to a
+/// bounded <see cref="ArchivalEmptyFallbackHours"/>-hour run_datetime window computed server-side against GETDATE()
+/// (run_datetime is the server's local wall clock). Darling has no parquet tier, so it never takes that branch.</para>
 ///
-/// <para><b>Azure SQL Database (edition 5): does NOT apply</b> — there is no SQL Agent on Azure SQL DB
-/// (<c>msdb.dbo.sysjobhistory</c> is unreachable there), so the collector is gated off via
-/// <see cref="AppliesTo"/> = <c>!IsAzureSqlDb</c>, exactly like <see cref="RunningJobsCollector"/> and the
-/// failed-jobs alert path. Managed Instance (edition 8), on-prem, and AWS RDS all have Agent and collect
-/// normally.</para>
+/// <para>Azure SQL Database (edition 5) has no SQL Agent, so <see cref="AppliesTo"/> is <c>!IsAzureSqlDb</c>, like
+/// <see cref="RunningJobsCollector"/>. Managed Instance, on-prem and AWS RDS collect normally.</para>
 /// </summary>
 public sealed class JobHistoryCollector : CollectorDefinitionBase<JobHistoryCollector.Row>, INaturalKeyDedupedCollector<JobHistoryCollector.Row>
 {
     public static JobHistoryCollector Instance { get; } = new();
 
     /// <summary>
-    /// The natural key <see cref="INaturalKeyDedupedCollector{TRow}"/> dedupes on, EXCLUDING server_id
-    /// (the host's stored-key read already scopes to one server): <c>instance_id</c> alone is ambiguous
-    /// across an identity epoch that returns (two different runs can share the same id under two epochs),
-    /// so the pre-insert dedupe keys on the full tuple instead.
+    /// The natural key <see cref="INaturalKeyDedupedCollector{TRow}"/> dedupes on, without server_id (the host's stored-key
+    /// read scopes to one server). <c>instance_id</c> alone is ambiguous across an identity epoch that returns, because two
+    /// runs can share an id under two epochs.
     /// </summary>
     public IReadOnlyList<string> NaturalKeyColumns { get; } =
         new[] { "instance_id", "job_id", "step_id", "run_datetime" };
@@ -70,21 +53,16 @@ public sealed class JobHistoryCollector : CollectorDefinitionBase<JobHistoryColl
         (row.InstanceId, row.JobId, row.StepId, ToMicroseconds(row.RunDateTime ?? DateTime.MinValue));
 
     /// <summary>
-    /// Truncates a <see cref="DateTime"/> to whole microseconds (drops any sub-microsecond ticks), so the
-    /// in-memory natural-key comparison matches regardless of the source's tick precision: PostgreSQL's
-    /// <c>timestamp</c> and DuckDB's <c>TIMESTAMP</c> both store microsecond precision, but
-    /// <see cref="DateTime.UtcNow"/> carries 100 ns ticks on Windows (and whole microseconds on other
-    /// platforms), so an untruncated batch-side key never matched a stored key read back from either
-    /// store. The <see cref="DateTime.Kind"/> is preserved.
+    /// Truncates a <see cref="DateTime"/> to whole microseconds so the in-memory natural-key comparison matches the store:
+    /// PostgreSQL <c>timestamp</c> and DuckDB <c>TIMESTAMP</c> hold microseconds, while <see cref="DateTime.UtcNow"/> has
+    /// 100 ns ticks on Windows. The <see cref="DateTime.Kind"/> is preserved.
     /// </summary>
     internal static DateTime ToMicroseconds(DateTime t) =>
         new DateTime(t.Ticks - (t.Ticks % 10), t.Kind);
 
     /// <summary>
-    /// Pure filter (#4487): drops rows whose natural key the host says is already stored, in the same
-    /// relative order, mutating neither argument. <c>run_datetime</c> is nullable on the row but not
-    /// part of the SQL Server payload's actual domain (every real history row carries one); a null maps
-    /// to <see cref="DateTime.MinValue"/> so it still participates in the key rather than throwing.
+    /// Pure filter (#4487): drops rows whose natural key the host says is already stored, keeping order and mutating
+    /// neither argument. A null <c>run_datetime</c> maps to <see cref="DateTime.MinValue"/> so it still joins the key.
     /// </summary>
     public List<Row> DropAlreadyStored(
         List<Row> rows,
@@ -112,14 +90,11 @@ public sealed class JobHistoryCollector : CollectorDefinitionBase<JobHistoryColl
     }
 
     /// <summary>
-    /// The BOUNDED fallback window (hours) used when the numeric watermark is null but the collector HAS
-    /// succeeded before (<see cref="CollectorContext.HasCollectedBefore"/>) — i.e. Lite's hot store was
-    /// emptied by parquet archival, not a true first run. Re-collecting all sysjobhistory here would
-    /// re-insert rows already aged into parquet, and <c>v_job_history</c> UNIONs hot + parquet with no
-    /// dedup, so those rows would DOUBLE-COUNT and recur every archival cycle. This window is far smaller
-    /// than the retention horizon, so on an archival-emptied (necessarily quiet) server it re-reads only
-    /// genuinely-recent runs — which by definition are not yet archived — and never re-scans parquet.
-    /// Mirrors <see cref="DefaultTraceEventsCollector.ArchivalEmptyFallbackHours"/>.
+    /// The bounded fallback window (hours) used when the numeric watermark is null but the collector has succeeded before
+    /// (<see cref="CollectorContext.HasCollectedBefore"/>), meaning Lite's hot store was emptied by parquet archival. A
+    /// full re-collect would re-insert rows already in parquet and double-count them through <c>v_job_history</c>. The
+    /// window is far smaller than the retention horizon, so it re-reads only recent runs not yet archived. Mirrors
+    /// <see cref="DefaultTraceEventsCollector.ArchivalEmptyFallbackHours"/>.
     /// </summary>
     public const int ArchivalEmptyFallbackHours = 24;
 
@@ -235,11 +210,9 @@ ORDER BY
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// The archival-emptied fallback predicate: a bounded recent run_datetime window computed SERVER-SIDE
-    /// against GETDATE() (run_datetime is the server's local wall clock, so a host-supplied UTC cutoff would
-    /// be timezone-skewed). A cheap sargable run_date pre-filter plus the exact decoded-run_datetime bound,
-    /// mirroring FailedJobsQuery's dual run_date / run_datetime lookback. Built once from
-    /// <see cref="ArchivalEmptyFallbackHours"/>.
+    /// The archival-emptied fallback predicate: a bounded recent run_datetime window computed server-side against GETDATE()
+    /// (run_datetime is the server's local wall clock, so a host-supplied UTC cutoff would be skewed). A sargable run_date
+    /// pre-filter plus the exact decoded-run_datetime bound, like FailedJobsQuery's dual lookback.
     /// </summary>
     private static readonly string ArchivalEmptyFilter = string.Format(
         CultureInfo.InvariantCulture,
@@ -256,12 +229,9 @@ AND   DATEADD
         ArchivalEmptyFallbackHours);
 
     /// <summary>
-    /// The archival-emptied window as a bare CONJUNCTION — <see cref="ArchivalEmptyFilter"/> with its
-    /// leading <c>AND</c> stripped — so the identity-regression arm of
-    /// <see cref="IdentityGuardedWatermarkFilter"/> can nest the SAME window inside an OR without a second
-    /// copy of the predicate drifting from the first. Derived, never re-typed: one definition of "the
-    /// bounded recent window" in this file, and the archival branch's own text stays byte-for-byte what it
-    /// was before the guard existed.
+    /// The archival-emptied window as a bare conjunction (<see cref="ArchivalEmptyFilter"/> without its leading <c>AND</c>),
+    /// so the identity-regression arm of <see cref="IdentityGuardedWatermarkFilter"/> nests the same window inside an OR
+    /// without a second copy of the predicate. Derived, never re-typed.
     /// </summary>
     private static readonly string ArchivalEmptyWindowPredicate =
         ArchivalEmptyFilter.StartsWith(ArchivalEmptyFilterPrefix, StringComparison.Ordinal)
@@ -272,31 +242,23 @@ AND   DATEADD
     private const string ArchivalEmptyFilterPrefix = "\r\nAND   ";
 
     /// <summary>
-    /// The failback (A→B→A) lookback horizon, in days (#4487). After a target flips back to an epoch it
-    /// already stored rows under, the honest arm's <c>instance_id &gt; @last_instance_id</c> alone would
-    /// re-collect every already-stored row from the returning (higher) epoch that still sits above the
-    /// lower watermark the away leg left behind — potentially the server's entire retained history.
-    /// Bounding by <c>run_datetime</c> caps that re-read to this many days, once per failback, the same
-    /// shape <see cref="ArchivalEmptyFallbackHours"/> already gives the reseed case. The trade this makes:
-    /// <c>sysjobhistory</c> stamps a row with its run's START time but writes the row only when the run
-    /// ENDS, so a job STEP that has been running longer than this many days when it finally completes is
-    /// silently missed by the bound. Days, not hours, because a failback can leave the target on the
-    /// returning epoch for a while before the host's next cycle observes it — unlike the reseed case, where
-    /// the very next cycle self-heals.
+    /// The failback (A to B to A) lookback horizon in days (#4487). After a target flips back to an epoch it already stored
+    /// rows under, <c>instance_id &gt; @last_instance_id</c> alone would re-collect every stored row from the returning
+    /// (higher) epoch above the lower watermark the away leg left, potentially the whole retained history. Bounding by
+    /// <c>run_datetime</c> caps the re-read once per failback, like <see cref="ArchivalEmptyFallbackHours"/>. The cost:
+    /// <c>sysjobhistory</c> stamps a row with the run's start time but writes it when the run ends, so a job step running
+    /// longer than this when it completes is missed. Days and not hours because a failback can leave the target on the
+    /// returning epoch for a while before the next cycle sees it.
     /// </summary>
     public const int FailbackLookbackDays = 7;
 
     /// <summary>
-    /// The failback bound's own cap (a review finding on #4487): a target whose clock was ever wrong can
-    /// have stored a FUTURE <c>run_datetime</c>, which would carry <c>@min_run_datetime</c> into the future
-    /// too and starve the steady arm of every real (present-day) row until that future date arrives — the
-    /// same silent-zero-rows shape #3885 already ended for the identity guard, now reachable through the
-    /// timestamp bound instead. Clamped in the collector's OWN SQL, on the TARGET's own local clock (like
-    /// <see cref="ArchivalEmptyFilter"/>'s GETDATE() already is — a host-supplied UTC cutoff would be
-    /// timezone-skewed the same way), so the last <see cref="FailbackLookbackDays"/> days are always
-    /// collected regardless of what the store believes it last saw. T-SQL has no LEAST before 2022, hence
-    /// the CASE. Built once from <see cref="FailbackLookbackDays"/>, never a second literal, so a change to
-    /// the constant cannot leave the cap and the lookback disagreeing.
+    /// The failback bound's cap (#4487): a target whose clock was ever wrong can have stored a future <c>run_datetime</c>,
+    /// which would carry <c>@min_run_datetime</c> into the future and starve the steady arm of every present-day row
+    /// (the zero-rows shape of #3885). Clamped in the collector's own SQL on the target's local clock, like
+    /// <see cref="ArchivalEmptyFilter"/>'s GETDATE(), so the last <see cref="FailbackLookbackDays"/> days are always
+    /// collected. T-SQL has no LEAST before 2022, hence the CASE. Built from <see cref="FailbackLookbackDays"/> so the cap
+    /// and the lookback agree.
     /// </summary>
     private static readonly string MinRunDateTimeCapExpression = string.Format(
         CultureInfo.InvariantCulture,
@@ -304,16 +266,12 @@ AND   DATEADD
         FailbackLookbackDays);
 
     /// <summary>
-    /// The failback bound as a bare boolean expression (#4487): true with no restriction when the host has
-    /// no timestamp watermark yet (nothing stored means nothing to fail back FROM), otherwise the same
-    /// sargable run_date pre-filter plus exact decoded-run_datetime bound <see cref="ArchivalEmptyFilter"/>
-    /// uses — anchored on <see cref="MinRunDateTimeCapExpression"/> (the host-supplied <c>@min_run_datetime</c>
-    /// parameter, capped, per the guard above) instead of <c>GETDATE()</c> directly.
-    /// <c>OPTION(RECOMPILE)</c> on the template lets the optimizer fold the <c>IS NULL</c> branch away once
-    /// the literal parameter value is known, the same reason the guard's own target-max comparison can be a
-    /// runtime scalar rather than a second round trip. <c>run_datetime</c> is the target's own local wall
-    /// clock, and so is the stored <c>run_datetime</c> the host's watermark was read from, so the two
-    /// compare like with like — the cap keeps that true even when the stored value cannot be trusted.
+    /// The failback bound as a bare boolean expression (#4487): true with no restriction when the host has no timestamp
+    /// watermark yet, otherwise the sargable run_date pre-filter plus exact decoded-run_datetime bound
+    /// <see cref="ArchivalEmptyFilter"/> uses, anchored on <see cref="MinRunDateTimeCapExpression"/> (the capped
+    /// <c>@min_run_datetime</c>) instead of <c>GETDATE()</c>. <c>OPTION(RECOMPILE)</c> on the template lets the optimizer
+    /// fold the <c>IS NULL</c> branch away once the parameter value is known. Both clocks are the target's local wall
+    /// clock, and the cap keeps that true even when the stored value cannot be trusted.
     /// </summary>
     private static readonly string MinRunDateTimeBoundPredicate = string.Format(
         CultureInfo.InvariantCulture,
