@@ -19,11 +19,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #1319: the per-server global database filter (display-only), the Darling analog of Lite's
-/// <c>ServerTab.DatabaseFilter</c>. A toolbar button opens a popup of collected-database checkboxes
-/// (search + Select/Clear All + count). Selection is applied when the popup closes — persisted per-server
-/// (viewer-servers.json via <see cref="ViewerServerStore"/>) and threaded into every database-scoped
-/// reader. Empty selection = "All" (today's unfiltered behavior).
+/// #1319: the per-server global database filter (display-only), the analog of Lite's <c>ServerTab.DatabaseFilter</c>.
+/// Selection is applied on popup close and persisted per server (<see cref="ViewerServerStore"/>). Empty means "All".
 /// </summary>
 public partial class ViewerServerTab : UserControl
 {
@@ -40,9 +37,8 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// (Re)loads the collected user-database list on each open so newly-collected databases appear. Any
-    /// currently-selected database missing from the collected list is kept (still checked) so a sticky
-    /// filter for a not-yet-collected database survives.
+    /// Reloads the collected database list on each open. A selected database missing from the list stays checked,
+    /// so a filter for a not-yet-collected database survives.
     /// </summary>
     private async Task PopulateDatabaseFilterPickerAsync()
     {

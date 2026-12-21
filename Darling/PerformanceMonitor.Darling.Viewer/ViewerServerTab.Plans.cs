@@ -21,19 +21,15 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Plan Viewer host (headless-plan wave), copied from Lite's <c>ServerTab.Plans.cs</c>: hosts the
-/// shared <see cref="PlanViewerControl"/> as closable sub-tabs inside the "Plan Viewer" inner tab. The
-/// single seam-difference from Lite is the plan SOURCE — Lite fetches plans live from the monitored
-/// server's plan cache (or its DuckDB cache); the viewer never touches SQL Server, so it reads the plan
-/// text the Darling service already stored in Postgres (<see cref="ViewerDataService.GetQueryStatsPlanXmlAsync"/>
-/// / <see cref="ViewerDataService.GetQueryStorePlanTextAsync"/>). Consequently Lite's "Get Actual Plan"
-/// (live execution) has no viewer equivalent and is omitted everywhere; only stored plans are shown.
+/// The Plan Viewer host, copied from Lite's <c>ServerTab.Plans.cs</c>: hosts the shared <see cref="PlanViewerControl"/> as
+/// closable sub-tabs in the "Plan Viewer" inner tab. The viewer never touches SQL Server, so it shows the plan text the
+/// service already stored in Postgres (<see cref="ViewerDataService.GetQueryStatsPlanXmlAsync"/> /
+/// <see cref="ViewerDataService.GetQueryStorePlanTextAsync"/>) where Lite fetches live. Lite's "Get Actual Plan" has no
+/// viewer equivalent.
 ///
-/// <para><see cref="OpenPlanTab"/> is the shared entry point every "View Plan" surface calls: the keyed
-/// Top Queries / Query Store / Top Procedures context menus here (fetched on click by
-/// <see cref="ViewPlan_Click"/>), the FinOps High Impact / Expensive Queries menus, the Active Queries
-/// snapshot grid, and the blocked-process / deadlock grids — the last three already carry their plan XML
-/// in-row. It parses the plan off the UI thread, adds a closable sub-tab, and focuses the host.</para>
+/// <para><see cref="OpenPlanTab"/> is the shared entry point every "View Plan" surface calls (the keyed context menus, fetched
+/// on click by <see cref="ViewPlan_Click"/>, the FinOps menus, and the Active Queries, blocked-process and deadlock grids,
+/// which carry their plan XML in-row). It parses the plan off the UI thread, adds a closable sub-tab, and focuses the host.</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -42,15 +38,11 @@ public partial class ViewerServerTab
     private CancellationTokenSource? _planLoadCts;
 
     /// <summary>
-    /// Opens a plan as a closable sub-tab in the Plan Viewer host (Lite's <c>OpenPlanTab</c> verbatim, plus
-    /// focusing the host tab so callers don't each have to). <see cref="PlanViewerControl.LoadPlan"/> parses
-    /// + analyzes off the UI thread and throws <see cref="System.Xml.XmlException"/> for malformed plan XML.
-    /// This is the hook the parallel Queries wave calls for its Active Queries snapshots
-    /// (<c>OpenPlanTab(planXml, label, queryText)</c>).
+    /// Opens a plan as a closable sub-tab in the Plan Viewer host and focuses it. <see cref="PlanViewerControl.LoadPlan"/>
+    /// parses and analyzes off the UI thread and throws <see cref="System.Xml.XmlException"/> for malformed plan XML.
     /// </summary>
-    // Returns a Task (not async void) for signature parity with Lite's OpenPlanTab (#2870): the Ctrl+V paste
-    // guard there awaits the load so it spans the off-thread parse, and this twin stays identical. This viewer
-    // tab has no paste caller today; every "View Plan" caller here discards the Task (CS4014 is an error).
+    // Returns a Task (not async void) for signature parity with Lite's OpenPlanTab (#2870): its Ctrl+V paste guard awaits the
+    // load. Every caller here discards the Task (CS4014 is an error).
     private async Task OpenPlanTab(string planXml, string label, string? queryText = null, string? databaseName = null)
     {
         HidePlanLoading();
@@ -146,13 +138,10 @@ public partial class ViewerServerTab
     private void CancelPlanButton_Click(object sender, RoutedEventArgs e) => _planLoadCts?.Cancel();
 
     /// <summary>
-    /// The "View Plan" context-menu handler for the Top Queries + Query Store + Top Procedures grids:
-    /// fetches the stored plan by the row's key columns (behind the loading overlay), then opens it via
-    /// <see cref="OpenPlanTab"/>. Top Procedures now reaches here too — the procedure_stats collector DOES
-    /// store the plan (query_plan_xml, cleanly captured from the cached plan since #1368 / migration V7,
-    /// gated on the host's CapturePlanXml — Darling sets it, Lite writes NULL); it is fetched by object
-    /// identity, exactly like the query-stats key. Comparison grids stay plan-less (a current-vs-baseline
-    /// aggregate has no single stored plan keyed on the row).
+    /// The "View Plan" context-menu handler for the Top Queries, Query Store and Top Procedures grids: fetches the stored plan
+    /// by the row's key columns behind the loading overlay, then opens it via <see cref="OpenPlanTab"/>. Top Procedures
+    /// fetches by object identity (query_plan_xml, #1368 / V7, gated on the host's CapturePlanXml, which Darling sets and Lite
+    /// leaves NULL). Comparison grids stay plan-less because an aggregate has no single stored plan.
     /// </summary>
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -230,9 +219,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Top Queries grid's "Query Plan" Download button (mirrors Lite's <c>DownloadQueryStatsPlan_Click</c>):
-    /// reads the stored query_plan_xml for the row and saves it as a .sqlplan file. The button is gated on
-    /// <see cref="ViewerQueryStatsRow.HasQueryPlan"/> in XAML, so it only fires when a plan was captured.
+    /// The Top Queries grid's "Query Plan" Download button (Lite's <c>DownloadQueryStatsPlan_Click</c>): saves the stored
+    /// query_plan_xml for the row as a .sqlplan file. Gated on <see cref="ViewerQueryStatsRow.HasQueryPlan"/> in XAML.
     /// </summary>
     private async void DownloadQueryStatsPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -266,11 +254,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// #1980: the Query Store grid's inline "View" button — the capability its two sibling grids
-    /// always had. Wired to the SAME stored-plan path the history window's View Plan uses
-    /// (<c>GetQueryStorePlanTextAsync</c> by the row's database/query_id/plan_id), opened in the
-    /// Plan Viewer host via <see cref="OpenPlanTab"/>. No live-server hit; a row whose plan was
-    /// never captured gets the same "Plan Not Found" message the sibling buttons show.
+    /// #1980: the Query Store grid's inline "View" button. It uses the stored-plan path the history window's View Plan uses
+    /// (<c>GetQueryStorePlanTextAsync</c> by database/query_id/plan_id) and opens it via <see cref="OpenPlanTab"/>.
+    /// A row whose plan was never captured gets the "Plan Not Found" message the sibling buttons show.
     /// </summary>
     private async void ViewQueryStorePlanInline_Click(object sender, RoutedEventArgs e)
     {
@@ -304,10 +290,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Top Procedures grid's "Query Plan" Download button (mirrors <see cref="DownloadQueryStatsPlan_Click"/>
-    /// and Lite's <c>DownloadProcedurePlan_Click</c>): reads the stored procedure_stats.query_plan_xml for the
-    /// row's object identity and saves it as a .sqlplan file. Gated on
-    /// <see cref="ViewerProcedureStatsRow.HasQueryPlan"/> in XAML, so it only fires when a plan was captured.
+    /// The Top Procedures grid's "Query Plan" Download button (<see cref="DownloadQueryStatsPlan_Click"/>, Lite's
+    /// <c>DownloadProcedurePlan_Click</c>): saves the stored procedure_stats.query_plan_xml for the row's object identity as a
+    /// .sqlplan file. Gated on <see cref="ViewerProcedureStatsRow.HasQueryPlan"/> in XAML.
     /// </summary>
     private async void DownloadProcedureStatsPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -341,10 +326,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Cleans up every open PlanViewerControl when the server tab closes (mirrors Lite's DisposeChartHelpers
-    /// plan cleanup): each PlanViewerControl subscribes the static ThemeManager.ThemeChanged event, so a
-    /// closed server tab with plan tabs still open would leak them — <see cref="ClosePlanTab_Click"/> only
-    /// covers the per-tab close-button path. Forwarded from <c>Dispose()</c>.
+    /// Cleans up every open PlanViewerControl when the server tab closes. Each one subscribes the static
+    /// ThemeManager.ThemeChanged event, so a closed tab with plan tabs still open would leak them, and
+    /// <see cref="ClosePlanTab_Click"/> covers only the per-tab close button. Forwarded from <c>Dispose()</c>.
     /// </summary>
     private void DisposePlanHelpers()
     {

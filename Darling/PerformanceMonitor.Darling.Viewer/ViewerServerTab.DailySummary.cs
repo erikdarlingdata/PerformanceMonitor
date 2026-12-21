@@ -16,13 +16,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Daily Summary inner tab — a COPY of Lite's Performance Calendar wiring, reads rewired to Postgres.
-/// A month heatmap of composite daily health (the shared <see cref="PerformanceCalendar"/>); clicking a day
-/// opens the shared day-detail panel (band header, "why this day is &lt;band&gt;" reasons, key metrics, and
-/// drill buttons). The tab-refresh loop (auto-refresh timer / tab switch, via <see cref="LoadDailySummaryAsync"/>)
-/// reloads the currently displayed month; the panel re-shows itself for the selected day when it stays in view.
-/// Clicking a drill button (<see cref="DailyCalendar_DayDrillRequested"/>) scopes the toolbar to that day and
-/// jumps to the target grid, reusing the same mechanism as the per-chart "Show Active Queries at This Time" drill.
+/// The Daily Summary inner tab: a month heatmap of daily health (<see cref="PerformanceCalendar"/>) with a day-detail panel.
+/// Drill buttons (<see cref="DailyCalendar_DayDrillRequested"/>) scope the toolbar to that day and jump to the target grid.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -43,10 +38,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads a month's daily summaries into the Performance Calendar. One banded cell per collected day;
-    /// days with no collection are absent (the calendar renders them No-Data grey). Each day carries its
-    /// signals + key metrics so the shared day-detail panel can explain the day and offer the right drills.
-    /// The calendar re-shows the day-detail panel for the selected day itself when it stays in view.
+    /// Loads a month's daily summaries into the Performance Calendar. Days with no collection are absent, and the
+    /// calendar renders them No-Data grey.
     /// </summary>
     private async Task LoadCalendarMonthAsync(DateTime month, ViewerLoadTimer? timer = null)
     {
@@ -96,11 +89,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A day-detail drill button (View Deadlocks / Blocking / Top Queries): scope the toolbar to the
-    /// clicked day's [00:00, next-day 00:00) UTC window and jump to the target inner tab, then load that grid
-    /// over the day. This reuses the exact mechanism the per-chart drills use — set the toolbar's custom
-    /// window, switch the inner tab under <see cref="_suppressDrillDownAutoRefresh"/> (so the tab-switch
-    /// auto-refresh doesn't race the targeted read), then call the same loader the tab uses.
+    /// A day-detail drill button: scopes the toolbar to the day's [00:00, next-day 00:00) UTC window and loads the target tab.
+    /// The tab switch runs under <see cref="_suppressDrillDownAutoRefresh"/> so the auto-refresh does not race the targeted read.
     /// </summary>
     private async void DailyCalendar_DayDrillRequested(object? sender, PerformanceCalendarDrillEventArgs e)
     {
