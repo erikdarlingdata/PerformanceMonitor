@@ -29,27 +29,16 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>edit_server</c> (#5240): changes one monitored server's settings IN PLACE. The row keeps its
-/// <c>server_id</c> (the #2158 rule the desktop Edit already follows), so tags, collected history and every
-/// per-id setting stay attached; only a fixed list of columns is ever written, and never <c>server_id</c>,
-/// <c>engine</c>, <c>is_enabled</c>, <c>excluded_databases</c>, <c>plan_force_bot_enabled</c> or the <c>remediation_*</c> columns.
-/// <c>capture_plans</c> and <c>alert_delivery_mode_override</c> (#9635) are plain per-server settings the Viewer's Add and Edit
-/// Server dialog also sets: this surface writes them with a column UPDATE in the edit's own transaction (the <c>mcp</c> role
-/// holds that grant), and the web edit route, whose role holds no such grant, still refuses them.
-///
-/// <para><b>Credentials.</b> The stored secret cannot be read back (the <c>mcp</c> role has no SELECT on
-/// <c>encrypted_password</c>), so the edit cannot probe with "keep the stored password". A change to how a SQL or
-/// service-principal row is reached therefore has to carry the secret again and is probed before it is saved; a
-/// change that does not touch the connection (name, cost) and a row that stores no secret need none. A secret
-/// is checked by the same <see cref="ValidateSecret"/> add uses, and no secret value is put in an answer or a log
-/// line.</para>
-///
-/// <para><b>Concurrency.</b> The row is read without a lock, probed, then written inside one transaction by
-/// <c>config.edit_monitored_server</c>, which locks the row and compares <c>modified_at</c> to the token the edit read,
-/// so a write that landed in between is answered <c>conflict</c> and nothing is written. A caller may also send the <c>modified_at</c> it read as
-/// <c>expected_modified_at</c>. That transaction takes <see cref="IdentityLockSql"/> first, the lock the add's INSERT
-/// takes too, and checks that the new address is still free under it: the address check before the probe is only a
-/// fast refusal, and without the lock an add or another edit could claim the address during the probe (#5240).</para>
+/// <c>edit_server</c> (#5240): changes one monitored server's settings in place, so the row keeps its <c>server_id</c> and tags, history and
+/// per-id settings stay attached. Only a fixed list of columns is written, never <c>server_id</c>, <c>engine</c>, <c>is_enabled</c>,
+/// <c>excluded_databases</c>, <c>plan_force_bot_enabled</c> or <c>remediation_*</c>. <c>capture_plans</c> and <c>alert_delivery_mode_override</c>
+/// (#9635) are written with a column UPDATE the <c>mcp</c> role holds, which the web edit route's role does not.
+/// <para>The stored secret cannot be read back, so a change to how a SQL or service-principal row is reached must carry the secret again and is
+/// probed before it is saved. A secret goes through <see cref="ValidateSecret"/> and is never put in an answer or log.</para>
+/// <para>The row is read without a lock, probed, then written in one transaction by <c>config.edit_monitored_server</c>, which compares
+/// <c>modified_at</c> to the token the edit read, so a write that landed in between answers <c>conflict</c>. It takes
+/// <see cref="IdentityLockSql"/> first, the lock the add's INSERT takes, and rechecks the address under it. The check before the probe is only a
+/// fast refusal (#5240).</para>
 /// </summary>
 public sealed partial class DarlingMcpServerAdminTools
 {
@@ -127,9 +116,8 @@ public sealed partial class DarlingMcpServerAdminTools
     internal const string EditSwitchToServicePrincipalNeedsSecretText = "Switching to ServicePrincipal authentication needs the client secret as password.";
 
     /// <summary>
-    /// True when <paramref name="answerJson"/> is an edit refused only because it sent no password: a change to how a SQL or
-    /// service-principal server is reached, or a switch into one of those modes. Nothing was probed or written. The
-    /// <c>--edit-server</c> verb (#9693) reads this to ask for the password and send the same edit again with it.
+    /// True when <paramref name="answerJson"/> is an edit refused only because it sent no password. Nothing was probed or written. The
+    /// <c>--edit-server</c> verb (#9693) asks for the password and sends the edit again.
     /// </summary>
     internal static bool IsPasswordNeededAnswer(string answerJson)
     {
@@ -146,11 +134,9 @@ public sealed partial class DarlingMcpServerAdminTools
         }
     }
 
-    /// <summary>The answer when an edit is given an <c>env:</c> or <c>file:</c> reference as the password (#9693), from the
-    /// plan before any connection, from the store's own check at the write, and from the <c>--edit-server</c> prompt. It says
-    /// what an edit does with a reference, which is not what registering a server does: an edit saves a password itself and
-    /// never a reference, a typed password replaces a stored reference, a switch to an authentication that takes no password
-    /// removes it, and a reference is set on the server's entry in the configuration file. It names no value.</summary>
+    /// <summary>The answer when an edit is given an <c>env:</c> or <c>file:</c> reference as the password (#9693). An edit saves only a password
+    /// itself, never a reference, so a typed password replaces a stored reference and a switch to a no-password authentication removes it.
+    /// A reference is set in the server's configuration file entry. It names no value.</summary>
     internal const string EditReferenceRefusedText =
         "That is an env: or file: reference, and an edit saves only the password itself, never a reference. "
         + "An edit can drop a stored reference: give the password itself and it replaces the reference, or switch the server to an authentication that takes no password and the reference is removed. "
@@ -267,14 +253,11 @@ public sealed partial class DarlingMcpServerAdminTools
     internal const string ServerIdNamePrefix = "id:";
 
     /// <summary>
-    /// The registrations a name answers to for an edit (#9693): the one rule <c>edit_server</c> and <c>--edit-server</c> share.
-    /// A name answers for every registration that has it as its display name or its storage name, capitals aside, and for the
-    /// registration whose id it gives as <c>id:&lt;server_id&gt;</c>. A registration that matches in more than one of those ways is
-    /// one match. Two or more matches are all returned as <c>exact</c> and the caller refuses: an edit can change where a saved
-    /// password is sent, so a storage name does not win here over another registration's display name. The id form is the name
-    /// that always picks one registration, because a plain registration's storage name is the display name its read-only and
-    /// per-database registrations get by default. A name that is none of those is matched as a part of a name
-    /// (<see cref="ResolveForRemoval"/>), except the id form, which never matches a part of a name.
+    /// The registrations a name answers to for an edit (#9693), the one rule <c>edit_server</c> and <c>--edit-server</c> share. A name matches a
+    /// registration's display name or storage name (case-insensitive), or its id as <c>id:&lt;server_id&gt;</c>. A registration matching several ways is
+    /// one match. Two or more matches are all returned as <c>exact</c> and the caller refuses, because an edit can change where a saved password is sent.
+    /// The id form always picks one registration, since a plain registration's storage name is the display name its read-only and per-database
+    /// registrations get by default. Any other name is matched as part of a name (<see cref="ResolveForRemoval"/>), except the id form.
     /// </summary>
     internal static ServerNameMatch ResolveForEdit(IReadOnlyList<RegisteredServer> servers, string serverName)
     {
@@ -412,10 +395,9 @@ LIMIT 1";
     /* ─────────────────────────────── the core ─────────────────────────────── */
 
     /// <summary>
-    /// The web edit route's entry (#5240): the core over a store and the real probe, for a row already resolved to
-    /// <paramref name="serverId"/>. Pass <c>null</c> for <paramref name="logger"/> when the caller writes its own audit
-    /// line (the web route does, with the signed-in principal). A fault that escapes the core becomes the error
-    /// envelope, and a message that repeats the submitted secret is withheld whole, because a driver's message can quote it.
+    /// The web edit route's entry (#5240): the core over a store and the real probe, for a row already resolved to <paramref name="serverId"/>.
+    /// Pass <c>null</c> for <paramref name="logger"/> when the caller writes its own audit line. A fault that escapes becomes the error envelope,
+    /// and a message that repeats the submitted secret is withheld whole, because a driver's message can quote it.
     /// </summary>
     internal static async Task<string> EditServerByIdAsync(
         NpgsqlDataSource postgres, int serverId, string changesJson, ILogger? logger, CancellationToken cancellationToken,
@@ -686,10 +668,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// What an applied edit hands back (#6403): <c>previous</c> is the fields it changed as they were, and <c>undo</c> is the edit_server call
-    /// that sets them back, guarded by the new <c>modified_at</c> so a later change is not overwritten. The stored password and AWS external ID
-    /// cannot be read, so neither is ever in <c>previous</c> or the undo, and the note says what the caller must add. An edit that changed nothing
-    /// else (a password-only edit) has nothing a call can restore: <c>undo</c> is null and the note says why.
+    /// What an applied edit hands back (#6403): <c>previous</c> is the changed fields as they were, and <c>undo</c> is the edit_server call that
+    /// sets them back, guarded by the new <c>modified_at</c>. The stored password and AWS external ID cannot be read, so neither is in either, and the
+    /// note says what the caller must add. A password-only edit has nothing to restore: <c>undo</c> is null and the note says why.
     /// </summary>
     private static (JsonObject Previous, JsonObject? Undo, string? Note) EditUndoOf(ServerEditRow row, ServerEditPlan plan, string newModifiedAt, string undoName)
     {
@@ -775,10 +756,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The name the printed undo gives the edited server (#9693): its storage name while that name picks this registration
-    /// alone, else <c>id:&lt;server_id&gt;</c>. A storage name another registration has as its display name answers for both,
-    /// and <see cref="ResolveForEdit"/> refuses a name that answers for two, so an undo that named it could not be run.
-    /// <paramref name="others"/> is every other registration, and the edited one is judged by the names the edit left it.
+    /// The name the printed undo gives the edited server (#9693): its storage name while that picks this registration alone, else
+    /// <c>id:&lt;server_id&gt;</c>, because <see cref="ResolveForEdit"/> refuses a name that answers for two. <paramref name="others"/> is every
+    /// other registration, and the edited one is judged by the names the edit left it.
     /// </summary>
     internal static string UndoServerName(IReadOnlyList<RegisteredServer> others, int serverId, string storageKey, string displayName)
     {
@@ -903,10 +883,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #9693: the sentence that stands in for a text that repeats a typed secret. The text is withheld whole and never
-    /// rewritten: a text with the secret cut out shows which of its words was the secret (a password equal to the login name
-    /// prints the login as the missing word). A text that does not repeat a secret is passed on as it was written.
-    /// <paramref name="kind"/> names the failure without its text: an error number, a SqlState or an exception's type.
+    /// #9693: the sentence that stands in for a text that repeats a typed secret. The text is withheld whole, never rewritten, because a text with
+    /// the secret cut out shows which word was the secret. <paramref name="kind"/> names the failure without its text.
     /// </summary>
     internal static string WithheldText(string what, string? kind) =>
         $"{what} is withheld because it repeats the password or the AWS external ID sent with this request"
@@ -961,10 +939,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Parses <c>changes_json</c> the way <c>update_server_tag</c> parses its body: a whitelist, the first error wins,
-    /// and nothing is written when any field is bad. A key that names a column this surface never writes is refused
-    /// by name; any other unknown key is refused with the editable keys listed. Every message is a fixed sentence
-    /// that never repeats a value, so a password sent under a wrong key is not echoed.
+    /// Parses <c>changes_json</c> as <c>update_server_tag</c> parses its body: a whitelist, the first error wins, nothing is written when any field
+    /// is bad. Every message is a fixed sentence that never repeats a value, so a password sent under a wrong key is not echoed.
     /// </summary>
     internal static (ServerEditChanges? Changes, string? Error) ParseEditChanges(string? changesJson, bool allowSettings = false)
     {
@@ -1290,9 +1266,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #9635: the one parse of <c>alert_delivery_mode_override</c>, shared by <c>edit_server</c> and <c>add_servers</c>: the
-    /// <see cref="AlertNotificationMode"/> name in its stored spelling, or null (which an absent key also is) to inherit the global mode.
-    /// Matched against the names, never <c>Enum.TryParse</c>, which would also take a number.
+    /// #9635: the one parse of <c>alert_delivery_mode_override</c>, shared by <c>edit_server</c> and <c>add_servers</c>: an
+    /// <see cref="AlertNotificationMode"/> name or null to inherit. Matched against the names, never <c>Enum.TryParse</c>, which takes a number.
     /// </summary>
     internal static (string? Value, string? Error) ParseAlertDeliveryOverrideSetting(JsonNode? node)
     {
@@ -1388,10 +1363,9 @@ LIMIT 1";
         ServerConnectionRule.SameAddress(host, port, otherHost, otherPort);
 
     /// <summary>
-    /// The merged definition (the stored row plus the request) checked as add checks an entry, and the columns that
-    /// differ. The credential rules: a password is required when a SQL or service-principal row's connection changes
-    /// (probe rule b) or when the row switches INTO one of those modes, and it is never reused across modes; a
-    /// switch out of them clears the stored secret; a row that stores no secret needs none.
+    /// The merged definition (stored row plus request) checked as add checks an entry, and the columns that differ. A password is required when a SQL
+    /// or service-principal row's connection changes or the row switches into one of those modes, and is never reused across modes. A switch out
+    /// clears the stored secret.
     /// </summary>
     internal static (ServerEditPlan? Plan, string? Error) PlanEdit(ServerEditRow row, ServerEditChanges c, PasswordKeyStatus key, AwsRoleAllowlist? allowlist = null, AzureSubscriptionAllowlist? azureSubscriptions = null)
     {
@@ -1680,16 +1654,11 @@ LIMIT 1";
         Task<IReadOnlyList<RegisteredServer>> LoadOtherRegistrationsAsync(int serverId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<RegisteredServer>>([]);
 
-        /// <summary>Re-checks and writes in one transaction: the identity lock (<see cref="IdentityLockSql"/>), then
-        /// <c>config.edit_monitored_server</c>, which locks the row, compares <c>modified_at</c> with
-        /// <paramref name="expectedModifiedAt"/>, refuses a move of host or port that keeps the stored secret, and writes
-        /// the listed columns; then, when <paramref name="newStorageKey"/> or <paramref name="actualStorageKey"/> is given,
-        /// the other rows' keys, read under the lock. An address another row holds undoes the write: the transaction is
-        /// never committed. <paramref name="actualStorageKey"/> is the key the probe's connected database gives when it
-        /// differs from the edit's own key (<see cref="ActualStorageKeyOf"/>), else null; a row holding it answers
-        /// <see cref="ServerEditWriteKind.ActualOccupied"/>, judged after <paramref name="newStorageKey"/>. <paramref name="heldCheck"/>,
-        /// when given, runs last in the same transaction (#6281): a non-null answer is <see cref="ServerEditWriteKind.TargetHeld"/> with that
-        /// text, and the transaction is not committed.</summary>
+        /// <summary>Re-checks and writes in one transaction: the identity lock (<see cref="IdentityLockSql"/>), then <c>config.edit_monitored_server</c>,
+        /// which compares <c>modified_at</c> with <paramref name="expectedModifiedAt"/>, refuses a host or port move that keeps the stored secret, and
+        /// writes the columns. An address another row holds undoes the write. <paramref name="actualStorageKey"/> is the key the probe's connected
+        /// database gives when it differs (<see cref="ActualStorageKeyOf"/>), else null, answering <see cref="ServerEditWriteKind.ActualOccupied"/>.
+        /// <paramref name="heldCheck"/> runs last (#6281): a non-null answer is <see cref="ServerEditWriteKind.TargetHeld"/> and nothing commits.</summary>
         Task<ServerEditWrite> WriteAsync(
             int serverId, DateTime expectedModifiedAt, IReadOnlyList<EditColumnValue> sets, string? newStorageKey, string? actualStorageKey, HeldCheck? heldCheck, CancellationToken cancellationToken);
     }
@@ -1705,11 +1674,10 @@ FROM config_monitored_servers WHERE server_id = $1";
         "SELECT host, database, read_only_intent, engine, port FROM config_monitored_servers WHERE server_id <> $1";
 
     /// <summary>
-    /// The one write of an edit (#5240): <c>config.edit_monitored_server</c>, the owner-owned SECURITY DEFINER function
-    /// (<see cref="DarlingManagedRoles.BuildEditMonitoredServerFunctionSql"/>). The web route's viewer role and the MCP
-    /// tool's mcp role both run it, and neither holds a column UPDATE on the table. <c>$1</c> is the id, <c>$2</c> the
-    /// expected <c>modified_at</c>, <c>$3</c> the names of the columns to write, then one value per editable column in
-    /// <see cref="EditFunctionColumns"/> order (null for a column not listed): the new secret rides at <c>$11</c>.
+    /// The one write of an edit (#5240): the SECURITY DEFINER function <c>config.edit_monitored_server</c>
+    /// (<see cref="DarlingManagedRoles.BuildEditMonitoredServerFunctionSql"/>), which neither the viewer role nor the mcp role can replace with a column UPDATE.
+    /// <c>$1</c> is the id, <c>$2</c> the expected <c>modified_at</c>, <c>$3</c> the column names to write, then one value per column in
+    /// <see cref="EditFunctionColumns"/> order. The new secret rides at <c>$11</c>.
     /// </summary>
     internal const string EditFunctionSql =
         "SELECT outcome, new_modified_at FROM config.edit_monitored_server($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)";
@@ -1726,9 +1694,8 @@ FROM config_monitored_servers WHERE server_id = $1";
     ];
 
     /// <summary>
-    /// The arguments of <see cref="EditFunctionSql"/> for a set of columns. Every column is checked against
-    /// <see cref="EditColumnOfField"/>, so a set list cannot name another one. The expected <c>modified_at</c> is passed as
-    /// the <see cref="DateTime"/> the edit read (a microsecond value), never rounded, because the function compares it exactly.
+    /// The arguments of <see cref="EditFunctionSql"/>. Every column is checked against <see cref="EditColumnOfField"/>. The expected
+    /// <c>modified_at</c> is the microsecond <see cref="DateTime"/> the edit read, never rounded, because the function compares it exactly.
     /// </summary>
     internal static List<NpgsqlParameter> BuildEditFunctionParameters(
         int serverId, DateTime expectedModifiedAt, IReadOnlyList<EditColumnValue> sets)
@@ -1761,9 +1728,9 @@ FROM config_monitored_servers WHERE server_id = $1";
     internal const string AzureResourceColumn = "azure_resource_id";
 
     /// <summary>
-    /// The write of the Azure resource id (#12299): the owner-owned <c>config.set_monitored_server_azure_resource_id</c>, run in the edit's transaction
-    /// after <c>edit_monitored_server</c> has locked the row, checked <c>modified_at</c> and stamped it. <c>$1</c> is the id, <c>$2</c> the new value
-    /// (null clears it). The web route's role and the mcp role hold no UPDATE on the column. The answer is <c>saved</c> or <c>invalid_value</c> (#12315).
+    /// The write of the Azure resource id (#12299): <c>config.set_monitored_server_azure_resource_id</c>, run in the edit's transaction after
+    /// <c>edit_monitored_server</c> has locked the row. <c>$1</c> is the id, <c>$2</c> the new value (null clears it). The answer is <c>saved</c> or
+    /// <c>invalid_value</c> (#12315).
     /// </summary>
     internal const string SetAzureResourceIdSql = "SELECT config.set_monitored_server_azure_resource_id($1, $2)";
 

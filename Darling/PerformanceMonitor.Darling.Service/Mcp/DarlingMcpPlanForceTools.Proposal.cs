@@ -18,9 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The <c>proposed</c> answer of a Level 3 tool (#7109). When the gate passed and reports that the action needs a person's approval, a call with
-/// <c>dry_run</c> false runs the prepare step and a dry run with the claim, stores a proposal with the binding facts the prepare step read, and
-/// writes nothing to the server. The proposal is stored on the owner's connection: only the owner writes the table, as it writes the journal.
+/// The <c>proposed</c> answer of a Level 3 tool (#7109): the gate passed and the action needs approval, so the call stores a proposal and writes
+/// nothing to the server. Only the owner's connection writes the table.
 /// </summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
@@ -29,9 +28,7 @@ public sealed partial class DarlingMcpPlanForceTools
 
     /// <summary>
     /// Stores the proposal (or finds the live one for the same request, tool and target, so a retry gets the same id) and answers
-    /// <c>proposed</c> with the kind, the server and the proposal id. <paramref name="shown"/> is what the tool's dry run shows (the statement,
-    /// or a kill's session), under the same keys as the tool's other answers, so <c>mcp.dataDetail</c> masks it the same way. When nobody can
-    /// approve the action, the message says so.
+    /// <c>proposed</c>. <paramref name="shown"/> is what the dry run shows, under the tool's usual keys so <c>mcp.dataDetail</c> masks it.
     /// </summary>
     internal static async Task<string> ProposeAsync(NpgsqlDataSource owner, Func<DateTime>? utcNow, ServerActionDecision decision, AgentAction action,
         string tool, string serverAction, int serverId, string serverDisplayName, object target, object binding, object? shown, CancellationToken ct)
