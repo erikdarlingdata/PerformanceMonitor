@@ -40,10 +40,9 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// Gathers the store disk-pressure sample for the fleet-level evaluator. Store size is context only, read from the hourly
-    /// self-metrics series (#3199). Free and total space come from the volume of the MANAGED data directory
-    /// (<see cref="ReadStoreVolumeSpace"/>). In bring-your-own mode the store may be a remote Postgres whose disk the service
-    /// cannot see, so they stay null and the evaluator no-ops. A bad sample logs at Debug and skips this tick.
+    /// Gathers the store disk-pressure sample for the fleet-level evaluator. Store size is context only (#3199). Free and
+    /// total space come from the MANAGED data directory's volume (<see cref="ReadStoreVolumeSpace"/>). A bring-your-own store
+    /// may be remote, so they stay null and the evaluator no-ops. A bad sample logs at Debug and skips this tick.
     /// </summary>
     private async Task EvaluateStoreDiskPressureAsync(DarlingConfig config, CancellationToken cancellationToken)
     {
@@ -85,10 +84,9 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// The free and total bytes of the volume that holds the store's data directory, for the disk-pressure alert. Asked for the
-    /// data directory's own volume, not its drive letter: a directory on a volume mounted at a folder is on a different volume
-    /// from its drive root. The free figure is what is available to the service account (as the store upgrade and WAL sizing
-    /// use), so a quota counts. A failed read throws, and <see cref="EvaluateStoreDiskPressureAsync"/> turns that into no signal
-    /// this tick. <paramref name="readVolumeSpace"/> replaces the read for tests.
+    /// directory's own volume, not its drive letter (a folder mount is a different volume). Free is what the service account
+    /// can use, so a quota counts. A failed read throws and <see cref="EvaluateStoreDiskPressureAsync"/> skips the tick.
+    /// <paramref name="readVolumeSpace"/> replaces the read for tests.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static (long FreeBytes, long TotalBytes) ReadStoreVolumeSpace(
@@ -96,11 +94,10 @@ public sealed partial class DarlingWorker
         => (readVolumeSpace ?? DarlingStoreUpgrade.ReadVolumeSpace)(dataDirectory);
 
     /// <summary>
-    /// #4215: builds the <see cref="DarlingSelfAlertEvaluator.StoreSettingsReport"/> and hands it to
+    /// #4215: builds the <see cref="DarlingSelfAlertEvaluator.StoreSettingsReport"/> for
     /// <see cref="DarlingSelfAlertEvaluator.EvaluateStoreSettingsAsync"/>. <paramref name="managedConfWriteResult"/> and
-    /// <paramref name="managedUsedLastGoodConf"/> are this start's own facts. The rejected-value list is the one store read,
-    /// isolated in <see cref="ReadRejectedManagedConfSettingNamesAsync"/> so a throw degrades to <c>null</c> (unknown): a
-    /// rejected-value row is one of the alert's three conditions, so "empty" and "unknown" cannot share a representation.
+    /// <paramref name="managedUsedLastGoodConf"/> are this start's own facts. The rejected-value read throws to <c>null</c>
+    /// (unknown), because a rejected-value row is one of the alert's conditions and "empty" and "unknown" cannot share a value.
     /// </summary>
     private async Task EvaluateStoreSettingsAsync(
         DarlingConfig config, ManagedConfWriteResult? managedConfWriteResult, bool managedUsedLastGoodConf,
@@ -150,11 +147,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #3304: the fleet-level custom-alert-rule integrity check. Has the <see cref="CustomAlertEvaluator"/> re-parse the enabled
-    /// rules against the live catalog (the monitored (server_id, storage name) set feeds the 0-server-scope case, including #3350
-    /// tag scope), then hands the report to <see cref="DarlingSelfAlertEvaluator.EvaluateCustomRuleHealthAsync"/>, which raises
-    /// ONE aggregated self-health alert. A load error returns null and this method HOLDS the standing alert rather than
-    /// resolving it. Only called when both evaluators are non-null.
+    /// #3304: the custom-alert-rule integrity check. Has the <see cref="CustomAlertEvaluator"/> re-parse the enabled rules
+    /// against the live catalog (the monitored (server_id, storage name) set feeds the 0-server-scope case, including #3350
+    /// tag scope), then hands the report to <see cref="DarlingSelfAlertEvaluator.EvaluateCustomRuleHealthAsync"/> for ONE
+    /// aggregated self-health alert. A load error returns null and HOLDS the standing alert rather than resolving it.
     /// </summary>
     private async Task EvaluateCustomAlertRuleHealthAsync(IReadOnlyList<ServerLoopState> servers, CancellationToken cancellationToken)
     {
@@ -176,9 +172,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #5654: reads the count of external alert rows the drain gave up on in the last
-    /// <see cref="DarlingSelfAlertEvaluator.ExternalAlertsWindow"/> and hands it to
-    /// <see cref="DarlingSelfAlertEvaluator.EvaluateExternalAlertsAsync"/>. A failed read is counted on #3013's swallowed-read
-    /// counter and sends no report, so the standing alert is held, never resolved on uncertainty.
+    /// <see cref="DarlingSelfAlertEvaluator.ExternalAlertsWindow"/> for <see cref="DarlingSelfAlertEvaluator.EvaluateExternalAlertsAsync"/>.
+    /// A failed read is counted on #3013's swallowed-read counter and sends no report, so the standing alert is held.
     /// </summary>
     private async Task EvaluateExternalAlertsAsync(ExternalAlertStore store, CancellationToken cancellationToken)
     {
@@ -201,10 +196,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #3305: the fleet-level custom-alert-state reconcile. Force-resolves and cleans the persisted state of DISABLED rules
-    /// (whose open incidents the enabled-only sweep would orphan) and of servers that have left a rule's scope. Deleted rules
-    /// are handled on the delete path. A server absent from the fleet map has left monitoring. Only called when the
-    /// custom-alert evaluator is non-null.
+    /// #3305: the custom-alert-state reconcile. Force-resolves and cleans the persisted state of DISABLED rules (whose open
+    /// incidents the enabled-only sweep would orphan) and of servers that left a rule's scope. A server absent from the fleet
+    /// map has left monitoring.
     /// </summary>
     private async Task ReconcileCustomAlertStateAsync(IReadOnlyList<ServerLoopState> servers, CancellationToken cancellationToken)
     {
@@ -216,18 +210,12 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The store database's on-disk size in bytes, context for the disk-pressure alert text, read from the whole-store row the
-    /// hourly self-metrics sweep records (<see cref="StoreSelfMetrics.LatestStoreSizeWithTimeSql"/>). #6245: <c>size_estimated</c>
-    /// comes back in the same statement so the text can say when the figure is the hourly catalog estimate. Failure-isolated to
-    /// null (Debug).
-    /// <para>Not <c>pg_database_size_stats</c> (#3199): this runs inline on the collection loop's serial thread under
-    /// <see cref="ServiceCommandDeadlines.SerialLoopSeconds"/>, and that call scaled with the store (3,177 ms on a 225 GiB store
-    /// against 6.2 ms on a 4.05 GB fixture, 64% of the 5 s bound). Cancels showed only 2% of the cost: the other 98% ran about
-    /// 2.5 s each under the deadline and left no trace, about 11.9 minutes a day of loop time. That stall delays the next tick's
-    /// launches but consumes no <see cref="SweepWatchdogSeconds"/> budget.</para>
-    /// <para>The walk is relocated, not eliminated: <see cref="StoreSelfMetrics.StoreInsertSql"/> still runs
-    /// <c>pg_database_size_stats</c> hourly under <see cref="StoreSelfMetrics.SweepTimeoutSeconds"/> (300 s, sized by #2317).
-    /// About 312 executions a day become 24.</para>
+    /// The store database's on-disk size in bytes, context for the disk-pressure alert text, from the whole-store row the
+    /// hourly self-metrics sweep records (<see cref="StoreSelfMetrics.LatestStoreSizeWithTimeSql"/>), with <c>size_estimated</c>
+    /// (#6245) so the text can say the figure is the hourly estimate. Failure-isolated to null (Debug).
+    /// <para>Not <c>pg_database_size_stats</c> (#3199): this runs inline on the serial collection thread under
+    /// <see cref="ServiceCommandDeadlines.SerialLoopSeconds"/>, and that call scales with the store and stalls the loop. It
+    /// still runs hourly in <see cref="StoreSelfMetrics.StoreInsertSql"/> under <see cref="StoreSelfMetrics.SweepTimeoutSeconds"/>.</para>
     /// </summary>
     internal async Task<(long? Bytes, bool Estimated)> ReadStoreSizeBytesAsync(CancellationToken cancellationToken)
     {
@@ -255,21 +243,18 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The #1581 policy-job self-heal check (fleet-level, hourly, Timescale-only): reads every stuck POLICY job
-    /// (<see cref="TimescaleSupport.ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>) and hands
-    /// them to the self-alert evaluator's re-arm-once/escalate machine, wired to <see cref="TimescaleSupport.TryRearmJobAsync"/>
-    /// on the same connection. One job whose <c>next_start</c> went <c>-infinity</c> silently halts a whole store tier.
-    /// A store hiccup logs and skips this check, since the connection open is outside the evaluator's own isolation.
-    /// <para>The method keeps its #1581 name though it is no longer compression-only (#3816): its name and position are pinned as
-    /// source text by <c>RefreshCeilingStalenessTests</c> (signature), <c>RetentionReevaluationTests</c> (#3812's retention
-    /// re-evaluation is awaited AFTER it) and <c>TimescaleAvailabilityReprobeTests</c> (#3815's re-probe runs BEFORE it, outside
-    /// the availability gate).</para>
-    /// <para>Compression, continuous-aggregate refresh and retention policies all reach the same machine, banded per family, and
-    /// every pass writes one summary line.</para>
-    /// <para>The stuck-job read may hold this method for <see cref="TimescaleSupport.StuckPolicyJobConfirmDelay"/> (#3575), only
-    /// when a job's <c>-infinity</c> arm tripped: it re-executes after the delay and reports the job only if the arm still trips,
-    /// because TimescaleDB's view reads the dead-job shape for a few milliseconds at either edge of a healthy run. The evaluator
-    /// receives an already confirmed list.</para>
+    /// The #1581 policy-job self-heal check (hourly, Timescale-only): reads every stuck POLICY job
+    /// (<see cref="TimescaleSupport.ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>) and
+    /// hands them to the self-alert evaluator's re-arm-once/escalate machine, wired to
+    /// <see cref="TimescaleSupport.TryRearmJobAsync"/>. One job whose <c>next_start</c> went <c>-infinity</c> silently halts a
+    /// store tier. A store hiccup logs and skips the check.
+    /// <para>The #1581 name is pinned as source text by <c>RefreshCeilingStalenessTests</c> (signature),
+    /// <c>RetentionReevaluationTests</c> (#3812's re-evaluation is awaited AFTER it) and
+    /// <c>TimescaleAvailabilityReprobeTests</c> (#3815's re-probe runs BEFORE it, outside the availability gate).</para>
+    /// <para>Compression, continuous-aggregate refresh and retention policies reach the same machine, banded per family.</para>
+    /// <para>The stuck-job read may wait <see cref="TimescaleSupport.StuckPolicyJobConfirmDelay"/> (#3575) when a job's
+    /// <c>-infinity</c> arm trips, then reports the job only if it still trips, because TimescaleDB's view reads the dead-job
+    /// shape for a few milliseconds at either edge of a healthy run.</para>
     /// </summary>
     private async Task EvaluateCompressionJobHealthAsync(CancellationToken cancellationToken)
     {
@@ -488,22 +473,18 @@ public sealed partial class DarlingWorker
             .ToList();
 
     /// <summary>
-    /// The #3815 TimescaleDB availability re-probe (fleet-level, hourly, only while <see cref="_timescaleAvailable"/> is
-    /// <c>false</c>): re-runs <see cref="TimescaleSupport.TryEnableAsync"/> on a connection of its own and flips the latch when
-    /// the extension is there after all.
-    /// <para>The call site is ABOVE the flag's gate: the latch gates the store job health check, the only surface that reports a
-    /// dead compression job (#1581), an overrunning job (#2136) or a held retention policy (#2813), so a correction inside the
-    /// gate would be unreachable in the state it exists for.</para>
-    /// <para>A DEDICATED connection, and nothing touches it after a <c>false</c> (#1922): <c>CREATE EXTENSION IF NOT EXISTS
-    /// timescaledb</c> TERMINATES the backend when the library is on disk but missing from <c>shared_preload_libraries</c>, and
-    /// <see cref="TimescaleSupport.TryEnableAsync"/> turns that into <c>false</c> while the connection is dead. The result is
-    /// checked first and the <c>false</c> arm returns straight to the <c>await using</c>.</para>
-    /// <para>The flip restores the READS (the job health check, the <c>drop_chunks</c> branch of the daily purge, the self-metrics
-    /// per-hypertable rows, the two provider delegates), which consult the field at call time. It does NOT re-run the setup
-    /// sequence (hypertables, compression policies, aggregates, retention), which stays on the start path (#3817).</para>
-    /// <para>No logger is passed down: <see cref="TimescaleSupport.TryEnableAsync"/> logs Information on every outcome, a line an
-    /// hour on a plain-PostgreSQL store. This logs the recovery at Information and the unchanged pass at Debug. Shutdown is quiet,
-    /// the budget is its own WARNING, anything else a WARNING naming the message, and nothing rethrows.</para>
+    /// The #3815 TimescaleDB availability re-probe (hourly, only while <see cref="_timescaleAvailable"/> is <c>false</c>):
+    /// re-runs <see cref="TimescaleSupport.TryEnableAsync"/> on its own connection and flips the latch if the extension is
+    /// there after all.
+    /// <para>The call site is ABOVE the flag's gate: the latch gates the job health check, the only surface reporting a dead
+    /// compression job (#1581), an overrunning job (#2136) or a held retention policy (#2813).</para>
+    /// <para>A DEDICATED connection that nothing touches after a <c>false</c> (#1922): <c>CREATE EXTENSION IF NOT EXISTS
+    /// timescaledb</c> TERMINATES the backend when the library is on disk but missing from <c>shared_preload_libraries</c>.</para>
+    /// <para>The flip restores the READS (job health check, <c>drop_chunks</c> branch of the daily purge, self-metrics
+    /// per-hypertable rows, the two provider delegates), which consult the field at call time. It does NOT re-run setup, which
+    /// stays on the start path (#3817).</para>
+    /// <para>No logger is passed down: <see cref="TimescaleSupport.TryEnableAsync"/> logs Information on every outcome, a line
+    /// an hour on plain PostgreSQL. Recovery logs at Information, an unchanged pass at Debug, anything else a WARNING.</para>
     /// </summary>
     private async Task ReprobeTimescaleAvailabilityAsync(CancellationToken cancellationToken)
     {
@@ -547,17 +528,14 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The hourly retry of a managed store's role provisioning that failed at start (fleet-level, on the compression tick,
-    /// outside the TimescaleDB gate). A failed attempt leaves the roles' passwords unset and the credential files the web and MCP
-    /// hosts wait for unwritten until restart. This runs <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> once per tick
-    /// on a pool connection until one attempt succeeds.
-    /// <para>Nothing carries over: a failed attempt writes no credential file, so each retry generates its passwords again. A
-    /// success writes the files and records the reload baseline as the start path does, so the first control-plane reload does not
-    /// trust a value that never landed.</para>
-    /// <para>Each failed retry logs one warning naming the message (provisioning reports failure by throwing). Shutdown is quiet,
-    /// running out <see cref="s_roleProvisioningRetryBudget"/> is its own warning, and nothing rethrows.</para>
-    /// <para>The commands keep the bootstrap deadline: this runs at most hourly, only after a failure, under the whole-attempt
-    /// budget, and the batch is catalog DDL whose cost does not grow with the store.</para>
+    /// The hourly retry of a managed store's role provisioning that failed at start (on the compression tick, outside the
+    /// TimescaleDB gate). A failure leaves the role passwords unset and the credential files the web and MCP hosts wait for
+    /// unwritten. This runs <see cref="DarlingManagedRoles.EnsureProvisionedAsync"/> on a pool connection until one attempt
+    /// succeeds.
+    /// <para>Each retry generates its passwords again, since a failure writes no file. A success writes the files and records
+    /// the reload baseline as the start path does, so the first control-plane reload does not trust a value that never landed.</para>
+    /// <para>Running out <see cref="s_roleProvisioningRetryBudget"/> warns, shutdown is quiet, nothing rethrows. The commands
+    /// keep the bootstrap deadline: this is catalog DDL whose cost does not grow with the store.</para>
     /// </summary>
     private async Task RetryRoleProvisioningAsync(CancellationToken cancellationToken)
     {
@@ -599,9 +577,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #10609: a retention pass step's budget, capped so the pass keeps its tail reserve (the coverage sweep, the raw purge
-    /// trigger and the epoch relaunch): the smaller of the step's own budget and what the pass has left after the reserve.
-    /// Zero when the capped value is under <paramref name="minimumBudget"/>, and the step is skipped. No I/O.
+    /// #10609: a retention pass step's budget, capped so the pass keeps its tail reserve (coverage sweep, raw purge trigger,
+    /// epoch relaunch). Zero when the capped value is under <paramref name="minimumBudget"/>, and the step is skipped.
     /// </summary>
     internal static TimeSpan CapRetentionStepBudget(TimeSpan stepBudget, TimeSpan passBudget, TimeSpan elapsed, TimeSpan tailReserve, TimeSpan minimumBudget)
     {
@@ -612,10 +589,9 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// The retention pass's refill of the rollups the ensure sweep rebuilt WITH NO DATA (#10320,
-    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its child budget (<paramref name="stepBudget"/>, capped by the
-    /// caller, #10609) is linked to the pass token: a budget cut leaves the floor inside refreshed ground and the next pass
-    /// resumes from the measured floor. Only the pass's own budget or shutdown passes through, so the coverage sweep and the
-    /// purge trigger after it still run.
+    /// <see cref="TimescaleSupport.RefillRebuiltRollupsAsync"/>). Its child budget (<paramref name="stepBudget"/>, capped by
+    /// the caller, #10609) is linked to the pass token. A budget cut leaves the floor inside refreshed ground and the next
+    /// pass resumes from it. Only the pass's budget or shutdown passes through, so the coverage sweep and purge trigger still run.
     /// </summary>
     private async Task RefillRebuiltRollupsWithinBudgetAsync(NpgsqlConnection connection, TimeSpan stepBudget, CancellationToken passToken, CancellationToken stoppingToken)
     {
@@ -652,22 +628,18 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The #3812 hourly retention re-evaluation (fleet-level, Timescale-only, on the compression tick): runs
+    /// The #3812 hourly retention re-evaluation (Timescale-only, on the compression tick): runs
     /// <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync(NpgsqlConnection, ILogger, TimescaleSupport.RetentionSweepPass, CancellationToken)"/>
-    /// as the <see cref="TimescaleSupport.RetentionSweepPass.Periodic"/> pass on a pool connection, since the start-path
-    /// <c>timescaleConnection</c> is disposed after the setup block.
-    /// <para>The pass is the start path's. What differs is what it SAYS: an unchanged hold is Debug, a policy ARMED this pass is
-    /// Information, one RE-HELD is Warning, and every pass writes one <c>Retention re-evaluation: N policies held, M armed this
-    /// pass, K unchanged</c> line (#3756).</para>
-    /// <para>Three failure outcomes read differently: completion is the method's own tally line. A failure to open or a throw
-    /// outside per-policy isolation is the WARNING below. Running out <see cref="s_retentionReevaluationBudget"/> is a different
-    /// WARNING, since a store that cannot answer the catalog reads in five minutes is the finding. Shutdown is quiet. Not counted
-    /// by #3013's swallowed-read counter: this is a maintenance action, and the Retention Held alert's own read counts inside
-    /// the compression method.</para>
-    /// <para>The budget is ONE linked token for the WHOLE pass (#2327), not a per-statement deadline: the sweep's statements carry
-    /// <c>TimescaleSupport</c>'s 300 s bulk-setup bound each, wrong for a hundred statements awaited on the serial sweep loop. A
-    /// cancellation from it propagates out of per-policy isolation by design (<c>when (ex is not OperationCanceledException)</c>),
-    /// so unreached policies keep their state.</para>
+    /// as the <see cref="TimescaleSupport.RetentionSweepPass.Periodic"/> pass on a pool connection, since the start path's
+    /// <c>timescaleConnection</c> is disposed after setup.
+    /// <para>An unchanged hold logs Debug, a policy ARMED this pass Information, one RE-HELD Warning, and every pass writes
+    /// one <c>Retention re-evaluation: N policies held, M armed this pass, K unchanged</c> line (#3756).</para>
+    /// <para>A failure to open, or a throw outside per-policy isolation, is a WARNING. Running out
+    /// <see cref="s_retentionReevaluationBudget"/> is a different WARNING. Shutdown is quiet. Not counted by #3013's
+    /// swallowed-read counter, as a maintenance action.</para>
+    /// <para>The budget is ONE linked token for the WHOLE pass (#2327): <c>TimescaleSupport</c>'s 300 s bulk-setup bound per
+    /// statement is wrong for a hundred statements on the serial loop. Its cancellation propagates out of per-policy isolation
+    /// by design (<c>when (ex is not OperationCanceledException)</c>), so unreached policies keep their state.</para>
     /// </summary>
     private async Task ReevaluateRetentionPoliciesAsync(CancellationToken cancellationToken)
     {
@@ -927,14 +899,13 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #10429: after a step of <see cref="ReevaluateRetentionPoliciesAsync"/>, a connection that is no longer Open is reopened
-    /// through <see cref="TimescaleSupport.ReopenBrokenConnectionAsync"/>, as the convergence pass does (#5444). Npgsql closes a
-    /// connection on an ERROR in SQLSTATE class 53, 58 or XX (53400 is one), and without this every later step failed with
-    /// "Connection is not open". A failed reopen is logged and never thrown, and cancellation propagates.
-    /// <para>#10645: the reopen is bounded by <paramref name="reopenTimeout"/> (<see cref="s_retentionReopenTimeout"/> unless a test
-    /// passes one), linked to the pass token, and reaching it is the same outcome as a failure. The token ends only the waits
-    /// Npgsql lets it end (the pool slot and the TCP connect). Once connected, a server that never answers the handshake ends at the
-    /// connection string's Timeout (Npgsql default 15 s), as the cut statement's cancel drain does (see
-    /// <see cref="RetentionCleanupAllowance"/>).</para>
+    /// through <see cref="TimescaleSupport.ReopenBrokenConnectionAsync"/> (#5444). Npgsql closes a connection on an ERROR in
+    /// SQLSTATE class 53, 58 or XX, and every later step then failed with "Connection is not open". A failed reopen is logged,
+    /// and cancellation propagates.
+    /// <para>#10645: the reopen is bounded by <paramref name="reopenTimeout"/> (<see cref="s_retentionReopenTimeout"/> unless a
+    /// test passes one), linked to the pass token, and reaching it counts as a failure. The token ends only the waits Npgsql
+    /// lets it end (pool slot, TCP connect). A server that never answers the handshake ends at the connection string's Timeout
+    /// (see <see cref="RetentionCleanupAllowance"/>).</para>
     /// </summary>
     internal static async Task ReopenPassConnectionAsync(
         NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken, TimeSpan? reopenTimeout = null)
@@ -967,23 +938,22 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #4299: the Periodic pass's trigger for the three raw jobs' own purge, reached only from
-    /// <see cref="ReevaluateRetentionPoliciesAsync"/> on the same connection right after
+    /// <see cref="ReevaluateRetentionPoliciesAsync"/> right after
     /// <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync(NpgsqlConnection, ILogger, TimescaleSupport.RetentionSweepPass, CancellationToken)"/>.
-    /// For each raw relation the purge runs only when all of these hold in the same pass:
+    /// A raw relation's purge runs only when all of these hold in the same pass:
     /// <list type="bullet">
-    /// <item>a FRESH Covered verdict from <see cref="TimescaleSupport.MeasureRawTierCoverageAsync"/>, not <c>config-&gt;&gt;'darling_armed'</c>:
-    /// that flag is deliberately left as it was on anything other than Covered (#1877), so an Unknown probe leaves a prior pass's
-    /// <c>true</c> and the purge would drop chunks on a state this pass could not confirm. Short and Unknown both stop it;</item>
+    /// <item>a FRESH Covered verdict from <see cref="TimescaleSupport.MeasureRawTierCoverageAsync"/>, not
+    /// <c>config-&gt;&gt;'darling_armed'</c>, which is left as it was on anything but Covered (#1877), so an Unknown probe
+    /// would drop chunks on an unconfirmed state. Short and Unknown both stop it;</item>
     /// <item>a repair finished under the CURRENT <c>pg_postmaster_start_time()</c> (<see cref="TimescaleSupport.RawRepairEpochMatchesSql"/>);</item>
-    /// <item>no hole in the range the purge is about to drop (<see cref="TimescaleSupport.HoleFreeThroughAsync"/> over every
-    /// aggregate sourced from this raw relation, from the oldest raw chunk's <c>range_start</c> to <c>now() - drop_after</c>, except
-    /// that a rollup the same measure judged within its own armed retention is scanned from that horizon, #7961,
+    /// <item>no hole in the range about to drop (<see cref="TimescaleSupport.HoleFreeThroughAsync"/> over every aggregate
+    /// sourced from this raw relation, from the oldest raw chunk's <c>range_start</c> to <c>now() - drop_after</c>, but a
+    /// rollup judged within its own armed retention is scanned from that horizon, #7961,
     /// <see cref="TimescaleSupport.RawPurgeHoleScanFrom"/>). A successor <see cref="TimescaleSupport.ResolveMaterializationAsync"/>
-    /// cannot resolve is NOT treated as hole-free: this records <c>gate_unknown</c> and blocks the purge, fail-closed like an
-    /// Unknown coverage verdict.</item>
+    /// cannot resolve is NOT hole-free: this records <c>gate_unknown</c> and blocks the purge, fail-closed.</item>
     /// </list>
     /// All hold: <see cref="TimescaleSupport.RunRetentionPurgeJobAsync"/>. One INFORMATION line per raw job names the failed gate.
-    /// <para>Deferred ranges are passed empty: a deferred range is still a hole, so the fresh hole scan finds it.</para>
+    /// Deferred ranges are passed empty, since a deferred range is still a hole the fresh scan finds.
     /// </summary>
     private Task TriggerRawPurgeAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
         => TriggerRawPurgeCoreAsync(connection, _logger, cancellationToken);
@@ -1181,27 +1151,23 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
-    /// The #3817 hourly store-object convergence (fleet-level, on the store-maintenance tick, last in the
-    /// <see cref="_timescaleAvailable"/> gate): runs the WHOLE <see cref="s_storeObjectConvergence"/> list in order, each step
-    /// failure-isolated, and writes the one summary line.
-    /// <para>Every step used to run once at service start. Per-item isolation makes one failure invisible and permanent: one
-    /// missing continuous aggregate is one rollup family gone, one missing baseline relation is one anomaly family returning an
-    /// empty baseline (the provider swallows the 42P01), an un-applied tuning pass puts every composer query back on un-indexed
-    /// scans.</para>
-    /// <para>One connection, budget and catch here, where the start path uses three: its try blocks carry distinct meanings (the
-    /// TimescaleDB latch, the ungated baseline block, un-tuned queries), while this pass has one outcome. The steps' own per-item
-    /// isolation still keeps one failed aggregate from costing the others.</para>
-    /// <para>Cheap on a converged store: each step is a catalog read plus DDL only where something is missing (<c>if_not_exists</c>,
-    /// <c>IF NOT EXISTS</c>, probe-then-create, differ-only <c>alter_job</c>). Two statements are unconditional, the
-    /// <c>ALTER TABLE ... SET (timescaledb.compress ...)</c> inside <see cref="TimescaleSupport.ApplyCompressionPolicyAsync"/> and
-    /// its <c>collection_log</c> twin, both metadata-only once the reloption exists. The summary line carries the elapsed.</para>
+    /// The #3817 hourly store-object convergence (on the store-maintenance tick, last in the <see cref="_timescaleAvailable"/>
+    /// gate): runs the WHOLE <see cref="s_storeObjectConvergence"/> list in order, each step failure-isolated, and writes the
+    /// one summary line.
+    /// <para>Per-item isolation makes one failure invisible and permanent (a missing continuous aggregate is a rollup family
+    /// gone, a missing baseline relation an empty baseline, an un-applied tuning pass un-indexed scans), hence the hourly rerun.</para>
+    /// <para>One connection, budget and catch here where the start path uses three, whose try blocks carry distinct meanings.
+    /// The steps' per-item isolation still keeps one failed aggregate from costing the others.</para>
+    /// <para>Cheap on a converged store: each step is a catalog read plus DDL only where something is missing. Two statements
+    /// are unconditional, the <c>ALTER TABLE ... SET (timescaledb.compress ...)</c> inside
+    /// <see cref="TimescaleSupport.ApplyCompressionPolicyAsync"/> and its <c>collection_log</c> twin, both metadata-only once
+    /// the reloption exists.</para>
     /// <para>The phase grid does not move: <see cref="TimescaleSupport.RefreshPhaseMinutesFor(string)"/> and
     /// <see cref="TimescaleSupport.TryCompressionPhaseMinutesFor"/> are pure functions of the object name. Two clock-relative
-    /// <c>initial_start</c> expressions (the raw compression policy and the aggregate compression band) take their first run from
-    /// the pass's clock for a policy the store did not have, the same drift a restart produces, with the same MINUTE slot.</para>
-    /// <para>Failure outcomes follow #3812: shutdown quiet, the budget its own WARNING, anything else a WARNING naming the message,
-    /// no rethrow. A cut pass leaves unreached steps as they were, and they are idempotent. Not counted by #3013's
-    /// swallowed-read counter: this is a maintenance action.</para>
+    /// <c>initial_start</c> expressions take their first run from the pass's clock for a policy the store did not have, the
+    /// same drift a restart produces, in the same MINUTE slot.</para>
+    /// <para>Failures follow #3812: shutdown quiet, the budget its own WARNING, anything else a WARNING, no rethrow. A cut pass
+    /// leaves unreached steps, which are idempotent. Not counted by #3013's swallowed-read counter.</para>
     /// </summary>
     private async Task ConvergeStoreObjectsAsync(CancellationToken cancellationToken, bool timescaleAvailable = true)
     {
@@ -1311,9 +1277,8 @@ AND   j.hypertable_name = '{relation}'", connection))
     /// <summary>
     /// One SEGMENT of <see cref="s_storeObjectConvergence"/> on the start path (#3817): the steps tagged
     /// <paramref name="stage"/>, in order, on the connection that segment's try block owns. The hourly pass walks the list whole.
-    /// <para>No catch of its own: each call site's try decides what a failure there degrades to (the TimescaleDB latch, the
-    /// baseline gap, un-tuned queries). A fourth catch would turn a TimescaleDB-block fault into a skipped segment and leave
-    /// <c>_timescaleAvailable</c> true.</para>
+    /// <para>No catch of its own: each call site's try decides what a failure degrades to. A fourth catch would turn a
+    /// TimescaleDB-block fault into a skipped segment and leave <c>_timescaleAvailable</c> true.</para>
     /// </summary>
     private async Task RunStoreObjectConvergenceSegmentAsync(
         NpgsqlConnection connection,
@@ -1334,21 +1299,17 @@ AND   j.hypertable_name = '{relation}'", connection))
 
     /// <summary>
     /// One convergence step, failure-isolated, its outcome recorded in <paramref name="tally"/> (#3817, the #1775 shape). The
-    /// one place a step's result is judged, so the start path and the hourly pass agree on changed or failed.
-    /// <para>A step that THROWS writes its own WARNING and counts as failed, on top of the step's per-item warnings: those name
-    /// one item, this names the step that did not complete (a throw out of
-    /// <see cref="TimescaleSupport.EnsureContinuousAggregatesAsync"/> is all twenty). Cancellation is rethrown so the budget and
-    /// shutdown reach the pass's own catches.</para>
-    /// <para>#5444: after EVERY step, thrown or returned, a connection that is no longer Open is reopened through
-    /// <see cref="TimescaleSupport.ReopenBrokenConnectionAsync"/> (#5439), with one warning naming the step. Npgsql closes the
-    /// connection on an ERROR in SQLSTATE class XX, 58 or 53, and steps isolate their own statements, so a
-    /// <c>DROP MATERIALIZED VIEW ... CASCADE</c> that breaks it inside
+    /// one place a step's result is judged, so the start path and the hourly pass agree.
+    /// <para>A step that THROWS writes its own WARNING and counts as failed (a throw out of
+    /// <see cref="TimescaleSupport.EnsureContinuousAggregatesAsync"/> is all twenty). Cancellation is rethrown so the budget
+    /// and shutdown reach the pass's catches.</para>
+    /// <para>#5444: after EVERY step, thrown or returned, a connection that is not Open is reopened through
+    /// <see cref="TimescaleSupport.ReopenBrokenConnectionAsync"/> (#5439) with one warning naming the step. Npgsql closes the
+    /// connection on an ERROR in SQLSTATE class XX, 58 or 53, and a <c>DROP MATERIALIZED VIEW ... CASCADE</c> inside
     /// <see cref="TimescaleSupport.DropStaleContinuousAggregatesAsync"/> returns normally with it closed. A failed reopen is
-    /// logged and never thrown. Cancellation skips the check.</para>
-    /// <para><see cref="StoreObjectChangeSignal"/> keeps the changed count honest: only the six steps whose return value IS a
-    /// change count contribute, the rest count as steps that ran.</para>
-    /// <para>Static and internal, taking its logger: <c>StoreObjectConvergenceStepBehaviourTests</c> drives it with a fake step
-    /// across two passes to prove a step that throws is retried on the next.</para>
+    /// logged, and cancellation skips the check.</para>
+    /// <para><see cref="StoreObjectChangeSignal"/>: only steps whose return value IS a change count add to the changed count.</para>
+    /// <para>Static and internal so <c>StoreObjectConvergenceStepBehaviourTests</c> can drive it with a fake step across two passes.</para>
     /// </summary>
     internal static async Task RunStoreObjectConvergenceStepAsync(
         NpgsqlConnection connection,
@@ -1394,11 +1355,9 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
-    /// The ONE line a convergence pass writes on both cadences, whatever it found (#3817, #3756). The
-    /// <paramref name="startup"/> switch picks between two literal templates, as
-    /// <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync"/>'s pass switch does. A pass that changed nothing still writes
-    /// it, since a check whose negative outcome looks like non-execution has not reported. The changed list names the steps
-    /// rather than counting them.
+    /// The ONE line a convergence pass writes on both cadences, whatever it found (#3817, #3756). <paramref name="startup"/>
+    /// picks between two literal templates, as the pass switch of <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync"/>.
+    /// A pass that changed nothing still writes it, since a negative outcome that looks like non-execution has not reported.
     /// </summary>
     private void LogStoreObjectConvergence(StoreObjectConvergenceTally tally, long elapsedMs, bool startup)
     {
@@ -1420,10 +1379,9 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
-    /// The #4823 once-a-minute checkpointer sample: one read of the store's cumulative checkpoint sync time, handed to
+    /// The #4823 once-a-minute checkpointer sample: one read of the store's cumulative checkpoint sync time for
     /// <see cref="CheckpointSyncSampler"/>, which differences consecutive reads (#9549). Awaited on the main loop under one
-    /// short budget, connection wait included. A failure is a Debug line and a skipped minute: the sampler keeps its baseline,
-    /// and the next read can only lengthen the difference. Never throws except for the service stopping.
+    /// short budget. A failure is a Debug line and a skipped minute, and the sampler keeps its baseline.
     /// </summary>
     private async Task SampleCheckpointSyncAsync(CancellationToken cancellationToken)
     {
@@ -1450,9 +1408,9 @@ AND   j.hypertable_name = '{relation}'", connection))
     /// The #9437 once-a-minute store connection sample, on the checkpointer sample's minute: client backends by role,
     /// application, state and wait type, and the slots left against <c>max_connections</c>
     /// (<see cref="StoreConnectionSamples.CaptureAsync"/>). Awaited on the main loop under its own short budget. A failure is a
-    /// Debug line and a skipped minute. Never throws except for the service stopping.
-    /// <para>The host load is the managed store's available memory (<see cref="ReadStoreHostLoad"/>) only. A bring-your-own or
-    /// compose store passes null, and CPU percent and disk queue are read for no store. Unread columns stay NULL.</para>
+    /// Debug line and a skipped minute.
+    /// <para>The host load is only the managed store's available memory (<see cref="ReadStoreHostLoad"/>). A bring-your-own or
+    /// compose store passes null, and unread columns stay NULL.</para>
     /// </summary>
     private async Task SampleStoreConnectionsAsync(bool managedStore, CancellationToken cancellationToken)
     {
@@ -1473,9 +1431,8 @@ AND   j.hypertable_name = '{relation}'", connection))
 
     /// <summary>
     /// The #9427 once-a-minute capture of the store's settings: each change against the last capture is a row (old and new
-    /// value, source, reload time), and the first capture writes only the baseline. Awaited on the main loop under one short
-    /// budget. A failure is a Debug line and a skipped minute. A capture with changes logs only how many changed, never a name
-    /// or value, since a setting can hold a credential. Never throws except for the service stopping.
+    /// value, source, reload time), and the first capture writes only the baseline. A failure is a Debug line and a skipped
+    /// minute. Only the count of changes is logged, never a name or value, since a setting can hold a credential.
     /// </summary>
     private async Task CaptureStoreSettingChangesAsync(CancellationToken cancellationToken)
     {
@@ -1503,9 +1460,9 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
-    /// What the store's host offers the connection sample (#9437). A managed store runs on the service's own Windows machine,
-    /// which <see cref="DarlingStoreHostProfile"/> describes, so its remaining memory is that host's. Any other store, or a
-    /// failed read, gives null, never a made-up figure. CPU percent and disk queue stay null: the service has no reader for them.
+    /// What the store's host offers the connection sample (#9437). A managed store runs on the service's own Windows machine
+    /// (<see cref="DarlingStoreHostProfile"/>), so its remaining memory is that host's. Any other store, or a failed read,
+    /// gives null. CPU percent and disk queue stay null: the service has no reader for them.
     /// </summary>
     internal static StoreHostLoad? ReadStoreHostLoad(bool managedStore)
     {
@@ -1520,10 +1477,9 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
-    /// The #9439 once-a-minute read of the store's client sessions into <see cref="StoreLockWaits.Shared"/>, so the hourly store
-    /// log sweep can name the roles and applications of a lock wait's blocker even after it ended. Its own budget and
-    /// connection. A failed read keeps the old map and logs one warning when it starts failing, then Debug. Never throws except
-    /// for the service stopping.
+    /// The #9439 once-a-minute read of the store's client sessions into <see cref="StoreLockWaits.Shared"/>, so the hourly
+    /// store log sweep can name the roles and applications of a lock wait's blocker after it ended. A failed read keeps the old
+    /// map and warns once when it starts failing, then Debug.
     /// </summary>
     private async Task RefreshStoreSessionMapAsync(CancellationToken cancellationToken)
     {
@@ -1553,16 +1509,15 @@ AND   j.hypertable_name = '{relation}'", connection))
         }
     }
 
-    /// <summary>
-    /// The cause sentence of the store-log capture's warning (#9333). A 58P01 (UndefinedFile) means the log folder is absent, a
-    /// store that keeps no log files, not a missing privilege. A 42501 (InsufficientPrivilege) keeps the privilege text, except
-    /// the one PostgreSQL raises for a relative log_directory that leads out of the data directory, which no grant short of
-    /// pg_read_server_files reads. Any other fault keeps the privilege text.
-    /// </summary>
     /// <summary>The words PostgreSQL's file read refuses a relative path outside the data directory with (genfile.c), for a role
     /// without pg_read_server_files.</summary>
     internal const string RelativePathOutsideDataDirectoryRefusal = "path must be in or below the data directory";
 
+    /// <summary>
+    /// The cause sentence of the store-log capture's warning (#9333). A 58P01 means the log folder is absent, not a missing
+    /// privilege. A 42501 keeps the privilege text, except the relative log_directory that leads out of the data directory,
+    /// which no grant short of pg_read_server_files reads. Any other fault keeps the privilege text.
+    /// </summary>
     internal static string StoreLogCaptureFailureCause(Exception ex)
     {
         if (ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedFile })
@@ -1582,10 +1537,10 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
-    /// The read-latency flush, with its own catch so a failed flush costs only this window's histogram rows (#4442). Shared by
-    /// the hourly tick and the stop-time flush (#7153). A cancellation the caller's budget caused passes through. The stop-time
-    /// flush passes <paramref name="stopNotice"/> (#9794): a store going down with the service gets the unwritten samples added
-    /// to it instead of the Warning.
+    /// The read-latency flush, with its own catch so a failure costs only this window's histogram rows (#4442). Shared by the
+    /// hourly tick and the stop-time flush (#7153). A cancellation from the caller's budget passes through. The stop-time flush
+    /// passes <paramref name="stopNotice"/> (#9794): a store going down with the service gets the unwritten samples added to
+    /// it instead of the Warning.
     /// </summary>
     private static async Task FlushReadLatencyAsync(
         ReadLatencyAccumulator readLatency, NpgsqlConnection connection, ILogger logger, CancellationToken budget, StoreStopNotice? stopNotice = null)
@@ -1617,13 +1572,12 @@ AND   j.hypertable_name = '{relation}'", connection))
 
     /// <summary>
     /// #7153: flushes the collector-cost and read-latency samples recorded since the last hourly tick, once, at stop, on a new
-    /// store connection. Does nothing when neither accumulator holds a sample. Each failure logs one Warning, and the stop
-    /// continues. The budget wording is used only when the budget ran out. The service's own token is already cancelled here, so
-    /// the budget runs on its own source.
-    /// A second flush inside an hour adds rows: every flush stamps its own microsecond metric_time, and the readers sum them.
+    /// store connection. Does nothing when neither accumulator holds a sample. Each failure logs one Warning and the stop
+    /// continues. The service's token is already cancelled here, so the budget runs on its own source. A second flush inside
+    /// an hour adds rows: each flush stamps its own microsecond metric_time and the readers sum them.
     /// <para>#9794: with <paramref name="stopNotice"/>, a store going down with the service
     /// (<see cref="StoreStopNotice.IsStoreUnavailable"/>) is not a flush failure. The samples not taken are added to the notice,
-    /// which the worker reports as one Information line for the whole stop, with no Warning. The flush is tried once.</para>
+    /// reported as one Information line for the whole stop. The flush is tried once.</para>
     /// </summary>
     internal static async Task FlushSamplesOnStopAsync(
         NpgsqlDataSource postgres, CollectorCostAccumulator collectorCost, ReadLatencyAccumulator readLatency,
@@ -1702,12 +1656,12 @@ AND   j.hypertable_name = '{relation}'", connection))
     }
 
     /// <summary>
-    /// The #2068 store self-metrics sweep (fleet-level, hourly): one <see cref="StoreSelfMetrics"/> run of per-hypertable
-    /// size/compression rows (Timescale only, gated on <see cref="_timescaleAvailable"/> INSIDE the sweep so plain-PG stores
-    /// still record the dimension and whole-store rows), payload-dimension rows, the whole-store row, and the series' own bounded
-    /// retention DELETE. A store hiccup logs and skips this tick, leaving a one-hour gap.
+    /// The #2068 store self-metrics sweep (hourly): one <see cref="StoreSelfMetrics"/> run of per-hypertable size/compression
+    /// rows (Timescale only, gated on <see cref="_timescaleAvailable"/> INSIDE the sweep so plain-PG stores still record the
+    /// dimension and whole-store rows), payload-dimension rows, the whole-store row, and the series' bounded retention DELETE.
+    /// A store hiccup logs and skips this tick.
     /// <para>The #3021 <see cref="StoreLogSweep"/>, the #2674 collector-cost flush and the #5097
-    /// <see cref="StoreStatementHistory"/> snapshot ride the same tick, connection and one
+    /// <see cref="StoreStatementHistory"/> snapshot share the tick, connection and one
     /// <see cref="StoreSelfMetrics.SweepTimeoutSeconds"/> linked budget.</para>
     /// </summary>
     private async Task SweepStoreSelfMetricsAsync(CheckpointSyncMax? checkpointLongestSync, CancellationToken cancellationToken)
@@ -2127,7 +2081,7 @@ AND   j.hypertable_name = '{relation}'", connection))
     /// #11247: the <c>collection_log_daily</c> step of <see cref="SweepStoreSelfMetricsAsync"/>, in its own slice
     /// (<paramref name="slice"/>) of the sweep budget (<paramref name="budgetToken"/>) so the hourly step before it never sees
     /// its failure. Each missing day is its own autocommit statement, so a slice that runs out keeps the days stored and the next
-    /// pass stores the rest. A slice that runs out or a store error is logged and the sweep goes on. The sweep's own budget or
+    /// pass stores the rest. A slice timeout or store error is logged and the sweep goes on, but the sweep's own budget or
     /// shutdown is not swallowed. The step's row counts rows stored (<c>Built</c>) and trimmed (<c>Removed</c>).
     /// </summary>
     internal static async Task RunCollectionLogDailyStepAsync(
