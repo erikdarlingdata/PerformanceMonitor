@@ -4386,6 +4386,8 @@ END $$;";
         new Migration(PgAzureResourceId.Version, "pg-azure-resource-id", PgAzureResourceId.MigrationSql),
         /* V391 (#12276): collect.pg_blocking_edges gains the lock the blocked backend waits for, four nullable columns with no default and no backfill, a catalog change only. V391 is a reserved number. An older build never names the columns, so a rollback reads nothing differently, and the rows it stores leave them NULL, which the blocking tree read shows as not captured. */
         new Migration(PgBlockingEdgeLocks.Version, "pg-blocking-edge-locks", PgBlockingEdgeLocks.MigrationSql),
+        /* V393 (#12361): collect.pg_plan_capture.plan_source, auto_explain or generic, one NOT NULL column with a constant default and a CHECK, no backfill. An older build never names the column, so a rollback keeps working but shows a generic row as if auto_explain captured it. */
+        new Migration(PgPlanCaptureSource.Version, "pg-plan-capture-source", PgPlanCaptureSource.MigrationSql),
     };
 
     /// <summary>

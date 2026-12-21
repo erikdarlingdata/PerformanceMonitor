@@ -1302,6 +1302,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V391 (#12276): the lock the blocked backend waits for on the blocking edges, no probe sentinel (a rung after V385 adds none). The rewind drops the four columns, so a re-run of V391 adds them again, empty.
         new(391, null,
             @"ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_lock_type, DROP COLUMN IF EXISTS blocked_lock_mode, DROP COLUMN IF EXISTS blocked_lock_relation_oid, DROP COLUMN IF EXISTS blocked_lock_relation_name;"),
+        // V393 (#12361): where a stored plan came from, no probe sentinel (a rung after V385 adds none). The rewind drops the column, so a re-run of V393 adds it again with every row auto_explain.
+        new(393, null,
+            @"ALTER TABLE IF EXISTS collect.pg_plan_capture DROP COLUMN IF EXISTS plan_source;"),
     ];
 
     /// <summary>
