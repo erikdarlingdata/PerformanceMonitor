@@ -26,13 +26,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>save_perfcast_projection</c> (#10531): computes one server's CPU projection as of now through the same path as
-/// <c>get_headroom_projection</c> (<see cref="DarlingMcpHeadroomTools.ComputeProjectionAsync"/>) and saves it with
-/// <see cref="PerfCastSavedProjectionStore.SaveAsync"/>, the header and every row in one transaction: its inputs, every projected hour of
-/// <see cref="CpuP95Metric"/> and <see cref="CpuMeanMetric"/>, the headroom per limit, and per hour of week the top consumers measured over
-/// the lookback (<see cref="PerfCastConsumerReader"/>). A projection at 1x carries the decision the checks read (<see cref="DecisionOf"/>).
-/// It is a write: served only with <c>mcp.allowWrites</c>, on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, and saved_by is the
-/// caller's token identity (<see cref="DarlingMcpServerActionTools.ActorOf"/>), never an argument.
+/// <c>save_perfcast_projection</c> (#10531): computes one server's CPU projection as of now through the path
+/// <c>get_headroom_projection</c> uses (<see cref="DarlingMcpHeadroomTools.ComputeProjectionAsync"/>) and saves it with
+/// <see cref="PerfCastSavedProjectionStore.SaveAsync"/>, header and rows in one transaction. A projection at 1x carries the
+/// decision the checks read (<see cref="DecisionOf"/>). It is a write: served only with <c>mcp.allowWrites</c>, on
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, and saved_by is the token identity
+/// (<see cref="DarlingMcpServerActionTools.ActorOf"/>), never an argument.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPerfCastSaveTools
@@ -219,11 +218,10 @@ public sealed class DarlingMcpPerfCastSaveTools
     /// <summary>The decision a projection at 1x carries, in the shape the checks read.</summary>
     internal sealed record PerfCastDecision(string Metric, double Limit, bool Crosses, DateTime ByUtc, string? Weekday, string Sentence);
 
-    /// <summary>The decision of a projection at 1x: it crosses exactly when the CPU headroom state is reached_at_today, by its first hour over
-    /// the limit, on that hour's UTC weekday, as "crosses 80% CPU on Tuesdays by 12-20 UTC". Otherwise it does not cross by
-    /// <paramref name="lookaheadEnd"/>, as "does not cross 80% CPU by 01-03 UTC". The sentence says UTC because the weekday and date are UTC's,
-    /// which can differ from the server's own clock. A what-if (the queries multiplier applied is not 1, so the
-    /// projection is not of today's workload) gets none: null, and it is never scored against what happened.</summary>
+    /// <summary>The decision of a projection at 1x: it crosses when the CPU headroom state is reached_at_today, by its first hour over
+    /// the limit on that hour's UTC weekday, as "crosses 80% CPU on Tuesdays by 12-20 UTC". Otherwise "does not cross 80% CPU by
+    /// 01-03 UTC" at <paramref name="lookaheadEnd"/>. The weekday and date are UTC's, which can differ from the server's clock. A
+    /// what-if (queries multiplier not 1) gets null and is never scored against what happened.</summary>
     internal static PerfCastDecision? DecisionOf(PerfCastSummary summary, double queriesMultiplierApplied, DateTime lookaheadEnd)
     {
         ArgumentNullException.ThrowIfNull(summary);

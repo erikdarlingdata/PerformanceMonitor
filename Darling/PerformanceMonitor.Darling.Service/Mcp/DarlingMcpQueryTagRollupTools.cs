@@ -27,11 +27,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_resource_use_by_tag</c> (#5983, wave 2 of #5971): who is using what, rolled up by query tag. A STORED read over the
-/// materialised tag map (<c>config.query_tag_map</c>): no SQL Server section evaluates a rule at read time (the PostgreSQL section does, over the stored session samples, #12363). One section per source (plan cache,
-/// Query Store, procedures, blocked-process reports, DMV blocking snapshots, deadlocks); the sections are never added together,
-/// because the plan cache and Query Store count the same executions and procedures overlap both. Untagged work is its own row in
-/// each section, and within a section the tag rows' own figures plus <c>untagged</c> add up to <c>total</c>. The SQL is
+/// <c>get_resource_use_by_tag</c> (#5983): who is using what, rolled up by query tag, as a stored read over <c>config.query_tag_map</c>. No SQL Server
+/// section evaluates a rule at read time. The PostgreSQL section does, over stored session samples (#12363). One section per source (plan cache,
+/// Query Store, procedures, blocked-process reports, DMV blocking snapshots, deadlocks), never added together because the plan cache and Query Store
+/// count the same executions. Untagged work is its own row, and the tag rows plus <c>untagged</c> add up to <c>total</c>. The SQL is
 /// <see cref="QueryTagRollupSql"/>, shared with the viewer (#5988).
 /// </summary>
 [McpServerToolType]
@@ -452,10 +451,8 @@ public sealed class DarlingMcpQueryTagRollupTools
     }
 
     /// <summary>
-    /// #7010: one window-floor notice for the whole answer, the LATEST of the six section floors (a roll-up is only as complete as its
-    /// least-covered section, and a section's floor is where its own relation's coverage starts). One fleet-form probe per section relation
-    /// (six a call, run one after the other), scoped to the server when one is named, never one per relation per server. A relation the
-    /// window holds nothing in answers null and gives way to the others.
+    /// #7010: one window-floor notice for the whole answer, the latest of the six section floors, since a roll-up is only as complete as its least-covered
+    /// section. One fleet-form probe per section relation, scoped to the server when one is named. A relation with nothing in the window gives way to the others.
     /// </summary>
     private static Task<McpWindowNotice> ReadWindowNoticeAsync(
         NpgsqlDataSource postgres, string? serverName, DateTime windowStart, DateTime windowEnd, bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken)
@@ -481,9 +478,8 @@ public sealed class DarlingMcpQueryTagRollupTools
     }
 
     /// <summary>
-    /// #8083: the answer on a store that defines no query tag: <c>empty</c> with <see cref="QueryTagUsageLabels.NoTagsMessage"/>, the scope and
-    /// the resolved window, and the window notice (<c>effective_start</c>, <c>window_truncated</c>, <c>truncation_note</c>) as the tool's other
-    /// empty answers carry it, so the #6984 window contract holds. No section is read, so there is no <c>sections</c> list.
+    /// #8083: the answer on a store that defines no query tag: <c>empty</c> with <see cref="QueryTagUsageLabels.NoTagsMessage"/>, the scope, the
+    /// window and the window notice (#6984). No section is read, so there is no <c>sections</c> list.
     /// </summary>
     private static async Task<string> NoTagsAnswerAsync(
         NpgsqlDataSource postgres, bool fleet, List<RegisteredServer> scope, Dictionary<int, string> names, int hoursBack,
@@ -556,9 +552,9 @@ public sealed class DarlingMcpQueryTagRollupTools
     }
 
     /// <summary>
-    /// #12363: the PostgreSQL arm. Load per tag is the stored active-session samples of the window (start, end], counted per tag by the
-    /// rules whose field has a PostgreSQL meaning. It is sampled sessions, never CPU time, and the table stores a session only past the
-    /// collector's floors, so it is a lower bound. Sessions no rule tags are the untagged row.
+    /// #12363: the PostgreSQL arm. Load per tag is the stored active-session samples of the window (start, end], counted by the rules whose field has a
+    /// PostgreSQL meaning. It is sampled sessions, never CPU time, and the table stores a session only past the collector's floors, so it is a lower bound.
+    /// Sessions no rule tags are the untagged row.
     /// </summary>
     private static async Task<(Dictionary<string, object?> Block, List<QueryTagRollupFact>? Facts)> BuildPgSessionSectionAsync(
         NpgsqlDataSource postgres, bool fleet, List<RegisteredServer> pgScope, Dictionary<int, string> names, IReadOnlyList<QueryTagNode> tags,

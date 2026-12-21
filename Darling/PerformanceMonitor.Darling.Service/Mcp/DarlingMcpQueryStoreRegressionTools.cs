@@ -25,25 +25,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// get_query_store_regressions (#2484) - the viewer's Queries &gt; Query Store Regressions tab, which was the
-/// only tab in the per-server page entirely unreachable from a browser or an agent rather than merely
-/// reduced.
-///
-/// <para>Every other Query Store read answers "what is expensive". This answers "what got WORSE", which is
-/// a different question and not derivable from the first: the most expensive query on a server is usually
-/// the one that has always been the most expensive, and the one that changed last Tuesday can sit well
-/// down the list. A STORED read over <see cref="DarlingQueryStoreRegressionReader"/>, no live
-/// monitored-server hit.</para>
+/// get_query_store_regressions (#2484): the viewer's Queries &gt; Query Store Regressions tab. Every other Query Store read answers "what is
+/// expensive", this one "what got worse", which the first cannot show. A stored read over <see cref="DarlingQueryStoreRegressionReader"/>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryStoreRegressionTools
 {
     /// <summary>
-    /// #4198: query_text is this tool's own wide field - up to 50 rows of numeric columns plus a full,
-    /// unbounded Query Store text each measured 211 KB at default arguments on a busy production store, the
-    /// worst of every #4198 offender (<see cref="McpResponseBudget"/>'s own doc comment). Previewed to this
-    /// length per row at default (<c>full_text: true</c> opts back in), the same preview-plus-opt-in shape
-    /// <c>get_store_query_stats</c> uses for its own <c>full_text</c>.
+    /// #4198: query_text is this tool's widest field: 50 rows with full Query Store text measured 211 KB at default arguments, the worst #4198
+    /// offender (<see cref="McpResponseBudget"/>). Previewed to this length per row, with <c>full_text: true</c> to opt back in.
     /// </summary>
     private const int QueryTextPreviewLength = 240;
 
@@ -69,11 +59,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         : $"{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} intervals are counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so their figures can include runs after as_of.";
 
     /// <summary>
-    /// #5245: the get_query_store_regressions read over a LIST of databases. The MCP tool passes
-    /// <see cref="DatabaseFilter.One"/> of its one <c>database_name</c>; a later lane wires the parameter to a list. Every
-    /// one-name consumer is list-aware: the echoed <c>database_name</c> field (<see cref="DatabaseFilter.Describe"/>: the
-    /// name for one database, "the chosen databases" for two or more, null for all) and the three filtered empty answers
-    /// (<c>EmptyAsync</c>). For one name all of them read exactly as they did.
+    /// #5245: the get_query_store_regressions read over a list of databases. The echoed <c>database_name</c> (<see cref="DatabaseFilter.Describe"/>)
+    /// and the three filtered empty answers (<c>EmptyAsync</c>) are list-aware.
     /// </summary>
     internal static async Task<string> GetQueryStoreRegressions(
         NpgsqlDataSource postgres,
@@ -240,20 +227,16 @@ public sealed class DarlingMcpQueryStoreRegressionTools
 
 
     /// <summary>
-    /// #4198: the reader's ms/percent/read figures come straight off <c>AVG()</c> over microsecond
-    /// integers, so most rows serialize with a long, meaningless decimal tail (a double's round-trip
-    /// representation, not a display one) - real weight across ten numeric fields on up to 30 rows. Rounded
-    /// to 2 decimal places here, at the JSON edge only; the reader's SQL and the viewer's own read are
-    /// untouched, and every existing pin uses whole-number fixtures that round trip unchanged.
+    /// #4198: the reader's figures come off <c>AVG()</c> over microsecond integers and serialize with a long decimal tail, so they are rounded
+    /// to 2 places at the JSON edge only.
     /// </summary>
     private static double Round(double value) => Math.Round(value, 2);
 
     /// <summary>
-    /// The window-floor notice of a table read that reached below raw's floor (#6750). No raw probe: the read compared each arm from
-    /// where its own table proved complete history (<see cref="DarlingQueryStoreRegressionReader.RegressionSpans"/>), so
-    /// <c>effective_start</c> is the later of the two starts, the instant from which every arm is complete (as
-    /// get_blocking_stats does with <see cref="DarlingMcpWindowNotice.Later"/>). <c>window_truncated</c> uses the shared ninety-minute
-    /// slack. The note names each start in <c>effective_start</c>'s own text (#4966) and the table that served it.
+    /// The window-floor notice of a table read that reached below raw's floor (#6750). No raw probe: each arm was compared from where its own table
+    /// proved complete history (<see cref="DarlingQueryStoreRegressionReader.RegressionSpans"/>), so <c>effective_start</c> is the later of the two
+    /// (<see cref="DarlingMcpWindowNotice.Later"/>). <c>window_truncated</c> uses the shared ninety-minute slack. The note names each start (#4966)
+    /// and the table that served it.
     /// </summary>
     internal static McpWindowNotice TableNotice(DarlingQueryStoreRegressionReader.RegressionSpans spans, DateTime baselineStart, DateTime baselineEnd)
     {
@@ -340,10 +323,9 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     }
 
     /// <summary>
-    /// #10842: the compiled parameter values of a group's recent plan (<see cref="PlanInputComparison.CompiledValues"/>, the reader every
-    /// plan compare uses), as parameter name to the <c>ParameterCompiledValue</c> text exactly as the plan writes it, with the plan's id.
-    /// Null for a plan that is not stored or was withheld by the statement filter, one with no parameter list, and one that gives a
-    /// parameter two values. A procedure's local variable is not in a plan's <c>ParameterList</c>, so it has no entry.
+    /// #10842: the compiled parameter values of a group's recent plan (<see cref="PlanInputComparison.CompiledValues"/>) as parameter name to
+    /// <c>ParameterCompiledValue</c> text, with the plan's id. Null for a plan that is not stored, was withheld by the statement filter, has no
+    /// parameter list, or gives one parameter two values. A procedure's local variable is not in <c>ParameterList</c>, so it has no entry.
     /// </summary>
     internal static (Dictionary<string, string?> Values, long PlanId)? CompiledParameters(RecentQueryStorePlan plan)
     {
@@ -398,11 +380,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     }
 
     /// <summary>
-    /// Which of a row's two regression percents are undefined, and why (#3541 A12, contract rule 5). Each
-    /// percent divides through <c>NULLIF(baseline, 0)</c>, so a NULL means the baseline side was 0 — there is
-    /// no denominator, not no change — and the caller is pointed at the absolute pair it can still compare.
-    /// Null when every percent is defined, so the common row carries no noise. Lite's twin builds the same
-    /// sentences.
+    /// Which of a row's two regression percents are undefined, and why (#3541). Each divides through <c>NULLIF(baseline, 0)</c>, so a NULL means
+    /// no denominator, not no change. Null when every percent is defined. Lite's twin builds the same sentences.
     /// </summary>
     private static List<string>? UndefinedPercentNotes(DarlingQueryStoreRegressionReader.RegressionRow r)
     {
@@ -426,15 +405,10 @@ public sealed class DarlingMcpQueryStoreRegressionTools
     }
 
     /// <summary>
-    /// What zero regressions actually means, which is four different things.
-    /// <para>Only ONE of them is good news, and the other three all look identical to it in a bare empty
-    /// array. The dangerous one is a server whose entire collected history sits INSIDE the requested
-    /// window: it has no BEFORE, so it can never show a regression however badly it regressed, and
-    /// answering "no regressions" there is a confident wrong answer rather than a missing one. One probe,
-    /// two booleans, run only on this path.</para>
-    /// <para>#5015: with a <c>database_name</c> filter, the server passing those questions is not enough. The same two
-    /// questions are then asked of the filtered database alone, so a database with only one side collected gets the
-    /// matching no-baseline or missing-window answer, naming it, and only a database with both sides is the all-clear.</para>
+    /// What zero regressions means, which is four different things and only one is good news. The dangerous one is a server whose whole
+    /// collected history sits inside the requested window: it has no baseline, so "no regressions" would be a confident wrong answer.
+    /// <para>#5015: with a <c>database_name</c> filter the same questions are asked of the filtered database alone, so only a database with both
+    /// sides collected gets the all-clear.</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, DateTime baselineStart, int hours_back,

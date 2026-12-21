@@ -22,36 +22,23 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for session states, paired with the <c>pg_session_states</c> collector (#2540).
-/// <para>The tool's job is the half the collector deliberately does not do: deciding what a long
-/// idle-in-transaction session MEANS. The collector stores durations and a horizon age; the judgement that
-/// separates "this is starving your vacuum" from "this is a connection pool doing nothing harmful" lives
-/// here, and it is gated on <c>peak_horizon_age</c> rather than on the duration.</para>
+/// The MCP surface for session states, from the <c>pg_session_states</c> collector (#2540). The collector stores durations and a horizon age. This tool
+/// decides what a long idle-in-transaction session MEANS, gated on <c>peak_horizon_age</c> and not on duration.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgSessionStatesTools
 {
     /// <summary>
-    /// The duration past which an idle-in-transaction session is worth a human's attention even when it
-    /// pins nothing.
-    /// <para>Five minutes. It holds no snapshot and no transaction id, so it is costing vacuum nothing — but
-    /// it IS holding a connection and any locks the transaction took, and at five minutes it has stopped
-    /// looking like application latency and started looking like a code path that forgot to commit. The
-    /// finding says exactly that rather than borrowing the vacuum argument, which does not apply.</para>
+    /// The duration past which an idle-in-transaction session deserves attention even when it pins nothing. Five minutes: it costs vacuum nothing but
+    /// holds a connection and any locks, and looks like a code path that forgot to commit rather than application latency.
     /// </summary>
     internal const long IdleWithoutHorizonAttentionMs = 5 * 60 * 1000;
 
     /// <summary>
-    /// What this session was actually doing to the database, and the one place in this feature where the
-    /// causal claim is made or withheld.
-    ///
-    /// <para><b><c>peak_horizon_age</c> decides, not the duration.</b> Four idle-in-transaction shapes were
-    /// measured on a live PostgreSQL 16.15 instance and two of them pin nothing: a READ COMMITTED
-    /// transaction that only read released its snapshot when the statement ended, and one whose UPDATE
-    /// matched zero rows never got a transaction id at all. Both sat idle in transaction indefinitely with
-    /// <c>backend_xmin</c> and <c>backend_xid</c> NULL. A tool that reasoned from the state string and the
-    /// clock would tell someone to kill those sessions to save their vacuum, and killing them would change
-    /// nothing about the horizon.</para>
+    /// What this session was doing to the database, and the one place the causal claim is made or withheld.
+    /// <para><c>peak_horizon_age</c> decides, not the duration. Measured on PostgreSQL 16.15: a READ COMMITTED transaction that only read releases its
+    /// snapshot when the statement ends, and an UPDATE matching zero rows never gets a transaction id. Both sit idle in transaction with
+    /// <c>backend_xmin</c> and <c>backend_xid</c> NULL, and killing them would not move the horizon.</para>
     /// </summary>
     internal static string HorizonFinding(DarlingPgSessionStatesReader.PgSessionStateRow r)
     {
@@ -177,10 +164,8 @@ public sealed class DarlingMcpPgSessionStatesTools
     }
 
     /// <summary>
-    /// The long-idle-in-transaction sentence both holder branches of <see cref="HorizonFinding"/> share, so
-    /// the text agrees with <see cref="SessionSeverity"/>'s Warning arm (same condition) whichever branch the
-    /// row lands in. Empty when the row is not long idle. <paramref name="tail"/> is what is particular to
-    /// the branch, and starts with its own punctuation.
+    /// The long-idle-in-transaction sentence both holder branches of <see cref="HorizonFinding"/> share, so the text agrees with the Warning arm of
+    /// <see cref="SessionSeverity"/>. Empty when the row is not long idle. <paramref name="tail"/> starts with its own punctuation.
     /// </summary>
     private static string LongIdleOtherAxis(DarlingPgSessionStatesReader.PgSessionStateRow r, string tail)
         => r.IdleInTransactionSamples > 0 && r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs
@@ -205,13 +190,8 @@ public sealed class DarlingMcpPgSessionStatesTools
           + "severity is reported as unknown.";
 
     /// <summary>
-    /// Severity band, server-computed so the browser and the WPF row styles paint the same thing from the
-    /// same decision rather than each re-deriving it.
-    /// <para>The four words are the HOUSE vocabulary — <c>Healthy</c>, <c>Warning</c>, <c>Critical</c>,
-    /// <c>Unknown</c>, capitalised — the same set <c>IndexSeverity</c> and <c>BloatSeverity</c> return, and
-    /// the only set the shared <c>sev-*</c> CSS defines. A private vocabulary here would be worse than
-    /// wrong: <c>sev-info</c> and <c>sev-none</c> match no rule, so the badge would render unstyled rather
-    /// than failing, which is the kind of defect that ships.</para>
+    /// Severity band, server-computed so the browser and the WPF row styles paint the same decision. The words are the house vocabulary (<c>Healthy</c>,
+    /// <c>Warning</c>, <c>Critical</c>, <c>Unknown</c>), the only set the shared <c>sev-*</c> CSS defines: another word renders unstyled.
     /// </summary>
     internal static string SessionSeverity(DarlingPgSessionStatesReader.PgSessionStateRow r)
     {
@@ -249,10 +229,8 @@ public sealed class DarlingMcpPgSessionStatesTools
         return "Healthy";
     }
 
-    /// <summary>#7528: the reader answers -1 for a duration the collector did not measure (an autovacuum worker in
-    /// state <c>starting</c> has no query start). The <c>*_duration</c> text twins already read "not measured"; the
-    /// numeric <c>_ms</c> field answers null so -1 cannot be read as a measured duration. Same treatment as the
-    /// replication slot sizes in <c>get_pg_replication_slots</c>. peak_horizon_age and the xmin/xid ages keep their
+    /// <summary>#7528: the reader answers -1 for a duration the collector did not measure (an autovacuum worker in state <c>starting</c> has no query
+    /// start). The numeric <c>_ms</c> field answers null so -1 is not read as a measurement. <c>peak_horizon_age</c> and the xmin/xid ages keep their
     /// documented -1 (pinned nothing).</summary>
     internal static long? MeasuredMs(long milliseconds) => milliseconds >= 0 ? milliseconds : null;
 
@@ -290,9 +268,8 @@ public sealed class DarlingMcpPgSessionStatesTools
         GetPgSessionStates(postgres, server_name, hours_back, limit, as_of, full_text, logger, offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_pg_session_states under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the rows that fit it, the web viewer's <c>/api/read</c>
-    /// mirror passes null and keeps its page exactly.
+    /// get_pg_session_states under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool keeps the rows that fit
+    /// <see cref="McpResponseBudget.DefaultBytes"/>, the web <c>/api/read</c> mirror passes null and keeps its page.
     /// </summary>
     internal static async Task<string> GetPgSessionStates(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, bool full_text, ILogger? logger,
@@ -489,12 +466,9 @@ public sealed class DarlingMcpPgSessionStatesTools
     }
 
     /// <summary>
-    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no long
-    /// transactions" said about a SQL Server target is not a weak answer but a false one.
-    /// <para>The denominator comes from <c>collection_log</c> and not from the data, because this is an
-    /// EXCEPTION surface like <c>pg_blocking_edges</c>: the collector stores nothing when every session is
-    /// behaving, so an absence of rows is the HEALTHY state and probing the table itself would report a
-    /// perfectly monitored server as uncollected (#2508).</para>
+    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no long transactions" is false for a SQL Server target.
+    /// <para>The denominator comes from <c>collection_log</c>, not the data. This is an EXCEPTION surface: the collector stores nothing when every session
+    /// behaves, so no rows is the healthy state and probing the table would report a monitored server as uncollected (#2508).</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, int hoursBack,

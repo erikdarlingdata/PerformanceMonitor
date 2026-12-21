@@ -18,13 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Time-series reads for PostgreSQL (#2663). The service had fourteen trend reads and none worked on a
-/// PostgreSQL target, so every PostgreSQL answer described one window and none of them answered "is this
-/// getting worse".
-///
-/// <para>Every subject here is OPTIONAL and every read says which subject it chose. That is what makes them
-/// usable as web panels with no drill-down plumbing, and it is what stops an automatic pick from being
-/// mistaken for an answer about the event, query, I/O path or database the caller had in mind.</para>
+/// Time-series reads for PostgreSQL (#2663). Every subject is OPTIONAL and every read says which subject it chose, so an automatic pick is not mistaken
+/// for an answer about the event, query, I/O path or database the caller had in mind.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgTrendTools
@@ -43,10 +38,9 @@ public sealed class DarlingMcpPgTrendTools
         GetPgWaitTrend(postgres, server_name, wait_event, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgWaitTrendMcpAutoPoints, TrendBuckets.PgWaitTrendMaxPoints), logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_wait_trend under an explicit <paramref name="budget"/> (#8319): the MCP tool passes its own, the web viewer's
-    /// <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. One series, so the width is settled before any read runs; the
-    /// window figures are counted from the buckets' own interval and reset counts, so they are the numbers the per-collection
-    /// read produced.
+    /// get_pg_wait_trend under an explicit <paramref name="budget"/> (#8319): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. One series, so the width is settled before any read runs. Window figures are counted from the buckets' own
+    /// interval and reset counts.
     /// </summary>
     internal static async Task<string> GetPgWaitTrend(
         NpgsqlDataSource postgres, string? server_name, string? wait_event, int hours_back, string? as_of, int? bucket_minutes,
@@ -354,9 +348,8 @@ public sealed class DarlingMcpPgTrendTools
         GetPgQueryDurationTrend(postgres, server_name, queryid, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgQueryDurationMaxPoints), logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_query_duration_trend under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own,
-    /// the web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The window figures are counted from
-    /// the buckets' own interval counts and end intervals, so they are the numbers the per-interval read produced.
+    /// get_pg_query_duration_trend under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. Window figures are counted from the buckets' own interval counts and end intervals.
     /// </summary>
     internal static async Task<string> GetPgQueryDurationTrend(
         NpgsqlDataSource postgres, string? server_name, string? queryid, int hours_back, string? as_of, int? bucket_minutes,
@@ -495,10 +488,9 @@ public sealed class DarlingMcpPgTrendTools
         GetPgIoTrend(postgres, server_name, backend_type, context, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.PgIoMcpAutoPoints, TrendBuckets.PgIoMaxPoints), logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_io_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the web
-    /// viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. One series, so the width is settled before
-    /// any read runs; the window figures below are counted from the buckets' own sums, peaks and interval counts,
-    /// so they are the same numbers the per-interval read produced.
+    /// get_pg_io_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. One series, so the width is settled before any read runs. Window figures are counted from the buckets' own sums,
+    /// peaks and interval counts.
     /// </summary>
     internal static async Task<string> GetPgIoTrend(
         NpgsqlDataSource postgres, string? server_name, string? backend_type, string? context, int hours_back,
@@ -774,10 +766,8 @@ public sealed class DarlingMcpPgTrendTools
             include_sessions, logger, cancellationToken);
 
     /// <summary>
-    /// get_pg_database_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the
-    /// web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The window figures are counted from
-    /// the buckets' own sums, worst intervals and interval counts, so they are the numbers the per-interval read
-    /// produced.
+    /// get_pg_database_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, the web <c>/api/read</c> mirror
+    /// <see cref="TrendBudget.Chart"/>. Window figures are counted from the buckets' own sums, worst intervals and interval counts.
     /// </summary>
     internal static async Task<string> GetPgDatabaseTrend(
         NpgsqlDataSource postgres, string? server_name, string? database, int hours_back, string? as_of,

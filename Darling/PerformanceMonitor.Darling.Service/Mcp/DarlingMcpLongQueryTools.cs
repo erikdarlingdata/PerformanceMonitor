@@ -25,11 +25,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The long-query completion MCP tool — get_long_query_completions — served over Darling's Postgres store
-/// (#1496). Returns the longest completed queries (rpc/batch over the trace's duration threshold) plus
-/// attentions (cancels/timeouts) captured by the opt-in PerformanceMonitor_Darling_{id}_LongQueryCompletions XE
-/// session this install makes, ordered by duration DESC. Mirrors Lite's <c>McpLongQueryTools</c> field-for-field; reads flow through
-/// <see cref="DarlingLongQueryReader"/> — a STORED read (no live monitored-server hit).
+/// <c>get_long_query_completions</c> (#1496): the longest completed queries (rpc/batch over the trace's duration threshold)
+/// plus attentions (cancels/timeouts) captured by the opt-in PerformanceMonitor_Darling_{id}_LongQueryCompletions XE session,
+/// ordered by duration DESC. Mirrors Lite's <c>McpLongQueryTools</c>. A stored read through <see cref="DarlingLongQueryReader"/>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpLongQueryTools
@@ -63,12 +61,10 @@ public sealed class DarlingMcpLongQueryTools
     public const string IncludeMonitorDescription = "Include the monitor's own statements (program name starts PerformanceMonitor). Default false: left out. Set true to see a slow collector run.";
 
     /// <summary>
-    /// #5244: the get_long_query_completions read over a LIST of databases. The MCP tool passes
-    /// <c>DatabaseFilter.One(database_name)</c> and the web dispatch passes the repeated keys. The cap applies after the
-    /// filter, so the page is the slowest N of the chosen databases, and the empty path says "for the database X" (one name) or
-    /// "for the chosen databases" (two or more), never a verdict on a database it did not read.
-    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, completions left off the end whole (the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/>); null keeps every row, as the web viewer's mirror does.
+    /// #5244: get_long_query_completions over a LIST of databases. The cap applies after the filter, and the empty path says
+    /// "for the database X" (one name) or "for the chosen databases" (two or more).
+    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, completions left off the end whole; null keeps
+    /// every row, as the web viewer's mirror does.
     /// </summary>
     internal static async Task<string> GetLongQueryCompletions(
         NpgsqlDataSource postgres,

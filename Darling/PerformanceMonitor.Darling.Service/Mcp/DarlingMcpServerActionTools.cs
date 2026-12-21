@@ -26,14 +26,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The server action switch tools (#6269): <c>set_server_action</c> turns one server's switch for one agent server action
-/// (<c>force_plan</c>, <c>evict_plan</c>, <c>kill_session</c>, <c>recompile_module</c>, <c>create_plan_guide</c>, <c>drop_plan_guide</c>) on or off, and <c>get_server_actions</c> reads every server's switches.
-///
-/// <para><b>Served only under <c>mcp.allowServerAdmin</c></b> (with <c>mcp.allowWrites</c> and a token), like <c>edit_server</c>, and listed in
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an agent that investigates an alert can never turn on its own server actions.
-/// The write is <see cref="ServerActionSwitches.SetAsync"/> on the service's own (store owner) data source: the <c>mcp</c> role holds no write on
-/// the table and gets none. The change is journaled <c>server_action_switched</c> by <c>mcp:</c> and the caller
-/// (<see cref="ReadCaller.WriteIdentity"/>), with the state before and after.</para>
+/// The server action switch tools (#6269): <c>set_server_action</c> turns one server's switch for one agent server action on or off, and
+/// <c>get_server_actions</c> reads every server's switches. Served only under <c>mcp.allowServerAdmin</c> (with <c>mcp.allowWrites</c> and a token)
+/// and listed in <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, so an agent can never turn on its own actions. The write is
+/// <see cref="ServerActionSwitches.SetAsync"/> on the store owner's data source, because the <c>mcp</c> role has no write on the table.
+/// It is journaled <c>server_action_switched</c> with the state before and after.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServerActionTools

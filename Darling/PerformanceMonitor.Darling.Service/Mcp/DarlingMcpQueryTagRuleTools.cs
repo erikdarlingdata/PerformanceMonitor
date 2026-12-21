@@ -29,16 +29,10 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The query tag RULE tools (#5982, wave 2 of #5971): create, update, delete, list and test the rules that tag new queries as they
-/// appear. The three writes are served only with <c>mcp.allowWrites</c> and a token, like the server-tag tools (see
-/// <see cref="DarlingMcpWritePolicy"/>); the two reads are ordinary reads.
-///
-/// <para><b>One matcher.</b> A rule is validated by <see cref="QueryTagRuleValidator"/> and applied by
-/// <see cref="QueryTagResolver"/>, the same code the map builder runs. <c>test_query_tag_rule</c> hands the stored sightings to that
-/// resolver and reports what it returns; there is no second matcher here.</para>
-///
-/// <para><b>A write does not rebuild the map.</b> The V192 trigger bumps <c>rules_version</c>; the next collector pass rebuilds the
-/// map. Every write result says so and carries the new <c>rules_version</c>.</para>
+/// The query tag rule tools (#5982): create, update, delete, list and test the rules that tag new queries. The three writes are served only
+/// with <c>mcp.allowWrites</c> and a token (<see cref="DarlingMcpWritePolicy"/>). A rule is validated by <see cref="QueryTagRuleValidator"/> and
+/// applied by <see cref="QueryTagResolver"/>, the map builder's code, so <c>test_query_tag_rule</c> has no second matcher.
+/// A write does not rebuild the map: the V192 trigger bumps <c>rules_version</c> and the next collector pass rebuilds it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryTagRuleTools
@@ -300,8 +294,7 @@ public sealed class DarlingMcpQueryTagRuleTools
 
     /// <summary>
     /// #12363: the dry run on a PostgreSQL target. The rule's field is mapped (<see cref="PgQueryTagRules"/>) and matched against the session
-    /// identities of the stored active-session samples. Counts are identities (application, user, client address, database) and the
-    /// samples they hold, never SQL Server keys.
+    /// identities of the stored active-session samples. Counts are identities and their samples, never SQL Server keys.
     /// </summary>
     private static async Task<string> TestOnPostgresAsync(
         QueryTagRuleStore store, QueryTagRule testRule, JsonObject ruleNode, IReadOnlyList<QueryTagRuleRow> allRules,
@@ -828,9 +821,8 @@ public sealed class DarlingMcpQueryTagRuleTools
     private static string Serialize(JsonNode node) => node.ToJsonString(McpHelpers.JsonOptions);
 
     /// <summary>
-    /// The tag names the resolver reads for a <c>/* tag:NAME */</c> comment. A list, not a dictionary: the store lets the same
-    /// name stand under two parents, and the resolver treats a name that folds to two entries as ambiguous and matches no tag.
-    /// A dictionary would drop the second entry and hide that.
+    /// The tag names the resolver reads for a <c>/* tag:NAME */</c> comment. A list, not a dictionary, because the store lets one name stand under
+    /// two parents and the resolver treats such a name as ambiguous. A dictionary would drop the second entry and hide that.
     /// </summary>
     private sealed class TagNames : IReadOnlyDictionary<string, long>
     {

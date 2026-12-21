@@ -23,43 +23,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for sampled PostgreSQL waits, paired with the <c>pg_wait_sampling</c> collector.
-///
-/// <para>
-/// The stock-PostgreSQL answer to the question <c>get_pg_wait_stats</c> answers on Aurora, and #2629's
-/// first entry because #2625 shipped a message that <b>points here</b>: a permanent-gap sentence now tells
-/// a non-Aurora operator that <c>pg_wait_sampling</c> covers what Aurora's wait instrumentation cannot. On Aurora (#12055) it is
-/// the only wait read that names a statement, from the service sampler arm, because <c>get_pg_wait_stats</c> is server-level there.
-/// Until this tool existed that pointer led to a Windows-only WPF panel — so on a Linux host, and for any
-/// agent anywhere, "why is this slow" had an answer that could not be read.
-/// </para>
-///
-/// <para>
-/// <b>It is a sampler, and the shape of the answer has to say so.</b> Aurora's
-/// <c>aurora_stat_system_waits()</c> measures accumulated wait TIME; this extension counts how many
-/// periodic samples caught a backend in each state. Multiplying samples by the profile period estimates
-/// milliseconds and the reader does, but it is an estimate whose error grows as the event gets rarer, so
-/// the sample count travels beside it rather than being converted away.
-/// </para>
-///
-/// <para>
-/// <b>CPU is a row here, not a missing one.</b> The collector maps a NULL event type to <c>CPU</c>/
-/// <c>Running</c>, so a backend that was not waiting is counted rather than dropped — which makes the
-/// share column answer "waiting or working?" before it answers "waiting on what?". A profile that is
-/// mostly CPU and a profile that is mostly IO call for opposite next steps, and a wait-only view cannot
-/// tell them apart.
-/// </para>
-///
-/// <para>
-/// <b>It discloses its INSTRUMENT (#3604).</b> Since the collector grew a service-side sampler arm for
-/// targets without the extension, the same table holds two grains: the extension's 10 ms in-engine samples
-/// and this service's one-second <c>pg_stat_activity</c> polls over a 30 s window each cycle. A count of 300
-/// is three seconds of waiting under one and five minutes under the other, and <c>estimated_wait_ms</c> is
-/// right on both only because each arm stores its own period. So every non-empty answer carries
-/// <c>instrument</c> (<c>extension_sampled</c> or <c>service_sampled</c>, read from the collector's own
-/// per-server state) and, on the service tier, the floor caveat in <see cref="PgWaitInstrument.ServiceSampledCaveat"/>
-/// — the same disclose-the-instrument pattern <c>get_pg_plan_capture_readiness</c> established for plans.
-/// </para>
+/// The MCP surface for sampled PostgreSQL waits, from the <c>pg_wait_sampling</c> collector: the stock-PostgreSQL answer to <c>get_pg_wait_stats</c> on
+/// Aurora (#2629, #2625). On Aurora (#12055) it is the only wait read that names a statement, from the service sampler arm.
+/// <para>It is a sampler. This extension counts samples that caught a backend in each state, where Aurora measures wait TIME. Samples times the profile
+/// period estimates milliseconds, with an error that grows as the event gets rarer, so the sample count travels beside it.</para>
+/// <para>CPU is a row: the collector maps a NULL event type to <c>CPU</c>/<c>Running</c>, so the share column answers "waiting or working?" first.</para>
+/// <para>It discloses its INSTRUMENT (#3604). The table holds two grains: the extension's 10 ms in-engine samples and the service's one-second
+/// <c>pg_stat_activity</c> polls over a 30 s window each cycle. A count of 300 is three seconds under one and five minutes under the other. Every non-empty
+/// answer carries <c>instrument</c> and, on the service tier, <see cref="PgWaitInstrument.ServiceSampledCaveat"/>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgWaitSamplingTools
@@ -187,11 +158,9 @@ public sealed class DarlingMcpPgWaitSamplingTools
     }
 
     /// <summary>
-    /// #11776: the answer for a window whose read ran past <see cref="StorageCommandDeadlines.McpReadSeconds"/>. The status is
-    /// <c>timed_out</c>, the word the store reads use for a read their deadline stopped, the message names the window that was tried
-    /// and says the read of it did not finish within the limit (a lock or a busy store can stop it as well as a large window), and
-    /// <c>hints</c> carries the window as data (<c>hours_back</c>, <c>window_start</c>, <c>window_end</c>, <c>timeout_seconds</c>).
-    /// It carries no waits: a partial list would rank a page the read never finished.
+    /// #11776: the answer for a window whose read ran past <see cref="StorageCommandDeadlines.McpReadSeconds"/>. The status is <c>timed_out</c>, and the
+    /// message says the read did not finish (a lock or a busy store can stop it as well as a large window). <c>hints</c> carries <c>hours_back</c>,
+    /// <c>window_start</c>, <c>window_end</c> and <c>timeout_seconds</c>. It carries no waits: a partial list would rank a page the read never finished.
     /// </summary>
     internal static string TimedOutAnswer(string serverName, int hoursBack, DateTime windowEndUtc)
     {
@@ -226,10 +195,9 @@ public sealed class DarlingMcpPgWaitSamplingTools
     };
 
     /// <summary>
-    /// #12055: the Aurora answer from Performance Insights. Each row is one tokenized statement and one wait, with its load in session-seconds (average active
-    /// sessions times seconds) and its share of the window's load. <c>statement_id</c> is Performance Insights' <c>db.sql_tokenized.id</c>, which is not the
-    /// <c>queryid</c> of the sampler's rows. Each row's <c>queryid</c> is the engine's own id (<c>sql_db_id</c>) when it is a plain decimal, and its <c>calls</c> and
-    /// <c>total_exec_ms</c> come from the statement stats of the same window (#12055).
+    /// #12055: the Aurora answer from Performance Insights. Each row is one tokenized statement and one wait, with its load in session-seconds and its share
+    /// of the window's load. <c>statement_id</c> is Performance Insights' <c>db.sql_tokenized.id</c>, not the sampler's <c>queryid</c>. A row's <c>queryid</c>
+    /// is the engine's <c>sql_db_id</c> when it is a plain decimal, and <c>calls</c> and <c>total_exec_ms</c> come from the same window's statement stats.
     /// </summary>
     internal static string BuildInsightsJson(
         string serverName, int hoursBack, DarlingPgWaitSamplingReader.PgWaitInsightsPage page, int limit, bool fullText, McpWindowNotice? notice = null)
@@ -282,9 +250,8 @@ public sealed class DarlingMcpPgWaitSamplingTools
         instrument is not null && PgWaitInstrument.IsKnown(instrument.Instrument) ? instrument.Instrument : "unknown";
 
     /// <summary>
-    /// The sentence the empty arm appends about the instrument (#3604): the service tier's floor caveat when
-    /// that is what is sampling, nothing when the extension is (its idle answer needs no qualification), and a
-    /// plain "not yet recorded" when no cycle has stated an arm.
+    /// The sentence the empty arm appends about the instrument (#3604): the service tier's floor caveat, nothing for the extension, or "not yet recorded"
+    /// when no cycle has stated an arm.
     /// </summary>
     internal static string DescribeInstrumentForEmpty(
         DarlingPgWaitSamplingReader.WaitInstrumentState? instrument, bool windowTruncated = false)
@@ -305,18 +272,10 @@ public sealed class DarlingMcpPgWaitSamplingTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store.
-    ///
-    /// <para><b>The denominator is the window's, not the page's</b> (#3541 A7). <paramref name="page"/> carries
-    /// <c>WindowTotalSamples</c> from the same statement as its rows, and every <c>pct_of_samples</c> divides by
-    /// THAT. The previous shape divided by the sum of the rows fetched, so at <c>limit = 3</c> the three shares
-    /// summed to 100% and "waiting or working?" was answered over three series rather than over the
-    /// profile. The page's own sum still travels as <c>returned_samples</c>; the ratio of the two is
-    /// <c>returned_pct_of_total</c>.</para>
-    ///
-    /// <para>The denominator is SAMPLES, not the estimate. Every row's estimate is the same count times the
-    /// same period, so the two shares are arithmetically identical — and taking it from the count keeps
-    /// the percentage anchored to what was actually observed.</para>
+    /// The response body, split out so the wire shape can be asserted without a live store.
+    /// <para>The denominator is the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalSamples</c> from the same statement as
+    /// its rows. The page's own sum travels as <c>returned_samples</c> and the ratio as <c>returned_pct_of_total</c>.</para>
+    /// <para>The denominator is SAMPLES, not the estimate: both shares are identical, and the count is what was observed.</para>
     /// </summary>
     internal static string BuildWaitSamplingJson(
         string serverName,

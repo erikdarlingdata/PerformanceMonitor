@@ -24,19 +24,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// The investigation admin writes over MCP (#6400): <c>write_investigation_note</c>, <c>approve_investigation_note</c>,
-/// <c>reject_investigation_note</c> and <c>close_investigation_request</c>. Each calls the store method the web route and the Viewer call
-/// (<see cref="InvestigationRequestStore.WriteNoteAsync"/>, <see cref="InvestigationRequestStore.ApproveNoteAsync"/>,
-/// <see cref="InvestigationRequestStore.RejectNoteAsync"/>, <see cref="InvestigationRequestStore.CloseRequestAsync"/>) with the
-/// same validation (<see cref="InvestigationPersonWrites"/>), so the states, the refusals and the journal rows are the same.
-/// Served only with <c>mcp.allowWrites</c> and a token, and on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an agent that
-/// investigates an alert proposes a note through <c>submit_investigation_report</c>, and can never approve its own note, write one
-/// as approved or close a request. They run as the <c>mcp</c> role, which holds only the columns these statements set.
-/// <para>The decision and the close are recorded as every person write is (<c>person:&lt;name&gt;</c>), the name being the MCP caller:
-/// <c>person:mcp</c> and the token by name (<c>named token NAME</c>) or as <c>legacy token</c> (<see cref="ReadCaller.StoreTokenIdentity"/>), which an
-/// operator can trace to the token in the log line each write also leaves with the client's own name
-/// (<see cref="ReadCaller.WriteIdentity"/>).</para>
-/// <para>None of the four has an undo: the web and the Viewer have no way to reopen a request, return a decided note to pending or
-/// delete a note, so the answers say so rather than offer a call that does not exist.</para>
+/// <c>reject_investigation_note</c> and <c>close_investigation_request</c>. Each calls the store method the web route and the
+/// Viewer call, with the same validation (<see cref="InvestigationPersonWrites"/>). Served only with <c>mcp.allowWrites</c>
+/// and a token, and on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an agent proposes a note through
+/// <c>submit_investigation_report</c> and never approves its own note or closes a request. They run as the <c>mcp</c> role.
+/// <para>The decision and the close are recorded as <c>person:mcp</c> plus the token (<see cref="ReadCaller.StoreTokenIdentity"/>),
+/// traceable in the log line each write leaves (<see cref="ReadCaller.WriteIdentity"/>).</para>
+/// <para>None of the four has an undo: the web and the Viewer cannot reopen a request or return a decided note to pending.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpInvestigationAdminTools

@@ -17,70 +17,52 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the windowed-trend MCP tools (<see cref="DarlingMcpTrendTools"/>) — the SAME
-/// collected time-series the viewer's chart partials read (<c>ViewerDataService.OverviewLanes</c> /
-/// <c>.Perfmon</c> / <c>.FileIo</c> / <c>.QueryStats</c> / <c>.QueryTrends</c>), adapted here so the MCP
-/// host never references the WPF viewer project. Each read is a STORED read (no live monitored-server hit),
-/// keyed by <c>server_id</c> and windowed BOTH-sides on the naive-UTC <c>collection_time</c> prefix — the
-/// reliable clock every Darling read windows on, bound <c>Kind=Unspecified</c> because the store's columns
-/// are <c>timestamp without time zone</c> (a <c>Kind=Utc</c> DateTime maps to timestamptz and throws since
-/// Npgsql 6.0).
+/// Service-side reads for the windowed-trend MCP tools (<see cref="DarlingMcpTrendTools"/>), over the same collected time-series the
+/// viewer's chart partials read (<c>ViewerDataService.OverviewLanes</c> / <c>.Perfmon</c> / <c>.FileIo</c> / <c>.QueryStats</c> /
+/// <c>.QueryTrends</c>), so the MCP host never references the WPF project. Each read is STORED, keyed by <c>server_id</c> and windowed
+/// on both sides of the naive-UTC <c>collection_time</c>, bound <c>Kind=Unspecified</c> because a <c>Kind=Utc</c> DateTime maps to
+/// timestamptz and throws since Npgsql 6.0.
 ///
 /// <para>
-/// The result shapes mirror LITE's <c>Mcp*Tools</c> trend tools field-for-field (get_memory_trend /
-/// get_perfmon_trend / get_file_io_trend / get_query_trend / get_query_duration_trend), the store-faithful
-/// shape Darling's collector-mirror schema serves — the same rule the merged <see cref="DarlingDataReader"/>
-/// follows (Lite's get_query_duration_trend has no Dashboard twin; the other four names + params match the
-/// Dashboard, the shape follows Lite where the SKUs diverge). Every RAW-tier SQL string is byte-identical to
-/// the viewer's proven Postgres read for that chart (the viewer already ported Lite's DuckDB SQL), so Darling
-/// serves one consistent product; the hourly-tier twins the retention-routed reads fall to (#2353, #3541 A2)
-/// are since #3666/#3653 the Storage builder's own text (<see cref="DurationTrendRouting"/>), which the
-/// viewer's Performance Trends tab runs with its database filter added — aliased here, not copied. Each SQL
-/// string is a public const (or, for the two aliased builder outputs, a public static readonly) so
-/// Darling.Tests can pin the dialect + columns without a live Postgres.
+/// The result shapes mirror LITE's <c>Mcp*Tools</c> trend tools field-for-field, as <see cref="DarlingDataReader"/> does (Lite's
+/// get_query_duration_trend has no Dashboard twin, and the shape follows Lite where the SKUs diverge). Every RAW-tier SQL string is
+/// byte-identical to the viewer's Postgres read for that chart. The hourly-tier twins the retention-routed reads fall to (#2353, #3541
+/// A2) are the Storage builder's text (<see cref="DurationTrendRouting"/>, #3666), aliased here, not copied. Each SQL string is a public
+/// const (or public static readonly for the aliased builder outputs) so tests pin the dialect without a live Postgres.
 /// </para>
 /// </summary>
 internal static class DarlingTrendReader
 {
     /* ─────────────────────────── result records ─────────────────────────── */
 
-    /// <summary>One memory-trend point: the four MB metrics per collection (Lite's <c>MemoryTrendPoint</c>
-    /// minus its <c>TotalGrantedMb</c> overlay field, which the memory_stats source never fills — the tool
-    /// joins it per point from the grants series (<see cref="MemoryGrantTrendPoint"/>), null with a note
-    /// naming get_memory_grants where no snapshot aligns (#3529, #3548) — see
-    /// <see cref="DarlingMcpTrendTools.GetMemoryTrend"/>).</summary>
+    /// <summary>One memory-trend point: the four MB metrics per collection (Lite's <c>MemoryTrendPoint</c> minus its <c>TotalGrantedMb</c>
+    /// overlay, which memory_stats never fills). The tool joins that per point from <see cref="MemoryGrantTrendPoint"/>, null with a note
+    /// naming get_memory_grants where no snapshot aligns (#3529, #3548, <see cref="DarlingMcpTrendTools.GetMemoryTrend"/>).</summary>
     public sealed record MemoryTrendPoint(
         DateTime CollectionTime, double TotalServerMemoryMb, double TargetServerMemoryMb,
         double BufferPoolMb, double PlanCacheMb);
 
-    /// <summary>One memory-grant-trend point: total granted workspace memory summed across every resource
-    /// pool at one grants collection (#3548) — the series <see cref="DarlingMcpTrendTools.GetMemoryTrend"/>
-    /// joins onto the memory trend, and the same series the viewer's Memory Overview overlay plots. Its
-    /// collection_times are the grants collector's OWN stamps, seconds apart from the memory series' even
-    /// in the same cycle, which is why the join is nearest-match rather than equality.</summary>
+    /// <summary>One memory-grant-trend point: total granted workspace memory summed across every resource pool at one grants collection
+    /// (#3548), the series <see cref="DarlingMcpTrendTools.GetMemoryTrend"/> joins onto the memory trend. Its collection_times are the
+    /// grants collector's OWN stamps, seconds off the memory series', so the join is nearest-match.</summary>
     public sealed record MemoryGrantTrendPoint(DateTime CollectionTime, double TotalGrantedMb);
 
     /// <summary>
-    /// One query-duration / execution-count trend point, shared by the three Performance-Trends siblings:
-    /// the per-second rate (elapsed ms/sec), executions/sec, and the executions themselves (Lite's
-    /// <c>QueryTrendPoint</c> shape).
-    /// <para><c>ExecutionCount</c> is a COUNT (#8073): the executions summed over the point, the numerator
-    /// <c>ExecutionsPerSecond</c> was built from, so a caller summing it over a window gets the executions that
-    /// ran, as the shared <c>aggregate_note</c> promises. On the plan-cache trends it sums the point's RATED
-    /// collections only (an unrated collection's deltas were never measured, so a point with no rated collection
-    /// carries null); a Query Store interval always stores its count, so that trend carries it even on an
-    /// unrated point. <c>ExecutionsPerSecond</c> is the rate, and the one to chart.</para>
+    /// One query-duration / execution-count trend point, shared by the three Performance-Trends siblings (Lite's <c>QueryTrendPoint</c>
+    /// shape): elapsed ms/sec, executions/sec and the executions themselves.
+    /// <para><c>ExecutionCount</c> is a COUNT (#8073): the executions summed over the point, the numerator <c>ExecutionsPerSecond</c> was
+    /// built from, so summing it over a window gives the executions that ran (as <c>aggregate_note</c> promises). On plan-cache trends it
+    /// sums RATED collections only, so a point with none carries null. A Query Store interval always stores its count.
+    /// <c>ExecutionsPerSecond</c> is the rate, and the one to chart.</para>
     /// </summary>
     public sealed record QueryDurationTrendPoint(
         DateTime CollectionTime, double? Value, long? ExecutionCount, double? ExecutionsPerSecond)
     {
         /// <summary>
-        /// Whether this point carries a rate at all (#3541 A12). False for the window's first differenced
-        /// collection — no previous collection to difference against — for a collection landing in the
-        /// same second as its predecessor, and (on the plan-cache trends, which read the STORED interval:
-        /// #3540 V128, #3653) for a restart collection whose interval the calculator could not measure; none
-        /// has a denominator, and none is 0. On a bucketed point (#3897), false only when EVERY collection in
-        /// the bucket was one of those.
+        /// Whether this point carries a rate at all (#3541 A12). False for the window's first differenced collection, a collection in the same
+        /// second as its predecessor, and (plan-cache trends, which read the STORED interval, #3540 V128, #3653) a restart collection whose
+        /// interval could not be measured. None has a denominator, and none is 0. On a bucketed point (#3897), false only when EVERY collection
+        /// in the bucket was one of those.
         /// </summary>
         public bool HasRate => Value.HasValue;
 
@@ -115,12 +97,10 @@ internal static class DarlingTrendReader
         public DateTime? IntervalEnd { get; init; }
     }
 
-    /// <summary>One point of a single query's history (Lite's <c>QueryStatsHistoryRow</c>, the columns get_query_trend
-    /// surfaces): the interval deltas + DOP spread + the plan hash, summed over the collections of one bucket (#8063),
-    /// <see cref="CollectionTime"/> the bucket's start. Time metrics are microseconds (converted to ms by the tool,
-    /// matching Lite). <see cref="FirstCollectionTime"/> is the earliest collection the bucket holds (the rollup's hour
-    /// on the hourly tier), and <see cref="CollectionCount"/> how many it holds, null on the hourly tier, whose rollup
-    /// does not count them.</summary>
+    /// <summary>One point of a single query's history (Lite's <c>QueryStatsHistoryRow</c>): interval deltas, DOP spread and plan hash,
+    /// summed over the collections of one bucket (#8063), <see cref="CollectionTime"/> the bucket's start. Time metrics are microseconds
+    /// (the tool converts to ms, as Lite does). <see cref="FirstCollectionTime"/> is the earliest collection in the bucket, and
+    /// <see cref="CollectionCount"/> how many it holds, null on the hourly tier, whose rollup does not count them.</summary>
     public sealed record QueryHistoryPoint(
         DateTime CollectionTime, long DeltaExecutions, long DeltaCpuUs, long DeltaElapsedUs,
         long DeltaLogicalReads, long DeltaLogicalWrites, long DeltaPhysicalReads, long DeltaRows,
@@ -128,29 +108,21 @@ internal static class DarlingTrendReader
         DateTime? FirstCollectionTime = null, int? CollectionCount = null);
 
     /// <summary>
-    /// Which physical tier answered a query-history read, and over what window (#2353).
-    ///
-    /// <para><c>raw</c> is the per-collection <c>query_stats</c> table and carries every column.
-    /// <c>hourly</c> is the <c>query_stats_hourly</c> continuous aggregate: hour buckets, and only the measures
-    /// the rollup keeps — executions, CPU and elapsed. The columns it does not keep are reported as NULL rather
-    /// than zero, because zero is a claim and NULL is the absence of one.</para>
-    ///
-    /// <para><see cref="EffectiveStartUtc"/> is what was actually read, which can be LATER than the start the
-    /// caller asked for when even the aggregate does not reach that far back. It exists so the tool can say so
-    /// instead of returning a short array under the requested window's label.</para>
+    /// Which physical tier answered a query-history read, and over what window (#2353). <c>raw</c> is <c>query_stats</c> with every column.
+    /// <c>hourly</c> is the <c>query_stats_hourly</c> aggregate, which keeps only executions, CPU and elapsed. The other columns are NULL,
+    /// not zero, because zero is a claim. <see cref="EffectiveStartUtc"/> is what was actually read, LATER than the requested start when
+    /// even the aggregate does not reach back that far, so the tool can say so instead of returning a short array under the requested label.
     /// </summary>
     public sealed record QueryHistoryResult(
         List<QueryHistoryPoint> Points, string Source, DateTime EffectiveStartUtc, bool Truncated,
         bool StartOlderThanTier = false, int? TierKeepsDays = null);
 
     /// <summary>
-    /// #11325: the host object one query_hash belongs to, read the way <see cref="DarlingDataReader.TopQueriesByHostObjectSql"/>
-    /// reads it. The rollup is forced onto raw <c>query_stats</c> (the hourly rollups keep no host object), so this read uses the
-    /// same table, the same window edges and the same honest-row filter. A window raw no longer holds, or a hash with no host
-    /// object (ad-hoc rows keep host_object_name NULL), answers no row. A hash seen under more than one host object takes its
-    /// newest host object in the window. The hash is found through <c>idx_query_stats_server_hash_time</c>, a read of well under
-    /// a millisecond. The rollup's count of distinct hashes is not read here: no index bounds it, and it cost seconds on every
-    /// get_query_trend call for a proc-hosted hash.
+    /// #11325: the host object one query_hash belongs to, read as <see cref="DarlingDataReader.TopQueriesByHostObjectSql"/> reads it: raw
+    /// <c>query_stats</c> (the hourly rollups keep no host object), the same window edges and the same honest-row filter. A window raw no
+    /// longer holds, or a hash with no host object (ad-hoc rows keep it NULL), answers no row. A hash under several host objects takes the
+    /// newest in the window. It finds the hash through <c>idx_query_stats_server_hash_time</c>. The rollup's count of distinct hashes is
+    /// not read here: no index bounds it, and it cost seconds on every get_query_trend call for a proc-hosted hash.
     /// </summary>
     internal const string HostObjectSql = $"""
         SELECT host_object_name
@@ -188,31 +160,22 @@ internal static class DarlingTrendReader
     /// <summary>
     /// The aggregate twin of <see cref="QueryHistorySql"/>, reading the hourly continuous aggregate (#2353).
     ///
-    /// <para>Shaped to the SAME reader ordinals as the raw query so one mapper serves both. The nine columns
-    /// the rollup does not carry — reads, writes, physical reads, rows, spills, the DOP pair, the plan hash and the plan count —
-    /// are selected as typed NULLs and surface as NULL in the payload. That is the honest answer: an hour bucket
-    /// has no single plan hash and no single DOP, and inventing a zero would read as "none observed".</para>
+    /// <para>Shaped to the SAME reader ordinals as the raw query so one mapper serves both. The nine columns the rollup does not carry
+    /// (reads, writes, physical reads, rows, spills, the DOP pair, plan hash, plan count) are typed NULLs: an hour bucket has no single
+    /// plan hash or DOP, and a zero would read as "none observed". <c>bucket</c> is projected as <c>collection_time</c> so the series
+    /// column name stays the same across tiers.</para>
     ///
-    /// <para>What survives the rollup is exactly what a trend is usually asked for: executions, CPU and elapsed
-    /// time. <c>bucket</c> is projected as <c>collection_time</c> so the series column name does not change
-    /// underneath a caller that got a raw answer last time.</para>
-    ///
-    /// <para><b>One point per bucket (#7608, #8063).</b> The rollup keeps one row per <c>sql_handle</c> per hour, so a
-    /// statement with many handles gave many rows under one <c>collection_time</c>, with nothing to tell them
-    /// apart. The three measures are summed per bucket of <c>$6</c> minutes (a whole number of hours) over the
-    /// rollup's <c>bucket</c>, so a window of N hours gives at most N points at 60 minutes and fewer at a wider
-    /// width. A stitched relation (<see cref="RollupCoverage.StitchedRelationSql"/>) splits at one bucket boundary
-    /// (<c>bucket &lt; F</c> / <c>bucket &gt;= F</c>), so each hour comes from one relation and the sum never
-    /// counts an hour twice.</para>
+    /// <para><b>One point per bucket (#7608, #8063).</b> The rollup keeps one row per <c>sql_handle</c> per hour, which gave many rows under
+    /// one <c>collection_time</c>. The three measures are summed per bucket of <c>$6</c> minutes (a whole number of hours), so N hours give
+    /// at most N points at 60 minutes. A stitched relation (<see cref="RollupCoverage.StitchedRelationSql"/>) splits at one bucket boundary
+    /// (<c>bucket &lt; F</c> / <c>bucket &gt;= F</c>) so no hour is counted twice.</para>
     /// </summary>
     public static readonly string QueryHistoryHourlySql = QueryHistoryHourlySqlFor(TimescaleSupport.QueryStatsHourlyView);
 
     /// <summary>
-    /// <see cref="QueryHistoryHourlySql"/> over <paramref name="hourlyRelation"/> — the legacy
-    /// <c>query_stats_hourly</c> or its interval-honest successor <c>query_stats_interval_hourly</c> (#3653,
-    /// Q12), which carries the same column names, so the text differs in the relation and nothing else. The
-    /// caller resolves which through <see cref="RollupCoverage.HourlyRelationFor"/>; the constant above is this
-    /// builder over the legacy name, which is what every pre-#3653 pin reads.
+    /// <see cref="QueryHistoryHourlySql"/> over <paramref name="hourlyRelation"/>: the legacy <c>query_stats_hourly</c> or its
+    /// interval-honest successor <c>query_stats_interval_hourly</c> (#3653), which has the same column names. The caller resolves which
+    /// through <see cref="RollupCoverage.HourlyRelationFor"/>.
     /// </summary>
     public static string QueryHistoryHourlySqlFor(string hourlyRelation) =>
         DurationTrendRouting.BuildQueryHistoryHourlySql(hourlyRelation);
@@ -220,9 +183,9 @@ internal static class DarlingTrendReader
     /* ─────────────────────────── memory trend ─────────────────────────── */
 
     /// <summary>
-    /// The memory trend — the viewer's <c>MemoryTrendSql</c> (Lite's <c>GetMemoryTrendAsync</c>): the four MB
-    /// metrics from <c>v_memory_stats</c> per collection over the window, each <c>numeric(18,2)</c> CAST to
-    /// double precision for the typed reader. $1 server_id, $2/$3 window (naive UTC).
+    /// The memory trend, the viewer's <c>MemoryTrendSql</c> (Lite's <c>GetMemoryTrendAsync</c>): the four MB metrics from
+    /// <c>v_memory_stats</c> per collection, each <c>numeric(18,2)</c> CAST to double precision for the typed reader.
+    /// $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string MemoryTrendSql = """
         SELECT
@@ -260,13 +223,10 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// The memory-grant trend — Lite's <c>GetMemoryGrantTrendAsync</c>: total granted MB across all pools
-    /// per grants collection over the window, for the join get_memory_trend makes onto the memory series
-    /// (#3548). This IS <see cref="TrendBucketSql.MemoryGrantPerCollectionSql"/>, the same per-collection
-    /// read the viewer's <c>ViewerDataService.MemoryGrantTrendSql</c> wraps in its own outer bucketing
-    /// select (#4349) — unbucketed here, because <see cref="MemoryGrantTrendBucketedSql"/> below is this
-    /// tool's own outer bucketing wrapper; bucketing it a second time here would double-bucket
-    /// <c>get_memory_trend</c>. $1 server_id, $2/$3 window (naive UTC).
+    /// The memory-grant trend, Lite's <c>GetMemoryGrantTrendAsync</c>: total granted MB across all pools per grants collection, for the
+    /// join get_memory_trend makes onto the memory series (#3548). This IS <see cref="TrendBucketSql.MemoryGrantPerCollectionSql"/>
+    /// (#4349), unbucketed here because <see cref="MemoryGrantTrendBucketedSql"/> is the tool's own bucketing wrapper and a second
+    /// bucketing would double-bucket <c>get_memory_trend</c>. $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string MemoryGrantTrendSql = $"""
         {TrendBucketSql.MemoryGrantPerCollectionSql}
@@ -292,10 +252,9 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// The memory trend BUCKETED (#3960): <see cref="MemoryTrendSql"/>'s samples, byte for byte, gathered into
-    /// buckets of <c>$4</c> minutes — each level averaged over the samples in the bucket (a level is never summed),
-    /// stamped at the bucket's start, the first at the window's start. $1 server_id, $2/$3 window (naive UTC),
-    /// $4 the bucket width in minutes.
+    /// The memory trend BUCKETED (#3960): <see cref="MemoryTrendSql"/>'s samples gathered into buckets of <c>$4</c> minutes, each level
+    /// averaged (never summed), stamped at the bucket's start, the first at the window's start. $1 server_id, $2/$3 window (naive UTC),
+    /// $4 bucket width in minutes.
     /// </summary>
     public const string MemoryTrendBucketedSql = $"""
         SELECT
@@ -335,9 +294,9 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// The memory-grant series in the same buckets (#3960): <see cref="MemoryGrantTrendSql"/>'s per-collection totals
-    /// averaged and maxed per bucket, so <c>get_memory_trend</c> joins the two series on the bucket they share rather
-    /// than on the nearest snapshot. $1 server_id, $2/$3 window (naive UTC), $4 the bucket width in minutes.
+    /// The memory-grant series in the same buckets (#3960): per-collection totals averaged and maxed per bucket, so <c>get_memory_trend</c>
+    /// joins the two series on the shared bucket and not the nearest snapshot. $1 server_id, $2/$3 window (naive UTC), $4 bucket width in
+    /// minutes.
     /// </summary>
     public const string MemoryGrantTrendBucketedSql = $"""
         SELECT
@@ -376,48 +335,31 @@ internal static class DarlingTrendReader
     /* ─────────────────────────── perfmon trend ─────────────────────────── */
 
     /// <summary>
-    /// A single counter's value + per-interval delta trend — Lite's <c>GetPerfmonTrendAsync</c> / the
-    /// viewer's perfmon read: per collection, SUM the counter's instances object by object. An object whose
-    /// instances include <c>_Total</c> (the Databases and Locks objects) contributes that row alone, since it
-    /// already is the sum of the object's other instances and adding them again doubles the point; an object with
-    /// no <c>_Total</c> row contributes the sum of its instances; the objects are then summed, so a counter name
-    /// two objects share (Transaction Delay on Database Replica and Database Mirroring, #7416) keeps both objects'
-    /// rows whichever of them carries <c>_Total</c>. Postgres <c>SUM(bigint)</c> is numeric, so the outer SUMs
-    /// CAST back to bigint for the typed GetInt64 reader (the viewer's PerfmonTrendsSql makes the same cast).
+    /// A single counter's value and per-interval delta trend, Lite's <c>GetPerfmonTrendAsync</c> / the viewer's perfmon read: per
+    /// collection, SUM the counter's instances object by object. An object whose instances include <c>_Total</c> (Databases, Locks)
+    /// contributes that row alone, since it already is the sum and adding the rest doubles the point. An object without it contributes the
+    /// sum of its instances. A counter name two objects share (Transaction Delay on Database Replica and Database Mirroring, #7416) keeps
+    /// both objects' rows. Postgres <c>SUM(bigint)</c> is numeric, so the outer SUMs CAST back to bigint for the GetInt64 reader.
     /// $1 server_id, $2 counter_name, $3/$4 window (naive UTC).
-    /// <para>The interval is MAX, not SUM, and that distinction is load-bearing. cntr_value and
-    /// delta_cntr_value are additive across a counter's instance rows — summing Transactions/sec over
-    /// every database is a meaningful total — but the interval is the same measured sweep gap repeated
-    /// once per instance, so summing it multiplies the denominator by the instance count. Measured on
-    /// the fleet: Transactions/sec, Log Flushes/sec and Log Bytes Flushed/sec carry a median of 12 and
-    /// up to 17 rows per collection_time, so a summed denominator would report rates 12-17x too LOW —
-    /// the same silent corruption this read exists to expose, pointed the other way. MAX also ignores a
-    /// 0 from an instance seen for the first time, while still reporting 0 when every instance is
-    /// unknown.</para>
-    /// <para>The type column (V132) is a type only where the instance rows summed into the point agree on one.
-    /// The per-object layer carries <c>MIN(cntr_type) AS min_type</c> and <c>MAX(cntr_type) AS max_type</c>, and
-    /// the per-collection layer reads <c>CASE WHEN MIN(min_type) = MAX(max_type) THEN MAX(max_type) END</c>
-    /// over the objects, so the equality spans every row under the counter name: an object whose own rows
-    /// disagree leaves the point NULL even beside a second object that agrees on a type. A pre-rung row has
-    /// NULL and so does a mixed-type family (the wait-statistics object's instances are a rate, a gauge and
-    /// an average under one counter name) — the equality is what stops a mixed sum being classified by
-    /// whichever instance's id sorts first. The type expression and the artifact-filtered per-object arms (<c>NOT is_artifact</c>, #4476) match Lite's batched <c>GetPerfmonTrendsByCountersAsync</c> and bucketed <c>GetPerfmonBucketsAsync</c> reads; Lite's single-counter <c>GetPerfmonTrendAsync</c> omits the <c>NOT is_artifact</c> filter (#4476).</para>
-    /// <para>#4476: a raw-row layer sits under the per-collection SUM, carrying <c>lag</c>/<c>lead</c> of
-    /// <c>cntr_value</c> per instance (<c>PARTITION BY object_name, instance_name ORDER BY collection_time</c>
-    /// — this read is already scoped to one counter name by <c>$2</c>, unlike the viewer's several-counter
-    /// read, so <c>counter_name</c> does not need to join the window) so
-    /// <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> can tell an isolated single-sample artifact
-    /// (a <c>SQLServer:Wait Statistics</c> gauge instance whose one collection reads its lifetime cumulative
-    /// count, #4476) apart from a real value BEFORE the instances are summed into a per-collection point. Every
-    /// artifact instance-row is excluded from the <c>cntr_value</c>/<c>delta_cntr_value</c> SUMs via <c>FILTER
-    /// (WHERE NOT is_artifact)</c>, while the MAX interval and the MIN=MAX type rule keep reading every row (an
-    /// artifact row's own type and interval are not themselves suspect). <c>artifacts</c>, appended LAST, is how
-    /// many of the point's rows were set aside — <see cref="PerfmonTrendBucketedSql"/> SUMs it into
-    /// <c>artifacts_set_aside</c>.</para>
-    /// <para>A <c>const string</c> could not carry <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/>'s
-    /// runtime-built fragment, so this is a <c>static readonly string</c> instead — every reference (this
-    /// class's own <see cref="PerfmonTrendBucketedSql"/>) still resolves at static-init time, before either
-    /// field is ever read.</para>
+    /// <para>The interval is MAX, not SUM. cntr_value and delta_cntr_value are additive across instance rows, but the interval is the same
+    /// sweep gap repeated once per instance, so summing it multiplies the denominator by the instance count (Transactions/sec carries up
+    /// to 17 rows per collection_time, so rates would read 12-17x too LOW). MAX also ignores a 0 from an instance seen for the first time,
+    /// while still reporting 0 when every instance is unknown.</para>
+    /// <para>The type column (V132) is a type only where the summed instance rows agree on one. The per-object layer carries
+    /// <c>MIN(cntr_type) AS min_type</c> and <c>MAX(cntr_type) AS max_type</c>, and the per-collection layer reads
+    /// <c>CASE WHEN MIN(min_type) = MAX(max_type) THEN MAX(max_type) END</c>, so equality spans every row under the counter name. A
+    /// pre-rung row has NULL, and so does a mixed-type family (the wait-statistics instances are a rate, a gauge and an average), which
+    /// stops a mixed sum being classified by whichever id sorts first. The type expression and the <c>NOT is_artifact</c> arms (#4476)
+    /// match Lite's batched <c>GetPerfmonTrendsByCountersAsync</c> and bucketed <c>GetPerfmonBucketsAsync</c>. Lite's single-counter
+    /// <c>GetPerfmonTrendAsync</c> omits the filter (#4476).</para>
+    /// <para>#4476: a raw-row layer under the per-collection SUM carries <c>lag</c>/<c>lead</c> of <c>cntr_value</c> per instance
+    /// (<c>PARTITION BY object_name, instance_name ORDER BY collection_time</c>) so <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/>
+    /// can tell an isolated single-sample artifact (a <c>SQLServer:Wait Statistics</c> gauge whose one collection reads its lifetime
+    /// count) from a real value BEFORE summing. Artifact rows are excluded from the <c>cntr_value</c>/<c>delta_cntr_value</c> SUMs via
+    /// <c>FILTER (WHERE NOT is_artifact)</c>, while the MAX interval and MIN=MAX type rule read every row. <c>artifacts</c>, appended LAST,
+    /// counts the rows set aside, which <see cref="PerfmonTrendBucketedSql"/> SUMs into <c>artifacts_set_aside</c>.</para>
+    /// <para>A <c>const string</c> cannot carry the runtime-built <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> fragment, so
+    /// this is a <c>static readonly string</c>.</para>
     /// </summary>
     public static readonly string PerfmonTrendSql = BuildPerfmonTrendSql();
 
@@ -511,22 +453,15 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// A perfmon counter BUCKETED (#3960): <see cref="PerfmonTrendSql"/>'s per-collection sums, byte for byte,
-    /// gathered into buckets of <c>$5</c> minutes with every reading the envelope may need — the average, largest
-    /// and last value, and the deltas summed per interval class (rated, unknowable 0, unrecorded NULL) with the
-    /// seconds the rated ones accrued over — because which one a point publishes depends on the counter's kind
-    /// (<see cref="TrendPayloads.PerfmonTrend"/>). The rate's peak is the busiest single rated collection, through
-    /// the NULLIF the stored interval always takes. $1 server_id, $2 counter_name, $3/$4 window (naive UTC), $5 the
-    /// bucket width in minutes.
-    /// <para>#4476: <c>artifacts_set_aside</c>, appended LAST so ordinals 0-10 do not move, SUMs the inner
-    /// per-collection layer's own <c>artifacts</c> count — how many instance rows this bucket set aside as an
-    /// isolated single-sample Wait Statistics spike. The inner SUMs already exclude those rows, so nothing else
-    /// here changes; <see cref="GetPerfmonBucketsAsync"/> is the one place a bucket that set aside every row
-    /// (a NULL summed value with a positive count) is told apart from "nothing collected".</para>
-    /// <para>Interpolates <see cref="PerfmonTrendSql"/>, which is itself built at static-init time (not a
-    /// compile-time constant, since it carries <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/>'s
-    /// runtime-built fragment) — so this field is a <c>static readonly string</c> too, built the same way,
-    /// after <see cref="PerfmonTrendSql"/> in field-initializer order.</para>
+    /// A perfmon counter BUCKETED (#3960): <see cref="PerfmonTrendSql"/>'s per-collection sums gathered into buckets of <c>$5</c> minutes
+    /// with every reading the envelope may need: the average, largest and last value, and the deltas summed per interval class (rated,
+    /// unknowable 0, unrecorded NULL) with the seconds the rated ones accrued over. Which one a point publishes depends on the counter's
+    /// kind (<see cref="TrendPayloads.PerfmonTrend"/>). The rate's peak is the busiest single rated collection, through the NULLIF the
+    /// stored interval always takes. $1 server_id, $2 counter_name, $3/$4 window (naive UTC), $5 bucket width in minutes.
+    /// <para>#4476: <c>artifacts_set_aside</c>, appended LAST so ordinals 0-10 do not move, SUMs the inner layer's <c>artifacts</c> count.
+    /// <see cref="GetPerfmonBucketsAsync"/> tells a bucket that set aside every row (NULL summed value, positive count) from "nothing
+    /// collected".</para>
+    /// <para>Like <see cref="PerfmonTrendSql"/> this is a <c>static readonly string</c>, built after it in field-initializer order.</para>
     /// </summary>
     public static readonly string PerfmonTrendBucketedSql = $$"""
         SELECT
@@ -549,12 +484,9 @@ internal static class DarlingTrendReader
         ORDER BY 1
         """;
 
-    /// <summary>Runs <see cref="PerfmonTrendBucketedSql"/>. A bucket every one of whose instance rows was set
-    /// aside as an artifact reads a NULL summed value with a positive <c>artifacts_set_aside</c> (#4476) — that
-    /// bucket is dropped from <see cref="PerfmonBucketsResult.Points"/> rather than published as a fabricated 0
-    /// (the same care <c>Number</c>/<c>IsDBNull ? 0</c> take everywhere else in this class for a genuinely-absent
-    /// reading), but its own artifact count still rides into <see cref="PerfmonBucketsResult.ArtifactsSetAside"/>
-    /// so a dropped bucket does not silently drop its own count too.</summary>
+    /// <summary>Runs <see cref="PerfmonTrendBucketedSql"/>. A bucket whose instance rows were all set aside as artifacts (NULL summed value,
+    /// positive <c>artifacts_set_aside</c>, #4476) is dropped from <see cref="PerfmonBucketsResult.Points"/> and not published as a
+    /// fabricated 0, but its count still rides into <see cref="PerfmonBucketsResult.ArtifactsSetAside"/>.</summary>
     public static async Task<PerfmonBucketsResult> GetPerfmonBucketsAsync(
         NpgsqlDataSource postgres, int serverId, string counterName, DateTime startUtc, DateTime endUtc, int bucketMinutes,
         CancellationToken cancellationToken = default)
@@ -599,17 +531,14 @@ internal static class DarlingTrendReader
         return new PerfmonBucketsResult(items, artifactsSetAsideTotal);
     }
 
-    /// <summary>Return shape of <see cref="GetPerfmonBucketsAsync"/> (#4476): the published points, plus the
-    /// TOTAL artifacts set aside across the whole window — a separate figure because a bucket every one of
-    /// whose rows was an artifact is dropped from <paramref name="Points"/>, so summing <see
-    /// cref="PerfmonBucketPoint.ArtifactsSetAside"/> back out of the published points would silently lose
-    /// that bucket's own count.</summary>
+    /// <summary>Return shape of <see cref="GetPerfmonBucketsAsync"/> (#4476): the published points plus the TOTAL artifacts set aside over
+    /// the window. It is separate because a bucket whose rows were all artifacts is dropped from <paramref name="Points"/>, so summing
+    /// <see cref="PerfmonBucketPoint.ArtifactsSetAside"/> from the points would lose that bucket's count.</summary>
     public sealed record PerfmonBucketsResult(List<PerfmonBucketPoint> Points, long ArtifactsSetAside);
 
     /// <summary>
-    /// The distinct counter names collected over the window, ordered by name — feeds the get_perfmon_trend
-    /// "not_collected" hint (Lite's <c>GetDistinctPerfmonCountersAsync</c> / the viewer's
-    /// <c>DistinctPerfmonCountersSql</c>). $1 server_id, $2/$3 window (naive UTC).
+    /// The distinct counter names collected over the window, ordered by name, for the get_perfmon_trend "not_collected" hint (Lite's
+    /// <c>GetDistinctPerfmonCountersAsync</c> / the viewer's <c>DistinctPerfmonCountersSql</c>). $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string DistinctPerfmonCountersSql = """
         SELECT DISTINCT counter_name, lower(counter_name) AS name_key
@@ -639,19 +568,14 @@ internal static class DarlingTrendReader
     /* ─────────────────────────── file I/O latency trend ─────────────────────────── */
 
     /// <summary>
-    /// The ranking of the file I/O series (#3897): <see cref="FileIoSeriesSql"/> aggregates it here, and
-    /// <see cref="FileIoTrendSql"/> numbers the series with the same ordering as window sums (#5425), so the series
-    /// the first counts are exactly the series the second charts. A series is a (database, file type) pair — the per-database, data-versus-log
-    /// view the tool promises — or, when <c>$4</c> holds exactly one database, each of that database's files (#5244: two or
-    /// more databases keep the per-database grain, limited to the set). Ranked by the
-    /// window's summed stall (read + write ms), because the read exists to find where storage is SLOW: ranking on
-    /// operations, the viewer's order, put nine tempdb data files ahead of a user database whose writes averaged
-    /// 190 ms on DARLING01's SQL2022. Operations break a stall tie, then the names, so the order is total.
+    /// The ranking of the file I/O series (#3897): <see cref="FileIoSeriesSql"/> aggregates it and <see cref="FileIoTrendSql"/> numbers
+    /// the series with the same ordering as window sums (#5425), so the series the first counts are the series the second charts. A series
+    /// is a (database, file type) pair, or, when <c>$4</c> holds exactly one database, each of its files (#5244: two or more databases
+    /// keep the per-database grain). Ranked by the window's summed stall (read + write ms), because the read exists to find where storage
+    /// is SLOW: ranking on operations put nine tempdb data files ahead of a user database whose writes averaged 190 ms. Operations break
+    /// a stall tie, then names, so the order is total.
     ///
-    /// <para>Only rows that did work rank (<c>delta_reads &gt; 0 OR delta_writes &gt; 0</c>, the old
-    /// <c>top_files</c> filter): an idle series has no latency to trend and must not become a line of nothing.
-    /// Pre-#3897 the read took the ten busiest FILES, projected only the database name, and so returned nine
-    /// indistinguishable "tempdb" rows per collection; the grain is now named in every row.</para>
+    /// <para>Only rows that did work rank (<c>delta_reads &gt; 0 OR delta_writes &gt; 0</c>): an idle series has no latency to trend.</para>
     ///
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (#5244: one text[], NULL = every database).</para>
     /// </summary>
@@ -697,10 +621,9 @@ internal static class DarlingTrendReader
         """;
 
     /// <summary>
-    /// The first of get_file_io_trend's two reads (#3897): every series the window saw activity on, in rank
-    /// order, with what it was ranked by. The tool reads its length before choosing a bucket width — five charted
-    /// series and one "(other)" line need a coarser width than two series do — and its rows name what the
-    /// "(other)" line pools. $1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (NULL = all).
+    /// The first of get_file_io_trend's two reads (#3897): every series the window saw activity on, in rank order, with what it was ranked
+    /// by. The tool reads its length before choosing a bucket width, since five charted series and one "(other)" line need a coarser width
+    /// than two do. $1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (NULL = all).
     /// </summary>
     public const string FileIoSeriesSql = $"""
         WITH {FileIoRankedCte}
@@ -710,35 +633,29 @@ internal static class DarlingTrendReader
         """;
 
     /// <summary>
-    /// The second read (#3897): every ranked series bucketed. The top <c>$5</c> keep their own line and every
-    /// ranked series past them is folded into ONE "(other)" line (the custom-view composer's residual label),
-    /// so a three-hundred-database server answers with six lines, not six hundred.
+    /// The second read (#3897): every ranked series bucketed. The top <c>$5</c> keep their own line and the rest fold into ONE "(other)"
+    /// line (the custom-view composer's residual label), so a three-hundred-database server answers with six lines.
     ///
-    /// <para><b>The fold happens per COLLECTION, before bucketing</b>: <c>per_collection</c> sums the folded
-    /// files' operations and stall at each collection, so "(other)" is one pooled file at every collection
-    /// and its peak is the pooled latency at its worst collection — not the worst single file inside it, and not
-    /// a sum of intervals across files.</para>
+    /// <para><b>The fold happens per COLLECTION, before bucketing</b>: <c>per_collection</c> sums the folded files' operations and stall at
+    /// each collection, so "(other)" is one pooled file whose peak is the pooled latency at its worst collection, not the worst single file
+    /// and not a sum of intervals across files.</para>
     ///
-    /// <para><b>Latency is a ratio of sums, never an average of ratios</b>: the bucket's summed stall over its
-    /// summed operations, so a collection with a thousand reads weighs a thousand times one with a single read.
-    /// NULL when the bucket did no reads (or no writes) — the old read's <c>ELSE 0</c> published a latency of
-    /// 0.00 ms for a collection that did no I/O, a measurement nobody made. The peak is the worst single
-    /// collection's ratio, so a one-minute stall survives a sixty-minute bucket.</para>
+    /// <para><b>Latency is a ratio of sums, never an average of ratios</b>: the bucket's summed stall over its summed operations. NULL when
+    /// the bucket did no reads (or no writes), because <c>ELSE 0</c> would publish 0.00 ms for a collection that did no I/O. The peak is the
+    /// worst single collection's ratio, so a one-minute stall survives a sixty-minute bucket.</para>
     ///
-    /// <para>Rows whose stored <c>sample_interval_seconds</c> is 0 — no delta knowable, a restart — are
-    /// dropped, exactly as before (#3540); <c>IS DISTINCT FROM 0</c> keeps pre-V127 rows (NULL). Each point is
-    /// stamped at its bucket's start, the first at the window's start (<c>GREATEST</c>), so no point claims time
-    /// the window did not ask for. $1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (NULL = all), $5 how many
-    /// ranked series keep their own line, $6 the bucket width in minutes.</para>
+    /// <para>Rows whose stored <c>sample_interval_seconds</c> is 0 (a restart, no delta knowable, #3540) are dropped. <c>IS DISTINCT FROM
+    /// 0</c> keeps pre-V127 rows (NULL). Each point is stamped at its bucket's start, the first at the window's start (<c>GREATEST</c>).
+    /// $1 server_id, $2/$3 window (naive UTC), $4 the chosen databases (NULL = all), $5 how many ranked series keep their own line,
+    /// $6 bucket width in minutes.</para>
     ///
-    /// <para><b>The raw rows join a small ranking, once (#5425, #11777).</b> <c>series</c> totals each series with one hash
-    /// aggregate over the window, a few hundred rows, and <c>keyed</c> is read more than once, so PostgreSQL materializes it and
-    /// no plan can run the ranking again per file I/O row. That matters on a store whose statistics describe other rows (one store
-    /// holds many servers; an autoanalyze can run while the table holds another server's data): the planner estimates one row for
-    /// the window and picks a nested loop, and a nested loop over an inlined ranking repeats the whole ranking for each row. A nested
-    /// loop over the materialized ranking still compares every raw row with every series, so the read runs under
-    /// <see cref="FileIoTrendJoinSettingSql"/>, which leaves it a hash join. <c>TrendStaleStatsLiveTests</c> runs the read in that
-    /// state. Window sums over the raw rows need no join, but they sort every raw row twice.</para>
+    /// <para><b>The raw rows join a small ranking, once (#5425, #11777).</b> <c>series</c> totals each series with one hash aggregate, and
+    /// <c>keyed</c> is read more than once, so PostgreSQL materializes it and no plan reruns the ranking per raw row. On a store whose
+    /// statistics describe other rows (one store holds many servers, and an autoanalyze can run while the table holds another server's
+    /// data) the planner estimates one row for the window and picks a nested loop, which over an inlined ranking repeats the ranking per
+    /// row. A nested loop over the materialized ranking still compares every raw row with every series, so the read runs under
+    /// <see cref="FileIoTrendJoinSettingSql"/>, which leaves a hash join. <c>TrendStaleStatsLiveTests</c> runs the read in that state.
+    /// Window sums over the raw rows need no join, but sort every raw row twice.</para>
     /// </summary>
     public const string FileIoTrendSql = $"""
         WITH series AS (
@@ -900,9 +817,9 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// #5425, #11777: the setting <see cref="FileIoTrendSql"/> runs under. Both of its joins are plain equalities over one scan of the
-    /// window, so a hash join is right at every size, and stale statistics are the only reason the planner picks a nested loop. SET
-    /// LOCAL lasts to the end of the transaction, which holds this one SELECT, so no other statement on the pooled connection inherits it.
+    /// #5425, #11777: the setting <see cref="FileIoTrendSql"/> runs under. Both its joins are plain equalities over one scan of the window,
+    /// so a hash join is right at every size, and stale statistics are the only reason the planner picks a nested loop. SET LOCAL lasts to
+    /// the end of the transaction, which holds this one SELECT, so no other statement on the pooled connection inherits it.
     /// </summary>
     internal const string FileIoTrendJoinSettingSql = "SET LOCAL enable_nestloop = off";
 
@@ -951,53 +868,35 @@ internal static class DarlingTrendReader
     /* ─────────────────────────── query duration trend ─────────────────────────── */
 
     /// <summary>
-    /// The query-stats duration trend — <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> over
-    /// <c>query_stats</c>, by alias (#3897; #3653, measurement A11, before it): per collection, the summed
-    /// <c>delta_elapsed_time</c> (→ ms) and <c>delta_execution_count</c> over the collection's STORED
-    /// <c>sample_interval_seconds</c>, then every collection counted in its bucket of <c>$4</c> minutes. The
-    /// per-collection CTE is the viewer's <c>QueryDurationTrendSql</c>'s own text (one builder fragment, so the
-    /// tool's buckets and the desktop chart's points come from the same collections); what the tool adds is the
-    /// bucketing an MCP answer needs (#3897: a day of per-collection points was 160 KB, three days 487 KB).
-    /// Reads the base <c>query_stats</c> table because it projects no text — a read that wanted
-    /// <c>query_text</c> or <c>query_plan_xml</c> would have to go through <c>v_query_stats</c> to resolve the
-    /// #1767 payload dimensions. Summed bigints come back as numeric, so the reads Convert tolerantly. $1
-    /// server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.
+    /// The query-stats duration trend, <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> over <c>query_stats</c>, by alias
+    /// (#3897, #3653): per collection, the summed <c>delta_elapsed_time</c> (to ms) and <c>delta_execution_count</c> over the collection's
+    /// STORED <c>sample_interval_seconds</c>, then every collection counted in its bucket of <c>$4</c> minutes. The per-collection CTE is
+    /// the viewer's <c>QueryDurationTrendSql</c> text (one builder fragment), so the tool's buckets and the desktop chart's points come
+    /// from the same collections. Bucketing exists because a day of per-collection points was 160 KB (#3897). It reads the base
+    /// <c>query_stats</c> table because it projects no text, and a read of <c>query_text</c> or <c>query_plan_xml</c> must go through
+    /// <c>v_query_stats</c> to resolve the #1767 payload dimensions. Summed bigints come back as numeric, so the reads Convert tolerantly.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.
     ///
-    /// <para><b>Why this is an alias and not the LAG text that stood here.</b> Until #3653 this const was
-    /// its own copy of the read, and its denominator was <c>LAG(collection_time)</c> — the seconds between
-    /// this collection and the previous one, recomputed from the row clock. #3695 moved the viewer and Lite
-    /// to the interval the store HAS (<c>sample_interval_seconds</c>, stamped per row by the delta
-    /// calculator from the same two instants), read three-state: <c>MAX</c> over the collection's rows, 0 →
-    /// NULL (a restart collection, whose deltas are the #2234 "nothing knowable" marker, is UNRATED), NULL →
-    /// the LAG (a collection that never recorded an interval renders as it always did). This file was
-    /// outside that lane's boundary, so between #3695 and this alias the tool's raw route and the viewer's chart
-    /// disagreed about exactly one row class: a restart collection, which the LAG divided into a confident
-    /// <c>0.00 ms/sec</c> while the viewer skipped it. The mechanism is documented once, on
-    /// the per-collection CTE <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> builds; DarlingMcpTrendToolsTests pins the declaration
-    /// as an alias and the file as free of the retired LAG-only text, so there is one definition and nothing
-    /// to drift. A static readonly rather than a const because the Storage side is a builder, as for the
-    /// hourly twin below.</para>
+    /// <para><b>Why an alias (#3653).</b> The denominator is the stored interval (<c>sample_interval_seconds</c>, stamped per row by the delta
+    /// calculator, #3695), read three-state: <c>MAX</c> over the collection's rows, 0 to NULL (a restart collection, whose deltas are the
+    /// #2234 "nothing knowable" marker, is UNRATED), NULL to the LAG (a collection with no recorded interval). A private LAG-only copy
+    /// divided a restart collection into a confident <c>0.00 ms/sec</c> while the viewer skipped it. The mechanism is documented on the CTE
+    /// <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> builds, and DarlingMcpTrendToolsTests pins the alias and the absence of
+    /// the LAG-only text. A static readonly rather than a const because the Storage side is a builder.</para>
     ///
-    /// <para><b>An unrated collection has null rates and is KEPT (#3541 A12, #3540 A8).</b> Three rows have
-    /// no denominator: the first collection of a stretch that recorded no interval (its LAG is NULL — there
-    /// is no previous collection inside the window to difference against), a restart collection (stored
-    /// interval 0), and the degenerate two-collections-in-one-second case. The shape this replaced in #3642
-    /// (<c>CASE ... ELSE 0 END</c>, Lite's original behaviour) published that unknowable as a measured 0.0:
-    /// every duration series began with a fabricated quiet instant, which an agent charting the window read
-    /// as "idle, then busy" and which dragged every first-bucket average toward zero. Contract rule 5 —
-    /// zero is a measurement — so the CASE has no ELSE and the rate columns are NULL for such a row. The row
-    /// is KEPT rather than filtered, deliberately: the collection happened, <c>effective_start</c> is
-    /// truthfully its instant, and a window holding exactly one collection is "one collection, no rate yet"
-    /// rather than an empty series the empty ladder would mis-describe as a quiet window. The reader carries
-    /// the nulls through (<see cref="QueryDurationTrendPoint"/>) and the tool publishes them with the
-    /// reason. Since #3897 a collection like that is left out of its BUCKET's rates (numerator and denominator
-    /// both), and a bucket holding nothing else is the unrated point. The hourly twin below has no such row: its
-    /// denominator is the bucket width, known for every bucket.</para>
+    /// <para><b>An unrated collection has null rates and is KEPT (#3541 A12, #3540 A8).</b> Three rows have no denominator: the first
+    /// collection of a stretch that recorded no interval (its LAG is NULL), a restart collection (stored interval 0), and two collections
+    /// in one second. <c>CASE ... ELSE 0 END</c> (#3642) published that unknowable as a measured 0.0, so every series began with a
+    /// fabricated quiet instant. The CASE has no ELSE and the rate columns are NULL for such a row. It is KEPT because the collection
+    /// happened, <c>effective_start</c> is truthfully its instant, and a window with exactly one collection is "one collection, no rate
+    /// yet" and not an empty series the empty ladder would call quiet. The reader carries the nulls (<see cref="QueryDurationTrendPoint"/>)
+    /// and the tool publishes them with the reason. Such a collection is left out of its BUCKET's rates (numerator and denominator), and a
+    /// bucket holding nothing else is the unrated point (#3897). The hourly twin has no such row, since its denominator is the bucket
+    /// width.</para>
     ///
-    /// <para><b>The database filter (#5244).</b> The text is the viewer's own (<c>DurationTrendRouting.BuildBucketedRawTrendSql(..., withDatabaseFilter: true)</c>). $4 is the guarded <c>text[]</c> and $5 the bucket width, the
-    /// other parameters as above. The tool reads this one with <see cref="DatabaseFilter.All"/> too, so the statement
-    /// never changes with the selection. The unfiltered constant that stood beside it ran nowhere and was removed
-    /// (#5244 review L1).</para>
+    /// <para><b>The database filter (#5244).</b> The text is the viewer's own (<c>withDatabaseFilter: true</c>). $4 is the guarded
+    /// <c>text[]</c> and $5 the bucket width. The tool reads this with <see cref="DatabaseFilter.All"/> too, so the statement never changes
+    /// with the selection.</para>
     /// </summary>
     public static readonly string QueryDurationTrendFilteredSql =
         DurationTrendRouting.BuildBucketedRawTrendSql("query_stats", withDatabaseFilter: true);
@@ -1026,79 +925,59 @@ internal static class DarlingTrendReader
        changed nothing but where the text lives. */
 
     /// <summary>
-    /// The seconds in one hourly-rollup bucket, as the SQL literal the hourly-tier duration trends divide by
-    /// — <see cref="DurationTrendRouting.HourlyBucketSecondsSql"/>, by alias (#3653); pinned equal to
-    /// <see cref="TimescaleSupport.HourlyBucket"/> by DarlingMcpTrendToolsTests so the literal and the
-    /// rollup's declared bucket cannot drift.
+    /// The seconds in one hourly-rollup bucket, as the SQL literal the hourly-tier trends divide by
+    /// (<see cref="DurationTrendRouting.HourlyBucketSecondsSql"/>, #3653). DarlingMcpTrendToolsTests pins it equal to
+    /// <see cref="TimescaleSupport.HourlyBucket"/>.
     /// </summary>
     public const string HourlyBucketSecondsSql = DurationTrendRouting.HourlyBucketSecondsSql;
 
     /// <summary>
-    /// The hourly-tier twin of <see cref="QueryDurationTrendFilteredSql"/> (#3541 A2): the same two per-second rates,
-    /// read from the <c>query_stats_hourly</c> continuous aggregate for windows whose oldest point the raw
-    /// tier no longer holds — <see cref="DurationTrendRouting.BuildBucketedHourlyTrendSql"/> over the legacy
-    /// view, by alias (#3897), which at a 60-minute width is the viewer's hourly statement's figures hour for
-    /// hour and wider gathers whole hours into one point. The mechanism (why the denominator is the bucket width
-    /// and not a LAG, why an hour the collector covered only partly reads LOW and never high, why the series
-    /// trails the clock by up to three hours) is documented once, on
-    /// <see cref="DurationTrendRouting.BuildHourlyTrendSql"/>. What is this reader's to add: the payload STATES
-    /// that trade (<c>aggregate_note</c>) rather than hiding it. The routed read builds this text from the
-    /// route's resolved relation; the constant is the builder over the legacy view, which every store has.
+    /// The hourly-tier twin of <see cref="QueryDurationTrendFilteredSql"/> (#3541 A2): the same two per-second rates from the
+    /// <c>query_stats_hourly</c> aggregate, for windows whose oldest point raw does not hold
+    /// (<see cref="DurationTrendRouting.BuildBucketedHourlyTrendSql"/>, #3897). At a 60-minute width it matches the viewer's hourly
+    /// statement hour for hour, and wider gathers whole hours into one point. Why the denominator is the bucket width, why a partly
+    /// covered hour reads LOW and never high, and why the series trails the clock by up to three hours is documented on
+    /// <see cref="DurationTrendRouting.BuildHourlyTrendSql"/>. The payload STATES that trade (<c>aggregate_note</c>). The routed read builds
+    /// this text from the route's resolved relation, and this constant is the builder over the legacy view, which every store has.
     /// $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes (a whole number of hours).
     /// </summary>
     public static readonly string QueryDurationTrendHourlySql =
         DurationTrendRouting.BuildBucketedHourlyTrendSql(TimescaleSupport.QueryStatsHourlyView);
 
     /// <summary>
-    /// The hourly-tier twin of <see cref="ProcedureDurationTrendFilteredSql"/> (#3541 A2), over
-    /// <c>procedure_stats_hourly</c> — <see cref="DurationTrendRouting.BuildBucketedHourlyTrendSql"/>, by alias
-    /// (#3897). Same shape and same bucket-width denominator as <see cref="QueryDurationTrendHourlySql"/>; see
-    /// there. $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.
+    /// The hourly-tier twin of <see cref="ProcedureDurationTrendFilteredSql"/> (#3541 A2), over <c>procedure_stats_hourly</c>
+    /// (<see cref="DurationTrendRouting.BuildBucketedHourlyTrendSql"/>, #3897), with the bucket-width denominator of
+    /// <see cref="QueryDurationTrendHourlySql"/>. $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.
     /// </summary>
     public static readonly string ProcedureDurationTrendHourlySql =
         DurationTrendRouting.BuildBucketedHourlyTrendSql(TimescaleSupport.ProcedureStatsHourlyView, coverIdleHours: true);
 
     /// <summary>
-    /// Which tier one unkeyed duration trend read serves from, and the evidence the choice rests on (#3541 A2)
-    /// — the get_query_trend routing (<see cref="QueryHistoryResult"/>, #2353) generalized to the reads that
-    /// have no query key.
+    /// Which tier one unkeyed duration trend read serves from, and the evidence behind it (#3541 A2): the get_query_trend routing
+    /// (<see cref="QueryHistoryResult"/>, #2353) generalized to reads with no query key.
     ///
-    /// <para><see cref="RawTable"/> and <see cref="HourlyView"/> are the pair this trend reads at each tier;
-    /// <see cref="Relation"/> is the one <see cref="Tier"/> picked, so a payload or an empty message can say
-    /// WHAT WAS READ rather than what was asked for. Since #3653 (Q12) <see cref="HourlyView"/> is the hourly
-    /// relation RESOLVED for this window — the interval-honest successor where the store has it and it reaches
-    /// as far back as the legacy for this window (<see cref="RollupCoverage.HourlyRelationFor"/>), the legacy
-    /// otherwise — and the routed read builds its hourly SQL from it, so the payload's relation is the one
-    /// that was walked. The TIER was still decided over the legacy pair's coverage, the deeper of the two. <see cref="HourlyAvailable"/> and <see cref="Coverage"/>
-    /// are kept on the route so the empty branch can say why the tier it read holds nothing — a rollup that
-    /// has materialized nothing and a rollup whose floor sits above the window's start are different facts
-    /// with different remedies, and both differ from a quiet server.</para>
+    /// <para><see cref="RawTable"/> and <see cref="HourlyView"/> are the pair read at each tier, and <see cref="Relation"/> is the one
+    /// <see cref="Tier"/> picked, so a payload or empty message says WHAT WAS READ. <see cref="HourlyView"/> is the hourly relation
+    /// RESOLVED for this window (#3653): the interval-honest successor where it reaches as far back as the legacy
+    /// (<see cref="RollupCoverage.HourlyRelationFor"/>), else the legacy. The TIER was decided over the legacy pair's coverage, the deeper
+    /// of the two. <see cref="HourlyAvailable"/> and <see cref="Coverage"/> stay on the route so the empty branch can say why the tier
+    /// holds nothing: a rollup that materialized nothing and one whose floor sits above the window start are different facts with
+    /// different remedies, and both differ from a quiet server.</para>
     ///
-    /// <para><see cref="RawRetentionApplies"/> is whether THIS grain's raw table can have had rows dropped,
-    /// and it is scoped to the grain rather than to the store on purpose. Retention is armed per raw table by
-    /// the #1680 gate, which arms a table's purge only once that table's OWN rollup covers everything the
-    /// table holds — so a grain whose rollup does not exist (plain PostgreSQL, a failed availability probe, or
-    /// #1664's failure-isolated partial build where one grain's aggregate failed its ensure sweep while the
-    /// others built) has its purge held paused and its raw rows intact, whatever the other grains' rollups
-    /// are doing. A store-wide "any rollup exists" test would have told the caller of the un-rolled grain that
-    /// its rows were dropped and that widening cannot help — the exact false-and-harmful narrative this route
-    /// exists to remove, wearing the fix's own clothes. Where it is false, raw holds the complete answer and
-    /// "quiet, widen the window" is honest (#1665); where it is true, the empty branch has to consider that
-    /// the rows were DROPPED, not absent.</para>
+    /// <para><see cref="RawRetentionApplies"/> is whether THIS grain's raw table can have had rows dropped, scoped to the grain and not the
+    /// store. The #1680 gate arms a table's purge only once that table's OWN rollup covers everything it holds, so a grain with no rollup
+    /// (plain PostgreSQL, a failed probe, or #1664's partial build) has its purge paused and its rows intact. A store-wide test would tell
+    /// that grain's caller its rows were dropped and widening cannot help. Where false, raw is complete and "quiet, widen the window" is
+    /// honest (#1665). Where true, the empty branch must consider that rows were DROPPED, not absent.</para>
     ///
-    /// <para>It is rollup EXISTENCE, deliberately, not the gate's armed state (<c>RetentionHoldReading.Armed</c>):
-    /// a rollup can exist while its raw purge is still held pending backfill, so this is an UPPER BOUND on
-    /// "can have been dropped" — never a claim that rows were. That is the right bound for its one consumer:
-    /// wherever raw's oldest row is MEASURED (<see cref="Coverage"/>), the measurement decides and this flag is
-    /// not consulted; it backstops only the unmeasured case, and it errs toward the horizon message (which
-    /// still names the measured facts it has and the remedy) rather than toward "quiet, widen" — the false
-    /// direction. Reading the gate's job state per call would cost a catalog round trip on every empty answer
-    /// to refine a fallback the measurement already makes rare.</para>
+    /// <para>It is rollup EXISTENCE, not the gate's armed state (<c>RetentionHoldReading.Armed</c>): a rollup can exist while its purge is
+    /// held pending backfill, so this is an UPPER BOUND on "can have been dropped", never a claim that rows were. Wherever raw's oldest row
+    /// is MEASURED (<see cref="Coverage"/>) the measurement decides. This backstops only the unmeasured case and errs toward the horizon
+    /// message and away from "quiet, widen". Reading the gate's job state would cost a catalog round trip per empty answer.</para>
     ///
-    /// <para><see cref="ResolvedAtUtc"/> is the wall clock the age decision was measured against. It rides on
-    /// the route so the tool that consumes it never names the clock itself: an <c>as_of</c>-anchored tool's
-    /// only "now" is the anchor it resolved (AsOfWindowAnchorTests pins that as an absolute), and retention's
-    /// clock — which is NOT the anchor, see <see cref="ShouldUseRawTier"/> — is this reader's concern.</para>
+    /// <para><see cref="ResolvedAtUtc"/> is the wall clock the age decision was measured against. It rides on the route so the tool never
+    /// names the clock itself (an <c>as_of</c> tool's only "now" is its anchor, which AsOfWindowAnchorTests pins). Retention's clock is not
+    /// the anchor (<see cref="ShouldUseRawTier"/>).</para>
     /// </summary>
     public sealed record DurationTrendRoute(
         RetentionTier Tier, string RawTable, string HourlyView, bool HourlyAvailable, TierCoverage Coverage,
@@ -1111,21 +990,18 @@ internal static class DarlingTrendReader
         public string Source => DurationTrendRouting.SourceWord(Tier);
 
         /// <summary>
-        /// The hourly FROM-clause item to splice into the bucketed and keyed builders (#3653 A6, decision 1):
-        /// <see cref="HourlyView"/> stays a bare NAME for probes/logs/messages, and this is the
-        /// <see cref="RollupCoverage.StitchedRelationSql"/> output — <c>collect.&lt;HourlyView&gt; AS h</c>
-        /// unchanged when there is no successor, or the stitched UNION ALL past the successor's floor.
-        /// Null on a route that never resolved a from-clause (a test-only route built by the record
-        /// constructor directly); callers fall back to <c>collect.{HourlyView} AS h</c>, the same text.
+        /// The hourly FROM-clause item for the bucketed and keyed builders (#3653 A6). <see cref="HourlyView"/> stays a bare NAME for
+        /// probes, logs and messages, and this is the <see cref="RollupCoverage.StitchedRelationSql"/> output: <c>collect.&lt;HourlyView&gt; AS h</c>
+        /// when there is no successor, else the stitched UNION ALL past the successor's floor. Null on a test-only route, where callers use
+        /// <c>collect.{HourlyView} AS h</c>.
         /// </summary>
         public string HourlyFromClauseOrDefault => HourlyFromClause ?? $"collect.{HourlyView} AS h";
 
         /// <summary>
-        /// The NAME <see cref="HasAnySampleOnRouteAsync"/> probes (#3653 A6, decision 4): the successor when
-        /// the stitch applies (the successor exists AND its floor is at or before the window's end — the
-        /// frozen legacy will empty over time, so probing it would eventually answer "never sampled" on a
-        /// store that is still being written to), otherwise <see cref="HourlyView"/> as today. Null on a
-        /// route built without resolving the stitch; callers fall back to <see cref="HourlyView"/>.
+        /// The NAME <see cref="HasAnySampleOnRouteAsync"/> probes (#3653 A6): the successor when the stitch applies (it exists and its floor is
+        /// at or before the window's end, since the frozen legacy empties over time and probing it would answer "never sampled" on a store
+        /// still being written to), else <see cref="HourlyView"/>. Null on a route built without resolving the stitch, where callers use
+        /// <see cref="HourlyView"/>.
         /// </summary>
         public string ProbeHourlyViewOrDefault => ProbeHourlyView ?? HourlyView;
 
@@ -1133,32 +1009,28 @@ internal static class DarlingTrendReader
         public string Relation => Tier == RetentionTier.Raw ? RawTable : HourlyView;
 
         /// <summary>
-        /// Whether the raw table is measured to hold rows at or before <paramref name="windowStartUtc"/>. Null
-        /// when raw's oldest row was not measured (no rollups, probe failed, or the table is empty) — the
-        /// caller falls back to the retention span, which is the proxy #1759 warns is wrong in the dangerous
-        /// direction on a held-purge store, so it is used only where nothing was measured.
+        /// Whether the raw table is measured to hold rows at or before <paramref name="windowStartUtc"/>. Null when raw's oldest row was not
+        /// measured (no rollups, probe failed, or the table is empty). The caller then falls back to the retention span, which #1759 warns is
+        /// wrong in the dangerous direction on a held-purge store, so it is used only where nothing was measured.
         /// </summary>
         public bool? RawReaches(DateTime windowStartUtc) =>
             Coverage.RawOldestUtc is DateTime oldest ? oldest <= windowStartUtc : null;
     }
 
     /// <summary>
-    /// One routed duration-trend answer: the points, the route that produced them, and what the points
-    /// actually cover — the <see cref="QueryHistoryResult"/> shape for the unkeyed trends, so all four tiered
-    /// reads describe themselves with the same three words (<c>source</c>, <c>effective_start</c>,
-    /// <c>window_truncated</c> — the wire spelling of <c>Truncated</c> since #3653 item 17; the member keeps its
-    /// name, the key says which of the two facts spelled <c>truncated</c> this one is).
+    /// One routed duration-trend answer: the points, the route that produced them, and what they cover. It is the
+    /// <see cref="QueryHistoryResult"/> shape for the unkeyed trends, so all four tiered reads describe themselves with <c>source</c>,
+    /// <c>effective_start</c> and <c>window_truncated</c> (the wire spelling of <c>Truncated</c>, #3653 item 17, since two facts are
+    /// spelled <c>truncated</c>).
     /// </summary>
     public sealed record DurationTrendResult(
         List<QueryDurationTrendPoint> Points, DurationTrendRoute Route, DateTime EffectiveStartUtc, bool Truncated,
         bool StartOlderThanTier = false, int? TierKeepsDays = null);
 
     /// <summary>
-    /// Resolves the route for the query-stats duration trend: raw <c>query_stats</c> or
-    /// <c>query_stats_hourly</c>, by <see cref="ResolveTier"/>. <paramref name="nowUtc"/> is the WALL CLOCK,
-    /// never the window's end — see <see cref="ShouldUseRawTier"/> — and defaults to the real clock, the same
-    /// way <see cref="GetQueryHistoryAsync"/> takes it: the tool passes only its anchored window, a test
-    /// passes a fixed instant to pin the boundary.
+    /// Resolves the route for the query-stats duration trend: raw <c>query_stats</c> or <c>query_stats_hourly</c>, by
+    /// <see cref="ResolveTier"/>. <paramref name="nowUtc"/> is the WALL CLOCK, never the window's end (<see cref="ShouldUseRawTier"/>), and
+    /// defaults to the real clock as in <see cref="GetQueryHistoryAsync"/>. A test passes a fixed instant to pin the boundary.
     /// </summary>
     public static DurationTrendRoute ResolveQueryDurationTrendRoute(
         DateTime startUtc, RollupAvailability rollups, RollupCoverage coverage, DateTime? nowUtc = null,
@@ -1230,10 +1102,9 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// Runs the query-stats duration trend down <paramref name="route"/> (#3541 A2): the raw read for a
-    /// window raw can serve, the hourly twin otherwise, bucketed at <paramref name="bucketMinutes"/> (#3897; a
-    /// whole number of hours on the hourly tier, which the tool enforces). Coverage is described by
-    /// <see cref="DescribeCoverage"/> so the payload can say what it served.
+    /// Runs the query-stats duration trend down <paramref name="route"/> (#3541 A2): raw for a window raw can serve, else the hourly
+    /// twin, bucketed at <paramref name="bucketMinutes"/> (#3897, a whole number of hours on the hourly tier, enforced by the tool).
+    /// <see cref="DescribeCoverage"/> describes what was served.
     /// </summary>
     public static Task<DurationTrendResult> GetQueryDurationTrendAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DurationTrendRoute route,
@@ -1242,9 +1113,8 @@ internal static class DarlingTrendReader
             postgres, serverId, startUtc, endUtc, route, bucketMinutes, DatabaseFilter.All, cancellationToken);
 
     /// <summary>
-    /// The same read over a SET of databases (#5244). The predicate is in the raw statement and in the hourly one,
-    /// so whichever tier the route picks reads only the chosen databases; <see cref="DatabaseFilter.All"/> binds SQL
-    /// NULL and reads every database, the answer the overload above has always given.
+    /// The same read over a SET of databases (#5244). The predicate is in the raw and the hourly statement, so either tier reads only the
+    /// chosen databases. <see cref="DatabaseFilter.All"/> binds SQL NULL and reads every database.
     /// </summary>
     public static Task<DurationTrendResult> GetQueryDurationTrendAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DurationTrendRoute route,
@@ -1255,84 +1125,65 @@ internal static class DarlingTrendReader
     /* --------------------- procedure + Query Store duration trends (#2484) --------------------- */
 
     /// <summary>
-    /// The procedure-stats duration trend - <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> over
-    /// <c>procedure_stats</c>, by alias (#3897; #3653 before it). Its per-collection CTE is the viewer's
-    /// <c>ProcedureDurationTrendSql</c>'s own text (one builder fragment); before the #3653 alias the two were
-    /// hand-kept copies that #3695 pinned line-equal to the builder, so that alias moved the text and changed no
-    /// answer. The bucketing is #3897's, the same as the query-stats twin's.
-    /// <para>Not a duplicate of the query-stats trend, and the difference is the point: <c>query_stats</c>
-    /// attributes a procedure's work to the individual statements inside it, so a procedure that got slower
-    /// shows up smeared across however many statements it runs. This charges the whole call to the
-    /// procedure. When both are available, the pair answers "did ad-hoc SQL regress, or did a procedure?" -
-    /// which one series alone never can. $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.</para>
-    /// <para>#3540 (V128): the interval is the collection's STORED one where the rows have it — <c>MAX</c>
-    /// over the collection's rows, because a plan first seen in an otherwise steady pass carries 0 beside
-    /// its siblings' real interval and contributes 0 to the sums; MAX is 0 only when EVERY row was
-    /// unknowable (a restart), and that 0 becomes NULL through <c>NULLIF</c> so the rates are NULL — an
-    /// UNRATED point the reader keeps rather than rendering 0.00 ms/sec (#3541 A12; see
-    /// <see cref="QueryDurationTrendFilteredSql"/> for why the row stays). NULL (a pre-V128 collection) falls back to
-    /// the LAG this read always used, whose first row is likewise unrated, never a fabricated 0. No
-    /// <c>ELSE 0</c>. This was the idiom the query-stats twin above caught up with in #3695 / #3653; the
-    /// builder's remarks carry it once for both tables.</para>
+    /// The procedure-stats duration trend, <see cref="DurationTrendRouting.BuildBucketedRawTrendSql"/> over <c>procedure_stats</c>, by
+    /// alias (#3897, #3653). Its per-collection CTE is the viewer's <c>ProcedureDurationTrendSql</c> text (one builder fragment), bucketed
+    /// as the query-stats twin.
+    /// <para>It is not a duplicate of the query-stats trend: <c>query_stats</c> attributes a procedure's work to its individual
+    /// statements, so a slower procedure shows up smeared across them. This charges the whole call to the procedure. Together the pair
+    /// answers "did ad-hoc SQL regress, or did a procedure?". $1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.</para>
+    /// <para>#3540 (V128): the interval is the collection's STORED one where the rows have it, as <c>MAX</c> over the collection's rows,
+    /// because a plan first seen in a steady pass carries 0 beside its siblings' real interval. MAX is 0 only when EVERY row was
+    /// unknowable (a restart), and <c>NULLIF</c> turns that 0 into NULL so the point is UNRATED, not 0.00 ms/sec (#3541 A12, see
+    /// <see cref="QueryDurationTrendFilteredSql"/>). NULL (pre-V128) falls back to the LAG, whose first row is likewise unrated. No
+    /// <c>ELSE 0</c>. The builder's remarks carry this once for both tables.</para>
     ///
-    /// <para><b>The database filter (#5244).</b> The procedure-stats twin of <see cref="QueryDurationTrendFilteredSql"/>. $4 is the guarded <c>text[]</c> and $5 the bucket width, the
-    /// other parameters as above. The tool reads this one with <see cref="DatabaseFilter.All"/> too, so the statement
-    /// never changes with the selection. The unfiltered constant that stood beside it ran nowhere and was removed
-    /// (#5244 review L1).</para>
+    /// <para><b>The database filter (#5244).</b> The procedure twin of <see cref="QueryDurationTrendFilteredSql"/>. $4 is the guarded
+    /// <c>text[]</c> and $5 the bucket width. The tool reads this with <see cref="DatabaseFilter.All"/> too, so the statement never
+    /// changes with the selection.</para>
     /// </summary>
     public static readonly string ProcedureDurationTrendFilteredSql =
         DurationTrendRouting.BuildBucketedRawTrendSql("procedure_stats", withDatabaseFilter: true);
 
     /// <summary>
-    /// #6303: <see cref="ProcedureDurationTrendFilteredSql"/> for ONE procedure: $4 the database set, $5 the procedure's name as the
-    /// Top Procedures grid shows it (<see cref="DurationTrendRouting.ProcedureFullNameMatchSql"/>), $6 the bucket width. The filter
-    /// sits inside the aggregates, as the database filter does, so a collection in which this procedure ran nothing stays in the
-    /// bucket as zero work over its real seconds.
+    /// #6303: <see cref="ProcedureDurationTrendFilteredSql"/> for ONE procedure: $4 the database set, $5 the procedure's name as the Top
+    /// Procedures grid shows it (<see cref="DurationTrendRouting.ProcedureFullNameMatchSql"/>), $6 the bucket width. The filter sits inside
+    /// the aggregates, so a collection in which this procedure ran nothing stays in the bucket as zero work over its real seconds.
     /// </summary>
     public static readonly string ProcedureDurationTrendOneProcedureSql =
         DurationTrendRouting.BuildBucketedRawTrendSql("procedure_stats", withDatabaseFilter: true, withProcedureFilter: true);
 
     /// <summary>
     /// #8570: <see cref="ProcedureDurationTrendOneProcedureSql"/> for a store that has <see cref="ProcedureStatsNameIndex"/>, same
-    /// parameters and same rows. The collections and their interval come from the per-collection totals and the procedure's own rows,
-    /// read by name through the index, are joined to them, so a collection in which this procedure ran nothing is still zero work
-    /// over its real seconds.
+    /// parameters and rows. The collections and their interval come from the per-collection totals, joined to the procedure's own rows read
+    /// by name through the index, so a collection in which it ran nothing is still zero work over its real seconds.
     /// </summary>
     public static readonly string ProcedureDurationTrendOneProcedureByNameSql =
         DurationTrendRouting.BuildBucketedRawTrendSql("procedure_stats", withDatabaseFilter: true, withProcedureFilter: true, procedureRowsByName: true);
 
     /// <summary>
-    /// The Query Store duration trend - the viewer's <c>QueryStoreDurationTrendSql</c>, verbatim apart from
-    /// the database filter, INCLUDING the #1841 tier-2 interval placement and its legacy arm.
-    /// <para>Copied rather than simplified. The two arms are not decoration: arm 1 dedups each runtime
-    /// interval to its final cumulative snapshot and places it at <c>interval_start_time_utc</c> - the hour
-    /// the work actually RAN - because Query Store has no delta columns and re-fetches an open interval's
-    /// running totals every cycle, so charging every fetch to its collection time triple-counts the same
-    /// work. Arm 2 keeps rows collected before that fix on their old un-deduped treatment, because no
-    /// interval start exists for them and none can be reconstructed. The arms split on
-    /// <c>interval_start_time_utc IS NULL</c>, so they partition the rows with no overlap and no gap.
-    /// Rewriting either arm here would make the browser and the desktop viewer disagree about the same
-    /// hour. The first placed interval in the window carries NULL rates, not 0 — see
-    /// <see cref="QueryDurationTrendFilteredSql"/> (#3541 A12); the rollup route's builder applies the same rule to
-    /// its first bucket. $1 server_id, $2/$3 window (naive UTC).</para>
-    /// <para><b>The rate is over the interval's own length (#4765).</b> An interval that stored its end
-    /// (<c>interval_end_time_utc</c>) is rated over end minus start, where it used to be rated over the seconds
-    /// since the previous STORED interval: Query Store stores no row for an interval with no executions, so an
-    /// interval that followed a quiet one read too low. Only a row that stored no end keeps that gap, and such
-    /// a first point in the window stays unrated, as <c>sample_interval_seconds</c> does for a pre-V128
-    /// collection (#3540). Pinned identical to the viewer's twin, the table twin and the rollup route.</para>
-    /// <para><b>#2736: this is now the FALLBACK, not the read.</b> The rank-over-raw below costs the whole
-    /// slab regardless of the window, which exceeds the mcp role's statement_timeout on a large store —
-    /// so on stores with a materialized <c>query_store_stats_corrected_hourly</c> the tool routes through
-    /// <see cref="QueryStoreDurationTrendRollupFilteredSql"/> and this shape runs only where it is affordable
-    /// (no rollup: plain PostgreSQL, or nothing materialized yet). Its ±slab stays untouched on purpose —
-    /// see <see cref="QueryStoreTrendRouting"/>.</para>
+    /// The Query Store duration trend, the viewer's <c>QueryStoreDurationTrendSql</c> verbatim apart from the database filter, INCLUDING
+    /// the #1841 tier-2 interval placement and its legacy arm.
+    /// <para>Copied, not simplified. Arm 1 dedups each runtime interval to its final cumulative snapshot and places it at
+    /// <c>interval_start_time_utc</c>, the hour the work RAN, because Query Store has no delta columns and re-fetches an open interval's
+    /// running totals every cycle, so charging every fetch to its collection time triple-counts the work. Arm 2 keeps rows collected before
+    /// that fix on their old un-deduped treatment, because no interval start exists for them. The arms split on
+    /// <c>interval_start_time_utc IS NULL</c>, so they partition the rows. Rewriting either arm would make the browser and the desktop
+    /// viewer disagree about the same hour. The first placed interval in the window carries NULL rates, not 0 (see
+    /// <see cref="QueryDurationTrendFilteredSql"/>, #3541 A12, and the rollup route's builder applies the same rule). $1 server_id,
+    /// $2/$3 window (naive UTC).</para>
+    /// <para><b>The rate is over the interval's own length (#4765).</b> An interval that stored its end (<c>interval_end_time_utc</c>) is
+    /// rated over end minus start. Query Store stores no row for an interval with no executions, so rating over the gap since the previous
+    /// STORED interval read too low after a quiet one. Only a row with no stored end keeps that gap, and such a first point stays unrated,
+    /// as <c>sample_interval_seconds</c> does for a pre-V128 collection (#3540). Pinned identical to the viewer's twin, the table twin and
+    /// the rollup route.</para>
+    /// <para><b>#2736: this is the FALLBACK.</b> The rank-over-raw costs the whole slab regardless of the window and exceeds the mcp
+    /// role's statement_timeout on a large store, so on stores with a materialized <c>query_store_stats_corrected_hourly</c> the tool routes
+    /// through <see cref="QueryStoreDurationTrendRollupFilteredSql"/>. This shape runs only where it is affordable (plain PostgreSQL, or
+    /// nothing materialized yet). Its +/-slab stays untouched, see <see cref="QueryStoreTrendRouting"/>.</para>
     ///
-    /// <para><b>The database filter (#5244).</b> On both arms $4 is the guarded <c>text[]</c>
-    /// (<see cref="DatabaseFilter.Parameter"/>), the same two predicate lines the viewer's twin carries. Both arms read
-    /// <c>query_store_stats</c>, which carries <c>database_name</c>, and the filter sits inside the dedup's WHERE so the
-    /// ranking sees only the chosen databases' rows. The tool reads this one with <see cref="DatabaseFilter.All"/> too;
-    /// the unfiltered constant that stood beside it ran nowhere and was removed (#5244 review L1).</para>
+    /// <para><b>The database filter (#5244).</b> On both arms $4 is the guarded <c>text[]</c> (<see cref="DatabaseFilter.Parameter"/>), the
+    /// same two predicate lines as the viewer's twin. The filter sits inside the dedup's WHERE so the ranking sees only the chosen
+    /// databases' rows. The tool reads this with <see cref="DatabaseFilter.All"/> too.</para>
     /// </summary>
     public static readonly string QueryStoreDurationTrendFilteredSql = BuildQueryStoreDurationTrendSql(withDatabaseFilter: true);
 
@@ -1460,16 +1311,12 @@ internal static class DarlingTrendReader
     }
 
     /// <summary>
-    /// The rollup-routed Query Store duration trend (#2736): the materialized window portion served from
-    /// <c>query_store_stats_corrected_hourly</c> as a rollup scan, the unmaterialized tail from the raw arms
-    /// with tail-tight bounds instead of the fixed ±slab. Built by
-    /// <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> — the SAME builder the viewer's twin uses,
-    /// so the two apps cannot drift about the same hour; this is the text WITH the viewer's $5 database
-    /// filter. Chosen only when <see cref="QueryStoreTrendRouting.ResolveAsync"/> proved the rollup present
-    /// and materialized; otherwise <see cref="QueryStoreDurationTrendFilteredSql"/> runs unchanged.
-    /// $1 server_id, $2/$3 window, $4 the raw boundary (all naive UTC), $5 (#5244) the guarded <c>text[]</c> after the
-    /// raw boundary, on the rollup arm and both raw arms (the builder's own text). The unfiltered constant that stood
-    /// beside this one ran nowhere and was removed (#5244 review L1).
+    /// The rollup-routed Query Store duration trend (#2736): the materialized window portion from <c>query_store_stats_corrected_hourly</c>
+    /// as a rollup scan, the unmaterialized tail from the raw arms with tail-tight bounds instead of the fixed +/-slab. Built by
+    /// <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/>, the SAME builder as the viewer's twin, with the viewer's $5 database
+    /// filter. Chosen only when <see cref="QueryStoreTrendRouting.ResolveAsync"/> proved the rollup present and materialized, otherwise
+    /// <see cref="QueryStoreDurationTrendFilteredSql"/> runs. $1 server_id, $2/$3 window, $4 the raw boundary (all naive UTC), $5 (#5244)
+    /// the guarded <c>text[]</c> after the raw boundary, on the rollup arm and both raw arms.
     /// </summary>
     public static readonly string QueryStoreDurationTrendRollupFilteredSql =
         QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: true);

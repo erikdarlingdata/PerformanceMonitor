@@ -26,56 +26,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_query_store_clutter</c> (#3797) — the Query Store clutter view, over rows the collectors already
-/// write and nothing else. The maintainer's design intent: <i>some sort of view of Query Store clutter,
-/// reachable by the MCP, web and WPF viewers; not a new query — analyse what we've already collected.</i>
-/// This is the MCP surface. The reader and the composition beneath it live in
-/// <c>PerformanceMonitor.Darling.Storage</c> (<see cref="DarlingQueryStoreClutterReader"/> /
-/// <see cref="QueryStoreClutter"/>) beside the <c>DarlingPg*Reader</c> family and for the same reason
-/// (#2530): the web server tab reads THIS tool, and the WPF Viewer's Query Store Clutter grid runs the same
-/// query text and the same composition in-process, so neither surface carries a second copy of the SQL or a
-/// second spelling of a verdict.
-///
-/// <para><b>The case that motivated it (2026-09-20, the largest production store).</b> One database out of
-/// dozens carried 92–96% of the <c>query_store</c> collector's per-database read time; the plan dimension
-/// on the second store class was taking ~755k new distinct plans a day; and nobody could say from the
-/// product's own surfaces which databases were cluttered, why, or what it was costing the servers hosting
-/// them. Every input for that answer was already in the store: the fan-out rollup on <c>collection_log</c>
-/// (#2472), the plan identities on <c>query_store_stats</c>, the options row in <c>query_store_health</c>,
-/// the <c>QDS_*</c> deltas in <c>wait_stats</c> and the <c>MEMORYCLERK_QUERYDISKSTORE</c> row in
-/// <c>memory_clerks</c>. This tool composes them.</para>
-///
-/// <para><b>Honest granularity, stated on the face.</b> Clutter is per DATABASE — the Query Store catalog is
-/// per database, the collector fans out per database, the options are per database — so the rows are
-/// databases, each carrying three decomposed arms with raw numbers. Overhead is per SERVER — the wait types
-/// and the memory clerk that measure Query Store's own cost are instance-wide — so it is ONE block, and the
-/// payload never pretends to attribute it to a database.</para>
-///
-/// <para><b>Decomposed arms, not a score</b> (<see cref="QueryStoreClutter"/>): the per-database verdict is
-/// the band canon (#3703) with the reason tokens that raised it and the thresholds published beside them,
-/// and the rows are ordered by that band and then by the arms' own figures. A weighted number would have
-/// needed weights nobody could audit from the row.</para>
-///
-/// <para><b>Replicas are excluded by architecture, with the reason on the row</b> (topology ruling,
-/// 2026-09-20). Query Store on a readable secondary is READ_ONLY by design — <c>readonly_reason</c> bit 8,
-/// the engine's own mechanism-agnostic flag, the one <c>QueryStoreCollector</c> gates on — so a replica's
-/// clutter and configuration are its primary's. Such a database reads <c>excluded: true</c>,
-/// <c>excluded_reason: qs_read_only_replica</c>, verdict Unknown, and its per-server overhead block is
-/// still reported because waits and clerks are real on a replica. Its READ_ONLY is never a defect.</para>
-///
-/// <para><b>Capture mode is read, not stubbed.</b> V137 (#3796) added <c>query_capture_mode</c> to
-/// <c>query_store_health</c> and the collector fills it hourly, so the config arm publishes the mode and
-/// <c>capture_mode_known</c> says whether the newest capture carried one. A NULL is a row written before that
-/// rung — never asked — and is published that way rather than as <c>NONE</c>. The churn recommendations name
-/// the mode they are looking at: <c>ALL</c> beside churn is the switch-to-AUTO case, <c>AUTO</c> beside it
-/// points at the workload.</para>
-///
-/// <para><b>What it does NOT do.</b> No Lite twin: Lite has every input and no port, which is why
-/// <c>get_query_store_clutter</c> is Darling-only by decision
-/// rather than by omission. The fleet reference is opt-in
-/// (<c>include_fleet_median</c>): it costs a fleet-wide walk of two raw hypertables over the window, which
-/// the default call keeps off so the per-server answer stays inside the read deadline (30 s client-side on
-/// the shared storage reader, 15 s <c>statement_timeout</c> on the managed store's <c>mcp</c> role).</para>
+/// <c>get_query_store_clutter</c> (#3797): the Query Store clutter view over rows the collectors already write. The reader and composition live in
+/// <c>PerformanceMonitor.Darling.Storage</c> (<see cref="DarlingQueryStoreClutterReader"/>, <see cref="QueryStoreClutter"/>) so the web tab and
+/// the WPF grid share one copy of the SQL and the verdict (#2530).
+/// <para>Clutter is per database, so rows are databases, each with three decomposed arms of raw numbers and no weighted score. The verdict is the
+/// band canon (#3703) with the reason tokens and thresholds beside it. Overhead (QDS waits, the memory clerk) is instance-wide, so it is one
+/// per-server block.</para>
+/// <para>A readable secondary's Query Store is READ_ONLY by design (<c>readonly_reason</c> bit 8, the flag <c>QueryStoreCollector</c> gates on),
+/// so such a database reads <c>excluded: true</c>, <c>excluded_reason: qs_read_only_replica</c>, verdict Unknown. Its overhead block is still reported.</para>
+/// <para><c>query_capture_mode</c> (V137, #3796) is published, and <c>capture_mode_known</c> is false for a row written before it existed,
+/// which is never published as <c>NONE</c>.</para>
+/// <para>No Lite twin, by decision. The fleet reference is opt-in (<c>include_fleet_median</c>) because it walks two raw hypertables
+/// fleet-wide and would push the default call past the read deadline (30 s client-side, 15 s <c>statement_timeout</c> on the <c>mcp</c> role).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryStoreClutterTools
@@ -192,9 +154,8 @@ public sealed class DarlingMcpQueryStoreClutterTools
         "The clerk appeared earlier in the window and has since dropped out of the collector's top 25; latest_memory_mb is its last observed footprint, not its current one.";
 
     /// <summary>
-    /// #9382: the window note, naming each arm that holds less than the window and how many hours that arm holds. A null start means that arm
-    /// covers the whole window. The web Queries tab does not show this note: each panel says its own arm's span from the window block's
-    /// per-arm fields.
+    /// #9382: the window note, naming each arm that holds less than the window and how many hours it holds. A null start means that arm
+    /// covers the whole window. The web Queries tab shows each panel's own span instead.
     /// </summary>
     private static string WindowTruncationNote(DateTime? planChurnStart, DateTime? waitStart, DateTime now)
     {
@@ -236,12 +197,9 @@ public sealed class DarlingMcpQueryStoreClutterTools
         => GetQueryStoreClutter(postgres, server_name, hours_back, limit, include_fleet_median, as_of, DatabaseFilter.One(database_name), logger, cancellationToken);
 
     /// <summary>
-    /// #5244: the get_query_store_clutter read over a LIST of databases. The MCP tool passes <c>DatabaseFilter.One(database_name)</c>
-    /// and the web dispatch passes the repeated keys. Only the per-database rows narrow (read cost, plan churn, config);
-    /// the per-server overhead (waits, memory clerk), the window floor, the baseline discontinuities and the fleet reference
-    /// stay whole. The one-name consumers are list-aware: the Query Store precondition on the empty path takes the filter,
-    /// an empty answer for chosen databases is <c>empty</c> and says "for the database X" (one name) or "for the chosen databases" (two or more) (never a verdict on the
-    /// server), and <c>server_is_replica</c> is read off the server's WHOLE config, not the chosen databases' rows.
+    /// #5244: the get_query_store_clutter read over a list of databases. Only the per-database rows narrow. The per-server overhead, the window
+    /// floor, the baseline discontinuities and the fleet reference stay whole. An empty answer for chosen databases is <c>empty</c>, never a verdict
+    /// on the server, and <c>server_is_replica</c> is read off the server's whole config.
     /// </summary>
     internal static Task<string> GetQueryStoreClutter(
         NpgsqlDataSource postgres,
@@ -655,11 +613,8 @@ public sealed class DarlingMcpQueryStoreClutterTools
         return new QueryStoreClutterFleetReference.Reference(median, fleetIds.Length, requestedStart, now);
     }
 
-    /// <summary>Every tool name <see cref="NextTools"/> can put in its payload (#3898 D7) — named constants
-    /// rather than a second hand-typed list, so the <c>/core</c> profile's closure computation and the emitted
-    /// payload can never drift apart. Unlike the fact-keyed tables in <see cref="ToolRecommendations"/> and
-    /// <see cref="PgTargetToolRecommendations"/>, this reader's <c>next_tools</c> is not keyed by fact at all —
-    /// every clutter row points at (a subset of) the same six reads.</summary>
+    /// <summary>Every tool name <see cref="NextTools"/> can emit (#3898), as named constants so the <c>/core</c> profile's closure computation
+    /// and the payload cannot drift. Not fact-keyed like <see cref="ToolRecommendations"/>: every clutter row points at a subset of the same reads.</summary>
     internal static readonly string[] FixedNextToolNames =
     [
         ToolQueryStoreHealth,
@@ -671,9 +626,8 @@ public sealed class DarlingMcpQueryStoreClutterTools
     ];
 
     /// <summary>
-    /// The reads that carry one database's detail — only tools this server hosts. The pair the clutter view
-    /// is composed FROM (<c>get_query_store_health</c>, <c>get_collection_health</c>) come first, then the
-    /// query-level reads that name the plans, then the server-level overhead reads.
+    /// The reads that carry one database's detail, only tools this server hosts: the pair the view is composed from first, then the
+    /// query-level reads, then the server-level overhead reads.
     /// </summary>
     private static object[] NextTools(string serverName, QueryStoreClutter.DatabaseClutter row, int hoursBack)
     {
