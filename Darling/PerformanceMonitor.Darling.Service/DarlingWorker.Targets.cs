@@ -40,12 +40,9 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// The engine's live-msdb failed-jobs feed: runs the shared <see cref="FailedJobsQuery"/> on
-    /// the monitored server's own connection. Gated !IsAzureSqlDb (the engine also gates on the
-    /// snapshot; there is deliberately NO msdb-access probe — Phase-5 review F11) and degrades
-    /// exactly like the Dashboard's caller: a login that cannot SELECT the msdb job tables
-    /// raises SqlException 229/297/300/916 → Info + empty list; any other failure → Warning +
-    /// empty list — a permission gap or transient error never fails the alert cycle.
+    /// Live-msdb failed-jobs feed: runs <see cref="FailedJobsQuery"/> on the target's own connection, never on Azure SQL DB.
+    /// No msdb-access probe. A login that cannot read the msdb job tables logs Info, any other failure Warning, and both
+    /// return an empty list so the alert cycle never fails.
     /// </summary>
     private async Task<List<FailedJobInfo>> FetchFailedJobsAsync(
         List<ServerLoopState> servers, string serverKey, int lookbackMinutes, CancellationToken cancellationToken)
@@ -115,15 +112,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The engine's #3497 Agent-job name lookup: one <see cref="AgentJobStepQuery"/> round trip against
-    /// the monitored server's msdb for the (job, step) pairs a firing Long-Running Query card is about to
-    /// show. Gated and degraded exactly like <see cref="FetchFailedJobsAsync"/> one method up, because it
-    /// is the same kind of read against the same tables' neighborhood: engine-gated first (msdb, SQL Agent
-    /// and the job-step program_name are SQL Server concepts — a PostgreSQL target must not pay for a
-    /// SqlConnection it can never open), no Azure SQL DB (no msdb there), permission-denied → Info + empty
-    /// map (expected for read-only monitoring logins; the alert cycle proceeds and the card renders the
-    /// unresolved form with the raw job-id marker — ANNOTATION, NEVER SUPPRESSION: the card itself already
-    /// fired before this read ran), anything else → Warning + empty map.
+    /// One <see cref="AgentJobStepQuery"/> round trip to the target's msdb for the job names a Long-Running Query card shows (#3497).
+    /// Gated and degraded like <see cref="FetchFailedJobsAsync"/>, and skipped for a PostgreSQL target. A denied or failed
+    /// read returns an empty map and the card renders the raw job-id marker: annotation, never suppression.
     /// </summary>
     private async Task<IReadOnlyDictionary<AgentJobStepKey, AgentJobStepNames>> FetchAgentJobStepNamesAsync(
         List<ServerLoopState> servers, string serverKey, List<AgentJobStepKey> keys, CancellationToken cancellationToken)
@@ -204,9 +195,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The engine's failed-jobs feed (#5642): the list the collection body last read from msdb, no I/O. Records the
-    /// lookback the engine asked for so the body reads with it. Empty when nothing has been read yet or the list is
-    /// older than <see cref="s_msdbCacheMaxAge"/>, the same degrade a denied or failed msdb read always gave.
+    /// The engine's failed-jobs feed (#5642), served from the list the collection body last read, no I/O. Records the lookback
+    /// the engine asked for. Empty when nothing was read yet or the list is older than <see cref="s_msdbCacheMaxAge"/>.
     /// </summary>
     internal List<FailedJobInfo> ServeFailedJobsFromCache(List<ServerLoopState> servers, string serverKey, int lookbackMinutes)
     {
@@ -227,9 +217,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The engine's Agent-job name lookup (#5642), from the cache the body fills. A key not resolved yet is recorded as
-    /// wanted for the body's next refresh and left out of the answer, so that card renders the unresolved form once
-    /// (annotation, never suppression) and the next one carries the name.
+    /// The engine's Agent-job name lookup (#5642), from the cache the body fills. An unresolved key is recorded as wanted for
+    /// the next refresh and left out, so that card renders unresolved once (annotation, never suppression).
     /// </summary>
     internal IReadOnlyDictionary<AgentJobStepKey, AgentJobStepNames> ServeStepNamesFromCache(
         List<ServerLoopState> servers, string serverKey, IReadOnlyList<AgentJobStepKey> keys)
@@ -257,10 +246,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Reads the two msdb facts the alert engine wants (#5642) into the server's cache: the recently failed jobs, with the
-    /// lookback the engine last asked for, and the Agent job step names the cards asked for. Runs in the collection body
-    /// after the collectors, at the alert cadence, so the fleet pass stays store reads only. Both reads keep their own
-    /// degrade (permission denied or any failure gives an empty answer).
+    /// Reads the msdb facts the alert engine wants (#5642) into the server's cache, after the collectors at the alert cadence,
+    /// so the fleet pass stays store reads only. Each read degrades to an empty answer on denial or failure.
     /// </summary>
     private async Task RefreshMsdbCacheAsync(ServerLoopState server, CancellationToken cancellationToken)
     {
@@ -625,10 +612,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Writes the log line for one failed connect attempt and returns the failure text. #2255: full text on a NEW cause.
-    /// #7067: while the cause stays the same the "still failing" line is written at most once an hour, with the attempts
-    /// and how long the server has been down, instead of on every retry (about every 5 minutes for a server that is
-    /// switched off, 1,982 lines in one day on a host with seven). Timed on <see cref="RepeatLog"/>'s clock.
+    /// Logs one failed connect attempt and returns the failure text. #2255: full text on a new cause. #7067: while the cause
+    /// stays the same, the "still failing" line is written at most once an hour with the attempts and downtime.
     /// </summary>
     internal string LogConnectFailure(ServerLoopState server, Exception ex, int retrySeconds)
     {
@@ -685,9 +670,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The warning for a classified PostgreSQL fault. #7067: a precondition that does not change (an extension that is not
-    /// created) said the same thing on every cycle. It is logged when first seen and when the text changes, then as a
-    /// reminder once a day; the collection_log row is written on every run as before, and a success clears the memory.
+    /// Warning for a classified PostgreSQL fault (#7067): logged when first seen and when the text changes, then once a day.
+    /// The collection_log row is written every run, and a success clears the memory.
     /// </summary>
     internal void LogPostgresFault(string serverName, string collectorName, string status, string? sqlState, string explanation)
     {
@@ -702,9 +686,8 @@ public sealed partial class DarlingWorker
     internal static readonly TimeSpan StillFailingInterval = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// #7067: the tail of the "Connected" line when the server had been failing to connect, and the reset of the
-    /// failure bookkeeping. Empty when the server connected first time. One line carries the recovery, so a server that
-    /// was down for a day logs its first failure, at most 24 reminders and this.
+    /// #7067: the tail of the "Connected" line after failed connects, and the reset of the failure bookkeeping. Empty when the
+    /// server connected first time.
     /// </summary>
     internal string TakeConnectRecoveryNote(ServerLoopState server)
     {
@@ -722,10 +705,8 @@ public sealed partial class DarlingWorker
     private int _nativeLoadFailureLogged;
 
     /// <summary>
-    /// One collector's part of the connect pass (the loop body of the connect that runs after the server's clock and the collector
-    /// watermarks are read): an on-load collector (effective frequency 0) runs now and is seeded to its daily recapture, then the early
-    /// recapture of #9270 is applied AFTER that seed, which would otherwise put a transitional <c>database_config</c> capture's next run a
-    /// day out; every other collector is seeded from its watermark.
+    /// One collector's part of the connect pass: an on-load collector (frequency 0) runs now and is seeded to its daily recapture,
+    /// then the early recapture of #9270 is applied AFTER that seed. Every other collector is seeded from its watermark.
     /// </summary>
     internal async Task SeedCollectorAtConnectAsync(
         ServerLoopState server, DarlingCollectorRunner runner, string name, int serverId, EffectiveSchedule effective,
@@ -795,15 +776,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4999: the at-connect run of ONE on-load collector (effective frequency 0), inline in
-    /// <see cref="TryConnectAsync"/>. Each on-load collector's SCHEDULED run is detached (its recapture is daily), and
-    /// a detached run outlives the pass that dispatched it: a fault and a reconnect while it is still going, or still
-    /// queued for a permit, brings this loop to the same collector. So the run takes the (server, collector) slot the
-    /// detached run holds (<see cref="TryTakeInlineDailySlot"/>), for its own length, and a collector whose slot is
-    /// held is left out: the run that holds it is already capturing, and it reads the connection the server has when
-    /// it starts. Left out costs nothing: the caller still seeds the collector's next due time. Internal so a test can
-    /// drive it with <see cref="RunOneBodyOverride"/> standing in for the collector run, because the connect path
-    /// itself needs a store.
+    /// #4999: the at-connect run of ONE on-load collector (frequency 0), inline in <see cref="TryConnectAsync"/>. A detached
+    /// scheduled run can outlive its pass, so this takes the (server, collector) slot (<see cref="TryTakeInlineDailySlot"/>) and
+    /// leaves the collector out when the slot is held. The caller still seeds its next due time. Internal so a test can drive it
+    /// with <see cref="RunOneBodyOverride"/>.
     /// </summary>
     /// <param name="serverId">The id the connect captured, which stays valid after a run nulls the server's runtime.</param>
     /// <param name="effective">The collector's effective schedule, resolved by the caller.</param>
@@ -830,12 +806,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #9270: a <c>database_config</c> capture taken while a database is still restoring or recovering (a connect right after a
-    /// restart or failover) holds that database's engine defaults, and the collector's next capture is a day away. When the stored captures
-    /// say the collector is due early (<paramref name="recaptureEarly"/> true, <see cref="TransitionalDatabaseRuns.RecaptureIsDue"/>) it
-    /// becomes due again in <see cref="CollectorScheduleDefaults.TransitionalRecaptureMinutes"/> minutes; otherwise it keeps its normal due time.
-    /// The count of repeats lives in the stored captures, so nothing is held here. Null (not a <c>database_config</c> run, or the read of the
-    /// captures failed) changes nothing. A collector with a run time keeps its time of day, and one no longer scheduled stays unscheduled.
+    /// #9270: a <c>database_config</c> capture taken while a database is restoring or recovering holds engine defaults, and the
+    /// next capture is a day away. When the stored captures say so (<paramref name="recaptureEarly"/> true,
+    /// <see cref="TransitionalDatabaseRuns.RecaptureIsDue"/>) the collector is due again in
+    /// <see cref="CollectorScheduleDefaults.TransitionalRecaptureMinutes"/>. Null changes nothing. A run time keeps its time of day.
     /// </summary>
     internal void ApplyTransitionalRecapture(ServerLoopState server, string collectorName, bool? recaptureEarly)
     {
@@ -859,9 +833,8 @@ public sealed partial class DarlingWorker
         string.Equals(collectorName, DatabaseConfigCollector.Instance.Name, StringComparison.Ordinal);
 
     /// <summary>
-    /// #9270: decides the early recapture after a successful <c>database_config</c> run, from the stored captures. A caller that passed a
-    /// <paramref name="runOutcome"/> (the at-connect run, which seeds the collector's due time after the run, and the in-sweep run) gets the
-    /// answer there and applies it itself; a run with no outcome (the detached daily run) applies it here, to the due time it was dispatched with.
+    /// #9270: decides the early recapture after a successful <c>database_config</c> run. A caller passing a
+    /// <paramref name="runOutcome"/> gets the answer there and applies it itself. Without one (the detached daily run) it is applied here.
     /// </summary>
     private async Task SettleTransitionalRecaptureAsync(
         ServerLoopState server, ServerRuntime runtime, string collectorName, RunOutcome? runOutcome, CancellationToken cancellationToken)
@@ -878,9 +851,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #9270: <see cref="TransitionalDatabaseRuns.RecaptureIsDue"/> over the server's stored <c>database_config</c> captures of the databases
-    /// that are transitional in its newest one. Null when the read failed: a store hiccup leaves the collector's schedule as it was, and
-    /// never fails the run that asked.
+    /// #9270: <see cref="TransitionalDatabaseRuns.RecaptureIsDue"/> over the stored <c>database_config</c> captures of the databases
+    /// transitional in the newest one. Null when the read failed, which leaves the schedule alone.
     /// </summary>
     private async Task<bool?> ReadRecaptureDueAsync(ServerRuntime runtime, CancellationToken cancellationToken)
     {
@@ -930,11 +902,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938: seeds an on-load collector's daily re-run when it has a run time. A run at connect that succeeded is the last
-    /// run: it counts for today when it fell at or after today's slot, and for the day before when it fell earlier, which
-    /// leaves today's slot owed. Seeded from the older mark instead, a connect inside the hour after the slot would run the
-    /// collector a second time within seconds. A run that failed, or never started because the scheduled run holds the slot,
-    /// is not a run: the slot is seeded from the last run on record, so it stays due inside its grace.
+    /// #4938: seeds an on-load collector's daily re-run. A successful at-connect run counts for today when it fell at or after
+    /// today's slot, else for the day before, so a connect just after the slot cannot run it twice. A failed or never-started run
+    /// is not a run: the slot is seeded from the last run on record.
     /// </summary>
     internal void SeedOnLoadRunTime(
         ServerLoopState server, string name, int serverId, int runAtMinute, int intervalMinutes, bool ranAtConnect, DateTime? watermark)
@@ -961,17 +931,13 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #8361: whether the server's last known role leaves <c>query_store_hints</c> nothing to read: every database in its newest
-    /// <c>query_store_health</c> capture that Query Store is on for is a readable secondary, or, with no such database, its newest
-    /// <c>ag_replica_role</c> reads Secondary; never when a <c>query_store_replica</c> is set for it. The same store facts the Query
-    /// Store reads' <c>not_collected</c> answer is built from (<see cref="DarlingQueryStoreReadableSecondary"/>), read on each call.
-    /// The capture counts while the <c>query_store_health</c> collector's effective schedule lets it refresh on this server;
-    /// disabled, the capture is frozen: a PRIMARY or SECONDARY role overrules it, and under any other role the newest query_store run
-    /// decides, so a failover reaches the gate while a readable standby whose run reads nothing stays gated, as the reads judge it
-    /// (#8402). #8541: the collector's own newest run that stored no row keeps the gate closed for an hour whatever the capture
-    /// and the role read (the forwarder of a distributed availability group reads PRIMARY, and a capture ages out of retention),
-    /// then one run goes through and reads each database's <c>readonly_reason</c> again. The read runs in the
-    /// sweep body and carries the sweep deadline like every other store command there. False when the store cannot answer, so the collector runs.
+    /// #8361: whether the server's role leaves <c>query_store_hints</c> nothing to read: every Query Store database in its newest
+    /// <c>query_store_health</c> capture is a readable secondary, or, with none, its newest <c>ag_replica_role</c> is Secondary.
+    /// Never when a <c>query_store_replica</c> is set. Same store facts as <see cref="DarlingQueryStoreReadableSecondary"/>.
+    /// With the <c>query_store_health</c> collector disabled the capture is frozen (#8402): a PRIMARY or SECONDARY role overrules
+    /// it, otherwise the newest query_store run decides. #8541: the collector's newest run that stored no row keeps the gate
+    /// closed for an hour (a distributed availability group forwarder reads PRIMARY), then one run reads <c>readonly_reason</c>
+    /// again. False when the store cannot answer, so the collector runs.
     /// </summary>
     internal async Task<bool> QueryStoreHintsStandsDownAsync(ServerLoopState server, ServerRuntime runtime, CancellationToken cancellationToken)
     {
@@ -991,9 +957,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// One server's scheduled collector pass: runs, or detaches, every collector that has come due. Internal
-    /// (#4938) so a test can drive the pass with <see cref="RunOneBodyOverride"/> standing in for the collector
-    /// runs; production calls it only from the per-server body.
+    /// One server's scheduled collector pass: runs or detaches every due collector. Internal (#4938) so a test can drive it with
+    /// <see cref="RunOneBodyOverride"/>.
     /// </summary>
     internal async Task RunDueCollectorsAsync(ServerLoopState server, DarlingCollectorRunner runner, CancellationToken cancellationToken)
     {
@@ -1354,9 +1319,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5735: writes the server's pending stepped-over slots as one <c>collection_cycle</c> row, or nothing when there are
-    /// none, the last row is under <see cref="DarlingCycleSkip.RowMinInterval"/> old, or the server is retired. A failed
-    /// write keeps the pending counts for the next body. A restart loses them (the in-memory gate stats do too).
+    /// #5735: writes the pending stepped-over slots as one <c>collection_cycle</c> row, or nothing when there are none, the last
+    /// row is under <see cref="DarlingCycleSkip.RowMinInterval"/> old, or the server is retired. A failed write keeps the counts.
     /// </summary>
     internal async Task FlushCycleSkipAsync(ServerLoopState server, ServerRuntime runtime, CycleSkipCauses causes, CancellationToken cancellationToken)
     {
@@ -1402,11 +1366,9 @@ public sealed partial class DarlingWorker
     internal Func<CycleSkipReport, Task<bool>>? CycleSkipWriteOverride { get; set; }
 
     /// <summary>
-    /// The <c>snapshot_now</c> command handler (Lite's Live Snapshot, control-plane form): runs EVERY
-    /// enabled collector for one connected server immediately, bypassing the schedule, and reports the
-    /// collectors run + total rows. Serialized against the scheduled sweep by the per-server
-    /// <see cref="ServerLoopState.CollectionGate"/> so the two never double-collect. Waits its turn for the
-    /// gate (unlike the main loop, which skips) because an explicit operator snapshot should not be dropped.
+    /// The <c>snapshot_now</c> handler: runs EVERY enabled collector for one connected server now, bypassing the schedule, and
+    /// reports collectors run and rows. Waits for <see cref="ServerLoopState.CollectionGate"/> (the main loop skips) so an
+    /// operator snapshot is not dropped.
     /// </summary>
     internal async Task<CommandOutcome> RunSnapshotAsync(
         List<ServerLoopState> servers, DarlingCollectorRunner runner, int serverId, CancellationToken cancellationToken,
@@ -1585,18 +1547,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The <c>fetch_plan</c> command handler (headless-plan live-plan wave): reads an execution plan from one
-    /// monitored server's LIVE plan cache and returns the plan XML — the mechanism the viewer uses to fetch a
-    /// plan for ANY process in a deadlock graph / blocked-process report (by its sql_handle) or the
-    /// currently-cached plan for a query-grid row (by its plan_handle), neither of which the store holds. The
-    /// actual cache read is delegated to the SAME <see cref="PgPlanFetcher"/> the analysis pipeline already uses
-    /// (it resolves the serverId to the connected runtime's connection string) — the plan_handle path is its
-    /// existing <see cref="PgPlanFetcher.FetchPlanXmlAsync"/>, the sql_handle path its
-    /// <see cref="PgPlanFetcher.FetchPlanBySqlHandleAsync"/>. Unlike snapshot_now it takes NO collection gate: a
-    /// DMV plan read touches no collector state and writes nothing, so it can run concurrently with a scheduled
-    /// sweep. The up-front lookup gives a precise "not monitored" / "not connected" outcome (mirroring
-    /// RunSnapshotAsync); a plan that has aged out of the cache — or any fetch error the fetcher swallows to null
-    /// per its analysis-safe contract — is reported as a clean "not in cache" (the command itself succeeded).
+    /// The <c>fetch_plan</c> handler: reads a plan from the target's LIVE plan cache by sql_handle (deadlock or blocked-process
+    /// processes) or plan_handle (query-grid rows), neither of which the store holds. Delegates to <see cref="PgPlanFetcher"/>
+    /// (<see cref="PgPlanFetcher.FetchPlanXmlAsync"/>, <see cref="PgPlanFetcher.FetchPlanBySqlHandleAsync"/>). Takes no collection
+    /// gate: a DMV plan read writes nothing. A plan aged out of the cache, or a fetch error the fetcher swallows, is a clean "not in cache".
     /// </summary>
     private async Task<CommandOutcome> RunFetchPlanAsync(
         List<ServerLoopState> servers, PgPlanFetcher planFetcher, int serverId,
@@ -1649,13 +1603,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5320 (the Darling twin of Lite's <c>LivePlanDisplay.Filter</c>): the one place the <c>fetch_plan</c> and
-    /// <c>execute_actual_plan</c> handlers turn a plan read live from the monitored server into the command's
-    /// <c>result_json</c>. The plan is judged whole by the statement filter BEFORE it is serialized, so the stored
-    /// result never holds the raw text (the viewer deletes the row after it reads it, but a row it never reads stays
-    /// until the terminal-command purge). The same instance comes back when nothing is named; the whole-plan
-    /// marker comes back when the plan cannot be judged, and the viewer shows that as withheld. Nothing cuts the
-    /// plan here, so there is no second judge after a cut.
+    /// #5320 (Darling twin of Lite's <c>LivePlanDisplay.Filter</c>): turns a live plan read by <c>fetch_plan</c> and
+    /// <c>execute_actual_plan</c> into <c>result_json</c>. The statement filter judges the plan whole BEFORE serializing, so the
+    /// stored result never holds raw text. An unjudgeable plan returns the whole-plan marker, which the viewer shows as withheld.
     /// </summary>
     internal static CommandOutcome PlanResultOutcome(string resultStatus, string planXml)
     {
@@ -1665,17 +1615,14 @@ public sealed partial class DarlingWorker
             JsonSerializer.Serialize(new { success = true, planXml = SensitiveStatements.Xml(planXml) }));
     }
 
-    /// <summary>The SQL command timeout (seconds) for the live active-queries DMV read. A "what is running now"
-    /// snapshot should return quickly; the shared collector query sets <c>LOCK_TIMEOUT 1000</c> and runs under
-    /// READ UNCOMMITTED, so 30s is a wide margin. Bounded well under the viewer's
-    /// <c>ActiveQueriesLiveTimeout</c> poll budget so the viewer sees a real "timed out" outcome rather than a
-    /// poll miss, and so a wedged read cannot pin the single-threaded command loop past the stale-command reaper.</summary>
+    /// <summary>The SQL command timeout (seconds) for the live active-queries DMV read. Kept under the viewer's
+    /// <c>ActiveQueriesLiveTimeout</c> so it sees a real "timed out", and so a wedged read cannot pin the command loop
+    /// past the stale-command reaper.</summary>
     public const int ActiveQueriesFetchTimeoutSeconds = 30;
 
     /// <summary>
-    /// The monitored server a hypothetical-index command runs against, or the refusal to answer with: not monitored, not connected, edited since
-    /// it connected, or not PostgreSQL. Shared by <c>test_hypothetical_index</c> and <c>test_hypothetical_indexes</c> (#12277), so the two refuse
-    /// the same way.
+    /// The server a hypothetical-index command runs against, or the refusal: not monitored, not connected, edited since it
+    /// connected, or not PostgreSQL. Shared by <c>test_hypothetical_index</c> and <c>test_hypothetical_indexes</c> (#12277).
     /// </summary>
     private (MonitoredServer? Config, ServerRuntime? Runtime, string DisplayName, CommandOutcome? Refusal) ResolveHypotheticalIndexTarget(
         List<ServerLoopState> servers, int serverId)
@@ -1721,15 +1668,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// <c>test_hypothetical_index</c> (#2612): plan one stored statement with and without a candidate index.
-    ///
-    /// <para>The statement text is resolved HERE, from this product's own <c>pg_statement_text</c> store,
-    /// keyed by the queryid the caller named. It is never taken from the caller — the request carries an
-    /// identifier and a candidate, and nothing else reaches SQL.</para>
-    ///
-    /// <para>PostgreSQL only, and it says so rather than failing obscurely on a SQL Server target: hypopg
-    /// and <c>EXPLAIN (GENERIC_PLAN)</c> have no SQL Server equivalent, and the candidate this answers about
-    /// comes from a PostgreSQL-only collector.</para>
+    /// <c>test_hypothetical_index</c> (#2612): plans one stored statement with and without a candidate index. The text comes
+    /// from <c>pg_statement_text</c> by the caller's queryid, never from the caller. PostgreSQL only: hypopg and
+    /// <c>EXPLAIN (GENERIC_PLAN)</c> have no SQL Server equivalent.
     /// </summary>
     private async Task<CommandOutcome> RunTestHypotheticalIndexAsync(
         List<ServerLoopState> servers, int serverId, HypotheticalIndexRequest request, CancellationToken cancellationToken)
@@ -1777,10 +1718,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The sign-in and the experiment of <c>test_hypothetical_index</c>, after the statement text is known: the check's own login, its connection
-    /// (opened once more when the first open loses its connection, #10242), and the plan comparison. Separate from the lookup of the statement
-    /// text so a test can drive the open without a store. <paramref name="openClock"/> is the clock the open's connect budget is measured on: null
-    /// for the system clock, a test's own so the budget never depends on elapsed time.
+    /// The sign-in and plan comparison of <c>test_hypothetical_index</c> once the statement text is known: the check's own login
+    /// and its connection (reopened once when the first open loses it, #10242). Separate from the text lookup so a test can drive
+    /// the open without a store. <paramref name="openClock"/> measures the connect budget: null is the system clock.
     /// </summary>
     internal async Task<CommandOutcome> RunHypotheticalIndexCheckAsync(
         MonitoredServer config, ServerRuntime runtime, string displayName, HypotheticalIndexRequest request, string statementText,
@@ -1862,12 +1802,11 @@ public sealed partial class DarlingWorker
     private const int HypotheticalIndexErrorMaxLength = 300;
 
     /// <summary>
-    /// <c>test_hypothetical_indexes</c> (#12277 part B): the batch form of <c>test_hypothetical_index</c>. One request names a database and up to
-    /// <see cref="HypotheticalIndexBatchRequest.MaxCandidates"/> candidates with the queryids each serves. Statement text is resolved here from
-    /// <c>collect.pg_statement_text</c>, never taken from the caller, and the candidates are checked on one sign-in by
-    /// <see cref="Targets.HypotheticalIndexBatch"/>. It is the same command plane, the same read-write seat and the same hypothetical-index
-    /// login as the single check: with no login set up it is refused the same way, and there is no MCP tool for it (the plan for #12277 keeps the
-    /// check in the Viewer).
+    /// <c>test_hypothetical_indexes</c> (#12277 part B): the batch form of <c>test_hypothetical_index</c>, up to
+    /// <see cref="HypotheticalIndexBatchRequest.MaxCandidates"/> candidates with their queryids. Statement text comes from
+    /// <c>collect.pg_statement_text</c>, never the caller, and the candidates run on one sign-in
+    /// (<see cref="Targets.HypotheticalIndexBatch"/>). Same seat and login as the single check, refused the same way without
+    /// one. No MCP tool: the check stays in the Viewer.
     /// </summary>
     internal async Task<CommandOutcome> RunTestHypotheticalIndexesAsync(
         List<ServerLoopState> servers, int serverId, HypotheticalIndexBatchRequest request, CancellationToken cancellationToken)
@@ -1945,10 +1884,9 @@ public sealed partial class DarlingWorker
     private const int WriteCostWindowDays = 7;
 
     /// <summary>
-    /// The write cost note of each candidate's table (#12277 part B): inserts, updates and deletes over the last <see cref="WriteCostWindowDays"/>
-    /// days, summed from the stored table counters (<c>pg_table_bloat_stats</c>, the read the table pages use). Null with a reason where the
-    /// store has no counters for the table: the counters are filled on one capture in fifteen, a table the collector skipped has none, and a
-    /// database the request did not name has no stored rows to match. Reads only the store, and collects nothing.
+    /// The write cost note of each candidate's table (#12277 part B): inserts, updates and deletes over
+    /// <see cref="WriteCostWindowDays"/> days from the stored <c>pg_table_bloat_stats</c> counters. Null with a reason where the
+    /// store has none: the counters fill on one capture in fifteen, and a database the request did not name has no rows. Store reads only.
     /// </summary>
     internal async Task<List<object?>> ReadWriteCostNotesAsync(
         int serverId, string databaseName, IReadOnlyList<(string Schema, string Table)?> tables, CancellationToken cancellationToken)
@@ -2019,9 +1957,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The sign-in and the batch of <c>test_hypothetical_indexes</c>, after the statement text is known: the check's own login, one connection
-    /// opened once (and once more when the first open loses its connection, #10242), and the checks. Separate from the store lookups so a test can
-    /// drive the sign-in without a store. <paramref name="writeCosts"/> is one entry per candidate (null where none), shown beside its result.
+    /// The sign-in and batch of <c>test_hypothetical_indexes</c> once the statement text is known: the check's own login, one
+    /// connection (reopened once when the first open loses it, #10242), and the checks. Separate from the store lookups so a test
+    /// can drive it without a store. <paramref name="writeCosts"/> holds one entry per candidate, null where none.
     /// </summary>
     internal async Task<CommandOutcome> RunHypotheticalIndexBatchCheckAsync(
         MonitoredServer config, ServerRuntime runtime, string displayName, string? databaseName,
@@ -2101,17 +2039,11 @@ public sealed partial class DarlingWorker
 
 
     /// <summary>
-    /// The <c>fetch_active_queries</c> command handler (headless-plan live-snapshot wave): reads the LIVE
-    /// running-request DMV snapshot from one monitored server on demand and returns the rows — the on-demand,
-    /// live counterpart of the collector's stored hourly snapshot, for the viewer's Current Active Queries tab.
-    /// The query and shredding are REUSED from the shared <see cref="QuerySnapshotsCollector"/> (via
-    /// <see cref="DarlingCollectorRunner.FetchRowsAsync"/>), so the live rows carry the SAME columns as the
-    /// stored ones. Read-only — <c>sys.dm_exec_requests</c>/<c>sessions</c> + the sql_text / query_plan DMFs — so
-    /// unlike <see cref="RunExecuteActualPlanAsync"/> it is not consent-class and takes NO collection gate (a DMV
-    /// read touches no collector state and writes nothing, so it runs concurrently with a scheduled sweep). The
-    /// up-front lookup gives a precise "not monitored" / "not connected" outcome (mirroring
-    /// <see cref="RunFetchPlanAsync"/>); a timeout / permission gap / SQL error is caught and reported as a
-    /// legible outcome rather than a raw exception (mirroring <see cref="RunExecuteActualPlanAsync"/>).
+    /// The <c>fetch_active_queries</c> handler: reads the LIVE running-request snapshot from one monitored server, the on-demand
+    /// counterpart of the stored hourly one. Query and shredding come from <see cref="QuerySnapshotsCollector"/> (via
+    /// <see cref="DarlingCollectorRunner.FetchRowsAsync"/>), so the columns match. Read-only, so unlike
+    /// <see cref="RunExecuteActualPlanAsync"/> it takes no consent and no collection gate. A timeout, permission gap or SQL error
+    /// is reported as an outcome, not an exception.
     /// </summary>
     private async Task<CommandOutcome> RunFetchActiveQueriesLiveAsync(
         List<ServerLoopState> servers, DarlingCollectorRunner runner, int serverId, CancellationToken cancellationToken)
@@ -2173,23 +2105,16 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>The store lookup that resolves the actual-plan command's <c>query_stats</c> IDENTIFIER (server_id +
-    /// query_hash + database_name) to the latest captured query text + estimated plan XML — the SERVICE's own
-    /// copy, so no SQL text ever rides on the command payload. Serves Top Queries, Query-Stats history, and the
-    /// FinOps High Impact grid. The third column (isolation level) is NULL here (query_stats does not capture it).
-    /// Public const so a test can pin its shape ($1 server_id, $2 query_hash, $3 database_name).</summary>
+    /// <summary>The <c>query_stats</c> resolver for the actual-plan command: server_id + query_hash + database_name to the latest
+    /// captured text and estimated plan from the service's own store, so no SQL text rides on the command payload. Isolation
+    /// level is NULL (query_stats does not capture it). Public so a test can pin its shape ($1 server_id, $2 query_hash, $3 database_name).</summary>
     public const string ResolveStoredQueryForActualPlanSql = ActualPlanStoredQuery.QueryStatsResolveSql; /* #5639: the viewer reads its prompt text with this same constant */
 
-    /// <summary>The <c>query_store_stats</c> resolver — the Query Store history surface's identifier (server_id +
-    /// database_name + query_id) to its captured query text + stored plan. $1 server_id, $2 database_name, $3
-    /// query_id. Isolation is NULL (Query Store does not capture it).
+    /// <summary>The <c>query_store_stats</c> resolver: server_id + database_name + query_id to the captured text and stored plan.
+    /// $1 server_id, $2 database_name, $3 query_id. Isolation is NULL.
     /// <para>
-    /// The plan-presence tiebreak leads the sort (#1556): query_store now dedupes plan XML to ONE runtime-stats
-    /// interval per plan_id per cycle (NULL on the others), so a plain <c>collection_time DESC</c> could land on
-    /// a newer NULL-plan interval of the same query. <c>(query_plan_text IS NOT NULL) DESC</c> first prefers the
-    /// row that actually carries the plan; <c>collection_time DESC</c> then breaks ties toward the newest. The
-    /// query_text is the same query either way, so this is strictly more robust — the sibling stored-plan
-    /// readers' semantics.
+    /// The plan-presence tiebreak leads the sort (#1556): the plan XML is stored on one runtime-stats interval per plan_id per
+    /// cycle, so <c>collection_time DESC</c> alone could land on a newer interval with a NULL plan.
     /// </para></summary>
     /* #2150: the text now comes from collect.query_store_text and only FALLS BACK to the fact row's own
        column, which is where it lived before the cutover — pre-cutover rows keep working unchanged, and
@@ -2239,12 +2164,9 @@ WHERE r.query_text IS NOT NULL
 ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL) DESC, r.collection_time DESC
 LIMIT 1";
 
-    /// <summary>The <c>query_snapshots</c> resolver — the Wait drill-down surface's identifier (server_id +
-    /// collection_time + session_id) to that captured request's query text, plan (live preferred), and isolation
-    /// level. $1 server_id, $2 collection_time, $3 session_id, $4 database_name. The exact-timestamp match keys the
-    /// one snapshot the row represents, and the row must also be in the database the request names (the other two
-    /// resolvers match the database the same way; a row stored with no database matches a request with none), so
-    /// the text that is re-executed is the text of the named database's session.</summary>
+    /// <summary>The <c>query_snapshots</c> resolver: server_id + collection_time + session_id (+ database_name, matched like the
+    /// other two resolvers, a row with no database matching a request with none) to the request's text, plan (live preferred)
+    /// and isolation level. $1 server_id, $2 collection_time, $3 session_id, $4 database_name.</summary>
     public const string ResolveStoredSnapshotForActualPlanSql = @"
 SELECT query_text, COALESCE(live_query_plan, query_plan), transaction_isolation_level, NULL::bytea AS query_plan_gz
 FROM query_snapshots
@@ -2262,15 +2184,12 @@ LIMIT 1";
     public const int ActualPlanCaptureTimeoutSeconds = 120;
 
     /// <summary>
-    /// The <c>execute_actual_plan</c> command handler: RE-EXECUTES a stored query against one monitored server
-    /// with SET STATISTICS XML ON to capture its ACTUAL plan, and returns the plan XML. Unlike every other
-    /// worker-delegated command this WRITES to the target — re-running an INSERT/UPDATE/DELETE/MERGE re-applies
-    /// its changes (the viewer gates this behind informed consent). The command payload is an IDENTIFIER ONLY
-    /// (<see cref="ActualPlanRequest"/>): the query text + estimated plan XML are resolved HERE from the service's
-    /// OWN store (<see cref="ResolveStoredQueryForActualPlanSql"/>), never from the payload, so a command writer
-    /// can never smuggle arbitrary SQL onto a target. The query runs as the server's stored monitoring credential;
-    /// the least-privilege VIEW SERVER STATE login has no SELECT on user tables, so a permission failure is caught
-    /// and surfaced legibly (as are timeouts), rather than a raw SQL exception.
+    /// The <c>execute_actual_plan</c> handler: RE-EXECUTES a stored query with SET STATISTICS XML ON to capture its ACTUAL plan.
+    /// Unlike every other worker-delegated command this WRITES to the target (an INSERT/UPDATE/DELETE/MERGE is re-applied),
+    /// so the viewer gates it behind informed consent. The payload is an identifier only (<see cref="ActualPlanRequest"/>): text
+    /// and estimated plan come from the service's own store (<see cref="ResolveStoredQueryForActualPlanSql"/>), so a command
+    /// writer cannot smuggle SQL onto a target. The monitoring login has no SELECT on user tables, so a permission failure or
+    /// timeout is surfaced as an outcome, not a raw SQL exception.
     /// </summary>
     private async Task<CommandOutcome> RunExecuteActualPlanAsync(
         List<ServerLoopState> servers, int serverId, ActualPlanRequest request, CancellationToken cancellationToken)
@@ -2422,11 +2341,10 @@ LIMIT 1";
     };
 
     /// <summary>
-    /// #5639: the checks a <c>query_stats</c> actual-plan request must pass before the store is read. Returns the
-    /// refusal message, or null when the request may proceed. The request has to carry the digest of the text the
-    /// operator confirmed (a request from a viewer that predates the digest is refused rather than run unchecked)
-    /// and a hash that names a particular query (an empty or all-zero hash would let the lookup pick any statement
-    /// in the database). Query Store and snapshot requests name one stored row exactly and are not checked.
+    /// #5639: the checks a <c>query_stats</c> actual-plan request must pass before the store is read. Returns the refusal
+    /// message, or null. The request needs the digest of the text the operator confirmed (older viewers without it are refused)
+    /// and a hash naming one query (an empty or all-zero hash would let the lookup pick any statement). Query Store and snapshot
+    /// requests name one stored row and are not checked.
     /// </summary>
     internal static string? RefuseActualPlanRequest(ActualPlanRequest request)
     {
@@ -2451,9 +2369,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #5639: compares the digest of the text the operator confirmed with the digest of the text the store
-    /// resolved. Returns the refusal message on a mismatch, or null when the texts are the same (or the request is
-    /// not a <c>query_stats</c> one, which names one stored row exactly).
+    /// #5639: compares the confirmed text's digest with the digest of the resolved text. Returns the refusal on a mismatch, or
+    /// null when they match or the request is not a <c>query_stats</c> one.
     /// </summary>
     internal static string? RefuseChangedActualPlanText(ActualPlanRequest request, string resolvedQueryText)
     {
@@ -2525,9 +2442,8 @@ LIMIT 1";
                   + $"so run CREATE EXTENSION in '{connectedDatabase}'. ";
 
     /// <summary>
-    /// Whether <paramref name="collectorName"/> reads every database rather than the one the server entry connects to, so the
-    /// sentence for a fault in it says "each database" and names the one that failed instead of calling it the database the
-    /// collector connects to. A collector the catalog does not know is not per-database.
+    /// Whether <paramref name="collectorName"/> reads every database rather than the one the server entry connects to, so a
+    /// fault sentence says "each database" and names the one that failed. An unknown collector is not per-database.
     /// </summary>
     private static bool RunsPerPostgresDatabase(string collectorName)
         => CollectorCatalog.Find(collectorName)?.RunsPerDatabase(
@@ -2539,20 +2455,16 @@ LIMIT 1";
     internal const string TargetLogRelativePathRefusalPrefix = "path must be in or below the ";
 
     /// <summary>
-    /// The self-hosted log readers (#3239; three since #3601). Their dispatch entries send Aurora and RDS to
-    /// the log-API ingestors, so a target-side PostgresException under any of the names comes from the
-    /// pg_read_file route.
-    /// Consulted by two arms: the 42501 grant-pair sentence (#3239) and the 58P01 missing-file sentence
-    /// (#3410), which is why it names the ROUTE rather than either fault.
+    /// The self-hosted log readers (#3239, #3601). Aurora and RDS dispatch to the log-API ingestors, so a PostgresException under
+    /// any of these names comes from the pg_read_file route. Used by the 42501 grant-pair sentence (#3239) and the 58P01
+    /// missing-file sentence (#3410), so it names the route, not either fault.
     /// </summary>
     private static bool ReadsServerLogWithPgReadFile(string collectorName)
         => collectorName is "pg_deadlocks" or "pg_plan_capture" or "pg_log_events";
 
     /// <summary>
-    /// Where the pg_read_file grants have to be issued, named when we know it (#3239) — function ACLs are
-    /// per-database catalogs, the same fact <see cref="WhereToCreateIt"/> names for extensions. Measured
-    /// on the 20260910 dogfood soak: the grants issued in the wrong database leave a failure identical to
-    /// no grant at all.
+    /// Where the pg_read_file grants have to be issued, when known (#3239). Function ACLs are per-database catalogs, like
+    /// <see cref="WhereToCreateIt"/> for extensions, and grants issued in the wrong database fail exactly like no grant.
     /// </summary>
     private static string WhereToGrantIt(string? connectedDatabase)
         => string.IsNullOrWhiteSpace(connectedDatabase)
@@ -2561,18 +2473,16 @@ LIMIT 1";
               + "DIFFERENT database on the same cluster, they change nothing here.";
 
     /// <summary>
-    /// The extensions <paramref name="collectorName"/> declares it cannot run without
-    /// (<see cref="ICollectorSchemaInfo.RequiredPgExtensions"/>, #3191) — the seam #3240's classification
-    /// consults. Empty for a collector the catalog does not know, which keeps an unknown name on the
-    /// generic missing-object arm rather than inventing a dependency for it.
+    /// The extensions <paramref name="collectorName"/> declares it needs (<see cref="ICollectorSchemaInfo.RequiredPgExtensions"/>,
+    /// #3191), for #3240's classification. Empty for an unknown collector, so it stays on the generic missing-object arm.
     /// </summary>
     private static IReadOnlyList<PgExtensionDependency> RequiredExtensionsOf(string collectorName) =>
         CollectorCatalog.Find(collectorName)?.RequiredPgExtensions ?? Array.Empty<PgExtensionDependency>();
 
     /// <summary>
-    /// #12298: the extensions Azure Database for PostgreSQL, Amazon RDS for PostgreSQL and Aurora PostgreSQL do not offer at all, so a collector
-    /// that reads one of them has no setup step. Azure's <c>azure.extensions</c> allowed values and the RDS and Aurora <c>rds.extensions</c> lists do
-    /// not hold them (the #12286 Azure kit run and the #12271 RDS and Aurora kit README record it, and CREATE EXTENSION answers 'is not available').
+    /// #12298: the extensions Azure Database for PostgreSQL, Amazon RDS for PostgreSQL and Aurora PostgreSQL do not offer, so a
+    /// collector that reads one has no setup step. Their allowed-extension lists omit them and CREATE EXTENSION answers 'is not
+    /// available' (#12286 Azure, #12271 RDS and Aurora).
     /// </summary>
     internal static readonly IReadOnlySet<string> ManagedPostgresUnofferedExtensions = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -2595,9 +2505,9 @@ LIMIT 1";
         + "and no GRANT changes it. This is a permanent engine capability gap, not a collection outage: enabling the collector cannot change it.";
 
     /// <summary>
-    /// #12298: the sentence for a missing extension Azure does offer, in the order Azure needs: the name has to be on the <c>azure.extensions</c> server
-    /// parameter first (CREATE EXTENSION answers 'is not allow-listed' until it is), then <c>shared_preload_libraries</c> for a module that loads at
-    /// start (a restart), then CREATE EXTENSION. The collector's declaration decides the preload step, so the fault's text is never parsed.
+    /// #12298: the sentence for a missing extension Azure does offer, in the order Azure needs: the <c>azure.extensions</c> server
+    /// parameter, then <c>shared_preload_libraries</c> for a module that loads at start (a restart), then CREATE EXTENSION. The
+    /// collector's declaration decides the preload step, so the fault text is never parsed.
     /// </summary>
     private static string AzureExtensionMissingExplanation(
         PostgresException ex, IReadOnlyList<PgExtensionDependency> required, string? connectedDatabase, bool perDatabase)
@@ -2621,12 +2531,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The sentence an <c>EXTENSION_MISSING</c> row carries (#3240): the raw error, the DECLARED extension
-    /// by name, the exact <c>CREATE EXTENSION</c> to run and where (#2638's per-database caution kept — an
-    /// extension installed in a different database on the same cluster is invisible from here), and the
-    /// <c>shared_preload_libraries</c> restart when the declaration says installing costs one. Ends on the
-    /// same retry promise the generic arm makes, because it is the same machinery: the collector retries
-    /// every cycle and starts collecting on the first one after the extension exists.
+    /// The sentence an <c>EXTENSION_MISSING</c> row carries (#3240): the raw error, the declared extension, the exact
+    /// <c>CREATE EXTENSION</c> and where to run it (#2638: an extension in another database of the cluster is invisible here),
+    /// and the <c>shared_preload_libraries</c> restart when declared. Ends on the generic arm's retry promise.
     /// </summary>
     private static string ExtensionMissingExplanation(
         PostgresException ex, IReadOnlyList<PgExtensionDependency> required, string? connectedDatabase, bool perDatabase = false)
@@ -2665,13 +2572,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The object a 42P01 / 42883 names, as its bare last segment (#3818): <c>relation
-    /// "public.pg_stat_statements_info" does not exist</c> yields <c>pg_stat_statements_info</c>;
-    /// <c>function aurora_stat_statements(boolean) does not exist</c> yields <c>aurora_stat_statements</c>.
-    /// Null when the message has neither shape - a non-English <c>lc_messages</c>, or a message this did not
-    /// anticipate - which keeps the caller on the arm it would have taken before this existed rather than
-    /// guessing. The relation and function fields Npgsql exposes are NOT consulted: PostgreSQL fills them for
-    /// constraint and datatype errors, not for a name it could not resolve.
+    /// The object a 42P01 / 42883 names, as its bare last segment (#3818): <c>relation "public.pg_stat_statements_info" does not
+    /// exist</c> yields <c>pg_stat_statements_info</c>. Null when the message has neither shape (a non-English <c>lc_messages</c>).
+    /// The relation and function fields Npgsql exposes are not consulted: PostgreSQL fills them for constraint and datatype
+    /// errors, not for an unresolved name.
     /// </summary>
     internal static string? MissingObjectNamedBy(PostgresException ex)
     {
@@ -2696,10 +2600,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The declared companion (<see cref="PgExtensionDependency.Companions"/>) a missing-object fault names,
-    /// with the extension it belongs to - or null when the fault names the extension's base object, an
-    /// undeclared object, or nothing this can read (#3818). Ordinal on the bare name, both sides lowercase
-    /// by declaration and by PostgreSQL's own folding.
+    /// The declared companion (<see cref="PgExtensionDependency.Companions"/>) a missing-object fault names, with its extension,
+    /// or null when the fault names the base object, an undeclared object, or nothing readable (#3818). Ordinal on the bare name.
     /// </summary>
     internal static (PgExtensionDependency Extension, PgExtensionCompanionObject Companion)? MissingCompanionOf(
         PostgresException ex, IReadOnlyList<PgExtensionDependency> required)
@@ -2725,31 +2627,19 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The sentence a missing COMPANION object carries (#3818): the raw error, the object the server actually
-    /// named, what the catalog says about the extension, and the remedy that follows FROM THAT STATE. Not
-    /// <see cref="ExtensionMissingExplanation"/>, whose sentence says the extension is not installed and gives
-    /// <c>CREATE EXTENSION</c> plus a preload restart: on the upgraded-fleet case that motivated #3818 the
-    /// extension was installed, preloaded and readable, and all three of those were false.
+    /// The sentence a missing COMPANION object carries (#3818): the raw error, the object the server named, what the catalog says
+    /// about the extension, and the remedy that follows from that state. Not <see cref="ExtensionMissingExplanation"/>, which
+    /// says the extension is not installed.
     ///
-    /// <para><b>Four states, four sentences (#3830), because one remedy for all of them was wrong on the
-    /// fleet it shipped for.</b> #3818's sentence had a single remedy, <c>ALTER EXTENSION ... UPDATE</c>,
-    /// inferred from the ordering property alone - the base object resolved, therefore the extension is
-    /// present, therefore it is present at an old version. The middle step does not survive the Aurora
-    /// flavor: there the base object that resolved is <c>aurora_stat_statements()</c>, which is not the
-    /// extension's at all and needs none, so "it resolved" licenses nothing about <c>pg_extension</c>. The 23
-    /// clusters that produced #3818 were exactly that case - no row, never created, the collector productive
-    /// throughout - and they were told to update an extension they did not have.</para>
-    ///
-    /// <para><b>So the state ARRIVES rather than being inferred.</b> <paramref name="extensionRow"/> is the
-    /// <c>pg_extension</c> row the connect-time read observed, scoped to the database this fault came from,
-    /// and <see cref="PgExtensionCompanionObject.VerdictFrom"/> draws the verdict from it here. When nothing
-    /// was observed the sentence falls back to the two-possibilities form, which is the most #3818's
-    /// inference could honestly claim - a hedge, kept only where there is no answer to prefer over it.</para>
+    /// <para>Four states, four sentences (#3830). A resolved base object does not prove the extension is present: on Aurora it
+    /// is <c>aurora_stat_statements()</c>, which belongs to no extension, so the state comes from <paramref name="extensionRow"/>
+    /// (the connect-time <c>pg_extension</c> row for this fault's database) via <see cref="PgExtensionCompanionObject.VerdictFrom"/>.
+    /// Without an observation the sentence falls back to the two-possibilities form.</para>
     /// </summary>
-    /// <param name="extensionRow">The <c>pg_extension</c> row for the declared extension, as observed at
-    /// connect. <c>default</c> (not observed) is the safe value and produces the fallback sentence.</param>
-    /// <param name="isAurora">Whether the target is Aurora, which decides only what an ABSENT extension
-    /// costs - together with the collector's declared <c>AuroraNativeAlternative</c>.</param>
+    /// <param name="extensionRow">The <c>pg_extension</c> row for the declared extension observed at connect.
+    /// <c>default</c> (not observed) produces the fallback sentence.</param>
+    /// <param name="isAurora">Whether the target is Aurora, which with the collector's <c>AuroraNativeAlternative</c> decides
+    /// what an absent extension costs.</param>
     private static string CompanionMissingExplanation(
         PostgresException ex,
         PgExtensionDependency extension,
@@ -2838,19 +2728,15 @@ LIMIT 1";
         }
     }
     /// <summary>
-    /// #4046 part 1c: the general handler's one call for a fault on a log-tail read (#4051 round-2 review). It
-    /// returns <see cref="LogTailUndecodableByteExplanation"/>'s sentence, or null, and it drops a stale
-    /// pg_read_binary_file verdict through <see cref="DarlingCollectorRunner.ForgetStaleReadBinaryFileVerdict"/>.
-    /// The sentence is built first, because it reads the verdict that the second step can drop. Nothing here
-    /// allocates on the way to null for a fault that is not a <see cref="PostgresException"/>, because the general
-    /// handler is also the OutOfMemoryException landing pad.
+    /// #4046 part 1c: the general handler's one call for a fault on a log-tail read. Returns
+    /// <see cref="LogTailUndecodableByteExplanation"/>'s sentence, or null, and drops a stale pg_read_binary_file verdict
+    /// (<see cref="DarlingCollectorRunner.ForgetStaleReadBinaryFileVerdict"/>). The sentence is built first because it reads the
+    /// verdict the drop removes. Nothing allocates on the way to null for a non-<see cref="PostgresException"/>, since the
+    /// general handler is also the OutOfMemoryException landing pad.
     ///
-    /// <para>#4251 round-1 review, M1: also drops a stale pg_file_settings verdict through
-    /// <see cref="DarlingCollectorRunner.ForgetStaleFileSettingsVerdict"/> — a no-op here in practice, since a
-    /// pg_server_config 42501 classifies PERMISSIONS and is caught before reaching this general handler (see
-    /// the other call at the PERMISSIONS arm below), but called anyway so this stays the one place every
-    /// stale-verdict check for a fault this handler sees is reached from, the same way the read-binary-file
-    /// one already is.</para>
+    /// <para>#4251: also drops a stale pg_file_settings verdict
+    /// (<see cref="DarlingCollectorRunner.ForgetStaleFileSettingsVerdict"/>). Usually a no-op, since a pg_server_config 42501 is
+    /// caught earlier as PERMISSIONS, but this stays the one place every stale-verdict check is reached from.</para>
     /// </summary>
     internal static string? LogTailGeneralFault(Exception ex, string collectorName, ServerRuntime runtime)
     {
@@ -2861,27 +2747,20 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4046 part 1c: the sentence for a log-tail read that PostgreSQL refused because of one byte, or null for
-    /// any other fault. <c>pg_read_file()</c> returns text, which PostgreSQL checks before this process sees a
-    /// byte. A failed login can plant a bad byte in the FATAL message's unescaped %u/%d echo, under any
-    /// log_line_prefix, and that byte fails the WHOLE tail read for as long as it sits inside the window. Every
-    /// reader sharing PgServerLogTail's tail CTE goes blind, not just the one that read this cycle.
+    /// #4046 part 1c: the sentence for a log-tail read PostgreSQL refused over one undecodable byte, or null for any other fault.
+    /// <c>pg_read_file()</c> returns text, which PostgreSQL checks first. A failed login can plant a bad byte in the FATAL
+    /// message's unescaped %u/%d echo, and it fails the WHOLE tail read while it sits in the window, blinding every reader that
+    /// shares PgServerLogTail's tail CTE.
     ///
-    /// <para><b>Two sentences.</b> On a UTF8 or SQL_ASCII database the fault is a 22021, and the sentence names
-    /// the pg_read_binary_file grant that moves the reader to the byte route. On any other encoding the byte
-    /// route does not apply (<see cref="PgReadBinaryFileCapability.IsCachedAsUnsupportedEncoding"/>), and the
-    /// fault is a 22021 (EUC encodings) or a 22P05 (a WIN1252 byte with no UTF-8 equivalent). There the sentence
-    /// says that the grant does not help and names #4062 (#4051 round-2 review, L-1).</para>
+    /// <para>On UTF8 or SQL_ASCII the fault is a 22021 and the sentence names the pg_read_binary_file grant (the byte route).
+    /// On other encodings the byte route does not apply (<see cref="PgReadBinaryFileCapability.IsCachedAsUnsupportedEncoding"/>),
+    /// the fault is a 22021 or a 22P05, and the sentence says the grant does not help and names #4062.</para>
     ///
-    /// <para><b>ERROR, not PERMISSIONS (#4051 review M1).</b> The general handler records this under ERROR with
-    /// the sentence as its message, rather than PostgresFaultOutcome giving it a PERMISSIONS arm. Anyone who can
-    /// attempt a login can plant the byte, so the blinding has to count in error_count and the daily error
-    /// figures. A PERMISSIONS row drops out of both, and a reader an attacker blinds most of the week would
-    /// still band HEALTHY whenever one cycle got through.</para>
+    /// <para>ERROR, not PERMISSIONS (#4051): anyone who can attempt a login can plant the byte, so the blinding has to count in
+    /// error_count and the daily error figures, which a PERMISSIONS row drops out of.</para>
     ///
-    /// <para>Null for a proven write to the STORE (#3111's rule, #4051 review L3): a 22021 the store's COPY
-    /// raises is not about the target's log. The checks run cheapest first and allocate nothing on the way to
-    /// null, because the general handler is also the OutOfMemoryException landing pad.</para>
+    /// <para>Null for a proven write to the STORE (#3111): a 22021 from the store's COPY is not about the target's log. Checks
+    /// run cheapest first and allocate nothing on the way to null, since the general handler is the OutOfMemoryException landing pad.</para>
     /// </summary>
     internal static string? LogTailUndecodableByteExplanation(Exception ex, string collectorName, ServerRuntime runtime)
     {
@@ -2932,23 +2811,17 @@ LIMIT 1";
 
     /// <summary>
     /// Maps a PostgreSQL fault to a collection_log status plus the sentence an operator needs.
-    /// <para>PERMISSIONS is the non-fatal-degradation bucket for the cases whose absent thing the code
-    /// cannot name — a denied grant, an undeclared missing object, a disabled feature — and the MESSAGE
-    /// distinguishes them, the same division the Azure service-objective hint already uses. A missing
-    /// object on a collector that DECLARES the extension it reads is not one of those: since #3240 it gets
-    /// its own <c>EXTENSION_MISSING</c> status, so the health surfaces can band it apart from a grant
-    /// problem instead of hinting at <c>pg_monitor</c>. A missing FILE on one of the two log readers is
-    /// not one of those either — there the absent thing IS nameable, because the path came from the
-    /// server's own answers, so its arm names it (#3410). Returning "ERROR" means "let the general handler
-    /// have it", which keeps the genuinely unexpected loud.</para>
+    /// <para>PERMISSIONS is the non-fatal-degradation bucket for faults whose absent thing the code cannot name (a denied grant,
+    /// an undeclared missing object, a disabled feature), told apart by the MESSAGE. A missing object on a collector that
+    /// DECLARES its extension gets <c>EXTENSION_MISSING</c> (#3240), and a missing file on a log reader names the path (#3410).
+    /// "ERROR" means the general handler takes it, which keeps the unexpected loud.</para>
     /// </summary>
-    /// <param name="extensionRow">#3830: the <c>pg_extension</c> row a PostgreSQL connect observed for the
-    /// declared extension, which the companion arm needs and the exception cannot carry. <c>default</c> means
-    /// nothing was observed, and every arm treats that as "no answer" rather than as "no row".</param>
-    /// <param name="isAurora">#3830: whether the target is Aurora, which decides what an ABSENT extension
-    /// costs a collector that declares an Aurora-native alternative.</param>
-    /// <param name="isAzurePostgres">#12298: whether the target is Azure Database for PostgreSQL, where a missing extension is either one Azure does not
-    /// offer (a permanent gap) or one that needs <c>azure.extensions</c> before CREATE EXTENSION can work.</param>
+    /// <param name="extensionRow">#3830: the <c>pg_extension</c> row a PostgreSQL connect observed for the declared extension,
+    /// which the companion arm needs. <c>default</c> means nothing was observed, treated as "no answer", not "no row".</param>
+    /// <param name="isAurora">#3830: whether the target is Aurora, which decides what an ABSENT extension costs a collector
+    /// with an Aurora-native alternative.</param>
+    /// <param name="isAzurePostgres">#12298: whether the target is Azure Database for PostgreSQL, where a missing extension is
+    /// either one Azure does not offer (permanent) or one that needs <c>azure.extensions</c> before CREATE EXTENSION works.</param>
     /// <param name="isAwsRds">#12298: whether the endpoint is an RDS host, which with <paramref name="isAurora"/> does not offer the same four extensions.</param>
     internal static (string Status, string Explanation) PostgresFaultOutcome(
         PostgresException ex,
@@ -3127,36 +3000,20 @@ LIMIT 1";
     /// <summary>
     /// The sentence a PostgreSQL command timeout gets instead of the transport's seven words (#2997).
     ///
-    /// <para><b>Why this is not folded into <see cref="PostgresFaultOutcome"/>.</b> Two reasons, and
-    /// neither is that a client-side deadline cannot produce a <see cref="PostgresException"/> — it can,
-    /// when the server's <c>57014</c> response beats the tearing stream. The first is the PARAMETER TYPE:
-    /// that method takes a <see cref="PostgresException"/>, and the shape a client-side deadline
-    /// normally arrives in is an <c>NpgsqlException</c> wrapping a <c>TimeoutException</c> with no
-    /// SQLSTATE at all, so it cannot be reached through a SQLSTATE map however wide that map grew. The
-    /// second is that the answer is not a function of the code: the split below turns on the message
-    /// text, which a switch over SQLSTATE cannot express whatever it is handed.</para>
+    /// <para>Separate from <see cref="PostgresFaultOutcome"/> because that takes a <see cref="PostgresException"/>, while a
+    /// client-side deadline normally arrives as an <c>NpgsqlException</c> wrapping a <c>TimeoutException</c> with no SQLSTATE,
+    /// and because the answer turns on the message text, which a SQLSTATE switch cannot express.</para>
     ///
-    /// <para><b>The status stays ERROR.</b> The store has five and none of them means "ran out of time";
-    /// PERMISSIONS is the non-fatal-degradation bucket and would wrongly exclude this from the error
-    /// counts, the health band and the collection-failure self-alerts, which is precisely where a
-    /// collector that has never once succeeded belongs. What changes is that the row is now readable:
-    /// the message names the collector, the database, the mechanism and the measured elapsed time, and
-    /// the caller records that elapsed figure instead of a literal zero.</para>
+    /// <para>The status stays ERROR: the store has no "ran out of time" status, and PERMISSIONS would drop the row from the error
+    /// counts, health band and collection-failure self-alerts. The message names the collector, database, mechanism and the
+    /// measured elapsed time.</para>
     ///
-    /// <para><paramref name="origin"/> splits the deadlines that all classify as
-    /// <see cref="CollectorTargetFault.CommandTimeout"/>, because the remedy is on a different machine for
-    /// each. <b>The SQLSTATE does not carry that split and the message text does</b>, which is the reverse
-    /// of what the code alone suggests: 57014 is <c>query_canceled</c>, which PostgreSQL raises for the
-    /// target's <c>statement_timeout</c>, for a <c>pg_cancel_backend()</c>, and for the client
-    /// CancelRequest Npgsql sends when its own <c>CommandTimeout</c> expires — while
-    /// <c>canceling statement due to statement timeout</c> and
-    /// <c>canceling statement due to user request</c> are different strings. So the parameter is not a bool
-    /// over the code: that expression is
-    /// <see cref="PgBaselineProvider.IsCommandTimeout"/>'s first disjunct, where it correctly identifies
-    /// OUR deadline, and one expression cannot mean both. <see cref="CollectorFaultCancelOrigin.For"/>
-    /// reads the text instead, and reports <see cref="PostgresCancelSource.Unproven"/> for every wording it
-    /// does not recognise so that a translated or reworded message costs the weaker sentence rather than
-    /// the wrong machine.</para>
+    /// <para><paramref name="origin"/> splits deadlines that all classify as <see cref="CollectorTargetFault.CommandTimeout"/>,
+    /// because the remedy is on a different machine for each. The message text carries the split, not the SQLSTATE: 57014 is
+    /// <c>query_canceled</c>, raised for the target's <c>statement_timeout</c>, <c>pg_cancel_backend()</c> and the CancelRequest
+    /// Npgsql sends on its own <c>CommandTimeout</c>. <see cref="CollectorFaultCancelOrigin.For"/> reads the text and reports
+    /// <see cref="PostgresCancelSource.Unproven"/> for any wording it does not recognise, which costs a weaker sentence rather
+    /// than the wrong machine.</para>
     /// </summary>
     internal static string PostgresTimeoutExplanation(
         string collectorName, string? connectedDatabase, long elapsedMs, CollectorFaultCancelOrigin origin)
@@ -3228,19 +3085,16 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The server's own cancel wording, quoted for an operator to read, degrading to a phrase when the
-    /// error carried none — the rule <c>PostgresTimeoutExplanation</c> already follows for an unknown
-    /// database. Quoting an empty string would present "the server said nothing" as "the server said
-    /// ''".
+    /// The server's own cancel wording, quoted, or a phrase when the error carried none, so "the server said nothing" is not
+    /// shown as "the server said ''".
     /// </summary>
     private static string QuotedCancelWording(string? serverText)
         => string.IsNullOrWhiteSpace(serverText) ? "nothing at all" : $"'{serverText}'";
 
     /// <summary>
-    /// True when a SqlException is a permission denial — the expected failure when the least-privilege monitoring
-    /// login (VIEW SERVER STATE only) re-executes a query that reads/writes user objects. Detected by the known
-    /// permission error numbers or a "permission was denied" / "does not have permission" message, so the handler
-    /// can surface a clear cause instead of a raw exception.
+    /// True when a SqlException is a permission denial, the expected failure when the VIEW SERVER STATE-only monitoring login
+    /// re-executes a query that touches user objects. Matches the known error numbers or a "permission was denied" /
+    /// "does not have permission" message.
     /// </summary>
     private static bool IsPermissionError(SqlException ex)
     {
@@ -3262,23 +3116,16 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// This body's peer high-water mark for the collection_log write (#2864), or null before any
-    /// non-budgeted collector has run in it.
-    ///
-    /// <para>NULL rather than the -1 the field carries, because the column means 'no peer had run yet when
-    /// this row was written' - true for the first collector of every body - and a stored -1 would be a
-    /// magic number every reader had to know to filter. The sentinel is right in memory, where it must not
-    /// collide with a real 0 ms peer; NULL is right in the store, where absence has its own value.</para>
+    /// This body's peer high-water mark for the collection_log write (#2864), or null before any non-budgeted collector has run.
+    /// NULL, not the in-memory -1 sentinel, so no reader has to know to filter a magic number.
     /// </summary>
     private static int? PeerMaxOrNull(ServerLoopState server) =>
         server.SweepPeerMaxMs >= 0 ? server.SweepPeerMaxMs : null;
 
     /// <summary>
-    /// Records a run that took its slot: the stamp moves to the next slot and the slot's last run is now (#5033).
-    /// Done under the server's schedule lock against the slot as it is now: a reload that changed the run time after
-    /// the hand-off was built keeps its new run time, and gets the next slot computed from it; a reload that cleared
-    /// the run time leaves no slot behind, only a stamp one interval out; a reload that disabled the collector leaves
-    /// nothing at all.
+    /// Records a run that took its slot (#5033): the stamp moves to the next slot and the slot's last run is now. Done under the
+    /// schedule lock against the slot as it is now, so a reload that changed the run time keeps it, one that cleared it leaves
+    /// only a stamp one interval out, and one that disabled the collector leaves nothing.
     /// </summary>
     internal void RecordRunTimeHandOff(ServerLoopState server, int serverId, string name, RunTimeHandOff handOff)
     {
@@ -3333,8 +3180,8 @@ LIMIT 1";
 
     /// <summary>
     /// #6186: the collection_log write every <see cref="RunOneAsync"/> outcome goes through, then the repeat-failure backoff's
-    /// record of that outcome, so no arm can write its row and forget the backoff. <paramref name="timedOut"/> is set only by
-    /// the arms that know the run's statement ran out of time on the monitored server (#8891); the row is ERROR either way.
+    /// record of it, so no arm can write its row and forget the backoff. <paramref name="timedOut"/> is set only by arms that
+    /// know the statement ran out of time on the monitored server (#8891). The row is ERROR either way.
     /// </summary>
     private async Task LogRunAsync(
         ServerLoopState server, ServerRuntime runtime, string collectorName, string status, int rowsCollected,
@@ -3354,19 +3201,16 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Whether a fault that reached <see cref="RunOneAsync"/>'s general catch counts as a timeout for the repeat-failure
-    /// backoff (#8891): a SQL Server command timeout (number -2) on a connection that stays. A timeout that dropped the
-    /// connection is not this collector's statement (a fresh login failed too), so it does not count.
+    /// Whether a fault reaching <see cref="RunOneAsync"/>'s general catch counts as a timeout for the backoff (#8891): a SQL Server
+    /// command timeout (number -2) on a connection that stays. A timeout that dropped the connection is not this collector's statement.
     /// </summary>
     internal static bool IsBackoffTimeout(Exception ex, bool dropped) => !dropped && ex is SqlException { Number: -2 };
 
     /// <summary>
-    /// #6186: feeds one run's status to the server's repeat-failure backoff. A PERMISSIONS run with the same answer as the last
-    /// one extends the streak, and so does a run whose statement timed out after a timed-out run (#8891,
-    /// <paramref name="timedOut"/>): either one repeating is a standing condition, and the collector is tried less often while
-    /// it lasts. A success, any other error, a different answer, or a timeout after a refusal (or the other way round)
-    /// restarts from the normal interval. YIELDED, ABANDONED and SKIPPED runs say nothing about whether the condition changed,
-    /// so they leave the streak alone. Every timeout still writes its ERROR row, so collection health shows the failure.
+    /// #6186: feeds one run's status to the repeat-failure backoff. A PERMISSIONS run with the same answer as the last, or a
+    /// timeout after a timed-out run (#8891, <paramref name="timedOut"/>), extends the streak and the collector is tried less
+    /// often. A success, another error or a changed answer restarts from the normal interval. YIELDED, ABANDONED and SKIPPED
+    /// leave the streak alone. Every timeout still writes its ERROR row.
     /// </summary>
     private void RecordRunForBackoff(
         ServerLoopState server, ServerRuntime runtime, string collectorName, string status, string? message, bool timedOut = false)
@@ -3405,35 +3249,26 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Runs one collector for a server and logs its outcome to collection_log. Returns the rows written
-    /// (0 on skip/permissions/error) so an on-demand snapshot can tally them; the scheduled/on-load callers
-    /// simply discard the count.
+    /// Runs one collector for a server and logs its outcome to collection_log. Returns the rows written (0 on
+    /// skip/permissions/error) so an on-demand snapshot can tally them.
     /// </summary>
     /// <param name="peerMaxAtDispatchMs">
-    /// The sweep body's peer high-water mark AS AT DISPATCH (#2864 review), or null when this call is not
-    /// part of a scheduled body. Passed in rather than re-read from <c>server.SweepPeerMaxMs</c> at
-    /// completion because <c>query_store</c> and <c>plan_correction</c> are dispatched FIRE-AND-FORGET:
-    /// their runs outlive the body by 100-230s while the 15s sweep resets and rebuilds the mark several
-    /// times over, so a value read at completion describes some unrelated later tick. Those two are among
-    /// the heavies this diagnostic exists to explain, so reading it late is wrong exactly where it matters.
+    /// The sweep body's peer high-water mark AS AT DISPATCH (#2864), or null outside a scheduled body. Not re-read from
+    /// <c>server.SweepPeerMaxMs</c> at completion because <c>query_store</c> and <c>plan_correction</c> are fire-and-forget and
+    /// outlive the body, so a late read describes an unrelated tick.
     /// </param>
     /// <param name="detachedDaily">
-    /// #4938: true for a daily collector's scheduled run, which RunDueCollectorsAsync detaches. Such a run takes
-    /// the same per-(server, collector) single-flight slot as plan_correction, then one of the fleet's daily-run
-    /// permits, and does not fold its duration into the sweep body's peer mark (see <see cref="FoldsIntoSweepPeerMark"/>).
-    /// False for every other caller, including the at-connect run of an on-load collector and snapshot_now.
+    /// #4938: true for a daily collector's scheduled run, which RunDueCollectorsAsync detaches. It takes the per-(server, collector)
+    /// single-flight slot, then a fleet daily-run permit, and does not fold into the peer mark (<see cref="FoldsIntoSweepPeerMark"/>).
     /// </param>
     /// <param name="runTimeHandOff">
-    /// #4938: set by the pass for a collector that has a run time. Once the run holds its slot, today's slot counts as served:
-    /// the stamp moves to the next slot, the slot's last run is now, and the fleet's gate stats count one run. A run that
-    /// finds the slot held records none of it, so the slot stays due and the next tick tries again.
+    /// #4938: set by the pass for a collector with a run time. Once the run holds its slot, today's slot counts as served. A run
+    /// that finds the slot held records none of it, so the slot stays due.
     /// </param>
     /// <param name="runOutcome">#4938: when given, set to whether this run succeeded.</param>
     /// <param name="dueUtc">
-    /// The slot's due time, when the dispatch knows it. A daily run refused because its previous run has not finished counts
-    /// its lost slot from it, so the server's collection_cycle row starts the gap where the slot was due and not where the run
-    /// was refused, as a run-time collector's lost day does. Null when the caller has no slot, and the refusal is then counted
-    /// from the moment it happens.
+    /// The slot's due time, when known. A daily run refused because its previous run has not finished counts its lost slot from
+    /// it, so the collection_cycle gap starts where the slot was due. Null counts the refusal from the moment it happens.
     /// </param>
     private async Task<int> RunOneAsync(
         ServerLoopState server, DarlingCollectorRunner runner, string collectorName, int? peerMaxAtDispatchMs, CancellationToken cancellationToken,
@@ -4644,12 +4479,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #2717 generalized this from query_store's own name (<c>RunDetachedQueryStoreAsync</c>): shared by
-    /// every collector fired detached from <see cref="RunDueCollectorsAsync"/>'s sequential body — see
-    /// the two call sites for why each one qualifies. <see cref="RunOneAsync"/>'s own catch-all already
-    /// contains every fault but cancellation, so this wrapper exists only to keep a shutdown-time
-    /// <see cref="OperationCanceledException"/> from surfacing as an unobserved task exception, the same
-    /// containment every other fire-and-track body in this file gets.
+    /// Wrapper for every collector fired detached from <see cref="RunDueCollectorsAsync"/>'s sequential body (#2717).
+    /// <see cref="RunOneAsync"/>'s catch-all contains every fault but cancellation, so this only keeps a shutdown-time
+    /// <see cref="OperationCanceledException"/> from surfacing as an unobserved task exception.
     /// </summary>
     private async Task RunDetachedAsync(
         ServerLoopState server, DarlingCollectorRunner runner, string collectorName, int? peerMaxAtDispatchMs, CancellationToken cancellationToken,
@@ -4681,10 +4513,9 @@ LIMIT 1";
     internal static IReadOnlyCollection<string> DispatchedCollectorNames => s_dispatch.Keys.ToArray();
 
     /// <summary>
-    /// Collector-name dispatch — the Darling twin of Lite's RunCollectorAsync switch, one typed
-    /// entry per shared definition, with Lite's forwarder tolerances mirrored: the XE readers
-    /// treat a missing/inaccessible session as zero rows. trace_flags has no tolerance (#5633 item 19):
-    /// a failed DBCC TRACESTATUS is a PERMISSIONS or ERROR run, because a SUCCESS run with 0 rows reads as "no flag is enabled".
+    /// Collector-name dispatch, the Darling twin of Lite's RunCollectorAsync switch, with Lite's forwarder tolerances: the XE
+    /// readers treat a missing session as zero rows. trace_flags has none (#5633): a failed DBCC TRACESTATUS is a PERMISSIONS or
+    /// ERROR run, because a SUCCESS run with 0 rows reads as "no flag is enabled".
     /// </summary>
     private static readonly IReadOnlyDictionary<string, DispatchEntry> s_dispatch = new Dictionary<string, DispatchEntry>(StringComparer.OrdinalIgnoreCase)
     {
@@ -4835,21 +4666,17 @@ LIMIT 1";
     };
 
     /// <summary>
-    /// Signals that a blocking/deadlock XE session is missing or inaccessible so the reader returned no
-    /// events. <see cref="RunXeTolerantAsync"/> throws it, <see cref="RunOneAsync"/> catches it and logs a
-    /// distinct <c>SESSION_MISSING</c> collection_log status. Before Stage 4 this case swallowed to zero
-    /// rows and logged SUCCESS — indistinguishable from a genuinely idle session, so the Capture Down
-    /// self-alert had no signal to read.
+    /// A blocking/deadlock XE session is missing or inaccessible, so the reader returned no events.
+    /// <see cref="RunXeTolerantAsync"/> throws it and <see cref="RunOneAsync"/> logs a <c>SESSION_MISSING</c> collection_log
+    /// status, which the Capture Down self-alert reads. A SUCCESS row would look like an idle session.
     /// </summary>
     private sealed class DarlingXeSessionMissingException : Exception
     {
         public DarlingXeSessionMissingException(string message, Exception inner) : base(message, inner) { }
 
         /// <summary>
-        /// #3754: the reconcile-side case, where the session could not be CREATED (rather than read) and the
-        /// exception that said so was caught a sweep phase earlier in <c>ReconcileLongQueryTraceAsync</c>.
-        /// Only its message survives to the run, on <see cref="ServerLoopState.LongQueryTraceFault"/>, so
-        /// there is no inner exception to carry - and the arm that catches this reads the message alone.
+        /// #3754: the reconcile-side case where the session could not be CREATED and the exception was caught earlier in
+        /// <c>ReconcileLongQueryTraceAsync</c>. Only its message survives, on <see cref="ServerLoopState.LongQueryTraceFault"/>.
         /// </summary>
         public DarlingXeSessionMissingException(string message) : base(message) { }
     }
@@ -4864,19 +4691,14 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #8528: the read of a capture collector (deadlocks, blocked_process_report, attention), which starts a session it finds stopped
-    /// before any row is written. The ensure before the read runs only when another collector has already observed the instance's
-    /// new identity; a capture run that comes first, or a sweep where the collectors that observe it are not due or fail, reads a
-    /// stopped session. So a read that finds the session missing ensures the sessions once, through the same
-    /// <see cref="EnsureAlwaysOnXeSessionsAsync"/>, and reads again: a session the ensure started is read as running and the run
-    /// records what that read finds, with a note on its row that nothing was captured while the session was stopped. It does not
-    /// ensure when this run already did before its read; when the ensure of this collector's own session failed transiently and has
-    /// its retry pending; or when <see cref="CaptureSessionRestarts.TryBeginReadEnsure"/> refuses: an ensure has run since this
-    /// collector's previous row (one ensure per sweep), an earlier run of the same streak of SESSION_MISSING rows already ensured
-    /// (the run whose read-time start recorded SUCCESS included), or the session was started at a read twice within the hour. A
-    /// session that stays unreadable is left to the hourly pass, and one that keeps stopping records SESSION_MISSING, so Capture
-    /// Down fires. An ensure that left a fault for the run ends it the way the gates before the read do (PERMISSIONS for a
-    /// refusal, SESSION_MISSING otherwise).
+    /// #8528: the read of a capture collector (deadlocks, blocked_process_report, attention), which starts a session it finds
+    /// stopped before any row is written. A read that finds the session missing runs
+    /// <see cref="EnsureAlwaysOnXeSessionsAsync"/> once and reads again, and the row notes that nothing was captured while the
+    /// session was stopped. It does not ensure when this run already did, when its own session's ensure has a retry pending, or
+    /// when <see cref="CaptureSessionRestarts.TryBeginReadEnsure"/> refuses (an ensure ran since the collector's previous row,
+    /// an earlier run of the same SESSION_MISSING streak already ensured, or a read-time start happened twice within the hour).
+    /// A session that stays unreadable is left to the hourly pass and records SESSION_MISSING, so Capture Down fires. An ensure
+    /// fault ends the run as the gates before the read do (PERMISSIONS for a refusal, SESSION_MISSING otherwise).
     /// </summary>
     /// <summary>#8528: the note on the row of a capture run whose ensure at its read started the stopped session.</summary>
     internal const string SessionStartedAtReadNote =

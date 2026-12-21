@@ -707,7 +707,7 @@ public sealed class SelfAlertFleetPassTests
         Assert.DoesNotContain("NextPileupSweep", body, StringComparison.Ordinal);
 
         var passStart = source.IndexOf("private async Task RunSelfAlertPassAsync(", StringComparison.Ordinal);
-        var passEnd = source.IndexOf("Counts the collector slots that came due", passStart, StringComparison.Ordinal);
+        var passEnd = source.IndexOf("internal long CountHeldSlots(", passStart, StringComparison.Ordinal);
         Assert.True(passStart > 0 && passEnd > passStart, "the fleet pass was not found");
         var pass = source.Substring(passStart, passEnd - passStart);
         var selfAt = pass.IndexOf("EvaluateStoreAlertsAsync", StringComparison.Ordinal);
