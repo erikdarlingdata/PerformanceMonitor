@@ -16,17 +16,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The TimescaleDB background jobs' CRASH counters (#8787), read live. TimescaleDB counts a crash (the job's process died or
-/// was killed) apart from a failure (the job returned an error), and a crashed job backs off by its retry period times the
-/// number of consecutive crashes, so a job that crashed several times in a row can sit hours from its next start while
-/// <c>total_failures</c> still reads zero. <c>get_store_metrics</c> shows these beside each job's failure counts, and
-/// <see cref="DarlingStoreMaintenanceReadinessReader"/> treats a crashing job as a reason not to start maintenance.
+/// The TimescaleDB background jobs' CRASH counters (#8787), read live. TimescaleDB counts a crash (the process died or was killed)
+/// apart from a failure (the job returned an error), and a crashed job backs off by its retry period times the number of consecutive
+/// crashes, so it can sit hours from its next start while <c>total_failures</c> reads zero. <c>get_store_metrics</c> shows these beside
+/// the failure counts, and <see cref="DarlingStoreMaintenanceReadinessReader"/> treats a crashing job as a reason not to start maintenance.
 ///
-/// <para><b>Where the counters live.</b> <c>_timescaledb_internal.bgw_job_stat</c> on the TimescaleDB versions this product ships
-/// with (2.30.1 at the time of writing), joined to <c>timescaledb_information.jobs</c> for the job's name. A version or a role
-/// that cannot read it gives <see cref="StoreJobCrashRead.Available"/> false and a one-sentence
-/// <see cref="StoreJobCrashRead.UnavailableReason"/>, never an exception: the caller says "not available" and carries on. A store
-/// without the TimescaleDB extension has no jobs, so it reads as available with no rows.</para>
+/// <para>The counters live in <c>_timescaledb_internal.bgw_job_stat</c>, joined to <c>timescaledb_information.jobs</c> for the name.
+/// A version or role that cannot read it gives <see cref="StoreJobCrashRead.Available"/> false and a one-sentence
+/// <see cref="StoreJobCrashRead.UnavailableReason"/>, never an exception. A store without the extension has no jobs: available, no rows.</para>
 /// </summary>
 public static class DarlingStoreJobCrashReader
 {
@@ -39,26 +36,23 @@ public static class DarlingStoreJobCrashReader
     /// The read. One row per job TimescaleDB has run at least once (a job that never ran has no stat row).
     ///
     /// <para><c>running</c> is true when a backend in this database carries the job's <c>application_name</c> (#9391). It is not read from
-    /// <c>timescaledb_information.job_stats</c>: that view matches the job's backend in <c>pg_stat_activity</c> on <c>state</c>, a column
-    /// PostgreSQL hides from a role that is neither a member of the backend's role nor of <c>pg_read_all_stats</c>, and the store's
-    /// <c>mcp</c> and <c>viewer</c> roles are neither, so for them the view never says a job runs. <c>datid</c> and <c>application_name</c>
-    /// are shown to every role, and a TimescaleDB job worker sets its <c>application_name</c> to the job's <c>jobs.application_name</c>.</para>
+    /// <c>timescaledb_information.job_stats</c>: that view matches the backend on <c>state</c>, which PostgreSQL hides from a role that is
+    /// neither a member of the backend's role nor of <c>pg_read_all_stats</c>, and the store's <c>mcp</c> and <c>viewer</c> roles are neither.
+    /// <c>datid</c> and <c>application_name</c> are shown to every role, and a job worker sets its <c>application_name</c> to the job's
+    /// <c>jobs.application_name</c>.</para>
     ///
-    /// <para><b>A run in its start window is running too (#10333).</b> The scheduler writes the provisional crash (<c>next_start</c>
-    /// <c>-infinity</c>, both crash counts up one) and commits it before the job's worker exists, and the worker sets its name only after it
-    /// has connected, so for that moment no backend carries the name. A crash in backoff has the same <c>next_start</c> and counts, so the
-    /// row alone is told apart by <c>flags</c>: a run's start clears <c>LAST_CRASH_REPORTED</c> (flag value 1), and a scheduler sets it when it
-    /// records a crash it found, so a crash a scheduler has seen keeps the bit set for as long as it backs off and stays a crash here. A
-    /// provisional crash (the bit clear) is then told from a run that died by the scheduler: while this database's scheduler is alive, a
-    /// worker that exits without marking its end is marked ended by the scheduler as a failure, which takes the crash back, and a worker
-    /// that dies outright restarts the server and the new scheduler sets the bit. So a provisional crash with this database's scheduler
-    /// alive is a run that has started and not yet finished, and one with no scheduler alive is a run that died with its scheduler, which
-    /// reads as a crash. The scheduler is found by its <see cref="SchedulerApplicationName"/>, which every role can see. The arm holds only
-    /// while the run's <c>last_start</c> is within a minute of the database's own clock, on either side. A start window is far shorter,
-    /// and the bounds are not what detects the run. The lower bound limits how long a provisional crash no scheduler reports (a paused
-    /// job, a wedged scheduler, a session that took the scheduler's name) can read as running before it reads as the crash it is. The
-    /// upper bound keeps a <c>last_start</c> in the future (a server clock that stepped back) from passing the lower bound for as long as
-    /// the step lasts, and it allows a minute ahead so a read whose transaction began just before the start was written still holds.</para>
+    /// <para>A run in its start window is running too (#10333). The scheduler commits the provisional crash (<c>next_start</c>
+    /// <c>-infinity</c>, both crash counts up one) before the worker exists, and the worker sets its name only after it connects, so for
+    /// that moment no backend carries the name. A crash in backoff has the same <c>next_start</c> and counts, so the row is told apart by
+    /// <c>flags</c>: a run's start clears <c>LAST_CRASH_REPORTED</c> (flag value 1) and a scheduler sets it when it records a crash it found.
+    /// A provisional crash (bit clear) with this database's scheduler alive is a run that has started and not finished, because a worker
+    /// that exits without marking its end is marked failed by the scheduler (which takes the crash back), and a worker that dies outright
+    /// restarts the server and the new scheduler sets the bit. With no scheduler alive it is a run that died with its scheduler and reads
+    /// as a crash. The scheduler is found by its <see cref="SchedulerApplicationName"/>, which every role can see. The arm holds only while
+    /// the run's <c>last_start</c> is within a minute of the database's own clock, on either side. The lower bound limits how long a
+    /// provisional crash no scheduler reports (a paused job, a wedged scheduler, a session that took the scheduler's name) can read as
+    /// running. The upper bound keeps a <c>last_start</c> in the future (a clock that stepped back) from passing the lower bound, and a
+    /// minute ahead lets a read whose transaction began just before the start was written still hold.</para>
     /// </summary>
     public const string Sql = $@"
 SELECT s.job_id, j.proc_name, j.hypertable_name, s.consecutive_crashes, s.total_crashes, s.consecutive_failures,
@@ -88,13 +82,12 @@ JOIN timescaledb_information.jobs AS j USING (job_id)";
     /// <param name="TotalCrashes">Crashes over the job's life, not counting the provisional crash of a run in progress.</param>
     /// <param name="ConsecutiveFailures">Failures (error returns) since the job last succeeded.</param>
     /// <param name="NextStart">When TimescaleDB will start the job next (UTC). Null when none is scheduled, and null for an infinite
-    /// value, which Npgsql would otherwise turn into the year 0001.</param>
-    /// <param name="CrashBackoff">True when <c>next_start</c> is <c>-infinity</c> and the job has crashed since it last finished a run.
-    /// That is a crash backoff: the scheduler sets the next start itself, so the job is not lost. Always false while the job runs.</param>
-    /// <param name="Running">True when the job has a live backend (#9391), or when its run has started and its worker has not yet set its
-    /// name while this database's scheduler is alive (#10333, see <see cref="Sql"/>). TimescaleDB counts a crash when a run starts and
-    /// takes it back when the run finishes cleanly, so a running job's stored counters are one too high. <see cref="Adjust"/> takes that
-    /// one out.</param>
+    /// value, which Npgsql would turn into the year 0001.</param>
+    /// <param name="CrashBackoff">True when <c>next_start</c> is <c>-infinity</c> and the job has crashed since it last finished a run:
+    /// the scheduler sets the next start itself, so the job is not lost. Always false while the job runs.</param>
+    /// <param name="Running">True when the job has a live backend (#9391), or its run has started and its worker has not yet set its
+    /// name while this database's scheduler is alive (#10333, see <see cref="Sql"/>). A run's start counts a crash that a clean finish
+    /// takes back, so a running job's stored counters are one too high. <see cref="Adjust"/> takes that one out.</param>
     public sealed record StoreJobCrash(
         int JobId, string ProcName, string? HypertableName, int ConsecutiveCrashes, long TotalCrashes, int ConsecutiveFailures, DateTime? NextStart, bool CrashBackoff,
         bool Running = false);
@@ -102,9 +95,9 @@ JOIN timescaledb_information.jobs AS j USING (job_id)";
     /// <summary>
     /// The crash counters of a job as TimescaleDB stored them, turned into the real ones (#9391). While a run is in progress the stored
     /// counters include the one provisional crash the run's start added (<c>consecutive_crashes</c> and <c>total_crashes</c> up by one,
-    /// <c>next_start</c> set to <c>-infinity</c>), so a running job reads one crash lower, never below zero, and is not in a crash
-    /// backoff. A job that died mid-run has no live backend and either no live scheduler behind its provisional crash or the
-    /// <c>LAST_CRASH_REPORTED</c> flag once a scheduler has seen the crash, reads as not running, and keeps its crash.
+    /// <c>next_start</c> <c>-infinity</c>), so a running job reads one crash lower, never below zero, and is not in a crash backoff.
+    /// A job that died mid-run (no live backend, and no live scheduler behind its provisional crash or the <c>LAST_CRASH_REPORTED</c>
+    /// flag set) reads as not running and keeps its crash.
     /// </summary>
     public static StoreJobCrash Adjust(StoreJobCrash stored, bool running)
         => running
