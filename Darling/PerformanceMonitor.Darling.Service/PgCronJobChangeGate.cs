@@ -17,30 +17,23 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #12116: the pg_cron collector stores the whole job list as one snapshot, and only when it differs from the newest stored snapshot (a job added, dropped
-/// or changed) or that snapshot is <see cref="PgCronJobRunsCollector.JobHeartbeat"/> old or more, the way <see cref="ServerConfigChangeGate"/> does for
-/// server_config (#11009). A job definition changes rarely, and a row per job on every five-minute run was most of the table. Run rows (<c>run_id</c> set)
-/// always pass: the end-time high-water mark owns them.
+/// #12116: stores the pg_cron job list as one snapshot, only when it differs from the newest stored snapshot or that
+/// snapshot is <see cref="PgCronJobRunsCollector.JobHeartbeat"/> old, like <see cref="ServerConfigChangeGate"/> (#11009).
+/// Run rows (<c>run_id</c> set) always pass.
 ///
-/// <para>The job list is stored whole, never per job, so the newest snapshot is the complete list at that time: a read takes the newest snapshot at or
-/// before a moment, whatever the collector's frequency and whether or not collections were failing in between.</para>
+/// <para>Every snapshot carries one marker row (<c>job_id</c> and <c>run_id</c> both NULL), so a list that became empty
+/// still stores something and a read does not keep showing the last jobs. No read returns the marker as a job or run.</para>
 ///
-/// <para>Every stored snapshot carries one marker row, <c>job_id</c> and <c>run_id</c> both NULL, which says "a job list was taken at this time". The
-/// collector has no row for "no jobs", so without the marker a list that became empty (every job unscheduled) would store nothing and the read would keep
-/// showing the last jobs as listed. With it, an empty list stores the marker alone and the read finds a snapshot with no job in it. The gate adds the marker
-/// itself, and no read returns it as a job or a run.</para>
-///
-/// <para>The comparison reads the store, never memory, so a restart compares against what was stored. The compared columns are the ones the job read
-/// shows: database, name, schedule, the database and role the job runs in and as, and active. The job's command is never collected (#12103), so a change
-/// to the command alone is not a stored difference. A store written before the marker has job rows and no marker: the first collection after the upgrade
-/// finds no marker inside the heartbeat and stores a snapshot with one.</para>
+/// <para>The comparison reads the store, so a restart compares against what was stored. The job's command is never
+/// collected (#12103), so a command change alone is not a difference. A store written before the marker has job rows and
+/// no marker, so the first collection after the upgrade stores a snapshot with one.</para>
 /// </summary>
 internal static class PgCronJobChangeGate
 {
     /// <summary>
-    /// The newest marker of one server inside the heartbeat, with the job rows stored at its time. One row with a NULL time when there is no marker inside the
-    /// heartbeat (the list is then stored whatever it holds, so the read looks no further back), and one row with a NULL job id when the snapshot is empty. The
-    /// bound on <c>collection_time</c> keeps it an index range on (server_id, collection_time).
+    /// The newest marker of one server inside the heartbeat, with the job rows stored at its time. A NULL time means no
+    /// marker inside the heartbeat, a NULL job id means the snapshot is empty. The bound on <c>collection_time</c> keeps it
+    /// an index range on (server_id, collection_time).
     /// </summary>
     internal const string NewestSnapshotSql =
         "WITH newest AS MATERIALIZED (" +
@@ -68,10 +61,9 @@ internal static class PgCronJobChangeGate
         && before.Active == row.Active;
 
     /// <summary>
-    /// Pure: the rows to store. Every run row, and either the job list with its marker or neither. The current set is the job rows (a job id, no run id). It is
-    /// stored when there is no stored snapshot inside the heartbeat, when its age is the heartbeat or more, or when the current set differs from it (a different
-    /// count, a job id the snapshot lacks, a different definition). An empty current set stores the marker alone. <paramref name="databaseName"/> is the marker's
-    /// database, taken from the rows when null.
+    /// Pure: the rows to store. Every run row, and either the job list with its marker or neither. The list is stored when
+    /// no snapshot is inside the heartbeat, the heartbeat has passed, or the set differs (count, job id, definition).
+    /// <paramref name="databaseName"/> is the marker's database, taken from the rows when null.
     /// </summary>
     internal static List<PgCronJobRunsCollector.Row> Select(
         IReadOnlyList<PgCronJobRunsCollector.Row> rows, StoredSnapshot stored, DateTime nowUtc, string? databaseName = null)
