@@ -65,6 +65,20 @@ public sealed class WebTileTruthsTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Fact]
+    public void TheServerPageHeaderPlaceholder_HoldsAsManyTilesAsTheEnginesRealBand()
+    {
+        // #12394: the placeholder drew six tiles, and a PostgreSQL band has seven standard ones (Uptime too), so the panel grid moved down when the card arrived.
+        // The placeholder is the reason line and the engine's tiles, the Collectors detail on two lines, and a server of unknown engine holds the tallest band.
+        var p = Run().GetProperty("pending");
+        Assert.Equal(p.GetProperty("realSqlTiles").GetInt32(), p.GetProperty("sqlserver").GetProperty("tiles").GetInt32());
+        Assert.Equal(p.GetProperty("realPgTiles").GetInt32(), p.GetProperty("postgres").GetProperty("tiles").GetInt32());
+        Assert.Equal(p.GetProperty("realPgTiles").GetInt32(), p.GetProperty("unknown").GetProperty("tiles").GetInt32());
+        Assert.Equal(2, p.GetProperty("sqlserver").GetProperty("lastDetailLines").GetInt32());
+        Assert.Equal(1, p.GetProperty("reasonLines").GetInt32());
+        Assert.True(p.GetProperty("held").GetBoolean());
+    }
+
+    [Fact]
     public void TheProtectionTile_SaysItemsAndDatabases_NotABareCount()
     {
         var chip = Run().GetProperty("protectionChip").GetString()!;

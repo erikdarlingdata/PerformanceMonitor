@@ -356,7 +356,10 @@ export function renderServer(main, server, tabId, opts) {
   const engineSlot = el("span", { class: "server-engine" });
   /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
      no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
-  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending()]);
+  /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
+     named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band. */
+  const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine)]);
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });

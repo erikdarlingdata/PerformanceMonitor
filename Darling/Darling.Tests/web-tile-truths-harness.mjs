@@ -337,6 +337,22 @@ try {
     someSamples: overheadHeaders([waitRow("QDS_A", 0), waitRow("QDS_B", 2)]),
   };
 
+  /* #12394: the server page's header before the card arrives holds the height of the band the card draws: the reason line, then as many tiles as the
+     engine's standard band has, the Collectors tile's detail on two lines. Compared against the real bands of a standard card of each engine. */
+  const bandShape = (root) => {
+    const tilesOf = findAll(root, (n) => hasClass(n, "metric-chip"));
+    return { tiles: tilesOf.length, lastDetailLines: findAll(tilesOf[5], (n) => n.tag === "span" && n.textContent === "\u00a0").length };
+  };
+  const pending = {
+    sqlserver: bandShape(fleet.metricBandsPending("sqlserver")),
+    postgres: bandShape(fleet.metricBandsPending("postgres")),
+    unknown: bandShape(fleet.metricBandsPending(null)),
+    reasonLines: findAll(fleet.metricBandsPending("sqlserver"), (n) => hasClass(n, "server-reason")).length,
+    held: hasClass(fleet.metricBandsPending("sqlserver"), "pending"),
+    realSqlTiles: findAll(fleet.metricBands({ server_name: "s", display_name: "s", is_online: true, collector_count: 4 }, null), (n) => hasClass(n, "metric-chip")).length,
+    realPgTiles: findAll(fleet.metricBands({ server_name: "p", display_name: "p", is_online: true, is_postgres: true, collector_count: 4 }, null), (n) => hasClass(n, "metric-chip")).length,
+  };
+
   let protectionRead = null;
   if (process.argv[3]) {
     const input = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
@@ -351,6 +367,7 @@ try {
 
   console.log(JSON.stringify({
     protectionRead,
+    pending,
     alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),
