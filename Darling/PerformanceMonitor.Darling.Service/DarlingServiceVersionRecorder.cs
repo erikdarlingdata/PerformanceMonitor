@@ -16,15 +16,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Records this service host's product version in the store at startup (#5655), so the viewers can show which version
-/// the service runs instead of their own. The version is <see cref="DarlingCliCommands.ProductVersion"/>, the same
-/// method <c>--version</c>, the diagnostics bundle and the MCP <c>get_collection_health</c> read use, so the four
-/// surfaces cannot drift. The host is the machine name, as the password key's service row uses.
+/// Records this service host's product version in the store at startup (#5655), so the viewers can show which version the service
+/// runs. The version is <see cref="DarlingCliCommands.ProductVersion"/>, the one <c>--version</c>, the diagnostics bundle and
+/// <c>get_collection_health</c> read. The host is the machine name, as the password key's service row uses.
 ///
-/// <para>Never throws and never delays the start: a write that fails (a store without the table, a refused connection, a
-/// timeout) logs one warning and the service goes on, and <see cref="DarlingServiceVersionWriter"/> tries it again on every
-/// sweep until it succeeds. It writes <c>config.service_version</c> and not
-/// <c>config.config_service</c>, whose self-bump trigger would make every service reload its configuration.</para>
+/// <para>Never throws and never delays the start: a failed write logs one warning and <see cref="DarlingServiceVersionWriter"/>
+/// retries it every sweep. It writes <c>config.service_version</c> and not <c>config.config_service</c>, whose self-bump trigger
+/// would make every service reload its configuration.</para>
 /// </summary>
 internal static class DarlingServiceVersionRecorder
 {
@@ -73,10 +71,9 @@ internal static class DarlingServiceVersionRecorder
 }
 
 /// <summary>
-/// Holds the service-version write until it succeeds (#5655). The start tries once; a write that failed is tried again
-/// by <see cref="TryAsync"/> on every sweep, as the password key's pin step is while it waits, so a failover between the
-/// migration and the write cannot leave the viewers saying "unknown (older than 3.11)" about this service for the rest of the
-/// process. The first failure logs a warning; later ones log at debug. A written version is not written again.
+/// Holds the service-version write until it succeeds (#5655). The start tries once and <see cref="TryAsync"/> retries on every
+/// sweep, so a failover between the migration and the write cannot leave the viewers saying "unknown (older than 3.11)" for the
+/// rest of the process. The first failure logs a warning, later ones debug. A written version is not written again.
 /// </summary>
 internal sealed class DarlingServiceVersionWriter
 {

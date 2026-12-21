@@ -45,12 +45,10 @@ internal sealed class OpenedWebhooks
 }
 
 /// <summary>
-/// Opens the sealed webhook values the store holds (#5366): the Teams, Slack and generic URLs, the PagerDuty routing key and
-/// the generic headers, on the notification row and on each route. A value that is not sealed (a legacy one) is used as
-/// stored. A sealed value that will not open turns its channel off, and the failure says so in the channel's health text;
-/// nothing else about the channel's other values changes. A route value that will not open turns that channel off for
-/// that route (see <see cref="NotificationRoute.OffChannels"/>): its alerts are not sent to the settings row's destination
-/// instead.
+/// Opens the sealed webhook values the store holds (#5366): the Teams, Slack and generic URLs, the PagerDuty routing key and the generic
+/// headers, on the notification row and on each route. A value that is not sealed (a legacy one) is used as stored. A sealed value that
+/// will not open turns its channel off and the channel's health text says so. A route value that will not open turns that channel off for
+/// that route (<see cref="NotificationRoute.OffChannels"/>), its alerts are not sent to the settings row's destination instead.
 /// </summary>
 internal static class DarlingWebhookSecrets
 {
@@ -169,11 +167,10 @@ internal static class DarlingWebhookSecrets
     }
 
     /// <summary>
-    /// Opens a destination's signing keys (#5998). No URL or no key is <see cref="WebhookSigningKeys.None"/>: an unsigned
-    /// destination. Each key is bound to <see cref="PasswordBinding.SigningKeySlot"/>, the row, the channel's proxy and the
-    /// stored text of the row's generic URL. A key that is not sealed, will not open, or opens to text that is not a key is
-    /// a failure: it is recorded with <see cref="WebhookOpenFailure.SigningKey"/> set, and the caller turns the destination
-    /// off. The failure text names the key, never its value.
+    /// Opens a destination's signing keys (#5998). No URL or no key is <see cref="WebhookSigningKeys.None"/>, an unsigned destination. Each
+    /// key is bound to <see cref="PasswordBinding.SigningKeySlot"/>, the row, the channel's proxy and the stored text of the row's generic
+    /// URL. A key that is not sealed, will not open or opens to text that is not a key is recorded with
+    /// <see cref="WebhookOpenFailure.SigningKey"/> set and the caller turns the destination off. The failure text names the key, never its value.
     /// </summary>
     private static WebhookSigningKeys OpenSigning(
         WebhookSigningKeys? stored, string storedUrl, string row, string? proxy, string label,

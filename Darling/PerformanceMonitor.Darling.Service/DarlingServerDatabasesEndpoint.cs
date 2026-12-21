@@ -24,25 +24,20 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5245: <c>GET /api/server-databases?server=&lt;route key&gt;</c>, the list the web viewer's database picker offers:
-/// the user databases the store has collected for one server, answered as <c>{ "server": "...", "databases": [...], "truncated": false }</c>. The list stops at
-/// <see cref="MaxDatabases"/> names and <c>truncated</c> is true when the server has more.
+/// #5245: <c>GET /api/server-databases?server=&lt;route key&gt;</c>, the web viewer's database picker list: the user databases the
+/// store has collected for one server, as <c>{ "server": "...", "databases": [...], "truncated": false }</c>. The list stops at
+/// <see cref="MaxDatabases"/> names and <c>truncated</c> is true when there are more.
 ///
-/// <para><b>Why a route and not an MCP tool.</b> No agent needs the list, so a tool would only add bytes to
-/// <c>tools/list</c> and a Lite twin for nothing. The route runs <see cref="CollectedDatabases.NamesLimitedSql"/>, which is
-/// <see cref="CollectedDatabases.NamesSql"/> (the constant the desktop viewer's Excluded Databases picker runs) plus a
-/// row limit, so the two lists cannot drift. It is loaded when the
-/// picker opens, as the desktop does, and it is read-only: the sign-in gate and the seat's method gate in front of
-/// every route let a read-only seat make a GET, and the read runs on the viewer-role pool.</para>
+/// <para>A route and not an MCP tool because no agent needs the list. It runs <see cref="CollectedDatabases.NamesLimitedSql"/>,
+/// <see cref="CollectedDatabases.NamesSql"/> (the desktop picker's constant) plus a row limit, so the lists cannot drift. It is
+/// read-only, on the viewer-role pool.</para>
 ///
-/// <para><b>Names go out as data.</b> A database name is whatever the monitored server holds (a name may carry
-/// <c>&lt;</c>, <c>&amp;</c> or a quote), so the body is JSON written by <see cref="JsonSerializer"/> with its default
-/// encoder, which escapes <c>&lt; &gt; &amp; ' +</c> as <c>\uXXXX</c>, and it is sent as <c>application/json</c>.
-/// The page shows each name with <c>textContent</c>, never as markup.</para>
+/// <para>A database name is whatever the monitored server holds (it may carry <c>&lt;</c>, <c>&amp;</c> or a quote), so the body
+/// is JSON from <see cref="JsonSerializer"/>'s default encoder, which escapes <c>&lt; &gt; &amp; ' +</c> as <c>\uXXXX</c>, sent
+/// as <c>application/json</c>. The page shows each name with <c>textContent</c>.</para>
 ///
-/// <para>The server is resolved the way every other server-scoped web read resolves it
-/// (<see cref="DarlingServerResolver.ResolveOrErrorAsync"/>), so an unknown name gets the same 400 refusal and a
-/// registry fault the same fixed 5xx body.</para>
+/// <para>The server resolves through <see cref="DarlingServerResolver.ResolveOrErrorAsync"/>, so an unknown name gets the usual
+/// 400 and a registry fault the fixed 5xx body.</para>
 /// </summary>
 internal static class DarlingServerDatabasesEndpoint
 {
@@ -58,9 +53,8 @@ internal static class DarlingServerDatabasesEndpoint
     internal const string AdmissionRoute = "server_databases";
 
     /// <summary>
-    /// <see cref="Map(WebApplication, NpgsqlDataSource, ILogger)"/> with the row cap as an argument. The production call
-    /// passes <see cref="MaxDatabases"/>; a test passes a small cap, so the route's row counts and its truncated flag are
-    /// asserted over a handful of rows and fail on their own, not only through the constant's value. #5314.
+    /// <see cref="Map(WebApplication, NpgsqlDataSource, ILogger)"/> with the row cap as an argument. A test passes a small cap so the
+    /// row counts and truncated flag are asserted over a few rows (#5314).
     /// </summary>
     internal static void Map(WebApplication app, NpgsqlDataSource postgres, ILogger logger, int cap,
         ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
@@ -136,9 +130,8 @@ internal static class DarlingServerDatabasesEndpoint
     internal const int MaxDatabases = 5000;
 
     /// <summary>
-    /// The first <paramref name="cap"/> collected user databases of one server, ordered by name (the SQL's order), and
-    /// whether more exist. The query asks for one row past the cap: that extra row is the proof of "more", and it is not
-    /// returned.
+    /// The first <paramref name="cap"/> collected user databases of one server, ordered by name, and whether more exist. The query asks
+    /// for one row past the cap: that row proves "more" and is not returned.
     /// </summary>
     internal static async Task<(List<string> Names, bool Truncated)> ReadAsync(
         NpgsqlDataSource postgres, int serverId, int cap, CancellationToken cancellationToken, string? search = null)
@@ -177,12 +170,10 @@ internal static class DarlingServerDatabasesEndpoint
     private const string SearchKey = "search";
 
     /// <summary>
-    /// PURE: the optional <c>search</c> value of a request. True with <paramref name="search"/> null when the key is
-    /// absent or blank (empty or whitespace-only reads as no search), and true with the text, untrimmed, when it is
-    /// usable. False with the <c>invalid</c> refusal envelope for a key sent more than once (the one-value rule,
-    /// <see cref="DarlingWebEndpoints.TrySingleQueryValue"/>), a value holding a NUL character, or a value over
-    /// <see cref="MaxSearchLength"/> characters. The sentence names the rule, never the value, so nothing a caller sent is
-    /// echoed. #5314.
+    /// PURE: the optional <c>search</c> value of a request. True with <paramref name="search"/> null when the key is absent or blank,
+    /// and true with the text, untrimmed, when usable. False with the <c>invalid</c> refusal envelope for a key sent more than once
+    /// (<see cref="DarlingWebEndpoints.TrySingleQueryValue"/>), a value holding NUL, or a value over <see cref="MaxSearchLength"/>
+    /// characters. The sentence names the rule, never the value (#5314).
     /// </summary>
     internal static bool TryBindSearch(IQueryCollection query, out string? search, out string? refusal)
     {

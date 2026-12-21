@@ -14,24 +14,13 @@ using System.Runtime.Versioning;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Whether a missing managed-store credential means "nobody has started the service yet" or "a bootstrap
-/// already ran and FAILED" (#2197) — the question every missing-credential CLI message answered the same
-/// way, and the wrong way in the case that actually produces it in the field.
+/// Whether a missing managed-store credential means "nobody has started the service yet" or "a bootstrap already ran and failed"
+/// (#2197). Starting a service whose bootstrap failed just fails it again, so the two want opposite advice (#2185).
 ///
-/// <para><b>The bug this exists for:</b> when a managed bootstrap dies, the operator's LAST message is
-/// rarely the bootstrap error — it is whatever verb they run next, and every one of those said "Start the
-/// PerformanceMonitor Darling service once so its first run initializes the store". In #2185 that is the
-/// message the reporter led with, and it sent them to darling.json, which was never the fault. Starting a
-/// service whose bootstrap has already failed just fails it again; the two situations want opposite
-/// advice, so a message that cannot tell them apart has to be wrong in one of them.</para>
-///
-/// <para><b>Why the evidence is only ever the store's own files.</b> The tempting signal — the service's
-/// log directory exists, therefore the service has run — is machine-global while the question is about ONE
-/// store: a box that has monitored happily for a year has that directory, so a genuinely new second store
-/// configured on it would be told its bootstrap had failed. Everything read here sits under or beside
-/// <c>postgres.dataDirectory</c> and so can only describe the store being asked about. Absent evidence is
-/// therefore reported as "no evidence", never as "the service has never run" — which is why the first-run
-/// branch still carries one sentence for the operator who HAS already started it.</para>
+/// <para>The evidence is only the store's own files, under or beside <c>postgres.dataDirectory</c>. The service's log directory
+/// is machine-global: a box that has monitored for a year has it, so a new second store would be told its bootstrap failed.
+/// Absent evidence reads as "no evidence", never "the service has never run", so the first-run branch still carries one sentence
+/// for the operator who has started it.</para>
 /// </summary>
 /* Windows-only for the same reason DarlingManagedPostgres is: every path it reads belongs to a store the
    product only builds on Windows (DPAPI credentials, the bundled runtime), and every caller is already
@@ -40,22 +29,17 @@ namespace PerformanceMonitor.Darling.Service;
 internal static class DarlingStoreBootstrapEvidence
 {
     /// <summary>
-    /// The service log the reason is in, named rather than referred to (the issue's ask), and named as a
-    /// SHAPE rather than today's file: the run that failed may have been days ago, and one file per day is
-    /// itself something the operator needs to know before they go looking.
+    /// The service log the reason is in, named as a shape rather than today's file: the failed run may have been days ago, and there
+    /// is one file per day.
     /// </summary>
     internal static string ServiceLogPath =>
         Path.Combine(DarlingFileLoggerProvider.DefaultLogDirectory(), "darling-service_yyyyMMdd.log");
 
     /// <summary>
-    /// What on disk proves a bootstrap was ATTEMPTED against this store, as the phrase the message quotes —
-    /// null when nothing does. Quoting it keeps the verdict from being a bare assertion the operator has to
-    /// take on faith, which is the failure mode the old message had.
-    /// <para>Ordered by how much each one settles. A cluster with a <c>PG_VERSION</c> is past initdb; a
-    /// <c>pg.log</c> means pg_ctl ran; the store's own credential is written IMMEDIATELY BEFORE initdb
-    /// (<see cref="DarlingManagedPostgres"/>'s InitializeClusterAsync), so it survives the exact field
-    /// failure — an initdb that Windows killed in the loader — and is what makes this branch reachable at
-    /// all for the role-credential verbs.</para>
+    /// What on disk proves a bootstrap was attempted against this store, as the phrase the message quotes, or null when nothing does.
+    /// <para>Ordered by how much each settles. A cluster with <c>PG_VERSION</c> is past initdb. A <c>pg.log</c> means pg_ctl ran. The
+    /// store's own credential is written immediately before initdb (<see cref="DarlingManagedPostgres"/>'s InitializeClusterAsync), so
+    /// it survives an initdb that Windows killed in the loader, and makes this branch reachable for the role-credential verbs.</para>
     /// </summary>
     internal static string? FindBootstrapEvidence(string dataDirectory)
     {
@@ -123,10 +107,8 @@ internal static class DarlingStoreBootstrapEvidence
     ];
 
     /// <summary>
-    /// The shared missing-credential message, in whichever of the two voices the evidence earns. The lead
-    /// clause is deliberately the same in both ("&lt;subject&gt; does not exist"), because the old wording is
-    /// already searchable in field reports and the issue tracker — the branch changes what follows it, not
-    /// what an operator pastes into a search box.
+    /// The shared missing-credential message, in whichever of the two voices the evidence earns. The lead clause
+    /// ("&lt;subject&gt; does not exist") is the same in both so it stays searchable in field reports.
     /// </summary>
     /// <param name="subject">The missing thing, naming its exact path.</param>
     /// <param name="firstRunAction">What a genuine first run does, e.g. "initializes the store".</param>
@@ -152,10 +134,8 @@ internal static class DarlingStoreBootstrapEvidence
     }
 
     /// <summary>
-    /// The message for the store's OWN credential — the one four managed-store verbs refuse on, and the one
-    /// they never named a path for. Resolves the store's paths itself, and degrades (to the first-run branch,
-    /// and to a subject without a path) rather than throwing when the configured <c>dataDirectory</c> is
-    /// unresolvable: a message builder that can throw turns a diagnosable failure into an unhandled one.
+    /// The message for the store's own credential, which four managed-store verbs refuse on. Resolves the store's paths itself and
+    /// degrades (to the first-run branch, a subject without a path) rather than throwing when <c>dataDirectory</c> is unresolvable.
     /// </summary>
     internal static string MissingStoreCredentialMessage(PostgresConfig postgres)
     {
