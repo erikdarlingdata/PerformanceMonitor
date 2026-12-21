@@ -16,14 +16,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Store reads backing the Excluded Databases picker. The viewer never connects to a monitored SQL
-/// Server (so it can't enumerate its LIVE database list the way Lite's dialog does), but the Darling
-/// store already HAS the databases the service collected — <c>v_database_config</c> (the sys.databases
-/// snapshot) and <c>v_database_size_stats</c> (per-file sizes). The picker offers those collected user
-/// databases as checkboxes instead of a free-text editor, keeping a manual-add fallback for a
-/// not-yet-collected database. System databases (master/model/msdb/tempdb) are always excluded from the
-/// list — they mirror Lite's <c>database_id &gt; 4</c> user-database filter and are never per-database
-/// collector targets anyway.
+/// Store reads for the Excluded Databases picker. The viewer never connects to a monitored server, so it offers the user
+/// databases the store already collected (<c>v_database_config</c>, <c>v_database_size_stats</c>) as checkboxes, with a manual
+/// add for a not-yet-collected database. System databases are excluded, as Lite's <c>database_id &gt; 4</c> filter does.
 /// </summary>
 public sealed partial class ViewerDataService
 {

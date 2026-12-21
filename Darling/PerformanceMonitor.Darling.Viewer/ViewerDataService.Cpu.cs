@@ -17,11 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One bucketed CPU point: a sample time plus the SQL Server and other-process CPU percentages, each averaged over the bucket
-/// (#4234). Feeds the CPU tab's chart and the Overview's CPU lane, as Lite's <c>GetCpuUtilizationAsync</c> does. Both CPU
-/// columns are <c>integer</c> in the store, so both fields are <c>double</c> here to hold a wide bucket's average.
-/// <c>SampleTime</c> is naive UTC: the store's <c>sample_time_utc</c> where the row has one (V134, #3653), else the
-/// server-local <c>sample_time</c> de-skewed by the read (<see cref="CpuUtilizationSql"/>, #1262).
+/// One bucketed CPU point (#4234): SQL Server and other-process CPU percentages averaged over the bucket. Both fields are
+/// <c>double</c> because the store's integer columns average to fractions. <c>SampleTime</c> is naive UTC: <c>sample_time_utc</c>
+/// where the row has one (V134, #3653), else the server-local <c>sample_time</c> de-skewed by the read (#1262).
 /// </summary>
 public sealed record CpuUtilizationSample(DateTime SampleTime, double SqlServerCpu, double? OtherProcessCpu, double? TotalCpu)
 {
@@ -35,54 +33,22 @@ public sealed record CpuUtilizationSample(DateTime SampleTime, double SqlServerC
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The raw per-sample CPU read: every ring-buffer sample since <paramref name="sinceUtc"/> (not an
-    /// average-per-collection roll-up), feeding both the CPU tab's scatter chart and — since W1d — the
-    /// Overview's CPU lane. The window filters on <c>collection_time</c> (the naive-UTC collection
-    /// prefix — the reliable clock every Darling read windows on); a NULL
-    /// <c>other_process_cpu_utilization</c> (SQL on Linux, #1048) reads as null, not 0 (#7682).
+    /// Raw per-sample CPU read since <paramref name="sinceUtc"/>, bucketed to <see cref="TrendBuckets.AutoMinutes"/>'s width
+    /// (#4234). $1 server_id, $2 window start (naive UTC), $3 bucket width in minutes. The window filters on
+    /// <c>collection_time</c>, the naive-UTC clock every read windows on.
     ///
-    /// <para><b>sample_time de-skew (#1262).</b> Unlike every other stored column, <c>sample_time</c> is
-    /// the MONITORED SERVER'S LOCAL wall clock (<c>SYSDATETIME()</c> on the server, minus each
-    /// ring-buffer sample's age), NOT naive UTC — so plotting it as is
-    /// (a chart X is naive UTC) shifts the whole CPU series by the server's UTC offset relative
-    /// to every <c>collection_time</c>-based lane — a visible misalignment in the correlated Overview
-    /// (e.g. a Pacific-time server, offset -7/-8h, sits 7-8h off).
-    /// The viewer has no per-server timezone config the way Lite does
-    /// (<c>ServerTimeHelper.UtcOffsetMinutes</c>), so we recover the offset from the batch itself: all
-    /// rows of one collection share a single <c>collection_time</c> (the batch key — <c>collection_id</c>
-    /// is assigned per row, a distinct value per sample, NOT a batch id), and the NEWEST sample in a
-    /// batch is at most ~1 minute older than that collection instant. So
-    /// <c>MAX(sample_time) OVER (batch) - collection_time</c> is
-    /// the server's UTC offset plus that sub-minute anchor age; rounding to 15 minutes recovers the exact
-    /// whole/half/quarter-hour offset and absorbs the anchor age (and any few-second clock skew).
-    /// Subtracting that per-batch offset turns each local <c>sample_time</c> into true naive UTC, so
-    /// the chart then aligns the CPU series with every other lane. A UTC server yields
-    /// offset 0 — byte-identical to the pre-fix read. The per-batch derivation handles a DST transition
-    /// BETWEEN batches (each batch recovers its own offset) but not one INSIDE a batch: the poll that
-    /// straddles the change rounds to one side and places the samples on the other side an hour wrong,
-    /// silently. Reads the base <c>cpu_utilization_stats</c> table. $1 server_id, $2 window start (naive UTC).</para>
+    /// <para>#1262: <c>sample_time</c> is the monitored server's LOCAL clock, not UTC. All rows of one collection share a
+    /// <c>collection_time</c> and the newest sample is under a minute older, so <c>MAX(sample_time) OVER (batch) -
+    /// collection_time</c> rounded to 15 minutes recovers the UTC offset. A DST change inside one batch places the samples
+    /// on the far side of it an hour wrong.</para>
     ///
-    /// <para><b>The stored UTC instant is preferred (V134, #3653 item 13, Q7).</b> Since that rung the
-    /// collector writes <c>sample_time_utc</c> — the same instant in UTC, off <c>SYSUTCDATETIME()</c> — beside
-    /// the unchanged local <c>sample_time</c>, so a post-rung row needs no derivation at all and is placed
-    /// exactly, DST or not. <c>COALESCE(sample_time_utc, &lt;the #1262 de-skew&gt;)</c> takes it where the row
-    /// carries one and falls back to the derivation for every pre-rung row, which therefore renders exactly
-    /// as it did (nothing is backfilled: the offset a row's server had at its sample instant is what the store
-    /// never recorded). The window predicate stays on <c>collection_time</c>, the collector prefix, which was
-    /// always naive UTC and is the hypertable's partition column. The output alias stays <c>sample_time</c>
-    /// so <c>ORDER BY sample_time</c> orders on the projected UTC value (Postgres resolves a bare ORDER BY
-    /// name to the output column first) and the reader's ordinal is unchanged.</para>
+    /// <para>#3653: <c>COALESCE(sample_time_utc, de-skew)</c> prefers the stored UTC instant and falls back to the de-skew
+    /// for rows written before V134. The window stays on <c>collection_time</c>, the partition column. The output alias stays
+    /// <c>sample_time</c> so <c>ORDER BY</c> sorts the projected UTC value.</para>
     ///
-    /// <para><b>#4234: BUCKETED.</b> The de-skewed <c>sample_time</c> above is now the <c>raw</c> CTE this read
-    /// starts from; the outer query buckets it to <see cref="TrendBuckets.AutoMinutes"/>'s width (up to ~60
-    /// ring-buffer samples per collection, unbounded over a wide window — the #4234 issue's own measured
-    /// number, 10,080 rows over 7 days with no cap). Both CPU columns are gauges (ruling item 2): a NULL
-    /// <c>other_process_cpu_utilization</c> (SQL on Linux before 2025 CU1, #1048) is NOT 0 (#7682): a bucket whose
-    /// rows all lack it returns null for other and total, and a mixed bucket averages only the rows that have it. Neither consumer
-    /// draws a peak line (the CPU tab's own chart and the Overview lane both plot a plain SQL/Total pair), so
-    /// there is no MAX column. <c>first_sample_time</c>/<c>sample_count</c> ride along, unused in the SQL
-    /// itself, so the C# reader can stamp a bucket that merged nothing at its one sample's own raw time
-    /// (ruling item 3) exactly as <see cref="GetTotalWaitTrendAsync"/> does. $3 the bucket width in minutes.</para>
+    /// <para>Both CPU columns are gauges. A NULL <c>other_process_cpu_utilization</c> (SQL on Linux, #1048) is not 0 (#7682):
+    /// a bucket whose rows all lack it returns null for other and total, and a mixed bucket averages the rows that have it.
+    /// <c>first_sample_time</c> and <c>sample_count</c> let the reader stamp a one-sample bucket at its raw time.</para>
     /// </summary>
     public static readonly string CpuUtilizationSql = $"""
         WITH raw AS
@@ -122,14 +88,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Bucketed CPU samples for one server since <paramref name="sinceUtc"/>, time-ordered, feeding both the
-    /// CPU tab's chart and the Overview's CPU lane (#4234). <paramref name="endUtc"/> sizes the bucket width
-    /// only — the SQL stays start-only server-side (a "now"-anchored window must not clip the freshest sample
-    /// behind a stale computed end; a custom range's caller already bounds the end client-side, unchanged) —
-    /// and defaults to the wall clock when omitted. Each point is stamped at its bucket's start, UNLESS every
-    /// bucket this call returned holds exactly one physical sample, in which case every point is stamped at
-    /// its own raw <c>first_sample_time</c> instead (ruling item 3), matching
-    /// <see cref="GetTotalWaitTrendAsync"/>'s rule.
+    /// Bucketed CPU samples since <paramref name="sinceUtc"/>, time-ordered (#4234). <paramref name="endUtc"/> only sizes the
+    /// bucket width: the SQL stays start-only so a "now" window cannot clip the freshest sample. Points are stamped at the
+    /// bucket start, or at their raw <c>first_sample_time</c> when every bucket holds one sample, as
+    /// <see cref="GetTotalWaitTrendAsync"/> does.
     /// </summary>
     public async Task<List<CpuUtilizationSample>> GetCpuUtilizationAsync(
         int serverId, DateTime sinceUtc, DateTime? endUtc = null, CancellationToken cancellationToken = default)
