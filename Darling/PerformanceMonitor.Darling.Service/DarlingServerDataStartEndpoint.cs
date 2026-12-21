@@ -27,17 +27,13 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// #7386: <c>GET /api/server-data-start?server=&lt;route key&gt;</c>, when one server was first collected, answered as
 /// <c>{ "server": "...", "data_start_utc": "2026-11-03T08:56:24.123Z" }</c> (null when the server has no row yet). The server
-/// page calls it once when it opens and keeps the answer for ten minutes, so a chart over a range longer than the server's
-/// history starts its time axis where the data starts, as the desktop viewer's charts do.
+/// page calls it once on open and keeps the answer ten minutes, so a chart over a range longer than the history starts its time
+/// axis where the data starts.
 ///
-/// <para><b>Why a route and not part of <c>/api/fleet</c>.</b> The fleet read is a roll-up across every server, and a query
-/// per server does not belong in it. The statement is <see cref="ServerDataStart"/>, the one copy the desktop viewer runs too:
-/// the oldest <c>wait_stats</c> row for a SQL Server target, the oldest <c>pg_database_stats</c> row for a PostgreSQL target
-/// (the engine is the server's <c>engine_kind</c>). One row, read in time order, on the viewer-role pool.</para>
-///
-/// <para>The answer carries a server name and a time, no collected text. The server is resolved the way every other
-/// server-scoped web read resolves it, so an unknown name gets the same 400 refusal. A failed read is the fixed failure body,
-/// and the page treats any failure as "no claim", so a chart keeps the picked range.</para>
+/// <para>A separate route because the fleet read is a roll-up across servers. The statement is <see cref="ServerDataStart"/>,
+/// shared with the desktop viewer: the oldest <c>wait_stats</c> row for SQL Server, the oldest <c>pg_database_stats</c> row for
+/// PostgreSQL. It runs on the viewer-role pool. The answer carries no collected text. An unknown server gets the usual 400 and a
+/// failed read the fixed failure body, which the page treats as "no claim".</para>
 /// </summary>
 internal static class DarlingServerDataStartEndpoint
 {
