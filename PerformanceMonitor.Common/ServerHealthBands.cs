@@ -2303,11 +2303,14 @@ namespace PerformanceMonitor.Common
             collectorName is not null && ZeroIsNormalCollectorNames.Contains(collectorName);
 
         /// <summary>
-        /// #12396: collectors whose source holds no row on a server without the feature (the distributed availability group links).
-        /// Kept out of <see cref="ZeroIsNormalCollectorNames"/> so <see cref="CanProduceThenStop"/> still judges a link read that stored rows and then stopped.
+        /// #12396: collectors whose source holds no row on a server without the feature (the availability group reads and their distributed links).
+        /// Kept out of <see cref="ZeroIsNormalCollectorNames"/> so <see cref="CanProduceThenStop"/> still judges a read that stored rows and then stopped.
+        /// A listed collector that never produced rows on a server that has the feature reads as explained, the accepted cost of a closed list.
         /// </summary>
         private static readonly HashSet<string> EmptyWithoutFeatureCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
+            "ag_replica_states",
+            "ag_database_replica_states",
             "dag_link_states",
             "dag_link_db_states",
         };
@@ -3918,18 +3921,14 @@ namespace PerformanceMonitor.Common
                facts; what differs is the reason a zero is fine - there is nothing set up to report - and it does not
                claim the collector waits for an event. The sentence names no cause that fits only some of the set: #11009
                put server_config here, where an hourly check that found no change stores nothing, so trace flags and
-               running jobs alone no longer explain every member. */
+               running jobs alone no longer explain every member. #12396: the reason leads and the whole sentence fits
+               the 200-character partial-row preview, so the default read shows it. */
             if (isZeroNormal)
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "Stored 0 rows across {0:N0} runs with no current denial (denied_since_last_success is "
-                    + "false), so this collector read and found nothing rather than being unable to read. "
-                    + "It stores a row only when there is something to store - a trace flag turned on, a "
-                    + "job in progress, a tuning recommendation, a replication slot, a distributed availability group link, a setting that changed "
-                    + "since the last capture - so zero is a normal answer and needs no action. No run "
-                    + "recorded a note or a fault, which is what that reading rests on. "
-                    + ZeroOutputCaveat,
+                    "Zero is a normal answer and needs no action: a row is stored only when something exists to report "
+                    + "(a trace flag, a job, an availability group, a distributed link). {0:N0} runs read and found nothing.",
                     totalRuns);
             }
 

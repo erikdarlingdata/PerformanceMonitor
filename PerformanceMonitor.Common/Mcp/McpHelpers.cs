@@ -253,7 +253,8 @@ internal static class McpHelpers
 
     /// <summary>
     /// <see cref="Truncate"/> for prose (#12396): the cut lands at the last word boundary within <paramref name="maxLength"/>,
-    /// so the kept text never ends mid-word. Text with no space inside the limit is cut as <see cref="Truncate"/> cuts it.
+    /// so the kept text never ends mid-word. Text with no word end inside the limit (no whitespace, or only leading whitespace)
+    /// is cut as <see cref="Truncate"/> cuts it.
     /// </summary>
     public static string? TruncateAtWord(string? value, int maxLength)
     {
@@ -263,7 +264,7 @@ internal static class McpHelpers
         {
             var boundary = cut;
             while (boundary > 0 && !char.IsWhiteSpace(value[boundary - 1])) boundary--;
-            if (boundary > 0) cut = boundary;
+            if (boundary > 0 && !string.IsNullOrWhiteSpace(value[..boundary])) cut = boundary;
         }
 
         return value[..cut].TrimEnd() + "... (truncated)";
