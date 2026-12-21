@@ -277,11 +277,13 @@ internal static class PgGenericPlanPhase
                     continue;
                 }
 
-                /* One connection per database for the whole pass (#12378): a later round reuses the one an earlier round opened, so a pass whose
-                   first round fails most statements does not open a connection for each one or two it gates in the rounds after. */
+                /* One open connection at a time (#12378): a later round for the same database reuses the one an earlier round opened, so a pass whose
+                   first round fails most statements does not reopen for each one or two it gates in the rounds after. A round for another database
+                   closes the held connection before it opens its own, so a login with a CONNECTION LIMIT is never asked for a second session. */
                 var connection = connections.Find(database);
                 if (connection is null)
                 {
+                    await connections.ReleaseAsync();
                     var (connectionString, refusal) = resolveLogin(database);
                     if (connectionString is null)
                     {
@@ -362,7 +364,7 @@ internal static class PgGenericPlanPhase
 
                 if (unusable)
                 {
-                    await connections.RemoveAsync(database);
+                    await connections.ReleaseAsync();
                 }
             }
 
@@ -372,7 +374,7 @@ internal static class PgGenericPlanPhase
             }
         }
 
-        /* The connections close before the store write, not after it (#12378). */
+        /* The connection closes before the store write, not after it (#12378). */
         await connections.DisposeAsync();
 
         if (rows.Count > 0)
@@ -415,41 +417,31 @@ internal static class PgGenericPlanPhase
     }
 
     /// <summary>
-    /// The pass's open connections, one per database (#12378). Disposing it closes every one, and it is safe to dispose twice: the pass disposes it
-    /// before the store write, and the <c>await using</c> disposes it again on the way out when an exception left earlier.
+    /// The pass's one open connection (#12378). The login's connections are not pooled, and a login can carry a CONNECTION LIMIT, so the pass holds
+    /// at most one physical session at a time: a round for the same database reuses it, and a round for another database disposes it before the
+    /// next one opens. Disposing it closes the connection, and it is safe to dispose twice: the pass disposes it before the store write, and the
+    /// <c>await using</c> disposes it again on the way out when an exception left earlier.
     /// </summary>
     private sealed class PassConnections : IAsyncDisposable
     {
-        private readonly List<(string? Database, NpgsqlConnection Connection)> _open = new();
+        private (string? Database, NpgsqlConnection Connection)? _open;
 
+        /// <summary>The held connection when it belongs to <paramref name="database"/>, otherwise null.</summary>
         public NpgsqlConnection? Find(string? database)
-        {
-            var index = _open.FindIndex(c => string.Equals(c.Database, database, StringComparison.Ordinal));
-            return index < 0 ? null : _open[index].Connection;
-        }
+            => _open is { } held && string.Equals(held.Database, database, StringComparison.Ordinal) ? held.Connection : null;
 
-        public void Add(string? database, NpgsqlConnection connection) => _open.Add((database, connection));
+        public void Add(string? database, NpgsqlConnection connection) => _open = (database, connection);
 
-        public async Task RemoveAsync(string? database)
+        public async Task ReleaseAsync()
         {
-            var index = _open.FindIndex(c => string.Equals(c.Database, database, StringComparison.Ordinal));
-            if (index >= 0)
+            if (_open is { } held)
             {
-                var connection = _open[index].Connection;
-                _open.RemoveAt(index);
-                await connection.DisposeAsync();
+                _open = null;
+                await held.Connection.DisposeAsync();
             }
         }
 
-        public async ValueTask DisposeAsync()
-        {
-            var open = _open.ToArray();
-            _open.Clear();
-            foreach (var (_, connection) in open)
-            {
-                await connection.DisposeAsync();
-            }
-        }
+        public ValueTask DisposeAsync() => new(ReleaseAsync());
     }
 
     /// <summary>

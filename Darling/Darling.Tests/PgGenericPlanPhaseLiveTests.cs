@@ -238,8 +238,9 @@ public sealed class PgGenericPlanPhaseLiveTests
     }
 
     /// <summary>
-    /// #12378: a pass of several rounds on one database signs in once. Ten of the costliest statements fail planning, so the first round stores ten
-    /// plans and a second round gates ten more. The sign-in is resolved once per connection opened, so the count of resolutions is the count of opens.
+    /// #12378: a pass of several rounds on one database signs in once. Ten of the costliest statements fail planning, so the first round gates twenty
+    /// (the ten that fail and the top ten of the fifteen good ones) and stores ten plans, and a second round gates and plans the five left. The sign-in
+    /// is resolved once per connection opened, so the count of resolutions is the count of opens.
     /// </summary>
     [Fact]
     public async Task APassOfTwoRoundsOnOneDatabase_OpensOneConnection()
@@ -278,9 +279,82 @@ public sealed class PgGenericPlanPhaseLiveTests
                 null, now, PgGenericPlanPhase.Budget, ct);
 
             Assert.NotNull(outcome);
-            /* Both rounds ran: round one planned ten of its twenty, round two planned the ten it still wanted. */
+            /* Both rounds ran: round one planned ten of its twenty, round two planned the five good statements left. */
             Assert.True(outcome!.Value.Planned == 15 && outcome.Value.Failed == 10, outcome.Value.Note());
             Assert.Equal(1, opens);
+        }
+        finally
+        {
+            PgGenericPlanPhase.ForgetFailures(ServerId);
+        }
+    }
+
+    /// <summary>
+    /// #12378: a pass holds at most one backend at a time. The login's connections are not pooled and a login can carry a CONNECTION LIMIT, so the
+    /// connection to the first database must be gone from <c>pg_stat_activity</c> before the sign-in for the second database is asked for. The pass's
+    /// own application_name picks its backends out of the cluster's.
+    /// </summary>
+    [Fact]
+    public async Task StatementsInTwoDatabases_NeverHoldTwoBackendsAtOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var other = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        PgGenericPlanPhase.ForgetFailures(ServerId);
+        try
+        {
+            var now = LiveClock.NowNotAfterReal();
+            for (var i = 0; i < 3; i++)
+            {
+                await SeedStatementAsync(store, scratch.DatabaseName, now, 100 + i, 8000 + i, 90000 - i, "select relname from pg_catalog.pg_class where oid = $1");
+                await SeedStatementAsync(store, other.DatabaseName, now, 200 + i, 9000 + i, 50000 - i, "select relname from pg_catalog.pg_class where oid = $1");
+            }
+
+            var application = "pm12378-" + Guid.NewGuid().ToString("N");
+            string Login(string baseString) => new NpgsqlConnectionStringBuilder(baseString) { ApplicationName = application, Pooling = false }.ConnectionString;
+            long Backends()
+            {
+                using var command = store.CreateCommand("SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE application_name = $1");
+                command.Parameters.AddWithValue(application);
+                return (long)command.ExecuteScalar()!;
+            }
+
+            /* A closed connection leaves the list a moment after the client says goodbye, so the wait is for that. A connection the pass still holds
+               never leaves, so the old pass, which kept the first database's connection until the end, fails here. */
+            long BackendsOnceClosed()
+            {
+                var until = DateTime.UtcNow.AddSeconds(5);
+                var held = Backends();
+                while (held > 0 && DateTime.UtcNow < until)
+                {
+                    Thread.Sleep(20);
+                    held = Backends();
+                }
+
+                return held;
+            }
+
+            var heldAtSignIn = new List<long>();
+            var outcome = await PgGenericPlanPhase.RunAsync(
+                store, ServerId, _ => Task.FromResult(true), true, 17,
+                database =>
+                {
+                    heldAtSignIn.Add(BackendsOnceClosed());
+                    return (Login(string.Equals(database, other.DatabaseName, StringComparison.Ordinal) ? other.ConnectionString : scratch.ConnectionString), null);
+                },
+                PgGenericPlanPhase.StoreWriter(store, null, ServerId, "s"),
+                null, now, PgGenericPlanPhase.Budget, ct);
+
+            Assert.NotNull(outcome);
+            Assert.True(outcome!.Value.Planned == 6 && outcome.Value.Failed == 0, outcome.Value.Note());
+            Assert.Equal(new long[] { 0, 0 }, heldAtSignIn);
+            Assert.Equal(0, BackendsOnceClosed());
         }
         finally
         {
