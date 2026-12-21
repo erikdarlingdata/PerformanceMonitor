@@ -123,10 +123,9 @@ public sealed record ForcedPlanRead(
 }
 
 /// <summary>
-/// #12395, #12554: a page of the force list, cut BEFORE the runs evidence is read. The forces are ordered FAILING first, then the forces still in
-/// the newest capture, then REMOVED, then by database, plan id and query id (what the capture rows alone say: <see cref="DarlingForcedPlanStateReader.Classify"/>
-/// decides all three from fields already read). The other states (IGNORED, NOT_EXERCISED, WORKING, UNKNOWN_PLAN_NOT_COLLECTED) are not ranked among themselves, because they are known only for the listed
-/// forces: the evidence, the later-plan XML check and so the state are read for the page's forces only.
+/// #12395, #12554: a page of the force list, cut BEFORE the runs evidence is read. Order: FAILING, then forces in the newest capture, then REMOVED,
+/// then database, plan id and query id, all from capture rows (<see cref="DarlingForcedPlanStateReader.Classify"/>). States that need the runs
+/// evidence are not ranked among themselves: they are known only for the page's forces.
 /// </summary>
 public readonly record struct ForcedPlanPage(int Offset, int Limit);
 
