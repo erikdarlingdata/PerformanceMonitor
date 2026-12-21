@@ -311,6 +311,42 @@ for (const [label, refusals] of [["busyOnce", 1], ["busyTwice", 2]]) {
   out.untaggedOnlyUnderTag = shape(modules.page.sectionCard(plan, { section: "plan_cache", status: "ok", tag_rows: [], total_scope: "tag_subtree", total: fig(0, 0) }, () => {}));
 }
 
+/* #12363: the PostgreSQL section. A read that holds pg_active_sessions draws it as its own table under a "PostgreSQL" heading, with the unit in
+   the column header, the note under the heading and the untagged row; one that holds none (a SQL Server only fleet) draws no PostgreSQL heading. */
+{
+  const pgFig = (active, waiting) => ({ active_session_samples: active, waiting_session_samples: waiting });
+  const pgBlock = {
+    section: "pg_active_sessions", status: "ok", source: "collect.pg_session_states",
+    tag_rows: [{ tag_id: 7, tag: "Web", path: "Prod / Web", own: pgFig(30, 4), subtree: pgFig(30, 4) }],
+    untagged: pgFig(12, 1), total: pgFig(42, 5),
+  };
+  const shape = (cards) => {
+    const pg = cards.find((c) => c.attrs["data-section"] === "pg_active_sessions");
+    return {
+      sections: cards.map((c) => c.attrs["data-section"]),
+      headings: cards.flatMap((c) => all(c).filter((n) => n.tag === "h3").map((n) => n.textContent)),
+      pgText: pg ? pg.textContent : null,
+      pgHeads: pg ? all(pg).filter((n) => n.tag === "th").map((n) => n.textContent) : [],
+      pgRows: pg ? all(pg).filter((n) => n.tag === "tr").map((tr) => tr.children.map((td) => td.textContent)) : [],
+      pgMuted: pg ? all(pg).filter((n) => n.className === "muted").map((n) => n.textContent) : [],
+      pgStrips: pg ? all(pg).filter((n) => /\bstrip\b/.test(n.className || "")).map((n) => n.textContent) : [],
+      pgTables: pg ? all(pg).filter((n) => n.tag === "table").length : 0,
+    };
+  };
+  const range = "the last 24 hours";
+  const sql = [planCache(null, false), deadlocks()];
+  out.pgMixed = shape(modules.page.sectionCards([...sql, pgBlock], () => {}, range, []));
+  out.pgSqlOnly = shape(modules.page.sectionCards(sql, () => {}, range, []));
+  out.pgOnly = shape(modules.page.sectionCards([pgBlock], () => {}, range, []));
+  out.pgEmpty = shape(modules.page.sectionCards([{ section: "pg_active_sessions", status: "empty", message: "No active session samples in the window.", source: "collect.pg_session_states", tag_rows: [], total: pgFig(0, 0), untagged: pgFig(0, 0) }], () => {}, range, []));
+  out.pgUnavailable = shape(modules.page.sectionCards([{ section: "pg_active_sessions", status: "unavailable", message: "The session samples table is not there yet.", source: "collect.pg_session_states", tag_rows: [], total: pgFig(0, 0) }], () => {}, range, []));
+  out.pgFleet = shape(modules.page.sectionCards([{
+    section: "pg_active_sessions", status: "ok", source: "collect.pg_session_states",
+    servers: [{ ...pgBlock, server: "pg1" }, { section: "pg_active_sessions", status: "empty", message: "No rows in the window for this server.", tag_rows: [], total: pgFig(0, 0), server: "pg2" }],
+    fleet_total: pgFig(42, 5),
+  }], () => {}, range, []));
+}
+
 /* #6157: the Availability Groups card names the reporting server by its display name, and falls back to the key. */
 {
   const cards = [{ server_name: "a", display_name: "Server A" }, { server_name: "b" }];
