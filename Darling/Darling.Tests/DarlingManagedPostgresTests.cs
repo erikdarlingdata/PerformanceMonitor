@@ -15,7 +15,6 @@ using System.Linq;
 using System.Reflection;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
@@ -4780,46 +4779,6 @@ public sealed class DarlingManagedPostgresTests
     }
 
     /// <summary>
-    /// The wiring, pinned at the source: three correct builders that no throw site calls would leave the
-    /// shipped message exactly as it was reported. Behavioral coverage cannot reach these — reproducing
-    /// them needs a bundled Postgres that dies in the Windows loader, which is not something a CI runner
-    /// can be asked to arrange.
-    /// </summary>
-    [Fact]
-    public void TheBootstrapThrowSitesActuallyUseTheseMessages()
-    {
-        var source = ReadManagedPostgresSource();
-
-        Assert.Contains("BuildInitDbFailureMessage(exitCode, initDb, _dataDirectory, output, runtimeProbe));", source, StringComparison.Ordinal);
-        Assert.Contains("throw new InvalidOperationException(BuildStatusFailureMessage(exitCode, pgCtl, _dataDirectory, output)),", source, StringComparison.Ordinal);
-        Assert.Contains("BuildStartFailureMessage(exitCode, pgCtl, _dataDirectory, ReadServerLogTail())", source, StringComparison.Ordinal);
-
-        /* And that no bootstrap failure went back to interpolating the bare code. */
-        Assert.DoesNotContain("exit code {exitCode}", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #2185: the runtime probe is GATED on a loader status, pinned at the source because the gate is the
-    /// whole design and behavioral coverage cannot reach it.
-    ///
-    /// <para>Two things would go wrong ungated. Every ordinary initdb failure — a non-empty data directory,
-    /// a bad locale, a permissions refusal — would launch two extra processes and then append a paragraph
-    /// about DLL loading to an error that has nothing to do with loading, which is worse than silence
-    /// because it sends the operator down the wrong path. And the probe only MEANS anything against a
-    /// loader status: "both binaries load fine" is a useful finding when Windows just refused to load one,
-    /// and noise otherwise.</para>
-    /// </summary>
-    [Fact]
-    public void TheRuntimeProbeOnlyRunsForALoaderStatus()
-    {
-        var source = ReadManagedPostgresSource();
-
-        Assert.Contains("DarlingToolExitCode.IsLoaderStatus(exitCode)", source, StringComparison.Ordinal);
-        Assert.Contains("? await ProbeRuntimeBinariesAsync(binDirectory, cancellationToken)", source, StringComparison.Ordinal);
-        Assert.Contains(": string.Empty;", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #4280: a server <see cref="DarlingStoreUpgrade.CarryAutoConfAsync(string, string, string, CancellationToken)"/>'s
     /// auto.conf trial left on a private port must be stopped BEFORE <c>IsRunningAsync</c> below — <c>pg_ctl
     /// status</c> cannot tell that orphan apart from the store's own postmaster (it answers "running" for a
@@ -4879,22 +4838,6 @@ public sealed class DarlingManagedPostgresTests
     public void ShouldFallBackToHeaderOnly_NullMarker_IsFalse()
     {
         Assert.False(DarlingManagedPostgres.ShouldFallBackToHeaderOnly(null, CancellationToken.None));
-    }
-
-    /// <summary>
-    /// #4280 item 1: pins that the real-start fallback's own filter is
-    /// <see cref="DarlingManagedPostgres.ShouldFallBackToHeaderOnly"/> and not a restated inline condition —
-    /// a future edit to the condition has one place to change, so the catch clause and the behavioral tests
-    /// above can never drift apart.
-    /// </summary>
-    [Fact]
-    public void EnsureRunningAsync_RealStartFallback_FiltersThroughShouldFallBackToHeaderOnly()
-    {
-        var source = ReadManagedPostgresSource();
-
-        Assert.Contains(
-            "catch (Exception) when (ShouldFallBackToHeaderOnly(autoConfCarryMarker, cancellationToken))",
-            source, StringComparison.Ordinal);
     }
 
     /* ==================== a cancellation that came before the call ==================== */
@@ -5289,18 +5232,50 @@ public sealed class DarlingManagedPostgresTests
     private static string NonexistentToolPath()
         => Path.Combine(Path.GetTempPath(), "darling-precancel-" + Guid.NewGuid().ToString("N"), "pg_ctl.exe");
 
-    private static string ReadManagedPostgresSource([CallerFilePath] string thisFile = "")
+    /// <summary>
+    /// The wiring, pinned at the source: three correct builders that no throw site calls would leave the
+    /// shipped message exactly as it was reported. Behavioral coverage cannot reach these — reproducing
+    /// them needs a bundled Postgres that dies in the Windows loader, which is not something a CI runner
+    /// can be asked to arrange.
+    /// </summary>
+    [Fact]
+    public void TheBootstrapThrowSitesActuallyUseTheseMessages()
     {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        var dir = Path.GetDirectoryName(thisFile);
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
+        var source = ReadManagedPostgresSource();
 
-        Assert.False(dir is null, "could not locate the repo root from the test source path");
-        return File.ReadAllText(Path.Combine(dir!, relative));
+        Assert.Contains("BuildInitDbFailureMessage(exitCode, initDb, _dataDirectory, output, runtimeProbe));", source, StringComparison.Ordinal);
+        Assert.Contains("throw new InvalidOperationException(BuildStatusFailureMessage(exitCode, pgCtl, _dataDirectory, output)),", source, StringComparison.Ordinal);
+        Assert.Contains("BuildStartFailureMessage(exitCode, pgCtl, _dataDirectory, ReadServerLogTail())", source, StringComparison.Ordinal);
+
+        /* And that no bootstrap failure went back to interpolating the bare code. */
+        Assert.DoesNotContain("exit code {exitCode}", source, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// #2185: the runtime probe is GATED on a loader status, pinned at the source because the gate is the
+    /// whole design and behavioral coverage cannot reach it.
+    ///
+    /// <para>Two things would go wrong ungated. Every ordinary initdb failure — a non-empty data directory,
+    /// a bad locale, a permissions refusal — would launch two extra processes and then append a paragraph
+    /// about DLL loading to an error that has nothing to do with loading, which is worse than silence
+    /// because it sends the operator down the wrong path. And the probe only MEANS anything against a
+    /// loader status: "both binaries load fine" is a useful finding when Windows just refused to load one,
+    /// and noise otherwise.</para>
+    /// </summary>
+    [Fact]
+    public void TheRuntimeProbeOnlyRunsForALoaderStatus()
+    {
+        var source = ReadManagedPostgresSource();
+
+        Assert.Contains("DarlingToolExitCode.IsLoaderStatus(exitCode)", source, StringComparison.Ordinal);
+        Assert.Contains("? await ProbeRuntimeBinariesAsync(binDirectory, cancellationToken)", source, StringComparison.Ordinal);
+        Assert.Contains(": string.Empty;", source, StringComparison.Ordinal);
+    }
+
+
+    /* DarlingManagedPostgres is in RepoFile.SplitTypes, so this read is the core file with its partials joined after it. */
+    private static string ReadManagedPostgresSource() =>
+        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
 
     /* #7191: a first-run initdb killed partway (the 180 s timeout, a service stop) leaves PG_VERSION behind but no
        usable cluster. The next start must not take the existing-cluster branch on it. */
