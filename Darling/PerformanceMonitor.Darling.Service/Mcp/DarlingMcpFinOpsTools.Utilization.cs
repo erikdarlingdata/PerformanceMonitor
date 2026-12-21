@@ -33,9 +33,8 @@ public sealed partial class DarlingMcpFinOpsTools
     internal const int UtilizationTrendDays = ProvisioningTrendWindow.Days;
 
     /// <summary>
-    /// The utilization view: a fixed 24-hour verdict window and a fixed <see cref="UtilizationTrendDays"/>-day trend. Its
-    /// rows span the trend's 7 days, the wider of the two, so that is the window it notes on the <see cref="ReadScope"/> for
-    /// its slow-read row (#5814), after its checks and before its first store read.
+    /// The utilization view: a fixed 24-hour verdict window and a fixed <see cref="UtilizationTrendDays"/>-day trend. The wider trend span is
+    /// noted on the <see cref="ReadScope"/> for its slow-read row (#5814).
     /// </summary>
     internal static async Task<string> ReadUtilizationAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, int limit, CancellationToken ct)

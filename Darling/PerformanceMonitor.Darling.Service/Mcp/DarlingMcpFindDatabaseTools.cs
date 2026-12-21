@@ -23,13 +23,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6074: <c>find_database</c>, which monitored server holds a database. Tickets and traces name the tenant database, not the
-/// server, and agents kept a hand-written map from one to the other. The answer comes from the store's own database lists:
-/// <c>database_states</c>, written by the <see cref="PerformanceMonitor.Collectors.DatabaseStateCollector"/> (the
-/// <c>database_states</c> collector, every minute by default on a SQL Server target that is not Azure SQL Database). For each server the
-/// NEWEST snapshot is the list; a database is on the server when that list names it. The same list decides the dropped-database
-/// scope (<see cref="PerformanceMonitor.Darling.Storage.CurrentDatabaseScope"/>), so this read and those agree. Lite's twin is
-/// <c>McpDiscoveryTools.FindDatabase</c>.
+/// #6074: <c>find_database</c>, which monitored server holds a database. The answer comes from the store's newest <c>database_states</c>
+/// snapshot per server (<see cref="PerformanceMonitor.Collectors.DatabaseStateCollector"/>), the same list that decides the dropped-database
+/// scope (<see cref="PerformanceMonitor.Darling.Storage.CurrentDatabaseScope"/>). Lite's twin is <c>McpDiscoveryTools.FindDatabase</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFindDatabaseTools

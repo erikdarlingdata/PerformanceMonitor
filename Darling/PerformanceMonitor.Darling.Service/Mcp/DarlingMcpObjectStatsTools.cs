@@ -24,12 +24,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The index / object diagnostic-depth MCP tools — get_table_index_sizes, get_index_usage,
-/// get_object_locking, get_database_sizes — served over Darling's Postgres store. Each tool body mirrors
-/// LITE's <c>McpObjectStatsTools</c> / <c>McpServerInfoTools</c> field-for-field (byte-identical to the
-/// Dashboard for the three object-stats tools), keeping the tool names + parameter contracts. Reads flow
-/// through <see cref="DarlingObjectStatsReader"/> — STORED reads of the latest daily snapshot, no live
-/// monitored-server hit.
+/// <c>get_table_index_sizes</c>, <c>get_index_usage</c>, <c>get_object_locking</c> and <c>get_database_sizes</c>, stored reads
+/// of the latest daily snapshot through <see cref="DarlingObjectStatsReader"/>. They mirror Lite's <c>McpObjectStatsTools</c>
+/// and <c>McpServerInfoTools</c> field-for-field.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpObjectStatsTools
@@ -39,20 +36,14 @@ public sealed class DarlingMcpObjectStatsTools
     private const int TableSizesTop = DarlingTableSizeGrowthReader.TopTables;
 
     /// <summary>
-    /// #4198: <c>get_index_usage</c>'s caller-optional <c>limit</c> DEFAULT (#2636 made it optional; this lane
-    /// sizes what it falls back to). 200 rows measured 69,290 bytes at default arguments on a busy production
-    /// store -- more than double <see cref="McpResponseBudget.DefaultBytes"/>, at roughly 346 bytes/row. 75
-    /// rows leaves headroom under the budget even for wider index/table names than the measuring store's. An
-    /// explicit <c>limit</c> still gets what it asks for, up to <see cref="McpHelpers.MaxTop"/>.
+    /// #4198: <c>get_index_usage</c>'s default <c>limit</c>. 200 rows measured about 69 KB on a busy store, over double
+    /// <see cref="McpResponseBudget.DefaultBytes"/>. An explicit <c>limit</c> still gets up to <see cref="McpHelpers.MaxTop"/>.
     /// </summary>
     private const int IndexUsageTop = 75;
 
     /// <summary>
-    /// #4198: was a 200-row hard cap with no override and no truncation signal. Measured 71,332 bytes at
-    /// default arguments on a busy production store -- more than double <see cref="McpResponseBudget.DefaultBytes"/>
-    /// -- so this is now the DEFAULT <c>limit</c>, sized from that measurement (~356.7 B/row at 200 rows; 75
-    /// rows leaves headroom under the budget even for wider index/table names than the measuring store's). An
-    /// explicit <c>limit</c> still gets what it asks for, up to <see cref="McpHelpers.MaxTop"/>.
+    /// #4198: the default <c>limit</c> of <c>get_object_locking</c>, sized like <see cref="IndexUsageTop"/>. An explicit
+    /// <c>limit</c> still gets up to <see cref="McpHelpers.MaxTop"/>.
     /// </summary>
     private const int ObjectLockingTop = 75;
 
@@ -68,27 +59,21 @@ public sealed class DarlingMcpObjectStatsTools
         GetTableIndexSizes(postgres, server_name, DatabaseFilter.One(database_name), offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// #5244: get_table_index_sizes over a SET of databases (<see cref="DatabaseFilter.All"/> = every database). The page is
-    /// the largest <see cref="TableSizesTop"/> tables of the CHOSEN databases (the cap, and the over-fetch row that observes
-    /// truncation, apply after the filter), and the <c>history</c> block stays the store's own span for the server, so a
-    /// filtered and an unfiltered call describe the same snapshots.
-    /// <para>One-name consumers made list-aware (#5244 M4), on the empty path: a filter that matches no table is
-    /// <c>empty</c> ("for the database 'X'" or "for the chosen databases", with the server's other rows counted) and never
-    /// <c>unavailable</c>, which stays "this server has no index stats at all". The read has no truncation sentence. Every answer
-    /// shape carries the <c>database_name</c> echo (the name, "the chosen databases", or null for every database).</para>
-    /// <para>This form names no offset and no response budget: the web route's page, the first
-    /// <see cref="TableSizesTop"/> tables whole.</para>
+    /// #5244: get_table_index_sizes over a SET of databases (<see cref="DatabaseFilter.All"/> = every database). The cap and the
+    /// over-fetch row that observes truncation apply after the filter. The <c>history</c> block stays the store's span for the
+    /// server.
+    /// <para>A filter that matches no table is <c>empty</c> ("for the database 'X'" or "for the chosen databases") and never
+    /// <c>unavailable</c>, which means the server has no index stats at all. Every answer carries the <c>database_name</c> echo.</para>
+    /// <para>This form names no offset and no response budget.</para>
     /// </summary>
     internal static Task<string> GetTableIndexSizes(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, CancellationToken cancellationToken = default) =>
         GetTableIndexSizes(postgres, server_name, databases, offset: 0, responseByteBudget: null, cancellationToken);
 
     /// <summary>
-    /// #8655: get_table_index_sizes' page. It starts <paramref name="offset"/> tables into the largest-first list, and under
-    /// a <paramref name="responseByteBudget"/> it ends at the last whole table that fits it. <c>truncated</c> is true when
-    /// more tables follow the page, for the <see cref="TableSizesTop"/> cap or the budget, and <c>next_offset</c> then reads
-    /// on from the first one left out. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>; a caller that names
-    /// no budget keeps the page exactly.
+    /// #8655: get_table_index_sizes' page. It starts <paramref name="offset"/> tables into the largest-first list and, under a
+    /// <paramref name="responseByteBudget"/>, ends at the last whole table that fits. <c>truncated</c> is true when more tables
+    /// follow (the <see cref="TableSizesTop"/> cap or the budget) and <c>next_offset</c> reads on. A null budget keeps the page.
     /// </summary>
     internal static async Task<string> GetTableIndexSizes(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, int offset, int? responseByteBudget,
@@ -220,11 +205,9 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     /// <summary>
-    /// The history block's note: why a nominal window is not covered, published once for the page. Null when both
-    /// windows are. A window has no baseline when no snapshot lies within a day of its cutoff, because the store is
-    /// younger than the window (the sentence a young store has always had) or has a gap there, or when the snapshot
-    /// nearest the cutoff sits outside the span its figure may cover (<see cref="GrowthBaselineReach"/>): a collector
-    /// whose latest snapshot is itself days old finds its baseline a day or two before it. Lite's twin words it identically.
+    /// The history block's note: why a nominal window is not covered. Null when both are. A window has no baseline when no
+    /// snapshot lies within a day of its cutoff (a young store, or a gap) or the nearest one sits outside the span its figure may
+    /// cover (<see cref="GrowthBaselineReach"/>). Lite's twin words it identically.
     /// </summary>
     internal static string? HistoryNote(TableSizeGrowthRow span)
     {
@@ -257,10 +240,9 @@ public sealed class DarlingMcpObjectStatsTools
             : GrowthBaselineReach.OutOfReachClause(snapshot, latest, windowDays)!;
 
     /// <summary>
-    /// Why a row's growth figures are null, when they are (#3541 A12): the store has no snapshot old enough
-    /// for the window, or none within a day of its cutoff, or the nearest sits outside the span the window's figure may cover, or the snapshot
-    /// exists but this table was not in it (created since), or there is no span at all. Null when every figure
-    /// is defined, so the common row carries no note. Lite's twin words it identically.
+    /// Why a row's growth figures are null (#3541 A12): no snapshot old enough, none within a day of the cutoff, the nearest is
+    /// outside the span the figure may cover, the table was not in the snapshot (created since), or there is no span. Null when
+    /// every figure is defined. Lite's twin words it identically.
     /// </summary>
     internal static string? GrowthNote(TableSizeGrowthRow r)
     {
@@ -299,17 +281,12 @@ public sealed class DarlingMcpObjectStatsTools
         GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, cancellationToken);
 
     /// <summary>
-    /// #5245: get_index_usage over a SET of databases. <paramref name="databases"/> is <see cref="DatabaseFilter.All"/> for
-    /// every database. Otherwise the page is the unused-first top <paramref name="limit"/> of the CHOSEN databases only
-    /// (the cap applies after the filter), <c>matching_index_count</c> counts the chosen databases' rows, and every
-    /// sentence that used to name one database says so for a list too: "for database 'X'" for one name and "for the
-    /// chosen databases" for two or more, with no verdict about a database the read never looked at.
-    /// <para>One-name consumers made list-aware (#5245 M4): the empty-result sentence and its "the server has N across
-    /// its other databases" probe (the probe stays server-wide, so it can say there is data elsewhere); the truncation
-    /// note (it told the caller to "pass database_name", which a filtered call already did); the echoed
-    /// <c>database_name</c> (the name for one, <see cref="DatabaseFilter.Describe"/> for a list, null for all). The
-    /// status word is unchanged: <c>empty</c> is "looked at the chosen databases, found nothing", <c>unavailable</c>
-    /// is "this server has no index stats at all".</para>
+    /// #5245: get_index_usage over a SET of databases (<paramref name="databases"/> is <see cref="DatabaseFilter.All"/> for every
+    /// database). The page is the unused-first top <paramref name="limit"/> of the CHOSEN databases (the cap applies after the
+    /// filter), and <c>matching_index_count</c> counts their rows.
+    /// <para>Sentences name "database 'X'" for one name and "the chosen databases" for two or more. The "N across its other
+    /// databases" probe stays server-wide. <c>database_name</c> echoes the name, <see cref="DatabaseFilter.Describe"/> for a list,
+    /// or null for all. <c>empty</c> means the chosen databases hold nothing, <c>unavailable</c> that the server has no index stats.</para>
     /// </summary>
     internal static async Task<string> GetIndexUsage(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, int limit = IndexUsageTop,
@@ -411,8 +388,7 @@ public sealed class DarlingMcpObjectStatsTools
 
     /// <summary>
     /// #6453: the <c>empty</c> answer for an index_object_stats read with no stored snapshot when the collector's newest run
-    /// completed clean, or null so the caller keeps its <c>unavailable</c> text. The server-wide sentence is true of any
-    /// database filter, because no snapshot exists for any database.
+    /// completed clean, or null so the caller keeps its <c>unavailable</c> text. True of any database filter.
     /// </summary>
     private static async Task<string?> HealthyEmptyAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string what, string? databaseName, CancellationToken cancellationToken)
@@ -432,9 +408,8 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     /// <summary>
-    /// #5245 M4: how a sentence names the databases a locking or usage read was asked about. Null for every database;
-    /// <c>database 'X'</c> for one name (the wording the one-name reads already used); "the chosen databases" for a
-    /// list. Never a verdict about a database the read did not look at.
+    /// #5245: how a sentence names the databases a read was asked about. Null for all, <c>database 'X'</c> for one name,
+    /// "the chosen databases" for a list.
     /// </summary>
     internal static string? DescribeScope(DatabaseFilter databases) =>
         databases.IsAll ? null
@@ -442,10 +417,8 @@ public sealed class DarlingMcpObjectStatsTools
         : databases.Describe();
 
     /// <summary>
-    /// #5245 M4: whether the Azure master "monitored as their own servers" note still describes the page. It says
-    /// events from those databases are among the rows, which stops being true when the chosen databases hold none of
-    /// them, so a filtered call keeps the note only when a chosen name is one of the separately monitored databases.
-    /// An unfiltered call keeps it whenever the resolver found any, as before.
+    /// #5245: whether the Azure master "monitored as their own servers" note still describes the page. A filtered call keeps it
+    /// only when a chosen name is one of the separately monitored databases, an unfiltered call whenever the resolver found any.
     /// </summary>
     internal static bool SeparatelyMonitoredInScope(IReadOnlyList<string>? separate, DatabaseFilter databases) =>
         separate is not null
@@ -455,11 +428,9 @@ public sealed class DarlingMcpObjectStatsTools
     internal const int ObjectLockingHeatBandCount = 8;
 
     /// <summary>
-    /// #5311: the four shaded columns' bands for each row, <c>[row lock, page lock, page latch, page I/O latch]</c>, the
-    /// desktop's way (<c>FinOpsTab.Locking</c>'s <c>ApplyLockingHeat</c>): each column on its OWN log scale over the rows
-    /// given (<see cref="FinOpsHeatmapBuilder.ColumnLogIntensities"/>), then the intensity cut into
-    /// <see cref="ObjectLockingHeatBandCount"/> bands (<c>floor(intensity * count)</c>, the top one reached at the column's
-    /// largest). A zero value has no band (null): the desktop leaves it unshaded.
+    /// #5311: the four shaded columns' bands for each row, <c>[row lock, page lock, page latch, page I/O latch]</c>, as the
+    /// desktop's <c>ApplyLockingHeat</c> does: each column on its own log scale (<see cref="FinOpsHeatmapBuilder.ColumnLogIntensities"/>),
+    /// cut into <see cref="ObjectLockingHeatBandCount"/> bands. A zero value has no band (null).
     /// </summary>
     internal static int?[][] ObjectLockingHeatBands(IReadOnlyList<DarlingObjectStatsReader.IndexLockingRow> rows)
     {
@@ -482,9 +453,8 @@ public sealed class DarlingMcpObjectStatsTools
         }).ToList();
 
     /// <summary>
-    /// The web Locking page's read (#5311): <c>get_object_locking</c>'s answer for <paramref name="databases"/> with each
-    /// row's <c>heat</c> bands added, computed over the filtered, capped page. The MCP tool never calls this, so its
-    /// schema and payload stay as they were.
+    /// The web Locking page's read (#5311): <c>get_object_locking</c>'s answer for <paramref name="databases"/> with each row's
+    /// <c>heat</c> bands added over the filtered, capped page. The MCP tool never calls this.
     /// </summary>
     internal static async Task<string> GetObjectLockingWithHeatAsync(
         NpgsqlDataSource postgres, string? server_name, int limit, MonitoredServerRegistryState? registryState,
@@ -516,16 +486,11 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     /// <summary>
-    /// get_object_locking's body. #5245: <paramref name="databases"/> (last, so positional callers keep compiling) is
-    /// <see cref="DatabaseFilter.All"/> for every database; otherwise only the CHOSEN databases' rows are ranked and
-    /// capped, the page is the top <paramref name="limit"/> of them, and <c>captured_at</c> is still the SERVER's
-    /// newest capture (a filter picks rows, never a different snapshot).
-    /// <para>One-name consumers made list-aware (#5245 M4): the optimized-locking note (only the chosen databases'
-    /// flags count); the Azure master "separately monitored" note (kept only when a chosen database is one of them);
-    /// the truncation and complete notes and the unavailable envelope (each names the filter). A filtered call that
-    /// finds nothing probes the whole server once: contention elsewhere makes it <c>empty</c> ("the chosen databases
-    /// have none"). #5372: no contention anywhere is <c>empty</c> too when the latest snapshot holds index rows (the
-    /// collector looked), and <c>unavailable</c> / not-collected only when it holds none.</para>
+    /// get_object_locking's body. #5245: <paramref name="databases"/> is <see cref="DatabaseFilter.All"/> for every database,
+    /// otherwise only the CHOSEN databases' rows are ranked and capped. <c>captured_at</c> is still the server's newest capture.
+    /// <para>The optimized-locking, Azure "separately monitored", truncation, complete and unavailable notes follow the filter. A
+    /// filtered call that finds nothing probes the whole server once: contention elsewhere makes it <c>empty</c>. #5372: no
+    /// contention anywhere is <c>empty</c> when the latest snapshot holds index rows, and <c>unavailable</c> when it holds none.</para>
     /// </summary>
     internal static async Task<string> GetObjectLockingCoreAsync(
         NpgsqlDataSource postgres, string? server_name, int limit, MonitoredServerRegistryState? registryState,
@@ -670,12 +635,10 @@ public sealed class DarlingMcpObjectStatsTools
     /* The detail read sits after get_object_locking's body so the latest-snapshot-stamp census reads its captured_at as part of
        that (stamped, rostered) tool, not as part of get_index_usage above it. */
     /// <summary>
-    /// #5311: the web Locking page's detail pane. One index, named exactly by <paramref name="database"/>, schema, table
-    /// and <paramref name="index"/> (null names a heap), answered with the four counters the list leaves out: row lock
-    /// count, page lock count, page latch wait count, page I/O latch wait count, from the server's newest capture
-    /// (<c>captured_at</c> is that capture). An index the latest capture does not hold answers an <c>empty</c> status
-    /// sentence, never an error. WEB ONLY: the MCP <c>get_object_locking</c> has no such selector, and its schema and
-    /// payload are unchanged. The names bind as parameters; the caller has checked that none is blank.
+    /// #5311: the web Locking page's detail pane. One index, named exactly by <paramref name="database"/>, schema, table and
+    /// <paramref name="index"/> (null names a heap), answered with the four counters the list leaves out, from the server's
+    /// newest capture. An index that capture does not hold answers an <c>empty</c> status sentence. WEB ONLY: the MCP tool has
+    /// no such selector. The caller has checked that no name is blank.
     /// </summary>
     internal static async Task<string> GetObjectLockingDetailAsync(
         NpgsqlDataSource postgres, string? server_name,
@@ -730,12 +693,9 @@ public sealed class DarlingMcpObjectStatsTools
 
     /// <summary>
     /// #5244: get_database_sizes over a SET of databases (<see cref="DatabaseFilter.All"/> = every database): the files of the
-    /// chosen databases at the server's newest snapshot (the snapshot never moves with the filter, so <c>captured_at</c> is the
-    /// same for a filtered and an unfiltered call).
-    /// <para>One-name consumers made list-aware (#5244 M4), on the empty path: a filter that matches no database is <c>empty</c>
-    /// ("for the database 'X'" or "for the chosen databases", with the snapshot's time), never <c>unavailable</c>, which stays
-    /// "no size snapshot at all". The read has no truncation sentence. Every answer shape carries the <c>database_name</c> echo
-    /// (the name, "the chosen databases", or null for every database).</para>
+    /// chosen databases at the server's newest snapshot (<c>captured_at</c> does not move with the filter).
+    /// <para>A filter that matches no database is <c>empty</c>, never <c>unavailable</c>, which means no size snapshot at all.
+    /// Every answer carries the <c>database_name</c> echo.</para>
     /// </summary>
     internal static async Task<string> GetDatabaseSizes(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, CancellationToken cancellationToken = default)
@@ -782,15 +742,12 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     /// <summary>
-    /// The get_database_sizes payload, shaped apart from the read so it can be pinned without a store. A file with
-    /// no allocated size (the LOG file of an Azure SQL Database Hyperscale database, which lives in the log
-    /// service) keeps a null <c>total_size_mb</c> and adds nothing to its database's total; the payload then
-    /// carries <see cref="HyperscaleLogSize.Note"/>. The one row another database on an Azure SQL Database server
-    /// gets holds its data size only, and the server reports no log size for it: that row, and its database's
-    /// entry, carry <see cref="AzureSiblingDatabaseSize.LogNote"/> under <see cref="AzureSiblingDatabaseSize.RowNoteKey"/>,
-    /// and the top-level note says it too. No other row has the key. Lite's twin gives the same words and shape.
-    /// <paramref name="databaseEcho"/> (#5244) is the <c>database_name</c> echo: the name, "the chosen databases", or null for
-    /// every database; the key is always written.
+    /// The get_database_sizes payload, shaped apart from the read so it can be pinned without a store. A file with no allocated
+    /// size (the LOG file of an Azure SQL Database Hyperscale database) keeps a null <c>total_size_mb</c>, adds nothing to its
+    /// database's total, and the payload carries <see cref="HyperscaleLogSize.Note"/>. The one row another database on an Azure
+    /// SQL Database server gets holds its data size only: that row and its database's entry carry
+    /// <see cref="AzureSiblingDatabaseSize.LogNote"/> under <see cref="AzureSiblingDatabaseSize.RowNoteKey"/>, as does the
+    /// top-level note. Lite's twin gives the same words. <paramref name="databaseEcho"/> (#5244) is the <c>database_name</c> echo.
     /// </summary>
     internal static string DatabaseSizesPayload(string serverName, IReadOnlyList<DarlingObjectStatsReader.DatabaseSizeRow> rows, string? databaseEcho = null, bool serverIsHyperscale = false)
     {

@@ -17,18 +17,13 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #6073: the store read behind <c>get_query_store_aborts</c>. For one server and window it counts each query's Query Store
-/// runs by outcome (Regular, Aborted for a client timeout or cancel, Exception) and ranks the queries by aborted plus exception
+/// runs by outcome (Regular, Aborted for a client timeout or cancel, Exception) and ranks queries by aborted plus exception
 /// runs, then by their share of the query's own runs.
-///
-/// <para><b>Same source and window logic as <c>get_query_store_top</c>.</b> The raw read dedupes the open interval's repeated
-/// snapshots exactly as <c>DarlingDataReader.QueryStoreTopSql</c> does (same partition, newest snapshot wins), and the table read
-/// takes <c>query_store_interval_wide</c> under the same gate, the same read-only REPEATABLE READ snapshot, the same
-/// <c>first_execution_time</c> floor and ceiling (#4605, #5523, the start-placed margin of #7814) and the same narrowed edge margin (#5882), so the two reads count
-/// one query's runs the same way. It does NOT read the daily summary: it always counts the interval rows, so its totals are never
-/// the daily summary's approximate ones.</para>
-///
-/// <para>Rows are grouped by (database, query_id, query_hash), so a query's plans, replica roles and outcome rows fold into one
-/// line. $1 server_id, $2 window start, $3 window end (naive UTC; the window is <c>[$2, $3)</c> by the interval's start, so the interval that starts at $3 belongs to the next window), $4 row cap, $5 databases (<c>text[]</c>, NULL for all).</para>
+/// <para>Source and window logic match <c>get_query_store_top</c>: the raw read dedupes the open interval's repeated snapshots as
+/// <c>DarlingDataReader.QueryStoreTopSql</c> does, and the table read takes <c>query_store_interval_wide</c> under the same gate, snapshot,
+/// <c>first_execution_time</c> floor and ceiling (#4605, #5523, #7814) and edge margin (#5882). It never reads the daily summary, so its totals are exact.</para>
+/// <para>Rows group by (database, query_id, query_hash), folding a query's plans, replica roles and outcome rows into one line.
+/// $1 server_id, $2 window start, $3 window end (naive UTC, <c>[$2, $3)</c> by the interval's start), $4 row cap, $5 databases (<c>text[]</c>, NULL for all).</para>
 /// </summary>
 internal static class DarlingQueryStoreAbortsReader
 {
@@ -57,11 +52,10 @@ internal static class DarlingQueryStoreAbortsReader
     /// <summary>The raw dedupe: <c>DarlingDataReader.QueryStoreTopSql</c>'s own, with no outcome filter (the denominator needs the Regular rows).
     /// <para>#11774: two phases over the raw window. Phase 1 (<c>failing</c>) dedupes the Aborted and Exception rows only, <c>groups</c> sums their runs
     /// per (database, query id, query hash) as the tail's <c>failed_runs</c>, <c>elig</c> drops the monitor's own statements by the tail's test,
-    /// and <c>thr</c> is the <c>$4</c>-th largest <c>failed_runs</c> (0 when fewer groups, or when a group has a NULL key). <c>cand</c> keeps the
-    /// pairs at or above it, ties included, so the tail's share tie-break stays exact. Phase 2 (<c>deduped</c>) numbers every row, the Regular
-    /// ones too (the denominator), of the candidate pairs only, through one join. The join is NULL-safe: a NULL database or query id joins its own
-    /// kind. The COALESCE also matches a NULL database name to '' and a NULL query id to -1, which only adds whole groups the tail ranks as it does
-    /// over the full window.</para></summary>
+    /// and <c>thr</c> is the <c>$4</c>-th largest <c>failed_runs</c> (0 when fewer groups or a group has a NULL key). <c>cand</c> keeps the
+    /// pairs at or above it, ties included, so the tail's share tie-break stays exact. Phase 2 (<c>deduped</c>) numbers every row of the candidate
+    /// pairs, Regular too (the denominator), through one NULL-safe join. The COALESCE also matches a NULL database name to '' and a NULL query id to -1,
+    /// which only adds whole groups the tail ranks as it would over the full window.</para></summary>
     private const string RawPrefix = $$"""
         WITH failing AS MATERIALIZED (
             SELECT
@@ -145,25 +139,18 @@ internal static class DarlingQueryStoreAbortsReader
     /// <summary>
     /// <see cref="TablePrefix"/> as the top read's split (#9276, <see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/>): two arms, each
     /// with the <c>first_execution_time</c> floor that holds for its rows, for a store whose
-    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built. The same rows and parameters.
-    /// <para>#10565, #11472: the read has two phases, so it fetches the rows of the few pairs that can reach the page, not of every pair with a
-    /// failed run. Phase 1 (<c>nonreg</c>) reads the non-Regular rows of the window through the same two arms with
-    /// <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/> added (the predicate of
-    /// <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExec"/>, so that index can serve it), with the columns the failed-run tally needs.
-    /// <c>groups</c> sums the Aborted and Exception runs per (database, query id, query hash), which is exactly the tail's <c>failed_runs</c>
-    /// because every such run is a non-Regular row of the same window. <c>elig</c> drops the monitor's own statements by the tail's test, and
-    /// <c>thr</c> is the <c>$4</c>-th largest <c>failed_runs</c> of the rest (0 when there are fewer groups). A group below it cannot be on the
-    /// page, so <c>cand</c> keeps the pairs of the groups at or above it. Every group tied at the cut is kept, so the tail's share tie-break
-    /// stays exact.</para>
-    /// <para>Phase 2 (<c>deduped</c>) probes the interval table once per candidate pair and reads all its rows, the Regular ones too, because
-    /// they are the denominator. So the tail computes every column of a kept pair as it would over every row of the window. The probe reads one
-    /// range per pair through <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>, which the background task builds right after
-    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>. The read does not wait for that index, because <see cref="TableSql"/>,
-    /// its only other statement, reads more than that.</para>
-    /// <para>The probe's equality never matches a NULL database name or query id. The third arm keeps those rows: it reads the one-floor window
-    /// (<see cref="TablePrefix"/>'s) for rows with a NULL key, and its <c>EXISTS</c> is a one-time test, so it reads nothing unless <c>groups</c>
-    /// holds a NULL key. When it does, <c>thr</c> is 0 and every eligible pair is a candidate, so the NULL-key groups rank among the others as
-    /// they do over the whole window. The third arm may add NULL-key groups with no failed run, which the tail's HAVING drops.</para>
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/> is built. Same rows and parameters.
+    /// <para>#10565, #11472: two phases, so it fetches the rows of the few pairs that can reach the page. Phase 1 (<c>nonreg</c>) reads the non-Regular rows of the
+    /// window through the same two arms with <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/> added (the predicate of
+    /// <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExec"/>, so that index can serve it). <c>groups</c> sums the Aborted and Exception runs per
+    /// (database, query id, query hash), which is the tail's <c>failed_runs</c>. <c>elig</c> drops the monitor's own statements, and <c>thr</c> is the
+    /// <c>$4</c>-th largest <c>failed_runs</c> (0 when fewer groups). <c>cand</c> keeps every group at or above it, ties included, so the tail's share tie-break stays exact.</para>
+    /// <para>Phase 2 (<c>deduped</c>) probes the interval table once per candidate pair and reads all its rows, Regular too, because they are the denominator.
+    /// The probe reads one range per pair through <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>, which the background task builds right after
+    /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>. The read does not wait for it, because <see cref="TableSql"/>, its only other statement, reads more.</para>
+    /// <para>The probe's equality never matches a NULL database name or query id, so a third arm reads the one-floor window (<see cref="TablePrefix"/>'s) for NULL-key rows.
+    /// Its <c>EXISTS</c> is a one-time test that reads nothing unless <c>groups</c> holds a NULL key. Then <c>thr</c> is 0 and every eligible pair is a candidate, so NULL-key
+    /// groups rank as they do over the whole window. Extra NULL-key groups with no failed run are dropped by the tail's HAVING.</para>
     /// </summary>
     private static readonly string TableSplitPrefix = $$"""
         WITH nonreg AS MATERIALIZED (
@@ -245,9 +232,8 @@ internal static class DarlingQueryStoreAbortsReader
         """;
 
     /// <summary>
-    /// Everything from the per-query fold down. The averages are execution-weighted over the aborted rows only. A query with no
-    /// aborted or exception run does not pass the HAVING, so a Regular-only query never appears. The page is cut before the text
-    /// lookup, so the lateral runs for the rows kept only.
+    /// Everything from the per-query fold down. Averages are execution-weighted over the aborted rows only. A query with no
+    /// aborted or exception run fails the HAVING. The page is cut before the text lookup, so the lateral runs for kept rows only.
     /// </summary>
     internal const string Tail = $$"""
         ranked AS (
@@ -335,11 +321,11 @@ internal static class DarlingQueryStoreAbortsReader
 
     /// <summary>
     /// Reads <paramref name="limit"/> rows. The caller asks for one more than it shows so a cut page is observed, not inferred.
-    /// The interval table is tried first under <c>get_query_store_top</c>'s own gate (<see cref="DarlingDataReader.QueryStoreTopMayReadTableFor"/>
+    /// The interval table is tried first under <c>get_query_store_top</c>'s gate (<see cref="DarlingDataReader.QueryStoreTopMayReadTableFor"/>
     /// and <see cref="QueryStoreIntervalWide.ResolveReadAsync"/> with no literal end and <see cref="DarlingDataReader.QueryStoreTopTableMinWindow"/>),
     /// and its measured-zero probe (<see cref="DarlingDataReader.QueryStoreWindowHasRowsOnTierAsync"/>) reads the tier and bounds this read
-    /// used (<see cref="AbortsRead.Table"/>); a gate that says raw, or any fault before the rows are read, reads the raw tier. After a fault
-    /// the read says so (<see cref="AbortsRead.TableFaulted"/>): raw's empty page then says nothing of the rows the table holds.
+    /// used (<see cref="AbortsRead.Table"/>). A gate that says raw, or a fault before the rows are read, reads raw. After a fault
+    /// <see cref="AbortsRead.TableFaulted"/> is set, because raw's empty page says nothing of the rows the table holds.
     /// </summary>
     internal static async Task<AbortsRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, DatabaseFilter databases,

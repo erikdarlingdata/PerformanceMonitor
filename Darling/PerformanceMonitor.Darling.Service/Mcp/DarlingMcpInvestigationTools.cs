@@ -27,12 +27,10 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Level 1 investigation tools (#5632 Phase A, plan v2 section 6): an agent lists the requests alerts opened, claims
-/// one (the brief is composed and stored at claim time), and returns one report under its claim; a person reads the
-/// requests, reports and journal back. The two reads are ordinary reads (also on the web's <c>/api/read</c>); claim and
-/// submit write only investigation state and are served only with a bearer token and <c>mcp.allowWrites</c> off
-/// (<see cref="DarlingMcpWritePolicy.InvestigationTools"/>, ruling R2). Every answer passes the host's
-/// <c>mcp.dataDetail</c> filter; the brief is composed masked at that level before it is stored.
+/// The Level 1 investigation tools (#5632): an agent lists the requests alerts opened, claims one (the brief is composed and
+/// stored at claim time) and returns one report under its claim. Claim and submit write only investigation state and are
+/// served only with a bearer token and <c>mcp.allowWrites</c> off (<see cref="DarlingMcpWritePolicy.InvestigationTools"/>).
+/// Every answer passes the host's <c>mcp.dataDetail</c> filter, and the brief is composed masked at that level.
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpInvestigationTools
@@ -54,11 +52,9 @@ public sealed partial class DarlingMcpInvestigationTools
     internal const int WaitReadLimit = 1000;
 
     /// <summary>
-    /// How far behind its newest answered request a cursor reads again (#5822). A request's <c>opened_at</c> is taken before
-    /// its transaction waits on the open-or-join locks, so it can commit after a request with a later <c>opened_at</c> was
-    /// already answered. The cursor keeps the ids it answered inside this window and skips them, so a late commit is answered
-    /// once and an early one is not answered twice. Each lock wait is capped at
-    /// <see cref="InvestigationDispatcher.LockTimeoutMilliseconds"/>.
+    /// How far behind its newest answered request a cursor reads again (#5822). A request's <c>opened_at</c> is taken before its
+    /// transaction waits on the open-or-join locks (each capped at <see cref="InvestigationDispatcher.LockTimeoutMilliseconds"/>),
+    /// so it can commit after a later <c>opened_at</c> was answered. The cursor skips the ids it already answered in this window.
     /// </summary>
     internal static readonly TimeSpan CursorOverlap = TimeSpan.FromMinutes(5);
 
@@ -177,9 +173,8 @@ public sealed partial class DarlingMcpInvestigationTools
             cancellationToken);
 
     /// <summary>
-    /// The long poll behind <see cref="WaitForInvestigationRequests"/> (#5822). Rearms its waiter BEFORE each catch-up read,
-    /// so a request that commits between the read and the wait still wakes it; answers what the read found past the cursor,
-    /// or waits for the signal and reads again, until the timeout. A cancellation removes the waiter and throws.
+    /// The long poll behind <see cref="WaitForInvestigationRequests"/> (#5822). Rearms its waiter BEFORE each catch-up read, so a
+    /// request that commits between the read and the wait still wakes it.
     /// </summary>
     internal static async Task<string> WaitAsync(OpenedReader read, InvestigationOpenSignal signal, Func<DateTime> utcNow,
         int[]? route_ids, string? after, int timeout_seconds, CancellationToken cancellationToken)
@@ -314,9 +309,7 @@ public sealed partial class DarlingMcpInvestigationTools
             new(DateTime.SpecifyKind(watermarkUtc, DateTimeKind.Utc), answered?.ToHashSet() ?? new HashSet<Guid>());
 
         /// <summary>
-        /// The rows of a catch-up read (every request opened after <see cref="Watermark"/> minus the overlap, oldest first)
-        /// this cursor has not answered, at most <paramref name="max"/> (<see cref="MaxWaitRows"/> unless an events poll asks for fewer),
-        /// and the cursor past them.
+        /// The catch-up rows this cursor has not answered, at most <paramref name="max"/>, and the cursor past them.
         /// </summary>
         internal (IReadOnlyList<InvestigationOpenedRow> Fresh, WaitCursor Next) Advance(IReadOnlyList<InvestigationOpenedRow> rows, int max = MaxWaitRows)
         {
@@ -349,9 +342,8 @@ public sealed partial class DarlingMcpInvestigationTools
             string.Join(",", Seen.OrderBy(id => id).Select(id => id.ToString("N")));
 
         /// <summary>
-        /// Reads a cursor an earlier call answered. Bounded on both sides (#5856 review round 1): every read subtracts
-        /// <see cref="CursorOverlap"/> from the watermark, so a watermark at or under the overlap (<c>v1.0.</c>) is
-        /// refused here as an <c>invalid</c> cursor instead of throwing below <see cref="DateTime.MinValue"/> in the read.
+        /// Reads a cursor an earlier call answered (#5856). Every read subtracts <see cref="CursorOverlap"/> from the watermark, so a
+        /// watermark at or under the overlap is refused as <c>invalid</c> instead of throwing below <see cref="DateTime.MinValue"/>.
         /// </summary>
         internal static bool TryParse(string text, out WaitCursor? cursor)
         {
@@ -418,12 +410,11 @@ public sealed partial class DarlingMcpInvestigationTools
             served?.NamedAgentNames, seat?.Owner?.Read() is { } owner ? Store(owner) : null, logger);
 
     /// <summary>The claim over a given store and composer, so a test can drive a composer that fails. <paramref name="tokenName"/> is
-    /// the name of the named agent token the call came with (#6542), or null for the legacy token: with a name, the agent is that
-    /// name, and an <paramref name="agent_id"/> that differs from it is refused. A later call under a claim_id must come from the token
-    /// that claimed it. <paramref name="namedAgentNames"/> is the names of the named agent tokens the host serves: the legacy token
-    /// (<paramref name="tokenName"/> null) may not claim under one of them. <paramref name="logger"/> gets the ERROR line (request id and step) of a
-    /// failure after the claim row is written (#9511). <paramref name="parseBrief"/> reads the stored brief back into the answer: a test passes one that
-    /// throws, to drive the answer build's failure.</summary>
+    /// the named agent token the call came with (#6542), or null for the legacy token: the agent is that name, and a differing
+    /// <paramref name="agent_id"/> is refused. A later call under a claim_id must come from the token that claimed it.
+    /// <paramref name="namedAgentNames"/> are the named agent tokens the host serves: the legacy token may not claim under one.
+    /// <paramref name="logger"/> gets the ERROR line of a failure after the claim row is written (#9511).
+    /// <paramref name="parseBrief"/> reads the stored brief back: a test passes one that throws.</summary>
     internal static async Task<string> ClaimAsync(InvestigationRequestStore store, InvestigationBriefComposer composer,
         string request_id, string agent_id, string? claim_id, int? brief_format, CancellationToken cancellationToken, string? tokenName = null,
         IReadOnlySet<string>? namedAgentNames = null, InvestigationRequestStore? ownerStore = null, ILogger? logger = null,
@@ -960,9 +951,8 @@ public sealed partial class DarlingMcpInvestigationTools
     }
 
     /// <summary>
-    /// <paramref name="read"/> without the reports, the feedback and the journal rows of the requests in
-    /// <paramref name="replayed"/> (#5918): the cases a live practice request replays. Their request rows stay, so the agent
-    /// still sees the case exists; the family counts are windows over many cases and are left as they are. A stored brief loses the replayed cases from its earlier reports and prior links.
+    /// <paramref name="read"/> without the reports, feedback and journal rows of the requests in <paramref name="replayed"/>
+    /// (#5918), the cases a live practice request replays. Their request rows stay and the family counts are left as they are.
     /// </summary>
     internal static InvestigationReportsRead WithoutReplayedAnswers(InvestigationReportsRead read, IReadOnlySet<Guid> replayed)
     {
@@ -982,8 +972,7 @@ public sealed partial class DarlingMcpInvestigationTools
 /// <summary>
 /// What the investigation reads may show, by the arm the host serves (#5918). <see cref="HideLivePracticeAnswers"/> is true
 /// under the investigations arm (<see cref="DarlingMcpWritePolicy.Effective.Investigations"/>): while a practice request is
-/// live, the case it replays has no report and no feedback in <c>get_investigation_reports</c>. The writes arm (operators) and
-/// a host serving neither arm see everything. Registered by <c>ConfigureMcpServices</c> from the effective policy.
+/// live, the case it replays has no report and no feedback in <c>get_investigation_reports</c>.
 /// </summary>
 public sealed record InvestigationReadPolicy(bool HideLivePracticeAnswers);
 

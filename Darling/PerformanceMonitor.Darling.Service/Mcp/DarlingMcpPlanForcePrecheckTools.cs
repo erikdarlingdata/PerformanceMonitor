@@ -31,18 +31,13 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #5632 step A2: <c>get_plan_force_precheck</c>, a store-only read that answers "can this Query Store plan be forced, and what
-/// should a person see first". It writes nothing and never connects to the monitored server. Nothing calls it automatically yet.
-/// <para><b>The verdict blocks only a force that cannot work.</b> <c>blocked</c> when the plan is not among the query's Query Store
-/// rows (<c>plan_not_found</c>) or is already the query's forced plan (<c>plan_already_forced</c>), else <c>not_blocked</c>. Every
-/// other fact that fired is a <c>warning</c> the caller weighs: the product sets no limit on a force, each team's agent instructions
-/// decide (Erik, 10-18). The read never says a force is safe or will help. A check the store cannot answer is listed in
-/// <c>unknown</c>. Executions, the minutes since the query last ran and the rows per call are shown as facts, with no threshold.</para>
-/// <para><b>Reads.</b> The query's per-plan history from the grid's own tier (<see cref="DarlingMcpQueryStoreHistoryTools"/>'s helpers),
-/// the force gate (<see cref="ForcePlanBotPolicy.Blockers"/> over <see cref="DarlingForcePlanTargetStateReader"/>), the two stored
-/// plans, the statement text, the newest <c>query_store_health</c> row, the newest <c>index_object_stats</c> capture and the
-/// <c>job_history</c> names. Compiled parameter values are customer values: they ride under <c>compiled_value</c>, which
-/// <c>mcp.dataDetail</c> masks or withholds, and are never logged and never put in a warning.</para>
+/// #5632: <c>get_plan_force_precheck</c>, a store-only read of "can this Query Store plan be forced, and what should a person see first". It writes
+/// nothing and never connects to the monitored server.
+/// <para>The verdict blocks only a force that cannot work: <c>blocked</c> for <c>plan_not_found</c> or <c>plan_already_forced</c>, else <c>not_blocked</c>.
+/// Every other fact that fired is a <c>warning</c> the caller weighs, because the product sets no limit on a force. The read never says a force is safe.
+/// A check the store cannot answer is listed in <c>unknown</c>. Executions, minutes since last run and rows per call are facts with no threshold.</para>
+/// <para>Compiled parameter values are customer values. They ride under <c>compiled_value</c>, which <c>mcp.dataDetail</c> masks or withholds, and are never
+/// logged or put in a warning.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanForcePrecheckTools
@@ -163,10 +158,9 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     }
 
     /// <summary>
-    /// One line per plan, execution-weighted as <see cref="DarlingMcpQueryStoreHistoryTools.FoldPlans"/> folds a plan. Rows per call is
-    /// null when any snapshot of the plan has no <c>avg_rowcount</c>: a missing count never reads as a small one (#5631). The forcing
-    /// facts come from the plan's newest snapshot; the failure count is the largest seen. Each plan also carries one fold per collected
-    /// <c>query_plan_hash</c> (<see cref="FoldHashes"/>), so a plan_id that Query Store reused for another plan shows both.
+    /// One line per plan, execution-weighted as <see cref="DarlingMcpQueryStoreHistoryTools.FoldPlans"/> folds a plan. Rows per call is null when any snapshot
+    /// lacks <c>avg_rowcount</c>, so a missing count never reads as a small one (#5631). Forcing facts come from the newest snapshot, the failure count is the
+    /// largest seen. Each plan carries one fold per <c>query_plan_hash</c> (<see cref="FoldHashes"/>), so a reused plan_id shows both.
     /// </summary>
     internal static List<PlanFold> Fold(IEnumerable<PlanRow> rows) =>
         rows.GroupBy(r => r.PlanId).OrderBy(g => g.Key).Select(g =>
@@ -570,15 +564,14 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
     /// <summary>
     /// $1 server_id. The registry facts the force gate's <c>enablementIsCollected</c> asks the plan_correction collector about.
-    /// <c>postgres_major_version</c> is selected but not read: every SELECT of <c>sql_major_version</c> carries the engine, the
-    /// PostgreSQL major and the edition beside it (<c>EngineAwareVersionLabelTests</c>), and the engine kind decides first here.
+    /// <c>postgres_major_version</c> is selected but not read: every SELECT of <c>sql_major_version</c> carries the engine and edition beside it
+    /// (<c>EngineAwareVersionLabelTests</c>).
     /// </summary>
     internal const string TargetFactsSql = "SELECT sql_engine_edition, sql_major_version, engine_kind, postgres_major_version FROM servers WHERE server_id = $1";
 
     /// <summary>
-    /// Does the plan_correction collector run for this server (#4770)? The bot asks <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
-    /// with its runtime's target; this read builds the same target from the registry row the connect stamped (edition, SQL major, engine kind).
-    /// Null when the row cannot be read, so the caller says so instead of guessing.
+    /// Does the plan_correction collector run for this server (#4770)? It builds the target the bot's <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>
+    /// uses from the registry row the connect stamped. Null when the row cannot be read, so the caller says so instead of guessing.
     /// </summary>
     private static async Task<bool?> ReadEnablementIsCollectedAsync(NpgsqlDataSource postgres, int serverId, CancellationToken ct)
     {
@@ -614,14 +607,11 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     }
 
     /// <summary>
-    /// The gate. The target is the current PLAN_REGRESSION finding's own for this query when there is one (its replica role and
-    /// parameter-sensitivity flag come from the finding, <see cref="FactRemediation.ExtractPlanRegressionTargets"/> builds it), with
-    /// the plan swapped to plan_id. With no finding the target comes from the store rows: database, query and plan, the plan's last
-    /// run as the best-plan age, and every finding-only field at its default (no replica role, no parameter-sensitivity flag, factor 0),
-    /// and the two finding-only blockers go to <c>unknown</c> because nothing here can answer them.
-    /// <para>Every gate blocker rides as a warning under its own name. The one exception is <c>already_forced</c> on the candidate
-    /// itself: that is the pre-check's own <c>plan_already_forced</c> blocker, so it is left out of the warnings and the method
-    /// returns true. <c>already_forced</c> for another plan of the query stays a warning (an agent may replace a force).</para>
+    /// The gate. The target is the current PLAN_REGRESSION finding's own when there is one (<see cref="FactRemediation.ExtractPlanRegressionTargets"/>), with the
+    /// plan swapped to plan_id. Without one it comes from the store rows with every finding-only field at its default, and the two finding-only blockers go to
+    /// <c>unknown</c>.
+    /// <para>Every gate blocker rides as a warning under its own name, except <c>already_forced</c> on the candidate itself: that is the pre-check's own
+    /// <c>plan_already_forced</c> blocker, so the method returns true instead. <c>already_forced</c> for another plan stays a warning (an agent may replace a force).</para>
     /// </summary>
     private static async Task<bool> AddGateWarningsAsync(
         NpgsqlDataSource postgres, int serverId, string database, long queryId, PlanFold candidate, DateTime windowEnd, ILogger? logger,

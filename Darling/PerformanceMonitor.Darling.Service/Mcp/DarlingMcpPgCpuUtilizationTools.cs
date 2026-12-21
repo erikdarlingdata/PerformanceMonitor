@@ -21,25 +21,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for instance-level PostgreSQL/Aurora CPU (#2719/#2629), paired with the
-/// <c>pg_cpu_utilization</c> collector. Mirrors <c>DarlingMcpDataTools.GetCpuUtilization</c>'s shape (a
-/// bucketed time series, #4193) rather than <c>get_pg_kernel_stats</c>'s per-query ranking — the two
-/// collectors answer different questions, and this one is a gauge over time like SQL Server's own CPU read,
-/// not a ranked list.
-///
-/// <para><b>It publishes the capacity a CPU percentage is a fraction OF</b> (#3281). Performance Insights'
-/// figure is capacity-relative — to the capacity CURRENTLY ALLOCATED — and on Aurora Serverless v2 that
-/// allocation is re-sized continuously, so it is not the "OS-level utilization against a fixed ceiling"
-/// its shape suggests. A caller reading this series without the ACU columns beside it concludes a routine
-/// scale-up was a saturation incident, which is what both in-product consumers of the metric did.</para>
-///
-/// <para><b>#4193: on the TrendBuckets contract</b> (#3897) the rest of the trend family already carries.
-/// Until now this read returned one row per raw 1-minute Performance Insights sample for the whole window —
-/// 618 KB for a day, 4.1 MB for a week, once the V136 host-memory columns doubled its row width. Now the
-/// caller's window is bucketed to a point budget the same way <c>get_cpu_utilization</c> is: CPU and ACU are
-/// averaged with each bucket's peak kept beside it (so a saturation minute survives a wide bucket), and the
-/// memory pair that says whether the host was under PRESSURE (min free bytes, max active bytes) is the
-/// bucket's worst sample rather than an average, so a brief spike is not smoothed away.</para>
+/// The MCP surface for instance-level PostgreSQL/Aurora CPU (#2719, #2629), from the <c>pg_cpu_utilization</c> collector, as a bucketed time series.
+/// <para>It publishes the capacity the percentage is a fraction OF (#3281). Performance Insights' figure is relative to the capacity currently
+/// allocated, which Aurora Serverless v2 re-sizes continuously, so a routine scale-up reads as saturation without the ACU columns.</para>
+/// <para>Buckets follow the TrendBuckets contract (#4193, #3897). CPU and ACU are averaged with the peak kept beside them. The memory pair is the
+/// bucket's worst sample (min free, max active), so a brief spike is not smoothed away.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgCpuUtilizationTools

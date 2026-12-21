@@ -23,14 +23,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for per-table bloat, paired with the <c>pg_table_bloat_stats</c> collector (#2542).
-///
-/// <para><b>Everything this tool does is in service of one rule: never present an estimate as a
-/// measurement.</b> The number it reports is arithmetic over PostgreSQL's column-width statistics, not a
-/// reading of the table, and the difference is the difference between "consider investigating this" and
-/// "run VACUUM FULL on a production table". So the estimate is named <c>_estimate</c> in every field that
-/// carries it, is SUPPRESSED rather than captioned when its inputs are missing, is downgraded when the
-/// statistics behind it are stale, and always ships beside the exact command that would settle it.</para>
+/// The MCP surface for per-table bloat, from the <c>pg_table_bloat_stats</c> collector (#2542). The rule: never present an estimate as a measurement.
+/// The figure is arithmetic over column-width statistics, so it is named <c>_estimate</c> in every field, SUPPRESSED when its inputs are missing,
+/// downgraded when the statistics are stale, and shipped beside the exact command that would settle it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgTableBloatTools
@@ -39,22 +34,14 @@ public sealed class DarlingMcpPgTableBloatTools
     private const string BloatTable = "pg_table_bloat_stats";
 
     /// <summary>
-    /// The threshold, re-exported from the ONE place the rule lives so this tool's tests can pin it without
-    /// reaching across projects. <see cref="DarlingPgTableBloatReader.StaleStatisticsChurnRatio"/> carries
-    /// the measurement it was set from.
+    /// The threshold, re-exported from <see cref="DarlingPgTableBloatReader.StaleStatisticsChurnRatio"/> (the one place the rule lives) so tests can pin it.
     /// </summary>
     internal const double StaleStatisticsChurnRatio = DarlingPgTableBloatReader.StaleStatisticsChurnRatio;
 
     /// <summary>
-    /// The REASON the estimate may not be shown, or null when it is fit to publish.
-    ///
-    /// <para>The decision itself is <see cref="DarlingPgTableBloatReader.EstimateIsUnpublishable"/> — shared
-    /// with the WPF grid, so the two surfaces cannot disagree about whether a number is publishable. What
-    /// lives here is only the prose, because a grid cell has room for three words and this has room to say
-    /// what to actually do about it.</para>
-    ///
-    /// <para>Any non-null return means the caller nulls the estimate fields rather than rendering them with
-    /// the reason attached — a footnote under a large red percentage is not a safeguard.</para>
+    /// The REASON the estimate may not be shown, or null when it is fit to publish. The decision is <see cref="DarlingPgTableBloatReader.EstimateIsUnpublishable"/>,
+    /// shared with the WPF grid. Only the prose lives here. A non-null return means the caller nulls the estimate fields: a footnote under a large
+    /// red percentage is not a safeguard.
     /// </summary>
     internal static string? EstimateSuppressionReason(DarlingPgTableBloatReader.PgTableBloatRow r)
     {
@@ -111,9 +98,8 @@ public sealed class DarlingMcpPgTableBloatTools
     }
 
     /// <summary>
-    /// What to do about the number, once it is judged fit to show. The remedies are deliberately ordered
-    /// least-destructive first, and <c>VACUUM FULL</c> is never the lead recommendation — it takes an
-    /// ACCESS EXCLUSIVE lock for the duration and needs free space equal to the finished table.
+    /// What to do about the number once it is fit to show. Remedies run least destructive first, and <c>VACUUM FULL</c> never leads: it takes an
+    /// ACCESS EXCLUSIVE lock and needs free space equal to the finished table.
     /// </summary>
     internal static string BloatFinding(decimal bloatPct, long bloatBytes, bool pgstattupleAvailable, string qualifiedName)
     {
@@ -152,10 +138,8 @@ public sealed class DarlingMcpPgTableBloatTools
     }
 
     /// <summary>
-    /// The dead-tuple fraction — a NARROWER but genuinely measured quantity, from the server's own counters
-    /// rather than our arithmetic, and available whatever the grants are. This is what the tool falls back
-    /// to when the estimate is suppressed, so that a permissions gap degrades the answer instead of
-    /// removing it.
+    /// The dead-tuple fraction, a narrower but measured quantity from the server's own counters that needs no grants. It is the fallback when the
+    /// estimate is suppressed, so a permissions gap degrades the answer instead of removing it.
     /// </summary>
     internal static string DeadTupleFinding(long liveTuples, long deadTuples)
     {
@@ -182,15 +166,8 @@ public sealed class DarlingMcpPgTableBloatTools
     }
 
     /// <summary>
-    /// The row's severity band, computed HERE rather than in the browser — the web renderer's rule is that
-    /// it never re-derives a band, so a grid can only colour a row if the read hands it one. This is what
-    /// gives the web dashboard the same visual cue the WPF grid gets from its row-style triggers; without
-    /// it the two front ends disagree about which rows look urgent, which was a review finding.
-    ///
-    /// <para><c>Unknown</c> for a SUPPRESSED estimate, deliberately, and it is the whole reason this is not
-    /// a plain percentage band: the row has no trustworthy number, so colouring it by severity would assert
-    /// exactly what the suppression denies. It matches the neutral grey the WPF grid paints for the same
-    /// state.</para>
+    /// The row's severity band, computed here because the web renderer never re-derives one. <c>Unknown</c> for a SUPPRESSED estimate: colouring a
+    /// row with no trustworthy number would assert what the suppression denies. It matches the neutral grey the WPF grid paints.
     /// </summary>
     internal static string BloatSeverity(DarlingPgTableBloatReader.PgTableBloatRow r)
     {
@@ -499,12 +476,9 @@ public sealed class DarlingMcpPgTableBloatTools
     }
 
     /// <summary>
-    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no bloat" is a
-    /// statement about a PostgreSQL instance and is simply false said about a SQL Server target.
-    /// <para>The denominator is the DATA, on the same relation the read walks, because
-    /// <c>pg_table_bloat_stats</c> is a PERIODIC surface — a row exists per qualifying table every cycle, so
-    /// any stored sample proves somebody looked, and zero rows on a collected server means every table is
-    /// under the 1 MB floor.</para>
+    /// Which KIND of nothing an empty result is. The engine question is asked FIRST (#2532): "no bloat" is false for a SQL Server target.
+    /// <para>The denominator is the data. <c>pg_table_bloat_stats</c> is periodic, so any stored sample proves somebody looked, and zero rows on a
+    /// collected server means every table is under the 1 MB floor.</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string registeredName, string serverName, int hoursBack, DateTime start, DateTime end,

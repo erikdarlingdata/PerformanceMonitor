@@ -91,17 +91,10 @@ public sealed class DarlingMcpPgWaitTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store — the same reason
-    /// the statement tool's <c>BuildTopQueriesJson</c> is separate.
-    ///
-    /// <para><b>The denominator is the window's, not the page's</b> (#3541 A7). <paramref name="page"/> carries
-    /// <c>WindowTotalWaitTimeMs</c> from the same statement as its rows, and every <c>pct_of_total_wait</c>
-    /// divides by THAT. The previous shape divided by the sum of the rows fetched, so at <c>limit = 3</c> the
-    /// three shares summed to 100% and read as "these three are everything". The page's own sum still
-    /// travels as <c>returned_wait_time_ms</c>, and the ratio of the two is <c>returned_pct_of_total</c>.</para>
-    ///
-    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows; the extra one is the truncation signal
-    /// and is cut before the projection.</para>
+    /// The response body, split out so the wire shape can be asserted without a live store.
+    /// <para>The denominator is the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalWaitTimeMs</c> from the same statement
+    /// as its rows. The page's own sum travels as <c>returned_wait_time_ms</c> and the ratio as <c>returned_pct_of_total</c>.</para>
+    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows. The extra one is the truncation signal, cut before the projection.</para>
     /// </summary>
     internal static string BuildWaitStatsJson(
         string serverName,

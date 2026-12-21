@@ -26,16 +26,12 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The fleet-overview MCP tool (#1562) — the signature cross-server roll-up Darling's single central store
-/// enables and neither the Dashboard nor Lite can do (each monitors one server per database). It reads through
-/// the SHARED <see cref="DarlingFleetReader"/> — the SAME reader (and the SAME <c>ServerHealthClassifier</c>
-/// banding) that powers the web dashboard's <c>/api/fleet</c> and the WPF viewer's Overview — so an MCP client,
-/// a browser, and the desktop app all see one consistently-banded fleet. A STORED read (no live
-/// monitored-server hit).
+/// The fleet-overview MCP tool (#1562): the cross-server roll-up Darling's central store enables. It reads through the shared
+/// <see cref="DarlingFleetReader"/>, the same reader and <c>ServerHealthClassifier</c> banding as the web <c>/api/fleet</c> and the viewer's
+/// Overview. A STORED read.
 ///
-/// <para>This is ADDITIVE alongside get_server_summary (the Lite-parity one-shot per-server check, unchanged):
-/// get_fleet_overview returns EVERY enabled server's pre-banded card plus the fleet rollup (band counts, the
-/// cross-server blocking / deadlock totals, and the worst-first "needs attention" ranking) in one call.</para>
+/// <para>get_fleet_overview returns every enabled server's banded card plus the fleet rollup (band counts, cross-server blocking and deadlock
+/// totals, the worst-first "needs attention" ranking) in one call, beside the per-server get_server_summary.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFleetTools
@@ -138,8 +134,7 @@ public sealed class DarlingMcpFleetTools
 
     /// <summary>
     /// get_fleet_overview under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and pages its cards worst first, the web viewer's
-    /// <c>/api/read</c> mirror passes null and keeps every card in the reader's order.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and pages cards worst first, the web <c>/api/read</c> mirror passes null and keeps every card.
     /// </summary>
     internal static async Task<string> GetFleetOverview(
         NpgsqlDataSource postgres, int hours_back, string detail, bool worst_only, int card_offset, int? responseByteBudget,
@@ -256,12 +251,10 @@ public sealed class DarlingMcpFleetTools
     internal const int MaxCardsLeftOutNamed = 100;
 
     /// <summary>
-    /// The cards page of a budgeted answer (#8568): <paramref name="node"/>'s <c>cards</c> ordered worst first (every
-    /// card at its place in <paramref name="rankedServerIds"/>, the fleet's servers in
-    /// <see cref="DarlingFleetReader.WorstFirst"/> order, #8654), started at <paramref name="cardOffset"/> and ended at
-    /// the last whole card that fits <paramref name="budgetBytes"/>. The answer counts what it selected and what it
-    /// holds, names the servers left out in the same order and gives the offset that reads on from them, so a card is
-    /// paged to and never dropped, and no card on a page ranks below one the page left out.
+    /// The cards page of a budgeted answer (#8568): <paramref name="node"/>'s <c>cards</c> ordered worst first by
+    /// <paramref name="rankedServerIds"/> (<see cref="DarlingFleetReader.WorstFirst"/> order, #8654), started at <paramref name="cardOffset"/> and
+    /// ended at the last whole card that fits <paramref name="budgetBytes"/>. The answer names the servers left out and the offset that reads on,
+    /// so a card is paged to and never dropped, and no card on a page ranks below one the page left out.
     /// </summary>
     internal static string PageCards(JsonObject node, IReadOnlyList<int> rankedServerIds, int cardOffset, int budgetBytes)
     {
@@ -308,12 +301,10 @@ public sealed class DarlingMcpFleetTools
     private const int MaxTruncatedServersNamed = 20;
 
     /// <summary>
-    /// The window notice of the fleet overview (#7010): the cards' blocking and deadlock counts are the windowed part, so each card's floor is
-    /// the LATEST of its server's floors over <see cref="s_cardCountRelations"/> (a card is only as complete as its least-covered count), and the
-    /// top level carries the latest of the cards' floors, so the fleet reads truncated when any card does. Each relation is read ONCE for the
-    /// whole fleet (<see cref="DataWindowFloor.GetPerServerAsync"/>), never once per server. A server that has no floor (it never collected a
-    /// relation in the window) adds nothing, so a never-collected server's card stays bare. A window no longer than the truncation slack is
-    /// not probed (covered whatever the probe would read), and a probe that fails costs the notice, never the answer. Null: no notice at all.
+    /// The window notice of the fleet overview (#7010): each card's floor is the LATEST of its server's floors over
+    /// <see cref="s_cardCountRelations"/> (a card is only as complete as its least-covered count), and the top level carries the latest of the
+    /// cards' floors. Each relation is read ONCE for the whole fleet (<see cref="DataWindowFloor.GetPerServerAsync"/>). A server with no floor adds
+    /// nothing. A window no longer than the truncation slack is not probed, and a probe that fails costs the notice, never the answer. Null: no notice.
     /// </summary>
     private static async Task<FleetWindowNotice?> ReadWindowNoticeAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string> serverNames, DateTime windowStart, DateTime windowEnd, ILogger? logger,

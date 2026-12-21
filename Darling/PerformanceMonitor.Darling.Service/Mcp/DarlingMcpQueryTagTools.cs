@@ -27,14 +27,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The query-tag tools (#5981, wave 2 of #5971): five writes (create, update, delete, assign, unassign) and the read
-/// <c>list_query_tags</c>. A query tag labels queries by <c>query_hash</c> or by object so the resource roll-ups can group by it;
-/// it is never a server tag. The writes are served only with <c>mcp.allowWrites</c> (<see cref="DarlingMcpWritePolicy"/>) and run as
-/// the <c>mcp</c> role, which holds INSERT/UPDATE/DELETE on the tag and assignment tables (<see cref="DarlingManagedRoles"/>).
-///
-/// <para>Every name, colour, depth, duplicate and cycle check is the shared <see cref="TagTreeRules"/>, run in the core before the
-/// write and again in <see cref="QueryTagStore"/> under its lock. A write does not rebuild the tag map: it bumps
-/// <c>config.query_tag_state.rules_version</c> (a trigger) and the collector's next map pass builds it, and every write result says so.</para>
+/// The query-tag tools (#5981): five writes (create, update, delete, assign, unassign) and the read <c>list_query_tags</c>. A query tag labels
+/// queries by <c>query_hash</c> or object so the roll-ups can group by it. The writes are served only with <c>mcp.allowWrites</c>
+/// (<see cref="DarlingMcpWritePolicy"/>) and run as the <c>mcp</c> role (<see cref="DarlingManagedRoles"/>). Every check is the shared
+/// <see cref="TagTreeRules"/>, run in the core and again in <see cref="QueryTagStore"/> under its lock. A write bumps
+/// <c>config.query_tag_state.rules_version</c> (a trigger) and the collector's next pass rebuilds the map.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryTagTools

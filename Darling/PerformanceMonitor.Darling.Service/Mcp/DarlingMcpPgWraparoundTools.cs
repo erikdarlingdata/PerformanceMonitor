@@ -78,18 +78,13 @@ public sealed class DarlingMcpPgWraparoundTools
     };
 
     /// <summary>
-    /// Whether freezing is keeping up, in three honest states plus one for a missing setting (#7432).
-    /// <para>The age of a database climbs steadily between freezes, so on a healthy server the current age is nearly always
-    /// the window peak. "At the peak" only means something once a freeze is due, and PostgreSQL does not force one until the
-    /// age reaches <c>autovacuum_freeze_max_age</c> (the same line <c>pct_toward_emergency_vacuum</c> reaches 100 at, and the
-    /// line the alert's relative Warning arm starts at). So that setting is the threshold, taken from the same row as the age
-    /// so an <c>as_of</c> read judges the window it asked for, not today's setting.</para>
-    /// <para>Below it: <c>freeze_not_due</c>, keeping-up null. At or above it: an age under the window peak means the age fell
-    /// inside the window, <c>freezing_keeping_up</c> (true). An age equal to the peak means no fall was seen, <c>freeze_due_age_not_falling</c>
-    /// (false). The peak is a maximum over the same rows as the age, so it is never below the age, and one sample in the window
-    /// always has peak equal to age: with a freeze due that reads as not falling, which is all one sample can say. A setting
-    /// of 0 (the collector stored none) cannot be judged and returns <c>setting_not_collected</c>, keeping-up null. Per row: two databases
-    /// with the same age are judged by their own peaks.</para>
+    /// Whether freezing is keeping up, in three states plus one for a missing setting (#7432).
+    /// <para>On a healthy server the current age is nearly always the window peak, so "at the peak" means something only once a freeze is due.
+    /// PostgreSQL forces none until the age reaches <c>autovacuum_freeze_max_age</c>, which is the threshold. It is taken from the same row as the age so an
+    /// <c>as_of</c> read judges the window it asked for.</para>
+    /// <para>Below it: <c>freeze_not_due</c>, keeping-up null. At or above it: an age under the window peak is <c>freezing_keeping_up</c> (true), and an age
+    /// equal to the peak is <c>freeze_due_age_not_falling</c> (false). One sample always has peak equal to age, which reads as not falling. A setting of 0
+    /// (none collected) returns <c>setting_not_collected</c>, keeping-up null.</para>
     /// </summary>
     internal static (string State, string Text, bool? KeepingUp) FreezeState(long age, long windowPeak, long freezeMaxAge)
     {
