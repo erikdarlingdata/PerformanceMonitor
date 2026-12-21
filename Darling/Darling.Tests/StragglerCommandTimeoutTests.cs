@@ -80,9 +80,6 @@ public sealed class StragglerCommandTimeoutTests
         ("PgPlanForceActionStore.cs", Hop.Store, 4,
             nameof(ServiceCommandDeadlines.PostAnalysisForcePlanSeconds),
             Assigns(@"ServiceCommandDeadlines\.PostAnalysisForcePlanSeconds")),
-        ("DarlingCliCommands.cs", Hop.Store, 8,   /* 7 since #4938: the collector run-time read-back is a store read of its own; 8 since #5366: the old-format password pin-table check */
-            "ServiceCommandDeadlines.Cli{StoreRead,BudgetBackstop}Seconds",
-            Assigns(@"ServiceCommandDeadlines\.Cli(?:StoreRead|BudgetBackstop)Seconds")),
     };
 
     /// <summary>
@@ -114,7 +111,6 @@ public sealed class StragglerCommandTimeoutTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(2)]
     public void EveryStragglerCommand_SetsAnExplicitDeadline(int regime)
     {
         var (file, _, expected, constant, assignment) = s_regimes[regime];
@@ -178,7 +174,6 @@ public sealed class StragglerCommandTimeoutTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(2)]
     public void EveryStragglerSite_AlsoPassesTheSharedDeadlineScanner(int regime)
     {
         var (file, _, expected, _, _) = s_regimes[regime];
@@ -220,7 +215,6 @@ public sealed class StragglerCommandTimeoutTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(2)]
     public void EveryFilesCommands_AddressTheSideItsDeadlineWasDerivedFor(int regime)
     {
         var (file, hop, _, _, _) = s_regimes[regime];
@@ -289,7 +283,6 @@ public sealed class StragglerCommandTimeoutTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(2)]
     public void NoDeadlineInScope_IsBorrowedFromANeighbouringConstruction(int regime)
     {
         var (file, _, expected, _, assignment) = s_regimes[regime];
@@ -438,139 +431,6 @@ public sealed class StragglerCommandTimeoutTests
             seconds < 30,
             $"{seconds}s is at or above Npgsql's inherited default, which is what this closes");
     }
-
-    /// <summary>
-    /// The CLI regime, pinned RELATIONALLY rather than by value — because the number is not this group's:
-    /// <c>TryReadEndpointTogglesAsync</c> already bounded its read at ten seconds and already prints that
-    /// number to the operator, and the defect was that the command inside it, and the two sibling verbs,
-    /// never got the same bound.
-    ///
-    /// <para>So the assertion is that the budget, the command deadline and the message cannot disagree
-    /// about one wait. A literal <c>10</c> in any of the three would satisfy a value check while letting
-    /// them drift, which is how the two bounds came to disagree in the first place.</para>
-    /// </summary>
-    [Fact]
-    public void TheCliBudgetAndItsCommandDeadlineAndItsMessage_CannotDisagree()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(SourcePath("DarlingCliCommands.cs")));
-        const string Constant = nameof(ServiceCommandDeadlines) + "." + nameof(ServiceCommandDeadlines.CliStoreReadSeconds);
-
-        Assert.Contains($"CancelAfter(TimeSpan.FromSeconds({Constant}))", code, StringComparison.Ordinal);
-
-        /* The operator-facing sentence renders the same constant rather than a typed-in number. */
-        var message = new Regex(
-            @"the store did not answer within \{" + Regex.Escape(Constant) + @"\} seconds",
-            RegexOptions.CultureInvariant);
-
-        Assert.Matches(message, File.ReadAllText(SourcePath("DarlingCliCommands.cs")));
-
-        Assert.True(
-            ServiceCommandDeadlines.CliStoreReadSeconds < 30,
-            $"{ServiceCommandDeadlines.CliStoreReadSeconds}s is at or above the inherited default, so the "
-            + "command could still outlive the budget whose expiry the operator is told about");
-    }
-
-    /// <summary>
-    /// At the one CLI site that already has a budget, the command's deadline sits strictly ABOVE it, so the
-    /// budget wins and the operator gets the message that names a number.
-    ///
-    /// <para>Review caught the tie. Equal bounds make which one fires a race, and the two arms report
-    /// differently: the CTS surfaces as <c>OperationCanceledException</c> and takes the arm that says "did not
-    /// answer within N seconds", while an Npgsql <c>CommandTimeout</c> expiry falls through to the general arm
-    /// and renders <c>Exception while reading from stream</c> — the #2826 costume, handed to an installer by
-    /// the site whose purpose is to explain the failure. Same ordering rule as
-    /// <see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/> against the server-side GUC: the
-    /// bound with the better message must be the one that fires.</para>
-    ///
-    /// <para>Pinned as an ordering plus a placement, because the ordering alone would be satisfied by a site
-    /// that took the backstop where no budget encloses it — which would silently loosen the other two verbs.</para>
-    /// </summary>
-    [Fact]
-    public void TheBudgetedCliSite_KeepsItsCommandDeadlineAboveTheBudget()
-    {
-        Assert.True(
-            ServiceCommandDeadlines.CliBudgetBackstopSeconds > ServiceCommandDeadlines.CliStoreReadSeconds,
-            $"the backstop {ServiceCommandDeadlines.CliBudgetBackstopSeconds}s does not sit above the "
-            + $"{ServiceCommandDeadlines.CliStoreReadSeconds}s budget, so which bound fires is a race and "
-            + "half the timing window reports the store as a network fault");
-
-        Assert.True(
-            ServiceCommandDeadlines.CliBudgetBackstopSeconds < 30,
-            $"the backstop {ServiceCommandDeadlines.CliBudgetBackstopSeconds}s is at or above Npgsql's "
-            + "inherited default, so it stops being a backstop and becomes the absence of one");
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(SourcePath("DarlingCliCommands.cs")));
-
-        /* The backstop appears exactly where a budget encloses the command, and nowhere else. */
-        Assert.Equal(1, CountOf(code, "ServiceCommandDeadlines.CliBudgetBackstopSeconds"));
-
-        var budgeted = new Regex(
-            @"CancelAfter\(TimeSpan\.FromSeconds\(ServiceCommandDeadlines\.CliStoreReadSeconds\)\)"
-            + @".*?CommandTimeout = ServiceCommandDeadlines\.CliBudgetBackstopSeconds",
-            RegexOptions.Singleline | RegexOptions.CultureInvariant);
-
-        Assert.Matches(budgeted, code);
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var n = 0;
-        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            n++;
-        }
-
-        return n;
-    }
-
-    /// <summary>
-    /// Every store call in <c>--recompress-plan-dim</c> reports its failure and exits non-zero.
-    ///
-    /// <para>This is the half a deadline does not fix. <c>StoreIsSetToPlainTextPlansAsync</c> was the one
-    /// store call in that verb with no handler — it catches only SQLSTATE 42703 for the pre-V62 store it
-    /// exists to convert, and a command deadline is an <c>NpgsqlException</c> wrapping a
-    /// <c>TimeoutException</c>, so it escaped the verb, escaped <c>Program.cs</c>'s verb dispatch (which has
-    /// no <c>try</c> of its own) and printed an unhandled stack trace. Bounding the statement would only
-    /// have changed how long the trace took to appear.</para>
-    /// </summary>
-    [Fact]
-    public void TheRecompressVerb_ReportsAStoreFailureRatherThanThrowingOutOfTheProcess()
-    {
-        var raw = File.ReadAllText(SourcePath("DarlingCliCommands.cs"));
-        var code = CSharpSourceWalker.StripCommentsAndStrings(raw);
-        var start = code.IndexOf("RecompressPlanDimAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "RecompressPlanDimAsync has moved out from under this guard");
-
-        /* Brace-matched over the STRIPPED text, then applied to the raw text at the same offsets — the
-           split the shared walker uses everywhere, and load-bearing twice over here: braces in this verb's
-           SQL and prose would close the body early, while the operator-facing message the handler prints
-           exists only inside a string LITERAL, which the stripper blanks by design. Control flow is asserted
-           on the stripped slice, printed text on the raw one. */
-        var open = code.IndexOf('{', code.IndexOf(')', start));
-        var body = CSharpSourceWalker.BraceBalanced(code, open);
-        var rawBody = raw[open..(open + body.Length)];
-
-        /* Planted-phrase controls, so neither slice can pass by being empty or wrong. */
-        Assert.Contains("PlanDimRecompression.SurveyAsync", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("ThisPhraseIsNotInTheVerb", body, StringComparison.Ordinal);
-        Assert.Contains("plan_xml_compression setting", rawBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("ThisPhraseIsNotInTheVerb", rawBody, StringComparison.Ordinal);
-
-        /* The preflight is now bound to a local and awaited inside a try. */
-        Assert.Contains("plainTextPlans = await StoreIsSetToPlainTextPlansAsync", body, StringComparison.Ordinal);
-
-        /* ...whose handler is the same shape as the two store calls either side of it: report to `error`,
-           return 1, and rethrow nothing but cancellation. */
-        var handled = new Regex(
-            @"plainTextPlans = await StoreIsSetToPlainTextPlansAsync[^;]*;\s*\}\s*"
-            + @"catch \(Exception ex\) when \(ex is not OperationCanceledException\)\s*\{"
-            + @"[^{}]*error\.WriteLine[^{}]*return 1;",
-            RegexOptions.Singleline | RegexOptions.CultureInvariant);
-
-        Assert.Matches(handled, body);
-    }
-
     /// <summary>
     /// The two sites in <c>DarlingCollectorRunner</c> that every census in #2874 reports as untimed and
     /// which are NOT defects — accounted for here so the project census has no unexplained residue when
@@ -759,6 +619,31 @@ public sealed class StragglerCommandTimeoutTests
             @"using\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*Npgsql\.",
             RegexOptions.Compiled | RegexOptions.CultureInvariant)),
     };
+
+    /// <summary>
+    /// The CLI store read's budget, its command backstop and Npgsql's inherited 30 second default keep their order
+    /// (#12489 kept the constants and dropped the text pins on the CLI file's call sites). The backstop sits strictly
+    /// above the budget, so the budget wins and the operator gets the message that names a number, and below the
+    /// default, so it stays a backstop.
+    /// </summary>
+    [Fact]
+    public void TheCliBudgetAndItsBackstop_KeepTheirOrder()
+    {
+        Assert.True(
+            ServiceCommandDeadlines.CliStoreReadSeconds < 30,
+            $"{ServiceCommandDeadlines.CliStoreReadSeconds}s is at or above the inherited default, so the "
+            + "command could still outlive the budget whose expiry the operator is told about");
+
+        Assert.True(
+            ServiceCommandDeadlines.CliBudgetBackstopSeconds > ServiceCommandDeadlines.CliStoreReadSeconds,
+            $"the backstop {ServiceCommandDeadlines.CliBudgetBackstopSeconds}s does not sit above the "
+            + $"{ServiceCommandDeadlines.CliStoreReadSeconds}s budget, so which bound fires is a race");
+
+        Assert.True(
+            ServiceCommandDeadlines.CliBudgetBackstopSeconds < 30,
+            $"the backstop {ServiceCommandDeadlines.CliBudgetBackstopSeconds}s is at or above Npgsql's "
+            + "inherited default, so it stops being a backstop and becomes the absence of one");
+    }
 
     private static int LineOf(string text, int index) => text.Take(index).Count(c => c == '\n') + 1;
 

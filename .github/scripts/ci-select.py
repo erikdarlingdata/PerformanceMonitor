@@ -2175,7 +2175,7 @@ def text_pattern_classes(test_map: object, changed: list[str], doc_patterns: "tu
 
 
 # ---------------------------------------------------------------------------------------------------------
-# #11437: the rung-only rule. A pull request whose only edits to PgMigrations.cs, StorageVersion.cs and ViewerDataService.cs
+# #11437: the rung-only rule. A pull request whose only edits to PgMigrations.cs, StorageVersion.cs and ViewerDataService.StoreSchema.cs
 # are a new migration rung (an entry at the end of the ladder, its SQL declaration, the version constant, a new probe sentinel
 # and probe arm) selects a fixed set of store classes for those three files instead of every class the map says ran them.
 # Any file that fails its shape sends the whole pull request back to the map walk. The detector reads the file before and
@@ -2185,7 +2185,7 @@ def text_pattern_classes(test_map: object, changed: list[str], doc_patterns: "tu
 RUNG_STORAGE_DIR = "Darling/PerformanceMonitor.Darling.Storage/"
 RUNG_MIGRATIONS = RUNG_STORAGE_DIR + "PgMigrations.cs"
 RUNG_VERSION = RUNG_STORAGE_DIR + "StorageVersion.cs"
-RUNG_VIEWER = "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs"
+RUNG_VIEWER = "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.StoreSchema.cs"
 RUNG_FILES = (RUNG_MIGRATIONS, RUNG_VERSION, RUNG_VIEWER)
 RUNG_NAME_SETS = (
     re.compile(r"\b(?:MapProbedSchemaVersion|StoreSchemaProbeSql|GetStoreSchemaVersionAsync)\b"),  # probe
@@ -2332,15 +2332,15 @@ def _rung_viewer_parts(text: str) -> "tuple[str, list[str], list[str], list[str]
     sig = re.search(r"\binternal\s+static\s+int\s+MapProbedSchemaVersion\s*\(", code)
     call = re.search(r"\breturn\s+MapProbedSchemaVersion\s*\(", code)
     if not sig or not call or len(re.findall(r"\bMapProbedSchemaVersion\s*\(", code)) != 2:
-        raise _NoRung("ViewerDataService.cs: the probe's call or signature was not found")
+        raise _NoRung("ViewerDataService.StoreSchema.cs: the probe's call or signature was not found")
     p_open, c_open = sig.end() - 1, call.end() - 1
     p_end, c_end = _rung_paren_end(code, p_open), _rung_paren_end(code, c_open)
     brace = code.find("{", p_end)
     if p_end < 0 or c_end < 0 or brace < 0 or code[p_end:brace].strip():
-        raise _NoRung("ViewerDataService.cs: the probe's signature does not parse")
+        raise _NoRung("ViewerDataService.StoreSchema.cs: the probe's signature does not parse")
     b_end = _rc_brace_end(code, brace)
     if b_end >= len(code) and not code.rstrip().endswith("}"):
-        raise _NoRung("ViewerDataService.cs: the probe's body does not close")
+        raise _NoRung("ViewerDataService.StoreSchema.cs: the probe's body does not close")
     body = code[brace:b_end]
     arms: list[tuple[str, str, str]] = []
     pieces, last = [], 0
@@ -2370,20 +2370,20 @@ def _rung_viewer_parts(text: str) -> "tuple[str, list[str], list[str], list[str]
 
 
 def _rung_viewer(base: str, head: str, resolve, added: "list[int]") -> None:
-    """Raises _NoRung unless ViewerDataService.cs differs only by comments, probe text appended to StoreSchemaProbeSql, reader
+    """Raises _NoRung unless ViewerDataService.StoreSchema.cs differs only by comments, probe text appended to StoreSchemaProbeSql, reader
     arguments and signature parameters appended to the probe call, and new `if (...) { return X.Version; }` arms above the old top arm."""
     rb, ab, pb, piecesb, armsb, litb, probe = _rung_viewer_parts(base)
     rh, ah, ph, piecesh, armsh, lith, probe_h = _rung_viewer_parts(head)
     if rb != rh:
-        raise _NoRung("ViewerDataService.cs changes code beside the probe's call, signature and ladder")
+        raise _NoRung("ViewerDataService.StoreSchema.cs changes code beside the probe's call, signature and ladder")
     if len(lith) != len(litb) or probe < 0 or probe != probe_h:
-        raise _NoRung("ViewerDataService.cs adds or removes a string, or the probe's SQL was not found")
+        raise _NoRung("ViewerDataService.StoreSchema.cs adds or removes a string, or the probe's SQL was not found")
     for i, (x, y) in enumerate(zip(litb, lith)):
         if i == probe:
             if y != x and not y.startswith(x + ","):
                 raise _NoRung("the probe SQL changes beyond text appended after a comma")
         elif x != y:
-            raise _NoRung("ViewerDataService.cs edits a string")
+            raise _NoRung("ViewerDataService.StoreSchema.cs edits a string")
     if ah[:len(ab)] != ab or ph[:len(pb)] != pb or len(ah) - len(ab) != len(ph) - len(pb):
         raise _NoRung("the probe call or signature changes beyond appended arguments")
     for k, a in enumerate(ah[len(ab):]):
@@ -2567,7 +2567,7 @@ def map_select(test_map: object, changed: list[str], drift: "list[str] | None", 
     class that covers a file in `compiled["files"]` (a file the value is compiled into). A registration file or a diff that
     cannot be read stays FULL. None keeps the const and enum rule FULL.
     `rung` (#11437) is {"files": [...], "classes": {suite: [Class, ...]}} once rung_check() has found that the change to
-    PgMigrations.cs, StorageVersion.cs and ViewerDataService.cs only adds a migration rung: those files select no class by the map's
+    PgMigrations.cs, StorageVersion.cs and ViewerDataService.StoreSchema.cs only adds a migration rung: those files select no class by the map's
     edges (their text patterns and own classes still count) and the fixed `classes` run instead. None walks them as any other file.
 
     Returns `{"full": bool, "reason": str, "selected": {suite: [Class, ...]}, "why": {suite: {Class: reason}},
