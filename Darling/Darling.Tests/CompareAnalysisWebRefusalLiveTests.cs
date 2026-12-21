@@ -98,6 +98,7 @@ public sealed class CompareAnalysisWebRefusalLiveTests
 
         /* #12397: each route the refusal advises (an hours, with the baseline it goes with or the caller's own 150) is accepted by the validation. */
         var routes = McpToolAudit5633L3Tests.AdvisedRoutesIn(overlap.Message, 100, 150, "hours");
+        Assert.Empty(McpToolAudit5633L3Tests.AdviceClausesWithoutAFigure(overlap.Message, "hours"));
         Assert.NotEmpty(routes);
         foreach (var (advisedHours, advisedBaseline) in routes)
         {
@@ -107,9 +108,12 @@ public sealed class CompareAnalysisWebRefusalLiveTests
 
         Assert.Contains(routes, r => r.HoursBack == 75 && r.Baseline == 150);
 
-        /* #12425: a baseline shorter than the hours names no hour below zero. */
-        var shorter = await ReadAsync(ds, "hours=100&baseline_hours_back=2", ct);
-        Assert.DoesNotContain(McpToolAudit5633L3Tests.NumbersIn(shorter.Message), n => n < 0);
+        /* #12425: a baseline shorter than the hours is refused under baseline_hours_back, carries the caller's baseline and names no hour below zero. */
+        var shorter = await ReadAsync(ds, "hours=100&baseline_hours_back=7", ct);
+        Assert.Equal("baseline_hours_back", shorter.Parameter);
+        var shorterNumbers = McpToolAudit5633L3Tests.NumbersIn(shorter.Message);
+        Assert.Contains(7, shorterNumbers);
+        Assert.DoesNotContain(shorterNumbers, n => n < 0);
 
         /* A caller that sent hours_back gets the tool's own wording. */
         var mcpStyle = await ReadAsync(ds, "hours_back=4&baseline_hours_back=200", ct);

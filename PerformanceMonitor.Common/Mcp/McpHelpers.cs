@@ -370,10 +370,12 @@ internal static class McpHelpers
 
         if (resolved < 2 * hoursBack)
         {
-            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so the advice is an hours_back that fits the baseline sent or the cap. */
+            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so the advice is an hours_back that fits the baseline sent or the cap. Otherwise it is a baseline_hours_back of 2 x hours_back, or the hours_back the baseline sent admits (half of it, none for a baseline of 1; #12425). */
             var advice = 2 * hoursBack > MaxHoursBack
                 ? SmallerHoursBackAdvice(resolved)
-                : $"Pass a baseline_hours_back of at least {2 * hoursBack}, or a smaller hours_back.";
+                : resolved / 2 >= 1
+                    ? $"Pass a baseline_hours_back of at least {2 * hoursBack}, or hours_back as {resolved / 2} or less with this baseline_hours_back."
+                    : $"Pass a baseline_hours_back of at least {2 * hoursBack}.";
             /* #12425: the baseline window is named by its length and its start, so no figure is below zero when baseline_hours_back is under hours_back. */
             return Refusal("baseline_hours_back", $"The comparison window (the last {CountText.Plural(hoursBack, "hour")}) and the baseline window ({CountText.Plural(hoursBack, "hour")} long, starting {CountText.Plural(resolved, "hour")} back) would overlap: baseline_hours_back {resolved} is below 2 x hours_back ({2 * hoursBack}). {advice}");
         }
