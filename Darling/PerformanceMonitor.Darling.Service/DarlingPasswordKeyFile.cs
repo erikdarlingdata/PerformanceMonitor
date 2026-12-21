@@ -15,29 +15,22 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service's password key on disk (#5366): an RSA-3072 private key, PKCS#8, kept in the same directory as the
-/// log-hash key (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>), so both always sit with the service's other
-/// credentials. On Windows the file holds a DPAPI (LocalMachine) blob, restricted to SYSTEM, Administrators and the
-/// service account (<see cref="WindowsFileName"/>); elsewhere it holds the key, base64, in a 0600 file
-/// (<see cref="UnixFileName"/>).
+/// The service's password key on disk (#5366): an RSA-3072 private key, PKCS#8, in the same directory as the log-hash key
+/// (<see cref="DarlingLogHashKeyFile.DirectoryFor"/>). On Windows the file holds a DPAPI (LocalMachine) blob restricted to
+/// SYSTEM, Administrators and the service account (<see cref="WindowsFileName"/>). Elsewhere it holds the base64 key in a
+/// 0600 file (<see cref="UnixFileName"/>).
 ///
-/// <para>The trust checks, the read and the write are <see cref="DarlingServiceKeyFile"/>'s, the loader the log-hash key
-/// shares. What differs is what a missing file means. <see cref="Load"/> NEVER generates: the key's callers decide
-/// whether a missing file is a first start or a lost key, so a read can never replace a key. <see cref="Generate"/>
-/// writes a key only where nothing is, and never overwrites. <see cref="Retire"/> renames the file and never deletes
-/// it, so the bytes stay.</para>
+/// <para>Trust checks, read and write are <see cref="DarlingServiceKeyFile"/>'s. <see cref="Load"/> never generates, so a
+/// read can never replace a key. <see cref="Generate"/> writes only where nothing is. <see cref="Retire"/> renames and
+/// never deletes.</para>
 ///
-/// <para>A directory that other users could write to until the service set it owner-only keeps the key file, renamed to
-/// <see cref="QuarantineFileName"/> (never deleted, never overwritten), so the live name is empty and the record is on
-/// disk: every later start, and every other process, finds it there and says so
-/// (<see cref="PasswordKeyFileLoad.FoundAfterOpenDirectory"/>). The caller decides whether the key it holds still
-/// matches what it published, then <see cref="Accept"/>s it (renamed back to the live name) or <see cref="Retire"/>s
-/// it. Every other credential file in such a directory is removed.</para>
+/// <para>A directory other users could write to before the service set it owner-only keeps the key renamed to
+/// <see cref="QuarantineFileName"/> (never deleted or overwritten), and every start reports it
+/// (<see cref="PasswordKeyFileLoad.FoundAfterOpenDirectory"/>). The caller either <see cref="Accept"/>s it back to the
+/// live name or <see cref="Retire"/>s it. Every other credential file in such a directory is removed.</para>
 ///
-/// <para>A refusal names the file and its directory, never the key.</para>
-///
-/// <para>The key's text form (base64) passes through managed strings while it is read and written, as the log-hash key's
-/// does, and the key itself stays in memory for as long as the service runs.</para>
+/// <para>A refusal names the file and its directory, never the key. The key's base64 text passes through managed strings
+/// as the log-hash key's does.</para>
 /// </summary>
 public static class DarlingPasswordKeyFile
 {
@@ -72,16 +65,13 @@ public static class DarlingPasswordKeyFile
     private static readonly ServiceKeyFileSpec<byte[]> QuarantineSpec = Spec with { FileName = QuarantineFileName };
 
     /// <summary>
-    /// Looks for the key in <paramref name="directory"/> and reads it when it is trusted. NEVER generates and never
-    /// writes: with no file the result is <see cref="PasswordKeyFileLoad.Present"/> false, and a directory that does not
-    /// exist is not created. Never throws for anything the file system or the file can do; the result says what
-    /// happened. The caller owns <see cref="PasswordKeyFileLoad.Pkcs8"/> and zeroes it
-    /// (<see cref="CryptographicOperations.ZeroMemory"/>) when done.
+    /// Looks for the key in <paramref name="directory"/> and reads it when trusted. Never generates or writes, and never
+    /// creates the directory. Never throws for file-system or file problems, the result says what happened. The caller owns
+    /// <see cref="PasswordKeyFileLoad.Pkcs8"/> and zeroes it (<see cref="CryptographicOperations.ZeroMemory"/>).
     ///
-    /// <para>With nothing at the key's name and a file at <see cref="QuarantineFileName"/> (kept from an open directory),
-    /// that file is read under the same checks and the result has
-    /// <see cref="PasswordKeyFileLoad.FoundAfterOpenDirectory"/> true and the quarantine path. Files at both names are
-    /// refused as untrusted: which one is the key is for the operator to say.</para>
+    /// <para>With nothing at the key's name and a file at <see cref="QuarantineFileName"/>, that file is read under the same
+    /// checks and the result has <see cref="PasswordKeyFileLoad.FoundAfterOpenDirectory"/> true. Files at both names are
+    /// refused as untrusted.</para>
     /// </summary>
     public static PasswordKeyFileLoad Load(string directory, ILogger logger)
     {
@@ -159,12 +149,11 @@ public static class DarlingPasswordKeyFile
     }
 
     /// <summary>
-    /// Writes a new key where nothing is. <paramref name="newPkcs8"/> supplies the PKCS#8 bytes; they are checked (an
-    /// RSA private key of exactly <see cref="KeyBits"/> bits) before anything is written, and zeroed after they are
-    /// written. Written owner-only from the moment the file exists (0600 on Unix; DPAPI LocalMachine and the allowlist
-    /// ACL on Windows), flushed to disk, then moved into place without overwrite. A file or any other entry already at
-    /// the path is refused and left exactly as it is. The result's <see cref="PasswordKeyFileLoad.Pkcs8"/> is the
-    /// caller's own copy of the key, to zero when done. Never throws for anything the file system can do.
+    /// Writes a new key where nothing is. <paramref name="newPkcs8"/> is checked (an RSA private key of exactly
+    /// <see cref="KeyBits"/> bits) before anything is written and zeroed after. The file is owner-only from creation (0600, or
+    /// DPAPI LocalMachine plus the allowlist ACL on Windows), flushed, then moved into place without overwrite. Anything
+    /// already at the path is refused and left alone. The result's <see cref="PasswordKeyFileLoad.Pkcs8"/> is the caller's
+    /// own copy. Never throws for file-system problems.
     /// </summary>
     public static PasswordKeyFileLoad Generate(string directory, Func<byte[]> newPkcs8, ILogger logger)
     {
@@ -238,13 +227,10 @@ public static class DarlingPasswordKeyFile
     }
 
     /// <summary>
-    /// Renames the key to <c>password-key.&lt;suffix&gt;</c> (this platform's file name, then a dot and the suffix)
-    /// and returns the path it now has. The key is the file at <see cref="QuarantineFileName"/> when there is one (kept
-    /// from an open directory), otherwise the file at the live name; with files at both, the quarantined one is
-    /// retired and the live one stays. NEVER deletes: the bytes stay, so a key that was retired by mistake can be
-    /// put back by renaming it. A name already taken by an earlier retirement is never overwritten; a number is added
-    /// to the suffix instead. Returns an empty string when there was no file to retire. Throws
-    /// <see cref="IOException"/>, naming the directory and the file, when the rename fails, and
+    /// Renames the key to <c>password-key.&lt;suffix&gt;</c> and returns the new path, or an empty string when there was no
+    /// file. The key is the file at <see cref="QuarantineFileName"/> when there is one, otherwise the live one. With both, the
+    /// quarantined one is retired. Never deletes, so a mistaken retirement can be undone by renaming back. A taken name is
+    /// never overwritten, a number is added to the suffix. Throws <see cref="IOException"/> when the rename fails and
     /// <see cref="ArgumentException"/> for a suffix that is not letters, digits, <c>-</c> or <c>_</c>.
     /// </summary>
     public static string Retire(string directory, string suffix, ILogger logger)
@@ -297,10 +283,9 @@ public static class DarlingPasswordKeyFile
 
     /// <summary>
     /// Puts the key kept from an open directory back at the live name (#5366): renames <see cref="QuarantineFileName"/>
-    /// to <see cref="FileName"/> with no overwrite, and returns the live path. The caller has judged the kept key
-    /// (it matches what the service published) before it calls this. Throws <see cref="InvalidOperationException"/>,
-    /// with a sentence for the operator, when the live name is already taken or no file is kept, and
-    /// <see cref="IOException"/> when the rename itself fails. Nothing is deleted or overwritten.
+    /// to <see cref="FileName"/> without overwrite and returns the live path. The caller has judged the key first. Throws
+    /// <see cref="InvalidOperationException"/> when the live name is taken or no file is kept, and
+    /// <see cref="IOException"/> when the rename fails.
     /// </summary>
     public static string Accept(string directory, ILogger logger)
     {
@@ -399,20 +384,17 @@ public static class DarlingPasswordKeyFile
     }
 }
 
-/// <summary>What <see cref="DarlingPasswordKeyFile"/> found or did (#5366). Its generated <c>ToString</c> would print
-/// <see cref="Pkcs8"/>'s type, not its bytes, but nothing should log this record whole.</summary>
-/// <param name="Present">Whether anything is at the key file's path (or, for a key found after an open directory, at its
-/// quarantine path). <c>Present</c> true with <c>Untrusted</c> false and <c>Pkcs8</c> null (the file cannot be read, parsed
-/// or decrypted) is a refusal: the caller must treat it as one, never as a missing key to generate over or a key to
-/// retire.</param>
+/// <summary>What <see cref="DarlingPasswordKeyFile"/> found or did (#5366). Do not log this record whole.</summary>
+/// <param name="Present">Whether anything is at the key file's path (or its quarantine path). <c>Present</c> true with
+/// <c>Untrusted</c> false and <c>Pkcs8</c> null (unreadable, unparseable or undecryptable) is a refusal, never a missing
+/// key to generate over or a key to retire.</param>
 /// <param name="Untrusted">True when the file, or the directory it is in, failed the trust check.</param>
-/// <param name="Refusal">Why the key cannot be used, written for the operator, naming the file and its directory; null
-/// when there is a key or no file.</param>
-/// <param name="Pkcs8">The key (PKCS#8) when it was loaded or written; the caller's own copy, to zero when done.</param>
-/// <param name="FoundAfterOpenDirectory">True when the file is the one kept from a directory that was open to other users'
-/// writes until the service set it owner-only: it is at <see cref="DarlingPasswordKeyFile.QuarantineFileName"/> and stays
-/// reported until it is accepted or retired, on every start. Every other credential file in it was removed.</param>
-/// <param name="Path">The path the key was read from or looked for: the quarantine path when
-/// <paramref name="FoundAfterOpenDirectory"/> is true and the file was read.</param>
+/// <param name="Refusal">Why the key cannot be used, naming the file and its directory. Null when there is a key or no
+/// file.</param>
+/// <param name="Pkcs8">The key (PKCS#8) when loaded or written. The caller's own copy, to zero when done.</param>
+/// <param name="FoundAfterOpenDirectory">True when the file is the one kept at
+/// <see cref="DarlingPasswordKeyFile.QuarantineFileName"/> from a directory that was open to other users. Reported until
+/// accepted or retired.</param>
+/// <param name="Path">The path the key was read from or looked for.</param>
 public sealed record PasswordKeyFileLoad(
     bool Present, bool Untrusted, string? Refusal, byte[]? Pkcs8, bool FoundAfterOpenDirectory, string Path);

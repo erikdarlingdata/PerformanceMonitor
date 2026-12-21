@@ -313,6 +313,12 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 100, CancellationToken cancellationToken = default) =>
         DarlingPgAutovacuumReader.GetPgAutovacuumAsync(_dataSource, serverId, startUtc, endUtc, limit, includeCleared: true, cancellationToken: cancellationToken);
 
+    /// <summary>Vacuum tab, panel 7 (#12362 part C): the vacuum advice, built by the same shared read and rules as <c>get_pg_autovacuum_health</c>'s <c>recommendations</c>.</summary>
+    public Task<DarlingPgVacuumAdvice.Section> GetPgVacuumAdviceAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgVacuumAdvice.ReadAsync(
+            _dataSource, serverId, startUtc, endUtc, ct => DarlingPgVacuumAdvice.ReadEngineAsync(_dataSource, serverId, ct), null, cancellationToken);
+
     /// <summary>Vacuum tab, panel 3 — per-database transaction-ID and multixact freeze headroom.</summary>
     public Task<List<DarlingPgWraparoundReader.PgWraparoundRow>> GetPgWraparoundAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>

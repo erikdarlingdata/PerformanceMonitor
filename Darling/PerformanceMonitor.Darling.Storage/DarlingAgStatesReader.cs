@@ -368,7 +368,7 @@ public static class DarlingAgStatesReader
 
     /* ─────────────────────────── step one + the staleness split ─────────────────────────── */
 
-    private static async Task<List<(int ServerId, DateTime Instant)>> GetNewestInstantsAsync(
+    internal static async Task<List<(int ServerId, DateTime Instant)>> GetNewestInstantsAsync(
         NpgsqlDataSource postgres, string sql, int? serverIdFilter, CancellationToken cancellationToken)
     {
         var rows = new List<(int, DateTime)>();
@@ -533,7 +533,7 @@ public static class DarlingAgStatesReader
 
     /// <summary>Binds the optional server filter as a nullable integer — NULL means the whole fleet (step
     /// one) or every current server (step two).</summary>
-    private static void AddServerFilter(NpgsqlCommand command, int? serverIdFilter) =>
+    internal static void AddServerFilter(NpgsqlCommand command, int? serverIdFilter) =>
         command.Parameters.Add(new NpgsqlParameter
         {
             NpgsqlDbType = NpgsqlDbType.Integer,
@@ -544,15 +544,15 @@ public static class DarlingAgStatesReader
     /// <c>DarlingPg*Reader</c> family binds by (<see cref="EventWindowFloor"/>'s doc). A <c>Kind=Utc</c> value
     /// makes Npgsql infer <c>timestamptz</c>, and PostgreSQL then resolves the comparison against these naive
     /// <c>timestamp</c> columns by converting the COLUMNS at the store session's TimeZone.</summary>
-    private static void AddTimestamp(NpgsqlCommand command, DateTime value) =>
+    internal static void AddTimestamp(NpgsqlCommand command, DateTime value) =>
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) });
 
-    private static string? Text(NpgsqlDataReader reader, int ordinal) =>
+    internal static string? Text(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 
-    private static bool? Flag(NpgsqlDataReader reader, int ordinal) =>
+    internal static bool? Flag(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetBoolean(ordinal);
 
-    private static long? Count(NpgsqlDataReader reader, int ordinal) =>
+    internal static long? Count(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
 }

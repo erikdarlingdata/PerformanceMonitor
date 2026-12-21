@@ -32,14 +32,12 @@ internal static partial class AlertNotebookEndpoint
             ? engine == CollectorTargetEngine.PostgreSql
             : engine == CollectorTargetEngine.SqlServer;
 
-    /// <summary>High CPU (spec §3): header, status, then the resolved server's own engine's cells (#8323,
-    /// <see cref="AuthoredContext.EngineKind"/>). The metric fires on both engines (#2719). SQL Server: the SQL Server CPU
-    /// timeline, the top-queries and top-procedures-by-CPU drill-downs, then scheduler pressure. PostgreSQL (Aurora
-    /// included): the PostgreSQL CPU timeline and <c>get_pg_top_queries</c>, titled by its measure (total execution time). With no engine (a fleet-level store with
-    /// no server, or a registry row no connect has stamped) both timelines and every drill-down are emitted, the shape
-    /// <see cref="DarlingTriageEndpoint.SectionsByMetric"/>'s "High CPU" row uses, and the wrong engine's cells answer
-    /// empty or not collected. A panel for a measure the engine cannot have is never drawn for a known engine: it would
-    /// say "No data in this window", a true-negative sentence for a measure that was never collected.</summary>
+    /// <summary>High CPU, then the server's engine's cells (#8323, <see cref="AuthoredContext.EngineKind"/>). The metric fires on
+    /// both engines (#2719). SQL Server: the CPU timeline, top-queries and top-procedures-by-CPU drill-downs, then scheduler
+    /// pressure. PostgreSQL (Aurora included): the CPU timeline and <c>get_pg_top_queries</c>, titled by its measure. With no engine
+    /// both timelines and every drill-down are emitted, as <see cref="DarlingTriageEndpoint.SectionsByMetric"/>'s "High CPU" row
+    /// does. A panel for a measure the known engine cannot have is never drawn: "No data in this window" would be a true-negative
+    /// sentence for a measure never collected.</summary>
     private static JsonArray BuildCpuCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)
@@ -79,18 +77,12 @@ internal static partial class AlertNotebookEndpoint
         return cells;
     }
 
-    /// <summary>Both CPU measures (<c>sqlserver_cpu_utilization</c>, <c>pg_acu_utilization_pct</c>) are Gauge
-    /// archetype (point-in-time percent readings, per <c>MeasureCatalog</c>'s own grain-trap note) — their
-    /// <c>ValidAggs</c> is avg/min/max, never <c>count</c>. The aggregate is <c>max</c>: the panel buckets by
-    /// hour over 24 h, and an alert fires on a few minutes over the bar (#7085), so an hourly average would
-    /// flatten a 10-minute spike at 95% in a 20% hour to about 32% and show nothing where the alert fired
-    /// (#7203). The same helper draws the Runnable Queue panels, whose alert is also a short excursion over a bar. <see cref="TimelinePanel"/> hardcodes
-    /// <c>aggregate: "count"</c> for the per-event deadlock/blocking sources it was built for, so a CPU
-    /// timeline needs its own cell rather than reusing that helper (widening it to a per-family aggregate
-    /// would change what every OTHER family's already-shipped panel emits). No annotation overlay: neither
-    /// deadlocks nor blocked-process reports nor a long-query completion is a CPU-specific marker, and the
-    /// spec doesn't ask for one here — see the PR body for why this template carries no core-helper
-    /// change.</summary>
+    /// <summary>Both CPU measures (<c>sqlserver_cpu_utilization</c>, <c>pg_acu_utilization_pct</c>) are Gauge archetype, so
+    /// <c>ValidAggs</c> is avg/min/max, never <c>count</c>. The aggregate is <c>max</c>: the panel buckets by hour over 24 h and an
+    /// alert fires on a few minutes over the bar (#7085), so an hourly average would flatten a 10-minute spike at 95% in a 20% hour
+    /// to about 32% (#7203). The Runnable Queue panels use it too. <see cref="TimelinePanel"/> hardcodes <c>aggregate: "count"</c>
+    /// for per-event sources, and widening it would change every other family's shipped panel. No annotation overlay: no existing
+    /// marker is CPU-specific.</summary>
     private static JsonObject CpuGaugeTimelinePanel(string title, string source, string measure, DateTime windowStart, DateTime windowEnd) => new()
     {
         ["type"] = "panel",

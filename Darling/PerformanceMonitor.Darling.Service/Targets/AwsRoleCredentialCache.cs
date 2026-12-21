@@ -19,20 +19,13 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The assumed-role credentials the process holds, one <see cref="AwsAssumedRoleCredentials"/> per
-/// <see cref="AwsRoleKey"/> (#5452). Two servers that name the same role and external ID share one entry and one STS
-/// call per refresh.
-///
-/// <para><b>What <see cref="For"/> checks, in this order, on EVERY call.</b> First the allow list: a role the list does
-/// not allow is never assumed, even when a row already stores it and even when an entry for it is cached
-/// (<see cref="AwsRoleAssumeKind.NotAllowed"/>). Then the partition: the role ARN's partition must be the partition of
-/// the target's region, and this is checked on every call because the same key can be asked for from regions in two
-/// partitions (<see cref="AwsRoleAssumeKind.PartitionMismatch"/>). Only then does it find or make the entry, and STS
-/// is called later, when an SDK client first signs a request with the handle it returns. Both refusals are thrown from
-/// <see cref="For"/> before any client is built or any AWS call is made.</para>
-///
-/// <para>One cache per process, built beside the collector runner's ingestors. It holds no long-lived disposable, so
-/// nothing needs disposing; <see cref="Retain"/> drops the keys that no enabled server names any more.</para>
+/// The assumed-role credentials the process holds, one <see cref="AwsAssumedRoleCredentials"/> per <see cref="AwsRoleKey"/> (#5452). Two
+/// servers naming the same role and external ID share one entry and one STS call per refresh.
+/// <para><see cref="For"/> checks on every call, in order: the allow list (a role it does not allow is never assumed, even when a row stores
+/// it or an entry is cached, <see cref="AwsRoleAssumeKind.NotAllowed"/>), then the partition (the ARN's must match the target region's,
+/// checked every call because one key can be asked for from regions in two partitions, <see cref="AwsRoleAssumeKind.PartitionMismatch"/>).
+/// Both throw before any client is built or AWS call made. STS is called when an SDK client first signs a request with the returned handle.</para>
+/// <para>One cache per process. <see cref="Retain"/> drops the keys that no enabled server names.</para>
 /// </summary>
 public sealed class AwsRoleCredentialCache
 {

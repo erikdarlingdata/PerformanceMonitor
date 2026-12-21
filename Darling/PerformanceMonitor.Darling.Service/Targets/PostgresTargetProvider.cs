@@ -18,11 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The PostgreSQL implementation of <see cref="ITargetProvider"/>, covering Amazon Aurora PostgreSQL.
-/// Npgsql is already a dependency of this project — it is the store driver — so monitoring a Postgres
-/// target needs no new package, only this.
-/// <para>Classification is by SQLSTATE, not by message text. PostgreSQL's SQLSTATEs are stable across
-/// versions and locales; its error messages are neither.</para>
+/// The PostgreSQL implementation of <see cref="ITargetProvider"/>, covering Amazon Aurora PostgreSQL. Classification is by SQLSTATE, which is
+/// stable across versions and locales, unlike error messages.
 /// </summary>
 public sealed class PostgresTargetProvider : ITargetProvider
 {
@@ -40,11 +37,10 @@ public sealed class PostgresTargetProvider : ITargetProvider
 
     /// <summary>
     /// #6143: a connection to a PostgreSQL target. When the connection string carries the search_path pin
-    /// (<see cref="MonitoredServerConnection.PinnedSearchPathOption"/>), every new physical connection reads its
-    /// search_path once, before any caller's statement, and is refused with
-    /// <see cref="DarlingServerConnector.EnsureSearchPathPinned"/>'s precondition when a pooler dropped the pin. The
-    /// connect-time check covers only the first session; this covers each one opened after it. A connection string
-    /// without the pin is not a monitoring connection the service built and is opened as before.
+    /// (<see cref="MonitoredServerConnection.PinnedSearchPathOption"/>), every new physical connection reads its search_path once, before any
+    /// caller's statement, and is refused with <see cref="DarlingServerConnector.EnsureSearchPathPinned"/>'s precondition when a pooler dropped
+    /// the pin. The connect-time check covers only the first session. A string without the pin is not a service-built monitoring connection and
+    /// opens as before.
     /// </summary>
     internal static NpgsqlConnection CreatePinnedConnection(string connectionString) =>
         s_dataSources.GetOrAdd(connectionString, static cs => new Lazy<NpgsqlDataSource>(() => BuildDataSource(cs))).Value.CreateConnection();
@@ -68,8 +64,8 @@ public sealed class PostgresTargetProvider : ITargetProvider
 
     /// <summary>
     /// #12189: after a new physical connection, forgets the certificate recorded for <paramref name="settings"/>'s host and port when the session
-    /// is not encrypted, so a server that turned TLS off stops showing the certificate it used to. A failed read changes nothing and never fails the
-    /// open: the read is an observation, and a server that speaks the protocol without <c>pg_stat_ssl</c> must still be monitored.
+    /// is not encrypted. A failed read changes nothing and never fails the open: a server that speaks the protocol without <c>pg_stat_ssl</c>
+    /// must still be monitored.
     /// </summary>
     internal static void NoteTls(NpgsqlConnection connection, NpgsqlConnectionStringBuilder settings)
     {
@@ -103,13 +99,12 @@ public sealed class PostgresTargetProvider : ITargetProvider
     internal static readonly TimeSpan TlsConfirmInterval = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// #12189: a collection tick that opened <paramref name="connection"/> from the pool says here whether its session is still encrypted. A pooled
-    /// physical connection handshakes once, so the validation callback alone leaves a continuously monitored server's certificate last seen at that one
-    /// handshake, and its expiry warning would stop after the stale window. When a certificate is recorded for the connection's host and port and its seen
-    /// time is older than <see cref="TlsConfirmInterval"/>, this reads <see cref="TlsInUseSql"/> on the connection and an encrypted answer moves the
-    /// seen time (<see cref="PostgresServerCertificateObserver.ConfirmStillPresented"/>). Any other tick sends nothing, so the read costs one
-    /// statement per server per interval. An unencrypted session changes nothing: <see cref="NoteTls"/> has already forgotten the certificate when the
-    /// physical connection opened without TLS. A failed read changes nothing and never fails the open.
+    /// #12189: a collection tick that opened <paramref name="connection"/> from the pool checks whether its session is still encrypted. A pooled
+    /// connection handshakes once, so the validation callback alone leaves the certificate's seen time at that handshake and its expiry warning
+    /// would stop after the stale window. When a certificate is recorded for the host and port and is older than
+    /// <see cref="TlsConfirmInterval"/>, this reads <see cref="TlsInUseSql"/> and an encrypted answer moves the seen time
+    /// (<see cref="PostgresServerCertificateObserver.ConfirmStillPresented"/>). Any other tick sends nothing. An unencrypted session changes
+    /// nothing, since <see cref="NoteTls"/> forgot the certificate at open. A failed read never fails the open.
     /// </summary>
     internal static async System.Threading.Tasks.Task ConfirmTlsStillInUseAsync(DbConnection connection, System.Threading.CancellationToken cancellationToken)
     {
@@ -220,13 +215,9 @@ public sealed class PostgresTargetProvider : ITargetProvider
     }
 
     /// <summary>
-    /// Maps a collector parameter to its PostgreSQL type.
-    /// <para>Two deliberate choices. First, the <c>NVarChar128</c>/<c>NVarChar260</c> lengths are
-    /// dropped: those exist to match SQL Server column widths, and PostgreSQL's <c>text</c> has no
-    /// length to declare — carrying a bogus length would imply a constraint the engine does not
-    /// have. Second, <c>DateTime2</c> maps to <c>timestamp</c> WITHOUT time zone, matching the store's
-    /// own naive-UTC convention; mapping it to <c>timestamptz</c> would make Npgsql reject a
-    /// <c>DateTimeKind.Unspecified</c> value, and every timestamp in this product is Unspecified.</para>
+    /// Maps a collector parameter to its PostgreSQL type. The <c>NVarChar128</c>/<c>NVarChar260</c> lengths are dropped: they match SQL Server
+    /// column widths and <c>text</c> has no length. <c>DateTime2</c> maps to <c>timestamp</c> without time zone (the store's naive-UTC
+    /// convention), since <c>timestamptz</c> would make Npgsql reject the <c>DateTimeKind.Unspecified</c> value every timestamp here carries.
     /// </summary>
     private static NpgsqlParameter ToNpgsqlParameter(CollectorParameter parameter) => parameter.Type switch
     {
@@ -239,24 +230,17 @@ public sealed class PostgresTargetProvider : ITargetProvider
     };
 
     /// <summary>
-    /// SQLSTATE-based classification. Every code here was observed on our own Aurora fleet while
-    /// probing which monitoring sources are readable, not taken from documentation:
+    /// SQLSTATE-based classification. Every code was observed on our own Aurora fleet, not taken from documentation:
     /// <list type="bullet">
-    /// <item>42501 — <c>pg_monitor</c> lacks the grant (e.g. <c>aurora_stat_logical_wal_cache()</c>,
-    /// which needs <c>rds_replication</c>).</item>
-    /// <item>42P01 / 42883 — the relation or function is not there, which is how a version-gated
-    /// feature or an uncreated extension presents (<c>pg_stat_statements</c> in a database where the
-    /// view was never created; <c>apg_plan_mgmt.dba_plans</c> without the extension).</item>
-    /// <item>0A000 — <c>feature_not_supported</c>. Aurora returns this for <c>pg_stat_wal</c>.</item>
-    /// <item>55000 / 55P03 — the object is not in the right state, or a lock could not be taken.
-    /// Aurora raises a 55-class error for <c>aurora_stat_optimized_reads_cache()</c> when the feature
-    /// is disabled, which a naive collector logs as a failure every single cycle.</item>
-    /// <item>57014 — <c>query_canceled</c>. A <c>statement_timeout</c> on the target produces it, and so
-    /// do <c>pg_cancel_backend()</c> and the client CancelRequest Npgsql sends on its own
-    /// <c>CommandTimeout</c>: all three ran out of time, which is why one answer covers them, and none of
-    /// them is identifiable from the code, which is why naming the side that cancelled belongs to
-    /// <c>CollectorFaultCancelOrigin</c> and not here.</item>
-    /// <item>08* — connection exceptions; 57P01/57P02/57P03 — shutdown and unavailability.</item>
+    /// <item>42501: <c>pg_monitor</c> lacks the grant (e.g. <c>aurora_stat_logical_wal_cache()</c> needs <c>rds_replication</c>).</item>
+    /// <item>42P01 / 42883: the relation or function is not there, as with a version-gated feature or an uncreated extension.</item>
+    /// <item>0A000: <c>feature_not_supported</c>. Aurora returns this for <c>pg_stat_wal</c>.</item>
+    /// <item>55000 / 55P03: wrong object state, or a lock could not be taken. Aurora raises a 55-class error for
+    /// <c>aurora_stat_optimized_reads_cache()</c> when the feature is disabled.</item>
+    /// <item>57014: <c>query_canceled</c>, from a target <c>statement_timeout</c>, <c>pg_cancel_backend()</c>, or the client CancelRequest Npgsql
+    /// sends on its own <c>CommandTimeout</c>. One answer covers all three, and the code cannot tell them apart, so naming the side that
+    /// cancelled belongs to <c>CollectorFaultCancelOrigin</c>.</item>
+    /// <item>08*: connection exceptions. 57P01/57P02/57P03: shutdown and unavailability.</item>
     /// </list>
     /// </summary>
     public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout)
@@ -306,26 +290,14 @@ public sealed class PostgresTargetProvider : ITargetProvider
         => new NpgsqlConnectionStringBuilder(connectionString) { Database = databaseName }.ConnectionString;
 
     /// <summary>
-    /// Enumerates from wherever the service is already connected — <c>pg_database</c> is a shared
-    /// catalog, so unlike SQL Server there is no equivalent of hopping to <c>master</c> first.
-    /// <para>All three filters are load-bearing, and each screens a different kind of database that
-    /// cannot be collected from. <c>datistemplate</c> excludes <c>template0</c> and <c>template1</c>;
-    /// <c>template0</c> in particular is frozen and rejects connections outright, so including it would
-    /// guarantee one failed connection per collection cycle forever. <c>datallowconn</c> excludes any
-    /// database an administrator has deliberately closed — most often one mid-restore or being retired,
-    /// exactly the databases where an extra connection attempt is least welcome.</para>
-    /// <para><c>rdsadmin</c> is the managed-platform maintenance database, and it needs its own screen
-    /// because the other two cannot see it: RDS leaves <c>datallowconn = true</c> and
-    /// <c>datistemplate = false</c> on it, so it enumerates like a user database, and then
-    /// <c>pg_hba.conf</c> rejects the connection (SQLSTATE 28000) for every principal a customer can
-    /// hold. Excluded by name rather than behind a managed-mode gate, matching the SQL Server screen
-    /// (#1565), which lists the vendor management databases unconditionally on the same reasoning: the
-    /// names are vendor-controlled, so they cannot collide with real customer data, and no target flag
-    /// has to be threaded down here to be trusted. Self-hosted PostgreSQL has no such database, so the
-    /// filter removes nothing there.</para>
-    /// <para>A name literal, not a parameter, precisely because it is not operator input — the
-    /// <c>excludedDatabases</c> parameters carry configured names, and keeping this out of that set
-    /// leaves an empty exclusion list producing no parameters at all.</para>
+    /// Enumerates from wherever the service is already connected: <c>pg_database</c> is a shared catalog.
+    /// <para><c>datistemplate</c> excludes <c>template0</c> and <c>template1</c> (<c>template0</c> is frozen and rejects connections).
+    /// <c>datallowconn</c> excludes databases an administrator closed, often mid-restore or being retired.</para>
+    /// <para><c>rdsadmin</c> needs its own screen: RDS leaves <c>datallowconn = true</c> and <c>datistemplate = false</c> on it, so it enumerates
+    /// like a user database, then <c>pg_hba.conf</c> rejects the connection (SQLSTATE 28000) for every principal a customer can hold. It is
+    /// excluded by name unconditionally, like the SQL Server screen (#1565), since vendor names cannot collide with customer data.
+    /// Self-hosted PostgreSQL has no such database.</para>
+    /// <para>A name literal, not a parameter, since it is not operator input, so an empty <c>excludedDatabases</c> still produces no parameters.</para>
     /// </summary>
     public (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
         string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope)
@@ -353,12 +325,9 @@ ORDER BY datname",
     }
 
     /// <summary>
-    /// The managed-platform maintenance database screened out of per-database fan-out.
-    /// <para>Named rather than inlined so the exclusion is assertable by identity: a test that retypes
-    /// the string proves the transcription, not the screen. Deliberately one name and not a list — the
-    /// field evidence (#2995) is that the failure is always exactly this database, and the other
-    /// providers' equivalents (<c>cloudsqladmin</c>, <c>azure_maintenance</c>) have never been measured
-    /// on a monitored target, so adding them would be excluding databases nobody has seen.</para>
+    /// The managed-platform maintenance database screened out of per-database fan-out. Named so a test asserts the exclusion by identity.
+    /// One name, not a list: the field evidence (#2995) is always this database, and <c>cloudsqladmin</c> and <c>azure_maintenance</c> have
+    /// never been measured on a monitored target.
     /// </summary>
     internal const string ManagedMaintenanceDatabase = PerformanceMonitor.Darling.Storage.DarlingPgSessionStatesReader.ManagedMaintenanceDatabase;
 }

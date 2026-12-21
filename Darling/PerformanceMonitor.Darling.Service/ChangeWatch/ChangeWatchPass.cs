@@ -27,39 +27,34 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
 /// <summary>
-/// #6234: the change watch's worker pass, run on the investigation sweep's tick. It does two things for SQL Server targets.
-/// <para><b>Detect, at most once an hour per target.</b> It reads the recorded changes since the target's last detect (the same snapshot readers and diff the
-/// <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and <c>get_trace_flag_changes</c> tools use; the
-/// database-scoped configuration snapshots; plan forcing by an agent, from the plan-force ledger, and by a person, from the forced-plan
-/// snapshots; an instance restart, with the resize that came with it, from the <c>server_properties</c> snapshots, #10253) and records them: each change opens a watch for its server or extends the open one. A configuration change is rare and the
-/// read is the costliest statement the service sends to the store (the database-scoped configuration diff), so a target is read once per
-/// <see cref="DetectInterval"/> (#6234), not on every sweep tick. The time of a target's last detect is kept in memory only: a new
-/// instance (a restart) detects every target on its first run, and the marks and the change keys in the store, not that time, are what
-/// keep a change from being missed or recorded twice (see <see cref="DetectLookback"/>).</para>
-/// <para><b>Evaluate, on every run.</b> Every open watch whose window has ended (including one that ended while the service was down: the pass
-/// runs at start) is compared with the hour before and the same hour a week earlier. When a measure moved, ONE request opens through
-/// the dispatcher's own gate and route (<c>change_watch</c> trigger kind); otherwise the watch closes quietly. Finding the due watches is one
-/// indexed read of the small watch table, and the measure reads happen only for a watch that is due, so this part stays on the sweep's tick and a
-/// watch is still evaluated within a tick of its window's end.</para>
+/// #6234: the change watch's worker pass, run on the investigation sweep's tick, for SQL Server targets.
+/// <para><b>Detect, at most once an hour per target.</b> It reads the changes recorded since the target's last detect (the
+/// snapshot readers behind <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and
+/// <c>get_trace_flag_changes</c>, plan forcing by an agent or a person, and restarts and resizes from the
+/// <c>server_properties</c> snapshots, #10253) and records them: each change opens a watch for its server or extends the open
+/// one. The database-scoped configuration diff is the costliest statement the service sends to the store, hence
+/// <see cref="DetectInterval"/>. The last-detect time is in memory only, so a restart detects every target on its first run.
+/// The marks and change keys in the store keep a change from being missed or recorded twice (see
+/// <see cref="DetectLookback"/>).</para>
+/// <para><b>Evaluate, on every run.</b> Every open watch whose window has ended (including one that ended while the service
+/// was down) is compared with the hour before and the same hour a week earlier. When a measure moved, ONE request opens
+/// through the dispatcher's own gate and route (<c>change_watch</c> trigger kind), otherwise the watch closes quietly.
+/// Finding due watches is one indexed read of the small watch table.</para>
 /// </summary>
 public sealed partial class ChangeWatchPass
 {
     /// <summary>
-    /// #6234: the least time between two detects of one target. The database-scoped configuration diff was the store's costliest statement at a
-    /// tick of 60 seconds, and a setting changes far less often than that. A target detects at once on a new <see cref="ChangeWatchPass"/> (the
-    /// first run after a start) and then once this long after its last detect finished reading. A watch is evaluated at the end of its window, which
-    /// is <see cref="ChangeWatchStore.Window"/> after the latest change, so a change is recorded up to this long (and one sweep tick) after it
-    /// happened. The watch's window is still measured from the change's own time, so the measures are the same, and the watch is evaluated at the end of that window,
-    /// or on the run after the one that records it when that end is already past.
+    /// #6234: the least time between two detects of one target. The database-scoped configuration diff was the store's costliest
+    /// statement at a 60-second tick, and a setting changes far less often. A change is recorded up to this long (and one sweep
+    /// tick) after it happened, but the watch's window is still measured from the change's own time, so the measures are the same.
     /// </summary>
     public static readonly TimeSpan DetectInterval = TimeSpan.FromMinutes(60);
 
     /// <summary>
-    /// How far back a detect looks for a change: twice <see cref="DetectInterval"/>. The marks, not this, decide what is read: a detect reads from each
-    /// source's mark, which sits <see cref="MarkSlack"/> before the end of the target's last detect, so an hourly cadence reads about an hour and five
-    /// minutes. This is only the cap on a stretch with no detect at all (the service paused or down). It is twice the interval, and not the 70 minutes it
-    /// was at a tick of 60 seconds, so that a detect that comes late by a long sweep, a pause or a slow store (more than five minutes at 70, now up to
-    /// about an hour) still reads from its mark and loses nothing. A change is recorded once under its key, so a longer look only costs reads.
+    /// How far back a detect looks for a change: twice <see cref="DetectInterval"/>. The marks decide what is read (each
+    /// source's mark sits <see cref="MarkSlack"/> before the end of the last detect), so this only caps a stretch with no
+    /// detect at all. Twice the interval lets a detect that comes late (a long sweep, a pause, a slow store) still read from
+    /// its mark and lose nothing. A change is recorded once under its key, so a longer look only costs reads.
     /// </summary>
     public static readonly TimeSpan DetectLookback = DetectInterval + DetectInterval;
 
@@ -77,11 +72,10 @@ public sealed partial class ChangeWatchPass
     public static readonly TimeSpan MarkSlack = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// #10253: the most a watch waits for the instance's start time to be read after its window ended, and the most the runs are read back from the window's end: the detect
-    /// look-back (<see cref="DetectLookback"/>) less the mark slack (<see cref="MarkSlack"/>). A change dated after the window is deferred behind the watch while it is open
-    /// and due, and detect reads no further back than the look-back, so a longer wait lets a change made just after the window age out unread. Inside this bound the watch
-    /// closes (not measured, with the unread start time as the reason) while that change is still readable, and detect records it. It is declared beside the look-back
-    /// so that the two move together. A schedule slower than this (a schedule of 0, which reads as a day, or a year-long interval) is held to it too.
+    /// #10253: the most a watch waits for the start time to be read after its window ended, and the most the runs are read back
+    /// from the window's end: <see cref="DetectLookback"/> less <see cref="MarkSlack"/>. A change dated after the window is
+    /// deferred behind the open watch, and detect reads no further back than the look-back, so a longer wait lets it age out
+    /// unread. Declared beside the look-back so the two move together. A slower schedule (0 reads as a day) is held to it too.
     /// </summary>
     public static readonly TimeSpan StartTimeMaxWait = DetectLookback - MarkSlack;
 
@@ -224,11 +218,10 @@ LEFT JOIN LATERAL (SELECT 1 AS hit FROM collect.query_store_hints AS h
                      AND h.query_id = p.query_id AND h.query_hint_id = p.query_hint_id LIMIT 1) AS after ON true
 WHERE after.hit IS NULL";
 
-    /// <summary>#6551: the databases of <paramref name="serverId"/> that are readable-secondary copies, whose plan-snapshot changes are the primary's.
-    /// The rule is the shared one every other read of the store uses (<see cref="PgSecondaryReplicaScope"/>): the newest availability-group snapshots at or
-    /// before <paramref name="end"/>, both within <see cref="AgReplicaScope.SnapshotFreshness"/>, and nothing is left out when they are stale or unreadable.
-    /// A snapshot older than that is not trusted to say this node is still a secondary: when the collectors stopped at or before a failover, a day-old
-    /// SECONDARY row would drop this node's real plan changes.</summary>
+    /// <summary>#6551: the databases of <paramref name="serverId"/> that are readable-secondary copies, whose plan-snapshot
+    /// changes are the primary's. It uses the shared rule (<see cref="PgSecondaryReplicaScope"/>): the newest availability-group
+    /// snapshots at or before <paramref name="end"/>, both within <see cref="AgReplicaScope.SnapshotFreshness"/>, and nothing is
+    /// left out when they are stale or unreadable, because a day-old SECONDARY row would drop this node's real plan changes.</summary>
     internal async Task<IReadOnlySet<string>> ReadReplicaDatabasesAsync(int serverId, DateTime end, CancellationToken cancellationToken)
         => await PgSecondaryReplicaScope.ReadAsync(_readSource, serverId, end, _logger, cancellationToken);
 
@@ -276,10 +269,9 @@ WHERE after.hit IS NULL";
     internal const string ForcedPlansCollector = "query_store_forced_plans";
 
     /// <summary>
-    /// #6234: how far apart two captures of one database may be and still be diffed: the larger of 30 minutes and twice the collector's frequency plus
-    /// <see cref="MarkSlack"/>. Twice the frequency lets one missed capture still bridge and the slack covers the capture's own run time; the 30-minute floor is
-    /// what the limit was before it followed the frequency, and keeps a capture delayed by load from dropping a real plan change at the 5-minute default (where
-    /// twice the frequency plus the slack is only 15 minutes). A longer gap is a return from an outage, whose change cannot be dated.
+    /// #6234: how far apart two captures of one database may be and still be diffed: the larger of 30 minutes and twice the
+    /// collector's frequency plus <see cref="MarkSlack"/>. The 30-minute floor keeps a capture delayed by load from dropping a
+    /// real plan change at the 5-minute default. A longer gap is a return from an outage, whose change cannot be dated.
     /// </summary>
     public static TimeSpan CaptureGapLimit(int frequencyMinutes) => TimeSpan.FromMinutes(Math.Max(MinimumCaptureGap.TotalMinutes, (2L * Math.Max(1, CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequencyMinutes))) + MarkSlack.TotalMinutes));
 
@@ -347,17 +339,17 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// Records the changes of every target (SQL Server and PostgreSQL) that has not been detected for <see cref="DetectInterval"/>, opening or extending its
-    /// watch. A target detected less than that long ago is skipped without a read of its marks or its sources. A target whose detect failed, or whose changes
-    /// were deferred behind an open watch, keeps its marks. A deferred target is not counted as detected and is read again on the next call (the watch that
-    /// held it back is due, so it is evaluated first). A failed target is tried again once <see cref="FailedDetectBackoff"/> has passed.
+    /// Records the changes of every target (SQL Server and PostgreSQL) not detected for <see cref="DetectInterval"/>, opening or
+    /// extending its watch. A target whose detect failed, or whose changes were deferred behind an open watch, keeps its marks.
+    /// A deferred target is read again on the next call (the watch that held it back is due, so it is evaluated first). A failed
+    /// target is tried again once <see cref="FailedDetectBackoff"/> has passed.
     /// </summary>
     public Task DetectAsync(CancellationToken cancellationToken = default) => DetectAsync(null, cancellationToken);
 
     /// <summary>
-    /// <see cref="DetectAsync(CancellationToken)"/> for every target, or, when <paramref name="only"/> is set, only for those targets and without the
-    /// <see cref="DetectInterval"/> gate (#6234: a target whose open watch is due, by the end of that watch's window). Such a target is skipped when its last
-    /// detect was at or after that end, as every change up to the end has then been read, so the read happens once per due watch. An empty set reads nothing.
+    /// <see cref="DetectAsync(CancellationToken)"/> for every target, or, when <paramref name="only"/> is set, only for those
+    /// targets and without the <see cref="DetectInterval"/> gate (#6234: a target whose open watch is due). Such a target is
+    /// skipped when its last detect was at or after that watch's window end. An empty set reads nothing.
     /// </summary>
     private async Task DetectAsync(IReadOnlyDictionary<int, DateTime>? only, CancellationToken cancellationToken)
     {
@@ -512,9 +504,8 @@ WHERE after.hit IS NULL";
         ReadChangesAsync(serverId, ChangeWatchStore.MarkSources.ToDictionary(s => s, _ => after, StringComparer.Ordinal), end, cancellationToken);
 
     /// <summary>
-    /// The changes of one server NEWER than each source's mark (strictly: a change at the mark was already seen) and no later than
-    /// <paramref name="end"/>. A snapshot diff reads from the capture at or before the mark, so the first capture after it has
-    /// something to differ from, and nothing older is read.
+    /// The changes of one server NEWER than each source's mark (strictly) and no later than <paramref name="end"/>. A snapshot
+    /// diff reads from the capture at or before the mark, so the first capture after it has something to differ from.
     /// </summary>
     internal async Task<List<ChangeWatchChange>> ReadChangesAsync(
         int serverId, IReadOnlyDictionary<string, DateTime> marks, DateTime end, CancellationToken cancellationToken)
@@ -683,9 +674,9 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// #10253: the restart a change straddles, or null: one whose instance start time lies after the capture before the change's capture and no later than it, so
-    /// the capture that first shows the change is the first one after the restart. It is judged on the start time, not on when the restart's snapshot was taken, so a
-    /// snapshot taken seconds after the setting's capture (the same collector pass) still counts. A change with no previous capture has none.
+    /// #10253: the restart a change straddles, or null: one whose start time lies after the capture before the change's capture
+    /// and no later than it. It is judged on the start time, not when the restart's snapshot was taken, so a snapshot taken
+    /// seconds after the setting's capture (the same collector pass) still counts. A change with no previous capture has none.
     /// </summary>
     private static ChangeWatchRestart? RestartAcross(IReadOnlyList<ChangeWatchRestart> restarts, DateTime? previousCapture, DateTime capture) =>
         previousCapture is { } previous ? restarts.FirstOrDefault(r => r.StartUtc > previous && r.StartUtc <= capture) : null;
@@ -701,11 +692,10 @@ WHERE after.hit IS NULL";
     private static bool IsSnapshotConfigKind(string kind) => kind is "server_config" or "database_config" or "database_scoped_config" or "trace_flag";
 
     /// <summary>
-    /// #10253: takes out of <paramref name="changes"/> the snapshot settings captured within <see cref="MarkSlack"/> of <paramref name="end"/> on a server that has
-    /// <c>server_properties</c> snapshots, and returns the earliest capture it took out (null when it took none). The collectors a restart re-arms (<c>server_properties</c>,
-    /// <c>server_config</c>, <c>trace_flags</c>) run in one pass, so a setting can be read before the restart's snapshot lands, and a setting recorded undated is never dated
-    /// again. It is read again on the next tick and recorded once its capture is older than the slack, with the restart found or not. A server with no snapshots has no
-    /// restart to wait for.
+    /// #10253: takes out of <paramref name="changes"/> the snapshot settings captured within <see cref="MarkSlack"/> of
+    /// <paramref name="end"/> on a server that has <c>server_properties</c> snapshots, and returns the earliest capture it took
+    /// out (null when none). The collectors a restart re-arms run in one pass, so a setting can be read before the restart's
+    /// snapshot lands, and a setting recorded undated is never dated again. It is read again on the next tick.
     /// </summary>
     private async Task<DateTime?> HoldForRestartRowAsync(int serverId, List<ChangeWatchChange> changes, DateTime end, CancellationToken cancellationToken)
     {
@@ -720,9 +710,9 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// #10253: the restarts and resizes of one server up to <paramref name="upTo"/>. A read that fails is not caught here: the detect of the server fails with it
-    /// and leaves every mark where it was, as a failed read of any other source does, so the next pass reads the same span again, records the restart and dates a
-    /// setting found across it. Recording the other kinds beside a missing restart would store those settings undated for good (a recorded key is never dated again).
+    /// #10253: the restarts and resizes of one server up to <paramref name="upTo"/>. A failed read is not caught: the detect of
+    /// the server fails and leaves every mark where it was, so the next pass reads the same span again. Recording the other kinds
+    /// beside a missing restart would store those settings undated for good.
     /// </summary>
     private Task<(List<ChangeWatchRestart> Restarts, List<ChangeWatchResize> Resizes)> ReadRestartsAsync(
         int serverId, DateTime after, DateTime upTo, CancellationToken cancellationToken) =>
@@ -763,9 +753,9 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// Evaluates every open watch whose window has ended. Each is CLAIMED first (one UPDATE from open to evaluating), so one pass or instance
-    /// evaluates it and opens its one request; a claim that went stale (the claimer died) is taken over, and a request already opened for the watch
-    /// is found by its key and not opened again. A watch whose evaluation, or whose request open, fails stays claimed and is tried again once the claim is stale.
+    /// Evaluates every open watch whose window has ended. Each is CLAIMED first (one UPDATE from open to evaluating), so one
+    /// pass or instance opens its one request. A stale claim (the claimer died) is taken over, and an already opened request is
+    /// found by its key. A watch whose evaluation or request open fails stays claimed and is retried once the claim is stale.
     /// </summary>
     public async Task EvaluateDueAsync(CancellationToken cancellationToken = default)
     {
@@ -926,13 +916,12 @@ WHERE after.hit IS NULL";
     }
 
     /// <summary>
-    /// #10253: a check of the instance's start time that faulted (a read of the snapshots, the runs or the schedules). The check runs before the claim, so the watch is
-    /// claimed here and the attempt counted, which puts it on the path of a failed evaluation: it stays claimed and is tried again once the claim is stale, and at
-    /// <see cref="ChangeWatchStore.MaxAttempts"/> attempts it closes as failed. An open watch that is due defers every later change of its server (<see cref="ChangeWatchStore"/>
-    /// records nothing behind it), so a check that always faults would otherwise hold the watch open, and those changes unread, until they age out of the detect look-back.
-    /// The warning is logged once the claim is held, with the attempt it counted: a claim that returns null means another pass holds the watch and has the attempt, so this pass
-    /// logs nothing of the kind, and the attempt that reaches the cap says only that the watch closed as failed (<see cref="RecordFailureAsync"/>). A fault in the claim itself
-    /// (the store is out of reach) reaches the caller's catch, which logs its own warning.
+    /// #10253: a check of the start time that faulted. The check runs before the claim, so the watch is claimed here and the
+    /// attempt counted: it stays claimed, is retried once the claim is stale, and closes as failed at
+    /// <see cref="ChangeWatchStore.MaxAttempts"/>. An open due watch defers every later change of its server, so a check that
+    /// always faulted would hold those changes unread until they age out of the detect look-back. The warning is logged once the
+    /// claim is held (null means another pass has the watch and the attempt). A fault in the claim itself reaches the caller's
+    /// catch.
     /// </summary>
     private async Task CheckFailedAsync(ChangeWatchRow watch, string message, CancellationToken cancellationToken)
     {

@@ -18,24 +18,20 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// #9535: the bounds on a deferred plan fetch (query_stats and procedure_stats). <c>sys.dm_exec_text_query_plan</c>
 /// waits on the schema lock of an object its plan references, so one plan behind a schema modification lock holds a
-/// whole fetch command until the command timeout, and every other plan in that command is lost with it.
+/// whole fetch command until the command timeout.
 ///
-/// <para>The keys go out in chunks of <see cref="ChunkKeys"/>, on a connection whose lock timeout is
-/// <see cref="LockTimeoutMilliseconds"/>. A chunk that ends in a lock timeout or a command timeout is asked again one
-/// key at a time, and a key that fails alone is skipped. The phase stops asking once its wall-clock budget is spent.
-/// A skipped key and a key the budget did not reach are not cached, so the next run asks for them again.</para>
+/// <para>Keys go out in chunks of <see cref="ChunkKeys"/> under <see cref="LockTimeoutMilliseconds"/>. A chunk that ends
+/// in a timeout is retried one key at a time and a key that fails alone is skipped. Skipped keys and keys the budget did
+/// not reach are not cached.</para>
 ///
-/// <para>A skipped key goes to the back of every later run (<see cref="PlanFetchLaterKeys{TId}"/>): it is asked after
-/// every other key, one key at a time, and only while budget remains, until a command answers it. A plan whose render
-/// outlasts <see cref="CommandTimeoutSeconds"/> therefore costs one single-key ask at the end of a run and never
-/// holds up the keys in front of it.</para>
+/// <para>A skipped key goes to the back of every later run (<see cref="PlanFetchLaterKeys{TId}"/>), asked alone after every
+/// other key while budget remains, so a slow render never holds up the keys in front of it.</para>
 /// </summary>
 internal static class BoundedPlanFetch
 {
     /// <summary>
-    /// The most keys in one fetch command. One waiting plan costs its chunk one lock timeout and then at most this
-    /// many single-key commands, so the chunk is small enough that the retry stays inside the budget and large enough
-    /// that a run with no waiting plan is a handful of round trips.
+    /// The most keys in one fetch command. A waiting plan costs its chunk one lock timeout and then at most this many
+    /// single-key commands, which must fit the budget.
     /// </summary>
     internal const int ChunkKeys = 20;
 
@@ -43,9 +39,8 @@ internal static class BoundedPlanFetch
     internal const int LockTimeoutMilliseconds = 1000;
 
     /// <summary>
-    /// The command timeout of one fetch command, a chunk or a single key. It is above the lock timeout, so a lock wait
-    /// ends in error 1222 first, and well under <see cref="Budget"/>: a chunk that ends in a command timeout leaves
-    /// room in the budget for its single-key asks, where a timeout equal to the budget would leave none.
+    /// The command timeout of one fetch command. Above the lock timeout so error 1222 comes first, and well under
+    /// <see cref="Budget"/> so a timed-out chunk leaves room for its single-key asks.
     /// </summary>
     internal const int CommandTimeoutSeconds = 2;
 
@@ -76,17 +71,16 @@ internal static class BoundedPlanFetch
     }
 
     /// <summary>
-    /// Fetches <paramref name="keys"/> in chunks and hands each answer to <paramref name="apply"/> under the key's
-    /// position in <paramref name="keys"/>. <paramref name="fetch"/> answers by position in the list it is given.
-    /// <paramref name="isBoundedFault"/> says which exceptions are a lock timeout or a command timeout; any other
-    /// exception, and any exception once <paramref name="cancellationToken"/> is cancelled, propagates with the
-    /// answers applied so far kept (what the caller does with them is the caller's rule). <paramref name="elapsed"/>
-    /// is the phase's clock. With a <paramref name="stallWatch"/>, every fetch command runs under it, so a command
-    /// that stalls is sampled once.
+    /// Fetches <paramref name="keys"/> in chunks and hands each answer to <paramref name="apply"/> under the key's position
+    /// in <paramref name="keys"/>. <paramref name="fetch"/> answers by position in the list it is given.
+    /// <paramref name="isBoundedFault"/> says which exceptions are a lock or command timeout. Any other exception, or any
+    /// once <paramref name="cancellationToken"/> is cancelled, propagates with the answers applied so far kept.
+    /// <paramref name="elapsed"/> is the phase's clock. With a <paramref name="stallWatch"/>, every fetch command runs under
+    /// it, so a stalled command is sampled once.
     ///
-    /// <para>The keys <paramref name="later"/> holds (identified by <paramref name="identify"/>) are not part of the
-    /// chunks: each is asked on its own after every other key, while budget remains. A key that fails on its own is
-    /// added to <paramref name="later"/>, and a key a command answers is dropped from it.</para>
+    /// <para>Keys in <paramref name="later"/> (identified by <paramref name="identify"/>) are not chunked: each is asked
+    /// alone after every other key, while budget remains. A key that fails alone is added to it, and a key a command
+    /// answers is dropped from it.</para>
     /// </summary>
     internal static async Task<Outcome> RunAsync<TKey, TResult, TId>(
         IReadOnlyList<TKey> keys,

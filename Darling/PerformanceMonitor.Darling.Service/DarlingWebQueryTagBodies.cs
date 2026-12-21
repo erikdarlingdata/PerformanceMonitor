@@ -13,9 +13,8 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The JSON body readers behind the query-tag web routes (#5986). Each takes an allow-list of keys and the JSON type of
-/// each, so a stray or mistyped field is a 400 naming it rather than a silently dropped one. The values are handed to the
-/// same MCP cores the tools use, which own every rule (names, colours, depth, keys, patterns); nothing is validated twice.
+/// The JSON body readers behind the query-tag web routes (#5986). Each takes an allow-list of keys and their JSON types, so a stray or
+/// mistyped field is a 400 naming it. The MCP cores own every other rule.
 /// </summary>
 internal sealed class QueryTagBodyReader
 {

@@ -22,21 +22,18 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <summary>
 /// The failure half of the PLAN_REGRESSION fact (#6267): a query whose Aborted (timeout) or Exception (error) runs rose.
 /// The cost read counts Regular runs only, so a plan that regresses into timeouts or errors was invisible to it, and its
-/// successful runs can even look cheaper because the slow runs that hit the timeout drop out (Erik, 2026-10-21: "not
-/// counting failures and not showing timeout metrics misses very important query characteristics and i would call it
-/// downright misleading").
+/// successful runs can look cheaper because the slow runs that hit the timeout drop out.
 ///
-/// <para>Same rule as #6260's regressions read, with the same constants
-/// (<see cref="PlanRegressionFailureRule.MinRecentRuns"/>, <see cref="PlanRegressionFailureRule.RateMultiple"/>,
-/// <see cref="PlanRegressionFailureRule.HighMultiple"/>): a group rises when its per-hour rate in the recent window
-/// is at least the multiple of the baseline's (or any at all where the baseline had none) with at least the minimum number of
-/// runs in the recent window. The recent window is the last <see cref="PlanRegressionFailureRule.RecentHours"/> hours of the
-/// pass, the baseline the rest of the 14-day window.</para>
+/// <para>Same rule and constants as #6260's regressions read (<see cref="PlanRegressionFailureRule.MinRecentRuns"/>,
+/// <see cref="PlanRegressionFailureRule.RateMultiple"/>, <see cref="PlanRegressionFailureRule.HighMultiple"/>): a group rises when
+/// its per-hour rate in the recent window is at least the multiple of the baseline's (or any at all where the baseline had none)
+/// with at least the minimum runs in the recent window. The recent window is the last
+/// <see cref="PlanRegressionFailureRule.RecentHours"/> hours, the baseline the rest of the 14-day window.</para>
 ///
 /// <para><b>Data.</b> The daily totals and <c>query_store_interval_latest</c> hold Regular intervals only, so the read goes to
 /// <c>query_store_interval_wide</c> with <see cref="QueryStoreRegressionBaseline.NonRegularPredicate"/>, the predicate of the
-/// partial background index (<see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName"/>), so the planner can
-/// read only those rows. Where the wide table's gate says raw, the read dedupes the raw rows itself.</para>
+/// partial background index (<see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExecIndexName"/>). Where the wide table's
+/// gate says raw, the read dedupes the raw rows itself.</para>
 /// </summary>
 public sealed partial class PgFactCollector
 {
@@ -117,8 +114,8 @@ public sealed partial class PgFactCollector
 
     /// <summary>
     /// <see cref="PlanRegressionFailureWideSql"/> for a pass anchored at an instant: $6 is the window's end. The table holds one
-    /// snapshot of each interval, the newest, so a row stored after the window's end is read as raw's newest snapshot of that interval at or
-    /// before the end (#11347, <see cref="QueryStoreAsOfSplit"/>), and the rows stored at or before it stand as they are.
+    /// snapshot of each interval, the newest, so a row stored after the end is read as raw's newest snapshot of that interval at or
+    /// before the end (#11347, <see cref="QueryStoreAsOfSplit"/>).
     /// </summary>
     internal static readonly string PlanRegressionFailureWideAsOfSql = "WITH "
         + QueryStoreAsOfSplit.LateCte("query_store_stats", "query_store_interval_wide", s_failureLateColumns, true,

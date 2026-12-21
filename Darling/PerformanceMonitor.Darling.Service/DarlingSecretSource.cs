@@ -15,18 +15,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Cross-platform secret indirection (#1804): every plaintext secret slot in darling.json — a monitored
-/// server's <c>password</c>, <c>smtp.password</c>, the mcp/web <c>network.token</c> — also accepts a
-/// REFERENCE instead of a literal: <c>env:NAME</c> reads the named environment variable, and
-/// <c>file:/path</c> reads the file's contents (trimmed — compose <c>secrets:</c> mounts and 0600
-/// credential files both end with a newline). A reference is not a secret ON DISK IN THE CONFIG, which is
-/// the whole point: it does not trip the plaintext warnings, and it is the supported shape on Linux where
-/// DPAPI (<see cref="DarlingSecrets"/>) does not exist. On Windows the DPAPI fields stay preferred and
-/// byte-for-byte unchanged — this is an addition beside them, useful to BYO-store shops on any OS.
+/// Cross-platform secret indirection (#1804): a plaintext secret slot in darling.json (a server's <c>password</c>,
+/// <c>smtp.password</c>, the mcp/web <c>network.token</c>) also accepts <c>env:NAME</c> or <c>file:/path</c>. File contents are
+/// trimmed (compose <c>secrets:</c> mounts end with a newline). A reference does not trip the plaintext warnings and works on
+/// Linux, where DPAPI (<see cref="DarlingSecrets"/>) does not exist.
 ///
-/// <para>A literal password that genuinely starts with <c>env:</c> or <c>file:</c> cannot be expressed
-/// inline — put it in a file and reference it. The prefixes are matched case-sensitively and only at the
-/// start, so nothing else changes meaning.</para>
+/// <para>A literal password that starts with <c>env:</c> or <c>file:</c> cannot be written inline: put it in a file.
+/// Prefixes match case-sensitively at the start only.</para>
 /// </summary>
 public static class DarlingSecretSource
 {
@@ -51,9 +46,8 @@ public static class DarlingSecretSource
     }
 
     /// <summary>
-    /// Warns once per path when a <c>file:</c> target can be read by ordinary local users: the file holds the secret
-    /// in the clear, so read access is the secret. Windows only: the ACL check is, and in a container the container
-    /// boundary is the control.
+    /// Warns once per path when a <c>file:</c> target is readable by ordinary local users, since read access is the secret.
+    /// Windows only: in a container the container boundary is the control.
     /// </summary>
     private static void WarnWhenReadableByOrdinaryUsers(string path, string settingName)
     {
@@ -89,19 +83,16 @@ public static class DarlingSecretSource
     internal const string RequestReferenceRefusalText = ServerConnectionRule.ReferenceRefusedText;
 
     /// <summary>
-    /// The one question a request path asks of a password it was handed (web add, web edit, MCP add_servers, MCP
-    /// edit_server, the test_connect command): null when the text is a password to use as typed, otherwise
-    /// <see cref="RequestReferenceRefusalText"/>. It is <see cref="IsReference"/> and nothing else, so what is refused is
-    /// exactly what <see cref="Resolve"/> would have dereferenced: same prefixes, same case rule, same start-of-text
-    /// rule, no more and no less. A password that only contains <c>env:</c> after its first character is a password.
+    /// The one check a request path (web add/edit, MCP add_servers/edit_server, test_connect) makes on a password: null when it is
+    /// used as typed, otherwise <see cref="RequestReferenceRefusalText"/>. It is <see cref="IsReference"/> and nothing more, so it
+    /// refuses exactly what <see cref="Resolve"/> would dereference.
     /// </summary>
     internal static string? RequestReferenceRefusal(string? value)
         => IsReference(value) ? RequestReferenceRefusalText : null;
 
     /// <summary>
-    /// Resolves a secret slot's value: a reference is dereferenced (a missing/empty target is a
-    /// configuration error naming BOTH the setting and the target, never a silent empty secret); a
-    /// literal passes through untouched.
+    /// Resolves a secret slot's value: a reference is dereferenced (a missing or empty target is a configuration error naming both
+    /// the setting and the target), a literal passes through.
     /// </summary>
     public static string Resolve(string value, string settingName)
     {
@@ -166,16 +157,13 @@ public static class DarlingSecretSource
     }
 
     /// <summary>
-    /// The refusal for a <c>file:</c> secret that could not be read (#1804, #9793). On Windows it is the setting, the path
-    /// and the exception's own text. On Unix (the platform comes from <see cref="ComposeCredentialDirectoryGuard.UnixModes"/>,
-    /// which a test stands in) a missing file says it is not there and, for a compose secret, that <c>docker compose up -d</c>
-    /// mounts it after the compose file is edited and <c>docker compose restart</c> does not. A file that is there but
-    /// denied names the account the service runs as (id and name) and the file's owner and mode where a stat can read them,
-    /// never the file's content or length. When the service is not root (#8141: the image runs as 1654, and a 3.12 compose
-    /// install wrote <c>secrets/*</c> as 0600 files of the host user) it also adds what to do: for a compose secret, the two
-    /// upgrade lines from the Container user section of docs/darling/security.md and the restart; elsewhere, the path and
-    /// the user that needs to read it. This read happens while the config loads, before the credentials-directory refusal
-    /// can run, so it has to say both lines.
+    /// The refusal for a <c>file:</c> secret that could not be read (#1804, #9793). On Windows: the setting, path and the
+    /// exception's text. On Unix (the platform comes from <see cref="ComposeCredentialDirectoryGuard.UnixModes"/>) a missing file
+    /// says so, and for a compose secret that <c>docker compose up -d</c> mounts it after the compose file is edited and
+    /// <c>docker compose restart</c> does not. A denied file names the service account and the file's owner and mode, never its
+    /// content or length. A non-root service (#8141: the image runs as 1654) also gets the fix: for a compose secret the two upgrade
+    /// lines from docs/darling/security.md, else the path and the user that needs to read it. It runs while the config loads, before
+    /// the credentials-directory refusal, so it has to say both.
     /// </summary>
     internal static string CouldNotRead(string settingName, string path, Exception ex)
     {
@@ -271,12 +259,10 @@ public static class DarlingSecretSource
     }
 
     /// <summary>
-    /// The log line for a network token that could not be resolved (#9793). <c>ResolveToken</c> reads <c>encryptedToken</c>
-    /// whenever it is set, on any OS, and the token reference only when it is not, so which setting was read picks the line.
-    /// An <c>encryptedToken</c> is a DPAPI blob that may have been made on another machine or account, so its line says to make
-    /// a new one here, or to use a token reference on another OS. A token reference (<c>file:</c>, <c>env:</c> or a literal) is
-    /// no blob, so its line names what failed and why (the exception's text names the file, the account and the owner and
-    /// mode, or the missing variable) and stops, with the consequence the caller states.
+    /// The log line for a network token that could not be resolved (#9793). <c>ResolveToken</c> reads <c>encryptedToken</c> whenever
+    /// it is set and the token reference only when it is not, so the setting read picks the line. An <c>encryptedToken</c> is a DPAPI
+    /// blob that may come from another machine, so its line says to make a new one here. A token reference is no blob, so its line
+    /// names what failed and why, then the caller's consequence.
     /// </summary>
     /// <param name="tokenName">The token as the log names it, such as "MCP network token" or "Web dashboard token".</param>
     /// <param name="section">The config section, <c>mcp.network</c> or <c>web.network</c>.</param>

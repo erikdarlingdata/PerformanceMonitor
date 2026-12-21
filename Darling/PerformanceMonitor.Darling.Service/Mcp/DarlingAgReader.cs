@@ -110,7 +110,11 @@ internal static class DarlingAgReader
             displayNameOf = id => names.TryGetValue(id, out var name) ? name : null;
         }
 
-        return Build(replicas, databases, effectiveNow, limit, responseByteBudget, displayNameOf);
+        /* #12342: the distributed AG links, additive. The ordinary reads above never see these rows, and a store with no DAG answers an empty section. */
+        var dags = await DarlingDagReader.ReadAsync(
+            postgres, serverIdFilter, effectiveNow, responseByteBudget is null ? null : DarlingDagReader.SectionByteBudget, cancellationToken);
+
+        return Build(replicas, databases, effectiveNow, limit, responseByteBudget, displayNameOf, dags);
     }
 
     /// <summary>The registered servers' display names by server id, for naming a stored primary (#6159). A server with no display name is absent.</summary>
@@ -156,7 +160,8 @@ internal static class DarlingAgReader
         DateTime nowUtc,
         int? limit = null,
         int? responseByteBudget = McpResponseBudget.DefaultBytes,
-        Func<int, string?>? displayNameOf = null)
+        Func<int, string?>? displayNameOf = null,
+        DagSection? distributedAgs = null)
     {
         /* Group key is (server_id, ag_name) — one card per reporting server's view of an AG. A NULL ag_name is
            possible under quorum loss (the catalog views fall back to cached metadata); it groups under an empty
@@ -306,7 +311,7 @@ internal static class DarlingAgReader
            bytes plus its separating comma. With no byte budget (the web page) nothing is measured. */
         var envelopeBytes = responseByteBudget is null
             ? 0
-            : SerializedByteCount(BuildResult(nowUtc, groups, Array.Empty<AvailabilityGroupView>(), 0, false, null));
+            : SerializedByteCount(BuildResult(nowUtc, groups, Array.Empty<AvailabilityGroupView>(), 0, false, null, distributedAgs));
 
         var chosen = new List<int>();
         var runningBytes = envelopeBytes;
@@ -368,7 +373,7 @@ internal static class DarlingAgReader
                 : $"TRUNCATED: {totalGroupCount} groups were in scope; only the top {returnedCount} ({order}) are returned.{missingSentence} Scope by server_name, or raise limit, {scope}.";
         }
 
-        var result = BuildResult(nowUtc, groups, Page(), totalGroupCount, groupsTruncated, BuildNote(chosen.Count));
+        var result = BuildResult(nowUtc, groups, Page(), totalGroupCount, groupsTruncated, BuildNote(chosen.Count), distributedAgs);
 
         /* The fill loop measures each group against an envelope with NO note, but the note (which names byte
            counts) is only known after the fill, so it can push the final result over budget. Re-measure the
@@ -379,7 +384,7 @@ internal static class DarlingAgReader
             chosen.RemoveAt(chosen.Count - 1);
             groupsTruncated = true;
             budgetCut = true;
-            result = BuildResult(nowUtc, groups, Page(), totalGroupCount, groupsTruncated, BuildNote(chosen.Count));
+            result = BuildResult(nowUtc, groups, Page(), totalGroupCount, groupsTruncated, BuildNote(chosen.Count), distributedAgs);
         }
 
         return result;
@@ -418,7 +423,8 @@ internal static class DarlingAgReader
         IReadOnlyList<AvailabilityGroupView> pagedGroups,
         int totalGroupCount,
         bool groupsTruncated,
-        string? groupsTruncatedNote) =>
+        string? groupsTruncatedNote,
+        DagSection? distributedAgs = null) =>
         new()
         {
             /* Naive UTC, like every other instant the API emits — the browser appends the zone itself (R5). */
@@ -441,6 +447,9 @@ internal static class DarlingAgReader
             GroupsTotal = totalGroupCount,
             GroupsTruncated = groupsTruncated,
             GroupsTruncatedNote = groupsTruncatedNote,
+            DistributedAgs = distributedAgs?.Views ?? Array.Empty<DistributedAgView>(),
+            DistributedAgsTotal = distributedAgs?.Total ?? 0,
+            DistributedAgsTruncated = distributedAgs?.Truncated ?? false,
         };
 
     /// <summary>UTF-8 byte count of <paramref name="value"/> serialized with the shared <see cref="JsonOptions"/>
@@ -853,6 +862,16 @@ public sealed class AgHealthResult
     /// <c>findings_truncated_note</c>, spelling out the cut and the fix instead of leaving a caller to infer one
     /// from the bare flag.</summary>
     [JsonPropertyName("groups_truncated_note")] public string? GroupsTruncatedNote { get; init; }
+
+    /// <summary>#12342: the distributed availability groups, one view per (reporting server, DAG), worst first. Empty when no server in scope has a DAG. Additive: the
+    /// ordinary groups above never list a distributed AG.</summary>
+    [JsonPropertyName("distributed_ags")] public IReadOnlyList<DistributedAgView> DistributedAgs { get; init; } = Array.Empty<DistributedAgView>();
+
+    /// <summary>How many DAG views the scope held before the byte budget cut any.</summary>
+    [JsonPropertyName("distributed_ags_total")] public int DistributedAgsTotal { get; init; }
+
+    /// <summary>True when the byte budget left DAG views out of <see cref="DistributedAgs"/>. Scope by <c>server_name</c> to read the rest.</summary>
+    [JsonPropertyName("distributed_ags_truncated")] public bool DistributedAgsTruncated { get; init; }
 }
 
 /// <summary>The <c>/api/ag/count</c> body (#4189) — the one field <see cref="AgHealthResult.AvailabilityGroupCount"/>

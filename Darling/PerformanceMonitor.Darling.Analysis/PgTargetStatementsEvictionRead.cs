@@ -20,12 +20,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #4677: the last <see cref="EvictionFinding.WindowHours"/> hourly windows ending at the analysis window's end,
-    /// as the <c>pg_statement_stats</c> collection runs recorded them. Row <c>h</c> is the window
-    /// <c>($2 - (h+1) hours, $2 - h hours]</c>; a window with no run carrying <c>statements_dealloc=</c> is absent or
-    /// has <c>known = false</c>. <c>evicted</c> is any run with a count above zero; <c>epoch_changed</c> is any run
-    /// carrying a statements-epoch change of one or more. The labels come from <see cref="ServerEpoch"/> by
-    /// concatenation. <c>$1</c> server_id, <c>$2</c> window end (naive UTC).
+    /// #4677: the last <see cref="EvictionFinding.WindowHours"/> hourly windows ending at the window's end, as the
+    /// <c>pg_statement_stats</c> collection runs recorded them. Row <c>h</c> is <c>($2 - (h+1) hours, $2 - h hours]</c>. A window
+    /// with no run carrying <c>statements_dealloc=</c> is absent or <c>known = false</c>. <c>evicted</c> is any run with a count
+    /// above zero, <c>epoch_changed</c> any run with a statements-epoch change of one or more. Labels come from
+    /// <see cref="ServerEpoch"/> by concatenation. <c>$1</c> server_id, <c>$2</c> window end (naive UTC).
     /// </summary>
     public const string StatementsEvictionSql =
         "SELECT floor(extract(epoch FROM ($2::timestamp - collection_time)) / 3600)::int AS h,\n"
@@ -40,11 +39,10 @@ public sealed partial class PgTargetFactCollector
         + "GROUP BY 1";
 
     /// <summary>
-    /// #4677: <c>pg_stat_statements.max</c> out of the newest <c>pg_server_config</c> snapshot at or before the window's
-    /// end, server-wide row only (the per-database and per-role overrides repeat a setting's name under another scope).
-    /// Bounded like the other reads of the table (#3928): the snapshot's <c>MAX(collection_time)</c> and the row scan both
-    /// take the lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it. <c>$1</c> server_id, <c>$2</c> window end
-    /// (naive UTC), <c>$3</c> lower bound.
+    /// #4677: <c>pg_stat_statements.max</c> from the newest <c>pg_server_config</c> snapshot at or before the window end,
+    /// server-wide row only (per-database and per-role overrides repeat the name under another scope). Bounded as the other reads
+    /// of the table are (#3928) by <see cref="ConfigSnapshotLowerBounds"/>. <c>$1</c> server_id, <c>$2</c> window end (naive UTC),
+    /// <c>$3</c> lower bound.
     /// </summary>
     public const string StatementsMaxEntriesSql = @"
 SELECT c.setting
@@ -63,9 +61,8 @@ AND   c.role_name IS NULL";
 
     /// <summary>
     /// #4677: <c>CONFIG_PG_STAT_STATEMENTS_EVICTION</c>. Reads the six hourly windows, hands them to
-    /// <see cref="EvictionFinding.Decide"/> and, when it fires, emits one fact whose value is the evicting-hour
-    /// count and whose <c>max_entries</c> metadata is the recorded <c>pg_stat_statements.max</c>. A window with no
-    /// measure is unknown and never counts as zero.
+    /// <see cref="EvictionFinding.Decide"/> and emits one fact when it fires: the evicting-hour count as value and the recorded
+    /// <c>pg_stat_statements.max</c> as <c>max_entries</c>. A window with no measure is unknown, never zero.
     /// </summary>
     private async Task ReadStatementsEvictionFactAsync(AnalysisContext context, List<Fact> facts)
     {

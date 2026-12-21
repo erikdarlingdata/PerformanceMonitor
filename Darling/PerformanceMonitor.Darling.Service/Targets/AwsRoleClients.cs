@@ -15,19 +15,14 @@ using Amazon.RDS;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Builds the AWS clients the RDS readers use, for a server that has its own AWS role or none (#5452).
-///
-/// <para><b>A server with no role</b> gets the SDK's default credential chain, exactly as before the roles existed.
-/// <b>A server with a role</b> gets a client bound to the credentials <see cref="AwsRoleCredentialCache.For"/> hands back,
-/// and <c>For</c> checks the allow list and the partition before it returns, so a refused role throws
-/// <see cref="AwsRoleAssumeException"/> before any client is built or any AWS call is made.</para>
-///
-/// <para><b>A role is never read with the process credentials.</b> The public constructors still take a plain
-/// <c>Func&lt;string, IAmazonRDS&gt;</c> (and the PI twin), a shape that cannot say which role to read under. Such a factory
-/// is adapted so that it serves a server with no role as it always did and refuses a server that has one, with an
-/// <see cref="InvalidOperationException"/>: a caller that hands in its own factory and then names a role has asked for
-/// something the factory cannot do, and answering it with the host's own credentials would read the wrong account. The
-/// default factories with no cache refuse a role the same way.</para>
+/// Builds the AWS clients the RDS readers use, for a server with its own AWS role or none (#5452).
+/// <para>A server with no role gets the SDK's default credential chain. A server with a role gets a client bound to the credentials
+/// <see cref="AwsRoleCredentialCache.For"/> hands back, and <c>For</c> checks the allow list and the partition first, so a refused role
+/// throws <see cref="AwsRoleAssumeException"/> before any client is built or AWS call made.</para>
+/// <para>A role is never read with the process credentials. The public constructors still take a plain <c>Func&lt;string, IAmazonRDS&gt;</c>
+/// (and the PI twin), which cannot say which role. Such a factory serves a server with no role and refuses one with a role
+/// (<see cref="InvalidOperationException"/>), because the host's own credentials would read the wrong account. The default factories with
+/// no cache refuse a role the same way.</para>
 /// </summary>
 internal static class AwsRoleClients
 {

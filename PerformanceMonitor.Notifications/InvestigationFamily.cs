@@ -101,6 +101,9 @@ public static class InvestigationFamily
         ["AG Replica Disconnected"] = Availability,
         ["AG Sync Fell Behind"] = Availability,
         ["AG Database Suspended"] = Availability,
+        ["Distributed AG Link Disconnected"] = Availability,
+        ["Distributed AG Link Not Healthy"] = Availability,
+        ["Distributed AG Lag"] = Availability,
         ["PostgreSQL Wraparound Risk"] = Availability,
         /* Not in the draft: a slot that holds WAL is a replication health problem before it is a disk one. */
         ["PostgreSQL Replication Slot Retention"] = Availability,

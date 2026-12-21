@@ -114,11 +114,11 @@ public class DuckDbSchemaEquivalenceTests : IDisposable
             .Select(c => c.TargetTable).OrderBy(t => t, StringComparer.Ordinal);
         var goldenTables = GoldenCollectorSchema.Tables.Keys.OrderBy(t => t, StringComparer.Ordinal);
 
-        /* The frozen oracle must describe exactly those tables — no more, no fewer. 41 stays a literal here
+        /* The frozen oracle must describe exactly those tables — no more, no fewer. 45 stays a literal here
            BECAUSE it is the frozen historical shape: if a SQL Server collector is added, this is supposed to
            fail until the oracle is extended by hand. That is the whole point of an oracle. */
         Assert.Equal(catalogTables, goldenTables);
-        Assert.Equal(43, GoldenCollectorSchema.Tables.Count);
+        Assert.Equal(45, GoldenCollectorSchema.Tables.Count);
 
         /* Only server_config and database_config lack an index (matches DuckDbSchemaGenerator.CreateIndex). */
         var goldenIndexless = DuckDbSchemaGenerator.StoredCollectors

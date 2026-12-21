@@ -127,10 +127,12 @@ public static class SyncStandbyFinding
     }
 
     /// <summary>
-    /// The verdict from the setting's stored text (<c>null</c> when no snapshot holds it) and the number of connected standbys whose <c>sync_state</c> is <c>sync</c> or
-    /// <c>quorum</c> in the newest sample (<c>null</c> when no sample is stored). Order matters: a setting that is off needs no sample, and a missing sample is never read as zero.
-    /// <paramref name="redactedRows"/> of the sample's <paramref name="sampleRows"/> have a NULL <c>sync_state</c> (a login without <c>pg_read_all_stats</c>): a sample of only those says
-    /// nothing, and in a mixed sample they count as possibly in sync, so the verdict fires only when even they cannot make up the requirement.
+    /// The verdict from the setting's stored text (<c>null</c> when no snapshot holds it) and the connected standbys whose
+    /// <c>sync_state</c> is <c>sync</c> or <c>quorum</c> in the newest sample (<c>null</c> when no sample is stored). A setting that
+    /// is off needs no sample, and a missing sample is never read as zero. <paramref name="redactedRows"/> of
+    /// <paramref name="sampleRows"/> have a NULL <c>sync_state</c> (a login without <c>pg_read_all_stats</c>): a sample of only
+    /// those says nothing, and in a mixed sample they count as possibly in sync, so the verdict fires only when even they cannot
+    /// make up the requirement.
     /// </summary>
     public static Verdict Decide(string? settingText, int? connectedSyncOrQuorum, int redactedRows = 0, int sampleRows = 0)
     {
@@ -189,17 +191,19 @@ public sealed partial class PgTargetFactCollector
     private static readonly TimeSpan s_syncSampleMaxAge = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// #12188: the runner stamps a sample's rows with the run's START and <c>collection_log</c> with the run's END (<c>DarlingObservability</c> writes <c>UtcNow</c> after the work),
-    /// so a run's log row is always later than its own rows. A sample is the run's own when the log row is no more than the run's logged duration plus this slack after it. CHOSEN, not
-    /// measured: the slack covers the clock reads either side of the logged work, and stays under the collector's shortest cadence so the previous run's sample is never taken for this one's.
+    /// #12188: the runner stamps a sample's rows with the run's start and <c>collection_log</c> with its end
+    /// (<c>DarlingObservability</c> writes <c>UtcNow</c> after the work), so a run's log row is later than its own rows. A sample
+    /// is the run's own when the log row is within the logged duration plus this slack. CHOSEN, not measured: it covers the clock
+    /// reads around the logged work and stays under the collector's shortest cadence.
     /// </summary>
     private static readonly TimeSpan s_syncRunSampleSlack = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// #12188: <c>PG_SYNC_STANDBY_MISSING</c>. Compares <c>synchronous_standby_names</c> of the newest config snapshot with the standbys the newest <c>pg_replication_stats</c>
-    /// sample shows as sync or quorum. A sample with no rows is not stored, so a primary whose last standby left has no newer row: a later successful run of the collector in
-    /// <c>collection_log</c> is then the witness that nobody is connected. With neither a sample nor a run in the last 15 minutes the connected count is not known, which the
-    /// verdict reports as <see cref="SyncStandbyFinding.Status.SampleNotStored"/>, never as clear. Only a firing verdict becomes a fact.
+    /// #12188: <c>PG_SYNC_STANDBY_MISSING</c>. Compares <c>synchronous_standby_names</c> of the newest config snapshot with the
+    /// standbys the newest <c>pg_replication_stats</c> sample shows as sync or quorum. An empty sample is not stored, so a later
+    /// successful <c>collection_log</c> run is the witness that nobody is connected. With neither a sample nor a run in the last
+    /// 15 minutes the verdict is <see cref="SyncStandbyFinding.Status.SampleNotStored"/>, never clear. Only a firing verdict
+    /// becomes a fact.
     /// </summary>
     private async Task ReadSyncStandbyFactAsync(AnalysisContext context, List<Fact> facts)
     {

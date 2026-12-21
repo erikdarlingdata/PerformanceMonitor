@@ -16,13 +16,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The drawn deadlock graph for the Darling web (#5246): the shared <see cref="DeadlockGraphParser"/> and
-/// <see cref="DeadlockGraphLayout"/> turn one deadlock's XML into process cards with positions and waits-for
-/// edges, and this adds that shape to each <c>get_deadlock_detail</c> row as <c>graph</c>. The browser draws the
-/// SVG from it and never parses the XML.
-///
-/// <para>This lives outside <c>Mcp/</c> on purpose. It is added only by the web dispatch row, so the MCP tool's
-/// payload, its response budget, its tools/list entry and its Lite parity do not change.</para>
+/// The drawn deadlock graph for the Darling web (#5246): <see cref="DeadlockGraphParser"/> and <see cref="DeadlockGraphLayout"/>
+/// turn one deadlock's XML into process cards and waits-for edges, added to each <c>get_deadlock_detail</c> row as <c>graph</c>.
+/// The browser never parses the XML.
+/// <para>Outside <c>Mcp/</c> so the MCP tool's payload, budget, tools/list entry and Lite parity do not change.</para>
 /// </summary>
 public static class DarlingWebDeadlockGraph
 {

@@ -19,22 +19,19 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// Who stops the managed PostgreSQL after the service process that started it died without a stop (#12009).
 ///
-/// <para>The service stops the postmaster at shutdown only when it started it. When the service process is killed or
-/// crashes the postmaster keeps running, the next start finds it and used to adopt it for good: no later stop ended it,
-/// so an upgrade could not replace the folder and an uninstall could not remove the store. Now a start records the
-/// postmaster it made, and a later start that finds that same postmaster still running, with the process that started it
-/// gone, owns its stop.</para>
+/// <para>The service stops the postmaster at shutdown only when it started it. After a kill or crash the postmaster keeps
+/// running, and an adopting start would leave it unstoppable, so an upgrade could not replace the folder and an uninstall
+/// could not remove the store. A start now records the postmaster it made, and a later start that finds that same postmaster
+/// running with its starter gone owns its stop.</para>
 ///
-/// <para>The record is a small file beside the data directory (with <c>pg.log</c> and the credential files), never inside
-/// it: the store upgrade and the folder checks read the data directory's contents. It holds two process identities, each a
-/// process id and the process's creation time, because Windows reuses process ids and an id alone can name an unrelated
-/// process. The OS creation time is used, not <c>postmaster.pid</c>'s own start line: that file is left behind stale by a
-/// crash, so it would still read the same for an unrelated postgres that was given the dead postmaster's id.</para>
+/// <para>The record is a small file beside the data directory (never inside it: the store upgrade and folder checks read
+/// its contents). It holds two process identities, each a process id and OS creation time, because Windows reuses ids. The
+/// creation time is used, not <c>postmaster.pid</c>'s start line, which a crash leaves stale and which would still match an
+/// unrelated postgres given the dead postmaster's id.</para>
 ///
-/// <para>The owner identity is what keeps a second service process (a console run beside the running service, say) from
-/// stopping a server whose starter is still alive: the postmaster is only taken over when the process that recorded it is
-/// gone. Any doubt (no record, an unreadable one, another postmaster, a starter that is still running or cannot be read)
-/// is the earlier behaviour: use the server, never stop it.</para>
+/// <para>The owner identity keeps a second service process (a console run beside the service) from stopping a server whose
+/// starter is alive. Any doubt (no or unreadable record, another postmaster, a starter still running or unreadable) means
+/// use the server and never stop it.</para>
 /// </summary>
 internal static class DarlingPostmasterOwnership
 {
@@ -98,11 +95,10 @@ internal static class DarlingPostmasterOwnership
     }
 
     /// <summary>
-    /// The decision, from the facts only. <paramref name="livePostmasterPid"/> is the process id on the data directory's
-    /// <c>postmaster.pid</c> when that process is a live postgres (null otherwise), <paramref name="livePostmaster"/> what the OS
-    /// says about that id now, and <paramref name="starterNow"/> what the OS says about the recorded starter's id now. A
-    /// starter whose creation time cannot be read counts as running: the case for taking a server over needs proof that its
-    /// starter is gone.
+    /// The decision, from the facts only. <paramref name="livePostmasterPid"/> is the id in the data directory's
+    /// <c>postmaster.pid</c> when that is a live postgres (null otherwise), <paramref name="livePostmaster"/> what the OS says
+    /// about it now, and <paramref name="starterNow"/> what the OS says about the recorded starter's id now. A starter whose
+    /// creation time cannot be read counts as running: taking a server over needs proof its starter is gone.
     /// </summary>
     internal static Verdict Decide(RecordRead record, int? livePostmasterPid, ProcessProbe livePostmaster, ProcessProbe starterNow)
     {
