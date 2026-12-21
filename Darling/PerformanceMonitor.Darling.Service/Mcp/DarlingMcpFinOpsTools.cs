@@ -19,9 +19,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The FinOps MCP surface (#4843): one grouped, per-server tool whose <c>view</c> parameter picks a closed
-/// set of read-only views. Each view's handler lives in its own partial file and contributes its own line to
-/// the served description, so adding a view adds one allow-list entry, one switch arm and one partial.
+/// The FinOps MCP surface (#4843): one per-server tool whose <c>view</c> parameter picks a closed set of read-only views. Each view's
+/// handler is its own partial file and contributes its line to the served description.
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpFinOpsTools
@@ -33,12 +32,8 @@ public sealed partial class DarlingMcpFinOpsTools
         UtilizationView,
         IndexAnalysisView,
         // FinOps web parity (#4843), set A ends.
-        // Each set belongs to one series of changes. Append to your own set only,
-        // so the two series never edit the same lines of this allow-list.
-        // Entries keep the allow-list's existing order and form.
-        // A view line is the view name plus one short clause, about 60 characters; field lists, units and cut points
-    // go in the view's guide constant.
-    // Set A and set B are separated on purpose: keep this gap.
+        // Two series of changes append here, each to its own set only, so they never edit the same lines.
+        // A view line is the view name plus one short clause, about 60 characters; field lists go in the view's guide constant.
         //
         //
         //
@@ -57,13 +52,9 @@ public sealed partial class DarlingMcpFinOpsTools
     internal const string SetAValid = UtilizationView + ", " + IndexAnalysisView + ", ";
     internal const string SetAGuides = " " + UtilizationViewGuide + " " + IndexAnalysisViewGuide;
     // FinOps web parity (#4843), set A ends.
-    // Each set belongs to one series of changes. Append to your own set only,
-    // so the two series never edit the same lines of these fragments.
-    // View lines and guide tails each start with a space; Valid entries in set A each end with ", ",
-    // and set B's entries are joined with ", " after the first.
-    // A view line is the view name plus one short clause, about 60 characters; field lists, units and cut points
-    // go in the view's guide constant.
-    // Set A and set B are separated on purpose: keep this gap.
+    // Two series append here, each to its own set only. View lines and guide tails each start with a space;
+    // Valid entries in set A each end with ", ", and set B's are joined with ", " after the first.
+    // A view line is the view name plus one short clause, about 60 characters; field lists go in the view's guide constant.
     //
     //
     //
@@ -90,12 +81,10 @@ public sealed partial class DarlingMcpFinOpsTools
     };
 
     /// <summary>
-    /// Notes the window <paramref name="normalizedView"/> reads on the <see cref="ReadScope"/>, for its slow-read row
-    /// (#5814): the <paramref name="hoursBack"/> hours ending now, after the check passed. Only a view that reads that window
-    /// notes it. index_analysis and database_sizes read the newest snapshot, so a noted window would record a span the read
-    /// never touched. storage_growth and utilization read a span their <c>hours_back</c> does not name (storage_growth 30 days at
-    /// the default, utilization a 7-day trend beside its 24 hours), so each notes the span it reads itself, in
-    /// <see cref="ReadStorageGrowthAsync"/> and <see cref="ReadUtilizationAsync"/>.
+    /// Notes the window <paramref name="normalizedView"/> reads on the <see cref="ReadScope"/> for its slow-read row (#5814): the
+    /// <paramref name="hoursBack"/> hours ending now. index_analysis and database_sizes read the newest snapshot, and storage_growth and
+    /// utilization read a span <c>hours_back</c> does not name, so they note their own (<see cref="ReadStorageGrowthAsync"/>,
+    /// <see cref="ReadUtilizationAsync"/>).
     /// </summary>
     internal static void NoteViewWindow(string normalizedView, int hoursBack)
     {
@@ -109,9 +98,9 @@ public sealed partial class DarlingMcpFinOpsTools
     }
 
     /// <summary>
-    /// The window-floor notice of a view that windows collected data over <paramref name="hoursBack"/> hours across several tables (#7010): the
-    /// LATEST of the tables' floors, because the view is only as complete as its least-covered table. One probe per relation, run one after the
-    /// other, scoped to the one server. A probe that fails costs the notice, never the rows (<see cref="DarlingMcpWindowNotice.ReadAsync"/>).
+    /// The window-floor notice of a view that windows collected data across several tables (#7010): the LATEST of the tables' floors,
+    /// because the view is only as complete as its least-covered table. A probe that fails costs the notice, never the rows
+    /// (<see cref="DarlingMcpWindowNotice.ReadAsync"/>).
     /// </summary>
     private static Task<McpWindowNotice> ViewWindowNoticeAsync(
         NpgsqlDataSource postgres, string serverName, int hoursBack, string[] tables, string label, bool emptyAnswer, CancellationToken ct)
@@ -181,12 +170,8 @@ public sealed partial class DarlingMcpFinOpsTools
                 case IndexAnalysisView:
                     return await ReadIndexAnalysisAsync(postgres, resolved, hours_back, limit, database_name, full_text, cancellationToken, logger);
                 // FinOps web parity (#4843), set A ends.
-                // Each set belongs to one series of changes. Append to your own set only,
-                // so the two series never edit the same lines of this switch.
-                // Entries keep the switch's existing order and form.
-                // A view line is the view name plus one short clause, about 60 characters; field lists, units and cut points
-    // go in the view's guide constant.
-    // Set A and set B are separated on purpose: keep this gap.
+                // Two series append here, each to its own set only, so they never edit the same lines.
+                // A view line is the view name plus one short clause, about 60 characters; field lists go in the view's guide constant.
                 //
                 //
                 //

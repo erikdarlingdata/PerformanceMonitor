@@ -27,13 +27,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The saved PerfCast projections and the marks of resolved (#10531). <c>get_saved_perfcast_projections</c> lists a server's saved projections
-/// with its marks, or one projection in full. <c>mark_perfcast_problem_resolved</c> marks a problem resolved, only for a kind in
-/// <see cref="PerfCastProblemKinds"/>, <c>dismiss_perfcast_problem</c> dismisses one that came back and <c>remove_perfcast_problem_mark</c>
-/// removes one. The writes run <see cref="PerfCastSavedProjectionStore"/>, are served only with <c>mcp.allowWrites</c>, record
-/// who made the call from the caller's token identity (<see cref="DarlingMcpServerActionTools.ActorOf"/>), never from an argument, and are on
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: a mark hides a problem's highlight, so an agent working an alert never sets one.
-/// A mark never changes what a projection holds or computes.
+/// The saved PerfCast projections and the marks of resolved (#10531). <c>get_saved_perfcast_projections</c> lists a server's
+/// saved projections with its marks, or one in full. <c>mark_perfcast_problem_resolved</c> marks a problem resolved (a kind in
+/// <see cref="PerfCastProblemKinds"/>), <c>dismiss_perfcast_problem</c> dismisses one that came back and
+/// <c>remove_perfcast_problem_mark</c> removes one. The writes run <see cref="PerfCastSavedProjectionStore"/>, are served only
+/// with <c>mcp.allowWrites</c>, take the actor from the token (<see cref="DarlingMcpServerActionTools.ActorOf"/>), and are on
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>. A mark never changes what a projection holds or computes.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPerfCastSavedTools
@@ -74,9 +73,9 @@ public sealed class DarlingMcpPerfCastSavedTools
         GetSavedPerfCastProjectionsAsync(postgres, server_name, projection_id, () => now, cancellationToken, offset, responseByteBudget, toleranceCpuPoints);
 
     /// <summary>The read behind get_saved_perfcast_projections. checks_missed and each check's missed are judged at
-    /// <paramref name="toleranceCpuPoints"/>, the tolerance in force now, from each check's stored actual and its saved band (#10531).</summary>
-    /// <param name="clock">The time the marks are judged at, read after the marks read (#10690): a check the rule pass commits while the call
-    /// runs is never later than the time it is judged at, so a confirmed mark never reads as null.</param>
+    /// <paramref name="toleranceCpuPoints"/>, the tolerance in force now (#10531).</summary>
+    /// <param name="clock">The time the marks are judged at, read after the marks read (#10690), so a check the rule pass commits
+    /// during the call is never later than it and a confirmed mark never reads as null.</param>
     /// <param name="beforeMarksRead">Runs before the marks read, so a test can commit a check there. Null in the tool.</param>
     internal static async Task<string> GetSavedPerfCastProjectionsAsync(
         NpgsqlDataSource postgres, string server_name, long? projection_id, Func<DateTime> clock, CancellationToken cancellationToken,

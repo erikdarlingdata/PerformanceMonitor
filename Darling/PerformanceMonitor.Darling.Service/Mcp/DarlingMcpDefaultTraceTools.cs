@@ -24,20 +24,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Default Trace MCP tool — <c>get_default_trace_events</c>, the same name the Dashboard's
-/// <c>McpSystemEventTools</c> exposes — served over Darling's Postgres store (a STORED read, no live
-/// monitored-server hit). Where the Dashboard reads its server-side <c>collect.default_trace_events</c>
-/// table, this reads Darling's collected copy (<see cref="DarlingDefaultTraceReader"/>) and returns the
-/// SIGNIFICANT set, gating each row through the shared <see cref="DefaultTraceEventSignificance"/> — the
-/// exact same significant-set gate the viewer's System Events surface uses, so the tool and the viewer
-/// agree. Each row is tagged with its <see cref="DefaultTraceEventCategory"/>.
+/// <c>get_default_trace_events</c>, a STORED read of Darling's collected default trace (<see cref="DarlingDefaultTraceReader"/>), gated through the
+/// shared <see cref="DefaultTraceEventSignificance"/> like the viewer's System Events surface. Each row is tagged with its
+/// <see cref="DefaultTraceEventCategory"/>.
 ///
-/// <para>The collector already curates the event set server-side (auto-grow/shrink only when a stall &gt; 1 s, except
-/// tempdb auto-grows of any duration, kept since #10358 and capped at 50 sub-second rows per cycle, #10366; tempdb /
-/// <c>_WA_</c> auto-stats DDL excluded), so the one filter this layer adds is the ErrorLog severity
-/// floor. <b>Config-change events are intentionally NOT here</b> — Darling tracks that slice via the config
-/// snapshot diffs, so use <c>get_server_config_changes</c> / <c>get_database_config_changes</c> /
-/// <c>get_trace_flag_changes</c> for configuration changes.</para>
+/// <para>The collector already curates the event set (#10358, #10366), so this layer adds only the ErrorLog severity floor.
+/// Config-change events are not here: <c>get_server_config_changes</c>, <c>get_database_config_changes</c> and
+/// <c>get_trace_flag_changes</c> cover them.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpDefaultTraceTools
@@ -56,12 +49,9 @@ public sealed class DarlingMcpDefaultTraceTools
         GetDefaultTraceEventsCore(postgres, server_name, hours_back, limit, DatabaseFilter.One(database_name), as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// The same read over a SET of databases (#5245). The MCP tool passes <c>DatabaseFilter.One(database_name)</c> (blank is every
-    /// database) and the web route the repeated keys (#5244). The filter is applied in SQL, before the page limit, so the page and
-    /// <c>total_events</c> are the chosen databases' events. An empty answer under a filter says " for the database X" or " for the
-    /// chosen databases" (<see cref="DarlingMcpBlockingTools.ForChosenDatabases"/>, the sentence Lite's twin builds): it is no verdict
-    /// on a database the read did not look at, and the not_collected answer stays the server's own. Every answer shape echoes
-    /// <c>database_name</c> (the name for one database, "the chosen databases" for two or more, null for all). This overload, which
+    /// The same read over a SET of databases (#5245, #5244). The filter is applied in SQL before the page limit, so the page and
+    /// <c>total_events</c> are the chosen databases' events. An empty answer under a filter says it is for the database or chosen databases
+    /// (<see cref="DarlingMcpBlockingTools.ForChosenDatabases"/>), no verdict on a database not read. This overload, which
     /// the web route calls, keeps every event up to the limit: only the MCP tool holds its reply to the response budget (#11243).
     /// </summary>
     internal static Task<string> GetDefaultTraceEvents(

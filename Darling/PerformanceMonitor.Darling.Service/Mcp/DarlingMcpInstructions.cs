@@ -16,28 +16,18 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Server instructions sent to MCP clients during initialization. #3898 Phase 2 (D5): the per-tool "Tool
-/// Reference" tables and their prose are gone — a tool's own description in <c>tools/list</c> is the
-/// authoritative surface for what it does and what it takes, and the two were duplicated here only because
-/// nothing enforced that the copies stayed in sync (several didn't: #3696, #3821). What stays is what a
-/// single tool's own description cannot say by itself: cross-tool contracts (the five/six-word status
-/// vocabulary, the <c>as_of</c>/<c>hours_back</c> anchor rule), and one trap that spans a family (the
-/// PostgreSQL wait-instrument tiers). Per-tool notes, such as the Query Store capture modes, the partial-update
-/// rule and the Custom Views authoring order, live only in those tools' own descriptions (#5779). The one-line
-/// census (D5) still names every family so an agent knows the surface exists; it does
-/// not re-describe each tool. Issue references, anecdotes and dropped-content notes belong in the CHANGELOG,
-/// not here (D4) — see #3898 for the ones this rewrite carried off the wire.
+/// Server instructions sent to MCP clients during initialization. A tool's own description in <c>tools/list</c> is the
+/// authoritative surface (#3898, #3696, #3821). This text holds only what one description cannot say: cross-tool contracts
+/// (the status vocabulary, the <c>as_of</c>/<c>hours_back</c> anchor rule) and the PostgreSQL wait-instrument tiers.
+/// Per-tool notes live in those tools' descriptions (#5779).
 /// </summary>
 internal static class DarlingMcpInstructions
 {
     /// <summary>
-    /// The instructions with NO peer disclosure and the census of the whole catalog, as a server with every
-    /// switch on serves them. The host no longer sends this text as-is (#5789): it renders the census from the
-    /// tools it actually serves, through the three-argument <c>Build</c>. This stays as the reference rendering
-    /// the content and budget tests read. Composed from <see cref="Preamble"/> + <see cref="BodyHead"/> +
-    /// <see cref="CatalogCensus"/> + <see cref="BodyTail"/>; the preamble/body split exists only so the
-    /// fleet-coverage section can sit between them, high enough that an agent reads which store it is talking
-    /// to before it reads the tool census.
+    /// The instructions with no peer disclosure and the census of the whole catalog, as a server with every switch on serves
+    /// them. The host sends <c>Build</c> instead (#5789). This is the reference rendering the content and budget tests read:
+    /// <see cref="Preamble"/> + <see cref="BodyHead"/> + <see cref="CatalogCensus"/> + <see cref="BodyTail"/>. The preamble
+    /// is split off so the fleet-coverage section can sit before the census.
     /// </summary>
     public static string Text => TextOnce.Value;
 
@@ -54,13 +44,10 @@ internal static class DarlingMcpInstructions
     public static string Build(DarlingPeerDirectory.Snapshot peers) => Compose(peers, CatalogCensus);
 
     /// <summary>
-    /// #5789: the instructions THIS server sends. The census counts <paramref name="served"/> (the tools left
-    /// after the write switches, the same collection <c>tools/list</c> lists), and when that is fewer than
-    /// <paramref name="catalog"/> (every registered tool) it says which switch is off. The host calls this once,
-    /// right after <see cref="DarlingMcpWritePolicy.Apply"/> narrows the collection, so the two cannot disagree.
-    /// The paragraph that says which tools that change state are served follows the same set: the settings paragraph
-    /// (<see cref="DarlingMcpWritePolicy.InstructionsLine"/>), or the arm's own
-    /// (<see cref="DarlingMcpWritePolicy.InvestigationsArmInstructionsLine"/>) when <paramref name="served"/> is the investigations arm.
+    /// #5789: the instructions THIS server sends. The census counts <paramref name="served"/> (the same collection
+    /// <c>tools/list</c> lists) and, when that is fewer than <paramref name="catalog"/>, says which switch is off. The paragraph
+    /// on served state-changing tools is <see cref="DarlingMcpWritePolicy.InstructionsLine"/>, or
+    /// <see cref="DarlingMcpWritePolicy.InvestigationsArmInstructionsLine"/> for the investigations arm.
     /// <paramref name="agentMuteRules"/> is the served <c>mcp.allowAgentMuteRules</c>.
     /// </summary>
     internal static string Build(
@@ -68,10 +55,9 @@ internal static class DarlingMcpInstructions
         => Compose(peers, ToolCensus(catalog, served, null, agentMuteRules), served.Contains(MuteTool), null, agentMuteRules, InvestigationsArmServed(served), frontDoor);
 
     /// <summary>
-    /// #6542: the instructions for a request that presented a NAMED token, rendered over the tools that token's role is served
-    /// (<paramref name="served"/>) and its policy. The census and the write-policy paragraph name the role, not the
-    /// <c>mcp.allowWrites</c> and <c>mcp.allowInvestigations</c> switches, which do not govern a named token, and the Workflow
-    /// line drops the mute step for a role that is not served it. The legacy token keeps the three-argument overload.
+    /// #6542: the instructions for a request that presented a NAMED token. The census and the write-policy paragraph name the
+    /// role, not the <c>mcp.allowWrites</c> and <c>mcp.allowInvestigations</c> switches, and the Workflow line drops the mute
+    /// step for a role not served it.
     /// </summary>
     internal static string BuildForNamedToken(
         DarlingPeerDirectory.Snapshot peers, IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served,
@@ -136,10 +122,8 @@ internal static class DarlingMcpInstructions
     private const string WorkflowMuteStep = " -> `mute_analysis_finding` to silence an accepted pattern";
 
     /// <summary>
-    /// The census paragraph for a server that serves <paramref name="served"/> out of <paramref name="catalog"/>.
-    /// Every figure comes from the two name sets: the total, the Lite overlap (<see cref="LiteToolNames"/>), and
-    /// what each write switch adds. The family list names only families that still have a tool served: with the
-    /// writes off, the server-tag and onboarding tools (all writes) are gone, while the query-tag read stays.
+    /// The census paragraph for a server that serves <paramref name="served"/> out of <paramref name="catalog"/>. Every figure
+    /// comes from the two name sets. The family list names only families that still have a tool served.
     /// </summary>
     internal static string ToolCensus(IReadOnlyCollection<string> catalog, IReadOnlyCollection<string> served)
         => ToolCensus(catalog, served, null);
@@ -223,9 +207,8 @@ internal static class DarlingMcpInstructions
     }
 
     /// <summary>
-    /// The census of the whole catalog: <see cref="ToolCensus(IReadOnlyCollection{string}, IReadOnlyCollection{string})"/> with every tool
-    /// served, computed once from the tools the service registers (#9474), so adding a tool never edits this file.
-    /// <c>DarlingMcpInstructionsBudgetTests</c> checks the registered names against the host's own catalog.
+    /// The census of the whole catalog, computed once from the registered tools (#9474).
+    /// <c>DarlingMcpInstructionsBudgetTests</c> checks the names against the host's own catalog.
     /// </summary>
     private static string CatalogCensus => CatalogCensusOnce.Value;
 
@@ -236,9 +219,8 @@ internal static class DarlingMcpInstructions
     });
 
     /// <summary>
-    /// The protocol name of every tool the service registers: each method in this assembly that carries a tool attribute with a name,
-    /// less <c>call_tool</c>, which is served on <c>/lean</c> only and which <see cref="DarlingMcpWritePolicy.ToolNames"/> leaves out
-    /// of every census too (#9388). Read from the attributes, not listed by hand (#9474).
+    /// The protocol name of every registered tool, read from the tool attributes (#9474), less <c>call_tool</c> (served on
+    /// <c>/lean</c> only, and left out of every census by <see cref="DarlingMcpWritePolicy.ToolNames"/>, #9388).
     /// </summary>
     internal static List<string> RegisteredToolNames()
     {
@@ -257,9 +239,8 @@ internal static class DarlingMcpInstructions
     }
 
     /// <summary>
-    /// Every tool name Performance Monitor Lite registers, so the census counts the overlap of what THIS server
-    /// serves (#5789) instead of a fixed figure. <c>DarlingMcpInstructionsBudgetTests</c> reads Lite's
-    /// tool-name attributes and fails unless this set is exactly theirs.
+    /// Every tool name Performance Monitor Lite registers, so the census counts the overlap (#5789).
+    /// <c>DarlingMcpInstructionsBudgetTests</c> fails unless this set is exactly Lite's.
     /// </summary>
     internal static readonly IReadOnlySet<string> LiteToolNames = new HashSet<string>(StringComparer.Ordinal)
     {
