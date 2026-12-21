@@ -1036,7 +1036,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
 
         if (all.Count == 0)
         {
-            var window = $"in the {hoursBack} hours ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ}";
+            var window = $"in the {CountText.Plural(hoursBack, "hour")} ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ}";
             var unbuiltSentence = read.UnbuiltServers > 0
                 ? $" {read.UnbuiltServers} server(s) have not built the hourly rollup for the whole window yet: their hours older than the last {PgStatementFingerprintHourly.FleetTailHours} hours are left out until the first fill reaches them."
                 : string.Empty;
@@ -1231,7 +1231,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
                 var postgresNote = await DarlingEngineCapability.AnyPostgresTargetAsync(postgres, cancellationToken) ? " " + FleetSqlServerOnlySentence : "";
                 return McpHelpers.Status(
                     "empty",
-                    $"query_hash '{hash}' has no plan-cache or Query Store history on any monitored server in the {hours_back} hours ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ} " +
+                    $"query_hash '{hash}' has no plan-cache or Query Store history on any monitored server in the {CountText.Plural(hours_back, "hour")} ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ} " +
                     $"(the plan-cache {sourceWord} tier was read; Query Store was read for {qsHours} hours). " +
                     "Confirm the hash with get_top_queries_by_cpu before concluding the statement did not run." + postgresNote + (qsNote is null ? "" : " " + qsNote));
             }

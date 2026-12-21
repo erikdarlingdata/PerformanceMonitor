@@ -548,7 +548,7 @@ public sealed class DarlingMcpTrendTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
                         "empty",
                         $"No history found for query_hash '{query_hash}' in database '{database_name}' in the " +
-                        $"{history.Source} tier over the last {hours_back} hours. This means nothing was recorded " +
+                        $"{history.Source} tier over the last {CountText.Plural(hours_back, "hour")}. This means nothing was recorded " +
                         "for that query_hash in that window in the tier searched: confirm the hash and database " +
                         "with get_top_queries_by_cpu before concluding the query did not run.",
                         emptyNotice.AsHints()), cancellationToken, now.AddHours(-hours_back));

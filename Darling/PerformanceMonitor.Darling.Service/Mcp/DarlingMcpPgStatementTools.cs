@@ -135,7 +135,7 @@ public sealed class DarlingMcpPgStatementTools
                    withheld), and a later read can have it. unavailable says the data could exist and does not right now. */
                 return McpHelpers.Status(
                     "unavailable",
-                    $"No statement with a fingerprint ran on this server in the {hoursBack} hours ending {now:yyyy-MM-ddTHH:mm:ssZ}: every statement of the window has no stored text yet or its text is withheld by the sensitive filter. "
+                    $"No statement with a fingerprint ran on this server in the {CountText.Plural(hoursBack, "hour")} ending {now:yyyy-MM-ddTHH:mm:ssZ}: every statement of the window has no stored text yet or its text is withheld by the sensitive filter. "
                     + "Read without group_by to see them by queryid.");
             }
 
