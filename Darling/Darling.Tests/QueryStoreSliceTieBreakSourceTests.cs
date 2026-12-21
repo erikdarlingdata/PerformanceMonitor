@@ -125,8 +125,9 @@ public sealed class QueryStoreSliceTieBreakSourceTests
            18 -> 19 with #5631: the eighth ordered array_agg in that dedup (avg_rowcount).
            19 -> 18 with #5506: the viewer's two regressions dedups became the one shared window in Storage.
            18 -> 19 with #8549: the viewer's raw grid read dedupes twice (narrow, then wide).
-           19 -> 20 with #10262: the ninth ordered array_agg in the plan-regression dedup (query_hash). */
-        Assert.Equal(20, total);
+           19 -> 20 with #10262: the ninth ordered array_agg in the plan-regression dedup (query_hash).
+           20 -> 19 with #12489: the MCP reader's own dedup left the roster, because the split moved it out of the one file the row named. */
+        Assert.Equal(19, total);
     }
 
     /// <summary>
