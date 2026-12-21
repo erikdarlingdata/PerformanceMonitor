@@ -417,7 +417,7 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         }
 
-        /* Each server's old days are fingerprinted only when their watermark moved since its last pass. */
+        /* A server's old days are fingerprinted from the floor unless its watermark, day range and archive generation match its last pass. */
         var due = new List<(int ServerId, DateTime Day)>();
         var marksRead = new Dictionary<int, Watermark>();
         foreach (var serverId in serverIds)
