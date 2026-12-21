@@ -57,7 +57,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             .Concat(Hourly(now, lastSuccessHoursAgo - 1, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
             .ToList();
 
-    /// <summary>The aggregates the health reads take over a window of the run log. The success clock counts a SKIPPED run with the SUCCESS ones, as the one-server and fleet store reads do.</summary>
+    /// <summary>The aggregates the health reads take over a window of the run log. The success clock counts a SKIPPED run with the SUCCESS ones, as the one-server reads and the fleet roll-up do.</summary>
     private sealed record Window(
         long Total, long Successes, long Errors, long ExtensionMissing,
         DateTime? LastSuccess, DateTime? LastRun, DateTime? LastNonSkip, DateTime? LastProductive, DateTime? LastStreakBreak,
