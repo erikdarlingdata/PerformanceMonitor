@@ -18,38 +18,28 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The ONE shared "Get Actual Plan" flow every viewer surface uses (Top Queries, Query-Stats history, Query
-/// Store history, Wait drill-down, FinOps High Impact). It owns the pieces that must be identical everywhere:
-/// the read-only-seat guard, the data-modification detection + PROMINENT informed-consent flag, the enqueue/poll
-/// of the <c>execute_actual_plan</c> command, and the legible permission / timeout / not-connected / no-plan
-/// messaging. Each surface differs only in the identifier it builds, where it reads the estimated plan for
-/// detection, and how it hosts the resulting plan (a Plan Viewer tab vs a floated window) — so this returns the
-/// captured plan XML (or null when the user declined / it failed / was cancelled, all already surfaced) and the
-/// caller opens it however it hosts plans. Enqueuing is a config write, so a read-only seat is short-circuited
-/// (and the enqueue's <see cref="ViewerReadOnlyException"/> is the backstop) — the same rule as Fetch Live Plan.
+/// The shared "Get Actual Plan" flow for every viewer surface (Top Queries, Query-Stats history, Query Store history, Wait
+/// drill-down, FinOps High Impact): read-only-seat guard, data-modification detection with a prominent consent flag, enqueue
+/// and poll of <c>execute_actual_plan</c>, and the error messages. Enqueuing is a config write, so a read-only seat is
+/// short-circuited (<see cref="ViewerReadOnlyException"/> is the backstop).
 /// </summary>
 public static class ViewerActualPlanFlow
 {
     /// <summary>
-    /// Runs the full shared flow and returns the captured actual-plan XML together with the statement text that
-    /// ran, or null when it should not be opened (read-only seat, declined consent, cancelled, failure, or no
-    /// plan — every null-returning path has already shown the user a message). The caller hands the returned
-    /// <see cref="ActualPlanCapture.QueryText"/> to its plan host, never the text a grid row held: for a
-    /// <paramref name="queryStatsHash"/> request that is the stored statement the prompt showed and the service
-    /// ran (#5639); every other request returns the <paramref name="queryText"/> it was given. <paramref name="onStarted"/> / <paramref name="onFinished"/> bracket
-    /// the enqueue so each host shows its own progress indicator; consent runs BEFORE <paramref name="onStarted"/>.
+    /// Runs the shared flow and returns the captured plan XML with the statement text that ran, or null when it should not be
+    /// opened (every null path has already shown a message). Callers hand <see cref="ActualPlanCapture.QueryText"/> to the plan
+    /// host, never the grid row's text: for a <paramref name="queryStatsHash"/> request that is the stored statement the service
+    /// ran (#5639). Consent runs BEFORE <paramref name="onStarted"/>, and the two callbacks bracket the enqueue.
     /// </summary>
     /// <param name="serverDisplayName">The server the prompt names (and the query runs on).</param>
-    /// <param name="fetchPlanXml">Reads the stored estimated plan for modification detection BEFORE the prompt (a
-    /// read of the monitoring store; nothing runs on the monitored server). The service re-resolves the text by
-    /// identifier when it executes. Null, a null result, a failed read or an unparseable plan all make the detector
-    /// fail safe to "modifying" (#5639). Ignored for a <paramref name="queryStatsHash"/> request.</param>
-    /// <param name="databaseCount">How many databases the row's figures cover (FinOps High Impact, #7695); above 1, the prompt says the query also ran in the others.</param>
-    /// <param name="queryStatsHash">Set for a <c>query_stats</c> request (Top Queries, Query-Stats history, FinOps
-    /// High Impact). The flow then reads the text the service will run (the latest stored text for this hash and
-    /// <paramref name="databaseName"/>), and the prompt, the modification check and the digest in the request all
-    /// use that text; <paramref name="queryText"/>, <paramref name="fetchPlanXml"/> and <paramref name="argsJson"/>
-    /// are not used (#5639). Query Store and snapshot requests leave it null.</param>
+    /// <param name="fetchPlanXml">Reads the stored estimated plan for modification detection BEFORE the prompt. Null, a null
+    /// result, a failed read or an unparseable plan fail safe to "modifying" (#5639). Ignored for a
+    /// <paramref name="queryStatsHash"/> request.</param>
+    /// <param name="databaseCount">How many databases the row's figures cover (FinOps High Impact, #7695). Above 1, the prompt says the query also ran in the others.</param>
+    /// <param name="queryStatsHash">Set for a <c>query_stats</c> request. The flow reads the latest stored text for this hash and
+    /// <paramref name="databaseName"/> and uses it for the prompt, the modification check and the request digest.
+    /// <paramref name="queryText"/>, <paramref name="fetchPlanXml"/> and <paramref name="argsJson"/> are not used (#5639).
+    /// Query Store and snapshot requests leave it null.</param>
     public static async Task<ActualPlanCapture?> RequestActualPlanAsync(
         Window owner,
         ViewerDataService dataService,
@@ -184,9 +174,8 @@ public static class ViewerActualPlanFlow
     private static bool s_requestInProgress;
 
     /// <summary>
-    /// Opens a captured plan in a shared <see cref="PlanViewerControl"/> floated above <paramref name="owner"/>
-    /// via <see cref="GraphViewerWindow"/> — the plan host the history / drill-down windows use (they have no
-    /// Plan Viewer tab). The Top Queries surface opens into its tab instead, so it does not call this.
+    /// Opens a captured plan in a <see cref="PlanViewerControl"/> floated above <paramref name="owner"/> via
+    /// <see cref="GraphViewerWindow"/>, for the history and drill-down windows that have no Plan Viewer tab.
     /// </summary>
     public static async Task OpenFloatingPlanAsync(
         Window owner, ViewerDataService dataService, int serverId, string planXml, string label, string? queryText,
@@ -224,9 +213,8 @@ public static class ViewerActualPlanFlow
     }
 
     /// <summary>
-    /// The informed-consent gate: warns that the query WILL EXECUTE against the server/database, and — when the
-    /// modification detector says it writes data — prepends a PROMINENT, distinct block naming the statement types
-    /// and stating plainly that re-executing RE-APPLIES those changes. Returns true only on OK.
+    /// The informed-consent gate: warns the query WILL EXECUTE, and when the detector says it writes data, adds a prominent
+    /// block naming the statement types and stating that re-executing RE-APPLIES those changes. True only on OK.
     /// </summary>
     private static bool Confirm(Window owner, string serverDisplayName, string databaseName, string? queryText, QueryModificationInfo modification, int databaseCount = 1)
     {
@@ -262,9 +250,8 @@ public static class ViewerActualPlanFlow
     }
 
     /// <summary>
-    /// #5639: the gate before a <c>query_stats</c> actual-plan request (pass the hash on as
-    /// <c>queryStatsHash</c>). A row whose hash is empty or all zeros names no particular query, so it is refused
-    /// here with a message and no request is made.
+    /// #5639: the gate before a <c>query_stats</c> actual-plan request. A row whose hash is empty or all zeros names no
+    /// query, so it is refused with a message and no request is made.
     /// </summary>
     public static bool TryCheckQueryStatsHash(Window owner, string? queryHash)
     {

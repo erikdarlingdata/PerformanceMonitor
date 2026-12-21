@@ -46,10 +46,10 @@ public sealed record AlertRuleForm(
     int? TagId);
 
 /// <summary>
-/// The rule edit form's logic, kept out of the dialog so a test can drive it (the same split as <c>KnownPatternsEditorModel</c>).
-/// It builds the definition JSON the web editor posts and hands it to <see cref="CustomAlertRuleDefinition.TryParse"/>, the one
-/// authority <c>/api/alerts/validate</c> and the store's callers use, so Validate says exactly what the web says. A rule being
-/// edited keeps every key this form does not own (metric filters, <c>evaluationIntervalSeconds</c>): only the keys below are rewritten.
+/// The rule edit form's logic, kept out of the dialog so a test can drive it. It builds the definition JSON the web editor
+/// posts and hands it to <see cref="CustomAlertRuleDefinition.TryParse"/>, the authority <c>/api/alerts/validate</c> uses,
+/// so Validate says what the web says. A rule being edited keeps every key this form does not own (metric filters,
+/// <c>evaluationIntervalSeconds</c>).
 /// </summary>
 public static class AlertRuleEditorModel
 {
@@ -99,9 +99,9 @@ public static class AlertRuleEditorModel
         m.Kind == MeasureKind.Ratio ? string.Empty : MeasureCatalog.WireName(m.DefaultTimeAgg);
 
     /// <summary>
-    /// Builds the definition JSON from the form, on top of <paramref name="existingJson"/> when editing, and validates it through
-    /// <see cref="CustomAlertRuleDefinition.TryParse"/>. Returns null when the definition is accepted, else the refusal text:
-    /// the form's own message for a box that is not a number, or the validator's text verbatim.
+    /// Builds the definition JSON from the form, on top of <paramref name="existingJson"/> when editing, and validates it
+    /// through <see cref="CustomAlertRuleDefinition.TryParse"/>. Returns null when accepted, else the refusal text: the form's
+    /// own message for a box that is not a number, or the validator's text verbatim.
     /// </summary>
     public static string? TryBuild(string? existingJson, AlertRuleForm form, out string definitionJson)
     {
@@ -230,9 +230,9 @@ public static class AlertRuleEditorModel
     }
 
     /// <summary>
-    /// The expiry the box holds: empty means none; otherwise an ISO-8601 UTC instant. A create refuses a past instant; an edit
-    /// refuses one only when it is a change from <paramref name="current"/>, so re-saving an already-expired rule still works.
-    /// Shared with the web routes through <see cref="CustomAlertExpiry"/>.
+    /// The expiry the box holds: empty means none, otherwise an ISO-8601 UTC instant. A create refuses a past instant. An edit
+    /// refuses one only when it changes <paramref name="current"/>, so re-saving an already-expired rule works. Shared with
+    /// the web routes through <see cref="CustomAlertExpiry"/>.
     /// </summary>
     public static (DateTime? Expiry, string? Error) ResolveExpiry(string? text, bool isEdit, DateTime? current) =>
         isEdit ? CustomAlertExpiry.ResolveUpdateExpiry(text ?? string.Empty, current) : CustomAlertExpiry.ResolveCreateExpiry(text);

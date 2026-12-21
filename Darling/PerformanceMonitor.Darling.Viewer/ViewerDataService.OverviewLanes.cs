@@ -30,48 +30,31 @@ public sealed record MemoryTrendPoint(
     double PlanCacheMb);
 
 /// <summary>
-/// The Overview inner tab's correlated-timeline-lanes reads (W1d viewer copy-parity) that don't already
-/// exist from earlier waves: the single-line TOTAL wait trend (Lite's <c>GetTotalWaitTrendAsync</c>) and
-/// the memory trend (Lite's <c>GetMemoryTrendAsync</c>), plus the per-lane baseline lookup that wraps the
-/// shared <see cref="PgBaselineProvider"/>. The lanes' other four feeds are REUSED as-is:
-/// <c>GetCpuUtilizationAsync</c> (W1a, raw CPU samples), and <c>GetBlockingTrendAsync</c> /
-/// <c>GetDeadlockTrendAsync</c> / <c>GetFileIoLatencyTrendAsync</c> (W1c). Both new reads run against the
-/// <c>v_wait_stats</c> / <c>v_memory_stats</c> passthrough views (the Darling-analysis convention) with
-/// the naive-UTC window bound Kind-Unspecified, like every other viewer read.
+/// The Overview lanes' reads that no other tab has: the total wait trend (Lite's <c>GetTotalWaitTrendAsync</c>), the memory trend
+/// (Lite's <c>GetMemoryTrendAsync</c>) and the per-lane baseline lookup over <see cref="PgBaselineProvider"/>. Both trends read the
+/// <c>v_wait_stats</c> / <c>v_memory_stats</c> views with a Kind-Unspecified naive-UTC window bound, like every viewer read.
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Total wait time across ALL wait types as one per-second series — Lite's <c>GetTotalWaitTrendAsync</c>
-    /// ported to Postgres. A <c>per_collection</c> CTE SUMs <c>delta_wait_time_ms</c> per collection and
-    /// takes the collection's stored interval (MAX of its rows' <c>sample_interval_seconds</c>, #3540),
-    /// deriving it from the LAG of the prior collection_time (the truncate-then-diff epoch idiom proven
-    /// value-identical DuckDB↔Postgres) only for pre-V127 collections; the outer query divides the delta by
-    /// the interval for a per-second rate (delta CAST to double precision for the typed reader), NULL — and
-    /// the point dropped — when the whole collection was unknowable. Lite's
-    /// per-user <c>IgnoredWaitTypes</c> exclusion clause is deliberately DROPPED — the viewer has no
-    /// per-user ignore config, matching the W1b wait-picker read.
+    /// Total wait time across all wait types as one per-second series (Lite's <c>GetTotalWaitTrendAsync</c>). A <c>per_collection</c> CTE
+    /// sums <c>delta_wait_time_ms</c> and takes the collection's stored interval (#3540), deriving it from the LAG of the prior
+    /// collection_time only for pre-V127 collections. A collection whose interval is unknowable yields NULL and is dropped. The viewer has no
+    /// per-user ignore config, so Lite's <c>IgnoredWaitTypes</c> clause is absent.
     ///
-    /// <para><b>#4234: BUCKETED</b> — a rate is the summed delta over the summed interval (ruling item 2),
-    /// the same time-weighted rule <c>WaitTrendsSql</c> uses for the per-type picker trend, generalized to
-    /// one aggregate series. A bucket with no rated collection is dropped (<c>HAVING</c>), matching the old
-    /// per-collection read's own drop of an unrated collection. <c>first_collection_time</c> /
-    /// <c>collection_count</c> let the C# reader stamp a bucket that merged nothing at its one collection's
-    /// own raw time (ruling item 3) rather than the bucket grid. $4 the bucket width in minutes.</para>
+    /// <para>#4234: bucketed. A rate is the summed delta over the summed interval, the rule <c>WaitTrendsSql</c> uses, and a bucket with
+    /// no rated collection is dropped (<c>HAVING</c>). <c>first_collection_time</c> and <c>collection_count</c> let the reader stamp a
+    /// single-collection bucket at its raw time. $4 is the bucket width in minutes.</para>
     /// </summary>
     public static readonly string TotalWaitTrendSql = ServerTrendSql.TotalWaits;
 
     /// <summary>
-    /// The memory trend — Lite's <c>GetMemoryTrendAsync</c> ported to Postgres. Reads the four MB metrics
-    /// from <c>v_memory_stats</c>; each is <c>numeric(18,2)</c> in the store, so all four are CAST to
-    /// double precision for the typed GetDouble reader (the same numeric→double adaptation the CPU/File-IO
-    /// reads make).
+    /// The memory trend (Lite's <c>GetMemoryTrendAsync</c>). The four MB metrics from <c>v_memory_stats</c> are <c>numeric(18,2)</c>, so all
+    /// are CAST to double precision for the typed GetDouble reader.
     ///
-    /// <para><b>#4234: BUCKETED</b> — all four are gauges (ruling item 2): each bucket's value is the
-    /// average of its collections, with no MAX/peak column since the Overview's buffer-pool lane (the only
-    /// consumer, along with the Memory tab, both plain lines) draws none. <c>first_collection_time</c> /
-    /// <c>collection_count</c> let the C# reader stamp a bucket that merged nothing at its one collection's
-    /// own raw time (ruling item 3). $4 the bucket width in minutes.</para>
+    /// <para>#4234: bucketed. All four are gauges, so each bucket is the average of its collections with no peak column.
+    /// <c>first_collection_time</c> and <c>collection_count</c> let the reader stamp a single-collection bucket at its raw time. $4 is the
+    /// bucket width in minutes.</para>
     /// </summary>
     public static readonly string MemoryTrendSql = $"""
         SELECT
@@ -91,14 +74,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Total wait ms/sec across all types for one server over the window (the Overview's wait lane),
-    /// bucketed to <see cref="TrendBudget.Chart"/>'s width (#4234; single series, so <c>seriesCount</c> is
-    /// always 1 into <see cref="TrendBuckets.AutoMinutes"/>, matching <c>GetWaitStatsTrendsByTypesAsync</c>).
-    /// The read produces only <c>CollectionTime</c> + <c>WaitTimeMsPerSecond</c>; the reused
-    /// <see cref="WaitStatsTrendPoint"/>'s signal-wait / avg-per-wait fields are left 0 (mirroring Lite,
-    /// whose <c>GetTotalWaitTrendAsync</c> returns the same record shape with those two unset). A bucket
-    /// holding exactly one physical collection is stamped at that collection's own raw time rather than the
-    /// bucket grid when EVERY bucket this call returned is such a singleton (ruling item 3).
+    /// Total wait ms/sec across all types for one server over the window (the Overview's wait lane), bucketed to
+    /// <see cref="TrendBudget.Chart"/>'s width (#4234) with <c>seriesCount</c> 1 into <see cref="TrendBuckets.AutoMinutes"/>. Only
+    /// <c>CollectionTime</c> and <c>WaitTimeMsPerSecond</c> are set, as in Lite. When every bucket holds one collection, each is stamped at
+    /// that collection's raw time rather than the bucket grid.
     /// </summary>
     public async Task<List<WaitStatsTrendPoint>> GetTotalWaitTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -154,11 +133,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The memory trend (four MB metrics per bucket) for one server over the window; the Overview's
-    /// buffer-pool lane uses <see cref="MemoryTrendPoint.BufferPoolMb"/>. Bucketed to
-    /// <see cref="TrendBudget.Chart"/>'s width (#4234); a bucket holding exactly one physical collection is
-    /// stamped at that collection's own raw time rather than the bucket grid when EVERY bucket this call
-    /// returned is such a singleton (ruling item 3).
+    /// The memory trend for one server over the window. The Overview's buffer-pool lane uses <see cref="MemoryTrendPoint.BufferPoolMb"/>.
+    /// Bucketed to <see cref="TrendBudget.Chart"/>'s width (#4234), with single-collection buckets stamped at their raw time when every
+    /// bucket is one.
     /// </summary>
     public async Task<List<MemoryTrendPoint>> GetMemoryTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -222,12 +199,9 @@ public sealed partial class ViewerDataService
         => _baselineProvider ??= new PgBaselineProvider(_dataSource);
 
     /// <summary>
-    /// The baseline (mean ± stddev bucket) for a chart-unit metric at a reference time, for the lanes'
-    /// baseline bands + anomaly markers — Lite's <c>GetBaselineForLaneAsync</c> mirrored over the shared
-    /// <see cref="PgBaselineProvider"/> (in-memory compute from 30-day rolling history, no persistence).
-    /// Returns <see cref="BaselineBucket.Empty"/> when the bucket has no samples, so the lane renderers'
-    /// <c>SampleCount &gt; 0</c> guard simply skips the band. <paramref name="referenceTime"/> is naive UTC
-    /// (the baseline buckets key on hour-of-day / day-of-week of the store's naive-UTC timestamps).
+    /// The baseline (mean ± stddev bucket) for a chart-unit metric at a reference time, over <see cref="PgBaselineProvider"/>'s in-memory
+    /// compute from 30-day history. Returns <see cref="BaselineBucket.Empty"/> when the bucket has no samples, so the renderers'
+    /// <c>SampleCount &gt; 0</c> guard skips the band. <paramref name="referenceTime"/> is naive UTC.
     /// </summary>
     public async Task<BaselineBucket> GetBaselineForLaneAsync(
         int serverId, string metricName, DateTime referenceTime)
@@ -237,12 +211,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #7644: the lane's band as one step per local hour of the window, the way the web Overview draws it. Read from the same shared
-    /// entry the web reply reads, computed and cached at now (the key the worker fills), so the Viewer and the web agree. An hour with
-    /// no usable bucket has no step.
-    /// <para>#10435: the CPU and I/O lanes read the entry the service stored for today's key first (<see cref="OverviewBaselineEntries"/>),
-    /// a primary-key read in place of a 30-day aggregate, and compute as before when there is no entry this build can use. A store older
-    /// than the table (the schema version gate, never a caught error) always computes.</para>
+    /// #7644: the lane's band as one step per local hour of the window, read from the same shared entry the web reply reads (computed and
+    /// cached at now), so the Viewer and the web agree. An hour with no usable bucket has no step.
+    /// <para>#10435: the CPU and I/O lanes read the entry the service stored for today's key first (<see cref="OverviewBaselineEntries"/>)
+    /// and compute when there is none this build can use. A store older than the table (the schema version gate) always computes.</para>
     /// </summary>
     public Task<IReadOnlyList<PerformanceMonitor.Ui.BaselineBand.HourStep>> GetBaselineStepsForLaneAsync(
         int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc)

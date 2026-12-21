@@ -18,15 +18,13 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-server alert BADGE surface — the headless viewer's port of Lite's per-tab alert badge + Acknowledge.
-/// Lite renders a count badge on each server tab and quiets it with an "ack-until-worse" gesture; this brings the
-/// same at-a-glance "which servers need attention" surface to the viewer, on BOTH the per-server tab header and
-/// the sidebar server row, driven off the same <c>config_alert_log</c> poll that already feeds the tray toasts.
+/// The per-server alert badge surface, the viewer's port of Lite's alert badge and Acknowledge. A count badge on each server
+/// tab header and sidebar row is driven by the <c>config_alert_log</c> poll that feeds the tray toasts, and an
+/// "ack-until-worse" gesture quiets it.
 ///
-/// <para>The alert state comes from <see cref="ServerAttentionDeriver"/> (pure grouping of the polled rows) gated
-/// through <see cref="ViewerAlertStateService"/> (viewer-local acknowledgement). Silence is NOT re-implemented
-/// here: a silenced server's alerts come back <c>muted</c> and the deriver drops them, so the badge respects the
-/// existing store-side "Silence This Server" mute rule automatically.</para>
+/// <para>State comes from <see cref="ServerAttentionDeriver"/> gated through <see cref="ViewerAlertStateService"/>. A
+/// silenced server's alerts come back <c>muted</c> and the deriver drops them, so the badge follows the store-side
+/// "Silence This Server" mute rule.</para>
 /// </summary>
 public partial class MainWindow
 {
@@ -37,10 +35,9 @@ public partial class MainWindow
     private readonly ViewerAlertStateService _alertStateService = new();
 
     /// <summary>
-    /// Recomputes every server's badge from a freshly-polled alert-history batch (the SAME read the toast poll
-    /// uses — no extra query). For each managed server it derives the active alert count, clears/holds the
-    /// acknowledgement via <see cref="ViewerAlertStateService.UpdateAlertState"/>, then paints the sidebar row
-    /// badge and (if open) the tab-header badge. Called from the alert poll on the fleet-refresh cadence.
+    /// Recomputes every server's badge from a freshly polled alert-history batch (the toast poll's read). For each managed
+    /// server it derives the active alert count, updates the acknowledgement via
+    /// <see cref="ViewerAlertStateService.UpdateAlertState"/>, then paints the sidebar badge and any open tab-header badge.
     /// </summary>
     private void UpdateServerAttention(IReadOnlyList<ViewerAlertRow> rows)
     {
@@ -77,10 +74,9 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Adds the (collapsed) alert badge to a per-server tab header, wired for acknowledgement: a left-click or the
-    /// "Acknowledge Alerts" context-menu item quiets it until the condition worsens/recurs. Mirrors Lite's tab
-    /// badge affordances (the plain left-click was added in Lite #1092 because the right-click menu was
-    /// undiscoverable). Called from <c>CreateServerTabHeader</c>.
+    /// Adds the collapsed alert badge to a per-server tab header. A left-click or the "Acknowledge Alerts" menu item quiets it
+    /// until the condition worsens or recurs (the plain left-click is Lite #1092, the right-click menu was undiscoverable).
+    /// Called from <c>CreateServerTabHeader</c>.
     /// </summary>
     private void AttachAlertBadge(StackPanel header, int serverId)
     {
@@ -130,9 +126,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Paints (or hides) the alert badge Border on a tab header. Critical alerts colour it with the theme
-    /// ErrorBrush, warnings with WarningBrush (via a DynamicResource reference so it tracks theme changes) —
-    /// the viewer-theme analog of Lite's deadlock→Red / else→OrangeRed. The count caps at "99+" like Lite.
+    /// Paints or hides the alert badge on a tab header. Critical alerts use the theme ErrorBrush and warnings WarningBrush
+    /// (a DynamicResource, so it tracks theme changes). The count caps at "99+".
     /// </summary>
     private static void RenderTabBadge(StackPanel header, bool show, ServerAttentionState state)
     {
@@ -169,9 +164,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Acknowledges a server's alerts (records the ack-until-worse watermark) and immediately clears its badge on
-    /// both surfaces so the gesture feels responsive — the next poll would clear them anyway. Shared by the tab
-    /// badge left-click / context menu and the sidebar row's "Acknowledge Alerts" menu.
+    /// Acknowledges a server's alerts (the ack-until-worse watermark) and clears its badge on both surfaces at once. Shared by
+    /// the tab badge click and menu and the sidebar row's "Acknowledge Alerts" menu.
     /// </summary>
     private void AcknowledgeServer(int serverId)
     {

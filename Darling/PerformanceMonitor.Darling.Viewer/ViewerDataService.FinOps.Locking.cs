@@ -16,39 +16,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Locking &amp; Contention reads — Lite's <c>GetIndexLockingAsync</c> /
-/// <c>GetIndexLockingDatabasesAsync</c> (<c>LocalDataService.FinOps.IndexObjects.cs</c>) ported to
-/// Postgres. Cumulative-snapshot top-N indexes by total lock+latch wait (#1138 §3B), anchored on the
-/// SERVER's latest capture so "all databases" shows the databases the newest pass actually collected. Where
-/// Lite splices an optional DB filter into one SQL string, the viewer uses two <c>const</c> strings
-/// (all-databases / single-database) so both stay test-pinnable; the DuckDB SQL is otherwise byte-identical
-/// on PG.
-///
-/// <para><b>#3878 — the anchor these three reads used to take, and why it was wrong.</b> "Latest" was
-/// resolved PER <c>database_name</c>: <c>MAX(collection_time)</c> GROUPed BY the name string, joined back to
-/// the rows. That makes every name the store has ever seen its own permanent group, so a database renamed
-/// away keeps a group whose newest row is the last capture before the rename — truthfully "the latest row
-/// for that name", and therefore returned forever. #3876 is the field report: a month after a rename, the
-/// Locking &amp; Contention grid still listed the old names beside the live ones while Database Sizes,
-/// Database Resources and Storage Growth had all dropped them, because those three anchor on the server's
-/// newest capture. The defect was ported into this file from Lite with the rest of the read (the header
-/// above says as much), which is why both SKUs carried it; #3877 fixed Lite's half and this is Darling's.
-///
-/// <para>The per-name grouping was meant to keep a database visible when it missed the newest pass, and it
-/// cannot buy that: one collector run stamps EVERY database it collects with a single <c>collection_time</c>
-/// (one <c>DateTime.UtcNow</c> per run, handed to every write batch), so for any database present in the
-/// newest pass the per-name MAX <b>is</b> the server-wide MAX — the very same rows — and for a database
-/// absent from it the only thing the grouping adds is a row for a name that is gone. Pure downside. So all
-/// three reads now anchor on <c>(SELECT MAX(collection_time) FROM v_index_object_stats WHERE server_id = $1)</c>,
-/// the shape <c>DatabaseSizeLatestSql</c> and <c>StorageGrowthSql</c> have always used: ONE resolution path
-/// for which databases exist, not two answers on one tab.</para>
-///
-/// <para>Grid and selector move together on purpose. <see cref="IndexLockingDatabasesSql"/> feeds the DB
-/// dropdown, so under the old anchor a dead name could still be PICKED, not merely displayed — fixing only
-/// the grid would have left the reporter able to select the old name and get a populated grid. The
-/// single-database arm carries the same anchor for the same reason. Capture-time names stay in the store
-/// untouched: they are honest history, and none of this rewrites them — they are simply no longer read as
-/// the present.</para>
+/// FinOps Locking and Contention reads, ported from Lite's <c>GetIndexLockingAsync</c> (#1138). Top-N indexes by lock+latch wait,
+/// anchored on the SERVER's latest capture. Never anchor per <c>database_name</c>: a renamed-away database would stay in the grid
+/// and the dropdown forever (#3878, #3876). Two <c>const</c> strings (all-databases and single-database) keep both test-pinnable.
 /// </summary>
 public sealed partial class ViewerDataService
 {

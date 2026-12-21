@@ -21,42 +21,21 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's PostgreSQL reader layer (#2530) — what the six PostgreSQL inner tabs
-/// (<see cref="ViewerPostgresTabs"/>) read, and the projections that make stored rows renderable.
-///
-/// <para><b>The queries are not here, deliberately.</b> Every PostgreSQL read runs the SAME SQL the MCP
-/// surface runs, from <c>DarlingPg*Reader</c> in <c>PerformanceMonitor.Darling.Storage</c> — moved there
-/// from the service's MCP folder by this change so both front ends can reach them. Copying them into the
-/// viewer would have meant a second copy of, among others, a 200-line recursive blocking walk whose revisit
-/// guard, root attribution and truncation flag were each a separate review finding; two copies of that
-/// diverge, and the copy that diverges is never the one being read. Every other seam in this repo that both
-/// SKUs answer follows the same rule (<c>CollectorEngineCapability</c>'s message, <c>DescribeEngineKind</c>,
-/// the alert gates), and the reason is always this one.</para>
-///
-/// <para><b>What IS here:</b> the per-collector health read the Overview tab needs — which has no MCP twin
-/// because the MCP answers it per-read rather than per-server — and the display projections. Those exist
-/// because the stored rows carry sentinels and units a grid must not render raw: <c>-1</c> means "not
-/// measured" rather than "zero", <c>pg_stat_io</c>'s write side is genuinely absent on Aurora rather than
-/// zero, and every timestamp in the store is naive UTC that has to pass through
-/// <see cref="ViewerTimeHelper.ForDisplay"/> like every other timestamp the viewer shows.</para>
+/// The viewer's PostgreSQL reader layer (#2530): what the six PostgreSQL inner tabs (<see cref="ViewerPostgresTabs"/>) read.
+/// <para>Every read runs the SAME SQL the MCP surface runs, from <c>DarlingPg*Reader</c> in <c>PerformanceMonitor.Darling.Storage</c>,
+/// so the two front ends cannot diverge.</para>
+/// <para>What is here: the per-collector health read the Overview tab needs, and display projections. Stored rows carry sentinels
+/// and units a grid must not render raw: <c>-1</c> means "not measured", <c>pg_stat_io</c>'s write side is absent on Aurora,
+/// and timestamps are naive UTC that pass through <see cref="ViewerTimeHelper.ForDisplay"/>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Per-collector collection facts for one server over the window — the Overview tab's grid.
-    ///
-    /// <para>Scoped by an explicit collector-name array rather than by a <c>LIKE 'pg\_%'</c> pattern: the
-    /// caller passes the names <see cref="CollectorCatalog"/> says are PostgreSQL collectors, so the set
-    /// tracks the catalog instead of a naming convention a future collector could break. Cast to
-    /// <c>text[]</c> explicitly — Npgsql's inference through <c>= ANY($4)</c> is a runtime failure, not a
-    /// compile one.</para>
-    ///
-    /// <para>A collector this engine can never run has NO row here at all, by design: dispatch filters it
-    /// out before it runs, so it writes no <c>collection_log</c> entry (a fake SUCCESS/0-rows would be
-    /// ~2,880 rows a day per server of noise). That absence is exactly why
-    /// <see cref="BuildPostgresCollectorHealth"/> composes this against the catalog rather than rendering it
-    /// directly — otherwise the one collector an operator most needs explained is the one row missing.</para>
-    ///
+    /// Per-collector collection facts for one server over the window, the Overview tab's grid.
+    /// <para>Scoped by an explicit collector-name array (the names <see cref="CollectorCatalog"/> lists) rather than a <c>LIKE</c> pattern.
+    /// Cast to <c>text[]</c> explicitly: Npgsql's inference through <c>= ANY($4)</c> fails at runtime.</para>
+    /// <para>A collector this engine can never run has NO row: dispatch filters it out before it writes a <c>collection_log</c> entry.
+    /// <see cref="BuildPostgresCollectorHealth"/> composes this against the catalog so that collector is still shown.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 collector names.</para>
     /// </summary>
     public const string PostgresCollectorHealthSql = """
@@ -153,28 +132,19 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Composes the Overview grid from the catalog and the log — pure, so it is unit-tested without a store
-    /// or a window.
-    ///
-    /// <para><b>Catalog-driven, not log-driven, and that is the whole design.</b> Rows come from the nine
-    /// PostgreSQL collectors <see cref="CollectorCatalog"/> ships; the log only fills them in. A collector
-    /// with no log row is therefore VISIBLE, with the reason: on stock PostgreSQL the Aurora-only
-    /// wait collector reads <c>aurora_stat_system_waits()</c>, which core PostgreSQL has in no version, and
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> says so in the one sentence the MCP
-    /// surface and the web dashboard also print (#12278: <c>pg_statement_stats</c> is not one of those, it
-    /// reads the core <c>pg_stat_statements</c> there since #2625). The defect #2530 is about is unexplained
-    /// emptiness; a grid that just dropped the Aurora-only row would have reproduced it one layer down.</para>
-    ///
-    /// <para>The three states are deliberately distinct, because they need three different responses: a
-    /// permanent engine gap is nothing to do, a collector that should be running and has no rows in the
-    /// window is something to chase, and a collector that ran and failed carries its own error text.</para>
-    ///
+    /// Composes the Overview grid from the catalog and the log. Pure, so it is unit-tested without a store.
+    /// <para>Rows come from the PostgreSQL collectors <see cref="CollectorCatalog"/> ships and the log only fills them in, so a collector
+    /// with no log row is still visible with its reason (#2530). On stock PostgreSQL the Aurora-only wait collector reads
+    /// <c>aurora_stat_system_waits()</c>, and <see cref="CollectorEngineCapability.NotCollectedMessage"/> says so in the sentence the MCP
+    /// surface and the web dashboard also print (#12278: <c>pg_statement_stats</c> reads core <c>pg_stat_statements</c> there, #2625).</para>
+    /// <para>Three states stay distinct: a permanent engine gap needs nothing, a collector with no rows in the window is something to chase,
+    /// and a collector that ran and failed carries its error text.</para>
     /// <para>#8913: <paramref name="extensionsNotOffered"/> is the stored extension list the other panels use. On Aurora, a collector whose
-    /// extension the server does not offer is an engine limit here, as it is on Collection Health, not a fault with a setup step.</para>
+    /// extension the server does not offer is an engine limit here, as on Collection Health, not a fault with a setup step.</para>
     /// </summary>
     /// <summary>
     /// #8918: the sentence for a collector the target's PostgreSQL version cannot run, or null. Today that is <c>pg_io_stats</c> below
-    /// PostgreSQL 16, asked of the same copy the MCP reads use (<see cref="DarlingPgIoReader.NotCollectedForVersionMessage"/>).
+    /// PostgreSQL 16, from the copy the MCP reads use (<see cref="DarlingPgIoReader.NotCollectedForVersionMessage"/>).
     /// </summary>
     internal static string? PostgresVersionGap(DarlingServer server, string collectorName) =>
         string.Equals(collectorName, "pg_io_stats", StringComparison.Ordinal)
@@ -182,10 +152,10 @@ public sealed partial class ViewerDataService
             : null;
 
     /// <summary>
-    /// #12296: the sentence for a collector that runs only on an Aurora or RDS endpoint, on a server of the stock kind that has no run of it on record.
-    /// The stock kind covers self-hosted and RDS servers and the store keeps no RDS fact for a PostgreSQL target, so the engine gate cannot say which this
-    /// is, and the collector's own run record does, as it does for the MCP reads. <paramref name="rdsEndpointRan"/> is the collectors of that kind with a
-    /// run in the two days before the window end (<see cref="GetPostgresRdsEndpointRunsAsync"/>), and null when it was not read, which makes no claim.
+    /// #12296: the sentence for a collector that runs only on an Aurora or RDS endpoint, on a stock-kind server with no run of it on record.
+    /// The engine gate cannot tell self-hosted from RDS, so the collector's own run record decides, as for the MCP reads.
+    /// <paramref name="rdsEndpointRan"/> is the collectors with a run in the two days before the window end
+    /// (<see cref="GetPostgresRdsEndpointRunsAsync"/>), and null when not read, which makes no claim.
     /// </summary>
     internal static string? RdsEndpointGap(DarlingServer server, string collectorName, IReadOnlyCollection<string>? rdsEndpointRan) =>
         rdsEndpointRan is null
@@ -292,11 +262,6 @@ public sealed partial class ViewerDataService
         return rows;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────────────────────────
-    // The nine shared reads, as the viewer calls them. Thin on purpose: the SQL, the parameter binding
-    // and the ordinal mapping all live in PerformanceMonitor.Darling.Storage, shared byte-for-byte with
-    // the MCP surface, so these add a window and nothing else.
-    // ─────────────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>Vacuum tab, panel 1 — what is holding the xmin horizon back, by cause. Includes rows that cleared since the newest run (#7878): the tab lists the current ones and counts the rest in its note. The same holds for the autovacuum, wraparound and slot reads below.
     /// <para>#8014: also the window's capture count, the denominator of the Held In column. It is read after the rows on the same task, not beside them, so the panel still takes one connection from the pool.</para></summary>
@@ -403,10 +368,9 @@ public sealed partial class ViewerDataService
         DarlingPgDatabaseReader.GetPgDatabaseStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
     /// <summary>
-    /// #8919: the target's own <c>TimeZone</c> setting from the newest <c>pg_server_config</c> snapshot that holds a server-scoped one:
-    /// no per-database or per-role override, and not a setting the collector's own session set. The same rule the analysis baselines
-    /// read the target's clock by (<c>PgTargetBaselineProvider.PgTargetClockSql</c>). <c>server_properties</c> is the SQL Server
-    /// collectors' table and a PostgreSQL target has no row there.
+    /// #8919: the target's own <c>TimeZone</c> setting from the newest <c>pg_server_config</c> snapshot that holds a server-scoped one
+    /// (no per-database or per-role override, not set by the collector's session), the rule the analysis baselines use
+    /// (<c>PgTargetBaselineProvider.PgTargetClockSql</c>). <c>server_properties</c> has no row for a PostgreSQL target.
     /// </summary>
     public const string PgServerClockSql = @"
 SELECT c.setting
@@ -421,9 +385,8 @@ ORDER BY c.collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// #8919: a PostgreSQL target's clock, from the time zone it records (<see cref="PgServerClockSql"/>), or null when the store holds
-    /// none or the name does not resolve on this machine. Null is not a clock: the caller says so instead of showing this machine's offset
-    /// as the server's.
+    /// #8919: a PostgreSQL target's clock from its recorded time zone (<see cref="PgServerClockSql"/>), or null when the store holds
+    /// none or the name does not resolve on this machine. Null is not a clock: the caller must not show this machine's offset as the server's.
     /// </summary>
     public async Task<(ServerClock? Clock, string? ZoneName)> GetPgServerClockAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -464,11 +427,9 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
         DarlingPgPlanCaptureReadinessReader.GetPgPlanCaptureReadinessAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
-    /// <summary>Waits tab, write-side panel - checkpoints, background writer and WAL over the window (#2544).
-    /// Returns a SINGLE row or null: the three source views are cluster-wide singletons, and what is reported
-    /// is the CHANGE across the window rather than the cumulative levels, so there is one answer rather than a
-    /// series. Null means fewer than two samples, which is a real state on a freshly added server and is not
-    /// the same as a quiet one.</summary>
+    /// <summary>Waits tab, write-side panel: checkpoints, background writer and WAL over the window (#2544).
+    /// Returns a SINGLE row of the CHANGE across the window (the source views are cluster-wide singletons), or null for fewer than two samples,
+    /// which is a real state on a freshly added server and not the same as a quiet one.</summary>
     public Task<DarlingPgWriteStatsReader.PgWriteStatsRow?> GetPgWriteStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgWriteStatsReader.GetPgWriteStatsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
@@ -494,11 +455,9 @@ LIMIT 1";
         CancellationToken cancellationToken = default) =>
         DarlingPgServerConfigReader.GetConfigChangesAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
-    /// <summary>Overview tab - the logging-settings audit (#6387): the newest stored <c>pg_server_config</c> snapshot judged
-    /// setting by setting, through the SAME snapshot read and judgment <c>get_pg_logging_audit</c> and the web panel use
-    /// (<see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/>, <see cref="DarlingPgLoggingAudit.Audit"/>).
-    /// Null when no configuration snapshot has been collected: an audit of nothing would say "unknown" seven times and
-    /// read as a verdict.</summary>
+    /// <summary>Overview tab: the logging-settings audit (#6387), the newest <c>pg_server_config</c> snapshot judged through the SAME read and judgment
+    /// <c>get_pg_logging_audit</c> uses (<see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/>, <see cref="DarlingPgLoggingAudit.Audit"/>).
+    /// Null when no snapshot has been collected: an audit of nothing would read as a verdict.</summary>
     public async Task<DarlingPgLoggingAudit.Result?> GetPgLoggingAuditAsync(
         int serverId, CancellationToken cancellationToken = default)
     {
@@ -590,8 +549,7 @@ LIMIT 1";
     public const int PgLogEventsRowCap = 200;
 
     /// <summary>
-    /// Where <paramref name="table"/>'s coverage starts for the window (#4966), through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of this server's first collection and the table's retention edge, or null when
+    /// Where <paramref name="table"/>'s coverage starts for the window (#4966), through <see cref="DataWindowFloor"/>, or null when
     /// the table holds nothing in the window. A window no longer than the probe's slack starts no query. A table the probe
     /// refuses (<see cref="DataWindowFloor.Source.TryForCollectorTable"/>) answers null, so its grid shows no note.
     /// </summary>
@@ -602,11 +560,8 @@ LIMIT 1";
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
             : Task.FromResult<DateTime?>(null);
 
-    /// <summary>Activity tab - PostgreSQL deadlocks reported in the window (#2661), one row per distinct
-    /// report. Windowed on when the deadlock HAPPENED rather than when it was collected: a report is
-    /// always found some minutes after the fact, and on the <c>pg_read_file</c> route it is found again
-    /// for as long as it stays in the re-read tail, so filtering on collection time would place it
-    /// wrongly and move it every cycle.</summary>
+    /// <summary>Activity tab: PostgreSQL deadlocks reported in the window (#2661), one row per distinct report. Windowed on when the
+    /// deadlock HAPPENED, not on collection time: the <c>pg_read_file</c> route finds a report again for as long as it stays in the re-read tail.</summary>
     public Task<List<DarlingPgDeadlockReader.PgDeadlockRow>> GetPgDeadlocksAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = PgDeadlocksRowCap,
         CancellationToken cancellationToken = default) =>
@@ -635,11 +590,9 @@ LIMIT 1";
     /// when the entry names none, or the server has no entry.</summary>
     public const string PgEntryDatabaseSql = "SELECT database FROM config.config_monitored_servers WHERE server_id = $1";
 
-    /// <summary>The Overview extension panel's rows (#8914): the extension rows of the database the server entry connects to, with that
-    /// database's name. <c>pg_extension</c> is per database, and the collector stores one row per extension for every database on the
-    /// server, so the cluster-wide read tells an operator to run CREATE EXTENSION for an extension that exists where the entry connects
-    /// whenever it is missing from some other database (typically the <c>postgres</c> maintenance database). Other databases are in
-    /// the Extension Install Census beside it. An entry that names no database gets every database's rows, as before.</summary>
+    /// <summary>The Overview extension panel's rows (#8914): the extension rows of the database the server entry connects to, with its name.
+    /// <c>pg_extension</c> is per database, so a cluster-wide read would tell an operator to run CREATE EXTENSION for an extension missing
+    /// only from another database (typically <c>postgres</c>). An entry that names no database gets every database's rows.</summary>
     public async Task<PgExtensionPanelData> GetPgExtensionPanelAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 200, CancellationToken cancellationToken = default)
     {
@@ -691,9 +644,9 @@ LIMIT 1";
 
     /// <summary>
     /// #12273: everything the store knows about one queryid in the window, the read the MCP tool <c>get_pg_query_detail</c> answers from. The id is the text
-    /// of a 64-bit integer (a negative 19-digit id included) and is parsed here, never passed through a double. The gate (#12320) is the viewer's copy of the
-    /// tool's, so a part with no row reads <c>not_collected</c>, <c>precondition</c>, <c>empty</c> or <c>unavailable</c> and never an all-clear for a collector
-    /// that did not run in the window. Throws <see cref="ArgumentException"/> for text that is not an int64.
+    /// of a 64-bit integer (negative 19-digit ids included), parsed here and never passed through a double. The gate (#12320) copies the tool's, so a part
+    /// with no row reads <c>not_collected</c>, <c>precondition</c>, <c>empty</c> or <c>unavailable</c>, never an all-clear.
+    /// Throws <see cref="ArgumentException"/> for text that is not an int64.
     /// </summary>
     public Task<PerformanceMonitor.Darling.Analysis.PgQueryDetail> GetPgQueryDetailAsync(
         DarlingServer server, string queryId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -752,9 +705,8 @@ LIMIT 1";
         DarlingPgKernelStatsReader.GetPgKernelStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
     /// <summary>
-    /// Instance-level CPU from AWS Performance Insights (#2719). Aurora only — see
-    /// <see cref="PerformanceMonitor.Collectors.PgCpuUtilizationCollector"/>'s doc comment for why a
-    /// self-hosted target has no route to this at all.
+    /// Instance-level CPU from AWS Performance Insights (#2719). Aurora only, see
+    /// <see cref="PerformanceMonitor.Collectors.PgCpuUtilizationCollector"/>.
     /// </summary>
     public Task<List<DarlingPgCpuUtilizationReader.CpuSample>> GetPgCpuUtilizationAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
@@ -787,8 +739,8 @@ LIMIT 1";
         DarlingPgPredicateStatsReader.GetPgPredicateStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
     /// <summary>
-    /// How close each sequence and the key column it feeds are to the end of their range (#12052): the newest stored row per sequence in the window
-    /// with the oldest stored value beside it, the same read <c>get_pg_sequence_capacity</c> serves. The headroom is graded by
+    /// How close each sequence and its key column are to the end of their range (#12052): the newest row per sequence in the window
+    /// with the oldest stored value beside it, the same read <c>get_pg_sequence_capacity</c> serves. Headroom is graded by
     /// <see cref="PgSequenceHeadroom"/>, never stored.
     /// </summary>
     public Task<List<DarlingPgSequenceCapacityReader.PgSequenceRow>> GetPgSequenceCapacityAsync(
@@ -831,23 +783,16 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
-    /// <summary>Storage tab - per-column planner statistics (#2543), latest per column and ranked by
-    /// suspicion rather than alphabetically: heavy skew first (the parameter-sensitivity signal), then low
-    /// correlation (why an index scan was rejected). This returns the ROWS only; what the row count MEANS is
-    /// <see cref="GetPgColumnStatsCoverageAsync"/>, and a caller that prints one without the other is back
-    /// to reporting a privilege denial as healthy statistics.</summary>
+    /// <summary>Storage tab: per-column planner statistics (#2543), latest per column, ranked by suspicion: heavy skew first,
+    /// then low correlation. Returns the ROWS only. Print the row count with <see cref="GetPgColumnStatsCoverageAsync"/>,
+    /// or a privilege denial reads as healthy statistics.</summary>
     public Task<List<DarlingPgColumnStatsReader.PgColumnStatRow>> GetPgColumnStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 100, CancellationToken cancellationToken = default) =>
         DarlingPgColumnStatsReader.GetPgColumnStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
-    /// <summary>Storage tab - WHICH of pg_column_stats' outcomes produced the row count above (#3154):
-    /// nothing clears the collector's page floor, the monitoring login cannot see pg_stats, coverage is
-    /// partial, or neither legitimate cause applies and it is a fault. The same classifier
-    /// <c>get_pg_column_stats</c> calls, over the same evidence, so the panel and the tool cannot give one
-    /// operator two answers.
-    /// <para>Takes the window END only, mirroring the reader: coverage is a CURRENT state of the target, so
-    /// there is no start to honour and no start is accepted. A parameter passed and ignored would let the
-    /// panel look as though its own window governed this answer.</para></summary>
+    /// <summary>Storage tab: WHICH pg_column_stats outcome produced the row count (#3154): nothing clears the page floor, the login cannot see
+    /// pg_stats, coverage is partial, or a fault. The same classifier <c>get_pg_column_stats</c> calls.
+    /// <para>Takes the window END only: coverage is a CURRENT state, so no start is accepted.</para></summary>
     public Task<PgColumnStatsCoverageVerdict> GetPgColumnStatsCoverageAsync(
         int serverId, DateTime endUtc, int storedColumnRows, CancellationToken cancellationToken = default) =>
         DarlingPgColumnStatsReader.GetCoverageVerdictAsync(
@@ -868,32 +813,21 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
         DarlingPgBufferUsageReader.GetPgBufferUsageAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
-    /// <summary>Storage tab - MEASURED b-tree index bloat (#2561), latest per index. Ranked by estimated
-    /// reclaimable BYTES rather than by density, because a small index at 40% density is worth nothing next
-    /// to a large one at 70%. Indexes too large to measure sort to the TOP: unknown is not zero, and they
-    /// are the likeliest big win. This returns the ROWS only; what the row count MEANS about the server is
-    /// <see cref="GetPgIndexBloatCoverageAsync"/>, and a caller that prints one without the other is back to
-    /// letting a page of answerless rows read as a coverage claim.
-    /// <para><paramref name="answeredOnly"/> drops the indexes with no answer so the answered population is
-    /// REQUESTED rather than paged past (#3431). Defaults to false, which leaves #3278's answerless-first
-    /// order exactly as it is: the panel asks for BOTH pages and composes them
-    /// (<see cref="PgIndexBloatGridBudget.Compose"/>), because a grid that asks only for the default one
-    /// shows no answer at all whenever the answerless population outnumbers its row cap (#3434).</para></summary>
+    /// <summary>Storage tab: MEASURED b-tree index bloat (#2561), latest per index, ranked by estimated reclaimable BYTES, not density.
+    /// Indexes too large to measure sort to the TOP (unknown is not zero). Returns the ROWS only. Print the count with
+    /// <see cref="GetPgIndexBloatCoverageAsync"/>, or answerless rows read as a coverage claim.
+    /// <para><paramref name="answeredOnly"/> drops the indexes with no answer (#3431). The panel asks for BOTH pages and composes them
+    /// (<see cref="PgIndexBloatGridBudget.Compose"/>), because the answerless-first order (#3278) can fill the whole row cap (#3434).</para></summary>
     public Task<List<DarlingPgIndexBloatReader.PgIndexBloatRow>> GetPgIndexBloatAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, bool answeredOnly = false,
         CancellationToken cancellationToken = default) =>
         DarlingPgIndexBloatReader.GetPgIndexBloatAsync(
             _dataSource, serverId, startUtc, endUtc, limit, answeredOnly, cancellationToken);
 
-    /// <summary>Storage tab - what share of this server's btree footprint pg_index_bloat actually has an
-    /// answer for (#3278), by count AND by bytes, with the suppressed remainder broken down by reason and
-    /// ranked by bytes. A separate population-level query, so the grid's own row cap cannot reach it: rows
-    /// with no answer sort FIRST, which makes a capped grid 100% of them whenever they outnumber the cap.
-    /// The same classifier <c>get_pg_index_bloat</c> calls, over the same evidence, so the panel and the tool
-    /// cannot give one operator two answers.
-    /// <para>Takes the window END only, mirroring the reader: coverage is a CURRENT state of the target, so
-    /// there is no start to honour and no start is accepted. A parameter passed and ignored would let the
-    /// panel look as though its own window governed this answer.</para></summary>
+    /// <summary>Storage tab: what share of the btree footprint pg_index_bloat has an answer for (#3278), by count AND bytes, with the
+    /// suppressed remainder broken down by reason and ranked by bytes. A population-level query, so the grid's row cap cannot reach it.
+    /// The same classifier <c>get_pg_index_bloat</c> calls.
+    /// <para>Takes the window END only: coverage is a CURRENT state, so no start is accepted.</para></summary>
     public Task<PgIndexBloatCoverageVerdict> GetPgIndexBloatCoverageAsync(
         int serverId, DateTime endUtc, int returnedRows, CancellationToken cancellationToken = default) =>
         DarlingPgIndexBloatReader.GetCoverageVerdictAsync(

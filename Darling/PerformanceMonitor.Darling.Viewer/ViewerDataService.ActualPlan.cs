@@ -17,18 +17,15 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's typed wrapper over the Stage-2 <c>execute_actual_plan</c> command — the "Get Actual Plan"
-/// path. Where <c>fetch_plan</c> (<see cref="FetchLivePlanAsync"/>) READS a cached plan, this RE-EXECUTES the
-/// stored query on the target (SET STATISTICS XML ON) so the plan comes back with runtime stats. The viewer holds
-/// no SqlClient connection, so — exactly like <c>fetch_plan</c> — the request rides the command channel to the
-/// SERVICE, which holds the live connection.
+/// The viewer's typed wrapper over the <c>execute_actual_plan</c> command, the "Get Actual Plan" path. Where <c>fetch_plan</c>
+/// (<see cref="FetchLivePlanAsync"/>) READS a cached plan, this RE-EXECUTES the stored query on the target (SET STATISTICS XML ON)
+/// so the plan carries runtime stats. The request rides the command channel to the SERVICE, which holds the live connection.
 ///
-/// <para><b>Identifier-only payload (security):</b> the args carry ONLY the stored-row key (query_hash +
-/// database_name), never the SQL text. The service resolves the text + estimated plan from its own store before
-/// re-executing, so a command writer can never make the service run arbitrary SQL against a target (see
-/// <c>ActualPlanRequest</c>). <b>Read-only seats:</b> enqueuing a command is a config write, so a read-only
-/// <c>viewer</c> seat throws <see cref="ViewerReadOnlyException"/> from the enqueue (same rule as Pause / Snapshot
-/// / Fetch-Live-Plan). The command row is DELETED after its terminal result is read (the plan XML can be large).</para>
+/// <para>Identifier-only payload (security): the args carry ONLY the stored-row key (query_hash + database_name), never SQL text.
+/// The service resolves the text and estimated plan from its own store before re-executing, so a command writer cannot make it
+/// run arbitrary SQL against a target (see <c>ActualPlanRequest</c>). Enqueuing is a config write, so a read-only <c>viewer</c>
+/// seat throws <see cref="ViewerReadOnlyException"/>. The command row is DELETED after its terminal result is read (the plan XML
+/// can be large).</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -36,12 +33,9 @@ public sealed partial class ViewerDataService
     public const string CommandExecuteActualPlan = "execute_actual_plan";
 
     /// <summary>
-    /// Builds the <c>args_json</c> for a <c>query_stats</c> actual-plan capture — the stored-row key
-    /// (query_hash + database_name) plus the SHA-256 digest of the FULL query text the row holds, NO query text
-    /// itself. Serves Top Queries, Query-Stats history, and FinOps High Impact. The service resolves the latest
-    /// stored text for the hash and runs it only when its digest equals this one (#5639), so the statement that
-    /// runs is the statement the prompt showed. Pure — pinned by Darling.Tests against the service's
-    /// <c>ActualPlanRequest.TryParse</c> and asserted to carry no SQL text.
+    /// Builds the <c>args_json</c> for a <c>query_stats</c> actual-plan capture: the stored-row key (query_hash + database_name)
+    /// plus the SHA-256 digest of the FULL query text the row holds, and NO query text. The service runs the latest stored text
+    /// for the hash only when its digest equals this one (#5639), so the statement that runs is the one the prompt showed. Pure.
     /// </summary>
     public static string BuildActualPlanArgs(string queryHash, string? databaseName, string queryText)
         => JsonSerializer.Serialize(
@@ -54,13 +48,11 @@ public sealed partial class ViewerDataService
             s_planFetchArgsOptions);
 
     /// <summary>
-    /// Reads the query text (and stored estimated plan) the SERVICE will run for a <c>query_stats</c> actual-plan
-    /// request, with the same SQL the service uses (<see cref="ActualPlanStoredQuery.QueryStatsResolveSql"/>) and
-    /// the same key (server, hash, database; a blank database binds as the empty string, as the service binds it).
-    /// The row a grid shows can hold a different text (an older capture, or a sample), so the confirm prompt shows
-    /// THIS text and the request carries ITS digest (#5639). Returns null when the store holds no text for the key;
-    /// a failed read throws. The plan falls back to the plan lookup the history windows use, which also finds an
-    /// oversized plan in the backlog.
+    /// Reads the query text (and stored estimated plan) the SERVICE will run for a <c>query_stats</c> actual-plan request, with the
+    /// same SQL (<see cref="ActualPlanStoredQuery.QueryStatsResolveSql"/>) and key as the service (a blank database binds as the
+    /// empty string). A grid row can hold a different text (an older capture or a sample), so the confirm prompt shows THIS text
+    /// and the request carries ITS digest (#5639). Returns null when the store holds no text for the key, and a failed read throws.
+    /// The plan falls back to the history windows' plan lookup, which also finds an oversized plan in the backlog.
     /// </summary>
     public async Task<StoredActualPlanQuery?> ResolveQueryStatsActualPlanQueryAsync(
         int serverId, string? databaseName, string queryHash, CancellationToken cancellationToken = default)
@@ -95,9 +87,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The viewer-side gate for a <c>query_stats</c> actual-plan request (#5639): true only for a row whose hash
-    /// names a particular query (not empty, not all zeros). Otherwise returns false with the message to show, and
-    /// no request is made.
+    /// The gate for a <c>query_stats</c> actual-plan request (#5639): true only for a row whose hash names a particular query (not
+    /// empty, not all zeros). Otherwise false with the message to show, and no request is made.
     /// </summary>
     public static bool TryCheckActualPlanQueryHash(string? queryHash, out string refusal)
     {
@@ -113,12 +104,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Reads the text the service will run (through <paramref name="resolve"/>, the store read above) and builds
-    /// everything the prompt and the request need from THAT text (#5639): the text the prompt shows, the stored
-    /// plan for the modification check, and the args carrying the digest of that same text. The row text a grid
-    /// held is never an input, so a row showing an older or a sample text cannot make the digest disagree with
-    /// what the service resolves. A read that finds nothing or fails returns a result that carries no args, so
-    /// nothing is sent. Cancellation passes through.
+    /// Reads the text the service will run (through <paramref name="resolve"/>) and builds everything the prompt and request need
+    /// from THAT text (#5639): the prompt text, the stored plan for the modification check, and the args carrying its digest.
+    /// The grid row's text is never an input, so an older or sample text cannot make the digest disagree with the service. A read
+    /// that finds nothing or fails returns a result with no args, so nothing is sent. Cancellation passes through.
     /// </summary>
     public static async Task<QueryStatsActualPlanPreparation> PrepareQueryStatsActualPlanAsync(
         Func<Task<StoredActualPlanQuery?>> resolve, string queryHash, string? databaseName)
@@ -176,10 +165,9 @@ public sealed partial class ViewerDataService
             s_planFetchArgsOptions);
 
     /// <summary>
-    /// Enqueues an <c>execute_actual_plan</c> with the given <paramref name="argsJson"/> (built by
-    /// <see cref="BuildActualPlanArgs"/>), polls for its terminal result (the re-execution can take a while, so
-    /// the imperative 3-minute budget), deletes the (possibly large) command row, and maps the outcome. A
-    /// read-only seat throws <see cref="ViewerReadOnlyException"/> from the enqueue.
+    /// Enqueues an <c>execute_actual_plan</c> with <paramref name="argsJson"/> (from <see cref="BuildActualPlanArgs"/>), polls for
+    /// its terminal result with the imperative 3-minute budget (re-execution can take a while), deletes the command row, and maps
+    /// the outcome. A read-only seat throws <see cref="ViewerReadOnlyException"/> from the enqueue.
     /// </summary>
     public async Task<ActualPlanResult> ExecuteActualPlanAsync(
         int serverId, string argsJson, CancellationToken cancellationToken = default)
@@ -204,10 +192,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Maps a polled command result to an <see cref="ActualPlanResult"/> (pure — pinned by Darling.Tests):
-    /// a null poll → <see cref="ActualPlanStatus.TimedOut"/>; a <c>succeeded</c> row → the plan XML from
-    /// <c>result_json</c> (or <see cref="ActualPlanStatus.NoPlanCaptured"/> when it is null); a <c>failed</c> row →
-    /// <see cref="ActualPlanStatus.Failed"/> with the service's legible error (permission / timeout / SQL error).
+    /// Maps a polled command result to an <see cref="ActualPlanResult"/> (pure): a null poll is <see cref="ActualPlanStatus.TimedOut"/>,
+    /// a <c>succeeded</c> row yields the plan XML in <c>result_json</c> (<see cref="ActualPlanStatus.NoPlanCaptured"/> when null),
+    /// a <c>failed</c> row is <see cref="ActualPlanStatus.Failed"/> with the service's error.
     /// </summary>
     public static ActualPlanResult ParseActualPlanResult(CommandResult? result)
     {

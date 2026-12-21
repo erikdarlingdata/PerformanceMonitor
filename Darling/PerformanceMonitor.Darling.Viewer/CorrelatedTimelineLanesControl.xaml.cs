@@ -113,9 +113,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Raised when the user picks "Show Active Queries at This Time" on a lane. The argument is the
-    /// clicked time, a naive-UTC instant (the lanes' X axis is UTC). The host ServerTab subscribes this
-    /// (ViewerServerTab.xaml.cs) to OnActiveQueriesDrillDown, which navigates to the Active Queries surface.
+    /// Raised when the user picks "Show Active Queries at This Time" on a lane. The argument is the clicked time, a naive-UTC instant.
     /// </summary>
     public event Action<DateTime>? ShowActiveQueriesRequested;
 
@@ -166,24 +164,21 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Refreshes all lane data for the given time range. The Overview passes the toolbar's window —
-    /// hours-back for a preset, or the custom From/To when one is picked
-    /// (<c>ViewerServerTab.LoadOverviewChartsAsync</c>), so the widest range the picker offers reaches these
-    /// reads. Reads run against explicit naive-UTC windows derived here.
+    /// Refreshes all lane data for the given time range: hours-back for a preset, or the custom From/To when one is picked.
+    /// Reads run against explicit naive-UTC windows derived here.
     ///
-    /// <para>Ten reads go out at once against a ten-permit pool, which is why the fan-out width is declared
-    /// below: at a 30-day range these were measured at 24.4-64.1 s EACH, and a deadline derived from one read
-    /// in isolation is not a bound on that (#3004).</para>
+    /// <para>Ten reads go out at once against a ten-permit pool, so the fan-out width is declared below: at a 30-day range each
+    /// read is slow and a deadline from one read in isolation does not bound them (#3004).</para>
     ///
-    /// <para>A read that fails costs its lane, which is drawn as failed (<see cref="ShowFailed"/>), and the other lanes draw as
-    /// usual. The return value names the reads that failed (<see cref="OverviewLaneReadFailures.Summary"/>), so the host does not
-    /// call the tab refreshed; null when all ten completed.</para>
+    /// <para>A read that fails costs its lane, which is drawn as failed (<see cref="ShowFailed"/>). The return value names the
+    /// reads that failed (<see cref="OverviewLaneReadFailures.Summary"/>), so the host does not call the tab refreshed; null when
+    /// all ten completed.</para>
     /// </summary>
     /// <param name="hoursBack">The preset window, in hours back from now.</param>
     /// <param name="fromDate">A custom window's start, or null.</param>
     /// <param name="toDate">A custom window's end, or null.</param>
-    /// <param name="timer">#8549: the load's phase clock. Each of the ten reads is booked on it by name, the lane drawing as client steps, so a slow
-    /// Overview's SlowLoad line says which read or which lane was slow. Null for a refresh that is not an inner-tab load.</param>
+    /// <param name="timer">#8549: the load's phase clock. Each read is booked on it by name, so a SlowLoad line says which read or lane
+    /// was slow. Null for a refresh that is not an inner-tab load.</param>
     public async Task<string?> RefreshAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, ViewerLoadTimer? timer = null)
     {
         if (_dataService == null || _isRefreshing) return null;
@@ -369,10 +364,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Raises or hides the blocking chart's "Showing since" note (#4966). The chart's two series, blocking reports and
-    /// deadlocks, are event counts: an empty stretch before a series starts reads as "nothing happened". A window of 90
-    /// minutes or less, which can never earn a note, starts no probe. The note goes through the server tab's shared step
-    /// (<see cref="ViewerServerTab.UpdateTruncationBanner"/>), so it uses the charts' own clock, to the second.
+    /// Raises or hides the blocking chart's "Showing since" note (#4966). The series are event counts, so an empty stretch before a
+    /// series starts reads as "nothing happened". A window of 90 minutes or less never earns a note and starts no probe.
     /// </summary>
     private async Task ShowBlockingLaneDataStartAsync(
         DateTime startUtc, DateTime endUtc, IEnumerable<DateTime> blockingBars, IEnumerable<DateTime> deadlockBars, ViewerLoadTimer? timer = null)
@@ -653,10 +646,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #4766: the X-axis window every lane is pinned to. The lanes plot the UTC instant, so the window is UTC as is:
-    /// a custom range's bounds are UTC instants, and a preset range is hoursBack REAL hours ending at
-    /// <paramref name="utcNow"/> (no wall-clock arithmetic in the display zone, so a clock change inside the window
-    /// cannot move the start). utcNow is an explicit parameter so a test can pin the clock.
+    /// #4766: the X-axis window every lane is pinned to. A preset range is hoursBack REAL hours ending at
+    /// <paramref name="utcNow"/> (no wall-clock arithmetic in the display zone, so a clock change cannot move the start).
     /// </summary>
     internal static (DateTime Start, DateTime End) GetXAxisWindow(
         int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime utcNow)
@@ -668,12 +659,11 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Makes the lanes share a time axis in BOTH senses: identical X-axis limits, and - since #2533 -
-    /// identical left-hand pixel geometry, so the same instant sits at the same X pixel in all five.
-    /// Limits alone were never enough; each plot still sized its own gutter from its own Y tick labels.
+    /// Makes the lanes share a time axis: identical X-axis limits and, since #2533, identical left-hand pixel geometry, so the
+    /// same instant sits at the same X pixel in all five.
     /// </summary>
-    /// <summary>When the server was first collected (#7386), set by the server tab from its own read. The lanes' shared X axis does
-    /// not start before it. Null leaves the axis as picked.</summary>
+    /// <summary>When the server was first collected (#7386), set by the server tab. The shared X axis does not start before it.
+    /// Null leaves the axis as picked.</summary>
     internal DateTime? ServerDataStartUtc { get; set; }
 
     internal void SyncXAxes(int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -801,9 +791,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #8162: each lane's label is a caption at the top left of its lane, over the plot and clear of the Y tick labels, so the
-    /// lanes need no gutter of their own. The tick labels' width is the lanes' shared left gutter (<paramref name="gutter"/>, in
-    /// the same units the layout uses: at a display scale above 100% it is not a device pixel count, and dividing it by the scale put "CPU %" over the top Y label), and the caption starts just past it.
+    /// #8162: each lane's label is a caption at the top left of its lane, clear of the Y tick labels. <paramref name="gutter"/> is in
+    /// layout units, not device pixels: at a display scale above 100% dividing it by the scale put "CPU %" over the top Y label.
     /// </summary>
     private void PlaceCaptions(double gutter)
     {

@@ -20,10 +20,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// An Azure SQL Database <c>master</c> registration collects blocked-process reports and deadlocks for every
-/// database on its logical server. When a database is also monitored as its own target, the same event would
-/// show on both servers' cards and twice in the fleet totals. The Viewer has no worker and no registry
-/// snapshot, so it derives the list the service uses (<see cref="AzureMasterScope"/>) from the store.
+/// An Azure SQL Database <c>master</c> registration collects blocked-process reports and deadlocks for every database on its
+/// logical server, so a database also monitored as its own target would count each event twice in the fleet totals. The Viewer
+/// has no worker or registry snapshot, so it derives the service's list (<see cref="AzureMasterScope"/>) from the store.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -38,11 +37,10 @@ SELECT
 FROM config_monitored_servers c";
 
     /// <summary>
-    /// Whether server $1 is an Azure SQL Database master by the rule the service uses: <c>servers.sql_engine_edition</c>
-    /// is 5 AND the newest stored <c>server_properties.engine_edition</c> is 5 (the service's
-    /// <c>StoredEngineEditionSql</c>). A server that is not registered, has no properties row, or is any other
-    /// edition (a managed instance is 8) is not one, so the two apps cannot disagree on the same rows. The cheap
-    /// <c>servers</c> test comes first, so no other server reads the properties history.
+    /// Whether server $1 is an Azure SQL Database master by the service's rule: <c>servers.sql_engine_edition</c> is 5 AND the
+    /// newest stored <c>server_properties.engine_edition</c> is 5 (the service's <c>StoredEngineEditionSql</c>). Any other case (not
+    /// registered, no properties row, another edition such as a managed instance's 8) is not one. The cheap <c>servers</c> test comes
+    /// first, so no other server reads the properties history.
     /// </summary>
     public const string IsAzureMasterSql = @"
 SELECT 1
@@ -77,9 +75,9 @@ WHERE s.is_enabled
         separatelyMonitored.Count > 0 ? AzureMasterScope.SeparatelyMonitoredListNote : null;
 
     /// <summary>
-    /// The databases a master registration should skip because they are monitored as their own targets, or an
-    /// empty list (not an Azure SQL Database master, no such sibling, the server is not registered, or the
-    /// lookup failed: empty always means unscoped, so a failure shows the unscoped counts and loses no event).
+    /// The databases a master registration should skip because they are monitored as their own targets. Empty always means
+    /// unscoped (not a master, no such sibling, not registered, or the lookup failed), so a failure shows the unscoped counts and
+    /// loses no event.
     /// </summary>
     public async Task<IReadOnlyList<string>> GetSeparatelyMonitoredAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -198,9 +196,9 @@ SELECT
     (SELECT COUNT(*) FROM v_deadlocks WHERE server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3 AND collection_time >= $4)";
 
     /// <summary>
-    /// What the fleet totals over-count for the Azure SQL Database masters that have separately monitored
-    /// databases: per master, its unscoped contribution (XE count when it has any XE row, else DMV; plus the
-    /// deadlock count) minus its scoped contribution, the figure its own card shows.
+    /// What the fleet totals over-count for Azure SQL Database masters with separately monitored databases: per master, its unscoped
+    /// contribution (XE count when it has any XE row, else DMV, plus the deadlock count) minus its scoped one, the figure its own
+    /// card shows.
     /// </summary>
     private async Task<(long Blocking, long Deadlocks)> ReadFleetMasterOvercountAsync(
         DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)

@@ -11,184 +11,86 @@ using System;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The explicit command deadlines for the viewer's store reads (#2874). Every one of this project's
-/// 193 command sites previously set no <c>CommandTimeout</c> and so inherited Npgsql's undocumented
-/// 30 s default — a value nobody chose, and the defect class behind three production failures
-/// (#2810, #2871, #2796): exceeding the ceiling surfaces as <c>Exception while reading from stream</c>,
-/// which reads as a network fault rather than a deadline.
+/// The explicit command deadlines for the viewer's store reads (#2874). Npgsql's undocumented 30 s default was chosen by
+/// nobody and is the defect class behind #2810, #2871 and #2796: exceeding it surfaces as
+/// <c>Exception while reading from stream</c>, which reads as a network fault rather than a deadline.
 ///
-/// <para><b>Three regimes, because this surface really has three.</b> The bulk of the project is one
-/// regime and deliberately so: the fleet timer and the per-tab auto-refresh timer call the SAME
-/// <c>ViewerDataService</c> methods a user gesture calls — <c>RefreshActiveInnerTabAsync</c> is
-/// literally the method tab-activation invokes — so "interactive" and "background refresh" cannot be
-/// told apart at the command site, and the set of reads reached ONLY by the unattended fleet fan-out
-/// is empty. Splitting them would need a budget threaded through every call site, not a constant. The
-/// two regimes that ARE separable are separable because something else bounds them: the command plane
-/// sits inside a real orchestration budget, and the connect-time gate runs before the window is usable
-/// and swallows its own failures.</para>
+/// <para>Three regimes. Interactive and background-refresh reads are one regime: the timers call the same
+/// <c>ViewerDataService</c> methods a user gesture calls, so the command site cannot tell them apart. The command plane sits
+/// inside an orchestration budget, and the connect-time gate runs before the window is usable and swallows its own failures.</para>
 ///
-/// <para><b>What is NOT a regime here.</b> Export was the obvious fourth candidate and it does not
-/// exist: <c>PerformanceMonitor.Ui.DataGridExport</c> is synchronous, store-unaware, and iterates
-/// <c>grid.Items</c>, so every CSV/copy path formats rows a visible-tab load already paid for. The
-/// long-running operations a user knowingly waits minutes for (snapshot_now, analyze_now,
-/// Get Actual Plan; purge_now was one until #4825, and now starts in the background and answers at once) are COMMANDS on the command plane below, not reads.</para>
+/// <para>Export is not a regime: <c>PerformanceMonitor.Ui.DataGridExport</c> is synchronous, store-unaware and formats rows a
+/// loaded tab already holds. Long operations a user waits minutes for (snapshot_now, analyze_now, Get Actual Plan, and purge_now
+/// since #4825) are commands on the command plane, not reads.</para>
 ///
-/// <para><b>Why none of these is <c>StorageCommandDeadlines.McpReadSeconds</c>.</b> That constant is
-/// 30 s for the MCP read surface and its derivation does not transfer. The MCP's worst verified read
-/// was 685 ms and its permit is an unbounded pool; the viewer's worst measured read is 3.0 s — 4.4x
-/// slower — yet its permit is far scarcer (<see cref="ViewerStorePool.MaxPoolSize"/>, ten on the
-/// managed derivation and the operator's value on a bring-your-own store), and a single control fans
-/// out to exactly ten concurrent reads and so can hold every one of a managed seat's permits. Slower
-/// reads against a scarcer permit land BELOW 30 s, not at it.
-/// (This paragraph also read "and an unguarded fleet-timer read can re-fire every 10 s" when it landed,
-/// which was true and is no longer: the fan-out those timers fire unawaited is single-flight since
-/// #2907, so a slow read is no longer joined by the next tick's. The panel fan-out above it is the
-/// binding permit argument on its own, and it is not a guarding problem — those ten reads are one
-/// deliberate <c>Task.WhenAll</c>, not an overlap.)</para>
+/// <para>None of these is <c>StorageCommandDeadlines.McpReadSeconds</c>. That 30 s rests on an unbounded permit pool and a worst
+/// read of 685 ms. The viewer's worst read is 3.0 s against a scarcer permit (<see cref="ViewerStorePool.MaxPoolSize"/>), and
+/// one control fans out to ten concurrent reads, so slower reads against scarcer permits land below 30 s.</para>
 /// </summary>
 public static class ViewerCommandDeadlines
 {
     /// <summary>
-    /// The interactive/refresh store reads — 188 of the project's 193 command sites: everything
-    /// except the three on the command plane and the two connect-gate probes, which share
-    /// <c>ViewerDataService.cs</c> with two ordinary reads, so the regime is decided per SITE here
-    /// rather than per file.
+    /// The deadline for an interactive or refresh store read issued alone. It is the whole budget, since nothing encloses these
+    /// reads (the viewer is a WPF <c>WinExe</c> with no request timeout). The regime is decided per command site, not per file.
     ///
-    /// <para>ABOVE the measured worst case. Timed against a store stood up by the product's own
-    /// <c>PgMigrations.MigrateAsync</c> at V109 with TimescaleDB and seeded to EXACT production
-    /// per-server density (<c>get_collector_cost</c> over 2 days x 42 servers: 189,414 query_stats
-    /// rows/server/day), across the collector's full 30-day retention horizon — 5.68 M query_stats
-    /// rows and 1.98 M procedure_stats rows for one server. The heaviest shipped per-server read,
-    /// <c>TopQueriesSql</c> (a windowed aggregate plus a <c>LEFT JOIN LATERAL</c> back through
-    /// <c>v_query_stats</c> and a <c>ROW_NUMBER</c> module join), measured COLD: 588 ms on the default
-    /// 1-hour preset, 1.12 s on the widest 7-day preset, and 3.01 s on a 30-day custom range — the
-    /// widest window any shipped read can be asked for, since retention drops the data behind it.
-    /// Fifteen seconds is 5x that worst case, 13x the widest preset, and 25x the default.</para>
+    /// <para>ABOVE the measured worst case: <c>TopQueriesSql</c> cold took 588 ms on the 1-hour preset, 1.12 s on 7 days and 3.01 s
+    /// on a 30-day custom range, on a store seeded to production density across the full 30-day retention. Fifteen seconds is 5x
+    /// the worst.</para>
     ///
-    /// <para>BELOW the point where a stalled read is worse than a failed one, which here is a permit
-    /// argument rather than a budget one. Nothing encloses these reads — no <c>CancelAfter</c>, no
-    /// <c>SemaphoreSlim</c>, no <c>WaitAsync</c>, and no request timeout, because the viewer is a WPF
-    /// <c>WinExe</c> and hosts no web endpoint — so this deadline IS the budget, the same finding
-    /// #2882 and #2888 both made, and the same reason both erred short. What it competes for is the store
-    /// connection pool (<see cref="ViewerStorePool.MaxPoolSize"/> — ten on a managed seat, the operator's
-    /// value on a bring-your-own one), and while permits are held the sidebar freshness dots, the alert
-    /// poll and every other panel get nothing. Fifteen seconds is half the inherited 30 s, which halves
-    /// that worst-case hold.</para>
+    /// <para>BELOW the point where a stalled read is worse than a failed one. A stalled read holds one of the store pool's permits
+    /// (<see cref="ViewerStorePool.MaxPoolSize"/>) and starves the sidebar freshness dots, the alert poll and every other panel.
+    /// Fifteen seconds is half the inherited 30 s, and the auto-refresh timer retries a failed panel anyway (#2882, #2888).</para>
     ///
-    /// <para><b>A read that cannot get a permit never reaches this deadline, so it is not the thing that
-    /// bounds one</b> (#3016). It waits <c>ConnectionTimeoutSeconds</c> (default 5) for a slot and then
-    /// fails with Npgsql's own pool-exhaustion message, which names the exhausted pool and both knobs and
-    /// does NOT read as a network fault — measured against Npgsql 10.0.3, correcting the earlier claim
-    /// here that it misattributed a slow store to the network. What it does misattribute is nothing: on
-    /// the fleet overview those failures are caught per server and the card is simply absent, so a fleet
-    /// wider than the pool rendered short with no error at all.</para>
+    /// <para>A read that cannot get a permit never reaches this deadline. It waits <c>ConnectionTimeoutSeconds</c> (default 5) and
+    /// fails with Npgsql's pool-exhaustion message (#3016). <c>ViewerCommandTimeoutTests</c> holds every literal fan-out width at or
+    /// under <see cref="MeasuredFanOutWidth"/>.</para>
     ///
-    /// <para>The two fleet-wide fan-outs cannot reach that state since #3016 — they run pool-many lanes
-    /// rather than fleet-many reads. The literal-width sites can still reach it, but only on a
-    /// bring-your-own store the operator configured with FEWER permits than
-    /// <see cref="MeasuredFanOutWidth"/>: their widths are two to ten, which a managed seat serves without
-    /// a queue. <c>ViewerCommandTimeoutTests</c> holds every literal width at or under that bound, so the
-    /// residual cannot widen without someone deciding to widen it.</para>
+    /// <para>This value bounds a read issued ALONE (#3004). Ten concurrent 30-day reads took 24.4-64.1 s each against 3.01 s solo, so
+    /// a ten-wide batch cannot finish under it. A read in a fan-out takes <see cref="FanOutReadSeconds"/>.</para>
     ///
-    /// <para><b>This value bounds a read issued ALONE, and only that</b> (#3004). The permit argument
-    /// above says a concurrent fan-out is the state worth protecting the pool from; it does not say a
-    /// solo read's ceiling can bound one. On the same rig, ten concurrent 30-day reads measured
-    /// 24.4-64.1 s EACH against 3.01 s solo — ten-way contention costs 8-21x, and running the ten
-    /// together cost 64.1 s of wall clock against 30.1 s of serial work, so concurrency is net negative
-    /// on this store rather than merely crowded. Fifteen seconds is below the whole of that band, so it
-    /// is not a ceiling a ten-wide batch can finish under and applying it to one would fail every read in
-    /// it on every attempt, auto-refresh included. A read that is part of a fan-out therefore takes
-    /// <see cref="FanOutReadSeconds"/>, derived from that concurrent measurement, and the two are the
-    /// same number for any width the pool can serve without contention worth pricing.</para>
-    ///
-    /// <para><b>UNDER the managed store's shipped server-side ceiling, deliberately, since #4442.</b> A
-    /// locked-down Viewer seat (<c>postgres.connectAs = "viewer"</c>) runs these same reads under the
-    /// <c>viewer</c> role's <c>statement_timeout</c>, now shipped at 60 s. #4442's own rule — a paired
-    /// client deadline sits strictly above the server ceiling, so the store's <c>57014</c> is what a user
-    /// sees rather than a client-side stream fault — does not extend to this constant: the permit
-    /// argument above (a single control can hold every one of a ten-connection managed pool's permits) is
-    /// the tighter and prior bound, measured in #3004, and it does not move because the ceiling did. A
-    /// user on this surface still sees a client-side timeout at 15 s, not the server's <c>57014</c>; #4442
-    /// files a follow-up to revisit the viewer's own band with fresh latency data before raising it.</para>
-    ///
-    /// <para>The asymmetry, worked out for this surface rather than assumed: too short and one panel
-    /// shows an error the user can retry — and the auto-refresh timer retries it within 30 s anyway,
-    /// unprompted. Too long and the user watches a spinner while a pooled connection is held, which is
-    /// the failure mode that cannot be diagnosed from the UI. Erring short is right here.</para>
+    /// <para>The managed viewer role's <c>statement_timeout</c> is 60 s (#4442). This client deadline stays below it because the
+    /// permit argument is the tighter bound, so a user sees the client timeout, not the server's <c>57014</c>.</para>
     /// </summary>
     public const int InteractiveReadSeconds = 15;
 
     /// <summary>
-    /// The per-lane contention allowance a concurrent read is granted on top of
-    /// <see cref="InteractiveReadSeconds"/>, and the only number here derived from a CONCURRENT
-    /// measurement rather than a solo one.
+    /// The per-lane contention allowance a concurrent read gets on top of <see cref="InteractiveReadSeconds"/>, and the only
+    /// number here derived from a CONCURRENT measurement.
     ///
-    /// <para>The derivation is one division. #2901's rig — a store stood up by the product's own
-    /// <c>PgMigrations.MigrateAsync</c> at V109 with TimescaleDB, seeded to exact production per-server
-    /// density across the collector's full 30-day retention horizon — measured ten concurrent 30-day
-    /// reads at 24.4-64.1 s each. The worst read in that batch is what a deadline has to cover, and the
-    /// width that produced it is ten: 64.1 / 10 = 6.41 s of allowance per lane, rounded UP to 7 so the
-    /// rounding falls on the side that does not fail a legitimate panel. At the full pool width that is
-    /// 70 s, about 9% over the worst read actually measured there.</para>
+    /// <para>#2901's rig (production-density store across 30-day retention) measured ten concurrent 30-day reads at 24.4-64.1 s
+    /// each. A deadline has to cover the worst: 64.1 / 10 = 6.41 s per lane, rounded UP to 7 so rounding does not fail a legitimate
+    /// panel. At ten lanes that is 70 s.</para>
     ///
-    /// <para><b>Why per-lane and not one wider constant.</b> A single number big enough for the ten-wide
-    /// case would hand 70 s to a read with no contention at all, which is the same error as handing 15 s
-    /// to a read with nine siblings — the wrong population, in the other direction. Scaling by the width
-    /// the caller declares is what keeps a solo read on its own measured floor.</para>
-    ///
-    /// <para><b>Nothing enclosing this is smaller.</b> The per-tab auto-refresh timer floors at 30 s and
-    /// the fleet timer at 10 s, but neither bounds a read: the fan-out those timers fire is single-flight
-    /// (<c>_isRefreshing</c> in <see cref="CorrelatedTimelineLanesControl"/>, and #2907 for the unawaited
-    /// pair), so a read outliving its own tick is not joined by the next one. A cadence shorter than the
-    /// deadline would matter only if a slow read could be re-entered, and it cannot.</para>
+    /// <para>Per lane, not one wider constant, because a number big enough for ten lanes would give 70 s to a read with no
+    /// contention. Nothing enclosing this is smaller: the timers' fan-outs are single-flight (<c>_isRefreshing</c> in
+    /// <see cref="CorrelatedTimelineLanesControl"/>, #2907), so a read outliving its tick is not joined by the next.</para>
     /// </summary>
     public const int FanOutLaneSeconds = 7;
 
     /// <summary>
-    /// The width <see cref="FanOutLaneSeconds"/> was measured at, and so the widest fan-out this family
-    /// can price from data rather than from extrapolation.
-    ///
-    /// <para>It equals <see cref="ViewerSettings.ManagedMaxPoolSize"/> because ten permits are what
-    /// BOUNDED #2901's rig — ten concurrent reads was the widest batch that store would serve at once —
-    /// not because a resource ceiling and a measurement width are the same kind of fact. They are two
-    /// facts that share a number today, named apart so a sweep at a different width can move one without
-    /// dragging the other (#3016). The sweep #3004 asked for (per-read duration at width 1, 2, 4, 6, 8,
-    /// 10) is what would let this exceed ten; until it exists, this is the honest edge of the
-    /// data.</para>
+    /// The width <see cref="FanOutLaneSeconds"/> was measured at, the widest fan-out priced from data. It equals
+    /// <see cref="ViewerSettings.ManagedMaxPoolSize"/> because ten permits bounded #2901's rig, but the two are separate facts
+    /// named apart so a sweep at another width can move one without the other (#3016). Exceeding ten needs the width sweep #3004 asked for.
     /// </summary>
     public const int MeasuredFanOutWidth = ViewerSettings.ManagedMaxPoolSize;
 
     /// <summary>
-    /// The deadline for a read issued as one of <paramref name="concurrentReads"/> reads running
-    /// together — the ceiling that has to cover contention with its siblings rather than a solo read's.
-    ///
-    /// <para>Priced against the pool this seat actually has
-    /// (<see cref="ViewerStorePool.MaxPoolSize"/>) rather than the managed constant it used to read
-    /// (#3016). The constant is applied only to the managed derivation, so on a bring-your-own store it
-    /// was not the pool size but a guess about it.</para>
-    ///
-    /// <para>Floored at <see cref="InteractiveReadSeconds"/> so this can only ever grant a read MORE time
-    /// than a solo read gets, never less. A width the pool serves without contention worth pricing lands
-    /// on the floor and is indistinguishable from an unscoped read, which is the correct outcome: two
-    /// concurrent reads are not the state the concurrent measurement describes.</para>
+    /// The deadline for a read issued as one of <paramref name="concurrentReads"/> reads running together, covering contention
+    /// with its siblings. Priced against the pool this seat has (<see cref="ViewerStorePool.MaxPoolSize"/>), because the managed
+    /// constant is a guess on a bring-your-own store (#3016). Floored at <see cref="InteractiveReadSeconds"/>, so it never
+    /// grants less than a solo read.
     /// </summary>
     public static int FanOutReadSeconds(int concurrentReads) =>
         FanOutReadSeconds(concurrentReads, ViewerStorePool.MaxPoolSize);
 
     /// <summary>
-    /// The same ceiling against an EXPLICIT pool size — the pure form, so the derivation can be pinned at
-    /// pool sizes this machine is not configured for rather than only at whatever the process published.
+    /// The same ceiling against an EXPLICIT pool size, so tests can pin the derivation at pool sizes this machine is not set to.
     ///
-    /// <para><b>Two ceilings on the lane count, and the smaller wins, because they answer different
-    /// questions.</b> PERMITS (<paramref name="maxPoolSize"/>): contention stops growing where the slots
-    /// run out — an eleventh concurrent read against a ten-connection pool is not an eleventh contender,
-    /// it is a read waiting on <c>ConnectionTimeoutSeconds</c> for a slot, and a deadline cannot help it.
-    /// MEASUREMENT (<see cref="MeasuredFanOutWidth"/>): <see cref="FanOutLaneSeconds"/> is one division of
-    /// one measured batch, taken at ten wide, so a wider pool multiplies an allowance nothing has measured
-    /// — 100 permits would read as 700 s, a number no panel and no user has any relationship with. Holding
-    /// the lane count to the measured width keeps every value this returns inside the band it was derived
-    /// from, and <c>ViewerReadFanOut</c> holds the CONCURRENCY to the same bound so the two agree
-    /// (#3016).</para>
+    /// <para>The smaller of two ceilings bounds the lane count. PERMITS (<paramref name="maxPoolSize"/>): an eleventh read against
+    /// ten connections waits on <c>ConnectionTimeoutSeconds</c> for a slot, which a deadline cannot help. MEASUREMENT
+    /// (<see cref="MeasuredFanOutWidth"/>): <see cref="FanOutLaneSeconds"/> is one division of a batch measured ten wide, so a wider
+    /// pool would multiply an allowance nothing has measured (100 permits would read 700 s). <c>ViewerReadFanOut</c> holds the
+    /// CONCURRENCY to the same bound (#3016).</para>
     /// </summary>
     public static int FanOutReadSeconds(int concurrentReads, int maxPoolSize)
     {
@@ -200,31 +102,20 @@ public static class ViewerCommandDeadlines
     }
 
     /// <summary>
-    /// What all 187 interactive command sites stamp: <see cref="FanOutReadSeconds"/> for the width the
-    /// enclosing fan-out site declared through <see cref="ViewerReadFanOut"/>, or
-    /// <see cref="InteractiveReadSeconds"/> when nothing declared one.
+    /// What every interactive command site stamps: <see cref="FanOutReadSeconds"/> for the width the enclosing fan-out declared
+    /// through <see cref="ViewerReadFanOut"/>, else <see cref="InteractiveReadSeconds"/>.
     ///
-    /// <para>Read at command construction, which is what makes it correct: the width is already in the
-    /// task's execution context by then, and the value is frozen onto that one command rather than shared
-    /// with any other read in flight.</para>
-    ///
-    /// <para>The sites take this instead of <see cref="InteractiveReadSeconds"/> uniformly, including the
-    /// reads no fan-out currently reaches. A read outside a scope gets the same number either way, so
-    /// there is no behavioural difference to weigh — what uniformity buys is that a future
-    /// <c>Task.WhenAll</c> over any of them is bounded the day it is written instead of silently
-    /// inheriting a solo read's ceiling, which is the trap this whole constant family exists to close.
-    /// <c>ViewerCommandTimeoutTests</c> holds that uniformity as a pin.</para>
+    /// <para>Read at command construction, when the width is already in the task's execution context, and frozen onto that
+    /// command. Sites use it uniformly, even where no fan-out reaches them, so a future <c>Task.WhenAll</c> over any of them is
+    /// bounded when written. <c>ViewerCommandTimeoutTests</c> pins the uniformity.</para>
     /// </summary>
     public static int CurrentInteractiveReadSeconds => FanOutReadSeconds(ViewerReadFanOut.CurrentWidth);
 
     /// <summary>
-    /// #8549: the deadline for the Query Store interval-table read of the grid and the slicer, the one read whose cold first run is long
-    /// and whose fallback is slower still. On the larger field store a first read of the 30-day window took 15.3 s (375,000 blocks read
-    /// from disk) and 1.8 s once warm. At <see cref="InteractiveReadSeconds"/> that first read missed by half a second, the Viewer then read
-    /// raw history (11 s more, 26.6 s in all), and the next open was fast. Twenty-five seconds lets a cold table read that finishes under
-    /// about 22 s answer from the table instead of paying the raw read as well. Only the two table statements take it: the gates around
-    /// them, the raw reads and every other read keep <see cref="CurrentInteractiveReadSeconds"/>. It stays under the managed store's
-    /// 60 s server ceiling and the fallback to raw history is unchanged for a read that runs past it.
+    /// #8549: the deadline for the Query Store interval-table read of the grid and the slicer, whose cold first run is long. On the
+    /// larger field store a cold 30-day read took 15.3 s (1.8 s warm), missed <see cref="InteractiveReadSeconds"/>, and the Viewer
+    /// then paid 11 s more for the raw-history fallback. This lets a cold table read under about 22 s answer from the table. Only
+    /// the two table statements take it. It stays under the managed store's 60 s server ceiling.
     /// </summary>
     public const int QueryStoreTableReadSeconds = 25;
 
@@ -233,51 +124,33 @@ public static class ViewerCommandDeadlines
     public static int CurrentQueryStoreTableReadSeconds => Math.Max(QueryStoreTableReadSeconds, CurrentInteractiveReadSeconds);
 
     /// <summary>
-    /// The store&lt;-&gt;service command plane — the three commands in
-    /// <c>ViewerDataService.Commands.cs</c> (enqueue, poll, delete).
+    /// The store-service command plane: the three commands in <c>ViewerDataService.Commands.cs</c> (enqueue, poll, delete).
     ///
-    /// <para>ABOVE the measured worst case with room to spare: the poll is a single-row primary-key
-    /// lookup on <c>config_command</c>, measured at 3.9 ms cold and 0.1 ms warm; the enqueue and the
-    /// delete are single-row writes on that same table. Five seconds is three orders of magnitude over
-    /// the cold measurement, deliberately, because the delete is what removes a DPAPI
-    /// credential-bearing <c>args_json</c> row after a <c>test_connect</c> and should not be the thing
-    /// that gives up early.</para>
+    /// <para>ABOVE the worst case: the poll is a single-row primary-key lookup on <c>config_command</c> (3.9 ms cold), and the
+    /// enqueue and delete are single-row writes on that table. The delete removes a DPAPI credential-bearing <c>args_json</c> row
+    /// after a <c>test_connect</c> and should not give up early.</para>
     ///
-    /// <para>BELOW the budget it shares, which unlike the interactive regime is real and explicit:
-    /// <c>PollCommandResultAsync</c> loops until <c>DefaultCommandTimeout</c> (45 s) or
-    /// <c>ImperativeCommandTimeout</c> (3 min), re-issuing the poll every 400 ms. That budget is
-    /// checked only BETWEEN iterations, so with no deadline on the read itself one hung poll overshot
-    /// the stated 45 s by up to Npgsql's 30 s — the loop was bounded and the read inside it was not.
-    /// Five seconds puts the read an order of magnitude under the smaller of the two enclosing
-    /// budgets, which restores the loop's budget as the binding constraint. That is the point: too
-    /// short and the poll throws where the caller is written to receive null and show "still running /
-    /// try again"; too long and a dialog's stated 45 s silently becomes 75 s.</para>
+    /// <para>BELOW the budget it shares: <c>PollCommandResultAsync</c> loops until <c>DefaultCommandTimeout</c> or
+    /// <c>ImperativeCommandTimeout</c>, checked only BETWEEN iterations, so a read with no deadline of its own can overshoot the
+    /// loop's budget by Npgsql's 30 s. At this value the loop's budget is the binding one. Too short and the poll throws where the
+    /// caller expects null and shows "still running".</para>
     /// </summary>
     public const int CommandPlaneSeconds = 5;
 
     /// <summary>
-    /// The connect-time gate — <c>ReadOnlyProbeSql</c> in <c>DetectReadOnlyAsync</c> and
-    /// <c>StoreSchemaProbeSql</c> in <c>GetStoreSchemaVersionAsync</c>.
+    /// The connect-time gate: <c>ReadOnlyProbeSql</c> in <c>DetectReadOnlyAsync</c> and <c>StoreSchemaProbeSql</c> in
+    /// <c>GetStoreSchemaVersionAsync</c>.
     ///
-    /// <para>ABOVE the measured worst case, and this one does not grow with the store: both read
-    /// <c>information_schema</c> / <c>has_table_privilege</c> only, touching no hypertable and scanning
-    /// no data. The 85-sentinel schema probe measured 79 ms cold and 49 ms warm on the seeded V109 rig
-    /// above; ten seconds is ~127x that. A store ten times larger does not move it, which is why this
-    /// regime can sit far tighter than the interactive one despite having no budget either.</para>
+    /// <para>ABOVE the worst case, which does not grow with the store: both read <c>information_schema</c> /
+    /// <c>has_table_privilege</c> only. The schema probe took 79 ms cold on the seeded rig above.</para>
     ///
-    /// <para>BELOW the point where startup hangs. These are the first two statements after connect, in
-    /// <c>MainWindow.OnLoaded</c>, before any timer starts and before the window is usable — and there
-    /// is no splash to explain the wait. Ten seconds is twice the default connect budget
-    /// (<c>ConnectionTimeoutSeconds</c> = 5) and bounded well under its 60 s ceiling, so a slow link
-    /// cannot turn the gate into a silent hang.</para>
+    /// <para>BELOW where startup hangs. These are the first two statements after connect, in <c>MainWindow.OnLoaded</c>, before
+    /// any timer starts and with no splash. Ten seconds is twice the default connect budget and well under its ceiling.</para>
     ///
-    /// <para>The asymmetry here is different from the other two regimes and is the reason this is its
-    /// own constant: both probes CATCH their own failures. <c>GetStoreSchemaVersionAsync</c> fails open
-    /// (returns null, so a healthy store is never blocked by a probe hiccup) and
-    /// <c>DetectReadOnlyAsync</c> fails safe (records read-only, so the UI hides writes rather than
-    /// dead-clicking a permission error). So a blown deadline here raises nothing — it silently
-    /// MIS-CLASSIFIES the store, hiding every write affordance on a writable one. A visible,
-    /// reconnectable mis-classification is the better trade against a startup that never finishes.</para>
+    /// <para>Both probes CATCH their own failures: <c>GetStoreSchemaVersionAsync</c> fails open (null) and
+    /// <c>DetectReadOnlyAsync</c> fails safe (records read-only). A blown deadline therefore raises nothing and silently
+    /// MIS-CLASSIFIES the store, hiding every write affordance on a writable one. A visible, reconnectable mis-classification beats
+    /// a startup that never finishes.</para>
     /// </summary>
     public const int ConnectGateSeconds = 10;
 }

@@ -19,13 +19,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Top Procedures per-row double-click history window — ported from Lite's
-/// <c>Windows/ProcedureHistoryWindow.xaml.cs</c>. Shows the selected procedure's (by database + schema +
-/// object) metric trend over the window plus a filterable grid of its per-collection snapshots, with a metric
-/// selector driving the chart. Reads come from <see cref="ViewerDataService.GetProcedureStatsHistoryAsync"/>
-/// (Postgres). "View Plan" and the per-row Download button surface the STORED plan
-/// (<see cref="ViewerDataService.GetProcedureStatsPlanXmlAsync"/>); procedures were already View-Plan-only in
-/// Lite (re-executing a proc without parameter values is unsafe), so nothing extra is dropped.
+/// The Top Procedures per-row double-click history window, from Lite's <c>Windows/ProcedureHistoryWindow.xaml.cs</c>. Shows the
+/// selected procedure's (database + schema + object) metric trend plus a filterable grid of its per-collection snapshots. Reads
+/// come from <see cref="ViewerDataService.GetProcedureStatsHistoryAsync"/>. "View Plan" and the Download button show the STORED
+/// plan (<see cref="ViewerDataService.GetProcedureStatsPlanXmlAsync"/>), because re-executing a proc without parameter values
+/// is unsafe.
 /// </summary>
 public partial class ProcedureHistoryWindow : Window
 {
@@ -106,10 +104,9 @@ public partial class ProcedureHistoryWindow : Window
     }
 
     /// <summary>
-    /// Defaults the history grid to newest-first (Erik's descending-default grid convention). The SQL read stays
-    /// ascending on purpose — the chart plots <c>_chartData</c> (these rows plus the idle runs) in time order and the summary reads
-    /// <c>First()</c>/<c>Last()</c> — so this reorders ONLY the grid's view, mirroring the parent Queries grids'
-    /// <c>SetDefaultSortIfNone(..., ListSortDirection.Descending)</c>. Guarded so a user's later sort survives.
+    /// Defaults the history grid to newest-first, reordering ONLY the grid's view. The SQL read stays ascending because the chart
+    /// plots <c>_chartData</c> in time order and the summary reads <c>First()</c>/<c>Last()</c>. Skipped when a sort exists so a
+    /// user's later sort survives.
     /// </summary>
     private void ApplyDefaultDescendingByCollectionTime()
     {

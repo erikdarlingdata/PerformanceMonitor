@@ -18,13 +18,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's mute-rule manager — Lite's <c>ManageMuteRulesWindow</c>
-/// (Lite/Windows/ManageMuteRulesWindow.xaml.cs) ported: Add/Edit/Toggle/Delete/Purge-Expired over
-/// the alert mute rules. The one structural difference from Lite is the persistence seam: Lite goes
-/// through the in-memory <c>MuteRuleService</c> cache, while the viewer writes STRAIGHT to Postgres
-/// via <see cref="ViewerDataService"/> (config_mute_rules) — the store is the coordination point,
-/// and the running Darling service re-reads it on its next mute-rule load. Each write is awaited and
-/// the list reloaded from the store, so the grid always reflects what was persisted.
+/// The viewer port of Lite's <c>ManageMuteRulesWindow</c>: Add/Edit/Toggle/Delete/Purge-Expired over the mute rules.
+/// Unlike Lite, which uses its in-memory <c>MuteRuleService</c> cache, writes go straight to Postgres through
+/// <see cref="ViewerDataService"/> and the service re-reads them on its next mute-rule load. The list reloads from the
+/// store after each write.
 /// </summary>
 public partial class MuteRulesWindow : Window
 {
@@ -32,9 +29,7 @@ public partial class MuteRulesWindow : Window
     private readonly ObservableCollection<MuteRule> _rules = new();
 
     /// <summary>
-    /// False when the viewer is connected with the read-only <c>viewer</c> role — bound by the
-    /// Enabled-column checkbox's <c>IsEnabled</c> so a read-only user can't toggle a rule. Set once at
-    /// construction (the connection's role does not change while the window is open).
+    /// False when connected with the read-only <c>viewer</c> role. Bound to the Enabled checkbox's <c>IsEnabled</c>.
     /// </summary>
     public bool RulesAreEditable { get; }
 

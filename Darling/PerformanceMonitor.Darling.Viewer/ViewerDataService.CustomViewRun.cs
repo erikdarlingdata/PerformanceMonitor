@@ -25,11 +25,9 @@ public sealed record ViewerPanelRun(JsonObject? Payload, string? Error)
 }
 
 /// <summary>
-/// #6390 S6: running a Custom View's composed panels from the viewer. The run is <see cref="ComposePanelRunner.RunComposedPanelCoreAsync"/>
-/// (Storage), the one call the web's <c>/api/compose/run</c> makes; only the <see cref="ComposeRunHost"/> is the viewer's own. It
-/// resolves server names through <see cref="ServerNameMatcher"/> (exact matches only, as the service's resolver does), reads the
-/// compose statement timeout from the store as the service does, and adds no data-start instants (those are web-only; the viewer
-/// shows its own data-start line on the tabs). The run reads no ambient scope, so <see cref="ComposeReadNotes"/> keeps its defaults.
+/// #6390: runs a Custom View's composed panels from the viewer through <see cref="ComposePanelRunner.RunComposedPanelCoreAsync"/>,
+/// the call the web's <c>/api/compose/run</c> makes. Only the <see cref="ComposeRunHost"/> is the viewer's own: exact-match server
+/// names (<see cref="ServerNameMatcher"/>), the store's compose timeout, and no data-start instants (web-only).
 /// </summary>
 public sealed partial class ViewerDataService
 {

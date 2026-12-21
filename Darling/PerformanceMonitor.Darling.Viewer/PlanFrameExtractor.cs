@@ -15,13 +15,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Pulls the (sql_handle, statement-start, statement-end) frames out of a deadlock graph's process node or a
-/// blocked-process report's blocked/blocking side — the keys the <c>fetch_plan</c> command needs to read a
-/// process's plan from the live cache. The shared <see cref="PerformanceMonitor.Common.DeadlockGraphParser"/>
-/// deliberately drops the raw <c>sqlhandle</c> (it exposes the parsed SqlText / SPID / procname for display),
-/// so this walks the raw XML the store rows carry directly — Lite's <c>ServerTab.Plans.cs</c> frame-walk lifted
-/// to a pure, testable helper (no UI coupling). The all-zero dynamic-SQL / system-context handle is skipped
-/// (SQL Server records it when there is no persistent sql_handle, and no plan can be recovered from it).
+/// Pulls the (sql_handle, statement-start, statement-end) frames out of a deadlock graph's process node or a blocked-process
+/// report's blocked/blocking side, the keys the <c>fetch_plan</c> command needs. The shared
+/// <see cref="PerformanceMonitor.Common.DeadlockGraphParser"/> drops the raw <c>sqlhandle</c>, so this walks the raw XML the
+/// store rows carry. The all-zero handle (no persistent sql_handle, no plan) is skipped.
 /// </summary>
 public static class PlanFrameExtractor
 {
@@ -30,10 +27,9 @@ public static class PlanFrameExtractor
     public static readonly string ZeroSqlHandle = "0x" + new string('0', 84);
 
     /// <summary>
-    /// The candidate frames for ONE deadlock-graph process (matched by its graph node id): the process-level
-    /// sqlhandle first (deadlock graphs frequently put it on <c>&lt;process&gt;</c>), then the executionStack
-    /// <c>&lt;frame&gt;</c> handles top-down. Empty when the graph / id is blank, the process is not found, or
-    /// every handle is the zero sentinel.
+    /// The candidate frames for ONE deadlock-graph process (matched by node id): the process-level sqlhandle first (deadlock
+    /// graphs often put it on <c>&lt;process&gt;</c>), then the executionStack <c>&lt;frame&gt;</c> handles top-down. Empty when
+    /// the graph or id is blank, the process is not found, or every handle is the zero sentinel.
     /// </summary>
     public static IReadOnlyList<(string SqlHandle, int StmtStart, int StmtEnd)> ExtractDeadlockProcessFrames(
         string graphXml, string processId)
@@ -84,10 +80,9 @@ public static class PlanFrameExtractor
     }
 
     /// <summary>
-    /// The candidate frames for the blocked OR blocking side of a blocked-process report — the executionStack
-    /// <c>&lt;frame&gt;</c> handles, zero sentinel skipped. Searches by descendant (matching the Dashboard) so
-    /// it works regardless of how deep the process node sits. Empty when the XML is blank / has no matching
-    /// executionStack, or every handle is the zero sentinel.
+    /// The candidate frames for the blocked OR blocking side of a blocked-process report: the executionStack
+    /// <c>&lt;frame&gt;</c> handles, zero sentinel skipped. Searches by descendant (as the Dashboard does) so the process node's
+    /// depth does not matter. Empty when the XML is blank or has no matching executionStack.
     /// </summary>
     public static IReadOnlyList<(string SqlHandle, int StmtStart, int StmtEnd)> ExtractBlockedProcessFrames(
         string bprXml, bool blockingSide)

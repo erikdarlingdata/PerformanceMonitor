@@ -19,23 +19,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One point on a selected perfmon counter's trend line: the raw counter value and the per-interval
-/// delta, both summed across the counter's instances at each collection_time, plus the wall-clock
-/// seconds that delta covers — MAX, not SUM, because the interval is one measured sweep gap repeated
-/// per instance rather than a per-instance quantity (#2234; Transactions/sec carries a median of 12
-/// instance rows). The picker plots <see cref="DeltaValue"/> THROUGH the interval (#3653 A7, via the shared
-/// <see cref="PerformanceMonitor.Common.DeltaSeriesShaping"/>): a rate counter's delta divided by it, an
-/// unknowable point (interval 0) as a line break — so the field is the denominator, not a passenger. It is
-/// nullable under the three-state rule (#3540): <c>0</c> is the calculator's "no delta knowable" marker,
-/// <c>null</c> a row that never stored one, <c>n</c> the measured sweep gap; the reader used to coerce NULL
-/// to 0 and so could not tell a restart from a pre-column row. Copied from Lite's <c>PerfmonTrendPoint</c>
-/// (LocalDataService.Perfmon.cs).
-/// <para>Since V132 (#3653 A7) the row also carries <see cref="CntrType"/> — the counter's stored DMV type
-/// when every instance row summed into the point agrees on one, else null (a pre-rung row, or the
-/// wait-statistics family whose instances mix a rate, a gauge and an average, whose SUM was never one
-/// quantity) — which the chart classifies by, the #3702 name proxy only for a null. <see cref="DeltaValue"/>
-/// is nullable for the same rung: a gauge's instance rows store no delta, so their SUM is NULL and must not
-/// read as 0; <see cref="Value"/> is the gauge's reading and what a Level series plots.</para>
+/// One point on a selected perfmon counter's trend line: the raw counter value and the per-interval delta, both summed across the
+/// counter's instances at each collection_time, plus the wall-clock seconds that delta covers. The interval is MAX, not SUM, because
+/// it is one measured sweep gap repeated per instance (#2234). The picker plots <see cref="DeltaValue"/> through the interval
+/// (<see cref="PerformanceMonitor.Common.DeltaSeriesShaping"/>, #3653 A7): a rate counter's delta divided by it, an unknowable point
+/// (interval 0) as a line break. The interval is nullable under the three-state rule (#3540): <c>0</c> is "no delta knowable",
+/// <c>null</c> a row that never stored one, <c>n</c> the measured gap. Copied from Lite's <c>PerfmonTrendPoint</c>.
+/// <para><see cref="CntrType"/> (V132) is the counter's stored DMV type when every instance row summed into the point agrees on one,
+/// else null (a pre-rung row, or the wait-statistics family whose instances mix a rate, a gauge and an average). The chart classifies
+/// by it and uses the #3702 name proxy only for a null. <see cref="DeltaValue"/> is nullable too: a gauge's instance rows store no
+/// delta, so their SUM is NULL and must not read as 0. <see cref="Value"/> is the gauge's reading and what a Level series plots.</para>
 /// </summary>
 public sealed record PerfmonTrendPoint(
     DateTime CollectionTime,
@@ -51,11 +44,9 @@ public sealed partial class ViewerDataService
     private readonly ViewerNameListCache _distinctPerfmonCountersCache = new();
 
     /// <summary>
-    /// The perfmon picker's population read — Lite's <c>GetDistinctPerfmonCountersAsync</c> ported to
-    /// Postgres verbatim (runs against the <c>v_perfmon_stats</c> passthrough view, the Darling-analysis
-    /// convention): every counter_name collected for the server over the window, ordered by name so the
-    /// picker + pack fills see a stable list.
-    /// $1 server_id, $2 window start, $3 window end (all naive UTC).
+    /// The perfmon picker's population read, Lite's <c>GetDistinctPerfmonCountersAsync</c> over the <c>v_perfmon_stats</c> view: every
+    /// counter_name collected for the server over the window, ordered by name so the picker and pack fills see a stable list.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public const string DistinctPerfmonCountersSql = """
         SELECT DISTINCT counter_name, lower(counter_name) AS name_key
@@ -67,77 +58,40 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Lite's batched <c>GetPerfmonTrendsByCountersAsync</c> body, ported to Postgres: the trend for
-    /// ALL selected counters in ONE query, grouped by counter name and collection_time. The
-    /// <c>counter_name IN (...)</c> list is built dynamically from <c>$4</c> onward
-    /// (server_id/start/end take <c>$1</c>/<c>$2</c>/<c>$3</c>), exactly like Lite's numbering.
-    /// Deviation from Lite: the two <c>SUM</c> aggregates are wrapped in <c>CAST(... AS bigint)</c>
-    /// because Postgres' <c>SUM(bigint)</c> returns <c>numeric</c> (DuckDB kept it integral), and the
-    /// typed <c>GetInt64</c> reader would throw against a numeric — the same typed-reader reason the
-    /// tempdb/CPU trends CAST their aggregates. A caller passing <paramref name="counterCount"/> = 0 is
-    /// a bug the <see cref="GetPerfmonTrendsByCountersAsync"/> guard prevents.
-    /// <para>The type column (V132) is a type only where the instance rows summed into the point agree on one.
-    /// The per-object layer carries <c>MIN(cntr_type) AS min_type</c> and <c>MAX(cntr_type) AS max_type</c>, and
-    /// the per-collection layer reads <c>CASE WHEN MIN(min_type) = MAX(max_type) THEN MAX(max_type) END</c>
-    /// over the objects, so the equality spans every row under the counter name: an object whose own rows
-    /// disagree leaves the point NULL even beside a second object that agrees on a type. A pre-rung row has
-    /// NULL and so does a mixed-type family, and both fall to the name proxy in the chart — the MIN/MAX
-    /// equality is what stops a mixed sum (the wait-statistics object's instances are a rate, a gauge and
-    /// an average under one counter name) from being classified by whichever instance's id happened to
-    /// sort first. The type expression and the artifact-filtered per-object arms (<c>NOT is_artifact</c>, #4476) match Lite's batched <c>GetPerfmonTrendsByCountersAsync</c> and bucketed <c>GetPerfmonBucketsAsync</c> reads; Lite's single-counter <c>GetPerfmonTrendAsync</c> omits the <c>NOT is_artifact</c> filter (#4476).</para>
-    /// <para>
-    /// #4234: the per-collection SUM above, BUCKETED — the per-collection read this replaced kept every row,
-    /// up to 102,012 for 12 counters over 7 days (the issue's measured number). Wraps the unchanged
-    /// per-collection statement as a subquery and re-aggregates into <c>date_bin</c> buckets, generalizing
-    /// <c>DarlingTrendReader.PerfmonTrendBucketedSql</c> (the MCP <c>get_perfmon_trend</c> twin, #3960 — one
-    /// counter at a time) to <paramref name="counterCount"/> counters in one query. <see cref="PerfmonTrendPoint"/>'s
-    /// four fields keep their exact per-collection MEANING so <see cref="PerformanceMonitor.Common.DeltaSeriesShaping"/>
-    /// downstream needs no change: <c>Value</c> is the bucket's rounded GAUGE average (the ruling's rule for a
-    /// gauge); <c>DeltaValue</c>/<c>SampleIntervalSeconds</c> are summed only over rated collections (stored
-    /// interval &gt; 0), so <c>DeltaValue / SampleIntervalSeconds</c> downstream is exactly the ruling's rate —
-    /// summed deltas over summed intervals — and both are NULL together for a bucket with no rated collection,
-    /// which <c>DeltaSeriesShaping.Shape</c> already reads as a line break, the same as an unrated per-collection
-    /// row always did; <c>CntrType</c> keeps the per-collection MIN=MAX-agreement rule, now double-aggregated the
-    /// same way the MCP twin re-aggregates its own per-collection subquery. Neither perfmon chart plots a peak
-    /// value, so unlike the MCP twin there is no peak column. The width is its own trailing parameter, after the
-    /// dynamic <c>counter_name IN (...)</c> list, so that list's existing numbering does not shift.
-    /// </para>
-    /// <para>#4234 review (item 3): <c>first_collection_time</c> (<c>MIN(collection_time)</c> over the
-    /// per-collection subquery, mirroring <c>DurationTrendRouting.BuildBucketedRawTrendSql</c>'s column of the
-    /// same name) and <c>collection_count</c> (<c>COUNT(*)</c> over that same subquery) ride along so the
-    /// caller can tell a true singleton bucket from one the bucketing merged.
-    /// <c>GetPerfmonTrendsByCountersAsync</c> uses <c>collection_count</c> to decide.</para>
-    /// <para>#4476: a raw-row layer sits under the per-collection SUM, carrying <c>lag</c>/<c>lead</c> of
-    /// <c>cntr_value</c> per instance (<c>PARTITION BY object_name, counter_name, instance_name ORDER BY
-    /// collection_time</c> — this read covers several counter names in one query, unlike the MCP twin's
-    /// single-counter partition, so <c>counter_name</c> joins the window) so
-    /// <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> can tell an isolated single-sample artifact
-    /// (a <c>SQLServer:Wait Statistics</c> gauge instance whose one collection reads its lifetime cumulative
-    /// count, #4476) apart from a real value BEFORE the instances are summed into a per-collection point — a
-    /// C#-side check on the already-summed point can never see the one spiking instance. Every artifact
-    /// instance-row is excluded from the per-collection <c>cntr_value</c>/<c>delta_cntr_value</c> SUMs via
-    /// <c>FILTER (WHERE NOT is_artifact)</c>, while the MAX interval and the MIN=MAX type rule keep reading
-    /// EVERY row (an artifact row's own type and interval are not themselves suspect). The per-collection
-    /// layer counts how many of its rows were set aside (<c>COUNT(*) FILTER (WHERE is_artifact)</c>), and the
-    /// outer bucket layer SUMs that count into <c>artifacts_set_aside</c>, appended LAST so ordinals 0-7 do
-    /// not move. A bucket whose every row was an artifact reads <c>cntr_value IS NULL</c> with a positive
-    /// <c>artifacts_set_aside</c> — <see cref="GetPerfmonTrendsByCountersAsync"/> drops that point rather than
-    /// turning it into a fabricated 0.</para>
-    /// <para>The raw-row layer is itself a <c>UNION ALL</c> (#4476 cost review): the lag/lead window opens only
-    /// on rows <see cref="WaitStatisticsArtifact.ObjectNameSuffixMatchSql"/> lets through, with the rest of the
-    /// selected counters carrying a plain <c>false AS is_artifact</c> and no window at all — windowing every
-    /// row measured 12 counters over 7 days at 2.3-2.4s against ~800ms unwindowed, because the sort touched
-    /// rows that could never be an artifact and pushed the planner off its index scan onto a parallel seq scan.
-    /// Same shape as the MCP twin's <c>PerfmonTrendSql</c>.</para>
-    /// <para>The per-collection point is built per object first. Within one (counter, collection, object), an
-    /// object whose instances include <c>_Total</c> (the Databases and Locks objects) contributes that row alone,
-    /// since <c>_Total</c> already is the sum of its other instances and adding them again doubles the point; an
-    /// object with no <c>_Total</c> row contributes the sum of its instances. The per-collection layer then sums
-    /// the objects, so a counter name two objects share (Transaction Delay on Database Replica and Database
-    /// Mirroring, #7416) keeps both objects' rows whichever of them carries <c>_Total</c>. The interval is MAX
-    /// at both layers, the per-object layer carries the smallest and largest type its rows hold and the
-    /// per-collection layer compares those across the objects, and the artifact count is summed up through
-    /// them.</para>
+    /// The trend for all selected counters in one query, grouped by counter name and collection_time (Lite's batched
+    /// <c>GetPerfmonTrendsByCountersAsync</c>). The <c>counter_name IN (...)</c> list is built from <c>$4</c> onward. The two <c>SUM</c>
+    /// aggregates are CAST to bigint because Postgres' <c>SUM(bigint)</c> is numeric and the typed <c>GetInt64</c> reader throws on it.
+    /// A <paramref name="counterCount"/> of 0 is prevented by the <see cref="GetPerfmonTrendsByCountersAsync"/> guard.
+    /// <para>The type column (V132) is a type only where every instance row summed into the point agrees on one. The per-object layer
+    /// carries <c>MIN(cntr_type)</c> and <c>MAX(cntr_type)</c> and the per-collection layer compares them across the objects, so a mixed
+    /// sum (the wait-statistics object's instances are a rate, a gauge and an average under one counter name) is not classified by
+    /// whichever instance sorts first. A NULL type falls to the name proxy in the chart. The type expression and the
+    /// <c>NOT is_artifact</c> per-object arms (#4476) match Lite's batched and bucketed reads. Lite's single-counter
+    /// <c>GetPerfmonTrendAsync</c> omits the filter.</para>
+    /// <para>#4234: the per-collection SUM is re-aggregated into <c>date_bin</c> buckets, generalizing
+    /// <c>DarlingTrendReader.PerfmonTrendBucketedSql</c> (the MCP <c>get_perfmon_trend</c> twin, #3960) to many counters.
+    /// <c>Value</c> is the bucket's rounded gauge average. <c>DeltaValue</c> and <c>SampleIntervalSeconds</c> are summed only over rated
+    /// collections (stored interval &gt; 0), so their quotient is summed deltas over summed intervals, and both are NULL for a bucket with no
+    /// rated collection, which <c>DeltaSeriesShaping.Shape</c> reads as a line break. There is no peak column because neither perfmon
+    /// chart plots one. The width is the trailing parameter so the counter list's numbering does not shift. <c>first_collection_time</c>
+    /// and <c>collection_count</c> let <c>GetPerfmonTrendsByCountersAsync</c> tell a singleton bucket from a merged one.</para>
+    /// <para>#4476: a raw-row layer under the per-collection SUM carries <c>lag</c>/<c>lead</c> of <c>cntr_value</c> per instance
+    /// (partitioned by object_name, counter_name and instance_name, since this read covers several counter names) so
+    /// <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> can spot an isolated single-sample artifact (a wait-statistics gauge
+    /// instance whose one collection reads its lifetime cumulative count) before the instances are summed. A C# check on the summed point
+    /// cannot see the one spiking instance. Artifact rows are left out of the <c>cntr_value</c> and <c>delta_cntr_value</c> SUMs through
+    /// <c>FILTER (WHERE NOT is_artifact)</c>, while the MAX interval and the type rule read every row. The per-collection layer counts the
+    /// rows set aside and the bucket layer sums that into <c>artifacts_set_aside</c>, appended last so ordinals 0-7 do not move. A bucket
+    /// whose every row was an artifact has a NULL <c>cntr_value</c> and a positive count, and <see cref="GetPerfmonTrendsByCountersAsync"/>
+    /// drops it rather than plot a 0.</para>
+    /// <para>The raw-row layer is a <c>UNION ALL</c> (#4476): the lag/lead window opens only on rows
+    /// <see cref="WaitStatisticsArtifact.ObjectNameSuffixMatchSql"/> lets through and the other counters carry a plain
+    /// <c>false AS is_artifact</c>. Windowing every row sorted rows that can never be an artifact and pushed the planner off its index
+    /// scan onto a parallel seq scan. Same shape as the MCP twin's <c>PerfmonTrendSql</c>.</para>
+    /// <para>The point is built per object first. An object whose instances include <c>_Total</c> (Databases, Locks) contributes that row
+    /// alone, since adding the other instances doubles it, and an object without one contributes the sum of its instances. The
+    /// per-collection layer then sums the objects, so a counter name two objects share (#7416) keeps both objects' rows. The interval is
+    /// MAX at both layers and the artifact count sums up through them.</para>
     /// $1 server_id, $2/$3 window (naive UTC), $4.. counter names, last $ the bucket width in minutes.
     /// </summary>
     public static string PerfmonTrendsSql(int counterCount)
@@ -243,13 +197,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The distinct counter names collected for one server in the window, ordered by name — feeds the
-    /// picker's population + pack fills.
-    /// <para>#4234: memoized through <see cref="_distinctPerfmonCountersCache"/> — keyed on (server, window
-    /// length) for <see cref="ViewerNameListCache.Ttl"/>, so the full-window DISTINCT behind this runs at most
-    /// once per 15 minutes rather than on every 1-minute auto-refresh (the issue's measured 2,079 ms cold read
-    /// over a 7-day window). <paramref name="nowUtc"/> is the cache's clock seam — null uses the wall clock; a
-    /// test passes an explicit time to fast-forward past the TTL without sleeping.</para>
+    /// The distinct counter names collected for one server in the window, ordered by name, for the picker's population and pack fills.
+    /// <para>#4234: memoized through <see cref="_distinctPerfmonCountersCache"/>, keyed on (server, window length) for
+    /// <see cref="ViewerNameListCache.Ttl"/>, so the full-window DISTINCT runs at most once per 15 minutes rather than on every 1-minute
+    /// auto-refresh. <paramref name="nowUtc"/> is the cache's clock seam, null for the wall clock.</para>
     /// </summary>
     public async Task<List<string>> GetDistinctPerfmonCountersAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? nowUtc = null, CancellationToken cancellationToken = default)
@@ -285,17 +236,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The value + delta trend for every selected counter in one query, grouped by counter name.
-    /// Empty selection returns an empty map without touching the store.
-    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget PER SERIES — the ruling's own
-    /// wording, not the MCP convention of dividing one shared budget across every line a call draws — so the
-    /// pin is rows ≤ budget × series count; <c>seriesCount</c> is therefore always 1 into
+    /// The value and delta trend for every selected counter in one query, grouped by counter name. An empty selection returns an empty map
+    /// without touching the store.
+    /// <para>#4234: buckets to <see cref="TrendBudget.Chart"/>'s point budget per series, so <c>seriesCount</c> is always 1 into
     /// <see cref="TrendBuckets.AutoMinutes"/>.</para>
-    /// <para>#4234 review (item 3): the same singleton-bucket rule as
-    /// <see cref="GetWaitStatsTrendsByTypesAsync"/> — see its remarks. Only when EVERY bucket the whole call
-    /// returned holds exactly one physical collection does the call stamp points at
-    /// <c>first_collection_time</c> instead of <c>bucket_start</c>; a single merged bucket anywhere (any
-    /// counter) keeps <c>bucket_start</c> throughout.</para>
+    /// <para>The singleton-bucket rule of <see cref="GetWaitStatsTrendsByTypesAsync"/>: only when every bucket of the whole call holds one
+    /// collection are points stamped at <c>first_collection_time</c>. One merged bucket anywhere keeps <c>bucket_start</c> throughout.</para>
     /// </summary>
     public async Task<Dictionary<string, List<PerfmonTrendPoint>>> GetPerfmonTrendsByCountersAsync(
         int serverId, List<string> counterNames, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -383,9 +329,9 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// The chart-title arithmetic for <see cref="WaitStatisticsArtifact.ChartCaption"/> (#4476): SUMs
-/// <see cref="PerfmonTrendPoint.ArtifactsSetAside"/> across every point of every plotted counter's trend —
-/// a pure, non-WPF static so it is unit-testable without the picker's WPF chart control.
+/// The chart-title arithmetic for <see cref="WaitStatisticsArtifact.ChartCaption"/> (#4476): the sum of
+/// <see cref="PerfmonTrendPoint.ArtifactsSetAside"/> across every point of every plotted counter's trend. A static with no WPF
+/// dependency, so it is unit-testable.
 /// </summary>
 public static class PerfmonChartArtifactSummary
 {

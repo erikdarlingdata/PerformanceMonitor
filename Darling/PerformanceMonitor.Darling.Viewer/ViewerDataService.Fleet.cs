@@ -21,41 +21,22 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Fleet-wide NOC roll-up — the signature capability Darling's single central store enables that
-/// NEITHER the Dashboard nor Lite can do. Each of those monitors one server per PerformanceMonitor
-/// database, so they physically cannot rank or total servers against each other in SQL; Darling keys
-/// every server's rows by <c>server_id</c> in ONE Postgres store, so a single cross-server GROUP-BY /
-/// aggregate rolls the whole fleet up at once.
+/// The Fleet-wide NOC roll-up. Darling keys every server's rows by <c>server_id</c> in one store, so one cross-server aggregate
+/// totals the fleet, which neither the Dashboard nor Lite can do.
 ///
-/// <para>This roll-up is deliberately split across two mechanisms so it can REUSE the per-server surface
-/// rather than re-derive it:</para>
-/// <list type="bullet">
-/// <item><b>Fleet totals</b> (<see cref="GetFleetTotalsAsync"/> / <see cref="FleetTotalsSql"/>) are a
-/// genuine single cross-server aggregate over the collector views — total blocking events and total
-/// deadlocks in the window. Blocking honors the SAME per-server XE→DMV fallback the Overview cards use
-/// (<c>ServerSummaryBlockingSql</c>): it counts per <c>server_id</c> from each source, takes the XE count
-/// when a server has any XE row this window else its DMV count, then SUMs across the fleet — so the fleet
-/// total reconciles with the sum of the per-server card counts. These are pure COUNT metrics with no C#
-/// banding, so they belong in SQL.</item>
-/// <item><b>Health-band counts, servers-with-collection-failures, and the worst-N ranking</b>
-/// (<see cref="FleetRollup.Build"/>) are a pure C# reduction over the <see cref="ServerSummaryItem"/>
-/// list the Overview already loads. They REUSE #1426's card banding verbatim: a server's fleet band comes
-/// from <see cref="ServerSummaryItem.OverallMetricSeverity"/> + its freshness status (which themselves
-/// reuse every per-metric band, including <see cref="CollectorHealthRow.HealthStatus"/> via the card's
-/// FailedCollectorCount). Reproducing that six-metric composite in SQL would be inventing a parallel
-/// banding, so the classification stays where the banding lives — in C#, over the already-read cards.</item>
-/// </list>
+/// <para>Fleet totals (<see cref="GetFleetTotalsAsync"/>, <see cref="FleetTotalsSql"/>) are one SQL aggregate over the collector views.
+/// Blocking takes each server's XE count when it has any XE row this window, else its DMV count (the Overview card's rule, <c>ServerSummaryBlockingSql</c>),
+/// so the total matches the sum of the card counts.</para>
 ///
-/// <para>The totals read is windowed (parameterized, naive-UTC per the store convention). The Overview tab
-/// has no per-tab toolbar; the caller passes the SAME one-hour window the per-server cards use, so the
-/// fleet totals and the cards describe the same span.</para>
+/// <para>Health-band counts, collection failures and the worst-N ranking (<see cref="FleetRollup.Build"/>) reduce in C# over the
+/// <see cref="ServerSummaryItem"/> list the Overview loads, reusing #1426's card banding. The caller passes the same one-hour window as the cards.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The gaps in one server's SQL Server Agent alert setup (#6874) for its Overview card. It reads the newest capture inside
-    /// <see cref="DarlingAgentAlertReader.FreshCaptureWindow"/> through the same reader and <see cref="AgentAlertStatus.Evaluate"/> as
-    /// the Agent Alerts tab and the web fleet card, so a lagging feed shows no gaps and makes no claim (Collection Stopped owns it).
+    /// The gaps in one server's SQL Server Agent alert setup (#6874) for its Overview card, read from the newest capture inside
+    /// <see cref="DarlingAgentAlertReader.FreshCaptureWindow"/> through the reader and <see cref="AgentAlertStatus.Evaluate"/> the Agent Alerts
+    /// tab and web fleet card use. A lagging feed shows no gaps, because Collection Stopped owns it.
     /// </summary>
     public async Task<IReadOnlyList<AgentAlertGap>> GetAgentAlertGapsAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
@@ -103,9 +84,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The overdue full backups, log backups and CHECKDBs of one server for the fleet card's chip (#6873): the value ("3 overdue") and the
-    /// facts in words, both null when nothing is overdue. The judgment is <see cref="DatabaseProtectionBands.OverdueFacts"/>, the one the
-    /// alerts, the web card and <c>get_database_protection</c> use, over the newest capture inside <see cref="DatabaseProtectionBands.CaptureFreshness"/>.
-    /// A store older than V223 has no table: that is no chip, not an error on the card.
+    /// facts in words, both null when nothing is overdue. The judgment is <see cref="DatabaseProtectionBands.OverdueFacts"/>, shared with the
+    /// alerts, the web card and <c>get_database_protection</c>, over the newest capture inside <see cref="DatabaseProtectionBands.CaptureFreshness"/>.
+    /// A store older than V223 has no table, which gives no chip.
     /// </summary>
     internal async Task<(string? Value, string? Detail, int Count)> GetDatabaseProtectionChipAsync(
         int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
@@ -141,38 +122,20 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The cross-server fleet totals over a window — the read only Darling's central store can serve.
-    /// <c>total_blocking_events</c> respects the Overview card's XE-preferred / DMV-fallback rule PER
-    /// server before summing: each source is counted per <c>server_id</c> (a GROUP BY), a FULL OUTER JOIN
-    /// lines the two sources up per server, and each server contributes its XE count when it has any XE row
-    /// this window else its DMV count (Lite's <c>COALESCE(NULLIF(xe,0), dmv)</c>, applied per server) — so
-    /// an AWS RDS server with only DMV snapshots still counts and a server with XE reports is never
-    /// double-counted. <c>total_deadlocks</c> is the SQL Server graph COUNT plus the PostgreSQL counter
-    /// differences (#3539): the second branch is the SAME <c>LAG</c>-per-<c>(server_id, database_name)</c>
-    /// shape the per-server card read (<c>ServerSummaryPgDeadlockSql</c>) and the service's fleet reader
-    /// use — positive differences only, so a statistics reset drops its interval rather than subtracting a
-    /// lifetime — so the fleet total reconciles with the sum of the card counts on both engines. Never a
-    /// <c>SUM(deadlocks)</c>: the column is a lifetime counter repeated in every sample. $1 window start,
-    /// $2 window end, $3 the <see cref="EventWindowFloor"/> for $1 (all naive UTC).
+    /// The cross-server fleet totals over a window. <c>total_blocking_events</c> applies the Overview card's XE-preferred, DMV-fallback rule
+    /// per server before summing (Lite's <c>COALESCE(NULLIF(xe,0), dmv)</c>), so an RDS server with only DMV snapshots counts and a server
+    /// with XE reports is not double-counted. <c>total_deadlocks</c> is the SQL Server graph COUNT plus the PostgreSQL counter differences
+    /// (#3539), the same <c>LAG</c>-per-<c>(server_id, database_name)</c> shape as <c>ServerSummaryPgDeadlockSql</c> and the service's fleet reader,
+    /// positive differences only so a statistics reset drops its interval. Never <c>SUM(deadlocks)</c>, which is a lifetime counter repeated in every
+    /// sample. $1 window start, $2 window end, $3 the <see cref="EventWindowFloor"/> for $1 (all naive UTC).
     ///
-    /// <para>The PostgreSQL arm orders only the pairs that moved (#5526): the service's
-    /// <c>DarlingFleetReader.FleetPgDeadlockSql</c> carries the reasoning and the measurement, and this is the
-    /// same shape keeping only the total. On a store with 50 PostgreSQL targets one <c>LAG</c> window over every
-    /// server's rows took 6.7 to 6.8 s for 7 days and this form 0.64 to 0.80 s; the one caller here asks for the
-    /// last hour. A <c>(server_id, database_name)</c> pair whose
-    /// counter never takes two different values inside the window adds nothing to the sum of positive
-    /// differences: every difference between two present samples is 0, and one touching a NULL is NULL. So one
-    /// unordered aggregate keeps only the pairs with <c>min(deadlocks) &lt;&gt; max(deadlocks)</c> (a NULL
-    /// counter does not change that: <c>min</c> and <c>max</c> skip NULLs, and a column that is NULL throughout
-    /// has neither) and the ordered <c>LAG</c> runs one server at a time over those pairs only. Unlike the
-    /// service's read, this one needs no "a counter in every row" half of the rule, because it returns only
-    /// the total, not the number of differences taken. The totals are unchanged: the same <c>LAG</c> per
-    /// database series, the same first-row NULL, the same clamp at zero.</para>
+    /// <para>The PostgreSQL arm orders only the pairs that moved (#5526), as <c>DarlingFleetReader.FleetPgDeadlockSql</c> explains: a pair whose counter
+    /// never takes two different values adds nothing to the sum, so an unordered aggregate keeps the pairs with <c>min(deadlocks) &lt;&gt; max(deadlocks)</c>
+    /// (<c>min</c> and <c>max</c> skip NULLs) and <c>LAG</c> runs one server at a time over those only. Unlike the service's read it needs
+    /// no "a counter in every row" half, because it returns only the total.</para>
     ///
-    /// <para>$3 bounds the three event-table scans on the partition column (#3895), the bound the service's
-    /// fleet reader carries on the same counts: bounded on <c>event_time</c> alone they open every retained
-    /// chunk to count the last hour — 69.8 ms on DARLING01, 1.1 ms with it. The PostgreSQL arm is already
-    /// windowed on <c>collection_time</c> and needs no floor.</para>
+    /// <para>$3 bounds the three event-table scans on the partition column (#3895), as the service's fleet reader does, so they do not open
+    /// every retained chunk to count the last hour. The PostgreSQL arm is windowed on <c>collection_time</c> and needs no floor.</para>
     /// </summary>
     /* #5644 W1: the blocking total sums WAITS (BlockingWaits.WaitsCteSql), not report rows, as the service's fleet
        tile does, so the viewer and the web UI show the same number. */
@@ -270,9 +233,7 @@ SELECT
     ) AS total_deadlocks";
 
     /// <summary>
-    /// Reads the fleet's cross-server blocking + deadlock totals over the window. The single query that
-    /// neither the Dashboard nor Lite can run (each sees one server's database). Window bounds are sent
-    /// Kind=Unspecified (the naive-UTC store convention).
+    /// Reads the fleet's cross-server blocking and deadlock totals over the window. Bounds are sent Kind=Unspecified (the naive-UTC store convention).
     /// </summary>
     public async Task<FleetTotals> GetFleetTotalsAsync(DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -321,11 +282,9 @@ public sealed class FleetTotals
 }
 
 /// <summary>
-/// One entry in the fleet's worst-first "Needs attention" ranking — a problem server with its band, a
-/// short human reason (built from the card's own metric displays), and its composite score. Clicking the
-/// entry opens that server's tab (the caller maps <see cref="ServerId"/> back to the sidebar server and
-/// calls MainWindow's OpenServerTab). Every display is a pure format of the underlying
-/// <see cref="ServerSummaryItem"/>; the brushes reuse the card's severity palette.
+/// One entry in the fleet's worst-first "Needs attention" ranking: a problem server with its band, a short reason built from the card's
+/// metric displays, and its composite score. Clicking it opens that server's tab (the caller maps <see cref="ServerId"/> to the sidebar
+/// server). The brushes reuse the card's severity palette.
 /// </summary>
 public sealed class FleetRankedServer
 {
@@ -382,11 +341,9 @@ public sealed class FleetRankedServer
 }
 
 /// <summary>
-/// The fleet-wide roll-up view-model rendered above the Overview's per-server cards: the fleet health
-/// summary (total servers + counts by band), the fleet totals (cross-server blocking / deadlock sums +
-/// servers with collection failures), and the worst-first "Needs attention" ranking. Built by
-/// <see cref="Build"/> from the same <see cref="ServerSummaryItem"/> list the Overview loads plus the
-/// <see cref="FleetTotals"/> SQL read — REUSING #1426's card banding for every band decision.
+/// The fleet roll-up view-model above the Overview's cards: health counts by band, the cross-server blocking and deadlock totals,
+/// servers with collection failures, and the worst-first ranking. <see cref="Build"/> takes the <see cref="ServerSummaryItem"/> list
+/// the Overview loads plus the <see cref="FleetTotals"/> read, reusing #1426's card banding.
 /// </summary>
 public sealed class FleetRollup
 {
@@ -395,15 +352,9 @@ public sealed class FleetRollup
     public const string OfflineNote = "Offline: no recent collection";
 
     /// <summary>
-    /// The default depth of the worst-first ranking (the "Needs attention" list caps at this).
-    ///
-    /// <para>Deliberately small, and deliberately unchanged by #2424 even though a 57-server fleet can leave
-    /// 52 servers behind it. The ranking renders inside the fleet roll-up panel, which is docked to the top
-    /// of the Overview and does NOT scroll — only the card grid beneath it does. A list that grew with the
-    /// fleet would therefore push the cards it is pointing at off the screen, and it would stop being a
-    /// triage shortlist ("look at these first") and become a second, worse copy of the grid without the
-    /// metrics. The overflow is answered by giving it somewhere to go instead — the needs-attention card
-    /// filter, over the grid that scrolls and carries the six metric rows.</para>
+    /// The default depth of the worst-first ranking. Small on purpose (#2424): it renders in the roll-up panel docked above the
+    /// Overview, which does not scroll, so a list that grew with the fleet would push the cards off screen. The overflow goes to the
+    /// needs-attention card filter over the scrolling grid.
     /// </summary>
     public const int DefaultWorstCount = 5;
 
@@ -417,12 +368,9 @@ public sealed class FleetRollup
     public int OfflineCount { get; init; }
 
     /// <summary>
-    /// Enabled servers whose per-server summary read did NOT complete this cycle (#2753 review finding)
-    /// — <c>TotalServers</c> minus however many summaries actually loaded. Deliberately tracked separately
-    /// from <see cref="ServersWithCollectionFailures"/>, which only reflects a LOADED summary's own FAILING
-    /// collectors: a server that failed to load this cycle has no summary to ask, so it cannot be banded
-    /// Healthy/Warning/Critical/Offline at all — it is neither known-healthy nor known-problem, and must
-    /// not be silently counted as the former just because it is absent from the "problem" list.
+    /// Enabled servers whose per-server summary read did not complete this cycle (#2753): <c>TotalServers</c> minus the summaries loaded.
+    /// Separate from <see cref="ServersWithCollectionFailures"/>, which covers only a LOADED summary's failing collectors. A server with
+    /// no summary cannot be banded, so it must not be counted as healthy because it is absent from the problem list.
     /// </summary>
     public int UnknownCount { get; init; }
 
@@ -455,17 +403,11 @@ public sealed class FleetRollup
         : "Deadlocks: " + TotalDeadlocks.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// How much of the fleet <see cref="TotalDeadlocks"/> actually read a deadlock source for, with the
-    /// causes named (#3029) — the shared <see cref="FleetDeadlockCoverage"/>, so this panel and the
-    /// service's <c>get_fleet_overview</c> report the same denominator against the same total rather than
-    /// two surfaces each having an opinion.
+    /// How many servers <see cref="TotalDeadlocks"/> read a deadlock source for, with the causes named (#3029), through the shared
+    /// <see cref="FleetDeadlockCoverage"/> so this panel and the service's <c>get_fleet_overview</c> report the same denominator.
     ///
-    /// <para><see cref="FleetDeadlockCoverage.ServersTotal"/> is <see cref="TotalServers"/>, the ENABLED
-    /// fleet — the servers the Overview builds cards for, which is every enabled server in the store and not
-    /// just the ones whose card loaded this cycle. So its four causes need not add up to it: the shortfall
-    /// is <see cref="UnknownCount"/>, the servers this cycle has no summary to classify, and that gap has
-    /// its own line already (<see cref="UnknownStatusText"/>) rather than being attributed to a cause it
-    /// was not measured to have.</para>
+    /// <para><see cref="FleetDeadlockCoverage.ServersTotal"/> is <see cref="TotalServers"/>, the enabled fleet, so the four causes need not
+    /// add up to it. The shortfall is <see cref="UnknownCount"/>, which has its own line (<see cref="UnknownStatusText"/>).</para>
     /// </summary>
     public FleetDeadlockCoverage DeadlockCoverage { get; init; } = new();
 
@@ -473,10 +415,8 @@ public sealed class FleetRollup
     public IReadOnlyList<FleetRankedServer> WorstServers { get; init; } = Array.Empty<FleetRankedServer>();
 
     /// <summary>
-    /// Problem servers beyond the capped ranking. Surfaced as the "+N more need attention" affordance,
-    /// which is a LINK into the needs-attention card filter rather than a dead count (#2424): the ranking
-    /// deliberately stays short (see <see cref="DefaultWorstCount"/>), so this number is the whole reason
-    /// the filter exists.
+    /// Problem servers beyond the capped ranking, shown as the "+N more need attention" link into the needs-attention card filter (#2424).
+    /// The ranking stays short (<see cref="DefaultWorstCount"/>), so this number is why the filter exists.
     /// </summary>
     public int AdditionalProblemCount { get; init; }
 
@@ -487,10 +427,8 @@ public sealed class FleetRollup
     public bool HasProblems => WorstServers.Count > 0;
 
     /// <summary>
-    /// True only when EVERY registered server is accounted for AND known-healthy — no ranked problems and
-    /// no server whose status this cycle is simply unknown. #2753 review: before this, the all-clear text
-    /// could read "All N servers healthy" while some of those N had no summary this cycle at all, which is
-    /// an affirmative false claim, not an absent one — worse than the original undercount bug.
+    /// True only when EVERY registered server is accounted for and known-healthy: no ranked problems and no unknown status (#2753).
+    /// Otherwise "All N servers healthy" would claim health for servers with no summary this cycle.
     /// </summary>
     public bool IsAllClear => !HasProblems && UnknownCount == 0;
 
@@ -551,16 +489,11 @@ public sealed class FleetRollup
         + "collector is not running contributes nothing to this total whatever that server's deadlocks do.";
 
     /// <summary>
-    /// The sentence that keeps the two figures from being read as one measurement — the desktop wording of
-    /// the same disclaimer the service's <see cref="FleetDeadlockCoverage.WindowNote"/> carries for an API
-    /// reader.
+    /// The sentence that keeps the two figures from being read as one measurement, the desktop wording of the service's
+    /// <see cref="FleetDeadlockCoverage.WindowNote"/>.
     ///
-    /// <para><b>The two windows genuinely diverge and that is the point of saying so.</b>
-    /// <see cref="TotalDeadlocks"/> is counted over the last hour, the same window the cards use; coverage
-    /// is banded over the FIXED trailing seven days of collection health, because whether a reader works is
-    /// a durable fact and the banding thresholds are themselves defined in DAYS — an hour-wide health
-    /// window could not produce a band at all. A note claiming both were read in the same window would be
-    /// this issue's own defect one level up: a surface asserting a scope it did not measure.</para>
+    /// <para>The windows differ on purpose. <see cref="TotalDeadlocks"/> counts the last hour, while coverage bands collection health
+    /// over a fixed trailing seven days, because the band thresholds are defined in days and an hour could not produce a band.</para>
     /// </summary>
     public const string DeadlockCoverageWindowNote =
         "Coverage bands each server's deadlock reader over the fixed trailing seven days of collection "
@@ -568,15 +501,10 @@ public sealed class FleetRollup
         + "counts only the last hour. The two windows differ deliberately, and this coverage figure "
         + "therefore makes no claim about what was read in the last hour.";
 
-    /// <summary>How the PostgreSQL arm was counted, appended after its count (#3539). Not an uncovered
-    /// cause — these servers ARE in the total — but a reader is owed the instrument: a counter difference
-    /// has no graph to show, and that target's own server tab is where the parsed deadlocks are. Names no
-    /// tab by name, because a PostgreSQL target's deadlock grid is reached through that server's own tab
-    /// rather than from here.
+    /// <summary>How the PostgreSQL arm was counted, appended after its count (#3539). These servers are in the total, but a counter
+    /// difference has no graph to show. It names no tab, because the deadlock grid is reached through that target's own server tab.
     ///
-    /// <para>Every cause here is a VERB-FREE noun phrase, so one form reads correctly after both "1 server:"
-    /// and "4 servers:" — an "N are ..." shape needs a second string the moment N is one, and the surface
-    /// that forgets it prints "1 are PostgreSQL targets".</para></summary>
+    /// <para>Every cause is a verb-free noun phrase so one form reads correctly after "1 server:" and "4 servers:".</para></summary>
     public const string DeadlockPostgresCause =
         "PostgreSQL targets, counted from the server's own deadlock counter rather than from captured "
         + "deadlock graphs - the parsed deadlocks are on that target's own server tab.";
@@ -591,12 +519,9 @@ public sealed class FleetRollup
         "every deadlock-collector attempt refused for permissions - needs a grant.";
 
     /// <summary>
-    /// The arm the service's fleet reader has no equivalent of: a registered server whose per-server
-    /// summary read did not complete this cycle (<see cref="UnknownCount"/>). It is uncovered for the same
-    /// reason a null band is — nothing was read FOR IT, so counting it as read is how a coverage figure
-    /// becomes another number nobody can trust — but it is deliberately NOT folded into
-    /// <see cref="DeadlockCollectorSilentCause"/>: that one sends the reader to a collector, and this one is
-    /// the viewer's own read having failed, which is a different thing to go and look at.
+    /// The arm the service's fleet reader has no equivalent of: a registered server whose per-server summary read did not complete this
+    /// cycle (<see cref="UnknownCount"/>). Nothing was read for it, so it is uncovered. It is not folded into
+    /// <see cref="DeadlockCollectorSilentCause"/>, which sends the reader to a collector, while this is the viewer's own read failing.
     /// </summary>
     public const string DeadlockUnreportedCause =
         "no summary this cycle, so whether the deadlock collection works could not be classified either "
@@ -607,26 +532,16 @@ public sealed class FleetRollup
     public bool HasDeadlockCoverage => DeadlockCoverage.ServersTotal > 0;
 
     /// <summary>
-    /// True when <see cref="TotalDeadlocks"/> did not read every enabled server — the flag the coverage
-    /// line's colour tracks. It tracks COVERAGE rather than the deadlock count's own severity: "read all 12
-    /// enabled servers" beside a large count is good news about a bad number and must not be painted as part
-    /// of the alarm.
+    /// True when <see cref="TotalDeadlocks"/> did not read every enabled server. The coverage line's colour tracks coverage, not the
+    /// deadlock count's severity, so full coverage beside a large count is not painted as part of the alarm.
     /// </summary>
     public bool DeadlockCoverageIsPartial => TotalsUnavailable || DeadlockCoverage.ServersRead < DeadlockCoverage.ServersTotal;
 
     /// <summary>
-    /// The coverage beside the deadlock total, in the "Label: value" shape the rest of that row already
-    /// uses. Rendered whenever there is a fleet, INCLUDING at full coverage.
-    ///
-    /// <para><b>Always, rather than only when short.</b> A line that appeared only on partial coverage would
-    /// make its ABSENCE the load-bearing signal, which a reader has to already know the rule to read, and it
-    /// would leave "zero, whole fleet measured" looking identical to "zero, from a build that reports no
-    /// coverage at all" — the same defect one step out. Present unconditionally, it says which one this is.
-    /// The web fleet page's tile made the same call for the same reason.</para>
-    ///
-    /// <para>It carries its own subject rather than reading as a bare "read 0 of 12 servers": the row it
-    /// sits in is a <see cref="System.Windows.Controls.WrapPanel"/> of independently-labelled phrases, so an
-    /// unlabelled one could wrap onto the next line under a different figure and read as qualifying that.</para>
+    /// The coverage beside the deadlock total, in the row's "Label: value" shape, shown whenever there is a fleet, including at full coverage.
+    /// Otherwise its absence would be the signal, and "zero, whole fleet measured" would look the same as "zero, from a build that reports
+    /// no coverage". It carries its own subject because the row is a <see cref="System.Windows.Controls.WrapPanel"/> of independently
+    /// labelled phrases, and an unlabelled one could wrap under a different figure.
     /// </summary>
     public string DeadlockCoverageText
     {
@@ -649,12 +564,9 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// The hover detail behind <see cref="DeadlockCoverageText"/>: what the total is built from, only the
-    /// causes that actually apply, and the two windows named against the figures they belong to.
-    ///
-    /// <para>DERIVED rather than assigned, for the reason
-    /// <see cref="ServerSummaryItem.DeadlockSource"/> is: a settable string is one that can be omitted, or
-    /// can drift from the counts it describes. Computed, the numbers and the sentence cannot disagree.</para>
+    /// The hover detail behind <see cref="DeadlockCoverageText"/>: what the total is built from, only the causes that apply, and the
+    /// two windows named against their figures. Derived, like <see cref="ServerSummaryItem.DeadlockSource"/>, so the numbers and the
+    /// sentence cannot disagree.
     /// </summary>
     public string DeadlockCoverageTooltip
     {
@@ -676,11 +588,8 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// One cause, appended only when it applies, as "N server(s): what it is" — so a reader is not handed
-    /// four actions when one is called for.
-    ///
-    /// <para>The ONE place a count becomes words here, which is what keeps the four arms from disagreeing
-    /// about the noun. Nothing in the cause strings inflects, so this needs no second form for N = 1.</para>
+    /// One cause, appended only when it applies, as "N server(s): what it is". The one place a count becomes words, and no cause
+    /// string inflects, so N = 1 needs no second form.
     /// </summary>
     private static void Cause(StringBuilder note, int count, string cause)
     {
@@ -693,19 +602,13 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// Rolls the per-server Overview cards up into the fleet view-model. The band counts,
-    /// servers-with-failures, and worst-first ranking reduce the <paramref name="summaries"/> using #1426's
-    /// card banding (no new bands); the blocking / deadlock totals come from the cross-server
-    /// <paramref name="totals"/> SQL read. <paramref name="worstCount"/> caps the "Needs attention" list.
+    /// Rolls the per-server Overview cards up into the fleet view-model. Band counts, servers-with-failures and the worst-first ranking
+    /// reduce <paramref name="summaries"/> with #1426's card banding. The blocking and deadlock totals come from <paramref name="totals"/>.
+    /// <paramref name="worstCount"/> caps the "Needs attention" list.
     ///
-    /// <para><paramref name="totalServerCount"/> is the ENABLED fleet size — the servers the Overview builds
-    /// cards for — and is what <see cref="TotalServers"/> reports. It defaults to <paramref name="summaries"/>'
-    /// own count for callers (tests, mainly) that only ever pass a fully-loaded set, but the real caller
-    /// MUST pass the enabled count explicitly: <paramref name="summaries"/> is only the servers whose
-    /// per-server summary read succeeded THIS cycle (#2753 — a transient per-server read failure silently
-    /// drops that server from <paramref name="summaries"/>, so deriving the fleet total from its count made
-    /// the Overview's "Total Servers" wobble cycle to cycle while the sidebar, sourced from the registry,
-    /// never moved).</para>
+    /// <para><paramref name="totalServerCount"/> is the ENABLED fleet size, which <see cref="TotalServers"/> reports. The real caller must
+    /// pass it: <paramref name="summaries"/> holds only the servers whose summary read succeeded this cycle (#2753), and deriving the total
+    /// from its count made "Total Servers" wobble while the sidebar did not. It defaults to the summaries' count for callers that pass a full set.</para>
     /// </summary>
     public static FleetRollup Build(IReadOnlyList<ServerSummaryItem> summaries, FleetTotals? totals, int worstCount = DefaultWorstCount, int? totalServerCount = null)
     {
@@ -798,27 +701,18 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// How much of the fleet <see cref="TotalDeadlocks"/> read a deadlock source for, reduced from the SAME
-    /// cards every other count here comes from, so the coverage and the total it qualifies reconcile by
-    /// construction rather than by two reads agreeing (#3029).
+    /// How many servers <see cref="TotalDeadlocks"/> read a deadlock source for, reduced from the same cards as every other count here, so
+    /// coverage and the total reconcile by construction (#3029).
     ///
-    /// <para><paramref name="registeredTotal"/> is the denominator, not <paramref name="summaries"/>' own
-    /// count. The SQL total is a cross-server COUNT over the whole store, so the denominator is the whole
-    /// enabled fleet the Overview reads; a denominator that shrank to whatever loaded this cycle would report
-    /// a smaller fleet than exists, which is a new wrong number in place of the old one rather than a fix.</para>
+    /// <para><paramref name="registeredTotal"/> is the denominator, not the summaries' count, because the SQL total counts the whole enabled
+    /// fleet and a denominator that shrank to whatever loaded would report a smaller fleet than exists.</para>
     ///
-    /// <para><b>Only the arms <see cref="FleetDeadlockCoverage.IsCovered"/> names count as read</b> — every
-    /// other arm, INCLUDING an enum value a later build adds and this switch has never heard of, lands in
-    /// the silent bucket. A new source kind that inflated the read count would restore exactly the defect
-    /// this exists to fix, where one that lands in an uncovered bucket merely attributes a real gap
-    /// imprecisely. The PostgreSQL arm is covered AND tallied on its own (#3539): the sub-count names the
-    /// instrument, the read count names the coverage.</para>
+    /// <para>Only the arms <see cref="FleetDeadlockCoverage.IsCovered"/> names count as read. Every other arm, including an enum value a
+    /// later build adds, lands in the silent bucket, so a new source kind cannot inflate the read count. The PostgreSQL arm is covered and
+    /// tallied on its own (#3539).</para>
     ///
-    /// <para>The three uncovered-or-read causes therefore need not sum to <paramref name="registeredTotal"/>:
-    /// an enabled server with no summary this cycle is classified by none of them, and that shortfall is
-    /// <see cref="UnknownCount"/> — stated in its own words by <see cref="UnknownStatusText"/> and by
-    /// <see cref="DeadlockUnreportedCause"/>, rather than attributed to a cause it was not measured to
-    /// have.</para>
+    /// <para>The causes need not sum to <paramref name="registeredTotal"/>: an enabled server with no summary this cycle is in none of them
+    /// and is <see cref="UnknownCount"/> (<see cref="UnknownStatusText"/>, <see cref="DeadlockUnreportedCause"/>).</para>
     /// </summary>
     public static FleetDeadlockCoverage ReduceDeadlockCoverage(IReadOnlyList<ServerSummaryItem> summaries, int registeredTotal)
     {
@@ -856,11 +750,9 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// Collapses a card's health to one fleet band — REUSING #1426's banding, mirroring
-    /// <see cref="ServerSummaryItem.CardBorderBrush"/>: offline collection → Offline; else the card's
-    /// worst metric band (<see cref="ServerSummaryItem.OverallMetricSeverity"/>) maps Critical → Critical,
-    /// Warning → Warning, and a stale collection (<see cref="ServerSummaryItem.CollectionStale"/>) is
-    /// Warning too; otherwise Healthy. No new thresholds are introduced here.
+    /// Collapses a card's health to one fleet band with #1426's banding, mirroring <see cref="ServerSummaryItem.CardBorderBrush"/>:
+    /// offline collection is Offline, else the worst metric band (<see cref="ServerSummaryItem.OverallMetricSeverity"/>) maps Critical and
+    /// Warning, a stale collection (<see cref="ServerSummaryItem.CollectionStale"/>) is Warning, otherwise Healthy.
     /// </summary>
     public static FleetHealthBand ClassifyBand(ServerSummaryItem s) =>
         ServerHealthClassifier.ClassifyBand(
@@ -873,18 +765,16 @@ public sealed class FleetRollup
             s.OverallMetricSeverity);
 
     /// <summary>
-    /// The worst-first ordering score — the SHARED <see cref="ServerHealthClassifier.FleetHealthScore"/> over
-    /// the card's raw metrics: band rank dominates (Offline &gt; Critical &gt; Warning &gt; Healthy) in steps
-    /// of 1000; within a band, how many card metrics are Critical / Warning, then the blocking + deadlock
-    /// incident count as a tiebreak.
+    /// The worst-first ordering score, <see cref="ServerHealthClassifier.FleetHealthScore"/> over the card's raw metrics: band rank
+    /// dominates (Offline &gt; Critical &gt; Warning &gt; Healthy) in steps of 1000, then the count of Critical and Warning metrics,
+    /// then the blocking and deadlock incident count as a tiebreak.
     /// </summary>
     public static long FleetHealthScore(ServerSummaryItem s) =>
         ServerHealthClassifier.FleetHealthScore(ClassifyBand(s), s.ToHealthMetrics());
 
     /// <summary>
-    /// A short human reason for the ranking, built from the card's OWN metric displays so it never drifts
-    /// from what the card shows. Offline states say so; otherwise it names the metrics that are Warning or
-    /// Critical (CPU / Blocking / Deadlocks / Memory / Threads / Collectors), plus a stale-collection note.
+    /// A short reason for the ranking, built from the card's own metric displays so it matches the card. Offline states say so, otherwise
+    /// it names the Warning or Critical metrics (CPU, Blocking, Deadlocks, Memory, Threads, Collectors), plus a stale-collection note.
     /// </summary>
     public static string BuildReason(ServerSummaryItem s)
     {
@@ -1001,10 +891,9 @@ public sealed class FleetRollup
     public const string NoMetricMeasuredReason = "no metric measured yet";
 
     /// <summary>
-    /// What <see cref="BuildReason"/> answers when it can name nothing — a card banded away from Healthy by a
-    /// severity whose display the reason does not cover. It reads fine in the ranking, where every row is a
-    /// problem server, and reads as an unexplained demand on a card, so the tooltip degrades to the band label
-    /// rather than repeating it. Named so the two sides cannot drift apart on the spelling.
+    /// What <see cref="BuildReason"/> answers when it can name nothing: a card banded away from Healthy by a severity whose display the
+    /// reason does not cover. It reads fine in the ranking, but on a card it reads as an unexplained demand, so the tooltip degrades to
+    /// the band label instead of repeating it.
     /// </summary>
     public const string UnspecifiedReason = "Needs attention";
 
@@ -1014,14 +903,9 @@ public sealed class FleetRollup
     private const string CardTooltipAction = "Double-click the card to open this server's tab";
 
     /// <summary>
-    /// The Overview card's status tooltip (#2422): the band the card's border is painted from, WHY it is in
-    /// that band, and what to do next. Reported as "the card says Warning and will not say why" — the reader
-    /// had to scan six metric rows hunting for the amber one, once per card, on a 57-server fleet.
-    ///
-    /// <para>It is <see cref="BuildReason"/>'s output verbatim, the same sentence the Needs Attention ranking
-    /// already shows for that exact server. Re-deriving it here instead would forfeit the one property
-    /// BuildReason exists for: it is built from the card's OWN metric displays, so it cannot disagree with the
-    /// six rows the reader is looking at while they are looking at them.</para>
+    /// The Overview card's status tooltip (#2422): the card's band, why it is in that band, and what to do next. The reason is
+    /// <see cref="BuildReason"/>'s output verbatim, the sentence the Needs Attention ranking shows, so it cannot disagree with the
+    /// six metric rows the reader is looking at.
     /// </summary>
     public static string BuildStatusTooltip(ServerSummaryItem s)
     {
@@ -1031,13 +915,9 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// The tooltip's first line: what this card's state IS, in the words the card's own status line uses,
-    /// followed by the reason when there is one to give.
-    ///
-    /// <para>It switches on <see cref="ServerSummaryItem.CardStatus"/> — the SAME discriminant
-    /// <see cref="ServerSummaryItem.StatusDisplay"/> renders — rather than re-reading the flags underneath it.
-    /// A tooltip that hangs off a word and then contradicts it is the defect this change exists to remove, and
-    /// two independent readings of the same two flags is precisely how it comes back.</para>
+    /// The tooltip's first line: the card's state in its status line's words, plus the reason when there is one. It switches on
+    /// <see cref="ServerSummaryItem.CardStatus"/>, the discriminant <see cref="ServerSummaryItem.StatusDisplay"/> renders, so the
+    /// tooltip cannot contradict the word it hangs off.
     /// </summary>
     private static string Headline(ServerSummaryItem s)
     {
@@ -1064,12 +944,9 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// The band label, qualified by measured-metric coverage when the band folded over unmeasured metrics
-    /// (#3528). The fold behind the band SKIPS Unknown, so an online server with five of six metrics
-    /// structurally Unknown still bands Healthy — and this headline claimed "every metric on this card is
-    /// inside its threshold" for it, an affirmative statement about five readings that were never taken.
-    /// The qualifier is the web fleet card's, wording and gate alike ("1 of 6 measured", only when measured
-    /// &lt; total), so the two surfaces read alike; a fully-measured card is unchanged.
+    /// The band label, qualified by measured-metric coverage when the band folded over unmeasured metrics (#3528). The fold skips Unknown,
+    /// so a server with five of six metrics Unknown still bands Healthy, and "every metric is inside its threshold" would be false.
+    /// The qualifier is the web fleet card's ("1 of 6 measured", only when measured &lt; total).
     /// </summary>
     private static string BandHeadline(FleetHealthBand band, ServerSummaryItem s)
     {
@@ -1110,14 +987,9 @@ public sealed class FleetRollup
             : "";
 
     /// <summary>
-    /// A headline plus what the card can actually name — or the headline alone when it can name nothing.
-    ///
-    /// <para>Every arm that appends a reason goes through here, because a card CAN sit outside Healthy with
-    /// nothing to say: a Blocking band raised by a long max-wait while the reason's own gate wants a non-zero
-    /// event count, for one. Appending unguarded produces "Warning — Needs attention", which tells the reader
-    /// exactly what they already knew and is how the ranking-only fallback reaches a card at all. Two arms had
-    /// their own copy of the append and only one of them was guarded, which is the same lesson as
-    /// <see cref="ServerCollectionStatus"/> one level down.</para>
+    /// A headline plus what the card can name, or the headline alone when it can name nothing. A card can sit outside Healthy with
+    /// nothing to say (a Blocking band raised by a long max-wait while the reason wants a non-zero event count), and appending
+    /// unguarded gives "Warning - Needs attention". Every arm that appends a reason goes through here.
     /// </summary>
     private static string WithReason(string headline, string separator, ServerSummaryItem s)
     {
@@ -1130,10 +1002,8 @@ public sealed class FleetRollup
     private const string UnknownStatus = "Unknown: no collection status for this server";
 
     /// <summary>
-    /// The problem servers among the Overview's cards — band != Healthy — kept in the order the caller handed
-    /// them in, so the grid's chosen sort survives the filter. This is the SAME predicate <see cref="Build"/>
-    /// uses to decide who is in the ranking and who counts toward <see cref="AdditionalProblemCount"/>, which
-    /// is what makes "+52 more need attention" land on exactly 52 cards rather than on a second opinion.
+    /// The problem servers among the Overview's cards (band != Healthy), in the caller's order so the grid's sort survives. It is the
+    /// predicate <see cref="Build"/> uses for the ranking and <see cref="AdditionalProblemCount"/>, so "+52 more" lands on 52 cards.
     /// </summary>
     public static List<ServerSummaryItem> NeedsAttention(IEnumerable<ServerSummaryItem> summaries)
     {
@@ -1144,9 +1014,8 @@ public sealed class FleetRollup
     }
 
     /// <summary>
-    /// The count shown beside the filter toggle while it is on. A filtered grid that looks like an unfiltered
-    /// one is a worse defect than the one the filter fixes, so the active state carries its own arithmetic —
-    /// including the all-clear case, which is otherwise an empty grid with nothing saying why.
+    /// The count shown beside the filter toggle while it is on. The active filter carries its own arithmetic, including the all-clear
+    /// case, which is otherwise an empty grid with nothing saying why.
     /// </summary>
     public static string AttentionFilterCountText(int shown, int total, int healthyWithAdvisories = 0)
     {

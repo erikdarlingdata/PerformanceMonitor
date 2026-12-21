@@ -18,9 +18,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Fleet tags on the sidebar: loading the tag forest into <see cref="FleetView"/>, the tag-header context
-/// menu (create / rename / delete / nest), and the server row's quick "Assign Tags" submenu. Bulk work
-/// lives in <see cref="ManageTagsWindow"/>; this file is the inline, one-click surface.
+/// Fleet tags on the sidebar: loading the tag forest into <see cref="FleetView"/>, the tag-header context menu (create,
+/// rename, delete, nest) and the server row's quick "Assign Tags" submenu. Bulk work lives in <see cref="ManageTagsWindow"/>.
 /// </summary>
 public partial class MainWindow
 {
@@ -33,9 +32,8 @@ public partial class MainWindow
     private bool _collapseRestored;
 
     /// <summary>
-    /// Loads the tag forest and assignments, feeds the sidebar projection, and rebinds — preserving the
-    /// current server selection. Safe to call on the initial load and after any mutation. Failures are
-    /// logged and left non-fatal: the sidebar simply stays flat (tags are opt-in) rather than breaking.
+    /// Loads the tag forest and assignments, feeds the sidebar projection and rebinds, keeping the server selection. Failures
+    /// are logged and non-fatal: the sidebar stays flat (tags are opt-in).
     /// </summary>
     private async Task LoadTagsAsync()
     {
@@ -146,12 +144,9 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// True when this seat may EDIT tags. Tags are shared fleet configuration, so editing follows
-    /// the same rule as every other write surface: gate on <see cref="ViewerDataService.IsReadOnly"/>
-    /// (#2008 — the tag menus shipped without the gate, so a least-privilege viewer-role seat showed
-    /// working-looking editors whose writes then died as 42501 behind a status-bar line; the role
-    /// model is deliberate — the viewer role's ONLY write is config.custom_views — so the fix is the
-    /// missing gate, not a broader grant).
+    /// True when this seat may edit tags. Tags are shared fleet configuration, so editing gates on
+    /// <see cref="ViewerDataService.IsReadOnly"/> like every other write surface (#2008). The viewer role's only write is
+    /// config.custom_views, so a read-only seat would otherwise see editors whose writes die as 42501.
     /// </summary>
     private bool CanEditTags => _dataService?.IsReadOnly == false;
 
@@ -165,10 +160,10 @@ public partial class MainWindow
         "This seat is connected with the read-only viewer role, so removing and silencing servers needs the admin connection.";
 
     /// <summary>
-    /// Sets the server-row context menu's write items. Silence / Unsilence are mutually exclusive (#2031): the inapplicable one is
-    /// DISABLED, never hidden (Lite's semantics), driven from the polled <paramref name="silenced"/> flag so opening the menu costs no
-    /// store read. A read-only seat (#8547) disables Remove, Silence and Unsilence with a reason, the way the Assign Tags item is
-    /// gated, because each of them is a store write. Items are located by Tag, not by header text, which carries an Alt mnemonic.
+    /// Sets the server-row context menu's write items. Silence and Unsilence are mutually exclusive (#2031): the inapplicable
+    /// one is disabled, never hidden, from the polled <paramref name="silenced"/> flag so opening the menu costs no store read.
+    /// A read-only seat (#8547) disables Remove, Silence and Unsilence with a reason, as the Assign Tags item is gated. Items
+    /// are located by Tag, not header text, which carries an Alt mnemonic.
     /// </summary>
     internal static void ApplyServerRowWriteGate(ContextMenu menu, bool silenced, bool readOnly)
     {
@@ -401,9 +396,8 @@ public partial class MainWindow
     // ── Server-row quick "Assign Tags" submenu ───────────────────────────────────────────────────────
 
     /// <summary>
-    /// Rebuilds the "Assign Tags" submenu for the server whose row was right-clicked: one checkable item
-    /// per tag (indented by depth, checked when assigned). Populated on open so it always reflects the
-    /// live tag set; empty state offers a jump to Manage Tags.
+    /// Rebuilds the "Assign Tags" submenu for the right-clicked server: one checkable item per tag (indented by depth, checked
+    /// when assigned), populated on open so it reflects the live tag set. With no tags it offers a jump to Manage Tags.
     /// </summary>
     private void ServerRow_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {

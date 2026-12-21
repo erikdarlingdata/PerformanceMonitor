@@ -22,22 +22,18 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The full Alert History surface (W2a viewer copy-parity), copied from Lite's <c>AlertsHistoryTab</c>
-/// (Lite/Controls/AlertsHistoryTab.xaml.cs) and rewired to the Darling Postgres store via
-/// <see cref="ViewerDataService"/>: all-servers by default with a Server filter + Server column, the
-/// Dismiss Selected / Dismiss All write path, column-filter headers, copy/export, count + last-refreshed
-/// indicators, and Mute This / Mute Similar plus the Manage Mute Rules window. Darling has no parquet
-/// archive tier, so Lite's archived-row handling (the IsArchived split, the "archival in progress"
-/// banner, the partial-dismiss confirmation) is dropped — every row is live and dismissable. Load /
-/// dismiss failures surface on the host's status bar via <see cref="StatusChanged"/>.
+/// The full Alert History surface, copied from Lite's <c>AlertsHistoryTab</c> and rewired to the Darling Postgres store via
+/// <see cref="ViewerDataService"/>: all servers by default with a Server filter and column, Dismiss Selected / Dismiss All,
+/// column-filter headers, copy/export, count and last-refreshed indicators, Mute This / Mute Similar and the Manage Mute
+/// Rules window. Darling has no parquet archive tier, so Lite's archived-row handling is dropped and every row is live and
+/// dismissable. Load and dismiss failures surface on the host's status bar via <see cref="StatusChanged"/>.
 /// </summary>
 public partial class AlertsHistoryTab : UserControl
 {
     /// <summary>
-    /// Whether alert dismiss + mute actions are written to the viewer log (the "Log alert dismiss and mute
-    /// actions" Settings checkbox — <see cref="ViewerAppSettings.LogAlertDismissals"/>). Seeded from the app
-    /// settings by <see cref="MainWindow"/> at startup and after the Settings window saves; a process-wide static
-    /// because the viewer loads its app settings per-window (the twin of Lite's <c>App.LogAlertDismissals</c>).
+    /// Whether alert dismiss and mute actions are written to the viewer log (<see cref="ViewerAppSettings.LogAlertDismissals"/>).
+    /// Seeded by <see cref="MainWindow"/> at startup and after the Settings window saves. A process-wide static because the
+    /// viewer loads its app settings per window (the twin of Lite's <c>App.LogAlertDismissals</c>).
     /// </summary>
     public static bool LogDismissals { get; set; } = true;
 
@@ -167,8 +163,8 @@ public partial class AlertsHistoryTab : UserControl
     private readonly HashSet<int> _serversSeen = new();
 
     /// <summary>
-    /// True while the list spans servers: no server is picked in the Server filter and the reads have listed more than one. Such
-    /// a list reads on one clock (<see cref="MultiServerTime"/>), and the header, the range picker and the rows all take it from
+    /// True while the list spans servers: no server is picked in the Server filter and the reads have listed more than one.
+    /// Such a list reads on one clock (<see cref="MultiServerTime"/>), and the header, range picker and rows all take it from
     /// here, so the clock does not change when a read comes back empty or the range changes.
     /// </summary>
     internal bool ListSpansServers => GetSelectedServerId() is null && _serversSeen.Count > 1;
@@ -278,11 +274,10 @@ public partial class AlertsHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Brings the Server filter combo up to date after a read (#7211): "All Servers" first, then every server already on offer plus
-    /// those in the read. The list only grows (<see cref="JobHistoryFilterChoices.MergeServers"/>, as on the Job History tab, #5703), so
-    /// a read narrowed to one server, or to a window where the picked server has no alerts, never removes a choice and the operator can
-    /// always pick another server or go back to All. The picked server is kept, and a pick that cannot be found falls back to
-    /// "All Servers" on purpose instead of leaving the combo blank while the grid reads every server.
+    /// Brings the Server filter combo up to date after a read (#7211): "All Servers" first, then every server already on offer
+    /// plus those in the read. The list only grows (<see cref="JobHistoryFilterChoices.MergeServers"/>, #5703), so a read
+    /// narrowed to one server never removes a choice. The picked server is kept, and a pick that cannot be found falls back
+    /// to "All Servers" instead of leaving the combo blank while the grid reads every server.
     /// </summary>
     internal void PopulateServerFilter(List<ViewerAlertRow> alerts)
     {

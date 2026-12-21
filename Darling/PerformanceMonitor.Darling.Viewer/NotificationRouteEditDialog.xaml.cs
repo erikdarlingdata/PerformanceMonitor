@@ -18,12 +18,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Add/Edit one notification route (#3598). The match combo is filled from <see cref="AlertFamily.All"/> plus
-/// one "Every analysis finding (Analysis: *)" entry (#7999) and one "Exact metric name…" entry, so the family list on screen IS the closed taxonomy the resolver matches
-/// against and cannot drift from it. Validation is the store's own
-/// (<see cref="ViewerDataService.ValidateNotificationRoute"/>), so a route this dialog accepts is one the
-/// store accepts. Since #5750 the dialog also picks the route's scope (all servers, one server, or a tag) and offers the
-/// every-metric match only while a scope is chosen.
+/// Add/Edit one notification route (#3598). The match combo is filled from <see cref="AlertFamily.All"/> plus an
+/// "Every analysis finding (Analysis: *)" entry (#7999) and an "Exact metric name…" entry, so it cannot drift from the
+/// taxonomy the resolver matches. Validation is <see cref="ViewerDataService.ValidateNotificationRoute"/>. The dialog
+/// picks the route's scope (#5750) and offers the every-metric match only while a scope is chosen.
 /// </summary>
 public partial class NotificationRouteEditDialog : Window
 {
