@@ -226,14 +226,9 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
                retry does. Counting after the wait would drop retries a shutdown interrupts, and counting only on success would understate
                the bands' cost. */
             readFailures?.RecordRetriedRead(serverKey, readName, firstAttemptClock.ElapsedMilliseconds);
+
             /* The pause runs on the pass's token, so a stopping service does not wait out two seconds per in-flight read. A trip throws
                TaskCanceledException (measured), an OperationCanceledException, so no second attempt is made. */
-            readFailures?.RecordRetriedRead(serverKey, readName, firstAttemptClock.ElapsedMilliseconds);
-
-            /* The pause, on the PASS's token: a service stopping mid-band must not spend two seconds per
-               in-flight read waiting to re-ask a store it is shutting down. A trip here throws
-               TaskCanceledException (measured), which is an OperationCanceledException — so the caller's
-               own cancellation arm sees a cancellation, and no second attempt is made. */
             await delay(TimeSpan.FromSeconds(AlertPassRetryDelaySeconds), passToken);
 
             /* The same read, re-invoked whole under the same deadline. A failure here propagates and the caller's fault arm records one
