@@ -456,7 +456,7 @@ public sealed class DarlingMcpPgStatementTools
                 event_type = w.EventType,
                 @event = w.Event,
                 samples = w.SampleCount,
-                pct_of_statement_samples = Math.Round((double)w.SampleCount / total * 100, 1),
+                pct_of_statement_samples = Math.Round((double)w.SampleCount / total * 100, 1), // #12494: a percent, 0 to 100, as on the detail read
             })
             .ToList();
         return (top, total, "ok");
@@ -776,7 +776,7 @@ public sealed class DarlingMcpPgStatementTools
                     event_type = w.EventType,
                     @event = w.Event,
                     samples = w.SampleCount,
-                    pct_of_statement_samples = Finite((double)w.SampleCount / Math.Max(1, waits.Samples), 1),
+                    pct_of_statement_samples = Finite((double)w.SampleCount / Math.Max(1, waits.Samples) * 100, 1), // #12494: a percent, 0 to 100, as on the top-queries read
                 }).ToList(),
             },
             /* #12055: the waits Performance Insights stored for this queryid (its sql_db_id), a source apart from the sampler's waits above, and the two are never added. A

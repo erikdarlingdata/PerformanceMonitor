@@ -1,9 +1,8 @@
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Checks, before anything is exported, what every window's upload needs. <see cref="Assert(ExporterConfig)"/> checks the
-/// local folder `run` uploads to, which the upload never creates. <see cref="AssertCredentials"/> checks the environment variables
-/// the destination names for its keys.
+/// Checks, before anything is exported, what every window's upload needs. <see cref="Assert(ExporterConfig)"/> checks the local folder `run` uploads
+/// to, which the upload never creates. <see cref="AssertCredentials"/> checks the environment variables the destination names for its keys.
 /// </summary>
 public static class DestinationCheck
 {
@@ -33,9 +32,8 @@ public static class DestinationCheck
     }
 
     /// <summary>
-    /// Checks that every environment variable the destination names for its keys is set. An unset one is a
-    /// <see cref="ConfigException"/> (exit 2) that names the config key only: neither the value nor the variable name reaches a
-    /// message, because a pasted key can look like a name.
+    /// Checks that every environment variable the destination names for its keys is set. An unset one is a <see cref="ConfigException"/> (exit 2) that
+    /// names the config key only: neither the value nor the variable name reaches a message, because a pasted key can look like a name.
     /// </summary>
     public static void AssertCredentials(ExporterConfig config, Func<string, string?>? getEnvironmentVariable = null)
     {

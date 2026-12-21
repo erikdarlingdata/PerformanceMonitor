@@ -39,6 +39,8 @@ public sealed class CollectorCountsAgreeAcrossSurfacesLiveTests
     private const int GatedServerId = -12431002;
     private const string AuroraName = "cpu-source-aurora";
     private const string GatedName = "cpu-source-gated";
+    private const int SelfHostedServerId = -12478001;
+    private const string SelfHostedName = "cpu-source-self-hosted";
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -146,6 +148,7 @@ VALUES (6828001, $1, $2, $3, 'Edition', '15.0.2000.5', 'RTM', 3, $4::boolean)", 
     /// <summary>
     /// #12431: an Aurora target whose pg_cpu_utilization runs band EXTENSION_MISSING (Performance Insights off) reads cpu_source PerformanceInsightsOff on
     /// the service's fleet card and on the Viewer's card alike, and a target whose engine does not run that collector carries no CPU band on either.
+    /// A self-hosted PostgreSQL target with no CPU collector run reads NoSourceForEngine on both cards (#12478).
     /// </summary>
     [Fact]
     public async Task APerformanceInsightsOffAuroraTarget_ReadsTheSameCpuSource_OnTheFleetCardAndTheViewer_AgainstDevPostgres()
@@ -178,10 +181,16 @@ VALUES ($1, $2, $3, 'pg_cpu_utilization', $4, 100, 'EXTENSION_MISSING', 'Perform
             }
 
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            /* The CPU collector does not run on a self-hosted target, so it has no run on record and no band. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, engine_kind) VALUES ($1, $2, $2, TRUE, 0, $3)",
+                SelfHostedServerId, SelfHostedName, MonitoredEngineKind.Postgres);
             var now = DateTime.UtcNow;
             var overview = await DarlingFleetReader.GetFleetOverviewAsync(postgres, now.AddHours(-24), now, now, cancellationToken: ct);
             var serviceCard = overview.Cards.Single(c => c.ServerName == AuroraName);
             Assert.Equal(FleetCpuSource.PerformanceInsightsOff, serviceCard.CpuSource);
+            var selfHostedCard = overview.Cards.Single(c => c.ServerName == SelfHostedName);
+            Assert.Equal(FleetCpuSource.NoSourceForEngine, selfHostedCard.CpuSource);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var tiers = await viewer.GetDeadlockRateThresholdsAsync(ct);
@@ -189,6 +198,10 @@ VALUES ($1, $2, $3, 'pg_cpu_utilization', $4, 100, 'EXTENSION_MISSING', 'Perform
             viewerCard.IsPostgres = true;
             viewerCard.IsAurora = true;
             Assert.Equal(serviceCard.CpuSource, viewerCard.CpuSource);
+            var selfHostedViewerCard = await viewer.GetServerSummaryAsync(SelfHostedServerId, SelfHostedName, tiers, ct);
+            selfHostedViewerCard.IsPostgres = true;
+            Assert.Equal(selfHostedCard.CpuSource, selfHostedViewerCard.CpuSource);
+            Assert.Equal(FleetCpuSource.NoSourceForEngine, selfHostedViewerCard.CpuSource);
 
             /* The collector's runs on a target whose engine does not run it leave no CPU band, on the service's counts and on the Viewer's. */
             var read = typeof(DarlingFleetReader).GetMethod("ReadFailingCollectorCountsAsync", BindingFlags.NonPublic | BindingFlags.Static)
@@ -215,7 +228,7 @@ VALUES ($1, $2, $3, 'pg_cpu_utilization', $4, 100, 'EXTENSION_MISSING', 'Perform
     private static async Task DeleteCpuRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id IN ($1, $2)", AuroraServerId, GatedServerId);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id IN ($1, $2)", AuroraServerId, GatedServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id IN ($1, $2, $3)", AuroraServerId, GatedServerId, SelfHostedServerId);
     }
 
     private static Task SeedAsync(NpgsqlConnection c, CancellationToken ct, string collector, long logId, DateTime atUtc, int rows) =>

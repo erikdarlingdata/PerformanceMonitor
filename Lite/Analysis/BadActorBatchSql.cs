@@ -6,11 +6,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The batched forms of the two per-bad-actor reads of the drill-down (#11246): the detail read of <see cref="DrillDownSql.BadActorDetail"/>
-/// and the plan handle lookup. One statement answers every bad actor of a pass, so the largest table's window is scanned once.
-/// The detail text derives from the shared text, so its aggregates stay the ones both apps run, and its text is the greatest among
-/// the pair's rows at its newest time (#11735). Parameters: <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end (detail only).
-/// The source of every read is the name <see cref="TableView"/>, which the caller swaps.
+/// Batched forms of the per-bad-actor drill-down reads (#11246): the <see cref="DrillDownSql.BadActorDetail"/> detail and the plan handle
+/// lookup, one statement per pass. The detail text is the greatest among the pair's rows at its newest time (#11735).
+/// Parameters: <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end (detail only). The caller swaps <see cref="TableView"/>.
 /// </summary>
 internal static class BadActorBatchSql
 {
@@ -20,9 +18,8 @@ internal static class BadActorBatchSql
     private const string HandleOk = "plan_handle IS NOT NULL AND plan_handle != ''";
 
     /// <summary>
-    /// Which row of a (database, hash) is its newest handle row. Rows of one collection share a time and a hash with several plans,
-    /// so time alone leaves a tie the window function breaks by scan order, which a parallel scan changes between runs.
-    /// The handle then the statement's start offset break it the same way every run (#11246).
+    /// Which row of a (database, hash) is its newest handle row. Rows of one collection share a time and a hash with several plans, so time alone leaves a
+    /// tie that a parallel scan breaks differently between runs. The handle then the statement's start offset break it the same way every run (#11246).
     /// </summary>
     private const string HandleOrder = "collection_time DESC, plan_handle, statement_start_offset NULLS LAST";
 
@@ -50,11 +47,9 @@ internal static class BadActorBatchSql
     }
 
     /// <summary>
-    /// Pass 1 of the batched read (#11246): the detail aggregates of <see cref="Detail"/> without the text, and for each (database, hash)
-    /// the newest in-window collection_time (the rows whose text pass 2 reads) and the newest collection_time at or after the window start
-    /// with no upper bound (the rows whose handle pass 2 reads first). It reads numeric columns only, so no string column is decoded
-    /// for the kept files. Columns 0 to 13 are the detail's (text NULL, null when the pair has no row in the window), 14 the newest
-    /// in-window time, 15 the newest time at or after the start, 16 whether the pair has a detail row.
+    /// Pass 1 (#11246): the detail aggregates without text, plus per (database, hash) the newest in-window collection_time and the newest
+    /// one at or after the window start with no upper bound. Columns 0 to 13 are the detail's, 14 the in-window time, 15 the newest time,
+    /// 16 whether the pair has a detail row.
     /// </summary>
     internal static string DetailAndHandleTimes(string hashList)
     {
@@ -103,8 +98,7 @@ LEFT JOIN detail AS d
     }
 
     /// <summary>
-    /// Pass 2 of the batched read (#11246): the rows of the hashes at the collection_times pass 1 found, with text, plan handle and
-    /// offsets. The scan's statistics prune the row groups that hold none of them, so strings are decoded for the newest rows alone.
+    /// Pass 2 (#11246): the rows of the hashes at the collection_times pass 1 found, with text, plan handle and offsets.
     /// Parameter <c>$1</c> is the server. Columns: 0 database_name, 1 query_hash, 2 collection_time, 3 plan_handle,
     /// 4 statement_start_offset, 5 statement_end_offset, 6 query_text.
     /// </summary>
@@ -127,10 +121,9 @@ AND   collection_time IN ({string.Join(", ", distinct.Select(Literal))})";
     internal static bool HasHandle(string? planHandle) => !string.IsNullOrEmpty(planHandle);
 
     /// <summary>
-    /// Orders two texts by code point, the order the shared detail read's text pick follows on both engines (#11735): DuckDB's
-    /// <c>MAX</c> compares UTF-8 bytes and Darling's read collates <c>"C"</c>. <see cref="string.CompareOrdinal(string, string)"/>
-    /// compares UTF-16 code units, which sorts a surrogate pair before a character in U+E000 to U+FFFF, the reverse of code point
-    /// order, so a code unit at or above U+D800 is moved to where its code point sorts before the units are compared.
+    /// Orders two texts by code point, as the shared detail read does on both engines (#11735): DuckDB <c>MAX</c> compares UTF-8 bytes
+    /// and Darling collates <c>"C"</c>. <see cref="string.CompareOrdinal(string, string)"/> compares UTF-16 units, which sorts a
+    /// surrogate pair before U+E000 to U+FFFF, so units at or above U+D800 are moved first.
     /// </summary>
     internal static int CompareCodePoints(string a, string b)
     {

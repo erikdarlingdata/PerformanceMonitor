@@ -17,9 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One bucketed CPU point (#4234): SQL Server and other-process CPU percentages averaged over the bucket. Both fields are
-/// <c>double</c> because the store's integer columns average to fractions. <c>SampleTime</c> is naive UTC: <c>sample_time_utc</c>
-/// where the row has one (V134, #3653), else the server-local <c>sample_time</c> de-skewed by the read (#1262).
+/// One bucketed CPU point (#4234): SQL Server and other-process CPU percentages averaged over the bucket, <c>double</c> because the store's integer
+/// columns average to fractions. <c>SampleTime</c> is naive UTC: <c>sample_time_utc</c> where the row has one (V134, #3653), else the server-local
+/// <c>sample_time</c> de-skewed by the read (#1262).
 /// </summary>
 public sealed record CpuUtilizationSample(DateTime SampleTime, double SqlServerCpu, double? OtherProcessCpu, double? TotalCpu)
 {
@@ -33,22 +33,16 @@ public sealed record CpuUtilizationSample(DateTime SampleTime, double SqlServerC
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Raw per-sample CPU read since <paramref name="sinceUtc"/>, bucketed to <see cref="TrendBuckets.AutoMinutes"/>'s width
-    /// (#4234). $1 server_id, $2 window start (naive UTC), $3 bucket width in minutes. The window filters on
-    /// <c>collection_time</c>, the naive-UTC clock every read windows on.
+    /// Raw per-sample CPU read since <paramref name="sinceUtc"/>, bucketed to <see cref="TrendBuckets.AutoMinutes"/>'s width (#4234). $1 server_id,
+    /// $2 window start (naive UTC), $3 bucket width in minutes. The window filters on <c>collection_time</c>, the partition column.
     ///
-    /// <para>#1262: <c>sample_time</c> is the monitored server's LOCAL clock, not UTC. All rows of one collection share a
-    /// <c>collection_time</c> and the newest sample is under a minute older, so <c>MAX(sample_time) OVER (batch) -
-    /// collection_time</c> rounded to 15 minutes recovers the UTC offset. A DST change inside one batch places the samples
-    /// on the far side of it an hour wrong.</para>
+    /// <para>#1262: <c>sample_time</c> is the monitored server's LOCAL clock. <c>MAX(sample_time) OVER (batch) - collection_time</c> rounded to 15
+    /// minutes recovers the UTC offset. A DST change inside one batch places the samples past it an hour wrong. #3653: <c>COALESCE(sample_time_utc,
+    /// de-skew)</c> prefers the stored UTC instant. The output alias stays <c>sample_time</c> so <c>ORDER BY</c> sorts the projected UTC value.</para>
     ///
-    /// <para>#3653: <c>COALESCE(sample_time_utc, de-skew)</c> prefers the stored UTC instant and falls back to the de-skew
-    /// for rows written before V134. The window stays on <c>collection_time</c>, the partition column. The output alias stays
-    /// <c>sample_time</c> so <c>ORDER BY</c> sorts the projected UTC value.</para>
-    ///
-    /// <para>Both CPU columns are gauges. A NULL <c>other_process_cpu_utilization</c> (SQL on Linux, #1048) is not 0 (#7682):
-    /// a bucket whose rows all lack it returns null for other and total, and a mixed bucket averages the rows that have it.
-    /// <c>first_sample_time</c> and <c>sample_count</c> let the reader stamp a one-sample bucket at its raw time.</para>
+    /// <para>A NULL <c>other_process_cpu_utilization</c> (SQL on Linux, #1048) is not 0 (#7682): a bucket whose rows all lack it returns null for other and
+    /// total, and a mixed bucket averages the rows that have it. <c>first_sample_time</c> and <c>sample_count</c> let the reader stamp a one-sample
+    /// bucket at its raw time.</para>
     /// </summary>
     public static readonly string CpuUtilizationSql = $"""
         WITH raw AS
@@ -88,10 +82,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Bucketed CPU samples since <paramref name="sinceUtc"/>, time-ordered (#4234). <paramref name="endUtc"/> only sizes the
-    /// bucket width: the SQL stays start-only so a "now" window cannot clip the freshest sample. Points are stamped at the
-    /// bucket start, or at their raw <c>first_sample_time</c> when every bucket holds one sample, as
-    /// <see cref="GetTotalWaitTrendAsync"/> does.
+    /// Bucketed CPU samples since <paramref name="sinceUtc"/>, time-ordered (#4234). <paramref name="endUtc"/> only sizes the bucket width: the SQL stays
+    /// start-only so a "now" window cannot clip the freshest sample. Points are stamped at the bucket start, or at their raw <c>first_sample_time</c>
+    /// when every bucket holds one sample, as <see cref="GetTotalWaitTrendAsync"/> does.
     /// </summary>
     public async Task<List<CpuUtilizationSample>> GetCpuUtilizationAsync(
         int serverId, DateTime sinceUtc, DateTime? endUtc = null, CancellationToken cancellationToken = default)

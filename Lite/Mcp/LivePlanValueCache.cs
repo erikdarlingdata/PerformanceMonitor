@@ -9,14 +9,11 @@
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #11245: the compiled parameter values of the Query Store plans <c>get_query_store_regressions</c> fetched live, by (server storage name,
-/// database, plan_id, query_plan_hash), so a later call fills those rows from memory and asks the monitored instance only for plans it has
-/// not seen. A Query Store plan_id's plan does not change, so an entry has no expiry, but a database restored over under the same name
-/// brings its own plan_id sequence: plan_id 51 there is another plan. The plan hash of the stored row the call already read is part of the
-/// key, so that other plan misses and is fetched. A row with no plan hash has no identity and is neither read from nor kept in the
-/// cache. An entry holds the values the response reads, never the plan XML, and
-/// is bounded by an estimate of its bytes: past <see cref="MaxBytes"/> the oldest entries are dropped (Lite trims its DuckDB memory,
-/// #8535, so this must not grow with the number of plans seen). An empty list is an entry too: a fetched plan with no parameter list.
+/// #11245: compiled parameter values of the Query Store plans <c>get_query_store_regressions</c> fetched live, keyed by (server storage name,
+/// database, plan_id, query_plan_hash), so later calls ask the monitored instance only for unseen plans. The plan hash is in the key because
+/// a database restored under the same name brings its own plan_id sequence. A row with no plan hash is neither read from nor kept in the cache.
+/// Entries hold values only, never plan XML, and are bounded by estimated bytes: past <see cref="MaxBytes"/> the oldest are dropped
+/// (Lite trims its DuckDB memory, #8535). An empty list is an entry too: a fetched plan with no parameter list.
 /// </summary>
 internal sealed class LivePlanValueCache
 {

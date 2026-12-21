@@ -24,21 +24,18 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Darling viewer shell: the server list from the central store on the left and one top tab strip on the right with the
-/// fixed aggregate tabs (Overview and Alert History span every server, Recommendations and FinOps are server-scoped with
-/// pickers synced to the sidebar selection) plus closable per-server tabs. Single-clicking a server drives the server-scoped
-/// aggregate tabs to it, double-clicking opens or focuses its <see cref="ViewerServerTab"/>. Reads go straight to Postgres via
-/// <see cref="ViewerDataService"/>. Loads are lazy per visible tab: the fleet-refresh timer
-/// (<see cref="ViewerAppSettings.NocRefreshIntervalSeconds"/>) refreshes only the visible tab. Every data load is async.
+/// The Darling viewer shell: the server list on the left and one top tab strip on the right with the fixed aggregate tabs (Overview and Alert History
+/// span every server, Recommendations and FinOps follow the sidebar selection) plus closable per-server tabs. A double-click opens or focuses a
+/// <see cref="ViewerServerTab"/>. Reads go to Postgres via <see cref="ViewerDataService"/>. Only the visible tab loads and refreshes
+/// (<see cref="ViewerAppSettings.NocRefreshIntervalSeconds"/>), async.
 /// </summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
     Justification = "WPF windows are never disposed by the framework; the data service is disposed in OnClosed.")]
 public partial class MainWindow : Window
 {
     /// <summary>
-    /// The fleet auto-refresh cadence for the Overview and aggregate tabs, the one operator knob
-    /// (<see cref="ViewerAppSettings.NocRefreshIntervalSeconds"/>). Both fleet-scope timers run at it so an operator can dial
-    /// back the store-query load at 500-server scale. Re-applied to the live timers when the Settings window closes.
+    /// The fleet auto-refresh cadence, the one operator knob (<see cref="ViewerAppSettings.NocRefreshIntervalSeconds"/>). Both fleet-scope timers use it
+    /// and the live timers pick it up when Settings closes.
     /// </summary>
     private TimeSpan _refreshInterval;
 
@@ -96,9 +93,8 @@ public partial class MainWindow : Window
     private readonly ViewerAppSettingsStore _appSettingsStore = new();
 
     /// <summary>
-    /// The per-user settings files on disk at startup that could not be read at all, each with why (#2434). Collected in the
-    /// constructor and reported once from <see cref="OnLoaded"/>, because a dialog raised from the constructor has no window.
-    /// An absent file, including on a first run, is not recorded.
+    /// Settings files present at startup that could not be read at all, each with why (#2434). Reported once from <see cref="OnLoaded"/>, since a dialog
+    /// from the constructor has no window. An absent file is not recorded.
     /// </summary>
     private readonly List<string> _unreadableSettingsFiles = new();
 
@@ -122,13 +118,9 @@ public partial class MainWindow : Window
     private bool _alertPollInFlight;
 
     /// <summary>
-    /// The mute rules as this viewer knows them (#3570): the enabled, unexpired rules from its latest read of
-    /// <c>config_mute_rules</c> (<see cref="UpdateServerSilencedAsync"/>, once per alert poll), plus any rule this viewer just
-    /// wrote and has not re-read (a tray Snooze, a server Silence). Fed to <see cref="AlertToastCoordinator.SelectToasts"/> so
-    /// the tray honors a rule before the service reloads its cache and stamps the next row <c>muted</c>.
-    ///
-    /// <para>A failed read keeps the last known set, so a store blip does not un-mute the tray (#3354, as
-    /// <see cref="MuteRuleService.LoadAsync"/>). Only the UI thread touches it, so it is a plain list.</para>
+    /// The mute rules this viewer knows (#3570): the enabled, unexpired rules from its latest <c>config_mute_rules</c> read
+    /// (<see cref="UpdateServerSilencedAsync"/>), plus any rule it just wrote and has not re-read. Fed to <see cref="AlertToastCoordinator.SelectToasts"/>
+    /// so the tray honors a rule before the service reloads its cache. A failed read keeps the last set (#3354). UI thread only.
     /// </summary>
     private List<MuteRule> _viewerMuteRules = new();
 
@@ -160,9 +152,8 @@ public partial class MainWindow : Window
     private ServerOverviewSortMode _overviewSortMode;
 
     /// <summary>
-    /// The full sorted Overview card set, the authority behind <c>OverviewItemsControl.ItemsSource</c>, which shows a possibly
-    /// filtered projection of it (#2424). Consumers read this, not the bound list, as <see cref="FleetView"/> separates
-    /// <c>All</c> from <c>Visible</c>.
+    /// The full sorted Overview card set behind <c>OverviewItemsControl.ItemsSource</c>, which shows a filtered projection of it (#2424). Consumers read
+    /// this, not the bound list.
     /// </summary>
     private List<ServerSummaryItem> _overviewCards = new();
     /* #11954: the first Overview load's clock, the cards its progressive paint last handed over, and whether a repaint of them is waiting. */
@@ -180,16 +171,14 @@ public partial class MainWindow : Window
     private int _overviewRegisteredCount;
 
     /// <summary>
-    /// True while the Overview grid is filtered to servers that need attention (#2424), the destination of the "+N more need
-    /// attention" line. Not persisted like <see cref="_overviewSortMode"/>: a sort is a preference, this is a triage action, and
-    /// an Overview that opens with most servers hidden would look broken.
+    /// True while the Overview grid is filtered to servers that need attention (#2424). Not persisted like <see cref="_overviewSortMode"/>: an Overview
+    /// that opens with most servers hidden would look broken.
     /// </summary>
     private bool _overviewAttentionOnly;
 
     /// <summary>
-    /// The non-secret configuration block shown on every connection or config failure (#1954): which darling.json won and what
-    /// was parsed from it. Built at startup before the load, so a missing file still reports where the viewer looked.
-    /// <see cref="ViewerConfigDiagnostics"/> builds it from an allowlist, so it never carries credentials.
+    /// The non-secret configuration block shown on every connection or config failure (#1954), built at startup before the load from an allowlist
+    /// (<see cref="ViewerConfigDiagnostics"/>), so it never carries credentials.
     /// </summary>
     private string _connectionDiagnostics = "";
 
@@ -262,9 +251,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Records a settings file that is present and could not be read, for the one startup report. Absent and readable files
-    /// record nothing. When <c>Unreadable</c> means the file was read after dropping members the deserializer could not
-    /// understand (#2456), <paramref name="members"/> names them and they go on the other list, because only those settings reverted.
+    /// Records a settings file that is present and could not be read, for the one startup report. When <c>Unreadable</c> means members were dropped (#2456),
+    /// <paramref name="members"/> names them and they go on the other list, because only those settings reverted.
     /// </summary>
     private void NoteUnreadableSettingsFile(
         string filePath,
@@ -289,14 +277,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// One dialog, once, when a settings file the viewer fell back to defaults for is still on disk unreadable (#2434). The log
-    /// also carries it, but a person looking at an app that has forgotten its configuration should not have to find a log.
-    ///
-    /// <para>Raised from Loaded so it has a window behind it, and before the store connect so the connection-failure overlay
-    /// does not bury the message that explains why the settings changed.</para>
-    ///
-    /// <para>Two paragraphs, because a file that could not be read at all costs every setting in it while a file read after
-    /// dropping named members costs only those (#2456). One sentence would overstate one case.</para>
+    /// One dialog, once, when a settings file fell back to defaults and is still on disk unreadable (#2434). Raised from Loaded so it has a window, and
+    /// before the store connect so the connection-failure overlay does not bury it. A whole unreadable file and dropped members are separate paragraphs
+    /// because they cost different settings (#2456).
     /// </summary>
     private void ReportUnreadableSettingsFiles()
     {
@@ -694,9 +677,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The refresh timer's second handler: while the full-window message is up because the server-list reload failed, retry
-    /// that read so the shell comes back when the store does. It is separate because <see cref="OnRefreshTimerTick"/> makes no
-    /// store read while the message is up (#4648) and that guard stays its first statement.
+    /// The refresh timer's second handler: while the full-window message is up because the server-list reload failed, retry that read so the shell comes
+    /// back when the store does. Separate because <see cref="OnRefreshTimerTick"/> makes no store read while the message is up (#4648).
     /// <see cref="StoreUnavailableShell.RetryServerListOnTick"/> decides when to retry.
     /// </summary>
     private void OnStoreRetryTick(object? sender, EventArgs e)
@@ -728,9 +710,8 @@ public partial class MainWindow : Window
     // ── In-app alert toasts (headless poll of alert history) ─────────────────────────────
 
     /// <summary>
-    /// Refreshes the two store-authoritative toast knobs, the alerts master (<see cref="AlertSettingsRow.Enabled"/>) and the
-    /// per-condition cooldown (<see cref="AlertSettingsRow.CooldownMinutes"/>), so toasts honor what the Settings window drives
-    /// and the service applies. A null row (store not seeded) or a read failure leaves the pre-connect fallbacks.
+    /// Refreshes the two store-authoritative toast knobs, the alerts master (<see cref="AlertSettingsRow.Enabled"/>) and the per-condition cooldown
+    /// (<see cref="AlertSettingsRow.CooldownMinutes"/>). A null row or a read failure leaves the pre-connect fallbacks.
     /// </summary>
     private async Task RefreshAlertToastSettingsFromStoreAsync()
     {
@@ -756,10 +737,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Polls recent, non-dismissed alert history once per fleet-refresh tick and drives both the per-server badges and the tray
-    /// toasts off that single read. Badges refresh every poll whatever the toast master switch, gated only by the viewer-local
-    /// ack-until-worse state (<see cref="ViewerAlertStateService"/>). Toasts fire only when notifications are enabled and the
-    /// tray is up, with duplicate suppression and the cooldown gate in <see cref="AlertToastCoordinator"/>. Never throws.
+    /// Polls recent, non-dismissed alert history once per fleet-refresh tick and drives the per-server badges and the tray toasts off that one read.
+    /// Badges refresh every poll, gated by the ack-until-worse state (<see cref="ViewerAlertStateService"/>). Toasts need notifications enabled and the
+    /// tray up, with suppression in <see cref="AlertToastCoordinator"/>. Never throws.
     /// </summary>
     private async Task PollAlertsAsync()
     {
@@ -810,9 +790,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Renders one polled alert row as a tray toast: a green "resolved" card for resolution notices (Cleared, Resolved,
-    /// Restored), otherwise an interactive snoozable card (Error accent for deadlock and poison, Warning otherwise) whose Snooze
-    /// writes a scoped mute rule to the store.
+    /// Renders one polled alert row as a tray toast: a green "resolved" card for Cleared, Resolved or Restored, otherwise a snoozable card whose Snooze
+    /// writes a scoped mute rule.
     /// </summary>
     private void ShowAlertToast(ViewerAlertRow row)
     {
@@ -868,19 +847,14 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Persists a snooze from a tray toast: a temporary mute rule scoped to the alert's server and metric
-    /// (<see cref="ViewerDataService.BuildTraySnoozeRule"/>), written to <c>config_mute_rules</c> with the reload beacon bumped,
-    /// then added to <see cref="_viewerMuteRules"/> (persist then cache, as <see cref="MuteRuleService.AddRuleAsync"/>) so the
-    /// next poll's toast filter honors it (#3570).
+    /// Persists a snooze from a tray toast: a temporary mute rule scoped to the alert's server and metric (<see cref="ViewerDataService.BuildTraySnoozeRule"/>),
+    /// written to <c>config_mute_rules</c> with the reload beacon bumped, then added to <see cref="_viewerMuteRules"/> (#3570).
     ///
-    /// <para>Two channels, two clocks, and the status line says both. The tray stops now. The service's channels (email,
-    /// webhook) stop when it notices the beacon within <see cref="ViewerDataService.ServiceReloadTickSeconds"/>, and then it
-    /// stamps the condition's rows <c>muted</c>.</para>
+    /// <para>The tray stops now. The service's channels stop when they notice the beacon within <see cref="ViewerDataService.ServiceReloadTickSeconds"/>.
+    /// The status line says both.</para>
     ///
-    /// <para>A failed write is reported, not just logged: the balloon has closed by the time the callback returns, so the status
-    /// line and a closable box (<see cref="AlertActionNotice"/>, since the next refresh replaces the status line) tell the
-    /// operator. A read-only seat's <see cref="ViewerReadOnlyException"/> carries its own text. The local set is touched only on
-    /// success, so a snooze that did not persist cannot suppress toasts on this seat while other surfaces show no such rule.</para>
+    /// <para>A failed write is reported in the status line and a closable box (<see cref="AlertActionNotice"/>), since the balloon has closed and the next
+    /// refresh replaces the status line. The local set is touched only on success, so an unpersisted snooze cannot suppress toasts on this seat alone.</para>
     /// </summary>
     private async Task SnoozeAlertAsync(string serverName, int serverId, string metricName, TimeSpan duration)
     {
@@ -914,16 +888,14 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Single-clicking a sidebar server drives the server-scoped aggregate tabs to it: it syncs the Recommendations and FinOps
-    /// pickers (each stays changeable) and reloads the visible tab. The syncs suppress their own SelectionChanged, so
-    /// <see cref="RefreshVisibleAsync"/> loads the visible tab exactly once.
+    /// Single-clicking a sidebar server syncs the Recommendations and FinOps pickers and reloads the visible tab. The syncs suppress their own
+    /// SelectionChanged, so <see cref="RefreshVisibleAsync"/> loads once.
     /// </summary>
     private bool _suppressSidebarSelection;
 
     /// <summary>
-    /// Sidebar selection. A server row syncs the aggregate tabs and loads the visible tab. A group header is never a real
-    /// selection: clicking one expands or collapses it and the selection is restored to a server, under the suppression guard
-    /// so the restore does not re-enter this handler.
+    /// Sidebar selection. A group header is never a real selection: clicking one toggles it and the selection is restored to a server under the
+    /// suppression guard.
     /// </summary>
     private async void ServerList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -948,10 +920,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Points the Recommendations and FinOps pickers at the sidebar-selected server. Both are set under a suppression guard
-    /// (<see cref="_populatingRecoServers"/> for Recommendations, inside <see cref="FinOpsTab.SelectServer"/> for FinOps), so
-    /// neither refreshes and the caller reloads the visible tab once. The lists come from the sidebar's managed-server set, so
-    /// the server is matched by id in both.
+    /// Points the Recommendations and FinOps pickers at the sidebar-selected server under a suppression guard
+    /// (<see cref="_populatingRecoServers"/>, <see cref="FinOpsTab.SelectServer"/>), so the caller reloads the visible tab once. Matched by id.
     /// </summary>
     private void SyncAggregateServerSelectors(DarlingServer server)
     {
@@ -994,9 +964,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Expands or collapses a sidebar group and re-selects a server so the sidebar never rests on a header. It reprojects
-    /// through <see cref="FleetView"/>, rebinds and restores the prior server if still visible, else the first visible one,
-    /// under the suppression guard so the re-selection does not recurse into <see cref="ServerList_SelectionChanged"/>.
+    /// Expands or collapses a sidebar group and re-selects a server so the sidebar never rests on a header, under the suppression guard so it does not
+    /// recurse into <see cref="ServerList_SelectionChanged"/>.
     /// </summary>
     private void ToggleGroup(FleetHeaderRow header, int? previousServerId)
     {
@@ -1015,11 +984,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Puts the sidebar back on <paramref name="row"/> after its list was rebuilt (a reload, the favorites re-sort), then loads
-    /// the visible tab once. The selection is set under <see cref="_suppressSidebarSelection"/> because a rebuild is not the user
-    /// choosing a server: <see cref="ServerList_SelectionChanged"/> must not run and <see cref="SyncAggregateServerSelectors"/>
-    /// must not move the Recommendations and FinOps pickers. The guard also skips that handler's load, so this starts it. No row
-    /// (an empty or fully filtered list) selects and loads nothing.
+    /// Puts the sidebar back on <paramref name="row"/> after a rebuild, then loads the visible tab once. The suppression guard keeps
+    /// <see cref="ServerList_SelectionChanged"/> and <see cref="SyncAggregateServerSelectors"/> from running, and it also skips that handler's load,
+    /// so this starts it. No row selects and loads nothing.
     /// </summary>
     private void RestoreSidebarSelection(FleetServerRow? row)
     {
@@ -1040,9 +1007,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Lazy per-tab load: switching top-level tabs loads the newly visible one. SelectionChanged bubbles, so selections inside
-    /// the tab content (a findings grid, an inner server tab, the server list template) reach here too, and only the top
-    /// TabControl's own is handled.
+    /// Switching top-level tabs loads the newly visible one. SelectionChanged bubbles from tab content, so only the top TabControl's own is handled.
     /// </summary>
     private async void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1133,14 +1098,10 @@ public partial class MainWindow : Window
             : $"Servers: {_fleet.TotalCount}";
 
     /// <summary>
-    /// The status bar's "Seat:" field (#2479): text, colour and the explaining tooltip in one place so no caller sets half of it.
+    /// The status bar's "Seat:" field (#2479): text, colour and tooltip together.
     ///
-    /// <para>Colours reuse the status-bar vocabulary: <c>ErrorBrush</c> for an unreachable store (as <c>CollectorHealthText</c>
-    /// does for an erroring collector), <c>WarningBrush</c> for a read-only seat (visible, but not alarming since it is the
-    /// expected default on a remote seat), and the muted foreground for read-write and not-yet-probed.</para>
-    ///
-    /// <para><see cref="ViewerDataService.StoreIsOnThisMachine"/> only orders the two tooltip sentences by which default is
-    /// likelier to have decided this seat. A non-loopback store host does not prove a remote seat (#2279), so the tooltip names both.</para>
+    /// <para><c>ErrorBrush</c> for an unreachable store, <c>WarningBrush</c> for a read-only seat, the muted foreground for read-write and not-yet-probed.
+    /// <see cref="ViewerDataService.StoreIsOnThisMachine"/> only orders the two tooltip sentences, since a non-loopback host does not prove a remote seat (#2279).</para>
     /// </summary>
     private void ApplySeatState(ViewerSeatState state)
     {
@@ -1265,9 +1226,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Loads the Availability Groups tab and reveals it once the store has AG rows (#991). Always On is opt-in and most fleets
-    /// run none, so the tab ships Collapsed. The reveal is one-way within a session so a collector hiccup that reads zero
-    /// does not make the tab vanish mid-look.
+    /// Loads the Availability Groups tab and reveals it once the store has AG rows (#991). The tab ships Collapsed since most fleets run none, and the
+    /// reveal is one-way so a collector hiccup that reads zero does not make it vanish.
     /// </summary>
     private async Task RefreshAvailabilityGroupsAsync()
     {
@@ -1281,10 +1241,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Refreshes whichever top-level tab is visible, with an overlap guard: a per-server tab delegates to its own inner-tab
-    /// refresh, the aggregate tabs reload for the sidebar-selected server. A switch of tab or server mid-load bounces off the
-    /// guard and asks the running loop of its own lane (<see cref="ViewerRefreshLanes"/>) to reload once more when it finishes.
-    /// A fleet tab's load and a server tab's load do not wait on each other (#8549).
+    /// Refreshes whichever top-level tab is visible, with an overlap guard: a switch of tab or server mid-load asks the running loop of its own lane
+    /// (<see cref="ViewerRefreshLanes"/>) to reload once more. A fleet tab's load and a server tab's load do not wait on each other (#8549).
     /// </summary>
     private async Task RefreshVisibleAsync()
     {
@@ -1392,9 +1350,8 @@ public partial class MainWindow : Window
     // ── Per-server tabs (open / focus / close) ──────────────────────────────────────
 
     /// <summary>
-    /// Opens the given server's per-server tab, or focuses it if open (deduped by server id). The tab loads its active inner
-    /// tab on first show. Returns the <see cref="ViewerServerTab"/> so a caller (the Recommendations deep link) can navigate
-    /// inside it, or null when the data service is not ready.
+    /// Opens the given server's per-server tab, or focuses it if open (deduped by server id). Returns the <see cref="ViewerServerTab"/> for the
+    /// Recommendations deep link, or null when the data service is not ready.
     /// </summary>
     private ViewerServerTab? OpenServerTab(DarlingServer server)
     {
@@ -1547,9 +1504,8 @@ public partial class MainWindow : Window
         StatusText.Text = MainTabs.SelectedItem is TabItem tab && _tabStatus.TryGetValue(tab, out var line) ? line : "";
 
     /// <summary>
-    /// "Apply to All" from one server tab's toolbar: copies its held range to every other open server tab so they window on the
-    /// same period. A rolling length is copied as is. A fixed range or calendar period goes as the naive-UTC instants it names,
-    /// which each tab draws in its own server's zone. The source tab already holds the range and is skipped.
+    /// "Apply to All": copies one server tab's range to every other open server tab. A rolling length is copied as is. A fixed range or calendar period
+    /// goes as naive-UTC instants, which each tab draws in its own server's zone.
     /// </summary>
     private void OnApplyTimeRangeToAllRequested(ViewerServerTab source, PerformanceMonitor.Ui.TimeRangeSpec range)
     {
@@ -1565,9 +1521,8 @@ public partial class MainWindow : Window
     // ── Time-display mode (Server / Local / UTC) ─────────────────────────────────────
 
     /// <summary>
-    /// Says that a setting the user just changed did not reach disk (#2434). The time-display and Overview-sort handlers persist
-    /// on an ordinary click, so a failure has no Save button to report through. Save answers with a bool, and this acts on it.
-    /// The log says which file and why, the dialog says the click did not stick.
+    /// Says that a setting the user just changed did not reach disk (#2434). The time-display and Overview-sort handlers persist on an ordinary click, so
+    /// a failure has no Save button to report through. The log says which file and why.
     /// </summary>
     private void WarnSettingNotSaved(string what, string filePath)
     {
@@ -1579,9 +1534,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// A server tab's Server/Local/UTC picker changed (the raising tab already set the global
-    /// <see cref="ViewerTimeHelper.CurrentDisplayMode"/> and reloaded). Persists the mode and syncs every other open tab's
-    /// picker. The mode is process-wide and a background tab picks it up when it reloads on activation.
+    /// A server tab's Server/Local/UTC picker changed (the tab already set <see cref="ViewerTimeHelper.CurrentDisplayMode"/> and reloaded). Persists the mode
+    /// and syncs every other open tab's picker. A background tab picks it up on activation.
     /// </summary>
     private void OnDisplayModeChanged(TimeDisplayMode mode)
     {
@@ -1689,9 +1643,8 @@ public partial class MainWindow : Window
         fleet.Where(s => s.IsEnabled).ToList();
 
     /// <summary>
-    /// Loads a summary card for every enabled server (Lite's RefreshOverviewAsync), reading each server's latest metrics
-    /// concurrently over the pooled data source. Status comes from collection freshness (the viewer has no live ping) via
-    /// <see cref="ServerSummaryItem.ApplyFreshness"/>. It ignores the sidebar selection and shows all enabled servers.
+    /// Loads a summary card for every enabled server (Lite's RefreshOverviewAsync), reading each server's latest metrics concurrently. Status comes from
+    /// collection freshness (<see cref="ServerSummaryItem.ApplyFreshness"/>), since the viewer has no live ping. Ignores the sidebar selection.
     /// </summary>
     private async Task LoadOverviewAsync()
     {
@@ -1841,9 +1794,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Renders the fleet roll-up above the Overview cards: sets the FleetRollupContainer's DataContext and swaps the worst-first
-    /// "Needs Attention" ranking against the all-clear line (there is no inverse-visibility converter). The container shows only
-    /// when there are enabled servers to roll up (a search that matches none keeps it, #7354).
+    /// Renders the fleet roll-up above the Overview cards: sets the container's DataContext and swaps the "Needs Attention" ranking against the all-clear
+    /// line. The container shows only when there are enabled servers to roll up (#7354).
     /// </summary>
     private void ApplyFleetRollup(FleetRollup rollup)
     {
@@ -1915,14 +1867,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Projects <see cref="_overviewCards"/> onto the grid through the needs-attention filter (#2424), the one place ItemsSource
-    /// is set for a populated Overview, so a refresh, a re-sort and a tag re-stamp agree on whether the filter is on.
-    ///
-    /// <para>The predicate is <see cref="FleetRollup.NeedsAttention"/>, the banding the roll-up counted the "+N more" with, so
-    /// the grid the link lands on holds exactly the servers it counted.</para>
-    ///
-    /// <para>#5352: the Overview search box narrows the same projection (name or tag, as in Lite), composed with the toggle in
-    /// <see cref="OverviewCardView.Project"/>.</para>
+    /// Projects <see cref="_overviewCards"/> onto the grid through the needs-attention filter (#2424), the one place ItemsSource is set for a populated
+    /// Overview. The predicate is <see cref="FleetRollup.NeedsAttention"/>, so the grid holds exactly the servers the "+N more" counted. The search box
+    /// narrows the same projection (#5352, <see cref="OverviewCardView.Project"/>).
     /// </summary>
     private void ApplyOverviewCardFilter()
     {
@@ -1946,9 +1893,8 @@ public partial class MainWindow : Window
     private void OverviewSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyOverviewCardFilter();
 
     /// <summary>
-    /// Shows what the filter did, beside its toggle. Rendered only while the filter or search is on, so a filtered grid is never
-    /// mistaken for the full one. The colour follows the sentence (a count wanting attention, or an all-clear when the filter
-    /// matched none), set through SetResourceReference like the alert badge so it tracks a theme change.
+    /// Shows what the filter did, beside its toggle, only while the filter or search is on. The colour follows the sentence through
+    /// SetResourceReference so it tracks a theme change.
     /// </summary>
     private void ApplyOverviewAttentionCount(int shown)
     {
@@ -2069,12 +2015,9 @@ public partial class MainWindow : Window
     // ── Recommendations tab (advise-only cards; own server selector, tab-activation refresh) ─────
 
     /// <summary>
-    /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's own
-    /// selected server and renders Lite's advise-only, incident-grouped cards (no Apply, and no mute, which lives on Alert
-    /// History). The marker separates the zero-finding cases: "still collecting" on a young deployment (the engine skipped for its
-    /// 24h data-span gate), "collection appears broken" when the span gate passed but the window collected nothing (#3524, #3551),
-    /// and a genuine all-clear when there is enough data, measured facts and no findings. The status line shows the last
-    /// analysis time, and "Generate now" forces a pass via the analyze_now command.
+    /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
+    /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
+    /// "collection appears broken" (span gate passed, nothing collected, #3524, #3551), and a genuine all-clear.
     /// </summary>
     private async Task LoadRecommendationsAsync()
     {
@@ -2222,9 +2165,8 @@ public partial class MainWindow : Window
         => await RefreshVisibleAsync();
 
     /// <summary>
-    /// "Generate now": asks the Darling service to run an immediate analysis pass for the selected server through an
-    /// <c>analyze_now</c> command, then refreshes the cards (otherwise the service runs it about every 30 minutes). A read-only
-    /// seat cannot command the service and the button is disabled. A timeout surfaces a "still running" note.
+    /// "Generate now": asks the Darling service for an immediate analysis pass through <c>analyze_now</c>, then refreshes the cards. Disabled on a
+    /// read-only seat. A timeout surfaces a "still running" note.
     /// </summary>
     private async void RecommendationsGenerateNow_Click(object sender, RoutedEventArgs e)
     {
@@ -2326,10 +2268,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// "Open in Active Queries" deep link on an incident card: resolves the finding's server (the Recommendations tab is
-    /// cross-server, so the card carries its server id), opens or focuses that server's tab and navigates it to Active Queries
-    /// scoped to the finding's window. Pure navigation over stored data. Only incident cards (a time window and server id) show
-    /// the button.
+    /// "Open in Active Queries" on an incident card: opens or focuses the finding's server tab (the card carries its server id) and navigates it to
+    /// Active Queries over the finding's window. Only incident cards show the button.
     /// </summary>
     private async void OpenInActiveQueries_Click(object sender, RoutedEventArgs e)
     {
@@ -2383,12 +2323,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// #5847: the Alert Details window's "open the full chain" action for a Blocking or Deadlocks alert: open (or focus)
-    /// the alert's server tab and show its Blocked Process Reports or Deadlocks grid over a window around the alert's
-    /// time, through the same open-tab path the Recommendations deep link uses. Null (no link) for any other alert, a
-    /// server no longer registered, or a PostgreSQL server, whose tab has no Blocking tab.
-    /// #7554: the action runs after the Alert Details dialog has closed (<see cref="AlertsHistoryTab.ShowDetailDialog"/>) and moves
-    /// keyboard focus into the server tab, so the Alert History grid's focus coming back does not select Alert History again.
+    /// #5847: the Alert Details "open the full chain" action for a Blocking or Deadlocks alert: opens the alert's server tab on its Blocked Process
+    /// Reports or Deadlocks grid around the alert's time. Null for any other alert, an unregistered server, or a PostgreSQL server (no Blocking tab).
+    /// #7554: it runs after the dialog closes (<see cref="AlertsHistoryTab.ShowDetailDialog"/>) and moves keyboard focus into the server tab, so the
+    /// Alert History grid regaining focus does not select it again.
     /// </summary>
     private AlertChainOpener? FullChainOpenerFor(ViewerAlertRow row)
     {
@@ -2460,22 +2398,13 @@ public partial class MainWindow : Window
     // ── Settings ─────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Opens the viewer's full Settings window (the faithful port of Lite's SettingsWindow). It self-persists
-    /// the application settings (MCP, alerts, notifications, SMTP, webhooks, analysis) to
-    /// <see cref="_appSettingsStore"/> and secrets to Windows Credential Manager; the folded-in viewer
-    /// preferences (default time range + auto-refresh) come back via <see cref="SettingsWindow.Result"/>, so we
-    /// save them and update the in-memory copy that seeds newly-opened server tabs. Already-open tabs keep
-    /// their own toolbar state (the simple, predictable rule). The store connection is passed through for
-    /// "Manage Mute Rules" (null before the store is connected disables that button).
+    /// Opens the Settings window (port of Lite's SettingsWindow). It self-persists the application settings to <see cref="_appSettingsStore"/> and
+    /// secrets to Windows Credential Manager. The viewer preferences come back via <see cref="SettingsWindow.Result"/> and seed newly opened server
+    /// tabs only. The store connection feeds "Manage Mute Rules" (null disables it).
     ///
-    /// <para>#2715: persisting <see cref="SettingsWindow.Result"/> depends ONLY on whether Save produced one
-    /// (<see cref="ShouldPersistViewerPreferences"/>), never on <c>ShowDialog()</c>'s own return value. Default
-    /// Time Range and Auto-refresh interval are purely local, per-user preferences with no relationship to the
-    /// shared Postgres/TimescaleDB control-plane store the SAME Save click also writes; gating their local file
-    /// write on that unrelated write's outcome meant a read-only seat's <see cref="ViewerReadOnlyException"/>
-    /// (or any other store-write failure) silently discarded a local preference change it had nothing to do
-    /// with. <see cref="SettingsWindow.Result"/> is captured before the store write is even attempted, so this
-    /// is safe unconditionally.</para>
+    /// <para>#2715: persisting <see cref="SettingsWindow.Result"/> depends only on whether Save produced one
+    /// (<see cref="ShouldPersistViewerPreferences"/>), not on <c>ShowDialog()</c>'s return value. A store-write failure such as a read-only seat's
+    /// <see cref="ViewerReadOnlyException"/> must not discard a local preference change. The result is captured before the store write.</para>
     /// </summary>
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
@@ -2530,9 +2459,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Whether the Settings window's <see cref="SettingsWindow.Result"/> (Default Time Range and Auto-refresh interval)
-    /// is written to the local <see cref="ViewerPreferencesStore"/> (#2715). It depends only on Save having been clicked,
-    /// never on whether the unrelated store write succeeded or the seat is read-only.
+    /// Whether <see cref="SettingsWindow.Result"/> is written to the local <see cref="ViewerPreferencesStore"/> (#2715): only when Save produced one,
+    /// whatever the store write did.
     /// </summary>
     internal static bool ShouldPersistViewerPreferences(ViewerPreferences? result) => result is not null;
 
@@ -2546,9 +2474,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The one window-restore path for the tray, minimize-to-tray restore and the single-instance second launch.
-    /// A tray-hidden window has Visibility=Hidden, and only <see cref="Window.Show"/> re-runs layout and render
-    /// (a raw Win32 ShowWindow leaves it blank, Lite #1050). Must run on the UI thread.
+    /// The one window-restore path for the tray, minimize-to-tray restore and the single-instance second launch. A tray-hidden window has
+    /// Visibility=Hidden, and only <see cref="Window.Show"/> re-runs layout and render (a raw Win32 ShowWindow leaves it blank, Lite #1050). UI thread.
     /// </summary>
     public void SurfaceWindow()
     {
@@ -2567,9 +2494,8 @@ public partial class MainWindow : Window
     private readonly WindowStateMemory _windowState = new();
 
     /// <summary>
-    /// The full-window message state. <paramref name="details"/> is the non-secret configuration block (#1954),
-    /// null only when there is no configuration context. Connection and config failures go through
-    /// <see cref="ShowConnectionFailure"/>, pinned by <c>ViewerConfigDiagnosticsTests</c>.
+    /// The full-window message state. <paramref name="details"/> is the non-secret configuration block (#1954), null only without configuration context.
+    /// Connection and config failures go through <see cref="ShowConnectionFailure"/>, pinned by <c>ViewerConfigDiagnosticsTests</c>.
     /// </summary>
     private void ShowMessage(string message, string? details)
     {
@@ -2654,9 +2580,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The layered store-connection self-test (#1954): DNS, TCP, TLS, auth, schema gate, against the same effective
-    /// connection string the failed connect used. A re-run replaces the previous report. The probe core never throws,
-    /// the catch here is a UI-thread backstop.
+    /// The layered store-connection self-test (#1954): DNS, TCP, TLS, auth, schema gate, against the connection string the failed connect used. A re-run
+    /// replaces the report. The probe core never throws, and the catch is a UI-thread backstop.
     /// </summary>
     private async void OnRunSelfTestClick(object sender, RoutedEventArgs e)
     {

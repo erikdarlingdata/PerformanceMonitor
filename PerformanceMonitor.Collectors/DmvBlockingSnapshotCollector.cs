@@ -150,14 +150,62 @@ SELECT /* PerformanceMonitorLite */
 FROM sys.dm_os_waiting_tasks AS wt
 JOIN sys.dm_exec_sessions AS ses_b
   ON ses_b.session_id = wt.session_id
-LEFT JOIN sys.dm_exec_requests AS der_b
-  ON der_b.session_id = wt.session_id
+/* #12480: a MARS session has several requests and sys.dm_exec_connections rows under one session_id, so each side takes
+   one row. The waiting request is the one sys.dm_os_tasks maps from waiting_task_address; if no task matches, the oldest. */
+OUTER APPLY
+(
+    SELECT TOP (1)
+        der.database_id,
+        der.wait_resource,
+        der.sql_handle,
+        der.statement_start_offset,
+        der.statement_end_offset
+    FROM sys.dm_exec_requests AS der
+    WHERE der.session_id = wt.session_id
+    ORDER BY
+        CASE
+            WHEN EXISTS
+                 (
+                     SELECT 1/0
+                     FROM sys.dm_os_tasks AS ot
+                     WHERE ot.task_address = wt.waiting_task_address
+                     AND   ot.request_id = der.request_id
+                 )
+            THEN 0
+            ELSE 1
+        END,
+        der.start_time,
+        der.request_id
+) AS der_b
 LEFT JOIN sys.dm_exec_sessions AS ses_k
   ON ses_k.session_id = wt.blocking_session_id
-LEFT JOIN sys.dm_exec_requests AS der_k
-  ON der_k.session_id = wt.blocking_session_id
-LEFT JOIN sys.dm_exec_connections AS con_k
-  ON con_k.session_id = wt.blocking_session_id
+/* The blocking side: the request that is running or suspended (the one holding the work up) before an idle or runnable
+   one, then the oldest. */
+OUTER APPLY
+(
+    SELECT TOP (1)
+        der.status,
+        der.sql_handle,
+        der.statement_start_offset,
+        der.statement_end_offset
+    FROM sys.dm_exec_requests AS der
+    WHERE der.session_id = wt.blocking_session_id
+    ORDER BY
+        CASE WHEN der.status IN (N'running', N'suspended') THEN 0 ELSE 1 END,
+        der.start_time,
+        der.request_id
+) AS der_k
+/* The physical connection row (parent_connection_id IS NULL) first, then the oldest connection. */
+OUTER APPLY
+(
+    SELECT TOP (1)
+        con.most_recent_sql_handle
+    FROM sys.dm_exec_connections AS con
+    WHERE con.session_id = wt.blocking_session_id
+    ORDER BY
+        CASE WHEN con.parent_connection_id IS NULL THEN 0 ELSE 1 END,
+        con.connect_time
+) AS con_k
 OUTER APPLY sys.dm_exec_sql_text(der_b.sql_handle) AS dest_b
 OUTER APPLY sys.dm_exec_sql_text(COALESCE(der_k.sql_handle, con_k.most_recent_sql_handle)) AS dest_k
 OUTER APPLY
