@@ -15,17 +15,14 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #9518: the count the blocked_process_report collector leaves on its run when the monitored server's
-/// <c>blocked process threshold (s)</c> is 0 in use, and the sentence a blocking read turns it back into. With the threshold
-/// at 0 SQL Server never raises <c>blocked_process_report</c>, so the collector's session can hold no event and the run reads
-/// the setting and nothing else. The label lives here, in the assembly every reader already references, so the writer and
-/// each reader move together (the same reason as <see cref="DefaultTraceOffNote"/>).
+/// #9518: the count the blocked_process_report collector leaves on its run when the server's
+/// <c>blocked process threshold (s)</c> is 0 in use, and the sentence a blocking read turns it back into. With the
+/// threshold at 0 SQL Server never raises <c>blocked_process_report</c>, so the run reads the setting and nothing else.
+/// The label lives here so the writer and each reader move together (as with <see cref="DefaultTraceOffNote"/>).
 ///
-/// <para>A threshold of 0 can be deliberate: an estate may leave reports off and rely on the DMV blocking snapshots. So the
-/// run stays a SUCCESS, the count is not a fault and not a precondition, and <see cref="Hint"/> states what is off, what
-/// still answers, and how to turn reports on without asking anyone to. The collector writes a COUNT, never a verdict: a read
-/// derives the answer from the newest run, so once the threshold is set the next run carries no count and the hint goes away
-/// by itself.</para>
+/// <para>A threshold of 0 can be deliberate, so the run stays a SUCCESS and <see cref="Hint"/> says what is off and how
+/// to turn reports on. The collector writes a COUNT, never a verdict: a read derives the answer from the newest run, so
+/// once the threshold is set the hint goes away by itself.</para>
 /// </summary>
 public static class BlockedProcessThresholdOffNote
 {
@@ -84,10 +81,9 @@ public static class BlockedProcessThresholdOffNote
     }
 
     /// <summary>
-    /// The hints of an empty blocking answer with <see cref="Hint"/> added under <see cref="HintKey"/>, beside whatever the
-    /// answer already carries there (the window keys, the ring-buffer loss). <paramref name="hints"/> may be null (a failed
-    /// window probe); the sentence stands on its own then. Returns <paramref name="hints"/> untouched when
-    /// <paramref name="reportsOff"/> is false, so an answer on a server whose reports are on is byte for byte what it was.
+    /// The hints of an empty blocking answer with <see cref="Hint"/> added under <see cref="HintKey"/>, beside whatever
+    /// the answer already carries there. <paramref name="hints"/> may be null (a failed window probe). Returns
+    /// <paramref name="hints"/> untouched when <paramref name="reportsOff"/> is false.
     /// </summary>
     public static object? WithHint(object? hints, bool reportsOff)
     {
