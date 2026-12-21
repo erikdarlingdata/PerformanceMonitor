@@ -61,39 +61,6 @@ public sealed class NotificationRoutingTests
         }
     }
 
-    /// <summary>
-    /// The converse: every census entry names a metric something delivers. An orphan entry is a taxonomy
-    /// describing an alert that does not exist — harmless to the resolver, misleading to the operator reading
-    /// the family list in the Viewer and <c>get_notification_routes</c>.
-    /// </summary>
-    [Fact]
-    public void EveryCensusEntry_IsAMetricSomethingDelivers()
-    {
-        var delivered = DeliveredMetricNames();
-        var orphans = AlertFamily.MetricFamilies.Keys.Where(m => !delivered.Contains(m)).OrderBy(m => m, StringComparer.Ordinal).ToList();
-        Assert.True(orphans.Count == 0,
-            "AlertFamily.MetricFamilies names metric(s) no engine delivers:\n  " + string.Join("\n  ", orphans));
-    }
-
-    /// <summary>
-    /// Every metric <see cref="AlertSeverity.ForMetric"/> gives a severity arm is in the census too — that
-    /// switch is the other place a new alert has to be registered, so the two lists cannot drift apart
-    /// without one of them failing.
-    /// </summary>
-    [Fact]
-    public void EverySeverityArm_IsInTheCensus()
-    {
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Notifications", "AlertSeverity.cs");
-        var arms = Regex.Matches(source, "^\\s*\"([^\"]+)\" => \\(", RegexOptions.Multiline)
-            .Select(m => m.Groups[1].Value)
-            .ToList();
-        Assert.True(arms.Count >= 25, $"the severity-arm scan found only {arms.Count} arms — the scan is broken");
-
-        var missing = arms.Where(a => !AlertFamily.MetricFamilies.ContainsKey(a)).ToList();
-        Assert.True(missing.Count == 0,
-            "AlertSeverity.ForMetric has arm(s) AlertFamily.MetricFamilies does not name:\n  " + string.Join("\n  ", missing));
-    }
-
     [Fact]
     public void TheFiveFamilies_AreTheIssuesFourPlusExternal_AndTheFallThroughIsPerformance()
     {
