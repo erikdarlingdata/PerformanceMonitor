@@ -108,7 +108,7 @@ public sealed class AutogrowthStepBySizeTests
         var at = 0;
         for (var i = 0; i < tiers.Length; i++)
         {
-            var step = tiers[i].StepMb >= 1024 ? tiers[i].StepMb / 1024 + " GB" : tiers[i].StepMb + " MB";
+            var step = tiers[i].StepMb >= 1024 && tiers[i].StepMb % 1024 == 0 ? tiers[i].StepMb / 1024 + " GB" : tiers[i].StepMb + " MB";
             var bound = (i < tiers.Length - 1 ? tiers[i + 1].FromGb : tiers[i].FromGb).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " GB";
 
             var stepAt = sentence.IndexOf(step, at, System.StringComparison.Ordinal);
