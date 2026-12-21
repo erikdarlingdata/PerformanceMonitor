@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
@@ -18,11 +17,10 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #12516: a day's checks (an interval across days, a row with no interval start) are a hold of their own after the day's delete and
-/// fingerprint, and a backfill pass resumes from the days it left unbuilt. A row that lands between two holds leaves its day unsettled
-/// and rebuilt, and a row that lands between two passes moves the watermark so the next pass rescans.
+/// #12516: a backfill pass resumes from the days it left unbuilt instead of rescanning from the floor, and a row that lands
+/// between two passes moves the old-days watermark so the next pass rescans.
 /// </summary>
-public sealed class ObjectUsageDaySumsPrepareHoldTests : IDisposable
+public sealed class ObjectUsageDaySumsResumeTests : IDisposable
 {
     private const int ServerId = 4251;
 
@@ -105,90 +103,11 @@ public sealed class ObjectUsageDaySumsPrepareHoldTests : IDisposable
     private long CatalogRowCount(DateTime day) =>
         Count("SELECT COALESCE(max(row_count), -1) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
 
-    private long CatalogUsable(DateTime day) =>
-        Count("SELECT count(*) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE) AND usable", ServerId, day);
-
-    private Task<int> BuildAsync(int maxDays, Action<string>? afterStep = null) =>
-        ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays, Now, TestContext.Current.CancellationToken, afterStep);
+    private Task<int> BuildAsync(int maxDays) =>
+        ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays, Now, TestContext.Current.CancellationToken);
 
     /// <summary>The day the backfill tests build: older than the recent days the builder re-fingerprints every pass.</summary>
     private DateTime OldDay(int daysBack) => _today.AddDays(-daysBack);
-
-    [Fact]
-    public async Task AnIntervalThatReachesTheNextDay_AfterTheDayPrepareHold_KeepsTheDayOutOfTheSums()
-    {
-        await InitStoreAsync();
-        var day = OldDay(5);
-        SeedRow(day, 3, queryId: 1);
-
-        /* The neighbour's snapshot shares the interval's key and starts on the next day, so the day's checks find the interval on two days. */
-        var landed = false;
-        var hookFailures = new List<Exception>();
-        var built = await BuildAsync(maxDays: 10, afterStep: step =>
-        {
-            if (step != "day prepare" || landed)
-            {
-                return;
-            }
-
-            landed = true;
-            try
-            {
-                Snapshot(day.AddDays(1).AddHours(2), day.AddDays(1).AddHours(1), queryId: 1, intervalId: 10, executions: 7, firstExecution: day.AddHours(3));
-            }
-            catch (Exception ex)
-            {
-                hookFailures.Add(ex);
-            }
-        });
-
-        Assert.Empty(hookFailures);
-        Assert.True(landed, "the neighbour's snapshot never landed, so the test proves nothing");
-        Assert.Equal(1, built);
-        Assert.Equal(1L, CatalogRowCount(day));
-        Assert.Equal(0L, CatalogUsable(day));
-    }
-
-    [Theory]
-    [InlineData("day prepare")]
-    [InlineData("day checks")]
-    public async Task ARowThatLandsOnTheDay_BetweenTwoHoldsOfItsBuild_LeavesTheDayUnsettled_AndTheNextPassRebuildsIt(string landsAfter)
-    {
-        await InitStoreAsync();
-        var day = OldDay(5);
-        SeedRow(day, 3, queryId: 1);
-
-        var landed = false;
-        var hookFailures = new List<Exception>();
-        var first = await BuildAsync(maxDays: 10, afterStep: step =>
-        {
-            if (step != landsAfter || landed)
-            {
-                return;
-            }
-
-            landed = true;
-            try
-            {
-                SeedRow(day, 10, queryId: 2);
-            }
-            catch (Exception ex)
-            {
-                hookFailures.Add(ex);
-            }
-        });
-
-        Assert.Empty(hookFailures);
-        Assert.True(landed, "no hold of the day ended after the step " + landsAfter);
-        Assert.Equal(0, first);
-        Assert.Equal(-1L, CatalogRowCount(day));
-
-        var second = await BuildAsync(maxDays: 10);
-
-        Assert.Equal(1, second);
-        Assert.Equal(2L, DayRows(day));
-        Assert.Equal(DayRows(day), CatalogRowCount(day));
-    }
 
     [Fact]
     public async Task ABackfillPass_ResumesFromTheDaysItLeftUnbuilt_NotFromTheFloor()

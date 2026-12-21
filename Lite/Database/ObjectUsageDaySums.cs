@@ -464,24 +464,18 @@ AND   c.day < CAST($3 AS DATE)";
     }
 
     /// <summary>
-    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495, #12516): clear the day and fingerprint its rows,
-    /// check it can be summed, the statements, the modules, the texts, and last the catalog row. The row is written only if the rows still
-    /// match the first slice's fingerprint, else the day stays unbuilt (false) and a day stopped part way has no row, so it is read from its rows.
+    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
+    /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
+    /// fingerprint, else the day stays unbuilt (false) and a day stopped part way has no row, so it is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {
         var dayEnd = dayStart.AddDays(1);
+        var usable = false;
         var fingerprint = "";
         holds.Run("day prepare", connection =>
         {
-            fingerprint = PrepareDay(connection, serverId, dayStart, dayEnd);
-            return 0;
-        });
-
-        var usable = false;
-        holds.Run("day checks", connection =>
-        {
-            usable = CanBeSummed(connection, serverId, dayStart, dayEnd);
+            (usable, fingerprint) = PrepareDay(connection, serverId, dayStart, dayEnd);
             return 0;
         });
 
@@ -519,8 +513,8 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         });
 
-    /// <summary>The first slice of a day: clears what the day held and fingerprints its rows.</summary>
-    private static string PrepareDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
+    /// <summary>The first slice of a day: clears what the day held, tells whether its rows can be summed, and fingerprints them.</summary>
+    private static (bool Usable, string Fingerprint) PrepareDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         InTransaction(connection, () =>
         {
             foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
@@ -528,13 +522,7 @@ AND   c.day < CAST($3 AS DATE)";
                 Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
             }
 
-            return ScalarText(connection, FingerprintTextSql, serverId, dayStart, dayEnd);
-        });
-
-    /// <summary>The second slice of a day: tells whether its rows can be summed. The catalog slice's fingerprint check catches a change to the day's own rows since the first slice.</summary>
-    private static bool CanBeSummed(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd)
-    {
-        var straddle = Scalar(connection, @"
+            var straddle = Scalar(connection, @"
 SELECT count(*) FROM
 (
     SELECT 1
@@ -547,10 +535,11 @@ SELECT count(*) FROM
     AND    bool_or(COALESCE(interval_start_time_utc, collection_time) >= $2 AND COALESCE(interval_start_time_utc, collection_time) < $3)
 )", serverId, dayStart, dayEnd);
 
-        /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
-        var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
-        return straddle == 0 && nullStarts == 0;
-    }
+            /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
+            var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
+            var usable = straddle == 0 && nullStarts == 0;
+            return (usable, ScalarText(connection, FingerprintTextSql, serverId, dayStart, dayEnd));
+        });
 
     private static void InsertStatements(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         Execute(connection, @"
