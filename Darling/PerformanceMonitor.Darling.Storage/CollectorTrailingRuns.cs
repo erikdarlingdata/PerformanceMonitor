@@ -16,16 +16,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5646, #5666. The newest-runs success streak a collector's band reads
-/// (<c>CollectorHealthClassifier.Classify</c>'s <c>trailingSuccessRuns</c>), as ONE definition for every read
-/// of it: the per-server Collection Health statements (the service's and the viewer's) interpolate
-/// <see cref="RunOkSql"/> and <see cref="StreakFromFlagsSql"/>, and the fleet roll-ups' follow-up statement
-/// (<see cref="FleetStreakSql"/>) is built from the same two pieces, so a recovered collector bands the same on
-/// a server's tab and on the fleet card and the two cannot drift.
-///
-/// <para>The fleet roll-ups themselves stay plain aggregates (no fleet-wide sort of a week of
-/// <c>collection_log</c> in front of their GROUP BY, #3735). This read is asked only for the
-/// (server, collector) pairs whose band the streak could change, so a healthy fleet runs nothing.</para>
+/// #5646, #5666. The newest-runs success streak a collector's band reads (<c>CollectorHealthClassifier.Classify</c>'s <c>trailingSuccessRuns</c>),
+/// one definition for every read: the per-server Collection Health statements interpolate <see cref="RunOkSql"/> and
+/// <see cref="StreakFromFlagsSql"/>, and <see cref="FleetStreakSql"/> is built from the same pieces, so a collector bands the same on a server's
+/// tab and the fleet card.
+/// <para>The fleet roll-ups stay plain aggregates, with no fleet-wide sort of a week of <c>collection_log</c> in front of their GROUP BY (#3735).
+/// This read is asked only for pairs whose band the streak could change, so a healthy fleet runs nothing.</para>
 /// </summary>
 public static class CollectorTrailingRuns
 {
@@ -44,10 +40,9 @@ public static class CollectorTrailingRuns
                         ELSE 0 END";
 
     /// <summary>
-    /// The fleet follow-up: one row per requested (server, collector) pair with its streak. $1 server ids and
-    /// $2 collector names (parallel arrays), $3 the window start (naive UTC, the roll-up's own). One LATERAL
-    /// per pair reads the newest three runs of the window, <c>collection_time DESC, log_id DESC</c>, with a
-    /// LIMIT 3 - a keyed index walk that stops after three rows, no sort of the window.
+    /// The fleet follow-up: one row per requested (server, collector) pair with its streak. $1 server ids and $2 collector names (parallel arrays),
+    /// $3 the window start (naive UTC). One LATERAL per pair reads the newest three runs, <c>collection_time DESC, log_id DESC</c>, with LIMIT 3:
+    /// a keyed index walk that stops after three rows, with no sort of the window.
     /// </summary>
     public const string FleetStreakSql = $@"
 SELECT p.server_id,

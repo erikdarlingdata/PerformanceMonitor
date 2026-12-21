@@ -13,10 +13,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The bounds a collector's <c>frequency_minutes</c> and <c>retention_days</c> must meet before they are written to
-/// <c>config.config_collector_schedules</c> (#6227): the V17 CHECK constraints (frequency at least 0, retention at least 1), the upper limits (a year of minutes, ten years of days) and the
-/// delta-family cadence cap (#3532). One definition for every writer, so the Viewer's schedule editor and the service's command
-/// plane (the MCP tools) refuse the same values in the same words. Pure. Each method returns the refusal text, or null when the
-/// value is fine.
+/// <c>config.config_collector_schedules</c> (#6227): the V17 CHECK constraints (frequency at least 0, retention at least 1), the upper limits (a
+/// year of minutes, ten years of days) and the delta-family cadence cap (#3532). One definition for every writer, so the Viewer's editor and the
+/// MCP tools refuse the same values in the same words. Each method returns the refusal text, or null when the value is fine.
 /// </summary>
 public static class CollectorScheduleBounds
 {

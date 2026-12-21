@@ -17,10 +17,9 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12277: the stored rows <c>get_pg_index_candidates</c> ranks into index suggestions. Two reads of its own, the sampled single-column predicates of <c>pg_predicate_stats</c>
-/// (newest row per predicate, the shape <c>get_pg_predicate_stats</c> lists, without the statement text) and the existing btree indexes of the tables the candidates name
-/// (the index rows of the newest <c>pg_index_usage_stats</c> capture of each table, so an index dropped since is not listed). The foreign key source is <see cref="DarlingPgIndexGapsReader"/>, the write rate is read by the analysis project.
-/// Nothing here reads a monitored server.
+/// #12277: the stored rows <c>get_pg_index_candidates</c> ranks into index suggestions. Reads the newest sampled single-column
+/// predicates of <c>pg_predicate_stats</c> and the btree indexes of the newest <c>pg_index_usage_stats</c> capture of each table named.
+/// Foreign keys come from <see cref="DarlingPgIndexGapsReader"/>. Reads no monitored server.
 /// </summary>
 public static class DarlingPgIndexCandidateReader
 {

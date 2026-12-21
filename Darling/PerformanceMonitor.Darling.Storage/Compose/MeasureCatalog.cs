@@ -13,11 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// How a measure's underlying column behaves over time — the single fact that decides which
-/// aggregations are legal and which physical column the compiler aggregates. The collector schema
-/// (<see cref="PerformanceMonitor.Collectors.CollectorColumn"/>) carries ONLY {name, type,
-/// precision, scale}; the archetype (and unit, dimension roles) are this HAND-AUTHORED layer on top,
-/// pinned to the collector's real columns by <c>DarlingComposeTests</c>.
+/// How a measure's column behaves over time, which decides the legal aggregations and the physical column the compiler aggregates.
+/// The collector schema (<see cref="PerformanceMonitor.Collectors.CollectorColumn"/>) carries only name, type, precision and scale.
+/// The archetype, unit and dimension roles are this hand-authored layer, pinned to the collector's columns by <c>DarlingComposeTests</c>.
 /// </summary>
 public enum MeasureArchetype
 {
@@ -61,22 +59,16 @@ public enum MeasureRatioMode
     /// (both operands must be <see cref="MeasureArchetype.Gauge"/>, whose AggregationColumn is null).</summary>
     Avg,
 
-    /// <summary><c>SUM(value * weight) / NULLIF(SUM(weight), 0)</c> — the execution-WEIGHTED average of a
-    /// column that is ITSELF a pre-aggregated per-interval average (e.g. Query Store <c>avg_duration_us</c>,
-    /// weighted by <c>execution_count</c>). This is the correct weighted mean across pre-aggregated intervals,
-    /// NOT a plain avg-of-avgs (which over-weights sparse intervals — design §2). Its two operands are RAW
-    /// source columns — <see cref="ComposeMeasure.WeightedValueColumn"/> (the per-interval average) and
-    /// <see cref="ComposeMeasure.WeightColumn"/> (the interval's execution weight) — not numerator/denominator
-    /// measures, because the pre-aggregated averages are deliberately NOT exposed as summable scalar measures.</summary>
+    /// <summary><c>SUM(value * weight) / NULLIF(SUM(weight), 0)</c>: the execution-WEIGHTED average of a column that is itself a
+    /// pre-aggregated per-interval average (e.g. Query Store <c>avg_duration_us</c> weighted by <c>execution_count</c>). A plain
+    /// avg-of-avgs over-weights sparse intervals. Its operands are RAW source columns, <see cref="ComposeMeasure.WeightedValueColumn"/>
+    /// and <see cref="ComposeMeasure.WeightColumn"/>, because the pre-aggregated averages are not exposed as summable scalar measures.</summary>
     Weighted,
 
-    /// <summary><c>SUM(value * weight)</c> — <see cref="Weighted"/>'s numerator with NO denominator: the window
-    /// TOTAL of a pre-aggregated per-interval average times its weight (e.g. Query Store total CPU =
-    /// SUM(<c>avg_cpu_time_us</c> * <c>execution_count</c>), each interval's total consumption). Rides the Ratio
-    /// kind — not a Scalar — because its aggregation is part of the definition, exactly like a ratio's
-    /// (<see cref="ComposeMeasure.ValidAggs"/> is empty), and because its operands are the same RAW
-    /// <see cref="ComposeMeasure.WeightedValueColumn"/> / <see cref="ComposeMeasure.WeightColumn"/> pair,
-    /// not numerator/denominator measures (#2732).</summary>
+    /// <summary><c>SUM(value * weight)</c>: <see cref="Weighted"/>'s numerator with no denominator, the window TOTAL of a pre-aggregated
+    /// per-interval average times its weight (e.g. Query Store total CPU). It rides the Ratio kind because its aggregation is part of the
+    /// definition (<see cref="ComposeMeasure.ValidAggs"/> is empty) and it uses the same RAW
+    /// <see cref="ComposeMeasure.WeightedValueColumn"/> and <see cref="ComposeMeasure.WeightColumn"/> pair (#2732).</summary>
     WeightedSum,
 }
 
@@ -149,33 +141,24 @@ public sealed record ComposeUnitFamily(string Name, IReadOnlyList<ComposeUnit> U
 }
 
 /// <summary>
-/// One dimension a source can be filtered or grouped by. <see cref="Column"/> is the physical column
-/// (usually == <see cref="Name"/>); <see cref="Likeable"/> gates the <c>LIKE</c> operator;
-/// <see cref="ViaModuleJoin"/> marks the query_stats dimensions stitched read-time from
+/// One dimension a source can be filtered or grouped by. <see cref="Column"/> is the physical column (usually == <see cref="Name"/>),
+/// <see cref="Likeable"/> gates <c>LIKE</c>, and <see cref="ViaModuleJoin"/> marks the query_stats dimensions stitched at read time from
 /// <c>procedure_stats</c> via the #1568 sql_handle join (window-bounded by the compiler).
-///
-/// <para>A module-join dimension's misses are NULL (every ad-hoc statement), so the compiler never emits
-/// the bare joined column (#2737): it folds NULL into <see cref="FallbackColumn"/> when one is declared
-/// (<c>COALESCE(m.col, f.fallback)</c> — the <c>statement</c> dimension, which keeps ad-hoc statements
-/// distinct by query_hash), else into the <see cref="MeasureCatalog.AdHocLabel"/> sentinel — so the
-/// dimension's VALUE is never NULL, groups are always labeled, and every filter operator (eq/neq/like/…)
-/// acts on that value with ordinary text semantics. <see cref="FallbackColumn"/> must be a real payload
-/// column of <see cref="SourceTable"/> (pinned by test); it is only meaningful with
-/// <see cref="ViaModuleJoin"/>.</para>
-///
-/// <para><see cref="TrailingSpaceHistory"/> marks the SQL Server wait-name dimensions. SQL Server reports a few
-/// wait names with a trailing space, which the collector stores trimmed from #4884 on, so history from before
-/// the upgrade holds the same wait under a second spelling. The compiler groups such a dimension on
-/// <c>rtrim(column)</c> and widens each <c>eq</c>/<c>neq</c>/<c>like</c>/<c>not_like</c> value to also match the value plus one
-/// space, keeping the column itself bare in every filter.</para>
+/// <para>A module-join miss is NULL (every ad-hoc statement), so the compiler never emits the bare joined column (#2737). It folds NULL
+/// into <see cref="FallbackColumn"/> when declared (<c>COALESCE(m.col, f.fallback)</c>, the <c>statement</c> dimension keeping ad-hoc
+/// statements distinct by query_hash), else into <see cref="MeasureCatalog.AdHocLabel"/>, so the value is never NULL and every filter
+/// operator has text semantics. <see cref="FallbackColumn"/> must be a real payload column of <see cref="SourceTable"/> (pinned by test)
+/// and only applies with <see cref="ViaModuleJoin"/>.</para>
+/// <para><see cref="TrailingSpaceHistory"/> marks the SQL Server wait-name dimensions. A few wait names carry a trailing space, which the
+/// collector stores trimmed from #4884 on, so older history holds the same wait under a second spelling. The compiler groups on
+/// <c>rtrim(column)</c> and widens each <c>eq</c>, <c>neq</c>, <c>like</c> and <c>not_like</c> value to also match the value plus one
+/// space, keeping the column bare in every filter.</para>
 /// </summary>
 public sealed record ComposeDimension(string SourceTable, string Name, string Column, bool Likeable, bool ViaModuleJoin = false, string? FallbackColumn = null, bool TrailingSpaceHistory = false);
 
-/// <summary>The clock an event table's own time column is recorded in. Declared per annotation source
-/// because the store has no single answer: an XE-sourced column carries the UTC <c>@timestamp</c>, while the
-/// Default Trace ships <c>fn_trace_gettable</c>'s <c>StartTime</c>, which is the monitored server's local wall
-/// clock. <c>ServerLocalReadFrameDisciplineTests</c> checks each declaration against the owning collector's
-/// own query text rather than trusting this enum.</summary>
+/// <summary>The clock an event table's own time column is recorded in, declared per annotation source because an XE column carries UTC
+/// <c>@timestamp</c> while the Default Trace's <c>fn_trace_gettable</c> <c>StartTime</c> is the monitored server's local wall clock.
+/// <c>ServerLocalReadFrameDisciplineTests</c> checks each declaration against the owning collector's query text.</summary>
 public enum AnnotationClockFrame
 {
     /// <summary>Naive UTC as stored — the XE <c>@timestamp</c> columns. Needs no conversion.</summary>
@@ -188,20 +171,14 @@ public enum AnnotationClockFrame
 }
 
 /// <summary>
-/// One event-annotation SOURCE (design D5): a collector event table whose rows can be overlaid as point
-/// markers on a time-series panel. <see cref="TimeColumn"/> is the event's OWN time column (when the event
-/// happened — e.g. <c>deadlock_time</c>, not the collector's <c>collection_time</c>) and
-/// <see cref="LabelColumn"/> a short text column for the marker tooltip. Both — like a measure's columns —
-/// are pinned to the owning collector's <c>PayloadColumns</c> by <c>DarlingComposeTests</c>, so the annotation
-/// compiler emits them schema-qualified (<c>collect.&lt;table&gt;</c>) and never touches a caller string.
-///
-/// <para><see cref="Frame"/> is what makes the overlay comparable to the measure it decorates. A panel's
-/// x-axis is naive UTC — the measure query buckets on the collector's <c>PrefixTimeColumnName</c>, which is
-/// <c>collection_time</c> — and an annotation whose <see cref="TimeColumn"/> is server-local would be both
-/// windowed against the wrong slice and plotted at the wrong x-position, silently and by the server's
-/// offset. With several sources overlaid at once the frames would differ WITHIN one chart, which is worse
-/// than a uniform error because no single correction recovers it. Declaring the frame here lets
-/// <c>ComposeCompiler.CompileAnnotation</c> de-skew exactly the sources that need it.</para>
+/// One event-annotation SOURCE: a collector event table whose rows overlay as point markers on a time-series panel.
+/// <see cref="TimeColumn"/> is the event's OWN time (e.g. <c>deadlock_time</c>, not <c>collection_time</c>) and
+/// <see cref="LabelColumn"/> a short tooltip text column. Both are pinned to the collector's <c>PayloadColumns</c> by
+/// <c>DarlingComposeTests</c>, so the compiler emits them schema-qualified (<c>collect.&lt;table&gt;</c>) and never touches a caller string.
+/// <para><see cref="Frame"/> makes the overlay comparable to the measure. A panel's x-axis is naive UTC (the measure buckets on
+/// <c>collection_time</c>), so a server-local <see cref="TimeColumn"/> would be windowed against the wrong slice and plotted at the
+/// wrong x-position by the server's offset, and mixed frames within one chart have no single correction.
+/// <c>ComposeCompiler.CompileAnnotation</c> de-skews exactly the sources that need it.</para>
 /// </summary>
 public sealed record ComposeAnnotationSource(
     string Key,
@@ -213,10 +190,9 @@ public sealed record ComposeAnnotationSource(
     AnnotationClockFrame Frame = AnnotationClockFrame.Utc);
 
 /// <summary>
-/// One measure — a named, composable metric. Everything identifier-bearing (<see cref="SourceTable"/>,
-/// <see cref="Column"/>, <see cref="DeltaColumn"/>, <see cref="AllowedDimensions"/>) is validated against
-/// the collector catalog by test, so the compiler can trust every field is a real column and emit it
-/// schema-qualified without ever touching a user string.
+/// One measure, a named composable metric. Every identifier (<see cref="SourceTable"/>, <see cref="Column"/>,
+/// <see cref="DeltaColumn"/>, <see cref="AllowedDimensions"/>) is validated against the collector catalog by test, so the compiler
+/// emits it schema-qualified without touching a user string.
 /// </summary>
 public sealed record ComposeMeasure
 {
@@ -246,11 +222,9 @@ public sealed record ComposeMeasure
     /// pre-aggregated per-interval average.</summary>
     public MeasureRatioMode RatioMode { get; init; } = MeasureRatioMode.Sum;
 
-    /// <summary>For a <see cref="MeasureRatioMode.Weighted"/> or <see cref="MeasureRatioMode.WeightedSum"/>
-    /// ratio: the raw source column that is itself a pre-aggregated per-interval AVERAGE (e.g. Query Store
-    /// <c>avg_duration_us</c>), whose execution-weighted mean is computed as <c>SUM(value * weight) /
-    /// SUM(weight)</c> (Weighted) or whose window total as <c>SUM(value * weight)</c> (WeightedSum). A real
-    /// payload column of the source (pinned by test); null for every other kind/mode.</summary>
+    /// <summary>For a <see cref="MeasureRatioMode.Weighted"/> or <see cref="MeasureRatioMode.WeightedSum"/> ratio: the raw source column
+    /// that is itself a pre-aggregated per-interval AVERAGE (e.g. <c>avg_duration_us</c>). A real payload column (pinned by test), null
+    /// otherwise.</summary>
     public string? WeightedValueColumn { get; init; }
 
     /// <summary>For a <see cref="MeasureRatioMode.Weighted"/> or <see cref="MeasureRatioMode.WeightedSum"/>
@@ -278,9 +252,8 @@ public sealed record ComposeMeasure
     public required IReadOnlyList<string> AllowedDimensions { get; init; }
 
     /// <summary>
-    /// The column a SUM/AVG/MIN/MAX operates on for a scalar measure: the delta for a Cumulative counter,
-    /// the column itself for a Delta/PerEvent measure, and null for a Gauge (never summable — the
-    /// grain-trap) or a Ratio (handled through its numerator/denominator).
+    /// The column a SUM/AVG/MIN/MAX operates on for a scalar measure: the delta for a Cumulative counter, the column itself for a
+    /// Delta or PerEvent measure, and null for a Gauge (never summable, the grain trap) or a Ratio (via its operands).
     /// </summary>
     public string? AggregationColumn => Archetype switch
     {
@@ -292,16 +265,10 @@ public sealed record ComposeMeasure
 }
 
 /// <summary>
-/// The hand-authored catalog of named measures + dimensions + unit families that Custom Views v2 composes
-/// from — the v2 twin of <c>DarlingWebEndpoints.CatalogDescriptors</c> (the v1 read allowlist). It is the
-/// SOLE source of identifiers the compiler will emit: a measure names a real collector table + column, so
-/// the compiler never accepts a table/column from the caller. <c>DarlingComposeTests</c> pins every
-/// (table, column) against the owning collector's <c>PayloadColumns</c>, every measure's time column ==
-/// the collector's <c>PrefixTimeColumnName</c>, gauges as non-summable, and ratios as referencing real
-/// same-source scalars — so the catalog can never drift from the collectors it reads.
-///
-/// <para>B1 authors a vertical SLICE (six tables) proving every archetype end-to-end; B3 fills the
-/// remaining ~30 collector tables against this same model.</para>
+/// The hand-authored catalog of measures, dimensions and unit families Custom Views v2 composes from, the v2 twin of
+/// <c>DarlingWebEndpoints.CatalogDescriptors</c>. It is the SOLE source of identifiers the compiler emits, so a caller never supplies
+/// a table or column. <c>DarlingComposeTests</c> pins every (table, column) against the collector's <c>PayloadColumns</c>, every
+/// measure's time column against <c>PrefixTimeColumnName</c>, gauges as non-summable, and ratios as same-source scalars.
 /// </summary>
 public static class MeasureCatalog
 {
@@ -350,22 +317,16 @@ public static class MeasureCatalog
 
     /* ─────────────────────────── dimensions ─────────────────────────── */
 
-    /// <summary>The label the compiler folds a module-join NULL into (#2737): the value of
-    /// <c>object_name</c> for every ad-hoc statement, so the group is visibly "(ad hoc)" instead of a
-    /// null-named row, and <c>eq</c>/<c>neq</c> on this literal filter to/away-from the ad-hoc population.
-    /// Parenthesized so it cannot be an UNQUOTED identifier (a bracketed <c>[(ad hoc)]</c> module is
-    /// technically creatable and would merge with the bucket — accepted as vanishingly unlikely). It is
-    /// deliberately NOT the viewer's display literal (<c>ad hoc</c>) or query_store_stats' stored
-    /// <c>Adhoc</c>: those are a computed grid column and a collected value; this one is a filterable
-    /// sentinel where non-collision matters most. A compile-time constant emitted as a SQL literal —
-    /// never a caller string.</summary>
+    /// <summary>The label the compiler folds a module-join NULL into (#2737): the <c>object_name</c> of every ad-hoc statement, so
+    /// <c>eq</c> and <c>neq</c> on it filter to or away from the ad-hoc population. Parenthesized so it cannot be an UNQUOTED identifier
+    /// (a bracketed <c>[(ad hoc)]</c> module could merge with it, accepted as vanishingly unlikely). Not the viewer's display literal
+    /// (<c>ad hoc</c>) or query_store_stats' stored <c>Adhoc</c>, since this one is a filterable sentinel where non-collision matters.
+    /// A compile-time constant emitted as a SQL literal, never a caller string.</summary>
     public const string AdHocLabel = "(ad hoc)";
 
-    /// <summary>Every dimension a slice source can be filtered / grouped by. Keyed by (source, name).
-    /// <c>object_name</c> and <c>statement</c> on query_stats are the only
-    /// <see cref="ComposeDimension.ViaModuleJoin"/> entries — neither is a query_stats column; the
-    /// compiler stitches them from procedure_stats (#1568) and folds the join's NULL misses per the
-    /// <see cref="ComposeDimension"/> doc (#2737).</summary>
+    /// <summary>Every dimension a slice source can be filtered or grouped by, keyed by (source, name). <c>object_name</c> and
+    /// <c>statement</c> on query_stats are the only <see cref="ComposeDimension.ViaModuleJoin"/> entries, stitched from procedure_stats
+    /// (#1568) with the join's NULL misses folded per the <see cref="ComposeDimension"/> doc (#2737).</summary>
     public static readonly IReadOnlyList<ComposeDimension> Dimensions = new[]
     {
         new ComposeDimension("wait_stats", "wait_type", "wait_type", Likeable: true, TrailingSpaceHistory: true),
@@ -552,11 +513,10 @@ public static class MeasureCatalog
         Dimensions.ToDictionary(d => (d.SourceTable, d.Name));
 
     /// <summary>
-    /// The universal <c>server</c> dimension name. <c>server_name</c> is a prefix column on EVERY collector
-    /// table, so server is filterable + group-by-able on every measure (the fleet / multi-server axis, Erik's
-    /// Decision 1 + acceptance Flow B). It is a virtual dimension — allowed for every measure without appearing
-    /// in each one's <see cref="ComposeMeasure.AllowedDimensions"/> — resolved by <see cref="Dimension"/> for
-    /// any source and validated as always-allowed by <see cref="ComposeSpec"/>.
+    /// The universal <c>server</c> dimension name. <c>server_name</c> prefixes EVERY collector table, so server is filterable and
+    /// groupable on every measure (the fleet axis). It is virtual: allowed for every measure without appearing in each
+    /// <see cref="ComposeMeasure.AllowedDimensions"/>, resolved by <see cref="Dimension"/> and validated as always-allowed by
+    /// <see cref="ComposeSpec"/>.
     /// </summary>
     public const string ServerDimensionName = "server";
 
@@ -2199,22 +2159,12 @@ public static class MeasureCatalog
         source is not null && Measures.Any(m => string.Equals(m.SourceTable, source, StringComparison.Ordinal));
 
     /// <summary>
-    /// #10193: the sources whose collector stores a row only while the thing the row describes is in flight or held, so a window
-    /// with no rows says nothing is happening, not that collection stopped. A custom alert rule on one of these counts an empty
-    /// window as a clear sample (and never flags it as producing no data), where on every other source an empty window freezes the
-    /// streak. Audited against each collector's query:
-    /// <list type="bullet">
-    /// <item><c>running_jobs</c>: SQL Agent jobs with a start and no stop, so none is stored while no job runs.</item>
-    /// <item><c>waiting_tasks</c>: user tasks currently in a wait, none stored on an idle server.</item>
-    /// <item><c>query_snapshots</c>: requests running now (the collector's own session left out), none stored when idle.</item>
-    /// <item><c>dmv_blocking_snapshots</c>: sessions waiting on a lock holder, none stored while nothing is blocked.</item>
-    /// <item><c>pg_lock_stats</c>: the locks backends hold or wait on (the service's own connections left out), none stored while none is held.</item>
-    /// <item><c>pg_xmin_horizon</c>: one row per holder pinning the xmin horizon, none stored when nothing pins it.</item>
-    /// </list>
-    /// Left out on purpose: the event captures (deadlocks, blocked_process_reports, long_query_completions, system_health_events,
-    /// default_trace_events, job_history, plan_correction), whose rows are past events that stay in the window, so an empty window is
-    /// not a condition that ended, and a count over one is 0, not no data. <c>pg_replication_stats</c> and <c>pg_replication_slot_stats</c>:
-    /// a replica or slot that vanished is the fault, not a recovery. Every other source is read as collected each run, so an empty window there is a gap.
+    /// #10193: the sources whose collector stores a row only while the thing it describes is in flight or held, so an empty window says
+    /// nothing is happening, not that collection stopped. A custom alert rule on one counts an empty window as a clear sample (and never
+    /// flags it as no data), where on every other source an empty window freezes the streak. Left out on purpose: the event captures
+    /// (deadlocks, blocked_process_reports, long_query_completions, system_health_events, default_trace_events, job_history,
+    /// plan_correction), whose past events stay in the window, so a count over one is 0, not no data. <c>pg_replication_stats</c> and
+    /// <c>pg_replication_slot_stats</c>: a replica or slot that vanished is the fault, not a recovery.
     /// </summary>
     private static readonly HashSet<string> s_rowsOnlyWhileActive = new(StringComparer.Ordinal)
     {
@@ -2242,11 +2192,9 @@ public static class MeasureCatalog
 
     /* ─────────────────────────── annotation sources (design D5) ─────────────────────────── */
 
-    /// <summary>The event sources a composed time-series panel may overlay as annotation markers (design D5).
-    /// Each names a real collector event table plus its event-time and label columns — every (table, timeColumn,
-    /// labelColumn) pinned to the owning collector's <c>PayloadColumns</c> by <c>DarlingComposeTests</c>, exactly
-    /// like a measure's columns. These are the SOLE identifiers the annotation compiler emits; a caller supplies
-    /// only a KEY from this list, never a table/column.</summary>
+    /// <summary>The event sources a composed time-series panel may overlay as annotation markers. Each names a collector event table with
+    /// its event-time and label columns, pinned to the collector's <c>PayloadColumns</c> by <c>DarlingComposeTests</c>. These are the SOLE
+    /// identifiers the annotation compiler emits, and a caller supplies only a KEY.</summary>
     public static readonly IReadOnlyList<ComposeAnnotationSource> AnnotationSources = new[]
     {
         new ComposeAnnotationSource("deadlocks", "Deadlocks", CatBlocking, "deadlocks", "deadlock_time", "database_name"),
@@ -2300,11 +2248,10 @@ public static class MeasureCatalog
     }
 
     /// <summary>
-    /// The picker label suffix for a measure (#4653): " (ratio)" only for a measure that really divides — a
-    /// <see cref="MeasureKind.Ratio"/> in <see cref="MeasureRatioMode.Sum"/>, <see cref="MeasureRatioMode.Avg"/> or
-    /// <see cref="MeasureRatioMode.Weighted"/> mode. A <see cref="MeasureRatioMode.WeightedSum"/> measure is a window
-    /// TOTAL that rides the Ratio kind only because its aggregation is part of its definition (#2732), and a scalar is
-    /// no ratio at all: both get no suffix.
+    /// The picker label suffix for a measure (#4653): " (ratio)" only for a measure that really divides, a <see cref="MeasureKind.Ratio"/>
+    /// in <see cref="MeasureRatioMode.Sum"/>, <see cref="MeasureRatioMode.Avg"/> or <see cref="MeasureRatioMode.Weighted"/> mode. A
+    /// <see cref="MeasureRatioMode.WeightedSum"/> measure is a window TOTAL on the Ratio kind only for its aggregation (#2732), and a
+    /// scalar is no ratio, so both get none.
     /// </summary>
     public static string LabelSuffix(ComposeMeasure measure) =>
         measure.Kind == MeasureKind.Ratio && measure.RatioMode != MeasureRatioMode.WeightedSum ? " (ratio)" : "";
@@ -2326,25 +2273,19 @@ public static class MeasureCatalog
     /// <summary>Seconds per bucket (0 for <see cref="ComposeTimeBucket.None"/>) — drives the window×resolution ceiling.</summary>
     public static int BucketSeconds(ComposeTimeBucket value) => s_bucketWire.First(x => x.Value == value).Seconds;
 
-    /// <summary>Resolve <see cref="ComposeTimeBucket.Auto"/> to a concrete grain for a window of
-    /// <paramref name="windowSeconds"/>, for a caller that has no server scope: minute up to 2 days, hour up to 60 days,
-    /// day beyond, so any range yields a readable, bounded point count (at most about 2880, well under
-    /// <see cref="ComposeLimits.MaxBuckets"/>). Any non-Auto bucket is returned unchanged, so a panel with an explicit
-    /// bucket compiles byte-for-byte the same. A caller that knows the run's scope and source uses
-    /// <see cref="ResolveBucket(ComposeTimeBucket, double, bool)"/>.</summary>
+    /// <summary>Resolve <see cref="ComposeTimeBucket.Auto"/> to a grain for a window of <paramref name="windowSeconds"/> for a caller with
+    /// no server scope: minute up to 2 days, hour up to 60 days, day beyond, so any range has a bounded point count (under
+    /// <see cref="ComposeLimits.MaxBuckets"/>). A non-Auto bucket is returned unchanged. A caller that knows the run's scope and source
+    /// uses <see cref="ResolveBucket(ComposeTimeBucket, double, bool)"/>.</summary>
     public static ComposeTimeBucket ResolveBucket(ComposeTimeBucket value, double windowSeconds) =>
         ResolveBucket(value, windowSeconds, fleetHourlySource: false);
 
-    /// <summary>Resolve <see cref="ComposeTimeBucket.Auto"/> from the window and the run's scope (#9883). The rule, in order:
-    /// a window over 60 days is day, a window over 2 days is hour, a window of
-    /// <see cref="ComposeSourceRouter.HourlyRawEdgesMinWindow"/> (12 hours) or more is hour when
-    /// <paramref name="fleetHourlySource"/> is true, and anything else is minute. <paramref name="fleetHourlySource"/> is
-    /// <see cref="ComposeSourceRouter.IsFleetHourlySource"/>: the run has no server scope (the whole fleet) and reads a source
-    /// the hourly rollup can serve. A minute series cannot come from an hourly rollup, so a fleet series left on Auto at the
-    /// default 24 hours would read every server's raw rows, and an hour series is the one the hourly-raw-edges route serves.
-    /// The grain depends on the scope, the source and the window only, never on whether the rollup is present, current or
-    /// passes its count guard: a run the route cannot serve reads raw at the same hour grain, so the picture is the same
-    /// either way. Any non-Auto bucket is returned unchanged.</summary>
+    /// <summary>Resolve <see cref="ComposeTimeBucket.Auto"/> from the window and the run's scope (#9883): over 60 days is day, over 2 days
+    /// is hour, <see cref="ComposeSourceRouter.HourlyRawEdgesMinWindow"/> or more is hour when <paramref name="fleetHourlySource"/> is
+    /// true, else minute. <paramref name="fleetHourlySource"/> is <see cref="ComposeSourceRouter.IsFleetHourlySource"/>: no server scope
+    /// and a source the hourly rollup can serve. A minute series cannot come from an hourly rollup, so a fleet series left on Auto would
+    /// read every server's raw rows. The grain never depends on whether the rollup is present, current or passes its count guard, so a
+    /// run the route cannot serve reads raw at the same hour grain. A non-Auto bucket is returned unchanged.</summary>
     public static ComposeTimeBucket ResolveBucket(ComposeTimeBucket value, double windowSeconds, bool fleetHourlySource)
     {
         if (value != ComposeTimeBucket.Auto)

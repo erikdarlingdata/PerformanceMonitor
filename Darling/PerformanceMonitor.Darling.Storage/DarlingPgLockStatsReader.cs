@@ -15,35 +15,20 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored lock samples (<c>pg_lock_stats</c>, #2544) rolled up over the window, with the CAPTURE
-/// COUNT as the denominator.
-///
-/// <para><b>These are samples, not events.</b> A minute-cadence collector sees a lock queue only if the
-/// queue existed when it looked, so "three ungranted rows" means something completely different in 60
-/// captures than in 4. The same rule <c>pg_blocking</c> follows, and for the same reason: without the
-/// denominator a reader silently converts a sampling artefact into a rate.</para>
-///
-/// <para><b>Ranked by ungranted first, then by how long anyone waited.</b> A granted lock is not a finding —
-/// every working server holds thousands — so the ordering puts queues at the top and, within them, the ones
-/// somebody actually sat behind. <c>max_wait_ms</c> is the sharp end: a queue that appears in one capture
-/// having waited four minutes is worse than one appearing in forty having waited ten milliseconds.</para>
-///
-/// <para><b><c>relation_name</c> may be NULL for a real relation.</b> <c>pg_locks</c> is cluster-wide while
-/// <c>pg_class</c> is per-database, so a lock in another database has an OID and no name. The read returns
-/// both columns and never coalesces the name to something invented — a caller showing "unknown" is correct,
-/// and one showing a name from the wrong database is not.</para>
-///
-/// <para>Shared by the WPF tab and the MCP surface so there is one copy of this SQL, per #2530.</para>
+/// Reads the stored lock samples (<c>pg_lock_stats</c>, #2544) rolled up over the window, with the CAPTURE COUNT as the denominator.
+/// <para>These are samples, not events: a minute-cadence collector sees a lock queue only if it existed when it looked, so three ungranted
+/// rows mean something different in 60 captures than in 4. <c>pg_blocking</c> follows the same rule.</para>
+/// <para>Ranked by ungranted first, then by wait. A granted lock is not a finding. <c>max_wait_ms</c> is the sharp end.</para>
+/// <para><c>relation_name</c> may be NULL for a real relation: <c>pg_locks</c> is cluster-wide and <c>pg_class</c> is per-database, so a lock in another
+/// database has an OID and no name. The name is never coalesced to something invented.</para>
+/// <para>Shared by the WPF tab and the MCP surface (#2530).</para>
 /// </summary>
 public static class DarlingPgLockStatsReader
 {
-    /// <param name="Captures">How many snapshots this group appeared in — the numerator.</param>
-    /// <param name="TotalCaptures">How many snapshots the collector took in the window — the denominator: its
-    /// successful runs in <c>collection_log</c>, the runs that found no lock included, never fewer than the capture
-    /// times the lock rows show. Present on every row so a caller never has to make a second read to interpret
-    /// the first.</param>
-    /// <param name="MaxBackends">The largest queue seen in any single capture, not a sum across captures:
-    /// summing would multiply one persistent queue by the number of times it was observed.</param>
+    /// <param name="Captures">How many snapshots this group appeared in, the numerator.</param>
+    /// <param name="TotalCaptures">How many snapshots the collector took in the window, the denominator: its successful runs in
+    /// <c>collection_log</c>, the runs that found no lock included, never fewer than the capture times the lock rows show.</param>
+    /// <param name="MaxBackends">The largest queue seen in any single capture, not a sum, which would multiply one persistent queue.</param>
     /// <param name="MaxWaitMs">The longest any backend in this group was observed waiting.</param>
     public sealed record PgLockStatRow(
         string? DatabaseName,

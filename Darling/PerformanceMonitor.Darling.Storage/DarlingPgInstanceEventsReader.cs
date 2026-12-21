@@ -16,16 +16,11 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// Reads <c>collect.pg_instance_events</c> (#12056), the control-plane events of an Aurora or RDS PostgreSQL instance, for
-/// <c>get_pg_instance_events</c>. One row per event, a handful a day, so the read is a plain windowed scan on the table's
-/// <c>(server_id, collection_time)</c> index with no dedupe: the ingestor drops everything at or before its watermark, so an event
-/// is stored once.
-///
-/// <para><b>Windowed on <c>event_time</c></b>, the time AWS stamped the event, not on <c>collection_time</c>: the first run stores
-/// events from before itself, and "the last day" means when it happened. The lower <c>collection_time</c> bound is true of every row
-/// the window admits (an event is collected after it occurs), so it lets the planner use the index.</para>
-///
-/// <para><b>The page contract</b> follows the log events read: the caller's limit is a bound parameter, the tool fetches one more row
-/// than it shows and observes truncation, and <c>window_total</c> counts the window under the same kind filter on the same statement.</para>
+/// <c>get_pg_instance_events</c>. A handful of rows a day, so a plain windowed scan with no dedupe: the ingestor drops everything at or
+/// before its watermark.
+/// <para>Windowed on <c>event_time</c> (when AWS stamped the event), since the first run stores events from before itself. The lower
+/// <c>collection_time</c> bound is true of every admitted row and lets the planner use the index.</para>
+/// <para>The page contract follows the log events read: bound limit, one extra row to observe truncation, and <c>window_total</c> under the same kind filter.</para>
 /// </summary>
 public static class DarlingPgInstanceEventsReader
 {
@@ -92,9 +87,8 @@ public static class DarlingPgInstanceEventsReader
         """;
 
     /// <summary>
-    /// The newest datapoint per signal and source in the window (#12056), from <c>pg_instance_metrics</c>. The table holds a handful of
-    /// rows per collection, so <c>DISTINCT ON</c> over the window is a small scan on the <c>(server_id, collection_time)</c> index. A signal
-    /// that stopped publishing keeps its last datapoint here with its own <c>metric_time</c>, which the tool shows.
+    /// The newest datapoint per signal and source in the window (#12056), from <c>pg_instance_metrics</c>. A signal that stopped publishing
+    /// keeps its last datapoint with its own <c>metric_time</c>, which the tool shows.
     /// </summary>
     public const string SignalsSql = """
         SELECT DISTINCT ON (m.source_id, m.metric_name)
@@ -112,9 +106,8 @@ public static class DarlingPgInstanceEventsReader
         """;
 
     /// <summary>
-    /// The rows of the newest snapshot of <c>pg_instance_cluster</c> in the window (#12056). The collector writes the whole cluster shape and the
-    /// whole list of queued maintenance at one <c>collection_time</c> per run, so the newest <c>collection_time</c> is the current picture and an
-    /// action AWS has finished is simply absent from it. The cap is far above a cluster's member count and a handful of queued actions.
+    /// The rows of the newest snapshot of <c>pg_instance_cluster</c> in the window (#12056). The collector writes the whole cluster shape and
+    /// queued maintenance at one <c>collection_time</c> per run, so an action AWS has finished is absent from the newest one.
     /// </summary>
     public const string ClusterSql = """
         SELECT
@@ -223,8 +216,7 @@ public static class DarlingPgInstanceEventsReader
 
     /// <summary>
     /// The events of the window, newest first. <paramref name="excludeOther"/> leaves out the routine events <c>RdsEventsReader.Classify</c> sorts
-    /// into <c>other</c> (the daily automated backup, for one): the Daily Health Report asks for that, and <c>get_pg_instance_events</c> does not,
-    /// because it labels each row with its kind (#12056).
+    /// into <c>other</c> (the daily automated backup, for one), for the Daily Health Report (#12056).
     /// </summary>
     public static async Task<PgInstanceEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,
