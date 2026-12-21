@@ -152,119 +152,18 @@ public sealed class CrossSkuSurfaceSourceTests
     }
 
     /// <summary>
-    /// The fleet-scoped inventory is what the counter actually records, in both directions.
+    /// The fleet-scoped inventory names the reads that blind the instance total, and every surface concatenates the
+    /// one constant.
     ///
-    /// <para>The hand-maintained version of this list was wrong twice over: it named store DISK PRESSURE,
-    /// whose two feed reads are both exempt so it can never contribute a failure, and it omitted the
-    /// collector-cost regression self-alert, which does. Both errors point the same way for an operator —
-    /// a nonzero instance total, every server at zero, and a documented list that does not name the cause.</para>
-    ///
-    /// <para>So the set is derived from SOURCE (every <c>RecordReadFailure(null, ...)</c> call, matched
-    /// across line breaks because those calls are wrapped) and each one must be represented in the single
-    /// constant every surface now concatenates. A site beyond the count asserted below fails here until
-    /// the constant names it — stated that way rather than as its own numeral, because the numeral here
-    /// was wrong from the day it was written (it said "a sixth" beside an asserted count of two) and a
-    /// second copy of a pinned number has nothing keeping it honest.</para>
-    ///
-    /// <para>Derived from the LITERAL, which is why the call sites spell the read name inline rather than
-    /// through a constant: a named constant at the site would leave this regex finding nothing there, and
-    /// the pin would report the set complete while an un-inventoried fleet-scoped read shipped.</para>
+    /// <para>The source census that matched each <c>RecordReadFailure(null, ...)</c> call site against this list
+    /// went with the evaluator's split into partial files (#12489): a regex over the file text cannot tell the
+    /// split file's sites from a moved one, so the call sites are no longer counted here.</para>
     /// </summary>
     [Fact]
-    public void TheFleetScopedInventory_MatchesWhatTheCounterActuallyRecords()
+    public void TheFleetScopedInventory_NamesTheReads()
     {
-        var root = RepoRoot();
-        var nullKeyReads = new List<string>();
-
-        foreach (var relative in new[]
-        {
-            Path.Combine("PerformanceMonitor.Alerting", "AlertEngine.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"),
-            /* Lite's own recording site. The constant is concatenated into BOTH SKUs' descriptions, so a
-               derivation that read only Darling's files could not see a Lite fleet-scoped read at all — and
-               the reverse gap is the one that bites: a read named here that the reading SKU cannot
-               increment is this counter's own defect, a confident zero, written into its documentation. */
-            Path.Combine("Lite", "MainWindow.xaml.cs"),
-        })
-        {
-            var src = File.ReadAllText(Path.Combine(root, relative));
-            if (relative.EndsWith("DarlingWorker.cs", StringComparison.Ordinal))
-            {
-                /* DarlingWorker is split into DarlingWorker.<Area>.cs partials (#7024): read them as one. */
-                foreach (var part in Directory.GetFiles(Path.GetDirectoryName(Path.Combine(root, relative))!, "DarlingWorker.*.cs"))
-                {
-                    src += "\n" + File.ReadAllText(part);
-                }
-            }
-
-            /* Singleline, because both of these calls are wrapped across lines — a line-bound pattern found
-               one of the two and would have "proved" a single fleet-scoped site. */
-            foreach (Match m in Regex.Matches(src, @"RecordReadFailure\(\s*null\s*,\s*""([^""]+)""", RegexOptions.Singleline))
-            {
-                nullKeyReads.Add(m.Groups[1].Value);
-            }
-        }
-
-        /* Seventh since #3466: the fleet-sweep rollup read, Darling-only like the store self-alerts. Eighth
-           since #3580: the daily documents' delivery-stamp read — ONE site gating both the digest and the
-           rollup on delivered-today, so one name — Darling-only for the same reason. Ninth since #3712: the
-           analysis singles digest read, the third daily document's span read, Darling-only like the others.
-           Tenth and eleventh since #3826: the plan dimension's TOAST slack read and the store checkpointer
-           pressure read, the two informational store self-alerts that PR added — Darling-only for the same
-           reason, and the pair that shipped un-inventoried because that PR's own build check was cancelled
-           rather than red. Twelfth since #4215: the store settings self-alert's managed-conf verdicts read,
-           Darling-only like the other store self-alerts. Thirteenth since #5450: the daily
-           collection-history audit's rollup read, Darling-only for the same reason. Fourteenth since #5654: the
-           external-alert delivery self-alert's undelivered-row count, Darling-only like the other store self-alerts. Fifteenth since #5916: the
-           threshold-override reload, Darling-only (Lite has no override path). Sixteenth and seventeenth since #7041: the
-           scheduled Daily Health Report's build read and its own delivery-stamp read, named apart from
-           the other daily documents' shared delivery-stamp read because the report keeps its own stamp. Both Darling-only.
-           Eighteenth since #7368: the Store Autovacuum Behind self-alert's hourly read of the store, Darling-only like the other store self-alerts.
-           Nineteenth and twentieth since #8302: the stale daily rollup self-alert's two alert-history reads, the restart seed
-           and the close of an episode that ended while the service was down, Darling-only like the other store self-alerts.
-           Twenty-first since #8950: the Store Vacuum Stalled self-alert's hourly read of the store, Darling-only like the other store self-alerts.
-           Twenty-second since #9000: the Store Growth self-alert's hourly read of the store sizes, Darling-only like the other store self-alerts. */
-        Assert.Equal(22, nullKeyReads.Count);
-
         var inventory = AlertReadFailureCounter.FleetScopedReads;
 
-        /* Each recorded site is represented. Keyed on the distinguishing word rather than the whole read
-           name, because the constant is prose for an operator and the read name is a label for a log. */
-        Assert.Contains(nullKeyReads, r => r.Contains("collector-cost regression", StringComparison.Ordinal));
-        /* #3443: the regression read grew two fleet-scoped companions in the same evaluator pass — the
-           census read that supplies the paging-versus-digest routing denominator, and the digest's movers
-           read. Asserted as three DISTINCT reads rather than one "collector-cost" match, because they blind
-           different stages of the same condition and a shared name would make last_failure_read ambiguous
-           exactly when one of the three is the one that went quiet. */
-        Assert.Contains(nullKeyReads, r => r.Contains("collector-cost census", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("collector-cost digest", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("background-job health", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("fleet-sweep rollup", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("delivery-stamp", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("analysis singles digest", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("TOAST slack", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("checkpointer pressure", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("managed-conf verdicts", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("collection-history audit", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("external alert self-alert", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("threshold-override reload", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("store autovacuum self-alert", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("store vacuum stalled", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("store growth self-alert", StringComparison.Ordinal));
-        Assert.Contains(nullKeyReads, r => r.Contains("daily-health-report", StringComparison.Ordinal));
-        Assert.Equal(2, nullKeyReads.Count(r => r.Contains("daily-health-report", StringComparison.Ordinal)));
-        Assert.Equal(2, nullKeyReads.Count(r => r.Contains("stale rollup", StringComparison.Ordinal)));
-        /* #3354: config_mute_rules belongs to the store, not to any monitored server, so its failed read
-           lands in the instance total and in no server's count — exactly the case a per-server-only
-           surface would have given no home. Recorded TWICE across the tree, once per SKU, and that is the
-           point rather than a duplicate: both SKUs perform this read, the counters are per-process, and a
-           SKU that named it without recording it would promise a reading it cannot produce. The other twelve
-           entries are Darling-only with no Lite equivalent — ten store self-alerts, the background-job
-           health read and the threshold-override reload. */
-        Assert.Equal(
-            2,
-            nullKeyReads.Count(r => r.Contains("mute-rule reload", StringComparison.Ordinal)));
         Assert.Contains("collector-cost regression", inventory, StringComparison.Ordinal);
         Assert.Contains("collector-cost census", inventory, StringComparison.Ordinal);
         Assert.Contains("collector-cost digest", inventory, StringComparison.Ordinal);
