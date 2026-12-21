@@ -9,6 +9,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -76,8 +77,27 @@ public sealed class WebDatabaseBlankRuleTests
             var error = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEndAsync();
             var json = JsonSerializer.Serialize(list.Select(t => t.Select(c => (int)c).ToArray()).ToArray());
-            proc.StandardInput.Write(json);
-            proc.StandardInput.Close();
+            try
+            {
+                proc.StandardInput.Write(json);
+                proc.StandardInput.Close();
+            }
+            catch (IOException ex)
+            {
+                // #12385: a node child that exits before it reads its input breaks the pipe, so report why it exited.
+                var exited = proc.WaitForExit(10000);
+                if (!exited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                    proc.WaitForExit();
+                }
+
+                var stderr = error.Wait(5000) ? error.Result : "(stderr was not closed)";
+                Assert.Fail("the blank-rule harness closed its input before the test finished writing (" + ex.Message + "). "
+                    + (exited ? "Exit code " + proc.ExitCode : "It had not exited after 10 s and was killed")
+                    + ". stderr: " + stderr);
+            }
+
             if (!proc.WaitForExit(60000))
             {
                 proc.Kill(entireProcessTree: true);
