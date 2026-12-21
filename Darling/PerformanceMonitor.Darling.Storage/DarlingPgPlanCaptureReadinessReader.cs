@@ -121,6 +121,21 @@ public static class DarlingPgPlanCaptureReadinessReader
         LIMIT $4
         """;
 
+    /// <summary>#12361: the newest estimated (<c>generic</c>) plan stored for the server, as a UTC time, or null when it has none. Over the whole
+    /// table by the server's index, not a window: the readiness tool names when an estimated plan last landed, however long ago.</summary>
+    public const string LastGenericPlanSql = "SELECT max(collection_time) FROM pg_plan_capture WHERE server_id = $1 AND plan_source = 'generic'";
+
+    public static async Task<DateTime?> GetLastGenericPlanTimeAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(LastGenericPlanSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime time ? DateTime.SpecifyKind(time, DateTimeKind.Utc) : null;
+    }
+
     public static async Task<List<PgPlanCaptureReadinessRow>> GetPgPlanCaptureReadinessAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)

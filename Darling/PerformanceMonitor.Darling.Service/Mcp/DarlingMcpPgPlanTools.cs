@@ -572,7 +572,10 @@ public sealed class DarlingMcpPgPlanTools
                 captured_at = McpHelpers.FormatUtcInstant(newestReading),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(newestReading, windowEnd),
             };
-            return BuildReadinessJson(resolved.DisplayName, hours_back, rows, limit, stamp.captured_at, stamp.age_seconds);
+            var (postgresMajor, _) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
+            var lastGeneric = await DarlingPgPlanCaptureReadinessReader.GetLastGenericPlanTimeAsync(postgres, resolved.ServerId, cancellationToken);
+            return BuildReadinessJson(
+                resolved.DisplayName, hours_back, rows, limit, stamp.captured_at, stamp.age_seconds, EstimatedPlansStatus(postgresMajor, lastGeneric));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -637,7 +640,8 @@ public sealed class DarlingMcpPgPlanTools
         IReadOnlyList<DarlingPgPlanCaptureReadinessReader.PgPlanCaptureReadinessRow> fetched,
         int limit,
         string? capturedAt = null,
-        long? ageSeconds = null)
+        long? ageSeconds = null,
+        object? estimatedPlans = null)
     {
         /* #2629's lesson, applied to a read whose row count is small enough to make it look unnecessary: a
            summary taken over a CAPPED result describes the page and reads as a fact about the server. The
@@ -686,6 +690,8 @@ public sealed class DarlingMcpPgPlanTools
                to avoid. The unsatisfied facets are NAMED instead. */
             unsatisfied_facets = truncated ? null : unsatisfied,
             engine_limited_facets = truncated ? null : engineLimited,
+            /* #12361: whether the service plans the top statements with EXPLAIN (GENERIC_PLAN) beside the log, and when it last stored one. Null for a caller that has none. */
+            estimated_plans = estimatedPlans,
             note = "Every facet is reported, satisfied or not, in CAUSAL order rather than alphabetically: "
                  + "fix them in the order they are listed. detail carries the remedy for the state that "
                  + "facet is actually in, including, on Aurora/RDS, whether the change needs a custom "
@@ -693,13 +699,36 @@ public sealed class DarlingMcpPgPlanTools
                  + "and never a claim that a plan was captured; get_pg_plans is that read. A facet with engine_limit true is a limit "
                  + "of the engine (plan_attribution on Aurora before PostgreSQL 14, where log_line_prefix cannot carry %Q and the csvlog has no query id), "
                  + "not a setting to change: it is listed in engine_limited_facets and left out of unsatisfied_facets. On Aurora PostgreSQL 14 or later "
-                 + "it is an ordinary unmet facet and its detail says to set log_destination to csvlog."
+                 + "it is an ordinary unmet facet and its detail says to set log_destination to csvlog. estimated_plans says whether the service also "
+                 + "stores estimated plans (EXPLAIN GENERIC_PLAN, PostgreSQL 16 or later) for the top statements that have no captured plan: offered, the "
+                 + "reason when not, and last_planned_at."
                  + (truncated
                      ? " TRUNCATED at the row limit, so unsatisfied_facets is WITHHELD: naming them from a "
                        + "capped result would describe this page rather than the server. Raise the limit."
                      : string.Empty),
             facets,
         }, McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// #12361: the <c>estimated_plans</c> object of the readiness read. Estimated plans need EXPLAIN (GENERIC_PLAN), which PostgreSQL 16 added, so
+    /// below 16 they are not offered and the reason says why. <c>last_planned_at</c> is the newest stored estimated plan, null when none was stored.
+    /// A server whose version is not stored is not claimed to offer them.
+    /// </summary>
+    internal static object EstimatedPlansStatus(int? postgresMajorVersion, DateTime? lastPlannedAtUtc)
+    {
+        var major = postgresMajorVersion ?? 0;
+        var offered = major >= 16;
+        return new
+        {
+            offered,
+            reason = offered
+                ? null
+                : major > 0
+                    ? "estimated plans need PostgreSQL 16 (EXPLAIN GENERIC_PLAN)"
+                    : "the server's PostgreSQL version is not known yet",
+            last_planned_at = lastPlannedAtUtc is { } at ? McpHelpers.FormatUtcInstant(at) : null,
+        };
     }
 
     /// <summary>

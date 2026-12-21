@@ -1,0 +1,203 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Service.Targets;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12361: the estimated-plan phase of <c>pg_plan_capture</c>. The test store is also the target: the statement runs in the database the stats name,
+/// signed in through the same connection string the store uses.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class PgGenericPlanPhaseLiveTests
+{
+    private const int ServerId = 7;
+    private const long Plannable = 1001;
+    private const long Utility = 1002;
+    private const long Truncated = 1003;
+    private const long AlreadyCaptured = 1004;
+    private const long NoText = 1005;
+
+    private static string RequireLivePostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the estimated plan tests.");
+        return connectionString!;
+    }
+
+    private static async Task ExecAsync(NpgsqlDataSource store, string sql, CancellationToken ct, params object[] parameters)
+    {
+        await using var command = store.CreateCommand(sql);
+        foreach (var value in parameters)
+        {
+            command.Parameters.AddWithValue(value);
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task SeedAsync(NpgsqlDataSource store, string database, DateTime now, CancellationToken ct)
+    {
+        var recent = DateTime.SpecifyKind(now.AddHours(-1), DateTimeKind.Unspecified);
+        var statements = new (long QueryId, double TotalMs, string? Text)[]
+        {
+            (Plannable, 9000, "select relname from pg_catalog.pg_class where oid = $1"),
+            (Utility, 8000, "VACUUM pg_catalog.pg_class"),
+            (Truncated, 7000, "select 1 /* " + new string('x', 1100) + " */"),
+            (AlreadyCaptured, 6000, "select relname from pg_catalog.pg_class where relname = $1"),
+            (NoText, 5000, null),
+        };
+
+        long id = 1;
+        foreach (var (queryId, totalMs, text) in statements)
+        {
+            await ExecAsync(store,
+                "INSERT INTO collect.pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, delta_total_exec_time_ms, database_name) "
+                + "VALUES ($1, $2, $3, 's', $4, $5, $6)",
+                ct, id++, recent, ServerId, queryId, (long)totalMs, database);
+            if (text is not null)
+            {
+                await ExecAsync(store,
+                    "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) VALUES ($1, $2, $3, $4, $4)",
+                    ct, ServerId, queryId, text, recent);
+            }
+        }
+
+        /* A plan auto_explain captured an hour ago keeps its statement out of the pass. It names no plan_source, so it reads auto_explain. */
+        await ExecAsync(store,
+            "INSERT INTO collect.pg_plan_capture (collection_id, collection_time, server_id, server_name, query_id, plan_hash, duration_ms, node_count, top_node_type, plan_json) "
+            + "VALUES (900, $1, $2, 's', $3, 'h', 12.5, 1, 'Seq Scan', '{}')",
+            ct, recent, ServerId, AlreadyCaptured);
+    }
+
+    private static Task<PgGenericPlanPhase.Outcome?> RunPhaseAsync(
+        NpgsqlDataSource store, string connectionString, int major, DateTime now, CancellationToken ct) =>
+        PgGenericPlanPhase.RunAsync(
+            store, ServerId, major,
+            _ => (connectionString, null),
+            PgGenericPlanPhase.StoreWriter(store, null, ServerId, "s"),
+            null, now, PgGenericPlanPhase.Budget, ct);
+
+    private static async Task<List<(long QueryId, string Source, double? DurationMs, string PlanJson)>> StoredAsync(NpgsqlDataSource store, CancellationToken ct)
+    {
+        var rows = new List<(long, string, double?, string)>();
+        await using var command = store.CreateCommand(
+            "SELECT query_id, plan_source, duration_ms, plan_json FROM collect.pg_plan_capture WHERE server_id = $1 AND plan_source = 'generic'");
+        command.Parameters.AddWithValue(ServerId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.GetString(3)));
+        }
+
+        return rows;
+    }
+
+    [Fact]
+    public async Task OnePass_PlansTheSelectOnly_CountsTheSkips_AndASecondPassInsideAnHourPlansNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = DateTime.UtcNow;
+        await SeedAsync(store, scratch.DatabaseName, now, ct);
+
+        var first = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
+
+        Assert.NotNull(first);
+        Assert.Equal(1, first!.Value.Planned);
+        Assert.Equal(0, first.Value.Failed);
+        Assert.Equal(1, first.Value.NotExplainable);
+        Assert.Equal(1, first.Value.Truncated);
+        Assert.Equal(1, first.Value.NoText);
+        Assert.Contains("1 planned", first.Value.Note(), StringComparison.Ordinal);
+        Assert.Contains("1 text cut short", first.Value.Note(), StringComparison.Ordinal);
+
+        var stored = await StoredAsync(store, ct);
+        var row = Assert.Single(stored);
+        Assert.Equal(Plannable, row.QueryId);
+        Assert.Null(row.DurationMs);
+        using (var plan = JsonDocument.Parse(row.PlanJson))
+        {
+            Assert.True(plan.RootElement.TryGetProperty("Plan", out var root));
+            Assert.False(string.IsNullOrEmpty(root.GetProperty("Node Type").GetString()));
+        }
+
+        /* A second pass inside the hour is not due: no new row, and no note. */
+        var second = await RunPhaseAsync(store, scratch.ConnectionString, 17, now.AddMinutes(30), ct);
+        Assert.Null(second);
+        Assert.Single(await StoredAsync(store, ct));
+
+        /* And the auto_explain row is untouched: it still reads auto_explain with its duration. */
+        await using var check = store.CreateCommand("SELECT plan_source, duration_ms FROM collect.pg_plan_capture WHERE collection_id = 900");
+        await using var reader = await check.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        Assert.Equal("auto_explain", reader.GetString(0));
+        Assert.Equal(12.5, reader.GetDouble(1));
+    }
+
+    [Fact]
+    public async Task BelowPostgreSql16_NothingIsPlanned()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = DateTime.UtcNow;
+        await SeedAsync(store, scratch.DatabaseName, now, ct);
+
+        Assert.Null(await RunPhaseAsync(store, scratch.ConnectionString, 15, now, ct));
+        Assert.Empty(await StoredAsync(store, ct));
+    }
+
+    [Fact]
+    public void Readiness_NamesTheVersionReason_BelowSixteen_AndTheLastPlannedTimeFrom16()
+    {
+        var below = JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null));
+        using (var doc = JsonDocument.Parse(below))
+        {
+            Assert.False(doc.RootElement.GetProperty("offered").GetBoolean());
+            Assert.Equal("estimated plans need PostgreSQL 16 (EXPLAIN GENERIC_PLAN)", doc.RootElement.GetProperty("reason").GetString());
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("last_planned_at").ValueKind);
+        }
+
+        var at = new DateTime(2026, 12, 1, 8, 30, 0, DateTimeKind.Utc);
+        using var offered = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(17, at)));
+        Assert.True(offered.RootElement.GetProperty("offered").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, offered.RootElement.GetProperty("reason").ValueKind);
+        Assert.StartsWith("2026-12-01T08:30:00", offered.RootElement.GetProperty("last_planned_at").GetString(), StringComparison.Ordinal);
+
+        var facets = new List<DarlingPgPlanCaptureReadinessReader.PgPlanCaptureReadinessRow>
+        {
+            new("library_loaded", true, "auto_explain", null, at),
+        };
+        using var full = JsonDocument.Parse(DarlingMcpPgPlanTools.BuildReadinessJson(
+            "s", 24, facets, 25, null, null, DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null)));
+        Assert.Equal("library_loaded", full.RootElement.GetProperty("facets")[0].GetProperty("facet").GetString());
+        Assert.False(full.RootElement.GetProperty("estimated_plans").GetProperty("offered").GetBoolean());
+    }
+}
