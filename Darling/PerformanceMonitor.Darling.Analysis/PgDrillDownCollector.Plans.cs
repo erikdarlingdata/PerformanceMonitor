@@ -21,10 +21,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgDrillDownCollector
 {
     /// <summary>
-    /// The newest plan handle for the hash in the finding's database (<c>$3</c>), or in any database when
-    /// <c>$3</c> is empty (#8317), with the statement's byte offsets from the same row (#9195): the pair names one
-    /// statement of one plan. The offsets are NULL on a row collected before they were stored. The same as Lite's lookup except that the two text sort keys are
-    /// <c>COLLATE "C"</c>, DuckDB's binary order, so a tie on time takes the row Lite's batch read takes (#11246).
+    /// The newest plan handle for the hash in the finding's database (<c>$3</c>), or in any database when <c>$3</c> is empty (#8317),
+    /// with the statement's byte offsets from the same row (#9195), NULL on a row collected before they were stored. As Lite's lookup,
+    /// except the two text sort keys are <c>COLLATE "C"</c> (DuckDB's binary order) so a tie on time takes the row Lite's batch read
+    /// takes (#11246).
     /// </summary>
     public const string PlanHandleLookupSql = @"
 SELECT plan_handle, statement_start_offset, statement_end_offset
@@ -37,10 +37,8 @@ ORDER BY collection_time DESC, database_name COLLATE ""C"" NULLS FIRST, plan_han
 LIMIT 1";
 
     /// <summary>
-    /// For findings that have query hashes (bad actors), fetch the execution plan
-    /// live from SQL Server via IPlanFetcher, then run PlanAnalyzer to surface
-    /// warnings and missing indexes. No plan storage needed — fetch on demand
-    /// only for queries that make it into high-impact findings.
+    /// For findings that have query hashes (bad actors), fetches the plan live via IPlanFetcher, then runs PlanAnalyzer to surface
+    /// warnings and missing indexes. Nothing is stored.
     /// </summary>
     private async Task CollectPlanAnalysis(AnalysisFinding finding, AnalysisContext context)
     {
@@ -174,15 +172,13 @@ LIMIT 1";
     internal Action<string?>? ServerMetadataWaitObserver { get; set; }
 
     /// <summary>
-    /// The server metadata of <see cref="DarlingServerMetadataReader"/> for this pass and database name, read once. It depends on the server
-    /// and the database alone, which a pass fixes, yet every bad actor's plan analysis and the plan advisory read it again (#11353, Lite's
+    /// The server metadata of <see cref="DarlingServerMetadataReader"/> for this pass and database name, read once (#11353, Lite's
     /// #11246). Findings that run at the same time await one read. The read runs on the pass's own token, so a finding the drill-down
-    /// deadline stops does not stop the read the others wait on, and each finding leaves the wait on its own token. A read that failed (the
-    /// reader answers <c>null</c> for both a failure and no rows, so it is its outcome flag that tells them apart) or was cancelled is not
-    /// kept, and the next finding tries again as before.
+    /// deadline stops does not stop the read the others wait on. A failed read (the reader answers <c>null</c> for both a failure and
+    /// no rows, so its outcome flag tells them apart) or a cancelled one is not kept, and the next finding tries again.
     ///
     /// <para>When the drill-down deadline stops every waiter, the read goes on until the pass token or its command timeout
-    /// (<c>StorageCommandDeadlines.McpReadSeconds</c>), holding one pooled store connection, with nobody waiting.</para>
+    /// (<c>StorageCommandDeadlines.McpReadSeconds</c>), holding one pooled store connection.</para>
     /// </summary>
     private async Task<ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context, string? databaseName)
     {
@@ -207,15 +203,12 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// WS4: re-parses the top collected query plans (the same top-10-by-cost set the fact collector
-    /// summarized) and attaches the specific missing indexes / plan warnings to a MISSING_INDEX or
-    /// PLAN_WARNING finding's drill-down. The fact carries only counts (Fact.Metadata is numeric),
-    /// so the strings — CREATE statements, warning messages — are rendered here. Mirrors the
-    /// Lite/Dashboard drill-down collectors. Best-effort: a read/parse failure leaves no detail.
+    /// Re-parses the top collected query plans (the fact collector's top-10-by-cost set) and attaches the specific missing indexes and
+    /// plan warnings to a MISSING_INDEX or PLAN_WARNING finding's drill-down. The fact carries only counts (Fact.Metadata is numeric),
+    /// so the strings are rendered here. Best-effort: a read or parse failure leaves no detail.
     ///
-    /// <para>#8570: after a fact pass the plans are the ones that pass read (<see cref="AnalysisContext.PlanAdvisoryPlanXmls"/>),
-    /// so the window is read once per pass, not once per finding. Without them (a drill-down run on its own, or a fact
-    /// read that failed) this reads the same statement itself.</para>
+    /// <para>#8570: after a fact pass the plans are the ones that pass read (<see cref="AnalysisContext.PlanAdvisoryPlanXmls"/>), so
+    /// the window is read once per pass. Without them this reads the same statement itself.</para>
     /// </summary>
     private async Task CollectPlanAdvisoryDetail(AnalysisFinding finding, AnalysisContext context, HashSet<string> pathKeys)
     {
