@@ -607,8 +607,8 @@ public sealed class RdsLogEventIngestorCsvlogTests
         record[(record.IndexOf("\"nosuchuser", StringComparison.Ordinal) + 2)..];
 
     /// <summary>Reads of ONE file through the ingestor: a rotation opens the file, so its first read is a read
-    /// from offset 0 and every later read is a marker read. Returns the seconds of the events each read stored.</summary>
-    private static async Task<List<int[]>> ReadsOfOneFileAsync(params (string Body, bool Pending)[] reads)
+    /// from offset 0 and every later read is a marker read. Returns the events each read stored.</summary>
+    private static async Task<List<PgLogEvent[]>> EventsOfOneFileAsync(params (string Body, bool Pending)[] reads)
     {
         const string fileA = "error/postgresql.log.2026-09-24-05.csv";
         const string fileB = "error/postgresql.log.2026-09-24-06.csv";
@@ -633,18 +633,22 @@ public sealed class RdsLogEventIngestorCsvlogTests
         await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
         client.Files = Listing(fileA, fileB);
 
-        var perRead = new List<int[]>();
+        var perRead = new List<PgLogEvent[]>();
         for (var i = 0; i < reads.Length; i++)
         {
             stored.Clear();
             await ingestor.IngestAsync(1, "target-a", Host, logTimezoneIsUtc: true, pgLogUsesCsvlog: true);
-            perRead.Add(stored.Select(e => e.OccurredAtUtc.Second).ToArray());
+            perRead.Add(stored.ToArray());
         }
 
         Assert.Equal(reads.Length + 2, client.Downloads.Count);
         Assert.Equal("0", client.Downloads[2].Marker);
         return perRead;
     }
+
+    /// <summary>The seconds of the events each read of <c>EventsOfOneFileAsync</c> stored.</summary>
+    private static async Task<List<int[]>> ReadsOfOneFileAsync(params (string Body, bool Pending)[] reads) =>
+        (await EventsOfOneFileAsync(reads)).ConvertAll(events => events.Select(e => e.OccurredAtUtc.Second).ToArray());
 
     /// <summary>Marker reads whose text starts with the end of the previous read's text, inside a quoted field of
     /// that read's last record, still store every complete record of each read.</summary>
@@ -734,5 +738,31 @@ public sealed class RdsLogEventIngestorCsvlogTests
         var p2 = Step(p1.Next, straddler[cut..] + Record("UTC", "after"), pending: false);
         Assert.Equal(new[] { "after" }, p2.Entries.ConvertAll(e => e.UserName ?? ""));
         Assert.Equal(0, p2.RecordsDiscarded);
+    }
+
+    /* --- #12344: a long quoted field of short lines that each look like a whole record -------------------- */
+
+    /// <summary>A marker read holds real records, then one record whose quoted message is many short lines that each
+    /// look like a whole record, then more real records, then an unfinished record. It stores the long record as one
+    /// event with its whole message and every real record, and no look-alike line as an event of its own.</summary>
+    [Fact]
+    public async Task AMarkerReadWithALongQuotedFieldOfShortLines_StoresItAsOneEvent_AndTheRecordsAroundIt()
+    {
+        /* The look-alike lines carry second 59 and every real record its own number below it. */
+        var lookAlike = Numbered(59, "look-alike").TrimEnd('\n');
+        var longMessage = "first line\n" + string.Join("\n", Enumerable.Repeat(lookAlike, 8)) + "\nlast line";
+        var unfinished = Numbered(6, "still open");
+        var openRecord = unfinished[..(unfinished.IndexOf("still open", StringComparison.Ordinal) + "still open".Length)];
+        var marker = Numbered(1) + Numbered(2) + Numbered(3, longMessage.Replace("\"", "\"\"", StringComparison.Ordinal))
+            + Numbered(4) + Numbered(5) + openRecord;
+
+        var stored = await EventsOfOneFileAsync((Numbered(9), true), (marker, true));
+
+        Assert.Equal(new[] { 9 }, stored[0].Select(e => e.OccurredAtUtc.Second).ToArray());
+        var seconds = stored[1].Select(e => e.OccurredAtUtc.Second).ToArray();
+        Assert.DoesNotContain(59, seconds);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5 }, seconds);
+        Assert.StartsWith("first line", stored[1][2].Message, StringComparison.Ordinal);
+        Assert.EndsWith("last line", stored[1][2].Message, StringComparison.Ordinal);
     }
 }
