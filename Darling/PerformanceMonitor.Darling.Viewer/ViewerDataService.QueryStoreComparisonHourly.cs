@@ -18,12 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #11493: splits one wide window <c>(lo, hi]</c> of the Query Store comparison into the whole hours the per-id hourly rollup
-/// (<c>collect.query_store_comparison_hourly</c>, V361) answers and the ranges of the wide table that answer the rest. A rollup hour <c>h</c>
-/// holds the wide rows with <c>collection_time</c> in <c>[h, h+1h)</c>, so only a whole hour inside <c>(lo, hi]</c> can be read from it:
-/// the first candidate is <c>floor(lo) + 1h</c> and never <c>ceil(lo)</c>, because a row stamped exactly at an on-the-hour <c>lo</c> is outside
-/// the window (<c>collection_time &gt; lo</c>) and the hour that starts at <c>lo</c> holds it. The last candidate ends at <c>floor(hi)</c>.
-/// With no valid hour the caller keeps the wide read as it is.
+/// #11493: splits one window <c>(lo, hi]</c> into the whole hours the hourly rollup (<c>collect.query_store_comparison_hourly</c>, V361)
+/// answers and the ranges of the wide table that answer the rest. A rollup hour <c>h</c> holds rows with <c>collection_time</c> in <c>[h, h+1h)</c>.
+/// The first candidate is <c>floor(lo) + 1h</c>, never <c>ceil(lo)</c>, because a row stamped exactly at <c>lo</c> is outside the window
+/// and the hour starting at <c>lo</c> holds it. The last candidate ends at <c>floor(hi)</c>. With no valid hour the caller keeps the wide read.
 /// </summary>
 internal static class QueryStoreComparisonHourlyEdges
 {
@@ -68,9 +66,8 @@ internal static class QueryStoreComparisonHourlyEdges
     internal static DateTime EndCandidateHour(DateTime hi) => FloorHour(hi);
 
     /// <summary>
-    /// Splits <c>(lo, hi]</c>. <paramref name="validHours"/> are the hours the ledger says the rollup holds exactly for this window
-    /// (<see cref="ViewerDataService.ComparisonValidHoursSql"/>). Returns null when none of them lies in <c>[floor(lo)+1h, floor(hi))</c>: the
-    /// window is then read as it is today.
+    /// Splits <c>(lo, hi]</c>. <paramref name="validHours"/> are the hours the ledger says the rollup holds exactly
+    /// (<see cref="ViewerDataService.ComparisonValidHoursSql"/>). Returns null when none lies in <c>[floor(lo)+1h, floor(hi))</c>.
     /// </summary>
     internal static Plan? Segment(DateTime lo, DateTime hi, IEnumerable<DateTime> validHours)
     {
@@ -117,11 +114,10 @@ internal static class QueryStoreComparisonHourlyEdges
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The hours of <c>[$2, $3)</c> the comparison's hourly rollup holds exactly for a window whose first-execution bounds are <c>$4 - margin</c>
-    /// and <c>$5 + slack</c> (#11493): hours in the compose stamp's hours table whose pair for server <c>$1</c> is absent (an hour with no wide row for
-    /// the server, valid and empty) or has <c>cmp_built_seq</c> equal to <c>late_seq</c> (a NULL one is never equal: an old build wrote the pair, or the rollup insert
-    /// failed), <c>cmp_fe_min</c> at or above the window's lower first-execution bound and <c>cmp_fe_max</c> at or below its upper one. A pair with no rolled row has
-    /// NULL for both and passes. The window's arms of the wide read keep exactly those two bounds, so the hour holds no row the wide read would drop.
+    /// The hours of <c>[$2, $3)</c> the hourly rollup holds exactly for a window with first-execution bounds <c>$4 - margin</c> and <c>$5 + slack</c> (#11493).
+    /// An hour qualifies when its pair for server <c>$1</c> is absent (valid and empty) or has <c>cmp_built_seq</c> equal to <c>late_seq</c>
+    /// (NULL never matches: an old build wrote it, or the rollup insert failed), and <c>cmp_fe_min</c> / <c>cmp_fe_max</c> sit inside the bounds.
+    /// A pair with no rolled row has NULL for both and passes.
     /// </summary>
     internal static string ComparisonValidHoursSql(TimeSpan edgeMargin) => $@"
 SELECT h.hour
@@ -194,14 +190,14 @@ ORDER BY h.hour";
     }
 
     /// <summary>
-    /// #11493: <see cref="QueryStoreComparisonTableSql"/> with a window's per-id aggregate (<c>current_ids</c> / <c>baseline_ids</c>) read from the hourly rollup for the
-    /// whole hours <paramref name="currentHourly"/> / <paramref name="baselineHourly"/> name, and from the wide table for the ranges they leave. A window with no plan is
-    /// <see cref="QueryStoreComparisonTableSql"/>'s own text. Every range of the window's wide arm takes its own start minus the edge margin as the first-execution lower
-    /// bound and the window's <c>hi</c> plus the slack as the upper (a short edge range then reads its own hour of the first-execution index, not the window's span, and still
-    /// reads every row the unsegmented window reads, as no row's first execution is older than its collection minus the margin), arms two and three (#11531, the open interval at the end) are untouched, and from <c>top_current AS (</c> on, the text is
-    /// <see cref="QueryStoreComparisonSql"/>'s byte for byte, the #5420 cut included. The rollup rows are aliased <c>query_store_stats</c>, so the self-statement key test applies.
-    /// Extra parameters from <c>$7</c>: per windows with a plan, its hours (a <c>timestamp[]</c>, none when the daily table answers them all), its days (a <c>timestamp[]</c>, none without days) then the interior bounds of its ranges, current window first. The returned
-    /// parameters are those, in order.
+    /// #11493: <see cref="QueryStoreComparisonTableSql"/> with a window's per-id aggregate read from the hourly rollup for
+    /// <paramref name="currentHourly"/> / <paramref name="baselineHourly"/> hours and from the wide table for the ranges they leave.
+    /// A window with no plan gets <see cref="QueryStoreComparisonTableSql"/>'s own text. Each wide range takes its own start minus the edge margin
+    /// as the first-execution lower bound and the window's <c>hi</c> plus the slack as the upper, so a short edge range reads its own hour of the index.
+    /// Arms two and three (#11531) are untouched, and from <c>top_current AS (</c> on the text is <see cref="QueryStoreComparisonSql"/>'s byte for byte.
+    /// The rollup rows are aliased <c>query_store_stats</c> so the self-statement key test applies.
+    /// Extra parameters from <c>$7</c>, per window with a plan: its hours (<c>timestamp[]</c>), its days (<c>timestamp[]</c>), then its ranges' interior bounds, current window first.
+    /// The returned parameters are those, in order.
     /// </summary>
     internal static (string Sql, List<NpgsqlParameter> Parameters) QueryStoreComparisonHourlySql(
         bool currentWide, TimeSpan currentEdgeMargin, QueryStoreComparisonHourlyEdges.Plan? currentHourly,
@@ -300,10 +296,9 @@ ORDER BY h.hour";
     }
 
     /// <summary>
-    /// The per-id aggregate of a window that reads whole hours from the rollup: the wide rows' own per-row weights (<c>rn = 1</c> and a positive count, as
-    /// <see cref="QueryStoreComparisonSql"/>'s <c>current_ids</c> takes them) and the rollup's partials, summed per (database, hash, query id). Each wide row is in one
-    /// hour, so the hours' partials and the ranges' rows add up to the window's sums, and <c>MAX</c> of the per-hour <c>MAX</c> is the window's <c>MAX</c>.
-    /// The rollup is aliased <c>query_store_stats</c> so the self-statement key test, which names that relation, applies.
+    /// The per-id aggregate of a window that reads whole hours from the rollup: the wide rows' per-row weights (as <see cref="QueryStoreComparisonSql"/>'s
+    /// <c>current_ids</c> takes them) plus the rollup's partials, summed per (database, hash, query id).
+    /// The rollup is aliased <c>query_store_stats</c> so the self-statement key test applies.
     /// </summary>
     private static string ComparisonHourlyIdsCte(string idsName, string dedupedName, int? hoursParameter, int? daysParameter)
     {
