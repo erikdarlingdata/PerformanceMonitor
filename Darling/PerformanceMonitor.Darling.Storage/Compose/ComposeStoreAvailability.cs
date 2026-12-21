@@ -323,7 +323,7 @@ internal static class ComposeStoreAvailability
             var all = s_entries.GetOrCreateValue(postgres);
             lock (all)
             {
-                if (all.Probed && !CollectorCadence.IntervalElapsed(all.ProbedAtUtc, now, ReprobeInterval))
+                if (all.Probed && !CollectorCadence.IntervalElapsed(all.ProbedAtUtc, FreshNow(now, all.ProbedAtUtc, clock), ReprobeInterval))
                 {
                     return all.Answer;
                 }
@@ -335,6 +335,7 @@ internal static class ComposeStoreAvailability
         ProbeAnswer? stale = null;
         lock (entry)
         {
+            now = FreshNow(now, entry.ProbedAtUtc, clock);
             if (entry.Probed && !CollectorCadence.IntervalElapsed(entry.ProbedAtUtc, now, ReprobeInterval))
             {
                 return entry.Answer;
@@ -375,6 +376,15 @@ internal static class ComposeStoreAvailability
 
         return await shared.WaitAsync(cancellationToken);
     }
+
+    /// <summary>#12477: <paramref name="now"/> was read before the caller took the entry's lock, and a probe stamps
+    /// <paramref name="stampedAtUtc"/> under that lock. A stamp ahead of <paramref name="now"/> was therefore written after the caller
+    /// read the clock, by a probe that finished while the caller waited, and <see cref="CollectorCadence.IntervalElapsed"/> counts a
+    /// stamp ahead of the clock as elapsed (#4732, a backwards clock step). Left alone, that caller found the answer measured a moment
+    /// ago old and started a second probe. The clock is read again then, so the answer's age is its true one. A stamp still ahead
+    /// of the second read is a real backwards step and stays elapsed.</summary>
+    private static DateTime FreshNow(DateTime now, DateTime stampedAtUtc, Func<DateTime> clock)
+        => stampedAtUtc > now ? clock() : now;
 
     /// <summary>#10098: the entries a data source keeps for probes that measure a subset of the views, one per subset, apart from
     /// <see cref="s_entries"/> so a probe that left other floors unmeasured never shares a flight or a cached answer with a caller that reads them.</summary>
