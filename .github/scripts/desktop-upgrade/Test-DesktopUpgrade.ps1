@@ -149,6 +149,15 @@ function Start-InstalledIfIdle($App, [string] $Step) {
     Start-Process -FilePath $App.InstalledExe -WorkingDirectory (Split-Path $App.InstalledExe) | Out-Null
 }
 
+# The app opens this named event once its startup is done. Before that a newer build cannot ask it to close: Yes on the prompt
+# then brings the old window forward and the new build exits, by design (SingleInstanceCoordinator.TakeOverFrom).
+function Test-HandoffReady([string] $EventName) {
+    $h = $null
+    if (-not [System.Threading.EventWaitHandle]::TryOpenExisting($EventName, [ref] $h)) { return $false }
+    $h.Dispose()
+    return $true
+}
+
 function Test-App($App) {
     $name = $App.Name
     $proc = $App.ProcessName
@@ -176,6 +185,11 @@ function Test-App($App) {
     if ((Get-VersionCore $oldVersion) -eq (Get-VersionCore $newVersion)) {
         Fail "$name step 1" "the old build and the new build report the same version ($oldVersion and $newVersion), so a handoff cannot be tested"
     }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    if (-not (Wait-Until { Test-HandoffReady $App.ExitEvent } 120)) {
+        Fail "$name step 1" "the old app did not finish its startup in 120 seconds: the event '$($App.ExitEvent)' does not exist. Processes: $(Get-ProcDescription $proc)"
+    }
+    Write-Log ("{0} step 1 : the old app is ready for a handoff after {1:0.0} more seconds" -f $name, $sw.Elapsed.TotalSeconds)
     Pass "$name step 1" "installed $oldVersion, PID $oldPid, path $oldPath. The new build is $newVersion."
 
     # Step 2: the new exe with the old one running. The prompt appears, Yes is pressed.
@@ -289,6 +303,7 @@ $apps = @(
     @{
         Name         = 'Lite'
         ProcessName  = 'PerformanceMonitorLite'
+        ExitEvent    = 'PerformanceMonitorLite_ExitForUpgrade'
         InstallRoot  = Join-Path $env:LOCALAPPDATA 'PerformanceMonitorLite'
         InstalledExe = Join-Path $env:LOCALAPPDATA 'PerformanceMonitorLite\current\PerformanceMonitorLite.exe'
         OldSetup     = Join-Path $OldDir 'PerformanceMonitorLite-lite-Setup.exe'
@@ -298,6 +313,7 @@ $apps = @(
     @{
         Name         = 'Viewer'
         ProcessName  = 'PerformanceMonitor.Darling.Viewer'
+        ExitEvent    = 'PerformanceMonitorDarlingViewer_ExitForUpgrade'
         InstallRoot  = Join-Path $env:LOCALAPPDATA 'PerformanceMonitorDarlingViewer'
         InstalledExe = Join-Path $env:LOCALAPPDATA 'PerformanceMonitorDarlingViewer\current\PerformanceMonitor.Darling.Viewer.exe'
         OldSetup     = Join-Path $OldDir 'PerformanceMonitorDarlingViewer-darlingviewer-Setup.exe'
