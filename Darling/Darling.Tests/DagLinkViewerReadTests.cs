@@ -203,6 +203,26 @@ public sealed class DagLinkViewerReadTests
         Assert.Equal("9,000 s (suspended)", view.Databases.Single(d => d.DatabaseName == "Billing").LagDisplay);
     }
 
+    /* #12377 review: a NULL-side row (quorum loss) is not outranked by the local row. The local row is a healthy primary, so judging it
+       would band a link Healthy while the unknown-side row reads DISCONNECTED. */
+    [Fact]
+    public void ANullSideRow_JudgesTheLinkBeforeTheLocalRow_SoADisconnectedLinkIsNotBandedHealthy()
+    {
+        var links = new[]
+        {
+            Link(1, "AGEAST", true, "CONNECTED", "HEALTHY"),
+            Link(1, "AGWEST", null, "DISCONNECTED", "NOT_HEALTHY"),
+        };
+
+        var view = Assert.Single(DagLinkTopology.BuildLinks(links, Array.Empty<DagLinkDatabaseRow>(), Now));
+
+        Assert.Equal(HealthSeverity.Critical, view.Severity);
+        Assert.Equal("DISCONNECTED", view.ConnectedDisplay);
+        Assert.Equal("NOT_HEALTHY", view.SynchronizationHealthDisplay);
+        Assert.Equal("AGEAST", view.LocalGroup);
+        Assert.Equal("AGWEST (side unknown)", view.RemoteGroupDisplay);
+    }
+
     [Fact]
     public void ARowWithNoKnownSide_IsNotLabelledLocalOrRemote_AndADatabaseRowWithNoLinkIsDropped()
     {

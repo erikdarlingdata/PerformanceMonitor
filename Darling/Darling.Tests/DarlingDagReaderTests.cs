@@ -127,6 +127,27 @@ public sealed class DarlingDagReaderTests
         Assert.Empty(view.Databases);
     }
 
+    /* #12377 review: the link fields and the band come from one row. With a healthy local primary and a NULL-side DISCONNECTED row, the
+       reader took the SECONDARY row for the fields while the shared rule judged the local row, so the answer read Critical link fields
+       beside a Healthy band. */
+    [Fact]
+    public void ANullSideDisconnectedRow_BandsTheViewCriticalAndTheLinkFieldsDescribeThatSameRow()
+    {
+        var links = new[]
+        {
+            Link(1, "east-sql", "DAG1", "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY"),
+            Link(1, "east-sql", "DAG1", "AG_WEST", "SECONDARY", false, "DISCONNECTED", "NOT_HEALTHY") with { IsLocal = null },
+        };
+
+        var view = Assert.Single(DarlingDagReader.Build(links, Array.Empty<DarlingDagLinkReader.LinkDatabaseStateRow>(), Now, null).Views);
+
+        Assert.Equal("DISCONNECTED", view.LinkConnectedState);
+        Assert.Equal(HealthSeverity.Critical, view.LinkConnectedStateSeverity);
+        Assert.Equal(HealthSeverity.Critical, view.LinkSynchronizationHealthSeverity);
+        Assert.Equal(view.LinkConnectedStateSeverity, view.Severity);
+        Assert.Equal("Critical", view.SeverityLabel);
+    }
+
     [Fact]
     public void ASuspendedDatabase_OutranksAHealthyOneInTheList_AndAnAsyncSynchronizingOneIsHealthy()
     {
@@ -163,6 +184,51 @@ public sealed class DarlingDagReaderTests
         Assert.True(view.IsStale);
         Assert.Equal("Stale", view.SeverityLabel);
         Assert.Equal(HealthSeverity.Warning, view.Severity);
+    }
+
+    /* #12377: the reader applies DagLinkTopology's rule, the one the Viewer and Lite use: a stale view that reads Critical stays Critical
+       (the ordinary AG card rule drops it to Warning), and a suspended database is left out of the worst lag (it reads as suspended, not lag). */
+    [Fact]
+    public void AStaleCriticalLinkWithASuspendedLaggingDatabase_MatchesTheSharedDagLinkRule()
+    {
+        var old = Now.AddHours(-3);
+        var links = new[]
+        {
+            Link(1, "east-sql", "DAG1", "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY", old),
+            Link(1, "east-sql", "DAG1", "AG_WEST", "SECONDARY", false, "DISCONNECTED", "NOT_HEALTHY", old),
+        };
+        var dbs = new[]
+        {
+            Db(1, "east-sql", "DAG1", "AG_WEST", "Moving", 5, null, at: old),
+            Db(1, "east-sql", "DAG1", "AG_WEST", "Stuck", 900, null, suspended: true, at: old),
+        };
+
+        var view = Assert.Single(DarlingDagReader.Build(links, dbs, Now, null).Views);
+
+        var shared = Assert.Single(DagLinkTopology.BuildLinks(
+            links.Select(l => new DagLinkRow
+            {
+                ServerId = l.ServerId, ServerName = l.ServerName, CollectionTime = l.CollectionTime, DagName = l.DagName,
+                MemberAgName = l.MemberAgName, RoleDesc = l.RoleDesc, OperationalStateDesc = l.OperationalStateDesc,
+                ConnectedStateDesc = l.ConnectedStateDesc, SynchronizationHealthDesc = l.SynchronizationHealthDesc,
+                AvailabilityModeDesc = l.AvailabilityModeDesc, IsLocal = l.IsLocal,
+            }).ToList(),
+            dbs.Select(d => new DagLinkDatabaseRow
+            {
+                ServerId = d.ServerId, ServerName = d.ServerName, CollectionTime = d.CollectionTime, DagName = d.DagName,
+                MemberAgName = d.MemberAgName, DatabaseName = d.DatabaseName, IsLocal = d.IsLocal,
+                SynchronizationStateDesc = d.SynchronizationStateDesc, SynchronizationHealthDesc = d.SynchronizationHealthDesc,
+                IsSuspended = d.IsSuspended, SecondaryLagSeconds = d.SecondaryLagSeconds,
+            }).ToList(),
+            Now));
+
+        Assert.True(view.IsStale);
+        Assert.Equal("Stale", view.SeverityLabel);
+        Assert.Equal(HealthSeverity.Critical, view.Severity);
+        Assert.Equal(5, view.WorstSecondaryLagSeconds);
+        Assert.Equal(shared.Severity, view.Severity);
+        Assert.Equal(shared.WorstLagSeconds, view.WorstSecondaryLagSeconds);
+        Assert.Equal(2, view.DatabaseCount);
     }
 
     [Fact]

@@ -22,14 +22,15 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 ///
 /// <para>One view per (reporting server, DAG), the AG read's own "one server's view" grain: the global primary lists the DAG's two
 /// member groups (itself and the forwarder), the forwarder lists its own side. A DAG's member is an availability GROUP, so
-/// <c>member_ag_name</c> is a group name. The link row of a view is the SECONDARY member's row when there is one (the global
-/// primary's row for the forwarder is the link as the primary sees it, the forwarder's own row is the link as the forwarder sees
-/// it), else the first remote member, else the first row. Its connected state and synchronization health are the link's.</para>
+/// <c>member_ag_name</c> is a group name. The link row of a view is the row <see cref="DagLinkTopology.JudgedRowIndex"/> picks, the
+/// one the band is judged on: the remote row (the global primary's row for the forwarder is the link as the primary sees it), else a
+/// row whose side is unknown, else the local row (the forwarder's own row is the link as the forwarder sees it). Its connected state and
+/// synchronization health are the link's.</para>
 ///
-/// <para>Bands reuse <see cref="AgTopology"/>, the ordinary AG bands, so a DISCONNECTED link reads Critical and a NOT_HEALTHY link
-/// reads Critical the same way a replica does. A view older than <see cref="ServerHealthThresholds.OfflineThreshold"/> reads
-/// Warning with the label Stale (#5489), the AG card's rule. Databases are listed worst first and capped when a byte budget
-/// applies, with the full count and the worst lag over every database kept.</para>
+/// <para>The band, the stale flag and the worst lag come from <see cref="DagLinkTopology"/>, the rule the Viewer and Lite apply to the
+/// same rows (#12377): a DISCONNECTED or NOT_HEALTHY link reads Critical, a view older than <see cref="ServerHealthThresholds.OfflineThreshold"/>
+/// reads Stale and at least Warning (a Critical band stays Critical), and the worst lag leaves suspended databases out. Databases are
+/// listed worst first and capped when a byte budget applies, with the full count and the worst lag over every database kept.</para>
 /// </summary>
 internal static class DarlingDagReader
 {
@@ -99,15 +100,10 @@ internal static class DarlingDagReader
     {
         var first = rows[0];
         var members = rows.Select(ToMember).ToList();
-        var linkIndex = rows.FindIndex(r => string.Equals(r.RoleDesc, "SECONDARY", StringComparison.OrdinalIgnoreCase));
-        if (linkIndex < 0)
-        {
-            linkIndex = Math.Max(0, rows.FindIndex(r => r.IsLocal != true));
-        }
-
+        var sharedRows = rows.Select(ToSharedLink).ToList();
         var local = members.FirstOrDefault(m => m.IsLocal == true);
         var remote = members.FirstOrDefault(m => m.IsLocal != true);
-        var link = members[linkIndex];
+        var link = members[DagLinkTopology.JudgedRowIndex(sharedRows)];
 
         var modeByMember = rows
             .GroupBy(r => r.MemberAgName ?? "")
@@ -120,22 +116,11 @@ internal static class DarlingDagReader
             .ThenBy(d => d.MemberAgName, StringComparer.Ordinal)
             .ToList();
 
-        var worst = HealthSeverity.Unknown;
-        foreach (var member in members)
-        {
-            worst = worst > member.Severity ? worst : member.Severity;
-        }
-
-        foreach (var db in dbViews)
-        {
-            worst = worst > db.SynchronizationStateSeverity ? worst : db.SynchronizationStateSeverity;
-        }
-
-        var isStale = nowUtc - first.CollectionTime > ServerHealthThresholds.OfflineThreshold;
-        if (isStale)
-        {
-            worst = HealthSeverity.Warning;
-        }
+        /* #12377: the band, the stale flag and the worst lag are the shared DagLinkTopology rule, the one the Viewer and Lite apply to the
+           same rows: a stale view keeps its Critical band and suspended databases are left out of the worst lag. */
+        var shared = DagLinkTopology.BuildLinks(sharedRows, dbRows.Select(ToSharedDatabase).ToList(), nowUtc).Single();
+        var worst = shared.Severity;
+        var isStale = shared.IsStale;
 
         var listed = capDatabases && dbViews.Count > BudgetedDatabasesPerView ? dbViews.Take(BudgetedDatabasesPerView).ToList() : dbViews;
         return new DistributedAgView
@@ -157,12 +142,52 @@ internal static class DarlingDagReader
             IsStale = isStale,
             Members = members,
             DatabaseCount = dbViews.Count,
-            WorstSecondaryLagSeconds = dbViews.Max(d => d.SecondaryLagSeconds),
+            WorstSecondaryLagSeconds = shared.WorstLagSeconds,
             LatestCommitTime = dbViews.Max(d => d.LastCommitTime),
             DatabasesTruncated = listed.Count < dbViews.Count,
             Databases = listed,
         };
     }
+
+    private static DagLinkRow ToSharedLink(DarlingDagLinkReader.LinkStateRow row) => new()
+    {
+        ServerId = row.ServerId,
+        ServerName = row.ServerName,
+        CollectionTime = row.CollectionTime,
+        DagName = row.DagName,
+        MemberAgName = row.MemberAgName,
+        RoleDesc = row.RoleDesc,
+        OperationalStateDesc = row.OperationalStateDesc,
+        ConnectedStateDesc = row.ConnectedStateDesc,
+        SynchronizationHealthDesc = row.SynchronizationHealthDesc,
+        AvailabilityModeDesc = row.AvailabilityModeDesc,
+        IsLocal = row.IsLocal,
+        LastConnectErrorNumber = row.LastConnectErrorNumber is { } n ? (int)n : null,
+        LastConnectErrorDescription = row.LastConnectErrorDescription,
+        LastConnectErrorTime = row.LastConnectErrorTime,
+    };
+
+    private static DagLinkDatabaseRow ToSharedDatabase(DarlingDagLinkReader.LinkDatabaseStateRow row) => new()
+    {
+        ServerId = row.ServerId,
+        ServerName = row.ServerName,
+        CollectionTime = row.CollectionTime,
+        DagName = row.DagName,
+        MemberAgName = row.MemberAgName,
+        DatabaseName = row.DatabaseName,
+        IsLocal = row.IsLocal,
+        SynchronizationStateDesc = row.SynchronizationStateDesc,
+        SynchronizationHealthDesc = row.SynchronizationHealthDesc,
+        IsSuspended = row.IsSuspended,
+        SuspendReasonDesc = row.SuspendReasonDesc,
+        LogSendQueueKb = row.LogSendQueueSize,
+        LogSendRateKbPerSec = row.LogSendRate,
+        RedoQueueKb = row.RedoQueueSize,
+        RedoRateKbPerSec = row.RedoRate,
+        SecondaryLagSeconds = row.SecondaryLagSeconds,
+        LastCommitTime = row.LastCommitTime,
+        LastHardenedTime = row.LastHardenedTime,
+    };
 
     private static DagMemberView ToMember(DarlingDagLinkReader.LinkStateRow row)
     {
@@ -261,7 +286,7 @@ public sealed class DistributedAgView
     /// <summary>The other member group, null when this view lists only the local one.</summary>
     [JsonPropertyName("remote_group")] public string? RemoteGroup { get; init; }
 
-    /// <summary>The link's connected state: the SECONDARY member's row, as this server sees it.</summary>
+    /// <summary>The link's connected state: the row the band is judged on (see <see cref="DagLinkTopology.JudgedRowIndex"/>), as this server sees it.</summary>
     [JsonPropertyName("link_connected_state")] public string? LinkConnectedState { get; init; }
     [JsonPropertyName("link_connected_state_severity")] public HealthSeverity LinkConnectedStateSeverity { get; init; }
     [JsonPropertyName("link_synchronization_health")] public string? LinkSynchronizationHealth { get; init; }
@@ -276,7 +301,7 @@ public sealed class DistributedAgView
     /// <summary>How many database rows the link has, before any cap on the list below.</summary>
     [JsonPropertyName("database_count")] public int DatabaseCount { get; init; }
 
-    /// <summary>The largest secondary lag over every database of the link, null when none reports one. A suspended database reads 0, so check its own flag.</summary>
+    /// <summary>The largest secondary lag over the link's databases that are not suspended, null when none reports one. A suspended database is reported as suspended, not as lag, so it is left out.</summary>
     [JsonPropertyName("worst_secondary_lag_seconds")] public long? WorstSecondaryLagSeconds { get; init; }
 
     /// <summary>The newest last_commit_time over every database of the link. It is the monitored server's own clock, serialized with no zone, not a UTC instant like collection_time.</summary>
