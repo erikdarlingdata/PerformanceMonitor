@@ -15,8 +15,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12400: the paste-ready fix for a file on percent autogrowth picks its fixed step from the file's size and type, and the step is never
-/// larger than the percent step it replaces. Before, every log file got 64 MB however large it was (a 200 GB log at 10 percent was set to
-/// grow in 3,000 steps) and every data file got 1 GB. The extractor and the statement renderer are shared by Lite and Darling.
+/// larger than the percent step it replaces. The extractor and the statement renderer are shared by Lite and Darling. #12432: the advice
+/// sentence is built from the same tier tables the step comes from.
 /// </summary>
 public sealed class AutogrowthStepBySizeTests
 {
@@ -90,5 +90,32 @@ public sealed class AutogrowthStepBySizeTests
 
         Assert.Contains(FactRemediation.GrowthStepRule, composed.Remediation);
         Assert.Contains(FactRemediation.GrowthStepRule, plain.Remediation);
+    }
+
+    [Fact]
+    public void TheAdviceSentenceIsBuiltFromTheTierTables()
+    {
+        var rule = FactRemediation.GrowthStepRule;
+        var dataStart = rule.IndexOf("Data files:", System.StringComparison.Ordinal);
+        Assert.True(dataStart > 0, "the sentence names the data files after the log files");
+
+        AssertTiersInOrder("Log files", rule[..dataStart], FactRemediation.LogGrowthTiers);
+        AssertTiersInOrder("Data files", rule[dataStart..], FactRemediation.DataGrowthTiers);
+    }
+
+    private static void AssertTiersInOrder(string label, string sentence, (double FromGb, int StepMb)[] tiers)
+    {
+        var at = 0;
+        for (var i = 0; i < tiers.Length; i++)
+        {
+            var step = tiers[i].StepMb >= 1024 ? tiers[i].StepMb / 1024 + " GB" : tiers[i].StepMb + " MB";
+            var bound = (i < tiers.Length - 1 ? tiers[i + 1].FromGb : tiers[i].FromGb).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " GB";
+
+            var stepAt = sentence.IndexOf(step, at, System.StringComparison.Ordinal);
+            Assert.True(stepAt >= 0, $"{label}: step '{step}' of tier {i} is missing or out of order in: {sentence}");
+            var boundAt = sentence.IndexOf(bound, stepAt, System.StringComparison.Ordinal);
+            Assert.True(boundAt >= 0, $"{label}: bound '{bound}' of tier {i} is missing or out of order in: {sentence}");
+            at = boundAt;
+        }
     }
 }

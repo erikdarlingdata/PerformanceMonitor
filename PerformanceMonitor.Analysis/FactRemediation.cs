@@ -1797,17 +1797,42 @@ public static class FactRemediation
 
     /* #12400: the fixed step follows the file's size and type. The tiers follow the finding's own advice text ("a few hundred MB to
        a few GB"), not a field measurement. A log keeps a fixed step because every log growth is zeroed and adds virtual log files,
-       so the log tiers are lower than the data tiers. Each row is the size in GB from which the step applies. */
-    private static readonly (double FromGb, int StepMb)[] LogGrowthTiers = [(0, 64), (1, 256), (8, 1024), (64, 4096)];
-    private static readonly (double FromGb, int StepMb)[] DataGrowthTiers = [(0, 64), (1, 256), (16, 1024)];
+       so the log tiers are lower than the data tiers. Each row is the size in GB from which the step applies.
+       #12432: both drill-down collectors read only files of 10 GB and more, so the tiers under 8 GB (log) and 1 GB (data) are not
+       reached from a finding today. They stay for a lower floor. GrowthStepRule is built from these two tables, so the advice text
+       cannot drift from the step the statement uses. */
+    internal static readonly (double FromGb, int StepMb)[] LogGrowthTiers = [(0, 64), (1, 256), (8, 1024), (64, 4096)];
+    internal static readonly (double FromGb, int StepMb)[] DataGrowthTiers = [(0, 64), (1, 256), (16, 1024)];
 
     /// <summary>
-    /// The rule behind <see cref="RecommendedGrowthMbFor"/>, in words, for the advice text. The statement and the advice name the same rule.
+    /// The rule behind <see cref="RecommendedGrowthMbFor"/>, in words, for the advice text. The statement and the advice name the same rule,
+    /// because the sentence is built from the same two tier tables.
     /// </summary>
-    public const string GrowthStepRule =
-        "Log files: 64 MB under 1 GB, 256 MB from 1 to 8 GB, 1 GB from 8 to 64 GB, 4 GB from 64 GB up (a log keeps a fixed step so it does not " +
-        "split into many small virtual log files). Data files: 64 MB under 1 GB, 256 MB from 1 to 16 GB, 1 GB from 16 GB up. " +
+    public static readonly string GrowthStepRule =
+        "Log files: " + DescribeGrowthTiers(LogGrowthTiers) + " (a log keeps a fixed step so it does not " +
+        "split into many small virtual log files). Data files: " + DescribeGrowthTiers(DataGrowthTiers) + ". " +
         "The step is never larger than the current percent step it replaces.";
+
+    /* "64 MB under 1 GB, 256 MB from 1 to 8 GB, 1 GB from 8 GB up": a step of 1024 MB and up prints in GB. */
+    private static string DescribeGrowthTiers((double FromGb, int StepMb)[] tiers)
+    {
+        var parts = new string[tiers.Length];
+        for (var i = 0; i < tiers.Length; i++)
+        {
+            var step = tiers[i].StepMb >= 1024
+                ? tiers[i].StepMb / 1024 + " GB"
+                : tiers[i].StepMb + " MB";
+            var from = tiers[i].FromGb.ToString("0.##", CultureInfo.InvariantCulture);
+            if (i == 0)
+                parts[i] = step + " under " + tiers[1].FromGb.ToString("0.##", CultureInfo.InvariantCulture) + " GB";
+            else if (i == tiers.Length - 1)
+                parts[i] = step + " from " + from + " GB up";
+            else
+                parts[i] = step + " from " + from + " to " + tiers[i + 1].FromGb.ToString("0.##", CultureInfo.InvariantCulture) + " GB";
+        }
+
+        return string.Join(", ", parts);
+    }
 
     /// <summary>
     /// The fixed-MB FILEGROWTH recommended for a file by its type and size (#12400): a flat, predictable step, so every growth is a
