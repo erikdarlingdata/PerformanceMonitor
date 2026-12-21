@@ -32,7 +32,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpForcedPlanTools
 {
-    /// <summary>The most forces one answer lists, in database, plan id and query id order; <c>truncated</c> marks a cut.</summary>
+    /// <summary>The most forces one answer lists, FAILING first, then REMOVED, then database, plan id and query id order; <c>truncated</c> marks a cut.</summary>
     internal const int MaxListed = 200;
 
     /// <summary>The most other plans one force lists (the busiest first).</summary>
@@ -75,11 +75,6 @@ public sealed class DarlingMcpForcedPlanTools
 
     private static string? Format(DateTime? t) => McpHelpers.FormatUtcInstant(t);
 
-    /// <summary>#12395: what <c>state_counts</c> covers. The runs evidence, and so the state, is read for the listed forces only.</summary>
-    internal const string StateCountsScope =
-        "state_counts counts the states of the forces listed in this reply only (forces_returned of total_forces). The runs evidence that decides a state is read for the listed forces, " +
-        "so a force on another page has no state counted yet: call again with offset = next_offset to see the rest. total_forces and matched_forces count every force from the capture rows.";
-
     internal const string FirstSeenNote =
         "first_seen is the first capture in the window that shows the force. Query Store keeps no force time, so the real force can be up to one collector pass earlier (5 minutes by default). " +
         "Runs are counted from first_seen, and only from the Query Store intervals the collector stored.";
@@ -100,7 +95,7 @@ public sealed class DarlingMcpForcedPlanTools
         "it sits beside the state and never changes it: a FAILING force with a guide may still be running fine. " +
         "Status words: empty (databases were captured and none has a forced plan), unavailable (no capture in the window: the collector has not run in it, or Query Store is a readable secondary in every database), " +
         "precondition (no capture and Query Store is off or in error in every database in scope; the message says what to run), not_collected (a readable secondary, or an engine without Query Store). " +
-        "forced_plans lists forces in database, plan id and query id order (not worst state first), at most limit (default and most 200) per call: when has_more is true, call again with offset = next_offset. The runs evidence that decides a state is read for the listed forces only, so state_counts counts the states of the listed forces (state_counts_scope says so), while total_forces and matched_forces count every force from the capture rows. " +
+        "forced_plans lists FAILING forces first, then REMOVED, then database, plan id and query id order, at most limit (default and most 200) per call: when has_more is true, call again with offset = next_offset. The runs evidence that decides the other states is read for the listed forces only, so state_counts_returned counts the states of the listed forces, while total_forces, matched_forces, failing_forces and removed_forces count every matching force from the capture rows. " +
         "query_id and plan_id narrow the read itself, so a force is found even on a server with more forces than one read holds (2000); with either, matched_forces and total_forces count only the forces that match. Without them total_forces is capped at 2000: read_capped is then true (and truncated with it), the read keeps failing forces first when it cuts, and the rest are not listed or counted in total_forces (captures[].forced_plan_count still counts every force of that database's newest capture). " +
         "plan_forcing_type AUTO means SQL Server forced the plan itself (automatic plan correction), so force and unforce churn on it is normal; MANUAL is a person or a tool. " +
         "The page is also held to the 32,768-byte response budget, whole forces only: forces_returned is how many it lists, budget_truncated = true says forces were left off the end for the budget, budget_note says how many of how many fit, and has_more and next_offset then page on from the first force left out.")]
@@ -112,7 +107,7 @@ public sealed class DarlingMcpForcedPlanTools
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Only the force(s) of this Query Store query_id. Omit for all.")] long? query_id = null,
         [Description("Only the force of this Query Store plan_id (it names one plan per database). Omit for all.")] long? plan_id = null,
-        [Description("Maximum forces to list per call, in database, plan id and query id order. Default and most 200.")] int limit = MaxListed,
+        [Description("Maximum forces to list per call, FAILING first, then REMOVED, then database, plan id and query id order. Default and most 200.")] int limit = MaxListed,
         [Description("Forces to skip before listing (a page start). Default 0; use next_offset when has_more is true.")] int offset = 0,
         CancellationToken cancellationToken = default)
         => await GetForcedPlans(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), query_id, plan_id, limit, offset, cancellationToken, McpResponseBudget.DefaultBytes);
@@ -125,7 +120,7 @@ public sealed class DarlingMcpForcedPlanTools
     /// <summary>
     /// #6560: the same read with a page and a plan filter. <paramref name="queryId"/> and <paramref name="planId"/> narrow the READ before the
     /// <see cref="DarlingForcedPlanStateReader.MaxForces"/> cap, so a force past it is still found, and <c>total_forces</c> describes
-    /// the matching forces and <c>state_counts</c> the listed ones (#12395). <paramref name="limit"/> (1 to <see cref="MaxListed"/>) and <paramref name="offset"/> page the list.
+    /// the matching forces and <c>state_counts_returned</c> the listed ones (#12395). <paramref name="limit"/> (1 to <see cref="MaxListed"/>) and <paramref name="offset"/> page the list.
     /// #8568: under a <paramref name="responseByteBudget"/> the page also ends at the last force that fits, and <c>next_offset</c> starts at the first left out.
     /// </summary>
     internal static async Task<string> GetForcedPlans(
@@ -183,7 +178,7 @@ public sealed class DarlingMcpForcedPlanTools
             }
 
             var narrowed = queryId is not null || planId is not null;
-            /* #12395: read.Plans is the limit's page already (database, plan id, query id order), and the counts come from the capture rows. The
+            /* #12395: read.Plans is the limit's page already (FAILING, REMOVED, then database, plan id, query id order), and the counts come from the capture rows. The
                reader applied query_id and plan_id before its cap, so the forces it holds are the matching forces. */
             var matchedCount = read.ForceCount;
             var page = read.Plans.ToList();
@@ -216,8 +211,9 @@ public sealed class DarlingMcpForcedPlanTools
                     ["window_truncated"] = notice.WindowTruncated,
                     ["truncation_note"] = notice.TruncationNote,
                     ["total_forces"] = matchedCount,
-                    ["state_counts"] = listed.GroupBy(p => StateName(p.State)).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count()),
-                    ["state_counts_scope"] = StateCountsScope,
+                    ["failing_forces"] = read.FailingForces,
+                    ["removed_forces"] = read.RemovedForces,
+                    ["state_counts_returned"] = listed.GroupBy(p => StateName(p.State)).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count()),
                     ["matched_forces"] = matchedCount,
                     ["offset"] = offset,
                     ["limit"] = limit,
@@ -227,7 +223,7 @@ public sealed class DarlingMcpForcedPlanTools
                     ["truncated"] = hasMore || readCapped,
                     ["budget_truncated"] = budgetCut,
                     ["budget_note"] = budgetCut
-                        ? McpResponseBudget.PageCutNote(page.Count, listed.Count, "database, plan id and query id order", "forces",
+                        ? McpResponseBudget.PageCutNote(page.Count, listed.Count, "FAILING first, then REMOVED, then database, plan id and query id order", "forces",
                             $"Call again with offset {offset + listed.Count} for the next page, or filter by database_name, query_id or plan_id.")
                         : null,
                     ["has_more"] = hasMore,

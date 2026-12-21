@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #12395: <c>get_forced_plans</c> read the stored runs of every force in the window before it cut a two-row page. The page is now cut from the capture
 /// rows (database, plan id, query id), and the runs evidence, the later-plan check and so the state are read for the listed forces only. These tests hold
-/// the page's order, the counts (<c>total_forces</c> from the captures, <c>state_counts</c> over the listed rows, <c>state_counts_scope</c> saying so),
+/// the page's order (FAILING, REMOVED, then database, plan id and query id), the counts (<c>total_forces</c>, <c>failing_forces</c> and <c>removed_forces</c> from the captures, <c>state_counts_returned</c> over the listed rows),
 /// that a listed force's state is what the full read gives it, and that a force off the page costs the page nothing.
 /// </summary>
 [Collection("live-postgres")]
@@ -112,27 +112,64 @@ FROM (VALUES (1, 'DbA', 100, 10), (2, 'DbA', 200, 19), (3, 'DbZ', 400, 40)) AS x
             .ToArray();
 
     [Fact]
-    public async Task APage_ListsForcesInDatabaseAndPlanOrder_AndCountsStatesOverTheListedRowsOnly()
+    public async Task APage_ListsFailingThenRemovedThenDatabaseOrder_AndCountsStatesOverTheListedRowsOnly()
     {
         await WithStoreAsync(async (postgres, ct) =>
         {
             var first = Parse(await Call(postgres, 2, 0, ct));
-            /* Not worst state first: FAILING DbZ 40 and IGNORED DbA 20 come after the REMOVED and WORKING forces that sort ahead of them. */
-            Assert.Equal(["DbA:5:REMOVED", "DbA:10:WORKING"], Listed(first));
+            /* FAILING DbZ 40 sorts last by database and still leads; REMOVED DbA 5 follows; then database, plan id order. */
+            Assert.Equal(["DbZ:40:FAILING", "DbA:5:REMOVED"], Listed(first));
             Assert.Equal(5, first.GetProperty("total_forces").GetInt32());
             Assert.Equal(5, first.GetProperty("matched_forces").GetInt32());
+            Assert.Equal(1, first.GetProperty("failing_forces").GetInt32());
+            Assert.Equal(1, first.GetProperty("removed_forces").GetInt32());
             Assert.True(first.GetProperty("has_more").GetBoolean());
             Assert.Equal(2, first.GetProperty("next_offset").GetInt32());
+            Assert.False(first.TryGetProperty("state_counts", out _));
+            Assert.False(first.TryGetProperty("state_counts_scope", out _));
 
-            var counts = first.GetProperty("state_counts").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetInt32());
-            Assert.Equal(new Dictionary<string, int> { ["REMOVED"] = 1, ["WORKING"] = 1 }, counts);
-            Assert.Contains("listed", first.GetProperty("state_counts_scope").GetString(), StringComparison.Ordinal);
+            var counts = first.GetProperty("state_counts_returned").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetInt32());
+            Assert.Equal(new Dictionary<string, int> { ["FAILING"] = 1, ["REMOVED"] = 1 }, counts);
 
             var second = Parse(await Call(postgres, 2, 2, ct));
-            Assert.Equal(["DbA:20:IGNORED", "DbB:30:NOT_EXERCISED"], Listed(second));
+            Assert.Equal(["DbA:10:WORKING", "DbA:20:IGNORED"], Listed(second));
             var last = Parse(await Call(postgres, 2, 4, ct));
-            Assert.Equal(["DbZ:40:FAILING"], Listed(last));
+            Assert.Equal(["DbB:30:NOT_EXERCISED"], Listed(last));
             Assert.False(last.GetProperty("has_more").GetBoolean());
+            return 0;
+        });
+    }
+
+    [Fact]
+    public async Task AFailingForceInTheLastDatabase_LeadsALimitOnePage_AndIsCountedOnEveryPage()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var first = Parse(await Call(postgres, 1, 0, ct));
+            Assert.Equal(["DbZ:40:FAILING"], Listed(first));
+            Assert.Equal(1, first.GetProperty("failing_forces").GetInt32());
+
+            /* A later page lists none of it, and the population totals still say it exists. */
+            var later = Parse(await Call(postgres, 1, 3, ct));
+            Assert.Equal(["DbA:20:IGNORED"], Listed(later));
+            Assert.Equal(1, later.GetProperty("failing_forces").GetInt32());
+            Assert.Equal(1, later.GetProperty("removed_forces").GetInt32());
+            Assert.Equal(5, later.GetProperty("total_forces").GetInt32());
+            return 0;
+        });
+    }
+
+    [Fact]
+    public async Task AnOffsetPastTheEnd_ListsNothing_AndSaysSo()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            var past = Parse(await Call(postgres, 2, 10, ct));
+            Assert.False(past.TryGetProperty("status", out _));
+            Assert.Empty(Listed(past));
+            Assert.Equal(5, past.GetProperty("total_forces").GetInt32());
+            Assert.False(past.GetProperty("has_more").GetBoolean());
+            Assert.Contains("past the 5", past.GetProperty("page_note").GetString(), StringComparison.Ordinal);
             return 0;
         });
     }
@@ -146,10 +183,11 @@ FROM (VALUES (1, 'DbA', 100, 10), (2, 'DbA', 200, 19), (3, 'DbZ', 400, 40)) AS x
             var from = to.AddHours(-24);
             var full = await DarlingForcedPlanStateReader.ReadAsync(postgres, ServerId, DatabaseFilter.All, null, from, to, cancellationToken: ct);
             var paged = await DarlingForcedPlanStateReader.ReadAsync(postgres, ServerId, DatabaseFilter.All, null, from, to, cancellationToken: ct,
-                page: new ForcedPlanPage(1, 2));
+                page: new ForcedPlanPage(2, 2));
 
             Assert.Equal(5, full.ForceCount);
             Assert.Equal(5, paged.ForceCount);
+            /* FAILING DbZ 40 and REMOVED DbA 5 lead the order, so the page after them is DbA 10 and DbA 20. */
             Assert.Equal(["DbA:10", "DbA:20"], paged.Plans.Select(p => p.DatabaseName + ":" + p.PlanId).ToArray());
             foreach (var fact in paged.Plans)
             {
