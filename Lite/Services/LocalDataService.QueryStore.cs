@@ -623,11 +623,8 @@ ORDER BY p.page_ord";
     }
 
     /// <summary>
-    /// #8570: whether the window holds at least one group the Query Store top read would show: the same read (window,
-    /// database filter, deduplication, text resolution and WAITFOR exclusion) at top 1, with a fill that does not stop
-    /// short. The bounded fill of <see cref="GetQueryStoreTopQueriesAsync"/> ranks at most <c>top + 200</c> candidates
-    /// in three rounds, so its top-1 page is empty whenever more WAITFOR groups than its last round's limit rank above
-    /// the first showable one; this answer is false only when no showable group exists in the window.
+    /// #8570: whether the window holds at least one showable Query Store group. The bounded fill of <see cref="GetQueryStoreTopQueriesAsync"/>
+    /// can return an empty top-1 page when many WAITFOR groups rank first, so this read fills until exhausted.
     /// </summary>
     public async Task<bool> QueryStoreWindowHasRowsAsync(int serverId, int hoursBack, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
         => (await GetQueryStoreTopQueriesAsync(serverId, hoursBack, 1, databaseNames: databaseNames, asOfUtc: asOfUtc, untilExhausted: true)).Count > 0;
@@ -906,22 +903,8 @@ FROM baseline_winner;";
     public sealed record QueryStoreItemTimelinePoint(DateTime PointTime, double CpuMs, double ElapsedMs, double Reads, double PhysicalReads);
 
     /// <summary>
-    /// The selected Query Store row's execution timeline, for the grid→slicer overlay (#683).
-    ///
-    /// <para><b>Why this exists rather than the overlay reusing <see cref="GetQueryStoreHistoryAsync"/>, which
-    /// is what it did before #1921.</b> That read feeds the history GRID, a deliberately raw per-collection
-    /// projection (#1845) whose window is keyed on <c>collection_time</c> — which is correct for it, because a
-    /// list of collection events is exactly what it shows. The overlay needs the opposite: points placed and
-    /// windowed on the interval start, matching the bars it is drawn over. Moving the shared read would have
-    /// silently changed the history grid's window as well, so the two surfaces get the two reads their
-    /// different questions need. Darling has had this split since #683 (<c>ItemTimeline</c>); this converges
-    /// Lite onto the same structure rather than inventing a third shape.</para>
-    ///
-    /// <para>It also picks up the DEDUP the overlay never had. Darling's equivalent dedups per interval
-    /// because the rows are cumulative snapshots and an un-deduped overlay draws one interval as a rising
-    /// staircase of restatements; Lite's overlay was plotting every history row. Both halves of the invariant
-    /// — dedup and placement — are what make the overlay agree with the bars, which is the whole point of the
-    /// series.</para>
+    /// The selected Query Store row's execution timeline for the grid to slicer overlay (#683), deduped per interval and placed by
+    /// interval start so it agrees with the bars (#1921). <see cref="GetQueryStoreHistoryAsync"/> is keyed on collection_time and cannot serve it.
     /// </summary>
     public async Task<List<QueryStoreItemTimelinePoint>> GetQueryStoreItemTimelineAsync(
         int serverId, string databaseName, long queryId, long planId,
@@ -1024,24 +1007,10 @@ ORDER BY point_time";
         }
 
     /// <summary>
-    /// Gets collection-level history for ALL plans of a Query Store query (query-scoped, matching
-    /// the Dashboard drilldown) so plan switches and regressions are visible over time.
-    ///
-    /// <para>Deliberately NOT deduped per interval (#1841), unlike every aggregate read in this file:
-    /// this is the "show me every snapshot" surface — a raw per-collection projection with no SUM, AVG
-    /// or COUNT, so nothing is multiply-counted. What it does show is the cumulative restatement itself
-    /// (one interval re-collected N times appears as N rows with a growing execution_count), and
-    /// first_execution_time is already projected so a reader can tell those rows apart. Tier 2 stored the
-    /// real interval identity, which would now make collapsing them trivial — and the exclusion STANDS
-    /// anyway, because whether this drilldown should show every snapshot or one row per interval is a
-    /// product call, not an arithmetic one, and the arithmetic of THIS read was never wrong.</para>
-    ///
-    /// <para>The window that shows it did add these rows up, though: its summary's Total Executions summed
-    /// execution_count over the list, which counts an interval collected N times about N times (#5306). A
-    /// total over this list takes <see cref="QueryStoreHistoryRow.TotalExecutions"/>, which keeps the latest
-    /// snapshot of each interval first. That is why the projection carries runtime_stats_interval_id and
-    /// replica_role: they are the rest of the identity the aggregate reads above dedup on, and are not shown in
-    /// the grid. The grid itself still lists every snapshot.</para>
+    /// Collection-level history for all plans of a Query Store query, so plan switches and regressions are visible over time.
+    /// Not deduped per interval (#1841): it is the raw per-collection list, and a total over it takes
+    /// <see cref="QueryStoreHistoryRow.TotalExecutions"/> (#5306), which keeps the latest snapshot of each interval.
+    /// runtime_stats_interval_id and replica_role are projected for that dedup and are not shown in the grid.
     /// </summary>
     public async Task<List<QueryStoreHistoryRow>> GetQueryStoreHistoryAsync(int serverId, string databaseName, long queryId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -1265,11 +1234,10 @@ OPTION(RECOMPILE);',
     }
 
     /// <summary>
-    /// #10842: the plans of several Query Store plan_ids, for get_query_store_regressions: ONE connection and one query per database
-    /// (<c>plan_id IN (...)</c>, the ids as parameters), all inside <paramref name="budget"/>. Each command's timeout is what is left of
-    /// the budget, and <paramref name="cancellationToken"/> (the caller's deadline) cancels what is in flight. A database it could not
-    /// read (not found, no access, the budget spent before its turn) is named in Problems and the others are still read. Throws only
-    /// when it cannot connect. A plan Query Store does not hold (Query Store off, or purged) is simply absent from Plans.
+    /// #10842: the plans of several Query Store plan_ids for get_query_store_regressions, one connection and one query per database
+    /// (<c>plan_id IN (...)</c>) inside <paramref name="budget"/>. Each command's timeout is what is left of the budget and
+    /// <paramref name="cancellationToken"/> cancels what is in flight. A database it could not read is named in Problems and the others
+    /// are still read. Throws only when it cannot connect. A plan Query Store does not hold is absent from Plans.
     /// </summary>
     internal static async Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> FetchQueryStorePlansAsync(
         string connectionString, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
@@ -1322,18 +1290,16 @@ OPTION(RECOMPILE);',
     internal const int LivePlanFetchConnections = 4;
 
     /// <summary>
-    /// #10842: reads one database's plans for <see cref="ReadQueryStorePlansAsync"/> (the seam a test replaces: the loop otherwise needs a
-    /// SQL Server). Returns null when the database is not on the monitored instance, else the plan text by plan_id.
-    /// <paramref name="secondsLeft"/> is the command timeout.
+    /// #10842: reads one database's plans for <see cref="ReadQueryStorePlansAsync"/> (a test seam). Returns null when the database is not
+    /// on the monitored instance, else the plan text by plan_id. <paramref name="secondsLeft"/> is the command timeout.
     /// </summary>
     internal delegate Task<IReadOnlyDictionary<long, string>?> QueryStoreDatabasePlanRead(
         string databaseName, IReadOnlyList<long> planIds, int secondsLeft, CancellationToken cancellationToken);
 
     /// <summary>
-    /// #10842: the per-database loop of <see cref="FetchQueryStorePlansAsync"/>. When the caller's deadline cancels <paramref name="cancellationToken"/>
-    /// (SqlClient often reports that as an <see cref="OperationCanceledException"/>, from the command or from ReadAsync), the database being read
-    /// and every one not yet read are named in Problems as reached by the budget, and the plans already read from earlier databases are returned,
-    /// not thrown away.
+    /// #10842: the per-database loop of <see cref="FetchQueryStorePlansAsync"/>. When <paramref name="cancellationToken"/> fires
+    /// (SqlClient may report it as an <see cref="OperationCanceledException"/>), the database being read and every unread one are named in
+    /// Problems, and plans already read are returned.
     /// </summary>
     internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> ReadQueryStorePlansAsync(
         IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, QueryStoreDatabasePlanRead read,
@@ -1341,9 +1307,8 @@ OPTION(RECOMPILE);',
         ReadQueryStorePlansAsync(planIdsByDatabase, budget, (_, _) => Task.FromResult(read), cancellationToken, concurrency);
 
     /// <summary>
-    /// #11245: gives worker number <paramref name="worker"/> (0 to width - 1) the read bound to its own connection, opening that connection first.
-    /// Worker 0 is the one whose connection is already open. The token is cancelled once every database has been taken, so an open still in
-    /// flight then ends. A start that throws, for any reason, ends that worker only.
+    /// #11245: gives worker <paramref name="worker"/> (0 to width - 1) the read bound to its own connection, opening it first.
+    /// Worker 0's connection is already open. The token is cancelled once every database is taken. A start that throws ends that worker only.
     /// </summary>
     internal delegate Task<QueryStoreDatabasePlanRead> QueryStorePlanWorkerStart(int worker, CancellationToken cancellationToken);
 
@@ -1473,46 +1438,15 @@ OPTION(RECOMPILE);',
     }
 
     /// <summary>
-    /// Gets Query Store duration trend — each interval's work, placed at the time that work RAN.
-    ///
-    /// <para>#1841 tier 2 corrected this, and it is the one Query Store read whose FIX is a different
-    /// shape from the other four. Query Store rows are cumulative per-interval snapshots that the
-    /// collector re-fetches every cycle, so an interval that reached 40 executions used to charge 10,
-    /// then 25, then 40 to three successive points. Tier 1 deliberately left the overstatement in,
-    /// because dedup ALONE makes this chart worse rather than better: it keeps one row per interval at
-    /// the collection where the interval CLOSED, and Query Store's default INTERVAL_LENGTH_MINUTES is
-    /// 60 against a 5-minute cadence, so twelve snapshots collapse onto one collection_time and a
-    /// 1-hour window renders a SINGLE point valued 0.</para>
-    ///
-    /// <para>What unlocks it is the x-axis, not the dedup: <c>interval_start_time_utc</c> is the
-    /// interval's own start boundary, converted to UTC AT COLLECTION, so it is the same clock as
-    /// collection_time. (The premise this was blocked on — that the interval clock is the monitored
-    /// server's LOCAL wall time — was wrong on both halves: Query Store's interval start_time and
-    /// first_execution_time are both <c>datetimeoffset</c>, and the collector already normalized them
-    /// through <c>DateTimeOffset.UtcDateTime</c> before storing.) Deduped and placed at its start, each
-    /// interval contributes its true final total exactly once, at the hour it ran, and the series
-    /// resolution becomes Query Store's OWN interval length — which is the honest resolution of this
-    /// source. A window shorter than one interval showing one or two points is the data's resolution,
-    /// not a defect.</para>
-    ///
-    /// <para><b>The legacy boundary.</b> Rows collected before tier 2 carry no interval start, and
-    /// nothing can reconstruct one — so they keep the pre-tier-2 treatment exactly: un-deduped, placed
-    /// at collection_time, still overstating. The two arms are split on
-    /// <c>interval_start_time_utc IS NULL</c>, which partitions the rows with no overlap and no gap, so
-    /// no row is counted twice and none is dropped. A window spanning the upgrade therefore renders a
-    /// corrected recent section and an un-corrected older one, each behaving as its own generation
-    /// always did, and the mixture resolves itself as the pre-upgrade rows age out of retention.</para>
-    /// <para>The first placed interval in the window carries NULL rates, not 0 — see
-    /// <see cref="GetQueryDurationTrendAsync"/> (#3541 A12) — unless it stored its end (below).</para>
-    /// <para><b>The rate is over the interval's own length (#4765).</b> The three delta-family trends divide by
-    /// the interval the store HAS (<c>sample_interval_seconds</c>, #3653 A11), and a Query Store interval now
-    /// stores its END (<c>interval_end_time_utc</c>, v66) beside its start, so this read divides by end minus
-    /// start. It used to divide by the seconds since the previous STORED interval; Query Store stores no row
-    /// for an interval with no executions, so an interval that followed a quiet one divided by the gap plus its
-    /// own length and read too low. Only a row that stored no end (collected before v66) keeps the LAG over
-    /// <c>point_time</c>, the way the delta families fall back to it for a collection that predates
-    /// <c>sample_interval_seconds</c> (#3540); such a first point in the window stays unrated. Darling's Query
-    /// Store reads carry the same expression.</para>
+    /// Query Store duration trend, each interval's work placed at the time it ran (#1841).
+    /// <para>Rows are cumulative per-interval snapshots, so a row is deduped per interval and placed at <c>interval_start_time_utc</c>
+    /// (UTC at collection, the same clock as collection_time). Dedup alone would collapse a 60-minute interval's snapshots onto one point.
+    /// Resolution is Query Store's own interval length.</para>
+    /// <para>Rows with no interval start (<c>interval_start_time_utc IS NULL</c>) stay un-deduped and placed at collection_time.
+    /// The two arms partition the rows with no overlap and no gap.</para>
+    /// <para>The first placed interval carries NULL rates, not 0 (#3541 A12, see <see cref="GetQueryDurationTrendAsync"/>).</para>
+    /// <para>The rate divides by the interval's own length, <c>interval_end_time_utc</c> minus start (#4765, v66), because Query Store stores
+    /// no row for an interval with no executions. A row with no stored end falls back to LAG over <c>point_time</c> (#3540).</para>
     /// </summary>
     public async Task<List<QueryTrendPoint>> GetQueryStoreDurationTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
@@ -1695,10 +1629,8 @@ public class QueryStoreRow
     public long PlanId { get; set; }
 
     /// <summary>
-    /// The replica role SQL Server 2022+ attributed these runtime stats to ('Primary', 'Secondary',
-    /// 'Geo Secondary', 'Geo HA Secondary'), a GROUP BY key so an AG's shared Query Store does not
-    /// blend replicas into one row. NULL/blank = the server did not attribute it (pre-2022, or a 2022
-    /// standalone) — expected, and deliberately not coalesced.
+    /// The replica role SQL Server 2022+ attributes the runtime stats to ('Primary', 'Secondary', 'Geo Secondary', 'Geo HA Secondary'),
+    /// a GROUP BY key so an AG's shared Query Store does not blend replicas. NULL or blank means unattributed, and is not coalesced.
     /// </summary>
     public string? ReplicaRole { get; set; }
     public string QueryHash { get; set; } = "";
@@ -1842,20 +1774,10 @@ public class QueryStoreHistoryRow
     public double TotalCpuMs => ExecutionCount * AvgCpuTimeMs;
 
     /// <summary>
-    /// #5306: the newest snapshot of each Query Store interval among <paramref name="rows"/>.
-    ///
-    /// <para>The history grid lists EVERY stored snapshot on purpose (see <c>GetQueryStoreHistoryAsync</c>), and
-    /// query_store_stats rows are cumulative per interval: an interval the collector fetched N times is N rows with a
-    /// growing execution_count. Anything that ADDS those rows up counts the interval about N times, so a total takes
-    /// this first. The input is not changed: the window binds the same list to its grid.</para>
-    ///
-    /// <para>The interval identity and the "latest" order are the aggregate reads' in this file (#1841, #1907). The key
-    /// is plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc and replica_role; the survivor
-    /// is the greatest collection_time, then the greatest execution_count (the #1907 tie-break, which picks the flushed
-    /// slice of an interval stored twice at one collection time). database_name and query_id are in those reads' key
-    /// too and are constant here, because the history read is scoped to one of each. A NULL part of the key matches
-    /// another NULL, as in the aggregate reads' partitioning, which is also how the rows collected before the id was
-    /// stored keep the first_execution_time proxy.</para>
+    /// #5306: the newest snapshot of each Query Store interval among <paramref name="rows"/>. query_store_stats rows are cumulative per
+    /// interval, so summing the history grid's rows counts an interval about N times. The input is not changed.
+    /// <para>The key and the survivor order are the aggregate reads' (#1841, #1907): the greatest collection_time, then the greatest
+    /// execution_count. NULL key parts match each other.</para>
     /// </summary>
     public static IReadOnlyList<QueryStoreHistoryRow> LatestPerInterval(IEnumerable<QueryStoreHistoryRow> rows) =>
         rows
@@ -1867,21 +1789,15 @@ public class QueryStoreHistoryRow
             .ToList();
 
     /// <summary>
-    /// #5306: the executions of the queries <paramref name="rows"/> hold, counting each interval once at its latest
-    /// snapshot (<see cref="LatestPerInterval"/>). The history window's summary line shows this as Total Executions;
-    /// adding <see cref="ExecutionCount"/> up over the grid's rows counted an interval collected N times about N times.
+    /// #5306: the executions of <paramref name="rows"/>, counting each interval once at its latest snapshot (<see cref="LatestPerInterval"/>).
     /// </summary>
     public static long TotalExecutions(IEnumerable<QueryStoreHistoryRow> rows) =>
         LatestPerInterval(rows).Sum(r => r.ExecutionCount);
 
     /// <summary>
-    /// The zone the window that shows this row draws its chart in (#4766): its opening tab's picker zone. The window
-    /// sets it on every row it loads, so <see cref="CollectionTimeLocal"/>, <see cref="FirstExecutionTimeLocal"/> and
-    /// <see cref="LastExecutionTimeLocal"/> are worded in that zone and not in the zone
-    /// of whichever server's tab is selected when the row is drawn (a history window stays open after another tab is
-    /// selected). Null on a row no window set, such as the server tab's own grids, which render only while their tab
-    /// is selected: the text is then <see cref="ServerTimeHelper.FormatServerTime(DateTime?, string)"/>'s. Not bound
-    /// in any grid.
+    /// The zone the window that shows this row draws its chart in (#4766). The window sets it on every row it loads, so the
+    /// <see cref="CollectionTimeLocal"/>, <see cref="FirstExecutionTimeLocal"/> and <see cref="LastExecutionTimeLocal"/> text uses it and not
+    /// the selected tab's zone. Null on a row no window set, which uses <see cref="ServerTimeHelper.FormatServerTime(DateTime?, string)"/>. Not bound in any grid.
     /// </summary>
     public Func<TimeZoneInfo>? Zone { get; set; }
     public string CollectionTimeLocal => Worded(Zone, CollectionTime);

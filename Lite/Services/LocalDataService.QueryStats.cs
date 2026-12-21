@@ -43,8 +43,8 @@ WHERE d.name = @database_name;", connection) { CommandTimeout = commandTimeoutSe
 
     /// <summary>
     /// Gets the Top Queries strip's buckets for a server over a time period, at the width <see cref="SlicerBuckets"/> picks for the
-    /// window: a minute over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so its
-    /// query is not counted and a bucket that holds only restart rows is not drawn. A row with no stored interval is kept.
+    /// window. A restart row (a stored sample interval of 0) is left out, so a bucket holding only restart rows is not drawn. A row
+    /// with no stored interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetQueryStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -110,9 +110,9 @@ ORDER BY bucket";
         }
 
     /// <summary>
-    /// The statement behind <see cref="GetTopQueriesByCpuAsync"/>, split out so a test can run it beside the pre-#5381
-    /// statement it replaced. <paramref name="dbClause"/> is the <see cref="BuildDbInClause"/> predicate (or empty);
-    /// <paramref name="candidates"/> is the ranking cut TopFill asked for.
+    /// The statement behind <see cref="GetTopQueriesByCpuAsync"/>, separate so a test can run it beside the pre-#5381 statement.
+    /// <paramref name="dbClause"/> is the <see cref="BuildDbInClause"/> predicate (or empty). <paramref name="candidates"/> is the
+    /// ranking cut TopFill asked for.
     /// </summary>
     internal static string TopQueriesByCpuSql(string dbClause, int candidates) => @"
 WITH winners AS (
@@ -309,11 +309,10 @@ LEFT JOIN page p ON TRUE
 ORDER BY p.page_ord";
 
     /// <summary>
-    /// #6127: what an empty <see cref="GetTopQueriesByCpuAsync"/> left unsaid. The ranking keeps only groups whose summed
-    /// deltas are above zero, so a window of first sightings and unmoved repeats ranks nothing while the archive holds its
-    /// snapshots. Returns how many snapshots the window stored and the newest snapshot at or before the window's end that
-    /// carries a measured delta (null when none does), over the same database filter. Darling's twin is
-    /// <c>GetQueryStatsSnapshotProbeAsync</c>.
+    /// #6127: what an empty <see cref="GetTopQueriesByCpuAsync"/> left unsaid. The ranking keeps only groups whose summed deltas are
+    /// above zero, so a window of first sightings and unmoved repeats ranks nothing while the archive holds its snapshots. Returns
+    /// how many snapshots the window stored and the newest snapshot at or before the window's end with a measured delta (null when
+    /// none), over the same database filter. Darling's twin is <c>GetQueryStatsSnapshotProbeAsync</c>.
     /// </summary>
     public async Task<(long SnapshotsInWindow, DateTime? NewestMeasuredDeltaAt)> GetQueryStatsSnapshotProbeAsync(
         int serverId, int hoursBack, DateTime? asOfUtc = null, IReadOnlyList<string>? databaseNames = null)
@@ -346,13 +345,10 @@ SELECT
     }
 
     /// <summary>
-    /// The top-N query-stats groups by CPU over the window. <paramref name="minMaxDop"/> is the lifetime
-    /// <c>max_dop</c> floor a group must reach to be RANKED at all (#3541 A13): 0 for no parallelism filter
-    /// (the grids' read, byte-identical to before), 2 for the MCP tool's <c>parallel_only</c>, the caller's
-    /// <c>min_dop</c> otherwise. It is a HAVING predicate on the grouped population, before the CPU ordering
-    /// and the cap, so the page is the top-N of the filtered population — the tool used to filter the
-    /// returned top-N page in C#, and a box whose hottest plans were all serial answered an empty page while
-    /// the window held parallel plans. Darling's <c>TopQueriesSql</c> carries the same floor as its $6.
+    /// The top-N query-stats groups by CPU over the window. <paramref name="minMaxDop"/> is the lifetime <c>max_dop</c> floor a group
+    /// must reach to be ranked (#3541 A13): 0 for no parallelism filter, 2 for the MCP tool's <c>parallel_only</c>, else the caller's
+    /// <c>min_dop</c>. It is a HAVING predicate before the CPU ordering and the cap, so the page is the top-N of the filtered
+    /// population. Darling's <c>TopQueriesSql</c> carries the same floor as its $6.
     /// </summary>
     public async Task<List<QueryStatsRow>> GetTopQueriesByCpuAsync(int serverId, int hoursBack = 24, int top = 50, DateTime? fromDate = null, DateTime? toDate = null, ServerClock? serverClock = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int minMaxDop = 0, QueryTagReadScope? tags = null, IReadOnlyList<string>? excludeDatabaseNames = null)
     {
@@ -598,9 +594,9 @@ FULL OUTER JOIN baseline_period b
     /// <summary>
     /// #11325: the host object of one query_hash, as Darling's twin reads it (DarlingTrendReader.HostObjectSql): the same table, the
     /// interval-honest rows (a stored interval of 0 is a restart row, as <see cref="GetQueryStatsSlicerDataAsync"/> leaves it out), and
-    /// one database. A hash with no host object (ad-hoc rows keep host_object_name NULL) answers null. A hash seen under more than one
-    /// host object takes its newest host object in the window. The count of distinct hashes the host object holds is not read: no
-    /// index bounds it. Not wrapped in a try/catch, so an error in this read is an error and not an answer without the host_object keys.
+    /// one database. A hash with no host object (ad-hoc rows keep host_object_name NULL) answers null, and one seen under several host
+    /// objects takes the newest in the window. The count of distinct hashes the host object holds is not read: no index bounds it.
+    /// There is no try/catch, so an error in this read is an error and not an answer without the host_object keys.
     /// </summary>
     public async Task<string?> GetHostObjectAsync(
         int serverId, string databaseName, string queryHash, int hoursBack = 24, DateTime? asOfUtc = null)
@@ -895,11 +891,10 @@ ORDER BY collection_time";
         }
 
     /// <summary>
-    /// #5449: the rows the per-procedure history CHART plots: the history rows plus a zero row at each collector run that
-    /// stored nothing for this procedure between its first and last stored row (see <see cref="ProcedureHistoryIdleRuns"/>).
-    /// The collector keeps no row for a procedure that did no work in a cycle, where an older store kept one with deltas 0, so
-    /// without these the chart draws a line across the quiet minutes. Only SUCCESS runs count: a failed run says nothing about
-    /// the procedure. The grid keeps listing the stored rows.
+    /// #5449: the rows the per-procedure history chart plots: the history rows plus a zero row at each collector run that stored
+    /// nothing for this procedure between its first and last stored row (see <see cref="ProcedureHistoryIdleRuns"/>). The collector
+    /// keeps no row for a procedure that did no work in a cycle, so without these the chart draws a line across the quiet minutes.
+    /// Only SUCCESS runs count. The grid keeps listing the stored rows.
     /// </summary>
     public async Task<List<ProcedureStatsHistoryRow>> GetProcedureStatsHistoryChartRowsAsync(int serverId, IReadOnlyList<ProcedureStatsHistoryRow> history)
     {
@@ -1054,9 +1049,8 @@ OPTION(RECOMPILE);',
     }
 
     /// <summary>
-    /// Fetches a query plan on-demand by sql_handle + statement offsets.
-    /// Used for Blocked Process Reports, where query_hash is not present in the
-    /// XE event payload — only the sql_handle and offsets from executionStack frames.
+    /// Fetches a query plan on demand by sql_handle and statement offsets, for Blocked Process Reports, whose XE payload has no
+    /// query_hash, only the sql_handle and offsets from the executionStack frames.
     /// </summary>
     public static async Task<string?> FetchPlanBySqlHandleAsync(
         string connectionString,
@@ -1120,9 +1114,9 @@ OPTION(RECOMPILE);',
     }
 
     /// <summary>
-    /// Gets the Top Procedures strip's buckets for a server, at the width <see cref="SlicerBuckets"/> picks for the window: a minute
-    /// over a short window, an hour over a day. A restart row (a stored sample interval of 0) is left out, so a bucket that holds
-    /// only restart rows is not drawn. A row with no stored interval is kept.
+    /// Gets the Top Procedures strip's buckets for a server, at the width <see cref="SlicerBuckets"/> picks for the window. A restart
+    /// row (a stored sample interval of 0) is left out, so a bucket holding only restart rows is not drawn. A row with no stored
+    /// interval is kept.
     /// </summary>
     public async Task<List<TimeSliceBucket>> GetProcStatsSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
@@ -1486,55 +1480,34 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
     }
 
     /// <summary>
-    /// Gets query duration trend — elapsed ms per second per collection snapshot, the summed
-    /// <c>delta_elapsed_time</c> divided by the collection's interval.
-    /// <para><b>The interval is the one the store HAS (#3653 A11).</b> <c>query_stats</c> has carried
-    /// <c>sample_interval_seconds</c> since its first schema, stamped per row by the shared delta calculator
-    /// from the same two collection instants a LAG over <c>collection_time</c> re-derives — on a steady series
-    /// the two agree to the second, and they differ exactly where they must: a row the calculator could not
-    /// difference (first sighting, counter reset, a gap past the delta policy — in practice a restart) stores
-    /// <c>0</c> beside a <c>0</c> delta, and the LAG this read used to recompute divided that fabricated 0 by
-    /// the real elapsed seconds into a confident <c>0.00 ms/sec</c> at exactly the instant nothing was
-    /// knowable. Read the way <see cref="GetProcedureDurationTrendAsync"/> has read since v61: <c>MAX</c> over
-    /// the collection's rows (a plan the TOP (150) just readmitted stores 0 beside its siblings' real interval
-    /// and contributes 0 to the sums, so MAX is the measured interval and is 0 only when EVERY row was
-    /// unknowable), <c>NULLIF(…, 0)</c> so the restart collection is UNRATED, and the LAG only for a
-    /// pre-v61 collection (NULL) that never recorded one, so history renders exactly as it did.
-    /// <c>COALESCE(NULLIF(sample_interval_seconds, 0), LAG)</c> would be the wrong spelling — it falls back
-    /// to a fabricated interval on precisely the restart row. Darling's twin is the per-collection CTE
-    /// <c>DurationTrendRouting.BuildBucketedRawTrendSql</c> builds.</para>
-    /// <para><b>An unrated collection is a point with no rate, not a missing point (#3541 A12, #3540 A8).</b>
-    /// The first collection of a pre-v61 stretch has a NULL LAG, a restart collection a NULL interval; either
-    /// way the <c>CASE ... ELSE 0 END</c> this replaced published that unknowable as a measured 0.0, and every
-    /// trend chart and MCP duration series began with a fabricated quiet instant. Contract rule 5 — zero is a
-    /// measurement — so the CASE has no ELSE and the rate columns are NULL for that row (and for the
-    /// two-collections-in-one-second case, whose denominator is 0 and whose rate is equally undefined). The
-    /// row is KEPT rather than filtered: the collection happened, the MCP payload's <c>effective_start</c> is
-    /// truthfully its instant, and a window holding exactly one collection is "one collection, no rate yet"
-    /// rather than an empty series. <see cref="QueryTrendPoint"/> carries the nulls; the MCP tool publishes
-    /// them with the reason and the charts skip them (a chart has nowhere to draw "unknown"). The three
-    /// sibling trends in this file and <c>GetQueryStoreDurationTrendAsync</c> apply the same rule; Darling's
-    /// <c>DarlingTrendReader</c> raw reads and its Query Store rollup builder are the twins.</para>
-    /// <para>#4234: the Performance Trends chart is the only product caller, and it used to get one point per
-    /// collection — a 7-day chart on a 1-minute cadence was thousands of rows. Now gathered into buckets sized
-    /// by <see cref="TrendBuckets.AutoMinutes"/> against <see cref="TrendBudget.Chart"/>, the same shape
-    /// <c>ReadBucketedDurationTrendAsync</c> (<c>LocalDataService.TrendBuckets.cs</c>) already reads for the MCP
-    /// tools, through the shared <see cref="ReadDurationTrendChartAsync"/>. A bucket's rate is its RATED
-    /// collections' summed work over their summed seconds, never the mean of the per-collection rates, and a
-    /// bucket with no rated collection still gets a row with a NULL rate (no <c>HAVING</c>) — the same #3541
-    /// A12 contract above, now applied per bucket instead of per collection. Every point is stamped at its
-    /// bucket's start UNLESS every bucket the call returned held exactly one physical collection, in which case
-    /// each is stamped at that collection's own time — so a window narrow enough to need no merging renders
-    /// exactly as the unbucketed read did.</para>
+    /// Gets query duration trend: elapsed ms per second per collection snapshot, the summed <c>delta_elapsed_time</c> divided by the
+    /// collection's interval.
+    /// <para>The interval is the stored <c>sample_interval_seconds</c> (#3653 A11), not a LAG over <c>collection_time</c>: a row the
+    /// calculator could not difference (first sighting, counter reset, a gap past the delta policy) stores <c>0</c> beside a
+    /// <c>0</c> delta, and a recomputed LAG would turn that into a confident <c>0.00 ms/sec</c>. As in
+    /// <see cref="GetProcedureDurationTrendAsync"/>: <c>MAX</c> over the collection's rows (a plan the TOP (150) just readmitted
+    /// stores 0 beside its siblings' real interval), <c>NULLIF(…, 0)</c> so a restart collection is unrated, and LAG only for a
+    /// pre-v61 collection (NULL). <c>COALESCE(NULLIF(sample_interval_seconds, 0), LAG)</c> would fall back to a fabricated interval
+    /// on the restart row. Darling's twin is the per-collection CTE <c>DurationTrendRouting.BuildBucketedRawTrendSql</c> builds.</para>
+    /// <para>An unrated collection is a point with no rate, not a missing point (#3541 A12, #3540 A8): the CASE has no ELSE, so the
+    /// rate columns are NULL for it, also when two collections share one second (denominator 0). The row is kept because the
+    /// collection happened and a window with one collection is "no rate yet", not an empty series. The MCP tool publishes the nulls
+    /// with the reason and the charts skip them. The three sibling trends in this file, <c>GetQueryStoreDurationTrendAsync</c> and
+    /// Darling's <c>DarlingTrendReader</c> raw reads and Query Store rollup builder apply the same rule.</para>
+    /// <para>#4234: the Performance Trends chart is the only product caller. Points are bucketed by
+    /// <see cref="TrendBuckets.AutoMinutes"/> against <see cref="TrendBudget.Chart"/>, as <c>ReadBucketedDurationTrendAsync</c>
+    /// (<c>LocalDataService.TrendBuckets.cs</c>) does for the MCP tools, through <see cref="ReadDurationTrendChartAsync"/>. A bucket's
+    /// rate is its rated collections' summed work over their summed seconds, never the mean of per-collection rates, and a bucket with
+    /// no rated collection still gets a row with a NULL rate (no <c>HAVING</c>). Points are stamped at the bucket's start unless every
+    /// bucket held exactly one collection, then at that collection's own time.</para>
     /// </summary>
     public Task<List<QueryTrendPoint>> GetQueryDurationTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null) =>
         ReadDurationTrendChartAsync("v_query_stats", serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc);
 
     /// <summary>
-    /// The shared body of the two bucketed duration-trend chart reads (#4234): <see cref="GetQueryDurationTrendAsync"/>
-    /// and <see cref="GetProcedureDurationTrendAsync"/> differ only in which view they read, via
-    /// <paramref name="view"/> — one of the two constants those callers pass, never caller text — so the SQL
-    /// text (<see cref="DurationTrendChartSql"/>) and the row-buffering/stamping below are written once.
+    /// The shared body of the two bucketed duration-trend chart reads (#4234). <see cref="GetQueryDurationTrendAsync"/> and
+    /// <see cref="GetProcedureDurationTrendAsync"/> differ only in <paramref name="view"/>, one of the two constants those callers
+    /// pass, never caller text, so the SQL (<see cref="DurationTrendChartSql"/>) and the row stamping are written once.
     /// </summary>
     private async Task<List<QueryTrendPoint>> ReadDurationTrendChartAsync(
         string view, int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<string>? databaseNames, DateTime? asOfUtc)
@@ -1604,27 +1577,24 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         }
 
     /// <summary>
-    /// The narrowest ladder width (#4234) that keeps a single-series chart near <see cref="TrendBudget.Chart"/>'s
-    /// point budget over <paramref name="startTime"/>..<paramref name="endTime"/> — the desktop's own window, so
-    /// <c>seriesCount</c> is always 1, unlike an MCP call that may draw more than one line.
+    /// The narrowest ladder width (#4234) that keeps a single-series chart near <see cref="TrendBudget.Chart"/>'s point budget over
+    /// <paramref name="startTime"/>..<paramref name="endTime"/>. <c>seriesCount</c> is always 1, unlike an MCP call that may draw
+    /// more than one line.
     /// </summary>
     private static int AutoChartBucketMinutes(DateTime startTime, DateTime endTime) =>
         TrendBuckets.AutoMinutes(Math.Max(1, (int)Math.Ceiling((endTime - startTime).TotalMinutes)), 1, TrendBudget.Chart.AutoPoints);
 
     /// <summary>
-    /// The SQL shared by the two bucketed duration-trend chart reads (#4234), Darling viewer's
-    /// <c>ViewerDataService.QueryTrends.ReadBucketedDurationTrendAsync</c> in DuckDB's dialect: the per-collection
-    /// <c>raw</c> CTE unchanged since v61 (#3653 A11's three-state stored interval), a <c>rated</c> CTE zeroing out
-    /// an unrated collection's work/executions/seconds rather than its rate directly (so the bucket sums work and
-    /// seconds separately and divides once — summed rates, never averaged ones), then one row per bucket.
-    /// <c>bucket_start</c> is clamped to the window start (<c>GREATEST</c>) so an unaligned window's first,
-    /// partial bucket does not render before it. No <c>HAVING</c> on the rate: a bucket with no rated collection still gets a
-    /// row, its rate NULL — the per-collection contract above, applied per bucket. With a database filter the filter sits
-    /// INSIDE the aggregates (#5414 M1: a collection the chosen databases had no rows in still counts its seconds) and
-    /// whether the chosen databases had any row at all is one window-level <c>WHERE EXISTS</c> (the empty chart), never a per-bucket test, so a bucket they were quiet in reads 0 and is not missing (#5414 round 2). <paramref name="dbClause"/> is
-    /// <see cref="LocalDataService.BuildDbInClause"/>'s own <c>$4..</c> numbering, unchanged by bucketing; the
-    /// width is appended as its OWN trailing parameter at <paramref name="widthParamIndex"/> so that numbering
-    /// never shifts, mirroring the wait/perfmon trend reads' own width parameter.
+    /// The SQL shared by the two bucketed duration-trend chart reads (#4234), the Darling viewer's
+    /// <c>ViewerDataService.QueryTrends.ReadBucketedDurationTrendAsync</c> in DuckDB's dialect: the per-collection <c>raw</c> CTE
+    /// (#3653 A11's three-state stored interval), a <c>rated</c> CTE zeroing an unrated collection's work, executions and seconds
+    /// rather than its rate (so a bucket sums work and seconds separately and divides once), then one row per bucket.
+    /// <c>bucket_start</c> is clamped to the window start (<c>GREATEST</c>) so an unaligned first bucket does not render before it.
+    /// No <c>HAVING</c> on the rate: a bucket with no rated collection still gets a row with a NULL rate. A database filter sits
+    /// inside the aggregates (#5414 M1: a collection the chosen databases had no rows in still counts its seconds), and whether the
+    /// chosen databases had any row at all is one window-level <c>WHERE EXISTS</c>, so a bucket they were quiet in reads 0 and is not
+    /// missing (#5414). <paramref name="dbClause"/> keeps <see cref="LocalDataService.BuildDbInClause"/>'s <c>$4..</c> numbering, and
+    /// the width is the trailing parameter at <paramref name="widthParamIndex"/> so that numbering never shifts.
     /// </summary>
     internal static string DurationTrendChartSql(string relation, string dbClause, int widthParamIndex) => $@"
 WITH {(relation == "v_procedure_stats" ? ProcedureCollectionsSql(dbClause) : QueryCollectionsSql(relation, dbClause, includeElapsed: true))}

@@ -128,12 +128,10 @@ public partial class LocalDataService
             .ToList();
     }
 
-    /// <summary>Database-configuration changes over the tab window, newest first. Reads every sys.databases
-    /// snapshot up to the window end then UNPIVOTs the wide row per (database, setting) whose value moved via
-    /// the shared <see cref="ConfigChangeDiff"/>. #1319: the global database filter is pushed into SQL.
-    /// #7416 item 2: the rows are settings only. <c>log_reuse_wait_desc</c> is the engine's live reason the log cannot truncate, not
-    /// a setting an operator changed, so the grid leaves it out (Change Watch and the analysis engine already do). The MCP tool passes
-    /// <paramref name="includeStatusColumns"/> to report those rows apart, so the history is not lost.</summary>
+    /// <summary>Database-configuration changes over the tab window, newest first. Reads every sys.databases snapshot up to the window end
+    /// and UNPIVOTs each (database, setting) whose value moved via <see cref="ConfigChangeDiff"/>. #1319: the global database filter is pushed into SQL.
+    /// #7416 item 2: settings only, because <c>log_reuse_wait_desc</c> is a live status, not an operator change. The MCP tool passes
+    /// <paramref name="includeStatusColumns"/> to report those rows apart.</summary>
     public async Task<List<DatabaseConfigChangeRow>> GetDatabaseConfigChangesAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null,
         bool includeStatusColumns = false)
@@ -165,12 +163,10 @@ public partial class LocalDataService
 
     /// <summary>
     /// #4966: the coverage probe of a config-change tool (<see cref="QueryWindowRelation.ServerConfig"/>,
-    /// <see cref="QueryWindowRelation.DatabaseConfig"/>, <see cref="QueryWindowRelation.TraceFlags"/>). The config reads keep the
-    /// snapshot BEFORE the window as the diff baseline, and the collectors capture on connect, so a server that has stayed
-    /// connected holds its last snapshot days before the window and none inside it: <see cref="GetQueryWindowFloorAsync"/>
-    /// answers null there (nothing in the window), which an empty answer would read as "the store holds no collection of this
-    /// in the window". A snapshot at or before the window's start does cover the window, so this answers the start then and
-    /// otherwise what <see cref="GetQueryWindowFloorAsync"/> answers.
+    /// <see cref="QueryWindowRelation.DatabaseConfig"/>, <see cref="QueryWindowRelation.TraceFlags"/>). The config reads keep the snapshot
+    /// BEFORE the window as the diff baseline and collectors capture on connect, so a long-connected server holds none inside the window and
+    /// <see cref="GetQueryWindowFloorAsync"/> answers null, which would read as "nothing collected". A snapshot at or before the window
+    /// start covers it, so this answers the start then and otherwise what <see cref="GetQueryWindowFloorAsync"/> answers.
     /// </summary>
     internal async Task<DateTime?> GetConfigSnapshotCoverageFloorAsync(QueryWindowRelation relation, int serverId, DateTime startUtc, DateTime endUtc)
     {

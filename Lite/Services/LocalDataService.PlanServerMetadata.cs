@@ -17,14 +17,11 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The <see cref="GetServerMetadataForPlanAnalysisAsync"/> read: the newest <c>v_server_properties</c>
-    /// row for hardware/edition, LEFT JOINed to the latest MAXDOP / cost-threshold / max-memory values from
-    /// <c>v_server_config</c> — the same latest-value-per-name pattern
-    /// <see cref="GetLatestServerConfigAsync"/> reads, narrowed to the three settings plan-analysis rule 38
-    /// (#4530) and the Server Context card (#4597) need — LEFT JOINed to the newest <c>v_database_config</c>
-    /// row for <paramref name="databaseName"/> when one is given. Anchored on <c>server_id</c> alone: "the
-    /// server's current metadata" has no time window, matching every other latest-snapshot config read in
-    /// this store.
+    /// The <see cref="GetServerMetadataForPlanAnalysisAsync"/> read: the newest <c>v_server_properties</c> row for hardware and
+    /// edition, LEFT JOINed to the latest MAXDOP, cost-threshold and max-memory values from <c>v_server_config</c> (the pattern of
+    /// <see cref="GetLatestServerConfigAsync"/>, narrowed to what plan-analysis rule 38 (#4530) and the Server Context card (#4597)
+    /// need), and to the newest <c>v_database_config</c> row for <paramref name="databaseName"/> when given. Anchored on
+    /// <c>server_id</c> alone, since current metadata has no time window.
     /// </summary>
     public const string PlanServerMetadataSql = @"
 SELECT p.edition, p.product_version, p.product_level, p.cpu_count, p.physical_memory_mb,
@@ -103,12 +100,11 @@ ORDER BY p.collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// The server's edition/MAXDOP/cost threshold/max memory for plan analysis (#4530/#4597), plus the
-    /// database's name and compatibility level when <paramref name="databaseName"/> is given and the store
-    /// has a <c>v_database_config</c> row for it, or <c>null</c> when the store has no
-    /// <c>v_server_properties</c> row for this server, or the read fails. Mirrors
-    /// <c>DarlingServerMetadataReader.ReadAsync</c>: a failure is non-fatal, because a missing value
-    /// degrades rule 38 to its Info branch rather than failing the whole analysis.
+    /// The server's edition, MAXDOP, cost threshold and max memory for plan analysis (#4530, #4597), plus the database's name and
+    /// compatibility level when <paramref name="databaseName"/> is given and the store has a <c>v_database_config</c> row. Returns
+    /// <c>null</c> when the store has no <c>v_server_properties</c> row or the read fails. Mirrors
+    /// <c>DarlingServerMetadataReader.ReadAsync</c>: a failure is non-fatal because a missing value degrades rule 38 to its Info
+    /// branch.
     /// </summary>
     public async Task<ServerMetadata?> GetServerMetadataForPlanAnalysisAsync(int serverId, string? databaseName = null, CancellationToken cancellationToken = default)
     {

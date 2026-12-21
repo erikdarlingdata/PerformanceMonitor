@@ -19,16 +19,11 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Inventory facts: edition, product version/level, storage, HADR/cluster flags, host OS, and AG
-    /// replica role. Every value comes from SERVERPROPERTY scalars or OBJECT_ID-guarded dynamic SQL
-    /// that needs NO special permission, so this succeeds for any connected login — even an Azure SQL
-    /// DB login lacking VIEW DATABASE STATE. The five hardware columns (reader indices 4, 5, 6, 8, 9)
-    /// are typed-NULL placeholders here, filled by a separate <see cref="HardwareQueryText"/> read;
-    /// keeping them preserves the reader column order. sys.dm_os_sys_info is deliberately NOT
-    /// referenced so a permission gap can never sink the whole inventory row (#1535).
-    /// Columns: 0 edition, 1 product_version, 2 product_level, 3 product_update_level, 4 cpu_count,
-    /// 5 physical_memory_mb, 6 sqlserver_start_time, 7 storage_gb, 8 socket_count, 9 cores_per_socket,
-    /// 10 engine_edition, 11 is_hadr_enabled, 12 is_clustered, 13 host_os, 14 ag_replica_role.
+    /// Inventory facts: edition, product version/level, storage, HADR/cluster flags, host OS and AG replica role. Every value comes from
+    /// SERVERPROPERTY scalars or OBJECT_ID-guarded dynamic SQL that needs NO special permission, so this succeeds for any connected login, even an
+    /// Azure SQL DB login lacking VIEW DATABASE STATE. The five hardware columns (reader indices 4, 5, 6, 8, 9) are typed-NULL placeholders filled
+    /// by a separate <see cref="HardwareQueryText"/> read, which keeps the reader column order. sys.dm_os_sys_info is NOT referenced so a
+    /// permission gap cannot sink the whole inventory row (#1535).
     /// </summary>
     internal const string InventoryQueryText = @"
 DECLARE
@@ -105,12 +100,10 @@ SELECT
     @ag_role;";
 
     /// <summary>
-    /// Hardware facts from sys.dm_os_sys_info: CPU count, physical memory (MB), start time, and
-    /// socket/core topology. That DMV needs VIEW SERVER STATE (VIEW DATABASE STATE on Azure SQL DB),
-    /// so it runs in its OWN best-effort read — a permission gap loses only these fields, never the
-    /// inventory row above (#1535). Columns: 0 cpu_count, 1 physical_memory_mb, 2 sqlserver_start_time,
-    /// 3 socket_count, 4 cores_per_socket, 5 uptime_seconds: two tick counts of the same DMV row, so no wall clock (the client's or the
-    /// server's, which a daylight saving change shifts by an hour) enters the uptime (#7176).
+    /// Hardware facts from sys.dm_os_sys_info: CPU count, physical memory, start time, socket/core topology and uptime. That DMV needs VIEW SERVER
+    /// STATE (VIEW DATABASE STATE on Azure SQL DB), so it runs in its OWN best-effort read and a permission gap loses only these fields, never
+    /// the inventory row (#1535). The uptime is two tick counts of the same DMV row, so no wall clock (which a daylight saving change shifts by
+    /// an hour) enters it (#7176).
     /// </summary>
     /// <summary>The UTC start instant for an uptime the server counted in ticks. Plain subtraction from a UTC instant: no zone, so a start
     /// before a daylight saving change is exactly as far back as the tick count says (#7176).</summary>
@@ -120,11 +113,9 @@ SELECT
         "SELECT cpu_count, CONVERT(bigint, ROUND(physical_memory_kb / 1024.0, 0)), sqlserver_start_time, socket_count, cores_per_socket, (ms_ticks - sqlserver_start_time_ms_ticks) / 1000 FROM sys.dm_os_sys_info;";
 
     /// <summary>
-    /// Queries a SQL Server directly for its properties. Inventory facts (edition, version, storage)
-    /// come from a permission-free query; hardware facts (CPU/memory/sockets) come from a separate
-    /// best-effort read of sys.dm_os_sys_info, so a login without VIEW DATABASE STATE still gets the
-    /// inventory row with <see cref="ServerPropertyRow.HardwareUnavailableReason"/> set.
-    /// Works from any database context — no PerformanceMonitor DB required.
+    /// Queries a SQL Server directly for its properties. Inventory facts come from a permission-free query and hardware facts from a separate
+    /// best-effort read of sys.dm_os_sys_info, so a login without VIEW DATABASE STATE still gets the inventory row with
+    /// <see cref="ServerPropertyRow.HardwareUnavailableReason"/> set. Works from any database context.
     /// </summary>
     public static async Task<ServerPropertyRow> GetServerPropertiesLiveAsync(string connectionString)
     {
@@ -200,10 +191,10 @@ SELECT
         "Hardware inventory (CPU, memory, sockets) unavailable - the monitoring login likely lacks VIEW DATABASE STATE on this database.";
 
     /// <summary>
-    /// The relation a newest-row lookup reads for the servers in <paramref name="serverIds"/> (#7014): the hot <paramref name="table"/>, plus the
-    /// archive view <paramref name="view"/> restricted to the servers that have no row in the hot table (collection stopped and archival moved
-    /// every row out), so such a server still shows its last values. With no such server the archive is not read at all. The ids are ints from
-    /// this process, never text. <paramref name="columns"/> is a literal column list from this file.
+    /// The relation a newest-row lookup reads for <paramref name="serverIds"/> (#7014): the hot <paramref name="table"/>, plus the archive view
+    /// <paramref name="view"/> restricted to servers with no hot row (collection stopped and archival moved every row out), so such a server
+    /// still shows its last values. With no such server the archive is not read. The ids are ints from this process, never text.
+    /// <paramref name="columns"/> is a literal column list from this file.
     /// </summary>
     private static async Task<string> HotFirstRelationAsync(LockedConnection connection, List<int> serverIds, string table, string view, string columns)
     {
@@ -229,24 +220,17 @@ SELECT
         decimal? AvgCpuPct, decimal? StorageTotalGb, int? IdleDbCount, string? ProvisioningStatus, int? HealthScore = null);
 
     /// <summary>
-    /// Collected metrics (CPU, storage, idle DBs, provisioning status) for EVERY server in the local DuckDB, in
-    /// ONE round trip (#4227 Lite parity with Darling's fleet merge — see #4227's Darling PR for the production
-    /// measurement this generalized from). A server with a collected <c>server_properties</c> row but no rows in
-    /// any of the five source tables yet still gets an entry, all fields null — matching the OLD per-server
-    /// statement's anchor row, which always returned exactly one all-NULL row rather than no row at all.
+    /// Collected metrics (CPU, storage, idle DBs, provisioning status) for EVERY server in the local DuckDB in ONE round trip (#4227, parity
+    /// with Darling's fleet merge). A server with a collected <c>server_properties</c> row but no rows in any of the five source tables still
+    /// gets an entry with all fields null, as the per-server statement's anchor row did.
     ///
-    /// <para><b>The set of servers is the ones with a collected <c>server_properties</c> row</b>, not the
-    /// <c>servers</c> table: nothing in this SKU ever inserts into <c>servers</c>, so driving from it returned
-    /// an empty dictionary for every store and the Server Inventory never got its collected overlay. Every
-    /// collector cycle writes a <c>server_properties</c> row, so a server that has collected anything is in
-    /// this set. The set also holds a server removed from the monitor list until retention purges its rows;
-    /// the caller looks servers up by id from its own list, so those entries are never read.</para>
+    /// <para>The set of servers is the ones with a collected <c>server_properties</c> row, not the <c>servers</c> table: nothing in this SKU
+    /// inserts into <c>servers</c>, so driving from it returns an empty dictionary and the Server Inventory never gets its collected overlay.
+    /// The set also holds a server removed from the monitor list until retention purges its rows. The caller looks servers up by id from its
+    /// own list, so those entries are never read.</para>
     ///
-    /// <para>Measured on a seeded DuckDB (50 servers): the old N-call loop (one <see cref="OpenConnectionAsync"/>
-    /// and one read-lock acquisition per server, run in the pool-wide parallel fan-out <c>LoadServerInventoryAsync</c>
-    /// already uses) averaged ~100-185ms wall-clock at 50 servers; this one statement averaged ~85-99ms —
-    /// roughly half, and the gap widens with server count since the old shape's cost is one query plan and one
-    /// read-lock acquisition PER server while this one pays that cost once for the whole fleet.</para>
+    /// <para>One statement instead of one read per server: each per-server read pays its own connection open and read-lock acquisition, a cost
+    /// this pays once for the whole fleet.</para>
     /// </summary>
     public async Task<Dictionary<int, ServerMetricsRow>> GetServerMetricsAsync()
     {
@@ -466,12 +450,11 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
     }
 
     /// <summary>
-    /// The Server Inventory health score for one fleet-read row: the SAME score the Utilization tab shows for that server, from the same
-    /// inputs over the same window (<see cref="FinOpsHealthCalculator.Score"/>): the 24-hour p95 CPU, the newest memory row's buffer pool over
-    /// its physical memory, and the free share of the newest database-size snapshot. This used to be built from the 24-hour AVERAGE CPU and a
-    /// fixed memory and storage term, so every server of similar CPU read the same number beside a Utilization score that differed.
-    /// Null (the cell says Not collected) when the window holds no CPU sample or the server has no memory row (no Utilization card either). Ordinals: 1 avg CPU,
-    /// 5 p95 CPU, 14 physical memory, 15 buffer pool, 16 memory row time, 17 allocated MB, 18 free MB.
+    /// The Server Inventory health score for one fleet-read row: the SAME score the Utilization tab shows for that server, from the same inputs
+    /// over the same window (<see cref="FinOpsHealthCalculator.Score"/>): the 24-hour p95 CPU, the newest memory row's buffer pool over its
+    /// physical memory, and the free share of the newest database-size snapshot. Null (the cell says Not collected) when the window holds no
+    /// CPU sample or the server has no memory row (no Utilization card either). Ordinals: 1 avg CPU, 5 p95 CPU, 14 physical memory,
+    /// 15 buffer pool, 16 memory row time, 17 allocated MB, 18 free MB.
     /// </summary>
     internal static int? FleetHealthScoreFor(System.Data.Common.DbDataReader reader)
     {
@@ -488,16 +471,14 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
     }
 
     /// <summary>
-    /// The provisioning verdict for one fleet-read row, or null when the server has no CPU sample in the
-    /// 24-hour window (its average CPU is NULL).
+    /// The provisioning verdict for one fleet-read row, or null when the server has no CPU sample in the 24-hour window (its average CPU is NULL).
     ///
-    /// <para>Null, not a verdict from zeros: with nothing to average, <c>Evaluate</c> reads 0% CPU and calls
-    /// the server OVER_PROVISIONED — a server that has sent no CPU sample is told to shrink. The Server
-    /// Inventory grid shows a null status as Not collected. A server WITH CPU samples gets the same verdict as
-    /// before, except that a logical server's master gets the N/A verdict. Ordinals match the fleet SELECT: 1 avg CPU,
-    /// 4 max CPU, 5 p95 CPU, 6 max workers, 7 current workers, 8 grant waiters, 9 grant timeouts, 10 forced grants,
-    /// 11 grant utilization, 12 engine edition, 13 edition, 15 buffer pool, 19 CPU sample count, 20 total server memory, 21 the AG replica role (a secondary gets NOT_JUDGED_SECONDARY, #7705). Under
-    /// <see cref="ProvisioningVerdict.MinSamples"/> samples the verdict is NOT_ENOUGH_DATA; high stolen memory is UNDER_PROVISIONED (#6139).</para>
+    /// <para>Null, not a verdict from zeros: with nothing to average, <c>Evaluate</c> reads 0% CPU and calls the server OVER_PROVISIONED,
+    /// telling a server that sent no CPU sample to shrink. The Server Inventory grid shows a null status as Not collected. A logical server's
+    /// master gets the N/A verdict, a secondary gets NOT_JUDGED_SECONDARY (#7705), under <see cref="ProvisioningVerdict.MinSamples"/> samples the
+    /// verdict is NOT_ENOUGH_DATA, and high stolen memory is UNDER_PROVISIONED (#6139). Ordinals match the fleet SELECT: 1 avg CPU, 4 max CPU,
+    /// 5 p95 CPU, 6 max workers, 7 current workers, 8 grant waiters, 9 grant timeouts, 10 forced grants, 11 grant utilization, 12 engine edition,
+    /// 13 edition, 15 buffer pool, 19 CPU sample count, 20 total server memory, 21 the AG replica role.</para>
     /// </summary>
     internal static string? FleetProvisioningStatusFor(System.Data.Common.DbDataReader reader)
     {
