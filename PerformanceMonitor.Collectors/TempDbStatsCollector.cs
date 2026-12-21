@@ -16,26 +16,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// TempDB space usage from tempdb.sys.dm_db_file_space_usage plus the top tempdb-consuming
-/// session (two result sets → one row). Extracted verbatim from Lite's
-/// RemoteCollectorService.TempDb.cs. Always yields exactly one row — zeros when the result
-/// sets are empty — matching the original collector's behavior. Applies to every SQL Server
-/// target, Azure SQL Database included; see <see cref="AppliesTo"/> for the measurement that
-/// removed the gate that used to exclude it.
-///
-/// <para><b>The third thing it captures, and why the DMV alone was not enough (#2515).</b>
-/// <c>dm_db_file_space_usage</c> describes the tempdb data files AS CURRENTLY ALLOCATED, so
-/// <c>total_reserved</c> ÷ (<c>total_reserved</c> + <c>unallocated</c>) is distance to the next
-/// AUTOGROW, not distance to the point where tempdb can grow no further. That reads the same on a
-/// pre-sized on-prem box only because such a tempdb has already reached its ceiling. Where the ceiling
-/// is a real value it is discoverable — <c>SUM(max_size)</c> over tempdb's ROWS files — so
-/// <c>max_size_mb</c> ships beside the allocation and the consumers divide by the ceiling instead.</para>
-///
-/// <para>Run verbatim against SQL Server 2022 (8 tempdb data files, 1 log file): unlimited files report
-/// <c>-1</c>; capping the eight data files at 100 MB and the LOG at 2,048 MB reports <b>800.00</b>, so the
-/// log's cap really is excluded rather than merely intended to be; returning one data file to UNLIMITED
-/// takes the whole answer back to <c>-1</c>, which is the correct reading — tempdb as a whole can then grow
-/// without limit.</para>
+/// TempDB space usage from tempdb.sys.dm_db_file_space_usage plus the top tempdb-consuming session
+/// (two result sets, one row, zeros when both are empty). Extracted verbatim from Lite's RemoteCollectorService.TempDb.cs.
+/// Applies to every SQL Server target, Azure SQL Database included (see <see cref="AppliesTo"/>).
+/// <c>dm_db_file_space_usage</c> describes the files as currently allocated, so the used ratio is distance to the
+/// next autogrow. <c>max_size_mb</c> (<c>SUM(max_size)</c> over ROWS files, -1 when any is unlimited) ships beside it
+/// so consumers divide by the ceiling (#2515).
 /// </summary>
 public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCollector.Row>
 {
@@ -80,61 +66,10 @@ public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCo
     public override string? WatermarkColumn => null;
 
     /// <summary>
-    /// Applies to every SQL Server target, Azure SQL Database included.
-    ///
-    /// <para><b>The gate that used to be here, and why it is gone (#2512).</b> <c>!target.IsAzureSqlDb</c>
-    /// excluded the whole Azure SQL Database tier, both General Purpose and Hyperscale, on the premise that
-    /// the first result set's THREE-part <c>tempdb.sys.dm_db_file_space_usage</c> reference could not be
-    /// served there — that the collector "could only ever fail" on the platform. That premise was
-    /// checkable and it is false.</para>
-    ///
-    /// <para><b>What was measured</b> (2026-08-22, this collector's SQL verbatim, both result sets, over an
-    /// Entra token). It binds and returns real data on both tiers. <c>GP_S_Gen5_2</c> (EngineEdition 5,
-    /// 12.0.2000.8): user 5.44 MB, internal 1.81 MB, version store 0.00 MB, unallocated 54.19 MB, and one
-    /// session over threshold. <c>HS_S_Gen5_2</c>: user 1.88 MB, unallocated 60.69 MB.
-    /// <c>SELECT COUNT(*) FROM tempdb.sys.dm_db_file_space_usage</c> returns 4 on both. No Azure-specific
-    /// query variant is needed, and the second result set (<c>sys.dm_db_session_space_usage</c>, two-part
-    /// and in-database) works too — so the one row this collector promises is a WHOLE row on Azure SQL
-    /// Database, which is the objection the old comment raised against recovering half of it.</para>
-    ///
-    /// <para><b>And the figures describe something, rather than merely returning.</b> That was the open
-    /// question, so it was moved rather than reasoned about: allocating ~57 MB into a <c>#temp</c> table on
-    /// <c>GP_S_Gen5_2</c> moved <c>user_mb</c> 1.88 → 59.75 and <c>unallocated_mb</c> 60.69 → 2.69,
-    /// while <c>sys.dm_db_session_space_usage</c> attributed 59.25 MB to the session that did it. The
-    /// counters track actual allocation to within the reserved-versus-allocated difference you would expect,
-    /// and the session view attributes it to the right session. Not a constant, not a stub, and not another
-    /// database's tempdb.</para>
-    ///
-    /// <para><b>Why this is worth MORE here than on a box.</b> The tempdb ceiling on Azure SQL Database is
-    /// governed by the SERVICE TIER: you cannot add files and you cannot grow past the tier's cap. On a box
-    /// "tempdb is filling" means "go look at the disk". Here it means "you are approaching a hard limit you
-    /// cannot raise without changing service objective" — more actionable and more urgent, and
-    /// completely invisible for as long as this was gated off.</para>
-    ///
-    /// <para><b>What <c>unallocated_mb</c> is, precisely — do not overstate it.</b> It is free space in
-    /// the tempdb files AS CURRENTLY ALLOCATED. Azure SQL Database creates those files small (4 files,
-    /// ~62 MB total on both 2-vCore tiers measured) and autogrows them toward the tier cap, so on this
-    /// platform <c>total_reserved / (total_reserved + unallocated)</c> measures distance to the next
-    /// autogrow, not distance to the tier ceiling. One ordinary temp table moves it a long way: the
-    /// measurement above took that ratio from 3% to 96% with a single <c>#temp</c> — against the ALLOCATION.
-    /// #2515 settled that by changing the denominator rather than adding a size floor: the ceiling is
-    /// discoverable, so <c>max_size_mb</c> is collected beside the allocation and the consumers divide by
-    /// it. The same <c>#temp</c> reads 0.09% against the 65,536 MB ROWS ceiling, which is the number worth
-    /// alerting on. So the ratio DOES carry the <c>tempdb Space</c> alert on this tier now, and the absolute
-    /// MB and the trend are corroboration rather than the only signal.</para>
-    ///
-    /// <para><b>Permissions, which is what the #2150 field report was actually about.</b> Error 262,
-    /// "VIEW DATABASE PERFORMANCE STATE permission denied in database 'tempdb'", is a real outcome for a
-    /// login that lacks the grant — tempdb permissions are not persistable on Azure SQL Database, and in
-    /// an elastic pool the database is not the permission boundary. But that is a property of the LOGIN, not
-    /// of the tier, so it cannot be decided by a gate: it would have to deny every properly-permissioned
-    /// Azure SQL Database target to spare the one that is not. #2512 classifies 262 as PERMISSIONS in both
-    /// SKUs instead, so a login that genuinely cannot read this degrades to a non-fatal skip carrying an
-    /// explanatory message, rather than the 11x-consecutive ERROR that motivated the gate.</para>
-    ///
-    /// <para><b>Managed Instance is unchanged</b> — it was never gated, it has a real tempdb and full
-    /// DMV access, and <c>CollectorGateSurfacePinTests</c> asserts it explicitly so this cannot be
-    /// re-narrowed by accident later.</para>
+    /// Applies to every SQL Server target. Azure SQL Database serves the three-part
+    /// <c>tempdb.sys.dm_db_file_space_usage</c> reference on General Purpose and Hyperscale (#2512), and its figures track
+    /// real allocation. A login without VIEW DATABASE PERFORMANCE STATE (error 262) is classified PERMISSIONS, so it
+    /// skips without an ERROR. <c>CollectorGateSurfacePinTests</c> pins that Managed Instance applies.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

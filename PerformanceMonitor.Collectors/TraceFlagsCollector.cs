@@ -15,9 +15,7 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Active trace flags via DBCC TRACESTATUS(-1) staged through a #temp table (on-load only).
-/// Extracted verbatim from Lite's RemoteCollectorService.ServerConfig.cs. The caller wraps the
-/// run in a permission-tolerant catch (DBCC may be denied) — that policy stays host-side so a
-/// permissions failure degrades to zero rows with a warning, exactly as before.
+/// Extracted verbatim from Lite's RemoteCollectorService.ServerConfig.cs.
 /// </summary>
 public sealed class TraceFlagsCollector : CollectorDefinitionBase<TraceFlagsCollector.Row>
 {
@@ -70,12 +68,8 @@ OPTION(RECOMPILE);";
     public override string PrefixTimeColumnName => "capture_time";
 
     /// <summary>
-    /// NOT Azure SQL Database (edition 5): <c>DBCC TRACESTATUS</c> is not supported there. Azure SQL
-    /// Managed Instance (edition 8) and on-prem both support it, so they collect. Gated here in the shared
-    /// AppliesTo so Lite and Darling skip identically — before this the gate lived only in Lite's
-    /// IsCollectorSupported, and Darling relied on a tolerant wrapper swallowing the error to
-    /// a 0-row SUCCESS (this makes the skip explicit, matching Lite's SKIPPED record; #5633 item 19 removed both wrappers, so a failed
-    /// read is a PERMISSIONS or ERROR run in both products, never a SUCCESS with 0 rows).
+    /// NOT Azure SQL Database (edition 5): <c>DBCC TRACESTATUS</c> is not supported there. Managed Instance and on-prem
+    /// collect. A failed read is a PERMISSIONS or ERROR run in both products, never a SUCCESS with 0 rows (#5633).
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzureSqlDb;
 
