@@ -413,7 +413,7 @@ public sealed class StoreToastAndCheckpointerTests
     }
 
     /// <summary>
-    /// The issue's own interval (DARLING01, 2026-09-22): two shutdown checkpoints (the service stop and the #3908
+    /// The issue's own interval (#3955): two shutdown checkpoints (the service stop and the #3908
     /// update's private-port stop) and nothing WAL forced. Across the restart the reading is Restarted: no delta at
     /// all, because the shutdown checkpoint is in all three counters, so it is not pressure however slow its sync
     /// was. The raw counters, the span's two stamps and the postmaster start still ride along. The same counters on
@@ -1133,7 +1133,7 @@ public sealed class StoreToastAndCheckpointerTests
 
     /// <summary>
     /// #3955, the issue's headline: every service restart that stops the store puts a shutdown checkpoint in
-    /// <c>num_requested</c>, and the alert fired "2 WAL-forced checkpoint(s) in the last 7.1 min" on DARLING01 for an
+    /// <c>num_requested</c>, and the alert fired on WAL-forced checkpoints for an
     /// interval with no WAL-triggered checkpoint in it. Across a restart neither arm is judged, so the same counters
     /// no longer fire; the SAME counters on one postmaster still do, exactly as before.
     /// </summary>

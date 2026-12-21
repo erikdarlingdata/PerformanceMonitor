@@ -16,9 +16,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #1743 phase 1: the robust-statistics upgrade, pinned to the MEASUREMENTS that justified it.
-/// Two real datasets carry the calibration: DARLING01's live store after weeks of HammerDB bursts
-/// (the self-poisoned-baseline pathology — mean 17x the median, stddev 11,994 against a MAD of 11,
-/// where the engine was fully blind to a 26x workload surge), and the production fleet's apex
+/// Two real datasets carry the calibration: a development store after weeks of HammerDB bursts
+/// (the self-poisoned-baseline pathology, where the engine was fully blind to a large workload surge), and the production fleet's apex
 /// replica (the realistic form — a busy tenant's OWN history inflating its stddev enough to mask a
 /// genuine sustained 2-3x evening surge at every classical threshold). The numbers in these tests
 /// are those measurements verbatim, not invented fixtures — if a refactor moves any of these
@@ -26,7 +25,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class RobustBaselineTests
 {
-    /* ── the DARLING01 calibration set (issue #1743 comment, measured 2026-07-31) ── */
+    /* ── the self-poisoned-baseline calibration set (issue #1743 comment, measured 2026-07-31) ── */
 
     private static BaselineBucket Darling01BatchBaseline() => new()
     {

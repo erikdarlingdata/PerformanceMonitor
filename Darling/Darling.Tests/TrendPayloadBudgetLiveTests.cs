@@ -27,9 +27,8 @@ namespace Darling.Tests;
 /// payload-size census <see cref="TrendBuckets"/>' caps are pinned against.
 ///
 /// <para>The defect was size by construction: each read returned every collection, so an answer was the window
-/// times the collection cadence times the series. On DARLING01 a default (24-hour) <c>get_file_io_trend</c> was
-/// 12,500 points and 1.4 MB, a week 9.8 MB; <c>get_lock_wait_trend</c> 349 KB and 2 MB; the PostgreSQL pair 448 KB
-/// and 294 KB at a day. On this fixture the old reads would have answered the same way — a day of twelve files is
+/// times the collection cadence times the series. On a development store a default (24-hour) <c>get_file_io_trend</c> ran to
+/// megabytes (#3897 holds the measurements). On this fixture the old reads would have answered the same way — a day of twelve files is
 /// 14,400 rows — and every assertion below would fail on them.</para>
 ///
 /// <para>Two properties, over every window a caller is likely to pass: an answer left to size itself stays near the
@@ -44,7 +43,7 @@ public sealed class TrendPayloadBudgetLiveTests
     private const string ServerName = "trend-payload-budget";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
 
-    /// <summary>What any default answer may weigh: the heaviest measured on DARLING01 after the change was 63 KB.</summary>
+    /// <summary>What any default answer may weigh: the heaviest answer after the change stayed well under it (see the issue).</summary>
     private const int DefaultCeilingBytes = 80 * 1024;
 
     /// <summary>#8568: what a default answer of the four wide-point reads may weigh, the shared response budget

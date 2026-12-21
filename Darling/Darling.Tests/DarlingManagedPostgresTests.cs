@@ -136,7 +136,7 @@ public sealed class DarlingManagedPostgresTests
     /// <summary>
     /// SCALE-READINESS memory tuning (mirrors the worker sizing): the v3 block derives shared_buffers /
     /// effective_cache_size / maintenance_work_mem / work_mem from the host's physical RAM, injected here so
-    /// the derivation is deterministic and unit-testable. 8 GB is the current DARLING01 box — it pins
+    /// the derivation is deterministic and unit-testable. 8 GB is a small co-located box — it pins
     /// work_mem at its 16 MB floor, shared_buffers at the 1 GB co-located cap, and maintenance_work_mem at
     /// the #1777 compression floor (5% of 8 GB = 409 MB is well under it, and 25% = 2 GB does not bite).
     /// </summary>

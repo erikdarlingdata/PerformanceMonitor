@@ -1191,9 +1191,9 @@ public sealed class DarlingMcpBlockingTools
 
             /*
                 #3897: the FAMILY as the series, the members as a legend. Until #3897 this published a row per
-                (collection, LCK type) — every type the server had ever waited on, at every collection, 96% of
-                them zero on DARLING01 — so the payload grew with the number of lock types and the window, and a
-                week was 2 MB. The per-type split over time is what get_wait_trend serves for one named type;
+                (collection, LCK type) — every type the server had ever waited on, at every collection, mostly
+                zero — so the payload grew with the number of lock types and the window, and a
+                week was megabytes. The per-type split over time is what get_wait_trend serves for one named type;
                 what this read owes is the family's shape and WHICH types made it, and the legend lists every
                 type that waited in the window, so no member is dropped to fit a top-N.
             */

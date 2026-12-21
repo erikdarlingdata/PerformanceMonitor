@@ -115,7 +115,7 @@ public sealed class MonitoringGrantScriptTests
     public void WhenTheServiceIsNotOnThisMachine_WindowsAuthNamesAPlaceholder_NotTheCallersMachineAccount(string host)
     {
         /* The Viewer on a workstation: the service's registry key is absent, so its account is unknown. The old script named the
-           workstation's own account (CORP\DARLING01$) or the virtual account as fact. */
+           workstation's own account (DOMAIN\MACHINE$) or the virtual account as fact. */
         var principal = MonitoringGrantScript.ChoosePrincipal(new GrantPrincipalInputs("integrated", null, host, null, "DARLING01", "CORP", ServiceNotOnThisMachine: true));
 
         Assert.Equal(MonitoringGrantScript.PlaceholderServiceAccount, principal.Name);

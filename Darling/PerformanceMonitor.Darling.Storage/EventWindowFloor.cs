@@ -16,9 +16,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><b>Why a second predicate at all.</b> <c>blocked_process_reports</c>, <c>dmv_blocking_snapshots</c>
 /// and <c>deadlocks</c> are hypertables partitioned on <c>collection_time</c>, and a count bounded only on
 /// <c>event_time</c> / <c>deadlock_time</c> gives TimescaleDB nothing to exclude a chunk on: it plans and opens
-/// every retained chunk to count the last hour. Measured on DARLING01 (18 daily chunks): the fleet's deadlock
-/// count took 10.4 ms to plan and 30.2 ms to run against 4,124 rows, and 0.2 ms / 0.02 ms with this floor
-/// beside the window.</para>
+/// every retained chunk to count the last hour. The fleet's deadlock
+/// count planned and ran far faster with this floor beside the window (#3895 holds the measurement).</para>
 ///
 /// <para><b>Why it cannot drop a qualifying row.</b> A row is collected after its event happened, so its
 /// <c>collection_time</c> is at or after its event stamp except by the skew between the monitored server's
