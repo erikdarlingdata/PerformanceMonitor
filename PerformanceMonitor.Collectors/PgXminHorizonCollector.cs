@@ -15,21 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What is holding back the xmin horizon — the reason autovacuum can run, report success, and still
-/// reclaim nothing.
-/// <para>This is the highest-leverage composite signal in PostgreSQL monitoring, because <b>four
-/// unrelated causes present identically</b>: dead tuples accumulate, autovacuum runs and logs success,
-/// and the table never shrinks. A long-running or idle-in-transaction session, an abandoned replication
-/// slot, a standby feeding back its xmin with <c>hot_standby_feedback</c>, and an orphaned prepared
-/// transaction all produce exactly that picture — and the remedy is completely different for each. Kill
-/// a session, drop a slot, disable feedback, or commit/rollback a two-phase transaction: doing the wrong
-/// one is at best useless.</para>
-/// <para>So attribution IS the deliverable. A collector that reported only "the horizon is old" would
-/// leave the reader exactly where they started, which is why this emits the oldest holder <i>per source</i>
-/// and marks which source is winning, rather than a single aggregate number.</para>
-/// <para>The consequence compounds beyond bloat: a pinned horizon also blocks freezing, so an unattended
-/// xmin holder is an upstream cause of the wraparound risk <see cref="PgWraparoundStatsCollector"/>
-/// measures. Core catalog surfaces only, so this runs on any PostgreSQL target.</para>
+/// What is holding back the xmin horizon: the reason autovacuum can run, report success, and still reclaim nothing.
+/// <para>Four unrelated causes present identically (dead tuples accumulate, autovacuum logs success, the table never
+/// shrinks): a long or idle-in-transaction session, an abandoned replication slot, a standby feeding back its xmin with
+/// <c>hot_standby_feedback</c>, and an orphaned prepared transaction. Each has a different remedy, so attribution IS the
+/// deliverable: this emits the oldest holder <i>per source</i> and marks the winning source.</para>
+/// <para>A pinned horizon also blocks freezing, so it is an upstream cause of the risk <see cref="PgWraparoundStatsCollector"/>
+/// measures. Core catalogs only, so it runs on any PostgreSQL target.</para>
 /// </summary>
 public sealed class PgXminHorizonCollector : PostgresCollectorDefinitionBase<PgXminHorizonCollector.Row>
 {
