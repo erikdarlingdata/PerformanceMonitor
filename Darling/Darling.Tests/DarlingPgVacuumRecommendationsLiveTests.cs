@@ -163,6 +163,9 @@ public sealed class DarlingPgVacuumRecommendationsLiveTests
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
+            /* The page returns only when some table has pending maintenance, so the server advice rides on one. */
+            await SeedAsync(connection, ct, MinutesAgo(20), "orders", deadTuples: 300_000, vacuumThreshold: 200_050);
+
             for (var i = 0; i < 12; i++)
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct, @"
