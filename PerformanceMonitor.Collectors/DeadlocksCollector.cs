@@ -20,21 +20,15 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Deadlock events from the app-managed PerformanceMonitor_Deadlock XE ring-buffer session.
-/// Extracted verbatim from Lite's RemoteCollectorService.Deadlocks.cs: the server-scoped read
-/// (on-prem/MI/RDS, event xml_deadlock_report) vs the database-scoped read (Azure SQL DB, event
-/// database_xml_deadlock_report — run once per monitored database since #1535, with a
-/// per-database watermark), the deadlock_time watermark that keeps ring-buffer lingerers
-/// from re-inserting (10-minute fallback window), and the victim-inputbuf extraction from the
-/// graph XML (parsed in the SQL/read phase — XElement.Parse is expensive and was previously
-/// misattributed as storage time). Session lifecycle (create/start/ensure) stays host-side; the
-/// session name lives here so the reader and the lifecycle can never disagree on it.
+/// Deadlock events from the app-managed PerformanceMonitor_Deadlock XE ring-buffer session: the server-scoped read
+/// (on-prem/MI/RDS, event xml_deadlock_report) vs the database-scoped read (Azure SQL DB, event database_xml_deadlock_report,
+/// run once per monitored database with a per-database watermark since #1535), the deadlock_time watermark that keeps ring-buffer
+/// lingerers from re-inserting (10-minute fallback window), and the victim-inputbuf extraction from the graph XML in the SQL/read
+/// phase (XElement.Parse is expensive). The session name lives here so the reader and the host-side lifecycle agree on it.
 ///
-/// <para>#3307: a victim inside a stored procedure arrives as
-/// <c>Proc [Database Id = N Object Id = M]</c> — SQL Server has no batch text to write for an RPC — and
-/// the read notes the ids so <see cref="BuildSupplementalQuery"/> can resolve them to
-/// <c>schema.object</c> in one lookup per cycle. See <see cref="ProcPlaceholder"/> for why the parse is
-/// client-side and what happens when the lookup cannot answer.</para>
+/// <para>#3307: a victim inside a stored procedure arrives as <c>Proc [Database Id = N Object Id = M]</c>, and the read notes the
+/// ids so <see cref="BuildSupplementalQuery"/> can resolve them to <c>schema.object</c> in one lookup per cycle. See
+/// <see cref="ProcPlaceholder"/> for the client-side parse and the unanswered-lookup case.</para>
 /// </summary>
 public sealed class DeadlocksCollector : CollectorDefinitionBase<DeadlocksCollector.Row>,
     IStoredIdentityDedupedCollector<DeadlocksCollector.Row>
@@ -387,10 +381,8 @@ OUTER APPLY
     public override bool AppliesTo(CollectorTargetInfo target) => CollectorTargetInfo.XeSessionSupported(target);
 
     /// <summary>
-    /// Azure SQL DB capture is a database-scoped session per monitored database (#1535 — a single
-    /// session only ever saw the connection's own database, so deadlocks in the other databases of
-    /// the logical server never appeared). The host ensures the session per database and this read
-    /// then runs per database, exactly like the other Azure per-database collectors.
+    /// Azure SQL DB capture is a database-scoped session per monitored database (#1535): a single session only saw the connection's
+    /// own database. The host ensures the session per database and this read runs per database.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
@@ -401,43 +393,33 @@ OUTER APPLY
     public override string? PerDatabaseWatermarkColumn => "database_name";
 
     /// <summary>
-    /// The dedicated session's own delivered-event counter (#4200), carried per server or, on Azure SQL
-    /// DB, per database via <see cref="XeShredGate.KeyFor"/>. See <see cref="XeShredGate"/> for why the
-    /// counter is exact and which shapes always shred. Does not gate the Azure telemetry-blob branch of
-    /// <see cref="AzureQueryText"/>: that branch reads a durable file-backed store with no execution_count
-    /// of its own, and runs unconditionally exactly as before.
+    /// The dedicated session's own delivered-event counter (#4200), carried per server or, on Azure SQL DB, per database via
+    /// <see cref="XeShredGate.KeyFor"/>. It does not gate the Azure telemetry-blob branch of <see cref="AzureQueryText"/>, which reads
+    /// a durable file-backed store with no execution_count.
     /// </summary>
     public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, TelemetryCursorStateKey, RingCursorStateKey, RingBufferLossAccounting.StateKey };
 
     /// <summary>
     /// The Azure telemetry arm's own cursor: the newest <c>deadlock_time</c> that arm itself returned.
     ///
-    /// <para>On a logical-server registration the <c>master</c> item reads the server-wide telemetry blob and
-    /// stamps each row with its SOURCE database, so the per-database watermark
-    /// (<c>database_name = 'master'</c>) almost never finds a row and every run would re-read the last ten
-    /// minutes and store the same deadlocks again. The newest row over the whole target is not exact either:
-    /// a sibling item's ring-buffer row can be newer than a deadlock only the blob holds (an emptied ring
-    /// buffer is the reason the arm exists), and would push the cutoff past it. The only exact high-water
-    /// mark of what this arm delivered is the arm's own output, and a non-NULL <c>source_database_name</c>
-    /// identifies it, because both ring-buffer arms project NULL there.</para>
+    /// <para>On a logical-server registration the <c>master</c> item reads the server-wide telemetry blob and stamps each row with its
+    /// SOURCE database, so the per-database watermark (<c>database_name = 'master'</c>) rarely finds a row and every run would store
+    /// the same deadlocks again. The newest row over the whole target is not exact either: a sibling item's ring-buffer row can be
+    /// newer than a deadlock only the blob holds. A non-NULL <c>source_database_name</c> identifies this arm's output, because both
+    /// ring-buffer arms project NULL there.</para>
     ///
     /// <para>Server-level, one blob per logical server. The cursor is staged in <see cref="ReadAsync"/> into
-    /// <see cref="CollectorContext.StagedItemState"/>, not <see cref="CollectorContext.PendingState"/>: the host
-    /// saves it only after the <c>master</c> item's rows were written. A failed write on that item, with a
-    /// sibling database succeeding, would otherwise save a cursor past rows no one stored, and the next run
-    /// would never read them again. The next read starts <see cref="CursorReReadOverlap"/> behind it, so a
-    /// deadlock that reaches the file after a newer one is read on a later run.</para>
+    /// <see cref="CollectorContext.StagedItemState"/>, not <see cref="CollectorContext.PendingState"/>: the host saves it only after
+    /// the <c>master</c> item's rows were written, so a failed write cannot leave a cursor past unstored rows. The next read starts
+    /// <see cref="CursorReReadOverlap"/> behind it.</para>
     /// </summary>
     public const string TelemetryCursorStateKey = "dl_telemetry_cursor";
 
     /// <summary>
-    /// How far behind a cursor each Azure deadlock arm re-reads: ten minutes, the window a first run reads.
-    /// A cursor is the newest event an arm returned, so an event that reaches the telemetry blob or the ring
-    /// buffer after a later one was already read sits behind it, and a strict <c>&gt;</c> on the cursor itself
-    /// would never see it. Binding the cutoff this far behind lets the next run read it. The re-read is safe
-    /// because <see cref="DropAlreadyStored"/> compares every row to what the store already holds, by time and
-    /// graph, and drops each copy it has, so the overlap widens the read and never the stored rows. The
-    /// cursors still advance only from what an arm returned, never backwards.
+    /// How far behind a cursor each Azure deadlock arm re-reads: ten minutes, the window a first run reads. An event that reaches the
+    /// telemetry blob or ring buffer after a later one was read sits behind the cursor, and a strict <c>&gt;</c> would never see it.
+    /// The re-read is safe because <see cref="DropAlreadyStored"/> drops every copy the store already holds. Cursors advance only from
+    /// what an arm returned.
     /// </summary>
     public static readonly TimeSpan CursorReReadOverlap = TimeSpan.FromMinutes(10);
 
@@ -448,24 +430,18 @@ OUTER APPLY
             : null;
 
     /// <summary>
-    /// The key prefix of the Azure ring-buffer arm's per-database cursor: the newest <c>deadlock_time</c> that
-    /// database's ring-buffer arm itself returned, keyed per database via <see cref="RingCursorKey"/> the way
-    /// the execution-count gate is keyed by <see cref="XeShredGate.KeyFor"/>, which is likewise not retired
-    /// when its database goes away (a row of about 100 bytes per database name).
+    /// The key prefix of the Azure ring-buffer arm's per-database cursor: the newest <c>deadlock_time</c> that database's ring-buffer
+    /// arm returned, keyed via <see cref="RingCursorKey"/>. Like <see cref="XeShredGate.KeyFor"/>, it is not retired when its database
+    /// goes away (about 100 bytes per database name).
     ///
-    /// <para>On a logical-server registration the <c>master</c> item's telemetry arm also stores a user
-    /// database's events, stamped with that database's name. The user database's stored watermark
-    /// (<c>MAX(deadlock_time) WHERE database_name = 'zeta'</c>) can therefore run ahead of what its own ring
-    /// buffer returned: items run in name order, so telemetry can store a <c>zeta</c> event at 12:00:30
-    /// before <c>zeta</c>'s item runs, and a cutoff taken from that watermark would skip a ring-only event
-    /// at 12:00:20 for good. The ring arm's cutoff therefore comes from this cursor, which only the ring arm
-    /// moves, and never from the stored watermark alone.</para>
+    /// <para>On a logical-server registration the <c>master</c> item's telemetry arm also stores a user database's events, so that
+    /// database's stored watermark (<c>MAX(deadlock_time) WHERE database_name = 'zeta'</c>) can run ahead of what its ring buffer
+    /// returned: items run in name order, and a cutoff from that watermark would skip a ring-only event for good. The ring arm's
+    /// cutoff comes from this cursor, which only the ring arm moves.</para>
     ///
-    /// <para>The cursor is computed by <see cref="PendingRingCursor"/> from the rows an item's read returned
-    /// and staged by <see cref="ReadAsync"/> into <see cref="CollectorContext.StagedItemState"/>, not
-    /// <see cref="CollectorContext.PendingState"/>: the host lands it after that item's read AND write both
-    /// succeeded, so a failed write can't advance the cursor past rows that were never stored. The next read
-    /// starts <see cref="CursorReReadOverlap"/> behind it.</para>
+    /// <para><see cref="PendingRingCursor"/> computes it from the rows an item's read returned, and <see cref="ReadAsync"/> stages it
+    /// into <see cref="CollectorContext.StagedItemState"/>, not <see cref="CollectorContext.PendingState"/>: the host lands it after
+    /// that item's read and write both succeeded. The next read starts <see cref="CursorReReadOverlap"/> behind it.</para>
     /// </summary>
     public const string RingCursorStateKey = "dl_ring_cursor";
 
@@ -480,13 +456,10 @@ OUTER APPLY
             : null;
 
     /// <summary>
-    /// The ring-buffer cursor an item's read leaves behind, for the host to land into collector state after
-    /// that item's write succeeded: the key for <see cref="CollectorContext.CurrentDatabaseName"/> and the
-    /// newest <c>deadlock_time</c> over the <paramref name="rows"/> the ring-buffer arm returned, never behind
-    /// the prior cursor. Null when this is not an Azure SQL Database item or no ring-buffer row came back, so
-    /// a quiet run leaves the prior cursor in place. Pass every row <see cref="ReadAsync"/> returned,
-    /// including copies the pre-insert dedupe then drops: the cursor covers what the arm returned, not what
-    /// was newly stored.
+    /// The ring-buffer cursor an item's read leaves behind, for the host to land after that item's write succeeded: the key for
+    /// <see cref="CollectorContext.CurrentDatabaseName"/> and the newest <c>deadlock_time</c> over the <paramref name="rows"/> the
+    /// ring-buffer arm returned, never behind the prior cursor. Null when this is not an Azure SQL Database item or no ring-buffer
+    /// row came back. Pass every row <see cref="ReadAsync"/> returned, including copies the pre-insert dedupe drops.
     /// </summary>
     public static KeyValuePair<string, string>? PendingRingCursor(CollectorContext context, IReadOnlyList<Row> rows)
     {
@@ -575,11 +548,10 @@ OUTER APPLY
     public const char WholeMarkerIdentitySeparator = '\u0001';
 
     /// <summary>
-    /// The SQL expression (PostgreSQL and DuckDB both run it) that gives a stored row the same identity text
-    /// <see cref="GetIdentity"/> gives the row it was written from: the graph itself, except that a graph equal to
-    /// the statement filter's marker becomes marker + victim process id + database name. A marker row with no victim
-    /// process id has nothing to tell it apart, so it stays the bare marker, which no row's identity ever equals
-    /// (#4348, R4b).
+    /// The SQL expression (PostgreSQL and DuckDB both run it) that gives a stored row the same identity text <see cref="GetIdentity"/>
+    /// gives the row it was written from: the graph itself, except that a graph equal to the statement filter's marker becomes marker
+    /// + victim process id + database name. A marker row with no victim process id stays the bare marker, which no row's identity
+    /// ever equals (#4348, R4b).
     /// </summary>
     public const string StoredGraphIdentitySql =
         "CASE WHEN deadlock_graph_xml = '" + SensitiveStatements.PlaceholderText + "' "
@@ -768,23 +740,18 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// One batched <c>OBJECT_SCHEMA_NAME</c>/<c>OBJECT_NAME</c> lookup for every
-    /// <c>Proc [Database Id = N Object Id = M]</c> the cycle's victims turned out to carry (#3307), or null
-    /// when none did — which is most cycles, so the common case pays nothing.
+    /// One batched <c>OBJECT_SCHEMA_NAME</c>/<c>OBJECT_NAME</c> lookup for every <c>Proc [Database Id = N Object Id = M]</c> the
+    /// cycle's victims carry (#3307), or null when none did.
     ///
-    /// <para>The seam fits the job exactly: the host runs it on the SAME connection right after
-    /// <see cref="ReadAsync"/>, skips it on an empty primary, and isolates its failure — so a monitoring
-    /// login that cannot read the victim's database costs the cycle a debug line and leaves every
-    /// <c>victim_sql_text</c> exactly as the graph wrote it.</para>
+    /// <para>The host runs it on the same connection right after <see cref="ReadAsync"/>, skips it on an empty primary, and isolates
+    /// its failure, so a login that cannot read the victim's database leaves every <c>victim_sql_text</c> as the graph wrote it.</para>
     /// </summary>
     public override CollectorQuery? BuildSupplementalQuery(CollectorContext context)
         => ProcPlaceholder.BuildResolutionQuery(context.ProcPlaceholderIds);
 
     /// <summary>
-    /// Rewrites the placeholder to <c>schema.object</c> for every victim the lookup answered for, and
-    /// leaves the rest alone. A dropped object, or one in a database the monitoring login cannot see,
-    /// comes back NULL and is absent from the map, so the raw placeholder survives — it still names an
-    /// object id someone can resolve by hand, which a blank field or the word "unknown" does not.
+    /// Rewrites the placeholder to <c>schema.object</c> for every victim the lookup answered for. A dropped object, or one the
+    /// login cannot see, comes back NULL, so the raw placeholder survives and still names an object id someone can resolve by hand.
     /// </summary>
     public override async ValueTask ApplySupplementalAsync(List<Row> rows, DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
@@ -804,17 +771,10 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// The ordinal <c>source_database_name</c> sits at.
-    ///
-    /// <para>It is the LAST column of every arm, and the projection's width moves with
-    /// <c>CapturePlanXml</c> — the victim plan is spliced in at ordinal 3 only when it is on. So the same
-    /// conditional the plan column itself uses, one place along, rather than <c>FieldCount - 1</c>: an
-    /// explicit ordinal goes wrong loudly when someone appends a column, and the relative one goes wrong
-    /// silently by reading whatever they appended.</para>
-    ///
-    /// <para>By ordinal and not by name because the reader contract here is positional — the test fake
-    /// throws from <c>GetName</c> deliberately, to stop a collector quietly depending on a capability the
-    /// production readers have and the fixtures do not.</para>
+    /// The ordinal <c>source_database_name</c> sits at: the LAST column of every arm. The projection's width moves with
+    /// <c>CapturePlanXml</c> (the victim plan is spliced in at ordinal 3 only when it is on), so this mirrors that conditional
+    /// instead of <c>FieldCount - 1</c>, which would silently read an appended column. By ordinal because the reader contract is
+    /// positional: the test fake throws from <c>GetName</c> on purpose.
     /// </summary>
     private static int SourceDatabaseNameOrdinal(CollectorContext context) => context.CapturePlanXml ? 4 : 3;
 
@@ -836,12 +796,9 @@ OUTER APPLY
         => ExtractVictimFields(graphXml, victimProcessId).SqlText;
 
     /// <summary>
-    /// Extracts the victim process's inputbuf and currentdbname from a deadlock graph XML fragment
-    /// in one parse (XElement.Parse is the expensive part — see the ReadAsync comment). Victim
-    /// matched by id, case-insensitively; falls back to the first process when the id is missing or
-    /// unmatched (the pre-existing ExtractVictimSqlText contract). currentdbname is the same
-    /// attribute the grids' per-process parse and the blocked-process collector read; engines that
-    /// don't emit it yield a null DatabaseName rather than a fabricated one.
+    /// Extracts the victim process's inputbuf and currentdbname from a deadlock graph XML fragment in one parse. The victim is
+    /// matched by id, case-insensitively, and falls back to the first process when the id is missing or unmatched. Engines that
+    /// do not emit currentdbname yield a null DatabaseName.
     /// </summary>
     public static (string? SqlText, string? DatabaseName) ExtractVictimFields(string? graphXml, string? victimProcessId)
     {
@@ -877,9 +834,8 @@ OUTER APPLY
     }
 
     /// <summary>
-    /// #5980: one caller sighting per process in the deadlock graph, from the application, login, host and database
-    /// each process carries. Null when the graph is absent or does not parse (the victim-only fallback has no caller
-    /// fields to describe), and a process that names no application, login or host is left out.
+    /// #5980: one caller sighting per process in the deadlock graph. Null when the graph is absent or does not parse, and a process
+    /// that names no application, login or host is left out.
     /// </summary>
     public override IReadOnlyList<QueryTagSighting>? DescribeQueryTagSightings(Row row)
     {

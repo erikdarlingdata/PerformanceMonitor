@@ -12,10 +12,8 @@ using System.Threading;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Generates unique collection ids: a per-process counter seeded from the startup timestamp's
-/// ticks, atomically incremented — monotonic within a process and jumping forward across
-/// restarts so ids never collide in practice. The shared idiom both hosts stamp prefix ids with
-/// (extracted verbatim from Lite's RemoteCollectorService.GenerateCollectionId).
+/// Generates unique collection ids: a per-process counter seeded from the startup timestamp's ticks and atomically incremented,
+/// so ids are monotonic within a process and jump forward across restarts. The idiom both hosts stamp prefix ids with.
 /// </summary>
 public static class CollectionIdGenerator
 {
