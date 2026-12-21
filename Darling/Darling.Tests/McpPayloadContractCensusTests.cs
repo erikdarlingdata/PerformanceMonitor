@@ -139,7 +139,14 @@ public sealed class McpPayloadContractCensusTests
                     continue;
                 }
 
-                yield return (name, File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal));
+                /* A split type is one source under its <Type>.cs name: RepoFile joins the partials to it. */
+                var type = name[..name.IndexOf('.', StringComparison.Ordinal)];
+                if (name != type + ".cs" && RepoFile.IsSplitType(type))
+                {
+                    continue;
+                }
+
+                yield return (name, RepoFile.ReadRepoFile(file).Replace("\r\n", "\n", StringComparison.Ordinal));
             }
         }
     }
