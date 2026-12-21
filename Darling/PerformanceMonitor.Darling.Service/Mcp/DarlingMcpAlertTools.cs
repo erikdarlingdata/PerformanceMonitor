@@ -417,13 +417,12 @@ public sealed partial class DarlingMcpAlertTools
                     "unavailable",
                     "No notification row is present in the store yet, so the delivery cooldown cannot be reported. The service seeds it alongside the alert-settings row on startup (or the Viewer's Settings window writes it); until then the service runs on its darling.json defaults.");
 
-            /* #12412: the PostgreSQL families sit beside the payload, not in it: a list of alert families is not a settings group the Settings page edits, and the writer ignores it on a round-trip. */
-            var postgresFamilies = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(s), McpHelpers.JsonOptions);
-
             if (string.IsNullOrWhiteSpace(server_name))
             {
                 var global = JsonSerializer.SerializeToNode(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions)!.AsObject();
-                global["postgresql_alerts"] = postgresFamilies;
+
+                /* #12412: the PostgreSQL families sit beside the payload, not in it: a list of alert families is not a settings group the Settings page edits, and the writer ignores it on a round-trip. */
+                global["postgresql_alerts"] = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(s), McpHelpers.JsonOptions);
                 return global.ToJsonString(McpHelpers.JsonOptions);
             }
 
@@ -434,10 +433,12 @@ public sealed partial class DarlingMcpAlertTools
                 return resolveError;
 
             var node = JsonSerializer.SerializeToNode(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions)!.AsObject();
-            node["postgresql_alerts"] = postgresFamilies;
-            node["server_view"] = JsonSerializer.SerializeToNode(
-                await DarlingMcpThresholdOverrideTools.BuildServerViewAsync(postgres, s, resolved.ServerId, resolved.DisplayName, cancellationToken),
-                McpHelpers.JsonOptions);
+            var (serverView, effective) = await DarlingMcpThresholdOverrideTools.BuildServerViewAsync(
+                postgres, s, resolved.ServerId, resolved.DisplayName, cancellationToken);
+
+            /* #12412: the families' bars for this server are the values the service resolves for it (override, then tag, then global), the bar each pass judges on. */
+            node["postgresql_alerts"] = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(s, effective), McpHelpers.JsonOptions);
+            node["server_view"] = JsonSerializer.SerializeToNode(serverView, McpHelpers.JsonOptions);
             return node.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -3507,11 +3508,11 @@ public sealed partial class DarlingMcpAlertTools
                     });
                     break;
 
+                /* #12412: the read-only PostgreSQL family list coming home from a get_alert_settings round-trip. Our own text, claims no column, not validated. */
+                case "postgresql_alerts": break;
                 /* #2417: bounds mirror DarlingAlertSettings' clamps EXACTLY -- Clamp(0, 1440) on the
                    refire, nothing to clamp on the at-startup opt-in. Zero is IN range because 0 is the
                    shipped configuration (one alert per outage, no re-fire), not an invalid one. */
-                /* #12412: the read-only PostgreSQL family list coming home from a get_alert_settings round-trip. Our own text, claims no column, not validated. */
-                case "postgresql_alerts": break;
                 case "notify_connection_down_at_startup": AddBool("notify_connection_down_at_startup", prop.Value, "notify_connection_down_at_startup"); break;
                 case "connection_refire_minutes": AddInt("connection_refire_minutes", prop.Value, "connection_refire_minutes", 0, 1440); break;
                 case "cooldown_minutes": AddInt("cooldown_minutes", prop.Value, "cooldown_minutes", 1, 120); break;

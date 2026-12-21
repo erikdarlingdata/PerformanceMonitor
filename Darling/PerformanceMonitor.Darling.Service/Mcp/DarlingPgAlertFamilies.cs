@@ -26,9 +26,13 @@ internal static class DarlingPgAlertFamilies
     private const string FixedNote = "Fixed bars: no setting moves them. It is on while alerts_enabled is on. Silence one alert with a mute rule on its alert name.";
 
     /// <summary>The families, in the order a reader meets them. <paramref name="s"/> is the one settings row the whole payload reads.</summary>
-    internal static IReadOnlyList<object> Build(DarlingAlertReader.AlertSettingsReadRow s)
+    internal static IReadOnlyList<object> Build(DarlingAlertReader.AlertSettingsReadRow s, IReadOnlyDictionary<string, int>? effective = null)
     {
         var master = s.Enabled;
+
+        /* #12412: with a server's resolved values (override, then tag, then global, keyed by wire name) each bar below is the one the worker judges that
+           server on. Without them (the global read) it is the stored global value. */
+        int Bar(string wire, int global) => effective is not null && effective.TryGetValue(wire, out var value) ? value : global;
 
         return new object[]
         {
@@ -61,7 +65,13 @@ internal static class DarlingPgAlertFamilies
                 any_failure_since_last_snapshot = true,
                 backlog_ready_files = PostgresAlertEvaluator.ArchiveBacklogReadyFiles
             }),
-            Fixed(PostgresAlertEvaluator.CronJobFailedMetric, master, new { any_failed_run = true }),
+            Tunable(PostgresAlertEvaluator.CronJobFailedMetric, "failed_job.enabled", master && s.FailedJobEnabled, new
+            {
+                any_failed_run = true,
+                lookback_minutes = System.Math.Clamp(Bar("failed_job.lookback_minutes", s.FailedJobLookbackMinutes), 1, 1440)
+            },
+            ["failed_job.lookback_minutes"],
+            "Shares the failed-job settings with the SQL Server Agent alert."),
             Fixed(PostgresAlertEvaluator.ConnectionSaturationMetric, master, new
             {
                 warning_percent_of_usable_connections = PostgresAlertEvaluator.ConnectionWarningPercent,
@@ -81,30 +91,30 @@ internal static class DarlingPgAlertFamilies
             }),
             Tunable(PostgresAlertEvaluator.StorageLowMetric, "low_disk.enabled", master && s.LowDiskEnabled, new
             {
-                threshold_percent = s.LowDiskThresholdPercent,
-                threshold_gb = s.LowDiskThresholdGb,
-                critical_free_percent = s.DiskCriticalFreePercent,
-                critical_free_gb = s.DiskCriticalFreeGb,
+                threshold_percent = Bar("low_disk.threshold_percent", s.LowDiskThresholdPercent),
+                threshold_gb = Bar("low_disk.threshold_gb", s.LowDiskThresholdGb),
+                critical_free_percent = Bar("low_disk.critical_free_percent", s.DiskCriticalFreePercent),
+                critical_free_gb = Bar("low_disk.critical_free_gb", s.DiskCriticalFreeGb),
                 breach_samples = PostgresAlertEvaluator.StorageBreachSamples
             },
             ["low_disk.threshold_percent", "low_disk.threshold_gb", "low_disk.critical_free_percent", "low_disk.critical_free_gb"],
             "Shares the Low Disk settings with the SQL Server alert."),
             Tunable(OpenEngineAlerts.DeadlocksDetectedMetric, "deadlocks.enabled", master && s.DeadlockEnabled, new
             {
-                pg_count_threshold = s.PgDeadlockCountThreshold
+                pg_count_threshold = Bar(DarlingThresholdKeys.PgDeadlockCount, s.PgDeadlockCountThreshold)
             },
             [DarlingThresholdKeys.PgDeadlockCount],
             "deadlocks.enabled switches the SQL Server and PostgreSQL alerts together. The PostgreSQL count has its own key."),
             Tunable(OpenEngineAlerts.BlockingDetectedMetric, "blocking.enabled", master && s.BlockingEnabled, new
             {
-                pg_count_threshold = s.PgBlockingCountThreshold,
-                wait_threshold_seconds = s.BlockingWaitSecondsThreshold
+                pg_count_threshold = Bar(DarlingThresholdKeys.PgBlockingCount, s.PgBlockingCountThreshold),
+                wait_threshold_seconds = Bar("blocking.wait_threshold_seconds", s.BlockingWaitSecondsThreshold)
             },
             [DarlingThresholdKeys.PgBlockingCount, "blocking.wait_threshold_seconds"],
             "blocking.enabled switches the SQL Server and PostgreSQL alerts together. The PostgreSQL count has its own key."),
             Tunable("Long-Running Query", "long_running_query.enabled", master && s.LongRunningQueryEnabled, new
             {
-                threshold_minutes = s.LongRunningQueryThresholdMinutes
+                threshold_minutes = Bar("long_running_query.threshold_minutes", s.LongRunningQueryThresholdMinutes)
             },
             ["long_running_query.threshold_minutes"],
             "Shares the long-running query settings with the SQL Server alert."),
@@ -118,13 +128,13 @@ internal static class DarlingPgAlertFamilies
             "The switch is poison_wait.enabled. The bars are fixed."),
             Tunable(AlertEngine.CpuPersistenceMetric, "cpu.enabled", master && s.CpuEnabled, new
             {
-                threshold_percent = s.CpuThresholdPercent
+                threshold_percent = Bar("cpu.threshold_percent", s.CpuThresholdPercent)
             },
             ["cpu.threshold_percent"],
             "Shares the CPU settings with the SQL Server alert."),
             Tunable(AlertEngine.PgCapacityCeilingMetric, "cpu.enabled", master && s.CpuEnabled, new
             {
-                threshold_percent = s.CpuThresholdPercent,
+                threshold_percent = Bar("cpu.threshold_percent", s.CpuThresholdPercent),
                 held_samples = AlertEngine.PgCapacityCeilingSamples
             },
             ["cpu.threshold_percent"],

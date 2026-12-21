@@ -615,4 +615,57 @@ public sealed class PgCapacityCeilingWorkerLiveTests
             Assert.Empty(await h.RowsAsync());
         });
     }
+
+    /// <summary>
+    /// One life over a series, with a per-server override of the CPU bar held for <paramref name="overrideServerId"/> (none when null). Returns
+    /// the metrics the pass wrote, so a test can say which bar the pass judged the series on.
+    /// </summary>
+    private static async Task<List<string>> MetricsWithCpuBarOverrideAsync(
+        Seed[] series, int? overrideServerId, bool capacityPass)
+    {
+        var metrics = new List<string>();
+        await RunAsync(async h =>
+        {
+            await h.SeedAsync(series, DateTime.UtcNow);
+            var life = h.StartLife();
+            if (overrideServerId is { } id)
+            {
+                Field<DarlingThresholdOverrides>(life.Worker, "_thresholdOverrides")
+                    .Replace(new (int, string?, string, double)[] { (id, null, "cpu.threshold_percent", 95) });
+            }
+
+            await (capacityPass ? life.CapacityPass() : life.CpuPass());
+            metrics.AddRange((await h.RowsAsync()).Select(r => r.Metric));
+        });
+        return metrics;
+    }
+
+    /// <summary>
+    /// #12412: <c>get_alert_settings</c> names <c>cpu.threshold_percent</c> as the key that moves the PostgreSQL High CPU bar, so a server override
+    /// of it moves that server's bar. Samples at 90 percent breach the global 80 and not an override of 95, and an override held for another server
+    /// leaves this one on the global bar.
+    /// </summary>
+    [Fact]
+    public async Task ServerOverrideOfTheCpuBar_MovesTheHighCpuPass_ForThatServerOnly()
+    {
+        var series = new[] { new Seed(3, 90, 90), new Seed(2, 91, 90), new Seed(1, 92, 90) };
+
+        Assert.Contains(HighCpuMetric, await MetricsWithCpuBarOverrideAsync(series, null, capacityPass: false));
+        Assert.Contains(HighCpuMetric, await MetricsWithCpuBarOverrideAsync(series, ServerId + 1, capacityPass: false));
+        Assert.DoesNotContain(HighCpuMetric, await MetricsWithCpuBarOverrideAsync(series, ServerId, capacityPass: false));
+    }
+
+    /// <summary>
+    /// #12412: the same for Capacity at ceiling. Five samples held at 90 percent capacity with instance CPU at 2 percent hold the global 80 bar and
+    /// do not hold an override of 95, and an override held for another server changes nothing here.
+    /// </summary>
+    [Fact]
+    public async Task ServerOverrideOfTheCpuBar_MovesTheCapacityCeilingPass_ForThatServerOnly()
+    {
+        var series = new[] { new Seed(6, 2, 90), new Seed(5, 2, 90), new Seed(4, 2, 90), new Seed(3, 2, 90), new Seed(2, 2, 90) };
+
+        Assert.Contains(CapacityMetric, await MetricsWithCpuBarOverrideAsync(series, null, capacityPass: true));
+        Assert.Contains(CapacityMetric, await MetricsWithCpuBarOverrideAsync(series, ServerId + 1, capacityPass: true));
+        Assert.DoesNotContain(CapacityMetric, await MetricsWithCpuBarOverrideAsync(series, ServerId, capacityPass: true));
+    }
 }

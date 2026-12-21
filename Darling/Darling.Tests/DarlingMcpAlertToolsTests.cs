@@ -738,7 +738,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
             PostgresFamilies(row)
                 .ToDictionary(n => (string)n!["alert"]!, n => (bool)n!["enabled"]!, StringComparer.Ordinal);
 
-        var on = Enabled(SampleSettingsRow() with { Enabled = true, LowDiskEnabled = true, DeadlockEnabled = true });
+        var on = Enabled(SampleSettingsRow() with { Enabled = true, LowDiskEnabled = true, DeadlockEnabled = true, FailedJobEnabled = true });
         Assert.True(on[PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric]);
         Assert.True(on[PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric]);
 
@@ -746,6 +746,12 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.False(lowDiskOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric]);
         Assert.True(lowDiskOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric]);
         Assert.True(lowDiskOff[PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric]);
+
+        /* #12412: pg_cron Job Failed shares the failed-job switch with the SQL Server Agent alert: the worker skips its read when FailedJobEnabled is off. */
+        Assert.True(on[PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric]);
+        var failedJobOff = Enabled(SampleSettingsRow() with { Enabled = true, FailedJobEnabled = false });
+        Assert.False(failedJobOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric]);
+        Assert.True(failedJobOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric]);
 
         var masterOff = Enabled(SampleSettingsRow() with { Enabled = false });
         Assert.All(masterOff, kv => Assert.False(kv.Value, kv.Key));
@@ -763,6 +769,21 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
 
         Assert.NotEmpty(named);
         Assert.All(named, key => Assert.Contains(key, wires));
+    }
+
+    /// <summary>#12412: the global <c>get_alert_settings</c> reply, with its <c>postgresql_alerts</c> list, goes back through <c>update_alert_settings</c> without an
+    /// <c>Unknown field</c> error: the list is read-only text, so the writer accepts it and writes no column for it.</summary>
+    [Fact]
+    public void GlobalGetAlertSettingsReply_WithThePostgresFamilies_RoundTripsThroughTheWriter()
+    {
+        var reply = SerializedSettingsPayload(SampleSettingsRow());
+        reply["postgresql_alerts"] = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(SampleSettingsRow()), McpHelpers.JsonOptions);
+
+        var (targets, error) = ParseAsPartialUpdate(reply);
+
+        Assert.Null(error);
+        Assert.NotEmpty(targets);
+        Assert.DoesNotContain(targets, t => t.Column.Contains("postgres", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
