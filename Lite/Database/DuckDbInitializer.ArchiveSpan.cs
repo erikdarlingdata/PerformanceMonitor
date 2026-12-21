@@ -236,9 +236,7 @@ public partial class DuckDbInitializer
             return 0;
         }
 
-        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
-        return new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" }
-            .Sum(pattern => Directory.EnumerateFiles(_archivePath, pattern, exact).Count());
+        return ArchiveFileNames.EnumeratePaths(_archivePath, table).Count;
     }
 
     /// <summary>
@@ -255,11 +253,12 @@ public partial class DuckDbInitializer
             return files;
         }
 
-        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0, IgnoreInaccessible = true };
+        /* #12342: only this table's own files, by the period-anchored name (ArchiveFileNames), not a longer table's that ends with this name. */
+        var exact = ArchiveFileNames.ListingOptions(ignoreInaccessible: true);
         var folder = new DirectoryInfo(_archivePath);
-        foreach (var pattern in new[] { $"*_{table}.parquet", $"*_{table}_pt???.parquet" })
+        foreach (var parts in new[] { false, true })
         {
-            foreach (var file in folder.EnumerateFiles(pattern, exact))
+            foreach (var file in folder.EnumerateFiles($"*_{table}*.parquet", exact).Where(f => ArchiveFileNames.IsFileOf(f.Name, table, parts)))
             {
                 files.Add(new ArchiveFileStamp(file.Name, file.FullName.Replace("\\", "/"), file.Length, file.LastWriteTimeUtc.Ticks));
             }

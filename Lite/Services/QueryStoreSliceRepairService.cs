@@ -657,11 +657,8 @@ FROM (SELECT COUNT(*) AS c FROM {Table} GROUP BY {string.Join(", ", hotKey)} HAV
             return [];
         }
 
-        /* MatchType.Simple: '?' is exactly one character, as it is in the archive views' own part glob, so the
-           two shapes are the ones compaction writes and no other name. */
-        var exact = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 };
-        return new[] { $"*_{Table}.parquet", $"*_{Table}_pt???.parquet" }
-            .SelectMany(pattern => Directory.EnumerateFiles(_archivePath, pattern, exact))
+        /* #12342: the period-anchored names (ArchiveFileNames), the shapes compaction writes and no other table's. */
+        return ArchiveFileNames.EnumeratePaths(_archivePath, Table)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(f => f, StringComparer.Ordinal);
     }
