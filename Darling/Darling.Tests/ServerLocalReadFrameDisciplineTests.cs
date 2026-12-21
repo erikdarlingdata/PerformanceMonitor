@@ -97,7 +97,21 @@ public sealed class ServerLocalReadFrameDisciplineTests
 
         var scoped = CompiledAnnotation(serverLocal, servers);
         Assert.Contains("f.server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY($3)))", scoped.Sql, StringComparison.Ordinal);
-        /* ───────────────────────── plumbing ───────────────────────── */
+        /* #5525: the id list is resolved from the names inside the SQL, so the scope spells ANY( twice and still binds the names once. */
+        Assert.Equal(2, Regex.Matches(scoped.Sql, @"ANY\(").Count);
+        Assert.Single(Regex.Matches(scoped.Sql, @"\$3(?!\d)"));
+        Assert.Equal(7, scoped.Parameters.Count);
+        Assert.DoesNotContain("SERVER-A", scoped.Sql, StringComparison.Ordinal);
+
+        /* A fleet-wide panel names no servers: the clock read covers the whole relation, and the annotation
+           query binds the window and the stretches only. */
+        Assert.DoesNotContain("ANY(", ComposeCompiler.CompileServerClockRead(RunContext(null)).Sql, StringComparison.Ordinal);
+        var fleet = CompiledAnnotation(serverLocal, null);
+        Assert.DoesNotContain("server_name = ANY", fleet.Sql, StringComparison.Ordinal);
+        Assert.Equal(6, fleet.Parameters.Count);
+    }
+
+    /* ───────────────────────── plumbing ───────────────────────── */
 
     private static string CompiledAnnotation(string key) => CompiledAnnotation(key, null).Sql;
 
@@ -120,5 +134,48 @@ public sealed class ServerLocalReadFrameDisciplineTests
         var end = new DateTime(2026, 7, 18, 6, 0, 0, DateTimeKind.Utc);
 
         return new ComposeRunContext(servers, start, end, ComposeRunContext.NoVariables, RollupAvailability.All, end, RollupCoverage.Unknown);
+    }
+
+    /// <summary>Comment spans out, string literals kept — the SQL under test IS a verbatim literal, and this
+    /// codebase carries its reasoning in comments that name the very tokens matched here.</summary>
+    private static string WithoutComments(string text)
+    {
+        var withoutBlocks = Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline);
+        var withoutSlashes = Regex.Replace(withoutBlocks, @"//[^\r\n]*", " ");
+
+        return Regex.Replace(withoutSlashes, @"--[^\r\n]*", " ");
+    }
+
+    private static IEnumerable<string> ProductionSourceFiles()
+    {
+        foreach (var root in new[] { RepoPath("Darling"), RepoPath("Lite") })
+        {
+            foreach (var path in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
+            {
+                if (Segments(path).Any(s =>
+                        string.Equals(s, "bin", StringComparison.Ordinal)
+                        || string.Equals(s, "obj", StringComparison.Ordinal)
+                        || string.Equals(s, "Darling.Tests", StringComparison.Ordinal)
+                        || string.Equals(s, "Lite.Tests", StringComparison.Ordinal)))
+                {
+                    continue;
+                }
+
+                yield return path;
+            }
+        }
+    }
+
+    private static IEnumerable<string> Segments(string path) =>
+        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private static string Relative(string absolute) =>
+        Path.GetRelativePath(RepoPath("."), absolute).Replace(Path.DirectorySeparatorChar, '/');
+
+    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "")
+    {
+        /* This file lives at <repo>/Darling/Darling.Tests/, so the repo root is two levels up. */
+        var repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
+        return Path.GetFullPath(Path.Combine(repoRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
     }
 }
