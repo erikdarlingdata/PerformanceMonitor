@@ -241,7 +241,7 @@ public sealed class DagLinkCollectorsLiveTests
             var fired = Assert.Single(harness.Deliverer.Outcomes, o => o.MetricName == DagAlertPolicy.LinkDisconnectedMetric);
             Assert.Contains(rig.Dag, fired.DetailText, StringComparison.Ordinal);
             Assert.Contains(rig.B.Ag, fired.DetailText, StringComparison.Ordinal);
-            Assert.Empty(harness.History.Records.Where(r => r.MetricName == DagAlertPolicy.LinkReconnectedMetric));
+            Assert.DoesNotContain(harness.History.Records, r => r.MetricName == DagAlertPolicy.LinkReconnectedMetric);
 
             await SetEndpointAsync(rig, "STARTED", ct);
             stopped = false;
