@@ -19047,20 +19047,10 @@ AND   js.last_run_status = 'Success'";
     public const int JobCatalogReadTimeoutSeconds = 30;
 
     /// <summary>
-    /// #2813/#3297 WARNING tier, shipped default: how many times its own configured horizon a HELD tier must
-    /// be holding before the hold has cost enough to say so. The V119 column default, the
-    /// <c>AlertsConfig</c> seed, the viewer row's default, the Restore-Defaults button and the evaluator's
-    /// unsupplied-seam fallback all name this rather than restating 2.0, on #3060's finding: a number copied
-    /// into five places is four places that can be left behind.
-    ///
-    /// <para><b>Bounded on BOTH sides by measurement.</b> BELOW: retention drops whole CHUNKS and the
-    /// retention job runs on a schedule, so a tier legitimately holds its horizon plus up to a chunk plus up
-    /// to one job interval while working perfectly. Measured on a healthy production store under 4-day
-    /// horizons, that reaches <b>1.4x</b> (two relations holding 5.7 days against 4; a third at 1.2x) — NOT
-    /// the ~1.25x the naive horizon-plus-one-chunk arithmetic predicts, so the real margin here is 0.6x
-    /// rather than 0.75x. ABOVE: the production incident this comes from sat at 4.5x (18 days under a 4-day
-    /// policy) after 16 days, so 2.0x on that tier is ~8 days — the alert arrives about a week in, while the
-    /// cost is still recoverable and long before the 16 days it actually went unnoticed.</para>
+    /// #2813/#3297 WARNING tier default: how many times its own horizon a held tier must hold before it alerts.
+    /// Every consumer names this constant rather than restating 2.0 (#3060).
+    /// Retention drops whole chunks on a schedule, so a healthy tier sits above 1x its horizon. 2.0x clears that
+    /// and still alerts while the cost is recoverable.
     /// </summary>
     public const double RetentionHoldWarnRatioDefault = 2.0;
 
@@ -19070,59 +19060,28 @@ AND   js.last_run_status = 'Success'";
     public const double RetentionHoldCriticalRatioDefault = 4.0;
 
     /// <summary>
-    /// #3297: the FLOOR both Retention Held ratio knobs clamp to, which is the shipped warning default —
-    /// so the knobs RAISE the tiers and cannot lower them. That asymmetry is deliberate.
-    ///
-    /// <para><b>A floor exists to refuse a setting that fires on a store that is working correctly</b>, the
-    /// same job <c>store_job_cadence_warn_percent</c>'s floor of 5 does. The healthy body of this
-    /// distribution reaches 1.4x measured (see <see cref="RetentionHoldWarnRatioDefault"/>), so anything at
-    /// or below ~1.5x fires on a healthy store outright, and the band between there and 2.0x is a margin
-    /// nobody has measured. 2.0x is the only figure with evidence behind it: every armed retention policy on
-    /// two production stores sits clear of it, and <c>Retention Held</c> has never fired on either.</para>
-    ///
-    /// <para><b>And the floor has to be safe for the COARSEST tier, not the average one</b>, because this is
-    /// one global ratio serving tiers whose chunk-to-horizon ratios differ by an order of magnitude — a
-    /// 35-day baseline tier with 7-day chunks tops out near 1.2x, while the 4-day raw tier with 1-day chunks
-    /// is the 1.4x reading. A floor safe for the former fires on the latter.</para>
-    ///
-    /// <para><b>What the field asked for is served by raising.</b> #3296's operator received an hourly
-    /// CRITICAL at 9.6x with nothing in Settings to adjust; raising either tier past it answers that. Nobody
-    /// has asked to warn EARLIER than 2.0x, and earlier is the one direction that manufactures alerts on
-    /// healthy stores. If that need appears, it is a measurement to take on a real store — moving an
-    /// operator-facing bound is not something to do as a side effect.</para>
+    /// #3297: the floor both Retention Held ratio knobs clamp to, the shipped warning default, so the knobs
+    /// raise the tiers and cannot lower them. At or below ~1.5x a healthy tier fires (see
+    /// <see cref="RetentionHoldWarnRatioDefault"/>), and the floor must hold for the coarsest tier because one
+    /// global ratio serves tiers whose chunk-to-horizon ratios differ widely.
     /// </summary>
     public const double RetentionHoldRatioFloor = RetentionHoldWarnRatioDefault;
 
     /// <summary>
-    /// #3297: the CEILING both Retention Held ratio knobs clamp to. It exists so the knob stays a THRESHOLD
-    /// rather than becoming an undisclosed off switch — the #3314 reasoning about stretching a cooldown to
-    /// silence something: <c>create_mute_rule</c> silences an alert visibly, is scoped, expires, is listed by
-    /// <c>get_mute_rules</c> and still logs; a threshold parked out of reach reports nothing about what it
-    /// suppressed.
-    ///
-    /// <para>100x is where the ratio stops describing a condition this alert could be the first to report:
-    /// on every horizon the product ships, a tier two orders of magnitude past its depth has already taken
-    /// the store's free space, and the disk self-alerts own that. So above this the operator hears about it
-    /// from somewhere else regardless.</para>
+    /// #3297: the ceiling both Retention Held ratio knobs clamp to, so a knob stays a threshold and cannot become
+    /// an undisclosed off switch (#3314). Past 100x the disk self-alerts already own the condition.
     /// </summary>
     public const double RetentionHoldRatioCeiling = 100.0;
 
-    /// <summary>The #2813 retention-hold catalog read, public so its two load-bearing predicates —
-    /// <c>proc_name = 'policy_retention'</c> and the <c>collect</c> schema scope — are pinned in CI rather
-    /// than only in a throwaway harness. Scoping matters for CORRECTNESS, not tidiness: the alert this
-    /// feeds asserts the rollup-coverage gate is the cause and tells the reader not to arm the policy by
-    /// hand, which would be wrong advice about a retention policy this product never created (review
-    /// catch). The mutating siblings ConvergeRetentionHorizonSql / SetRetentionScheduleSql scope the same
-    /// way.
+    /// <summary>The #2813 retention-hold catalog read, public so its two predicates (<c>proc_name = 'policy_retention'</c>
+    /// and the <c>collect</c> schema scope) are pinned in CI. The scope matters for correctness: the alert blames the
+    /// rollup-coverage gate, which is wrong advice for a policy this product never created. ConvergeRetentionHorizonSql
+    /// and SetRetentionScheduleSql scope the same way.
     ///
-    /// <para>#5858: the chunks are counted on the relation they belong to. A retention policy on a continuous
-    /// aggregate reports the aggregate's view as its hypertable, while <c>timescaledb_information.chunks</c>
-    /// lists the aggregate's chunks under its materialization hypertable, so a count keyed on the job's own
-    /// name read zero chunks and no span for every aggregate policy, and the Retention Held alert could never
-    /// fire for one. The <c>LEFT JOIN</c> to <c>continuous_aggregates</c> resolves the materialization the way
-    /// <see cref="CompressionActivitySql"/> does (#3581) and falls through to the job's own identity for a
-    /// plain hypertable. The projected name stays the job's, so the aggregate is still reported by its view
-    /// name.</para></summary>
+    /// <para>#5858: a continuous aggregate's policy reports the view as its hypertable, but
+    /// <c>timescaledb_information.chunks</c> lists the chunks under the materialization hypertable. The
+    /// <c>LEFT JOIN</c> to <c>continuous_aggregates</c> resolves it as <see cref="CompressionActivitySql"/> does
+    /// (#3581), and the projected name stays the job's.</para></summary>
     public const string RetentionHoldReadSql = @"
 SELECT
     j.job_id,
@@ -19152,34 +19111,21 @@ WHERE j.proc_name = 'policy_retention'
   AND j.hypertable_schema = 'collect'";
 
     /// <summary>
-    /// Every retention policy's ARMED state against the consequence of it being held (#2813) — the readings
-    /// the Retention Held self-alert judges, and the live block <c>get_store_metrics</c> reports.
+    /// Every retention policy's armed state against the consequence of it being held (#2813), for the Retention
+    /// Held self-alert and <c>get_store_metrics</c>.
     ///
-    /// <para><b>Why this is read live rather than taken from the V56 job telemetry.</b>
-    /// <see cref="StoreSelfMetrics.BackgroundJobInsertSql"/> records <c>total_runs</c> and
-    /// <c>total_failures</c> but NOT <c>j.scheduled</c>, so a policy the #1680/#1877 coverage gate has held
-    /// reports <c>total_failures = 0</c> and a plausible last-run duration — byte-for-byte the shape of a
-    /// healthy job, because it is not failing, it is paused. On the production store five
-    /// <c>query_store_stats</c> policies sat held for 16 days and every stored metric read clean; the only
-    /// signal was one WARNING per service start (#2809). Persisting <c>scheduled</c> into the series is the
-    /// better long-term answer and needs a migration rung; this read makes the CURRENT state answerable
-    /// without one, which is the half that would have caught the incident.</para>
+    /// <para>Read live because the V56 job telemetry (<see cref="StoreSelfMetrics.BackgroundJobInsertSql"/>) does
+    /// not record <c>j.scheduled</c>: a policy held by the coverage gate (#1680/#1877) looks like a healthy job
+    /// (#2809).</para>
     ///
-    /// <para><b>Held is judged by its CONSEQUENCE, not by a timer.</b> Nothing records when a policy was
-    /// paused, so hold duration is not directly knowable. The data span past the policy's own horizon is
-    /// the same signal measured at the other end, and it is strictly better: it is what an operator checks
-    /// by hand, it is the number that makes the cost legible (4 days configured against 18 days actual),
-    /// and it self-scales — a policy paused an hour ago on a young store sits at ~1x its horizon and says
-    /// nothing, while one held long enough to matter climbs without bound. That is why a freshly created
-    /// policy, which <see cref="EnsureRetentionPoliciesAsync"/> deliberately creates PAUSED, raises nothing.</para>
+    /// <para>Held is judged by the data span past the policy's horizon, not a timer, since nothing records when a
+    /// policy was paused. A freshly created policy, which <see cref="EnsureRetentionPoliciesAsync"/> creates
+    /// PAUSED, stays near 1x and raises nothing.</para>
     ///
-    /// <para>The span comes from <c>timescaledb_information.chunks</c>, never from the hypertable — the
-    /// oldest chunk's <c>range_start</c> is catalog metadata, so this stays a catalog round trip on a
-    /// multi-hundred-GB table instead of a scan. <c>range_start</c> is declared <c>timestamptz</c> even for
-    /// the naive-<c>timestamp</c> partitioning column every collector table uses, so it is normalized with
-    /// <c>AT TIME ZONE 'UTC'</c>: verified byte-identical under UTC, UTC+14 and UTC-7 sessions rather than
-    /// assumed. Tolerant like <see cref="ReadJobCadenceReadingsAsync"/> — a plain-PG store or a hiccup
-    /// yields no readings, never an exception.</para>
+    /// <para>The span comes from <c>timescaledb_information.chunks</c>, never the hypertable, so it stays a catalog
+    /// read. <c>range_start</c> is <c>timestamptz</c> even for the naive-timestamp partition column, so it is
+    /// normalized with <c>AT TIME ZONE 'UTC'</c>. Tolerant like <see cref="ReadJobCadenceReadingsAsync"/>: a
+    /// plain-PG store or an error yields no readings.</para>
     /// </summary>
     public static async Task<IReadOnlyList<RetentionHoldReading>> ReadRetentionHoldReadingsAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -19225,12 +19171,10 @@ WHERE j.proc_name = 'policy_retention'
     }
 
     /// <summary>
-    /// #4299: the combined reading <see cref="DarlingSelfAlertEvaluator.ApplyRawPurgeOverHorizonAsync"/>
-    /// judges — each of the three raw relations' <see cref="RetentionHoldReading.OverHorizonRatio"/> (already
-    /// present in <paramref name="holdReadings"/>, the SAME list <see cref="EvaluateRetentionHoldsAsync"/>
-    /// reads this pass) paired with that relation's <see cref="ReadRawLastPurgeOutcomeAsync"/> record. Filters
-    /// <paramref name="holdReadings"/> down to raw relations only — a second read of the same catalog would
-    /// duplicate <see cref="RetentionHoldReadSql"/>'s work; this reuses the pass's own reading instead.
+    /// #4299: pairs each raw relation's <see cref="RetentionHoldReading.OverHorizonRatio"/> from
+    /// <paramref name="holdReadings"/> (the pass's own list, so no second catalog read) with its
+    /// <see cref="ReadRawLastPurgeOutcomeAsync"/> record, for
+    /// <see cref="DarlingSelfAlertEvaluator.ApplyRawPurgeOverHorizonAsync"/>. Non-raw relations are filtered out.
     /// </summary>
     public static async Task<IReadOnlyList<RawPurgeOverHorizonReading>> ReadRawPurgeOverHorizonReadingsAsync(
         NpgsqlConnection connection, IReadOnlyList<RetentionHoldReading> holdReadings, ILogger? logger,
@@ -19259,43 +19203,25 @@ WHERE j.proc_name = 'policy_retention'
     /* ---------------- compression-run observability (#1778) ---------------- */
 
     /// <summary>
-    /// Per-hypertable compression activity: what each policy is doing right now, how long its last completed
-    /// run took, and how many eligible chunks are still waiting (#1778).
+    /// Per-hypertable compression activity: current state, the last completed run's duration, and the count of
+    /// eligible chunks still waiting (#1778).
     ///
-    /// <para>THE DURATION SOURCE IS <c>job_stats</c>, NOT the per-execution history table. That is deliberate:
-    /// <c>_timescaledb_internal.bgw_job_stat_history</c> only records successful executions when
-    /// <c>timescaledb.enable_job_execution_logging</c> is ON, and it defaults to OFF — verified live on 2.28.1,
-    /// where a completed run left that table empty. <c>timescaledb_information.job_stats</c> is maintained
-    /// unconditionally, so it is the surface that actually reports on an untouched store.</para>
+    /// <para>Duration comes from <c>job_stats</c>, not <c>bgw_job_stat_history</c>, which records successful runs
+    /// only when <c>timescaledb.enable_job_execution_logging</c> is ON (default OFF).</para>
     ///
-    /// <para>The backlog count is the number this whole issue is about: chunks that are CLOSED, already past
-    /// the <see cref="CompressAfterDays"/> eligibility delay, and still uncompressed. On a healthy store with a
-    /// <see cref="CompressScheduleInterval"/> tick this is 0 almost always and briefly 1 after a chunk ages in;
-    /// a number that stays high is the store falling behind, which is exactly what went unseen while the tick
-    /// was half a day.</para>
+    /// <para>The backlog counts closed chunks past the <see cref="CompressAfterDays"/> delay that are still
+    /// uncompressed. A count that stays high means compression is falling behind.</para>
     ///
-    /// <para><c>last_run_started_at</c> is <c>NULLIF</c>'d against <c>-infinity</c> for the SAME reason
-    /// <see cref="StuckPolicyJobsSql"/> does it (#1760): TimescaleDB stores <b>-infinity</b>, not NULL, as
-    /// the never-ran sentinel, Npgsql maps that to <see cref="DateTime.MinValue"/>, and <c>job_status</c> comes
-    /// from an INDEPENDENT source (<c>pg_stat_activity</c>) than the start time — so a policy's very FIRST run
-    /// reads <c>Running</c> while its start is still the sentinel. Un-guarded, this observability path would
-    /// report that healthy first run as having been going for ~739,000 days. The two queries were written in
-    /// parallel branches and each was green on its own; this is the seam between them, not either side.</para>
+    /// <para><c>last_run_started_at</c> is <c>NULLIF</c>'d against <c>-infinity</c> as
+    /// <see cref="StuckPolicyJobsSql"/> does (#1760): TimescaleDB stores -infinity for never-ran, Npgsql maps it to
+    /// <see cref="DateTime.MinValue"/>, and <c>job_status</c> comes from <c>pg_stat_activity</c>, so a first run
+    /// reads Running with the sentinel start.</para>
     ///
-    /// <para><b>The backlog is counted on the relation the chunks actually belong to, at the job's OWN delay
-    /// (#3581).</b> A continuous aggregate's compression job reports the aggregate's user view as its
-    /// hypertable, while <c>timescaledb_information.chunks</c> knows the aggregate only by its materialization
-    /// hypertable — so a count keyed on the job's own name read ZERO for every aggregate job, forever, with
-    /// nothing to say it was looking at the wrong relation. The <c>LEFT JOIN</c> to
-    /// <c>continuous_aggregates</c> resolves the materialization when the job is an aggregate's and falls
-    /// through to the job's own identity for a raw hypertable. The eligibility delay comes from the job's
-    /// <c>config</c> for the same reason: the raw tier compresses after <see cref="CompressAfterDays"/>, the
-    /// aggregates after their tier's <see cref="AggregateCompressAfterSpanFor"/>, and a count taken at the
-    /// wrong delay reports a chunk as waiting that the policy is not yet allowed to take. The constant
-    /// remains as the fallback for a policy whose config carries no <c>compress_after</c> at all
-    /// (<c>compress_created_before</c> policies), which this product never creates. The delay is also emitted
-    /// as a column so the log line can name the delay it counted against rather than restating the raw
-    /// constant for every job.</para>
+    /// <para>The backlog is counted on a continuous aggregate's materialization hypertable, at the job's own delay
+    /// from its <c>config</c> (#3581). The job reports the view as its hypertable, which
+    /// <c>timescaledb_information.chunks</c> does not know, so a count keyed on the job's name read zero. The delay
+    /// falls back to <see cref="CompressAfterDays"/> for a policy with no <c>compress_after</c>, and is emitted as a
+    /// column so the log line names the delay it counted against.</para>
     /// </summary>
     public static string CompressionActivitySql =>
         $@"
@@ -19345,9 +19271,8 @@ WHERE j.proc_name LIKE '%compression%'
    OR j.proc_name LIKE '%columnstore%'";
 
     /// <summary>
-    /// Reads <see cref="CompressionActivitySql"/>. Failure-isolated to an empty list the same way
-    /// <see cref="ReadStuckPolicyJobsAsync"/> is — observability must never be able to break the sweep
-    /// that carries it.
+    /// Reads <see cref="CompressionActivitySql"/>. Failure-isolated to an empty list like
+    /// <see cref="ReadStuckPolicyJobsAsync"/>, so observability cannot break the sweep.
     /// </summary>
     public static async Task<IReadOnlyList<CompressionActivity>> ReadCompressionActivityAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -19372,10 +19297,9 @@ WHERE j.proc_name LIKE '%compression%'
     }
 
     /// <summary>
-    /// <see cref="CompressionActivitySql"/> read WITHOUT the failure isolation <see cref="ReadCompressionActivityAsync"/> adds (#9428).
-    /// The hourly tick wants a failed read to look like no policies, because observability must not break the sweep. The
-    /// <c>get_store_compression_health</c> read must not: an empty answer there means no policy, never "the read failed", so it
-    /// takes the exception.
+    /// <see cref="CompressionActivitySql"/> without the failure isolation of
+    /// <see cref="ReadCompressionActivityAsync"/> (#9428). <c>get_store_compression_health</c> takes the exception
+    /// so an empty answer never means the read failed.
     /// </summary>
     public static async Task<IReadOnlyList<CompressionActivity>> QueryCompressionActivityAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken = default)
@@ -19418,43 +19342,24 @@ WHERE j.proc_name LIKE '%compression%'
     /// <summary>
     /// Logs <see cref="ReadCompressionActivityAsync"/>'s result at a level proportionate to what it says.
     ///
-    /// <para>A store has one compression policy per hypertable — around forty — so logging all of them hourly
-    /// at Information would bury the signal it exists to provide. Information is reserved for the two things an
-    /// operator actually needs to see: a compression that is RUNNING right now and how long it has been going
-    /// (the field's hours-long runs were invisible while they happened), and a table whose eligible chunks are
-    /// piling up. Everything else is one Debug summary line.</para>
+    /// <para>A store has about forty compression policies, so Information is reserved for a compression running
+    /// now (with its duration) and a table whose eligible chunks pile up. Everything else is one Debug summary
+    /// line.</para>
     ///
-    /// <para><b>The #3112 clearance watch rides the same reading, and adds no read, no timer and no per-policy
-    /// routine line.</b> Every term it needs is already in <see cref="CompressionActivity"/>: the hypertable
-    /// names the minute, the minute gives
-    /// <see cref="TimescaleSupport.CompressionMinuteClearanceSeconds"/>, and the last completed run's duration
-    /// is already projected. So the same discipline applies as above — nothing per-policy in the routine band,
-    /// because seventy Debug lines an hour is the burial this method's first paragraph is about. One Debug
-    /// summary carries the TIGHTEST reading in the band, which is the one figure that says how close the grid
-    /// is; a run at or past its watch line gets Information; an overrun gets Warning.</para>
+    /// <para>The #3112 clearance watch rides the same reading with no extra read or per-policy routine line. One
+    /// Debug summary carries the tightest reading, a run at or past its watch line gets Information, and an overrun
+    /// gets Warning.</para>
     ///
-    /// <para><b>Warning rather than Error for an overrun, unlike
-    /// <see cref="LogHeaviestRefreshSlotHeadroom"/>'s exceeded band.</b> There, past the window means a
-    /// documented precondition of the shipped grid is FALSE. Here it does not: the compression guard is
-    /// one-sided BY DECISION (<see cref="HeaviestRefreshStartMinute"/>), so a policy on the tail of the band
-    /// running past the hour is the accepted residual being consumed rather than an invariant breaking. It
-    /// still wants saying, because that residual is what #3112's midnight band ran through, and nothing said
-    /// it.</para>
+    /// <para>An overrun is Warning, not Error like <see cref="LogHeaviestRefreshSlotHeadroom"/>: the compression
+    /// guard is one-sided by decision (<see cref="HeaviestRefreshStartMinute"/>), so a run past the hour consumes
+    /// an accepted residual and breaks no invariant.</para>
     ///
-    /// <para><b>Emitted unconditionally rather than folded into the existing all-clear summary.</b> That
-    /// summary only fires when nothing is running and no chunk is eligible, which is the routine hour — so
-    /// hanging the clearance figure off it would suppress it in exactly the hour the daily chunk close makes
-    /// interesting.</para>
+    /// <para>The clearance summary is emitted unconditionally, not folded into the all-clear summary, which only
+    /// fires when nothing runs and no chunk is eligible.</para>
     ///
-    /// <para><b>The off-phase report is one line for the store too, and that branch is where the discipline
-    /// binds hardest rather than least.</b> A policy starting on a minute other than its assigned one is a
-    /// property of the store, not of the hypertable: the phased read either succeeds or it does not, so on a
-    /// job catalog too old to expose <c>fixed_schedule</c>/<c>initial_start</c> every policy is off phase at
-    /// once and stays that way, because that failure does not heal. Per-hypertable it would be one
-    /// Information line per hypertable per hour, indefinitely, on precisely the store where the least can be
-    /// done about it. It is Information rather than Debug because it is the PRECONDITION of every other
-    /// figure in this block — a clearance measured on a store whose grid was never applied describes where a
-    /// policy ran, not where this product placed it.</para>
+    /// <para>The off-phase report is one line for the store, not per hypertable: on a job catalog too old to
+    /// expose <c>fixed_schedule</c>/<c>initial_start</c> every policy is off phase at once and stays so. It is
+    /// Information because it is the precondition of every other figure in this block.</para>
     /// </summary>
     public static void LogCompressionActivity(
         IReadOnlyList<CompressionActivity> activity, DateTime nowUtc, ILogger? logger)
@@ -19513,10 +19418,8 @@ WHERE j.proc_name LIKE '%compression%'
     }
 
     /// <summary>
-    /// The #3112 half of <see cref="LogCompressionActivity"/>: every completed compression run against the
-    /// clearance the minute it started on had. Split out as its own method rather than threaded through the
-    /// loop above so the two concerns can be read, and tested, apart — #1778 asks "is compression keeping
-    /// up", this asks "did a run reach the next refresh".
+    /// The #3112 half of <see cref="LogCompressionActivity"/>: each completed run against the clearance of the
+    /// minute it started on, apart from the #1778 backlog logging.
     /// </summary>
     private static void LogCompressionClearance(IReadOnlyList<CompressionActivity> activity, ILogger logger)
     {
@@ -19636,33 +19539,17 @@ WHERE j.proc_name LIKE '%compression%'
     }
 
     /// <summary>
-    /// Which of two clearance readings is the one worth naming in the per-tick summary: the larger share of
-    /// its own clearance.
+    /// Which of two clearance readings the per-tick summary names: the larger share of its clearance.
     ///
-    /// <para><b>The share IS the severity, so this needs no second key — and that is a PROPERTY rather than
-    /// a coincidence.</b> <see cref="ClassifyCompressionClearance"/>'s two boundaries are the clearance and
-    /// five sixths of it, and every clearance the grid can produce is a whole number of minutes, so both
-    /// boundaries fall at the same SHARE on every minute in the band — 83.3% and 100%. Ranking by share is
-    /// therefore ranking by band, and a reading the line calls the tightest can never carry a milder band
-    /// than one it passed over. <c>CompressionClearanceWatchTests</c> pins that exactness, because integer
-    /// division is what would break it: a clearance that was not a multiple of six would round the watch
-    /// line down and the two orders would diverge on that minute alone.</para>
+    /// <para>Share ranks like band, so no second key is needed. <see cref="ClassifyCompressionClearance"/>'s
+    /// boundaries are the clearance and five sixths of it, and clearances are whole minutes, so both fall at the
+    /// same share (83.3% and 100%) on every minute. <c>CompressionClearanceWatchTests</c> pins this, since integer
+    /// division on a clearance that is not a multiple of six would break it.</para>
     ///
-    /// <para><b>A missing share means a ZERO clearance, and its limit is infinity rather than zero.</b>
-    /// <see cref="CompressionActivity.PercentOfClearance"/> is null exactly there — inside this walk the
-    /// duration and the minute are both known, so a zero denominator is the only way to lose it — and zero
-    /// clearance is reachable in production and is the worst geometry there is: a policy the converge could
-    /// not put on a fixed schedule, drifted onto a minute an hourly refresh also starts on.
-    /// <see cref="ClassifyCompressionClearance"/> already bands that
-    /// <see cref="CompressionClearanceBand.RefreshOverrun"/> for any non-negative run. Defaulting the missing
-    /// share to zero ranked that policy BELOW a routine reading, so the summary named the wrong one — the
-    /// per-item Warning fires either way, so the cost was the aggregate line pointing away from the thing it
-    /// exists to point at. Raised by review.</para>
-    ///
-    /// <para><b>One key rather than a band key and a share key.</b> A severity key would be redundant given
-    /// the exactness above, and a redundant arm makes each arm individually unfalsifiable: with both present,
-    /// restoring the zero default changes no outcome and a mutation sweep reports the defect as unreachable.
-    /// So the property is pinned and the comparison is single.</para>
+    /// <para>A missing <see cref="CompressionActivity.PercentOfClearance"/> means zero clearance and ranks as
+    /// infinity. That is the worst geometry (a policy drifted onto a minute an hourly refresh also starts on),
+    /// banded <see cref="CompressionClearanceBand.RefreshOverrun"/>. Zero would rank it below a routine
+    /// reading.</para>
     /// </summary>
     private static bool IsTighter(CompressionActivity candidate, CompressionActivity? incumbent) =>
         incumbent is null
@@ -19670,11 +19557,9 @@ WHERE j.proc_name LIKE '%compression%'
             > (incumbent.PercentOfClearance ?? double.PositiveInfinity);
 
     /// <summary>
-    /// Re-arms one stuck background job via the parameterized <see cref="RearmJobSql"/> (job_id BOUND). Returns
-    /// true when <c>alter_job</c> succeeds; false (logged once, no throw) when it fails — most often because the
-    /// store login does not OWN the job (a least-privilege bring-your-own store), which the service cannot fix
-    /// itself. Cancellation propagates; every other failure degrades so a single un-re-armable job can never
-    /// crash the health check or the sweep.
+    /// Re-arms one stuck job via <see cref="RearmJobSql"/> (job_id bound). Returns false, logged once, when
+    /// <c>alter_job</c> fails, typically because the store login does not own the job (a least-privilege
+    /// bring-your-own store). Cancellation propagates.
     /// </summary>
     public static async Task<bool> TryRearmJobAsync(
         NpgsqlConnection connection, long jobId, ILogger? logger, CancellationToken cancellationToken = default)
@@ -19702,38 +19587,24 @@ WHERE j.proc_name LIKE '%compression%'
 }
 
 /// <summary>
-/// A COMPRESSION-policy background job that <see cref="TimescaleSupport.ReadStuckPolicyJobsAsync"/> flagged
-/// as stuck (#1581): its immutable <c>job_id</c>, the hypertable it compresses (for a friendlier alert label —
-/// may be null on an odd catalog), and the human-readable reason the pure predicate produced.
+/// A COMPRESSION-policy job that <see cref="TimescaleSupport.ReadStuckPolicyJobsAsync"/> flagged as stuck (#1581):
+/// its <c>job_id</c>, the hypertable (null on an odd catalog), and the reason the predicate produced.
 ///
 /// <para><see cref="SchedulerRetries"/> (#3591) is <c>true</c> for a <c>-infinity</c> row on a TimescaleDB at or
-/// past <see cref="TimescaleSupport.TimescaleNextStartSanitizedFrom"/>: the row is a crashed run in the
-/// scheduler's crash backoff, and the scheduler will re-run it by itself. The evaluator MUST NOT re-arm such a
-/// row, measured on a 2.28.1 rig: <c>alter_job(next_start =&gt; now())</c> against a job in crash backoff does
-/// not shorten the wait — the scheduler's crash arm ignores the persisted <c>next_start</c> while
-/// <c>consecutive_crashes &gt; 0</c> — it RESETS it. The re-arm refreshes the scheduler's job list, every crash
-/// row's backoff is recomputed from that instant, and the retry moved from crash + 5:00 to re-arm + 5:04, for
-/// the re-armed job AND for an un-re-armed sibling crash row in the same database. It also overwrites the
-/// <c>-infinity</c> with a finite value, so the next hourly read would report the job healthy and post
-/// "Recovered" before it had run. On the fleet's hourly policies (default <c>retry_period</c> one hour) that is a
-/// retry pushed out by up to an hour and two untrue messages. <c>false</c> — the pre-2.26.4 row, an unknown
-/// version, or the stuck-Running arm — keeps #1581's re-arm-once semantics exactly.</para>
+/// past <see cref="TimescaleSupport.TimescaleNextStartSanitizedFrom"/>: a crashed run in the scheduler's crash
+/// backoff, which the scheduler re-runs itself. The evaluator must not re-arm it. <c>alter_job(next_start =&gt;
+/// now())</c> does not shorten the backoff, it resets it for every crash row, and it overwrites
+/// <c>-infinity</c> so the next read reports "Recovered" before the job has run. <c>false</c> keeps #1581's
+/// re-arm-once semantics.</para>
 ///
-/// <para><b><see cref="Family"/> and <see cref="Scheduled"/> arrive with #3816</b>, both defaulted so every
-/// pre-#3816 construction — the pins, and the compression family itself — keeps its exact previous meaning.
-/// <see cref="Family"/> is what the evaluator bands on: one dead job needs three different sentences, three
-/// different severities and three different metric names depending on which tier it stalls.
-/// <see cref="Scheduled"/> is <c>true</c> by construction, because
-/// <see cref="TimescaleSupport.ClassifyStuckPolicyJobs"/> drops a held row before it can become one of these
-/// — it is carried anyway as the SECOND of the two gates that keep <c>alter_job</c> off a held retention
-/// policy (see <see cref="TimescaleSupport.IsPolicyJobHeld"/> for why one gate is not enough for a
-/// destructive action).</para>
+/// <para><see cref="Family"/> and <see cref="Scheduled"/> (#3816) are defaulted so older constructions keep their
+/// meaning. Family is what the evaluator bands on. Scheduled is <c>true</c> by construction, since
+/// <see cref="TimescaleSupport.ClassifyStuckPolicyJobs"/> drops a held row first, and is the second of two gates
+/// that keep <c>alter_job</c> off a held retention policy (see <see cref="TimescaleSupport.IsPolicyJobHeld"/>).</para>
 ///
-/// <para><see cref="Arm"/> (also #3816) is which arm the classifier fired, carried so the evaluator's
-/// per-pass summary can say "1 dead, 0 stuck" without re-deriving it from the reason PROSE — matching on a
-/// paraphrase is the drift this file keeps warning about. It defaults to
-/// <see cref="StuckPolicyJobArm.None"/>, which is the honest answer for a hand-built row that states no arm:
-/// the census counts such a row as neither dead nor hung rather than guessing.</para>
+/// <para><see cref="Arm"/> (#3816) carries which arm fired so the per-pass summary does not parse the reason
+/// prose. It defaults to <see cref="StuckPolicyJobArm.None"/>, which the census counts as neither dead nor
+/// hung.</para>
 /// </summary>
 public sealed record StuckPolicyJob(
     long JobId,
@@ -19745,21 +19616,17 @@ public sealed record StuckPolicyJob(
     StuckPolicyJobArm Arm = StuckPolicyJobArm.None);
 
 /// <summary>
-/// One row of <see cref="TimescaleSupport.StuckPolicyJobsSql"/> as the CENSUS and the failure arm consume it
-/// (#3816) — every job the statement returned, flagged or not, which is the population the two things the
-/// stuck list cannot answer are about:
+/// One row of <see cref="TimescaleSupport.StuckPolicyJobsSql"/> as the census and the failure arm consume it
+/// (#3816): every job returned, flagged or not.
 /// <list type="bullet">
-/// <item>the unconditional per-pass summary (#3756's discipline): how many jobs were read, per family, and
-/// how many were held — a tick that says "12 jobs read, 0 dead" is a tick that can be verified to have
-/// happened, which "no alert" never was;</item>
-/// <item>the <c>total_failures</c> arm: a job that FAILS repeatedly without ever going <c>-infinity</c> is
-/// invisible to both stuck arms, to #2136's cadence read (which filters to
-/// <c>last_run_status = 'Success'</c>) and to #2813's hold check (which judges a PAUSED policy). Its
-/// counters are recorded hourly by <see cref="StoreSelfMetrics.BackgroundJobInsertSql"/> and nothing has
-/// ever alerted on them.</item>
+/// <item>The per-pass summary (#3756): jobs read per family and how many were held, so a tick is verifiable.</item>
+/// <item>The <c>total_failures</c> arm: a job that fails repeatedly without going <c>-infinity</c> is invisible
+/// to both stuck arms, to #2136's cadence read (<c>last_run_status = 'Success'</c> only) and to #2813's hold
+/// check (paused policies only). Its counters are recorded hourly by
+/// <see cref="StoreSelfMetrics.BackgroundJobInsertSql"/>.</item>
 /// </list>
-/// <see cref="RelationName"/> is <c>j.hypertable_name</c> — for a continuous aggregate's policy that is the
-/// USER VIEW's name, not the materialization's (see <see cref="TimescaleSupport.StuckPolicyJobsSql"/>).
+/// <see cref="RelationName"/> is <c>j.hypertable_name</c>, which for a continuous aggregate's policy is the user
+/// view's name, not the materialization's.
 /// </summary>
 public sealed record PolicyJobRunReading(
     long JobId,
@@ -19771,16 +19638,11 @@ public sealed record PolicyJobRunReading(
 
 /// <summary>
 /// One pass of <see cref="TimescaleSupport.ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>
-/// (#3816): the jobs the predicate FLAGGED, and every job it looked at.
+/// (#3816): the jobs the predicate flagged and every job it looked at.
 ///
-/// <para><b>Why one record rather than two reads.</b> The census and the failure arm need the rows the stuck
-/// list is a subset of, and the rows are already in hand — asking the store a second question for them would
-/// double an hourly catalog read to re-derive what the first read had. <see cref="Jobs"/> is the FIRST read's
-/// result set even when a confirm read was taken: the confirm exists to ratify the <c>-infinity</c> arm, not
-/// to re-census the store, and the two reads are five seconds apart.</para>
-///
-/// <para>A pass that could not read at all yields <see cref="Empty"/> — no stuck jobs AND no census, which is
-/// the honest shape: "nothing was flagged" and "nothing was read" must not look alike to the summary line.</para>
+/// <para><see cref="Jobs"/> is the first read's result set even when a confirm read was taken, since the confirm
+/// only ratifies the <c>-infinity</c> arm. A pass that could not read yields <see cref="Empty"/>, so "nothing
+/// flagged" and "nothing read" differ in the summary line.</para>
 /// </summary>
 public sealed record StorePolicyJobHealth(
     IReadOnlyList<StuckPolicyJob> Stuck,
@@ -19792,11 +19654,10 @@ public sealed record StorePolicyJobHealth(
 }
 
 /// <summary>
-/// WHICH arm of <see cref="TimescaleSupport.IsPolicyJobStuck"/> fired (#3575), from
-/// <see cref="TimescaleSupport.ClassifyPolicyJob"/>. Exists because the two arms need different
-/// treatment downstream: <see cref="NextStartNegativeInfinity"/> is judged on two inputs that TimescaleDB's
-/// view reads from independent sources and is therefore CONFIRMED by a second read before it is reported;
-/// <see cref="RunningPastBound"/> is judged on hours of elapsed time and is reported from the first read.
+/// Which arm of <see cref="TimescaleSupport.IsPolicyJobStuck"/> fired (#3575), from
+/// <see cref="TimescaleSupport.ClassifyPolicyJob"/>. <see cref="NextStartNegativeInfinity"/> reads two inputs from
+/// independent sources, so a second read confirms it before it is reported. <see cref="RunningPastBound"/> is
+/// judged on elapsed hours and is reported from the first read.
 /// </summary>
 public enum StuckPolicyJobArm
 {
@@ -19812,24 +19673,19 @@ public enum StuckPolicyJobArm
     RunningPastBound,
 
     /// <summary>A daily rollup whose newest materialized bucket ended more than
-    /// <see cref="TimescaleSupport.DailyRollupStaleAfterSpanFor"/> ago, half a day inside its refresh window, while its
-    /// SOURCE holds a newer bucket (#8302): a daily run was missed, and the window is about to move past a day the
-    /// policy will not refresh on its own. Judged from the two aggregates' watermarks and the clock, not from the job's
-    /// stat row, and reported under the rollup's refresh job. Not a stuck job: the evaluator gives it its own Warning,
-    /// never a re-arm, and resolves it when the rollup catches up.</summary>
+    /// <see cref="TimescaleSupport.DailyRollupStaleAfterSpanFor"/> ago while its source holds a newer bucket (#8302):
+    /// a daily run was missed. Judged from the two aggregates' watermarks and the clock, and reported under the
+    /// rollup's refresh job. The evaluator gives it its own Warning, never a re-arm.</summary>
     DailyRollupStale,
 }
 
 /// <summary>
-/// One row of <see cref="TimescaleSupport.StuckPolicyJobsSql"/> as the predicate consumes it (#3575):
-/// the two <c>-infinity</c> tests already applied in SQL, the #1760 sentinel already NULLIFed. Internal because
-/// it is the seam the confirm-read pins through, not a product surface; the product's result type is
-/// <see cref="StuckPolicyJob"/>.
+/// One row of <see cref="TimescaleSupport.StuckPolicyJobsSql"/> as the predicate consumes it (#3575), with the two
+/// <c>-infinity</c> tests applied in SQL and the #1760 sentinel NULLIFed. Internal as the seam the confirm-read
+/// pins use. The product's type is <see cref="StuckPolicyJob"/>.
 ///
-/// <para>The last four members arrive with #3816 and are all DEFAULTED, so the row shapes the confirm-read
-/// pins construct by name keep compiling and keep meaning what they meant: an armed compression job with no
-/// failure history. <see cref="ProcName"/> bands the row, <see cref="Scheduled"/> is the held-vs-dead
-/// discriminator's input, and the last two feed the failure arm.</para>
+/// <para>The last four members (#3816) are defaulted, so older constructions compile and mean an armed
+/// compression job with no failure history.</para>
 /// </summary>
 internal sealed record PolicyJobStatRow(
     long JobId,
@@ -19844,11 +19700,8 @@ internal sealed record PolicyJobStatRow(
     long TotalFailures = 0,
     long ConsecutiveCrashes = 0)
 {
-    /// <summary>This row's family (#3816), from <see cref="TimescaleSupport.ClassifyPolicyJobFamily"/>. A row
-    /// built by a pre-#3816 pin carries no <c>proc_name</c> and therefore reads
-    /// <see cref="TimescaleSupport.StorePolicyJobFamily.Other"/> — which is why the DEFAULT on
-    /// <see cref="StuckPolicyJob.Family"/> is Compression and this property is applied only where a real read
-    /// supplied the name.</summary>
+    /// <summary>This row's family (#3816), from <see cref="TimescaleSupport.ClassifyPolicyJobFamily"/>. A row with
+    /// no <c>proc_name</c> reads Compression, matching the default on <see cref="StuckPolicyJob.Family"/>.</summary>
     public TimescaleSupport.StorePolicyJobFamily Family =>
         ProcName is null
             ? TimescaleSupport.StorePolicyJobFamily.Compression
@@ -19864,10 +19717,10 @@ internal sealed record PolicyJobStatRow(
 }
 
 /// <summary>
-/// A <see cref="PolicyJobStatRow"/> the predicate flagged, with the arm that fired and its reason —
-/// the unit <see cref="TimescaleSupport.ConfirmStuckPolicyJobs"/> merges two passes of (#3575).
-/// <see cref="SchedulerRetries"/> is <see cref="StuckPolicyJob.SchedulerRetries"/>, decided where the arm
-/// was (#3591): the <c>-infinity</c> arm on a store whose scheduler has upstream #9360.
+/// A <see cref="PolicyJobStatRow"/> the predicate flagged, with the arm that fired and its reason, the unit
+/// <see cref="TimescaleSupport.ConfirmStuckPolicyJobs"/> merges (#3575). <see cref="SchedulerRetries"/> is
+/// <see cref="StuckPolicyJob.SchedulerRetries"/> (#3591): the <c>-infinity</c> arm on a scheduler with upstream
+/// #9360.
 /// </summary>
 internal sealed record ClassifiedPolicyJob(PolicyJobStatRow Row, StuckPolicyJobArm Arm, string Reason, bool SchedulerRetries = false)
 {
@@ -19880,21 +19733,18 @@ internal sealed record ClassifiedPolicyJob(PolicyJobStatRow Row, StuckPolicyJobA
 }
 
 /// <summary>
-/// One background job's cadence reading (#2136): the last SUCCESSFUL run's duration against the job's own
-/// schedule interval, from <see cref="TimescaleSupport.ReadJobCadenceReadingsAsync"/>. <see cref="JobName"/>
-/// is <c>proc_name</c> plus the hypertable/CAGG it serves — the V56 telemetry's naming, minus the
-/// <c>[job_id]</c> suffix (the id rides separately as the alert key).
+/// One job's cadence reading (#2136): the last successful run's duration against its schedule interval, from
+/// <see cref="TimescaleSupport.ReadJobCadenceReadingsAsync"/>. <see cref="JobName"/> is <c>proc_name</c> plus the
+/// hypertable or aggregate it serves, as the V56 telemetry names it without the <c>[job_id]</c> suffix (the id
+/// is the alert key).
 /// </summary>
 public sealed record StoreJobCadenceReading(long JobId, string JobName, long? LastRunDurationMs, long ScheduleIntervalMs);
 
 /// <summary>
-/// One live reading of the heaviest hourly refresh's runtime against the slot it has to fit inside (#3044),
-/// from <see cref="TimescaleSupport.ReadHeaviestRefreshRuntimeAsync"/>.
-///
-/// <para>Carries the derived answers rather than leaving them to each caller, so a consumer cannot log the
-/// seconds and drop the classification — the same reason the readings this file's siblings return compute
-/// their own ratios. <see cref="View"/> is the CAGG's user-view name, which is the identity the phase grid is
-/// keyed on; a job id would name a different job on any other deployment.</para>
+/// One live reading of the heaviest hourly refresh's runtime against its slot (#3044), from
+/// <see cref="TimescaleSupport.ReadHeaviestRefreshRuntimeAsync"/>. It carries the classification so a consumer
+/// cannot log the seconds and drop it. <see cref="View"/> is the aggregate's user-view name, which keys the phase
+/// grid, since a job id differs per deployment.
 /// </summary>
 public sealed record HeaviestRefreshSlotReading(string View, double LastRunSeconds)
 {
@@ -19916,67 +19766,46 @@ public sealed record HeaviestRefreshSlotReading(string View, double LastRunSecon
 }
 
 /// <summary>
-/// One live reading of an hourly refresh policy's runtime, keyed on the CAGG's user-view name (#3182) —
-/// what <see cref="TimescaleSupport.ReadOtherHourlyRefreshRuntimesAsync"/> returns for the twelve hourly
-/// views that are not <see cref="TimescaleSupport.HeaviestHourlyRefreshView"/>.
-///
-/// <para>Deliberately carries NO derived verdict, which is the difference from
-/// <see cref="HeaviestRefreshSlotReading"/>. The heaviest refresh has a slot of its own, so a reading of it
-/// has a band; a light refresh has only the guard band after its start, which is not a per-view quantity —
-/// so the only question asked of these readings is whether one has overtaken
-/// <see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, and that is asked by the
-/// classifier rather than answered here. Inventing a per-view band would be a verdict the grid does not
-/// have.</para>
+/// One live reading of an hourly refresh policy's runtime, keyed on the aggregate's user-view name (#3182), from
+/// <see cref="TimescaleSupport.ReadOtherHourlyRefreshRuntimesAsync"/> for the views other than
+/// <see cref="TimescaleSupport.HeaviestHourlyRefreshView"/>. Unlike <see cref="HeaviestRefreshSlotReading"/> it
+/// carries no verdict, since a light refresh has only the guard band after its start. The classifier asks whether
+/// one overtook <see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>.
 /// </summary>
 public sealed record HourlyRefreshRuntimeReading(string View, double LastRunSeconds);
 
 /// <summary>
-/// The rate limiter for <see cref="TimescaleSupport.LogRefreshCeilingStaleness"/> (#3182): a HIGH-WATER
-/// MARK per ceiling constant, held for the lifetime of the instance the caller keeps.
+/// The rate limiter for <see cref="TimescaleSupport.LogRefreshCeilingStaleness"/> (#3182): a high-water mark per
+/// ceiling constant, held for the lifetime of the caller's instance.
 ///
-/// <para><b>Why an object the caller owns rather than static state.</b> The lifetime this limiter needs is
-/// the PROCESS — a store whose ceiling has drifted trips the finding on a large share of hourly sweeps, and
-/// a limiter reset per sweep would limit nothing. Static state would give that lifetime for free and take
-/// testability with it: two test cases sharing a static latch are order-dependent, and the interesting
-/// property here is a SEQUENCE of readings, which cannot be tested at all if the sequence leaks between
-/// cases. So the service holds one instance and the tests hold their own.</para>
+/// <para>An instance rather than static state. It must live as long as the process so a drifted ceiling does not
+/// report on every hourly sweep, and tests need their own instance because a shared static latch makes a
+/// sequence of readings order-dependent.</para>
 ///
-/// <para><b>What it reports, stated as the rule rather than left to the implementation.</b> The first
-/// falsifying reading for a constant reports. After that, only a reading strictly greater than the largest
-/// already reported for that constant reports. Nothing ever lowers the mark, so the finding cannot start
-/// repeating because load fell — and that asymmetry is deliberate rather than an oversight: the mark is not
-/// a measure of current load, it is a record of the largest value already SAID OUT LOUD, and a value
-/// already said out loud stays said. A run below it changes nothing about what the constant has to be
-/// re-derived to.</para>
+/// <para>The first falsifying reading for a constant reports, then only a reading strictly greater than the
+/// largest already reported. The mark is never lowered, since it records what was already reported, not current
+/// load.</para>
 ///
-/// <para><b>Keyed on the constant's NAME, and the two names are
-/// <see cref="TimescaleSupport.HeaviestRefreshCeilingConstantName"/> and
-/// <see cref="TimescaleSupport.OtherRefreshCeilingConstantName"/>.</b> Not on the view: the light ceiling is
-/// ONE constant covering twelve views, so keying on the view would let each of them report the same
-/// constant's staleness independently and the rate limit would be twelve times looser than it reads. What
-/// is being reported is a constant being wrong, so the constant is the key.</para>
+/// <para>Keyed on the constant's name (<see cref="TimescaleSupport.HeaviestRefreshCeilingConstantName"/> and
+/// <see cref="TimescaleSupport.OtherRefreshCeilingConstantName"/>), not the view: the light ceiling is one
+/// constant covering twelve views, so a per-view key would loosen the limit twelvefold.</para>
 ///
-/// <para>Locked, because the sweep that calls it is one of several the worker runs and nothing in the type
-/// system says it stays single-threaded. A missed report is a lost finding and a double report is noise;
-/// neither costs anything worth an interlocked-compare loop at one call an hour.</para>
+/// <para>Locked because the worker runs several sweeps and nothing guarantees single-threaded calls.</para>
 /// </summary>
 public sealed class RefreshCeilingStalenessWatch
 {
     private readonly Dictionary<string, double> _reportedHighWaterMark = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Whether <paramref name="observedSeconds"/> should be REPORTED for
-    /// <paramref name="constantName"/> — true for the first falsifying reading and thereafter only for one
-    /// larger than the largest already reported. Records the mark when it answers true, so a caller that
-    /// asks twice about the same reading is told once.
+    /// Whether <paramref name="observedSeconds"/> should be reported for <paramref name="constantName"/>: true for
+    /// the first falsifying reading and thereafter only for one larger than the largest already reported. Records
+    /// the mark when it answers true.
     ///
-    /// <para><b>A NON-FINITE reading is refused and NOT recorded, and this is the one place that guard does
-    /// work.</b> The comparison below is <c>observedSeconds &lt;= mark</c>, and every comparison against NaN
-    /// is false — so a NaN allowed through would answer true, become the mark, and then answer true for
-    /// EVERY later reading, because none of them is <c>&lt;= NaN</c> either. One impossible catalog reading
-    /// would disable the rate limit for the life of the process, silently and permanently. That is why the
-    /// guard is here rather than in <see cref="TimescaleSupport.ClassifyRefreshCeilingFreshness"/>, where the
-    /// comparison already answers correctly for a non-finite value and a guard would be unreachable.</para>
+    /// <para>A non-finite reading is refused and not recorded. The comparison is
+    /// <c>observedSeconds &lt;= mark</c> and every comparison against NaN is false, so a NaN would answer true,
+    /// become the mark, and answer true for every later reading, disabling the rate limit for the process. The
+    /// guard is here and not in <see cref="TimescaleSupport.ClassifyRefreshCeilingFreshness"/>, where the
+    /// comparison already handles a non-finite value.</para>
     /// </summary>
     public bool ShouldReport(string constantName, double observedSeconds)
     {
@@ -20004,9 +19833,8 @@ public sealed class RefreshCeilingStalenessWatch
     }
 
     /// <summary>
-    /// The largest reading already reported for <paramref name="constantName"/>, or null when none has
-    /// been. Exists so the sequence property can be asserted directly instead of inferred from log lines —
-    /// a test that could only read the log would be testing the message, not the limiter.
+    /// The largest reading already reported for <paramref name="constantName"/>, or null when none has been. Lets a
+    /// test assert the sequence directly instead of through log lines.
     /// </summary>
     public double? ReportedHighWaterMark(string constantName)
     {
@@ -20026,19 +19854,16 @@ public sealed class RefreshCeilingStalenessWatch
 /// One retention policy's armed state and the consequence of it being held (#2813), from
 /// <see cref="TimescaleSupport.ReadRetentionHoldReadingsAsync"/>.
 ///
-/// <para><see cref="Armed"/> is <c>timescaledb_information.jobs.scheduled</c> for every non-raw policy —
-/// false means the #1680/#1877 coverage gate is holding this policy so it cannot drop history a consumer
-/// has never materialized. For one of the three raw relations (#4299, <see
-/// cref="TimescaleSupport.RawRelations"/>) <c>scheduled</c> is permanently false by design, so
-/// <see cref="Armed"/> instead reads <c>config-&gt;&gt;'darling_armed'</c> — the same verdict
-/// <see cref="TimescaleSupport.RawArmedReadExpression"/> computes — through
-/// <see cref="TimescaleSupport.ReadRetentionHoldReadingsAsync"/>'s per-row branch.</para>
-/// <see cref="SpanSeconds"/> is now minus the OLDEST chunk's start (null when the hypertable has no chunks
-/// yet) and <see cref="HorizonSeconds"/> is the policy's own <c>drop_after</c>, so
-/// <see cref="OverHorizonRatio"/> is how many times its intended depth the tier is actually holding. That
-/// ratio is the honest measure of a hold that has begun to cost something, and it is deliberately NOT a
-/// hold duration: nothing records when a policy was paused, and a policy created paused moments ago on a
-/// young store must read as unremarkable rather than as a 0-second-old incident.</para>
+/// <para><see cref="Armed"/> is <c>timescaledb_information.jobs.scheduled</c> for a non-raw policy: false means
+/// the #1680/#1877 coverage gate holds it. For the three raw relations (#4299,
+/// <see cref="TimescaleSupport.RawRelations"/>) <c>scheduled</c> is permanently false, so Armed reads
+/// <c>config-&gt;&gt;'darling_armed'</c>, the verdict <see cref="TimescaleSupport.RawArmedReadExpression"/>
+/// computes, in the per-row branch of <see cref="TimescaleSupport.ReadRetentionHoldReadingsAsync"/>.</para>
+///
+/// <para><see cref="SpanSeconds"/> is now minus the oldest chunk's start (null with no chunks) and
+/// <see cref="HorizonSeconds"/> is the policy's <c>drop_after</c>, so <see cref="OverHorizonRatio"/> is how many
+/// times its intended depth the tier holds. It is not a hold duration, since nothing records when a policy was
+/// paused.</para>
 /// </summary>
 public sealed record RetentionHoldReading(
     long JobId,
@@ -20050,10 +19875,8 @@ public sealed record RetentionHoldReading(
     long? HorizonSeconds)
 {
     /// <summary>
-    /// How many times its configured horizon this tier is actually holding — 4.5 on the production store
-    /// that held 18 days under a 4-day policy. Null when either side is unknown or the horizon is
-    /// non-positive: a ratio over an unmeasurable denominator is not a number, and reporting one would be
-    /// the false-precision this whole issue is about.
+    /// How many times its configured horizon this tier holds. Null when either side is unknown or the horizon is
+    /// non-positive, since a ratio over an unmeasurable denominator is false precision.
     /// </summary>
     public double? OverHorizonRatio =>
         SpanSeconds is > 0 && HorizonSeconds is > 0
@@ -20062,22 +19885,21 @@ public sealed record RetentionHoldReading(
 }
 
 /// <summary>
-/// #4299: one raw relation's last recorded purge-trigger outcome, from
-/// <see cref="TimescaleSupport.ReadRawLastPurgeOutcomeAsync"/> — the record
-/// <see cref="TimescaleSupport.RecordRawLastPurgeOutcomeAsync"/> writes at every decision point inside
+/// #4299: one raw relation's last purge-trigger outcome, from
+/// <see cref="TimescaleSupport.ReadRawLastPurgeOutcomeAsync"/>, as
+/// <see cref="TimescaleSupport.RecordRawLastPurgeOutcomeAsync"/> writes it at each decision point in
 /// <see cref="DarlingWorker.TriggerRawPurgeCoreAsync"/>. <see cref="Outcome"/> is one of <c>not_covered</c>,
-/// <c>epoch_stale</c>, <c>hole</c>, <c>run_failed</c>, <c>no_chunks</c> or <c>ran</c> — named verbatim in the
-/// over-horizon alert's text (the whole point of persisting it: a page that says WHY the purge did not run
-/// instead of the generic Retention Held text, which cannot distinguish these).
+/// <c>epoch_stale</c>, <c>hole</c>, <c>run_failed</c>, <c>no_chunks</c> or <c>ran</c>, named in the over-horizon
+/// alert text so it says why the purge did not run.
 /// </summary>
 public sealed record RawLastPurgeRecord(DateTime At, string Outcome, string? SqlState, long? ElapsedMs);
 
 /// <summary>
-/// #4299: one raw relation's over-horizon measure PLUS its last recorded purge-trigger outcome —
-/// the combined reading <see cref="DarlingSelfAlertEvaluator.ApplyRawPurgeOverHorizonAsync"/> judges. Built
-/// from a <see cref="RetentionHoldReading"/> for a raw relation (<see cref="TimescaleSupport.RawRelations"/>)
-/// plus that same relation's <see cref="TimescaleSupport.ReadRawLastPurgeOutcomeAsync"/> result, by
-/// <see cref="TimescaleSupport.ReadRawPurgeOverHorizonReadingsAsync"/>.
+/// #4299: one raw relation's over-horizon measure plus its last purge-trigger outcome, the reading
+/// <see cref="DarlingSelfAlertEvaluator.ApplyRawPurgeOverHorizonAsync"/> judges. Built by
+/// <see cref="TimescaleSupport.ReadRawPurgeOverHorizonReadingsAsync"/> from a <see cref="RetentionHoldReading"/>
+/// for a raw relation (<see cref="TimescaleSupport.RawRelations"/>) and
+/// <see cref="TimescaleSupport.ReadRawLastPurgeOutcomeAsync"/>.
 /// </summary>
 public sealed record RawPurgeOverHorizonReading(
     long JobId, string HypertableName, string DropAfter, double? OverHorizonRatio, RawLastPurgeRecord? LastPurge,
@@ -20085,21 +19907,18 @@ public sealed record RawPurgeOverHorizonReading(
 
 /// <summary>
 /// One hypertable's compression-policy activity (#1778): whether a run is in progress, when it started, how
-/// long the last COMPLETED run took, and how many chunks are past the eligibility delay but still uncompressed.
+/// long the last completed run took, and how many chunks are past the eligibility delay but uncompressed.
 ///
-/// <para><see cref="CompressAfter"/> is the delay the count was taken against — the job's own, read from its
-/// config (#3581): one day for a raw hypertable, two or four for a continuous aggregate by tier. Null only for
-/// a policy whose config carries no <c>compress_after</c>, which this product never creates; the log line then
-/// falls back to <see cref="TimescaleSupport.CompressAfterDays"/>. Optional and last so the five-argument
-/// shape every existing caller and test constructs is unchanged.</para>
+/// <para><see cref="CompressAfter"/> is the delay the count was taken against, read from the job's config
+/// (#3581). Null for a policy with no <c>compress_after</c>, and the log line then falls back to
+/// <see cref="TimescaleSupport.CompressAfterDays"/>. Optional and last so existing callers compile.</para>
 ///
-/// <para><see cref="NextStartSentinel"/> is <c>infinity</c> or <c>-infinity</c> when the job's <c>next_start</c> holds that value,
-/// which <see cref="NextStartUtc"/> reads as null, and null for a finite one (#9428). <c>infinity</c> is a parked job and
-/// <c>-infinity</c> a crash backoff, two different states.</para>
+/// <para><see cref="NextStartSentinel"/> is <c>infinity</c> or <c>-infinity</c> when the job's <c>next_start</c>
+/// holds that value, which <see cref="NextStartUtc"/> reads as null, and null for a finite one (#9428).
+/// <c>infinity</c> is a parked job and <c>-infinity</c> a crash backoff.</para>
 ///
 /// <para><see cref="JobOnFixedSchedule"/> is the job's <c>fixed_schedule</c> (#10264), or null when the job
-/// catalog has no such column (the #3112 store) or the reading never carried it. Optional and last so every
-/// existing constructor call is unchanged.</para>
+/// catalog has no such column (the #3112 store) or the reading did not carry it. Optional and last.</para>
 /// </summary>
 public sealed record CompressionActivity(
     string? HypertableName,
@@ -20122,16 +19941,13 @@ public sealed record CompressionActivity(
     public bool IsRunning => string.Equals(JobStatus, "Running", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// How long the in-progress run has been going, or null when nothing is running (or the store never
-    /// recorded a start). Clamped at zero so clock skew between the store and the service cannot report a
-    /// negative elapsed time.
+    /// How long the in-progress run has been going, or null when nothing is running or no start was recorded.
+    /// Clamped at zero against clock skew between the store and the service.
     ///
-    /// <para>A <see cref="LastRunStartedAtUtc"/> of <see cref="DateTime.MinValue"/> counts as NEVER RAN, not as
-    /// "started in year 1" (#1760's lesson, applied to the query #1778 added).
-    /// <see cref="TimescaleSupport.CompressionActivitySql"/> already NULLIFs TimescaleDB's <c>-infinity</c>
-    /// never-ran sentinel, so this is the second line of defence — and note the zero-clamp above does NOT cover
-    /// it: the sentinel produces a huge POSITIVE elapsed, which sails straight through a guard aimed at
-    /// negatives.</para>
+    /// <para>A <see cref="LastRunStartedAtUtc"/> of <see cref="DateTime.MinValue"/> counts as never ran (#1760).
+    /// <see cref="TimescaleSupport.CompressionActivitySql"/> NULLIFs the <c>-infinity</c> sentinel already, so this
+    /// is the second defence, and the zero clamp does not cover it: the sentinel gives a huge positive
+    /// elapsed.</para>
     /// </summary>
     public TimeSpan? RunningFor(DateTime nowUtc)
     {
@@ -20145,21 +19961,14 @@ public sealed record CompressionActivity(
     }
 
     /// <summary>
-    /// The minute of the hour this hypertable's compression policy is ASSIGNED by
-    /// <see cref="TimescaleSupport.CompressionPhaseMinutes"/>, or null when this product does not own the
-    /// hypertable — a bring-your-own store's own table, or a fixture table. Null is what keeps every
-    /// clearance figure below silent for a FOREIGN hypertable: this code chose no minute for it, so it has no
-    /// standing to say whether its run overran anything.
+    /// The minute of the hour <see cref="TimescaleSupport.CompressionPhaseMinutes"/> assigns this hypertable's
+    /// compression policy, or null when this product does not own it (a bring-your-own table or a fixture). Null
+    /// keeps every clearance figure silent for a foreign hypertable.
     ///
-    /// <para><b>Null for the continuous aggregates' compression jobs too, deliberately (#3581).</b> Those jobs
-    /// are on <see cref="TimescaleSupport.AggregateCompressionBandMinute"/> once a day rather than on this
-    /// hourly grid, and the clearance findings below reason from the raw tier's geometry — the #3112 overrun
-    /// text explains a run by a raw chunk's own close, daily for a table still at the 1-day ceiling and more
-    /// often for a table the reconcile has narrowed (#4211), which is not what an aggregate's run is. Reporting
-    /// an aggregate job through that text would name the wrong mechanism; a watch over the
-    /// daily band's own clearance (25 minutes to the next hour's first refresh) is a separate instrument, and
-    /// until it exists these jobs are silent here the way a foreign hypertable is, rather than misdescribed.
-    /// The #1778 backlog count above DOES cover them, at their own delay.</para>
+    /// <para>Null for the continuous aggregates' compression jobs too (#3581). They run once a day on
+    /// <see cref="TimescaleSupport.AggregateCompressionBandMinute"/>, not this hourly grid, and the clearance text
+    /// explains a run by a raw chunk's close (#4211), which does not describe an aggregate's run. The #1778 backlog
+    /// count still covers them.</para>
     /// </summary>
     public int? AssignedPhaseMinute =>
         HypertableName is not null
@@ -20177,36 +19986,26 @@ public sealed record CompressionActivity(
             : null;
 
     /// <summary>
-    /// The minute the clearance is measured from: the OBSERVED start when there is one, otherwise the
-    /// assigned minute.
+    /// The minute the clearance is measured from: the observed start when there is one, otherwise the assigned
+    /// minute.
     ///
-    /// <para><b>Observed first, and that ordering is the point (#3112).</b> The assigned minute is what this
-    /// product INTENDS; the observed minute is what happened. Those differ on exactly the store state
-    /// <see cref="TimescaleSupport.ConvergeCompressionScheduleAsync"/> documents as its degraded path — a job
-    /// catalog too old to expose <c>fixed_schedule</c>/<c>initial_start</c> keeps TimescaleDB's
-    /// finish-to-start scheduling and drifts through the hour by its own runtime — and on that store the
-    /// intended clearance is a fiction while the observed one is the fact. Reading the intent would report the
-    /// grid working on a store where it had not been applied.</para>
+    /// <para>Observed first (#3112). On a job catalog too old to expose <c>fixed_schedule</c>/<c>initial_start</c>,
+    /// the degraded path of <see cref="TimescaleSupport.ConvergeCompressionScheduleAsync"/>, scheduling is
+    /// finish-to-start and drifts through the hour, so the intended clearance is a fiction and reading it would
+    /// report the grid working where it was never applied.</para>
     ///
-    /// <para><b>The one exception is a ONE-OFF late run on a FIXED-SCHEDULE job (#10264).</b> When the last run
-    /// started off the assigned minute, the job is on a fixed schedule (<see cref="JobOnFixedSchedule"/> is
-    /// true) and its NEXT start is back ON the assigned minute (<see cref="NextStartOnAssignedMinute"/>), the
-    /// observed minute is a catch-up the scheduler ran right after the store started again, not a placement the
-    /// grid failed to make, so the clearance is judged on the assigned minute. A catch-up at :00 would
-    /// otherwise read as zero clearance and raise the "grid never applied" warning for a policy whose next run
-    /// is back on its own minute.</para>
+    /// <para>The exception is a one-off late run on a fixed-schedule job (#10264). When the last run started off
+    /// the assigned minute, <see cref="JobOnFixedSchedule"/> is true, and the next start is back on the assigned
+    /// minute (<see cref="NextStartOnAssignedMinute"/>), the observed minute is a catch-up after the store
+    /// restarted, so the clearance is judged on the assigned minute. Otherwise a catch-up at :00 reads as zero
+    /// clearance and raises the "grid never applied" warning. The run still counts in the drift line, which uses
+    /// <see cref="OffAssignedPhase"/> and is Information.</para>
     ///
-    /// <para><b>The fixed schedule is the discriminant, and the next start's minute alone is not (#3112).</b> On
-    /// a fixed schedule TimescaleDB puts <c>next_start</c> on the <c>initial_start</c> grid, so a next start on
-    /// the assigned minute means the grid is in force. On the #3112 store (a job catalog with no
-    /// <c>fixed_schedule</c>/<c>initial_start</c>, finish-to-start scheduling) <c>next_start</c> is the last
-    /// FINISH plus <c>schedule_interval</c>, so its minute is the minute the last run finished: a drifted run
-    /// that started four minutes before its assigned minute and ran four minutes finishes ON it, and the minute
-    /// test would then suppress the warning on exactly the store where it is true. So the exception applies
-    /// only when <see cref="JobOnFixedSchedule"/> is true. False, or null (a catalog without the column, or a
-    /// reading that never carried it), keeps observed-first exactly as before. A null next start (a paused
-    /// job, a sentinel, an unreadable value) keeps observed-first too. The run still counts in the drift line,
-    /// which uses <see cref="OffAssignedPhase"/> and is Information.</para>
+    /// <para>The fixed schedule is the discriminant, not the next start's minute alone (#3112). Without
+    /// <c>fixed_schedule</c>, <c>next_start</c> is the last finish plus <c>schedule_interval</c>, so a drifted run
+    /// that started four minutes early and ran four minutes finishes on the assigned minute, and the minute test
+    /// would suppress the warning where it is true. A false or null <see cref="JobOnFixedSchedule"/>, or a null
+    /// next start, keeps observed-first.</para>
     /// </summary>
     public int? ClearanceMinute =>
         AssignedPhaseMinute is null
@@ -20258,13 +20057,10 @@ public sealed record CompressionActivity(
 }
 
 /// <summary>
-/// Which retention rollups exist in a store (<see cref="TimescaleSupport.DetectRollupsAsync"/>): the
-/// query-grain pair (query_stats_hourly / _daily — the Daily Summary and top-consumer readers), the
-/// database-grain pair (query_stats_db_hourly / _daily — the FinOps database-resource reader), and the
-/// composer's remaining catalog pairs (procedure_stats and query_store_stats, #1665 — the built-in tabs never
-/// read those rollups, but <c>ComposeSourceRouter</c> routes onto all three tables' pairs). All false on a
-/// plain-PostgreSQL store, where raw is complete anyway; per-flag on a TimescaleDB store so a
-/// failure-isolated partial build degrades one tier instead of erroring (#1664).
+/// Which retention rollups exist in a store (<see cref="TimescaleSupport.DetectRollupsAsync"/>): the query-grain
+/// pair (query_stats_hourly / _daily), the database-grain pair (query_stats_db_hourly / _daily), and the
+/// procedure_stats and query_store_stats pairs (#1665, routed by <c>ComposeSourceRouter</c>). All false on a
+/// plain-PostgreSQL store. Per-flag on TimescaleDB so a partial build degrades one tier (#1664).
 /// </summary>
 public readonly record struct RollupAvailability(
     bool QueryGrainHourly, bool QueryGrainDaily, bool DbGrainHourly, bool DbGrainDaily,
@@ -20320,10 +20116,9 @@ public readonly record struct RollupAvailability(
     public static RollupAvailability WithoutDayGrainQueryStore => new(true, true, true, true, true, true, true, true, true, true, true);
 
     /// <summary>
-    /// Whether <paramref name="caggView"/> (an unqualified <c>collect.*</c> rollup view name — the strings the
-    /// compose catalog carries, which are the <see cref="TimescaleSupport"/> view constants) exists in this
-    /// store. Unknown names answer false: a view this probe never checked must be treated as absent, so a
-    /// catalog entry added without extending the probe degrades to raw instead of routing blind (#1665).
+    /// Whether <paramref name="caggView"/> (an unqualified <c>collect.*</c> rollup view name, the
+    /// <see cref="TimescaleSupport"/> view constants) exists in this store. Unknown names answer false, so a
+    /// catalog entry added without extending the probe degrades to raw (#1665).
     /// </summary>
     public bool Has(string caggView) => caggView switch
     {
@@ -20357,15 +20152,13 @@ public readonly record struct RollupAvailability(
 }
 
 /// <summary>
-/// One tier ladder's measured history: how far back the hourly rollup and the daily rollup have actually
-/// MATERIALIZED, and how far back the RAW table underneath them still holds rows (#1759). The unit
-/// <see cref="RetentionTierRouter.Resolve(DateTime, DateTime, bool, bool, TierCoverage)"/> routes on.
+/// One tier ladder's measured history: how far back the hourly rollup and the daily rollup have materialized,
+/// and how far back the raw table still holds rows (#1759).
+/// <see cref="RetentionTierRouter.Resolve(DateTime, DateTime, bool, bool, TierCoverage)"/> routes on it.
 ///
-/// <para>Every field is nullable and null means EXACTLY ONE thing to the router: "no positive evidence".
-/// A floor is null when the view is empty, when it does not exist, or when the probe failed — and all
-/// three must behave identically, because the router only ever moves a window DOWN a tier on a positive
-/// measurement that the lower tier reaches further back. That makes an unknown coverage state inert: the
-/// age + availability ladder decides, exactly as it did before this existed.</para>
+/// <para>A null field means "no positive evidence": an empty view, a missing view and a failed probe behave
+/// alike. The router moves a window down a tier only on a measurement that the lower tier reaches further back,
+/// so unknown coverage leaves the age and availability ladder in charge.</para>
 /// </summary>
 public readonly record struct TierCoverage(DateTime? HourlyFloorUtc, DateTime? DailyFloorUtc, DateTime? RawOldestUtc)
 {
@@ -20374,40 +20167,33 @@ public readonly record struct TierCoverage(DateTime? HourlyFloorUtc, DateTime? D
 
     /// <summary>
     /// Does a tier whose materialized floor is <paramref name="floorUtc"/> hold the oldest point of a window
-    /// starting at <paramref name="windowStartUtc"/>? A null floor covers NOTHING (see the type remarks) —
-    /// which is the whole #1759 defect in one line: a rollup created <c>WITH NO DATA</c> answers only what it
-    /// materialized, so a window below its floor comes back empty rather than falling through to raw.
+    /// starting at <paramref name="windowStartUtc"/>? A null floor covers nothing: a rollup created
+    /// <c>WITH NO DATA</c> answers only what it materialized, so a window below its floor comes back empty instead
+    /// of falling through to raw (#1759).
     /// </summary>
     public static bool Covers(DateTime? floorUtc, DateTime windowStartUtc) =>
         floorUtc is DateTime floor && floor <= windowStartUtc;
 
     /// <summary>
-    /// Does <paramref name="candidateFloorUtc"/> reach STRICTLY further back than <paramref name="floorUtc"/> —
-    /// i.e. would routing there cover more of the window? A null candidate never wins (no evidence), and a null
-    /// incumbent floor is beaten by any real measurement (a tier holding nothing loses to a tier holding
-    /// something).
+    /// Does <paramref name="candidateFloorUtc"/> reach strictly further back than <paramref name="floorUtc"/>? A
+    /// null candidate never wins, and a null incumbent is beaten by any real measurement.
     ///
-    /// <para>This asymmetry is the guard that keeps the #1759 fix from becoming its own regression. "Window
-    /// starts before the rollup's floor" ALONE is not a reason to drop to raw: on a healthy store whose purges
-    /// are armed, raw keeps ~4 days while the rollup keeps weeks, so a 30-day window on a 10-day-old store
-    /// predates every floor and dropping to raw would return LESS. The fallback fires only where the lower tier
-    /// is measurably deeper, which is precisely the held-purge shape #1759 describes.</para>
+    /// <para>A window starting before the rollup's floor is not alone a reason to drop to raw (#1759): with purges
+    /// armed raw keeps about 4 days while the rollup keeps weeks, so dropping would return less. The fallback
+    /// fires only where the lower tier is measurably deeper.</para>
     /// </summary>
     public static bool ReachesFurtherBack(DateTime? candidateFloorUtc, DateTime? floorUtc) =>
         candidateFloorUtc is DateTime candidate && candidate < (floorUtc ?? DateTime.MaxValue);
 }
 
 /// <summary>
-/// How far back every rollup in a store has actually materialized, and how far back each rolled RAW table
-/// still reaches (<see cref="TimescaleSupport.DetectRollupCoverageAsync"/>) — the #1759 companion to
-/// <see cref="RollupAvailability"/>'s "does it exist at all".
+/// How far back every rollup in a store has materialized, and how far back each rolled raw table reaches
+/// (<see cref="TimescaleSupport.DetectRollupCoverageAsync"/>), the #1759 companion to
+/// <see cref="RollupAvailability"/>'s "does it exist".
 ///
-/// <para>Kept as a separate type rather than more fields on <see cref="RollupAvailability"/> for one
-/// concrete reason: availability is a value that callers compare (<c>rollups == RollupAvailability.None</c>)
-/// and cache PERMANENTLY once complete, because a created aggregate is never dropped. Coverage does the
-/// opposite — it MOVES, backwards on a backfill and forwards on a retention drop — so it must be re-probed
-/// on a cadence, and folding a mutable dictionary into a record struct would break the equality the
-/// existing caches rely on.</para>
+/// <para>A separate type because availability is compared (<c>rollups == RollupAvailability.None</c>) and cached
+/// permanently, while coverage moves (backwards on a backfill, forwards on a retention drop) and is re-probed on
+/// a cadence. A mutable dictionary in a record struct would break that equality.</para>
 /// </summary>
 public sealed class RollupCoverage
 {
@@ -20447,12 +20233,11 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// The probe's own shape, carrying the <see cref="RollupAvailability"/> it was built from (#3653). Coverage
-    /// alone cannot tell "this rollup holds nothing" from "this rollup does not exist" — both are a null floor,
-    /// deliberately (see <see cref="TierCoverage"/>) — and <see cref="HourlyRelationFor"/> has to know the
-    /// difference, because naming an absent relation in a reader's SQL is a 42P01 at the user. The two-argument
-    /// constructor keeps every pre-#3653 caller and test where it was; it answers the legacy relation for every
-    /// pair, which is the safe reading when nothing has been proved present.
+    /// The probe's own shape, carrying the <see cref="RollupAvailability"/> it was built from (#3653). A null
+    /// floor means both "holds nothing" and "does not exist" (see <see cref="TierCoverage"/>), and
+    /// <see cref="HourlyRelationFor"/> must tell them apart because naming an absent relation in reader SQL is a
+    /// 42P01. This constructor answers the legacy relation for every pair, the safe reading when nothing is proved
+    /// present.
     /// </summary>
     public RollupCoverage(
         IReadOnlyDictionary<string, DateTime> floorsByView,
@@ -20463,11 +20248,10 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #4605: the per-view MATERIALIZATION CEILING — how far forward each rollup has actually
-    /// materialized, read from <see cref="RollupMaterializationWatermark"/> in the same probe cycle that
-    /// measures the floor (<see cref="TimescaleSupport.DetectRollupCoverageAsync"/>) and cached the same way.
-    /// A view absent from <paramref name="ceilingsByView"/> answers null from <see cref="CeilingOf"/> — the
-    /// safe "unknown" reading a hybrid raw/rollup route must treat as "do not use the rollup here".
+    /// #4605: the per-view materialization ceiling, read from <see cref="RollupMaterializationWatermark"/> in the
+    /// same probe cycle as the floor (<see cref="TimescaleSupport.DetectRollupCoverageAsync"/>) and cached the
+    /// same way. A view absent from <paramref name="ceilingsByView"/> answers null from <see cref="CeilingOf"/>,
+    /// which a hybrid raw/rollup route treats as "do not use the rollup here".
     /// </summary>
     public RollupCoverage(
         IReadOnlyDictionary<string, DateTime> floorsByView,
@@ -20482,35 +20266,30 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #4605: <paramref name="caggView"/>'s MEASURED materialization ceiling — the instant AT
-    /// OR ABOVE which the rollup holds nothing (<see cref="RollupMaterializationWatermark.GetAsync"/>'s
-    /// engine watermark, or its <c>max(bucket) + bucketWidth</c> fallback) — or <c>null</c> when unknown (no
-    /// rollup by this name was probed, or the probe found nothing to measure). A hybrid raw/rollup route
-    /// (#4605 part 2 §2) reads the rollup ONLY for whole buckets strictly below this instant; everything at
-    /// or above it must come from raw, because nothing has materialized there yet.
+    /// #4605: <paramref name="caggView"/>'s measured materialization ceiling, the instant at or above which the
+    /// rollup holds nothing (<see cref="RollupMaterializationWatermark.GetAsync"/>'s engine watermark or its
+    /// <c>max(bucket) + bucketWidth</c> fallback), or null when unknown. A hybrid raw/rollup route (#4605 part 2)
+    /// reads the rollup only below this instant and raw at or above it.
     ///
-    /// <para><b>Contiguity below the ceiling is NOT guaranteed by this alone.</b> A ceiling says how far
-    /// materialization has REACHED, not that every bucket beneath it is filled — an outage longer than
-    /// <c>HourlyRefreshStartOffset</c> before a refresh, or a seam below a successor's floor, can leave a hole
-    /// strictly BELOW the ceiling and above the floor
-    /// (<see cref="TimescaleSupport.MaterializationHoleTargets"/>, <c>MaterializationHoles.cs</c> lines 27–40,
-    /// 505–531; the #4301 seam decision at line 74 states the property a caller needs: contiguity from the
-    /// FLOOR upward is what the repair pass (<see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>,
-    /// <see cref="TimescaleSupport.RepairMaterializationSeamsAsync"/>) works to hold, not something this probe
-    /// measures on every read). A caller that needs a hole-free span checked, rather than assumed, calls
-    /// <see cref="TimescaleSupport.HoleFreeThroughAsync"/> for that exact range — this coverage snapshot does
-    /// not attempt to answer it, because doing so per read would be the same expensive scan
-    /// <see cref="TimescaleSupport.DetectRollupCoverageAsync"/> already exists to avoid for the floor.</para>
+    /// <para>Contiguity below the ceiling is not guaranteed. A ceiling says how far materialization has reached,
+    /// not that every bucket beneath it is filled: an outage or a seam below a successor's floor can leave a hole
+    /// (<see cref="TimescaleSupport.MaterializationHoleTargets"/>, #4301). The repair pass
+    /// (<see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>,
+    /// <see cref="TimescaleSupport.RepairMaterializationSeamsAsync"/>) works to hold contiguity from the floor
+    /// upward. A caller that needs a hole-free span checked calls
+    /// <see cref="TimescaleSupport.HoleFreeThroughAsync"/> for that range, since answering it per read would be
+    /// the scan <see cref="TimescaleSupport.DetectRollupCoverageAsync"/> exists to avoid.</para>
     /// </summary>
     public DateTime? CeilingOf(string caggView) =>
         _ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null;
 
     /// <summary>
-    /// #10239: the newest bucket each LEGACY daily of <see cref="TimescaleSupport.SupersededDailyRollups"/> holds a row for,
-    /// measured in the coverage probe (<see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>)
-    /// and cached with the floors. A legacy daily stopped taking new days at the #3653 freeze, so this value does not move once
-    /// measured. A view that was not measured (empty, absent, or a probe that could not read it) is absent, and
-    /// <see cref="LastBucketOf"/> answers null: "the legacy end is unknown". <see cref="DailyStitchBoundary"/> reads it.
+    /// #10239: the newest bucket each legacy daily of <see cref="TimescaleSupport.SupersededDailyRollups"/> holds a
+    /// row for, measured in the coverage probe
+    /// (<see cref="TimescaleSupport.DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>)
+    /// and cached with the floors. A legacy daily stopped taking new days at the #3653 freeze, so it does not move
+    /// once measured. An unmeasured view is absent and <see cref="LastBucketOf"/> answers null (the legacy end is
+    /// unknown). <see cref="DailyStitchBoundary"/> reads it.
     /// </summary>
     public IReadOnlyDictionary<string, DateTime> LastBuckets { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
 
@@ -20519,19 +20298,18 @@ public sealed class RollupCoverage
         LastBuckets.TryGetValue(caggView, out var last) ? last : null;
 
     /// <summary>
-    /// #10239: THE DAILY STITCH BOUNDARY, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c>, where <c>D</c> is the successor daily's
-    /// floor, <c>E = ceilDay(successor hourly floor)</c> and <c>L</c> is the legacy daily's newest day
-    /// (<paramref name="legacyLastBucket"/>, unknown reads as <c>D</c>: the legacy holds the first day). One function behind
-    /// <see cref="StitchedRelationSql"/> and <see cref="StitchFloor"/>, so the two cannot disagree on the arithmetic.
+    /// #10239: the daily stitch boundary, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c>, where <c>D</c> is the
+    /// successor daily's floor, <c>E = ceilDay(successor hourly floor)</c> and <c>L</c> is the legacy daily's newest
+    /// day (<paramref name="legacyLastBucket"/>, unknown reads as <c>D</c>). One function behind
+    /// <see cref="StitchedRelationSql"/> and <see cref="StitchFloor"/> so they cannot disagree.
     ///
-    /// <para>Days below <c>F_d</c> read from the legacy daily and days at or after it from the successor daily. The legacy supplies
-    /// the days below <c>D</c> (the successor daily lacks them) and at most day <c>D</c> itself, the successor's first day, which is
-    /// partial when the successor hourly's first bucket sat mid-day and stays on the legacy side while the legacy holds it. It never
-    /// supplies a day after <c>D</c>, so the boundary cannot pass the legacy's last day. <c>E</c> is the only input that moves, because the
-    /// successor hourly's retention drops its oldest buckets, and it is capped at <c>D + 1 day</c>: an unrolled store keeps
-    /// <c>E</c> exactly (<c>E</c> is <c>D</c> or <c>D + 1 day</c> there), and a rolled store holds <c>D + 1 day</c> at every
-    /// roll depth instead of following <c>E</c> into the days the frozen legacy lacks. A legacy that ends before <c>D</c> (<c>L &lt; D</c>)
-    /// gives <c>D</c>: the successor daily's first day reads from the successor daily instead of coming back empty.</para>
+    /// <para>Days below <c>F_d</c> read from the legacy daily and days at or after it from the successor daily. The
+    /// legacy supplies the days below <c>D</c> and at most day <c>D</c>, the successor's first day, which is partial
+    /// when the successor hourly's first bucket sat mid-day. It never supplies a day after <c>D</c>. <c>E</c> is the
+    /// only input that moves, as the successor hourly's retention drops its oldest buckets, and the cap at
+    /// <c>D + 1 day</c> holds a rolled store there at every roll depth instead of following <c>E</c> into days the
+    /// frozen legacy lacks. A legacy that ends before <c>D</c> (<c>L &lt; D</c>) gives <c>D</c>, so the successor
+    /// daily's first day does not come back empty.</para>
     /// </summary>
     internal static DateTime DailyStitchBoundary(DateTime successorDailyFloor, DateTime successorHourlyFloor, DateTime? legacyLastBucket)
     {
@@ -20544,22 +20322,20 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #5808: true when at least one present rollup has no floor measured against its current identity, so the
-    /// background drain is still measuring it. Either it has none (the drain held it when the probe ran, or its
-    /// measure failed): it answers a null floor from <see cref="FloorOf"/>, which routes as a null floor always has (to
-    /// raw when raw reaches further back). Or its oldest chunk changed and the catalog could not give the new floor: it
-    /// answers its LAST floor, which a retention drop may have moved later by one chunk. A
-    /// caller that caches this answer for an interval (<c>ComposeStoreAvailability</c>, the Viewer's
-    /// <c>GetRollupAvailabilityAsync</c>) must not cache a pending one: it re-probes on its next call, a catalog read,
-    /// and gets the measured floor once the drain lands it.
+    /// #5808: true when a present rollup has no floor measured against its current identity, so the background
+    /// drain is still measuring it. Such a view answers a null floor from <see cref="FloorOf"/> (routing to raw
+    /// when raw reaches further back), or, when its oldest chunk changed and the catalog gave no new floor, its
+    /// last floor, which a retention drop may have moved later by one chunk. A caller that caches this answer
+    /// (<c>ComposeStoreAvailability</c>, the Viewer's <c>GetRollupAvailabilityAsync</c>) must not cache a pending
+    /// one, so it re-probes (a catalog read) until the drain lands the floor.
     /// </summary>
     public bool FloorsPending { get; init; }
 
     /// <summary>
-    /// #10098: the views behind <see cref="FloorsPending"/>, the ones with no floor measured against their current identity. A
-    /// caller that reads the floors of some views only asks <see cref="FloorsPendingFor"/>, so a view it does not read that the
-    /// drain is still measuring does not make its answer pending. Empty when nothing is pending, and also for a coverage built
-    /// with <see cref="FloorsPending"/> alone, which <see cref="FloorsPendingFor"/> reads as every view pending.
+    /// #10098: the views behind <see cref="FloorsPending"/>, those with no floor measured against their current
+    /// identity. <see cref="FloorsPendingFor"/> lets a caller that reads only some views ignore a pending view it
+    /// does not read. Empty when nothing is pending, and for a coverage built with <see cref="FloorsPending"/>
+    /// alone, which <see cref="FloorsPendingFor"/> reads as every view pending.
     /// </summary>
     public IReadOnlyCollection<string> PendingViews { get; init; } = Array.Empty<string>();
 
@@ -20571,28 +20347,21 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// THE HOURLY-TIER RELATION for a read whose window starts at <paramref name="windowStartUtc"/> (#3653, Q12):
+    /// The hourly-tier relation for a read whose window starts at <paramref name="windowStartUtc"/> (#3653, Q12):
     /// <paramref name="legacyHourly"/>'s interval-honest successor when it exists on this store and reaches at
-    /// least as far back into the window as the legacy does, otherwise the legacy —
-    /// <see cref="TimescaleSupport.PrefersSuccessor"/> over the two materialized floors this probe measured.
-    /// For an hourly rollup that was never superseded (the Query Store family) the answer is the name it was
-    /// handed.
+    /// least as far back as the legacy (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two floors),
+    /// otherwise the legacy. A never-superseded hourly (the Query Store family) answers the name it was handed.
     ///
-    /// <para><b>Called AFTER the tier is resolved, never instead of it.</b> The router decides whether the hourly
-    /// tier can answer a window from <see cref="For"/> over the LEGACY pair — <see cref="For"/> stitches the
-    /// legacy and successor floors (#3653 LC), taking the deeper of the two, so "can the hourly tier serve this
-    /// window" is answered correctly on both a pre-freeze store (legacy is deeper) and a fresh or post-trim store
-    /// (successor is deeper or the only non-null floor).  Only once the tier is Hourly does THIS choose which
-    /// hourly relation, and the successor is chosen only when the window loses nothing by it. A reader that
-    /// asked this first and routed on the successor's floor alone would fall to raw on stores where the legacy
-    /// still holds the answer.</para>
+    /// <para>Called after the tier is resolved, never instead of it. The router decides whether the hourly tier can
+    /// answer a window from <see cref="For"/> over the legacy pair, which stitches the legacy and successor floors
+    /// (#3653 LC) and takes the deeper, so it is right on a pre-freeze store and on a fresh or post-trim one.
+    /// Routing on the successor's floor alone would fall to raw where the legacy still holds the answer.</para>
     ///
-    /// <para><b>Absence beats coverage.</b> A store on a service that predates the successors
-    /// (<see cref="RollupAvailability.WithoutIntervalHourlies"/>) has a null successor floor AND no successor
-    /// relation; the supply rule alone would answer "successor" whenever the legacy is also empty, and the read
-    /// would name a relation that is not there. The availability this coverage was probed with is consulted
-    /// first, so an absent successor is never named — including from <see cref="Unknown"/>, which carries
-    /// <see cref="RollupAvailability.None"/> and therefore always answers the legacy.</para>
+    /// <para>Absence beats coverage. A store from a service that predates the successors
+    /// (<see cref="RollupAvailability.WithoutIntervalHourlies"/>) has a null successor floor and no successor
+    /// relation, so the supply rule alone would name a relation that is not there. Availability is consulted
+    /// first, including from <see cref="Unknown"/>, which carries <see cref="RollupAvailability.None"/> and
+    /// answers the legacy.</para>
     /// </summary>
     public string HourlyRelationFor(string legacyHourly, DateTime windowStartUtc)
     {
@@ -20616,27 +20385,24 @@ public sealed class RollupCoverage
             : legacyHourly;
     }
 
-    /// <summary>The routed relation's NAME, for probes, logs and registry lookups ONLY; never splice it into
-    /// SQL (use <see cref="StitchedRelationSql"/>). Same routing as <see cref="HourlyRelationFor"/> — this is
-    /// the by-name half of decision 1 (#3653 A6): a reader that only needs to say which relation applies
-    /// (a probe, a log line, a registry lookup) calls this; a reader building a FROM clause calls
-    /// <see cref="StitchedRelationSql"/> instead.</summary>
+    /// <summary>The routed relation's name, for probes, logs and registry lookups only. Never splice it into SQL,
+    /// use <see cref="StitchedRelationSql"/>. Same routing as <see cref="HourlyRelationFor"/> (#3653 A6).</summary>
     public string HourlyRelationNameFor(string legacyHourly, DateTime windowStartUtc) =>
         HourlyRelationFor(legacyHourly, windowStartUtc);
 
     /// <summary>
-    /// #10226: the relation a reader of <paramref name="intervalHourly"/> (<see cref="TimescaleSupport.QueryStatsIntervalHourlyView"/> or
-    /// <see cref="TimescaleSupport.ProcedureStatsIntervalHourlyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io
-    /// hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>, same columns and same rows, plus the I/O sums) when this store
-    /// has it, it has materialized, and it reaches at least as far back into the window as the interval view does
-    /// (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two measured floors), otherwise <paramref name="intervalHourly"/> itself.
+    /// #10226: the relation a reader of <paramref name="intervalHourly"/>
+    /// (<see cref="TimescaleSupport.QueryStatsIntervalHourlyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalHourlyView"/>) names for a window starting at
+    /// <paramref name="windowStartUtc"/>: the io hourly sibling (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>,
+    /// same columns and rows plus the I/O sums) when this store has it, it has materialized, and it reaches at least
+    /// as far back as the interval view (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two floors),
+    /// otherwise <paramref name="intervalHourly"/>.
     ///
-    /// <para>The caller has already decided that the interval view serves the window, by <see cref="StitchedRelationSql"/> answering exactly that
-    /// relation, so this changes the name and nothing else: the window, the buckets read and the ceiling bound stay the ones the caller
-    /// derived, except that the ceiling and the hole scan belong to the relation named (<see cref="CeilingOf"/>,
-    /// <see cref="TimescaleSupport.RollupCoverageProbeTargets"/>). An io view that is absent or empty is never named, so a store whose
-    /// service predates the io hourly, or whose io hourly has not refreshed yet, reads what it reads today. An io view that starts later
-    /// than the interval view for this window loses to it for the same reason.</para>
+    /// <para>The caller has already decided the interval view serves the window (<see cref="StitchedRelationSql"/>
+    /// answered exactly that relation), so only the name changes. The ceiling and the hole scan belong to the
+    /// relation named (<see cref="CeilingOf"/>, <see cref="TimescaleSupport.RollupCoverageProbeTargets"/>). An io
+    /// view that is absent, empty or starts later than the interval view is never named.</para>
     /// </summary>
     public string IoHourlyFor(string intervalHourly, DateTime windowStartUtc)
     {
@@ -20668,12 +20434,14 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the relation a reader of <paramref name="intervalDaily"/> (<see cref="TimescaleSupport.QueryStatsIntervalDailyView"/> or
-    /// <see cref="TimescaleSupport.ProcedureStatsIntervalDailyView"/>) names for a window starting at <paramref name="windowStartUtc"/>: the io daily
-    /// (<see cref="TimescaleSupport.IoSupersededDailyRollups"/>, same columns and same rows, plus the I/O sums) when this store has it, it has
-    /// materialized, it reaches at least as far back into the window as the interval daily does (<see cref="TimescaleSupport.PrefersSuccessor"/>)
-    /// and its ceiling is not in an earlier day than the interval daily's; otherwise <paramref name="intervalDaily"/> itself. Any other name is
-    /// answered unchanged. The caller has already decided the interval daily serves, so this changes the name and nothing else.
+    /// #10226: the relation a reader of <paramref name="intervalDaily"/>
+    /// (<see cref="TimescaleSupport.QueryStatsIntervalDailyView"/> or
+    /// <see cref="TimescaleSupport.ProcedureStatsIntervalDailyView"/>) names for a window starting at
+    /// <paramref name="windowStartUtc"/>: the io daily (<see cref="TimescaleSupport.IoSupersededDailyRollups"/>, same
+    /// columns and rows plus the I/O sums) when this store has it, it has materialized, it reaches at least as far
+    /// back as the interval daily (<see cref="TimescaleSupport.PrefersSuccessor"/>) and its ceiling is not in an
+    /// earlier day than the interval daily's, otherwise <paramref name="intervalDaily"/>. Any other name is answered
+    /// unchanged. Only the name changes.
     /// </summary>
     public string IoDailyFor(string intervalDaily, DateTime windowStartUtc)
     {
@@ -20704,11 +20472,12 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the name a reader of <paramref name="legacyDaily"/> (<see cref="TimescaleSupport.QueryStatsDailyView"/> or
-    /// <see cref="TimescaleSupport.ProcedureStatsDailyView"/>) hands to <see cref="StitchedRelationSql"/> for a daily window starting at
-    /// <paramref name="windowStartUtc"/>: the io daily when the interval daily ALONE serves the window (the stitch answers that one relation) and
-    /// <see cref="IoDailyFor"/> prefers the io daily, and <paramref name="legacyDaily"/> in every other case. The io daily has no successor and no
-    /// stitch, so the builder names it alone. A window the stitch splits keeps the stitch and the interval daily.
+    /// #10226: the name a reader of <paramref name="legacyDaily"/> (<see cref="TimescaleSupport.QueryStatsDailyView"/>
+    /// or <see cref="TimescaleSupport.ProcedureStatsDailyView"/>) hands to <see cref="StitchedRelationSql"/> for a
+    /// daily window starting at <paramref name="windowStartUtc"/>: the io daily when the interval daily alone serves
+    /// the window and <see cref="IoDailyFor"/> prefers it, otherwise <paramref name="legacyDaily"/>. The io daily has
+    /// no successor and no stitch, so the builder names it alone. A window the stitch splits keeps the stitch and the
+    /// interval daily.
     /// </summary>
     public string IoServedDailyFor(string legacyDaily, DateTime windowStartUtc)
     {
@@ -20736,9 +20505,10 @@ public sealed class RollupCoverage
     private static DateTime FloorToHour(DateTime instant) => instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerHour));
 
     /// <summary>
-    /// #10226: whether <paramref name="intervalHourly"/> is an interval hourly whose io hourly sibling this store holds with a measured ceiling in a later
-    /// hour than the interval hourly's own. The interval hourlies are frozen behind the io hourlies, so a read that names the interval hourly alone ends at
-    /// the freeze while the io hourly holds the hours after it. False for any other name and for a ceiling not measured on either side.
+    /// #10226: whether <paramref name="intervalHourly"/> is an interval hourly whose io hourly sibling this store
+    /// holds with a measured ceiling in a later hour than its own. The interval hourlies are frozen behind the io
+    /// hourlies, so naming the interval hourly alone ends at the freeze. False for any other name and when a
+    /// ceiling is not measured on either side.
     /// </summary>
     public bool FrozenBehindIo(string intervalHourly)
     {
@@ -20752,17 +20522,18 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the first hour each io hourly's sample-count child (<see cref="IoHourlySampleCounts"/>) holds a row for, measured in the coverage probe, keyed by
-    /// the child's name. The V331 rung creates a child with no data and its policy fills only the last day, so a child covers a window only from the first hour
-    /// it holds; a child that is absent, empty or unmeasured has no entry. <see cref="IoChildCovers"/> reads it.
+    /// #10226: the first hour each io hourly's sample-count child (<see cref="IoHourlySampleCounts"/>) holds a row
+    /// for, keyed by the child's name. The V331 rung creates the child with no data and its policy fills only the
+    /// last day, so a child covers a window only from its first held hour. An absent, empty or unmeasured child has
+    /// no entry. <see cref="IoChildCovers"/> reads it.
     /// </summary>
     public IReadOnlyDictionary<string, DateTime> IoChildFloors { get; init; } = new Dictionary<string, DateTime>(StringComparer.Ordinal);
 
     /// <summary>
-    /// #10226: whether the sample-count child of <paramref name="ioView"/> (the io hourly of <see cref="TimescaleSupport.IoSupersededHourlyRollups"/>) reaches as far back
-    /// into a window starting at <paramref name="windowStartUtc"/> as the io hourly itself does (<see cref="TimescaleSupport.PrefersSuccessor"/> over the two floors).
-    /// The count guard reads the child for the hours it holds and the io hourly's own rows for the rest, so a child that starts after the window makes the guard
-    /// scan the io hourly for every older hour. False for a relation with no child, a child with no measured floor and an io hourly with no floor.
+    /// #10226: whether the sample-count child of <paramref name="ioView"/> reaches as far back into a window starting
+    /// at <paramref name="windowStartUtc"/> as the io hourly does (<see cref="TimescaleSupport.PrefersSuccessor"/>
+    /// over the two floors). A child that starts after the window makes the count guard scan the io hourly for every
+    /// older hour. False for a relation with no child, a child with no measured floor and an io hourly with no floor.
     /// </summary>
     public bool IoChildCovers(string ioView, DateTime windowStartUtc)
     {
@@ -20775,16 +20546,16 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the name a reader of <paramref name="legacyHourly"/> (<see cref="TimescaleSupport.QueryStatsHourlyView"/> or
-    /// <see cref="TimescaleSupport.ProcedureStatsHourlyView"/>) hands to the members that route by name (<see cref="StitchedRelationSql"/>,
-    /// <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>, <see cref="FloorOf"/>, <see cref="CeilingOf"/>) for a window
-    /// starting at <paramref name="windowStartUtc"/>. It is the io hourly when the interval hourly ALONE serves the window (the stitch answers
-    /// that one relation) and <see cref="IoHourlyFor"/> prefers the io hourly; it is <paramref name="legacyHourly"/> in every other case.
+    /// #10226: the name a reader of <paramref name="legacyHourly"/> (<see cref="TimescaleSupport.QueryStatsHourlyView"/>
+    /// or <see cref="TimescaleSupport.ProcedureStatsHourlyView"/>) hands to the members that route by name
+    /// (<see cref="StitchedRelationSql"/>, <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>,
+    /// <see cref="FloorOf"/>, <see cref="CeilingOf"/>) for a window starting at <paramref name="windowStartUtc"/>. It
+    /// is the io hourly when the interval hourly alone serves the window and <see cref="IoHourlyFor"/> prefers it,
+    /// otherwise <paramref name="legacyHourly"/>.
     ///
-    /// <para>The io hourly is a relation of its own, with no successor and no stitch, so each of those members answers the io hourly's own floor,
-    /// ceiling and first bucket for it, which is what the reads rankings that name it already rely on. A window the stitch splits (the legacy
-    /// hourly below the interval floor, the interval hourly above it) keeps the stitch and the interval hourly: that text names the interval
-    /// view in the successor half, and a stitch moves only when the legacy hourly is retired.</para>
+    /// <para>The io hourly has no successor and no stitch, so each member answers its own floor, ceiling and first
+    /// bucket. A window the stitch splits keeps the stitch and the interval hourly, since a stitch moves only when
+    /// the legacy hourly is retired.</para>
     /// </summary>
     public string IoServedHourlyFor(string legacyHourly, DateTime windowStartUtc)
     {
@@ -20812,23 +20583,27 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the frozen interval rollup an io rollup is stitched to (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/> for
-    /// <see cref="StitchTier.Hourly"/>, <see cref="TimescaleSupport.IoSupersededDailyRollups"/> for <see cref="StitchTier.Daily"/>), or null for
-    /// any other name.
+    /// #10226: the frozen interval rollup an io rollup is stitched to
+    /// (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/> for <see cref="StitchTier.Hourly"/>,
+    /// <see cref="TimescaleSupport.IoSupersededDailyRollups"/> for <see cref="StitchTier.Daily"/>), or null for any
+    /// other name.
     /// </summary>
     private static string? IoStitchLegacyOf(string ioView, StitchTier tier) => tier == StitchTier.Hourly
         ? TimescaleSupport.IoSupersededHourlyRollups.FirstOrDefault(p => string.Equals(p.IoHourly, ioView, StringComparison.Ordinal)).IntervalHourly
         : TimescaleSupport.IoSupersededDailyRollups.FirstOrDefault(p => string.Equals(p.IoDaily, ioView, StringComparison.Ordinal)).IntervalDaily;
 
     /// <summary>
-    /// #10226: where a read of the io rollup <paramref name="ioView"/> for a window starting at <paramref name="windowStartUtc"/> splits between
-    /// its frozen interval rollup (below) and itself (from the boundary up), or null when the io rollup alone serves the window or no split
-    /// can be read. The interval rollups are frozen behind the io rollups, which start later on an upgraded store (the io hourly reaches back
-    /// to raw's floor, the io daily to its first refresh), so a window that starts before the io rollup's floor reads the frozen rollup for
-    /// the rows below it. Both relations share the bucket grid, so the split partitions every row once. The hourly boundary is the io
-    /// hourly's floor. The daily boundary is <see cref="DailyStitchBoundary"/> over the io daily's floor, its io hourly's floor and the frozen
-    /// interval daily's newest day, so a partial first day of the io daily stays on the frozen side. Null when either relation is absent or
-    /// has no measured floor, or when the boundary is at or before the window start.
+    /// #10226: where a read of the io rollup <paramref name="ioView"/> for a window starting at
+    /// <paramref name="windowStartUtc"/> splits between its frozen interval rollup (below) and itself (from the
+    /// boundary up), or null when the io rollup alone serves the window or no split can be read. The interval
+    /// rollups are frozen behind the io rollups, which start later on an upgraded store (the io hourly at raw's
+    /// floor, the io daily at its first refresh), so a window before the io floor reads the frozen rollup for the
+    /// rows below it. Both share the bucket grid, so the split partitions every row once.
+    ///
+    /// The hourly boundary is the io hourly's floor. The daily boundary is <see cref="DailyStitchBoundary"/> over the
+    /// io daily's floor, its io hourly's floor and the frozen interval daily's newest day, so a partial first day
+    /// stays on the frozen side. Null when either relation is absent or has no measured floor, or the boundary is
+    /// at or before the window start.
     /// </summary>
     private DateTime? IoStitchBoundary(string ioView, StitchTier tier, DateTime windowStartUtc)
     {
@@ -20863,10 +20638,11 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: whether a read of <paramref name="intervalView"/>'s window starting at <paramref name="windowStartUtc"/> reads the io rollup
-    /// <paramref name="ioView"/> stitched to the frozen interval rollup below its floor (<see cref="IoStitchBoundary"/>), because the io rollup
-    /// starts after the window start. The io rollup's ceiling must not be in an earlier hour (or day) than the interval rollup's, as
-    /// <see cref="IoHourlyFor"/> and <see cref="IoDailyFor"/> require.
+    /// #10226: whether a read of <paramref name="intervalView"/>'s window starting at <paramref name="windowStartUtc"/>
+    /// reads the io rollup <paramref name="ioView"/> stitched to the frozen interval rollup below its floor
+    /// (<see cref="IoStitchBoundary"/>), because the io rollup starts after the window start. The io ceiling must not
+    /// be in an earlier hour (or day) than the interval rollup's, as <see cref="IoHourlyFor"/> and
+    /// <see cref="IoDailyFor"/> require.
     /// </summary>
     private bool IoStitchServes(string intervalView, string ioView, StitchTier tier, DateTime windowStartUtc)
     {
@@ -20887,12 +20663,11 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #5329: the materialization ceiling of the relation that serves the END of an hourly window over
-    /// <paramref name="legacyHourly"/>: the successor when the read is stitched (the successor serves everything from
-    /// the stitch floor on), otherwise the one relation <see cref="HourlyRelationNameFor"/> names. Null when that
-    /// relation has no measured ceiling (nothing materialized, or an unknown coverage), which means no bound. The one
-    /// rule every hourly reader shares: the service's MCP reads and the Viewer's grids bind a bucket below this value,
-    /// so a bucket the rollup has not finished is never read.
+    /// #5329: the materialization ceiling of the relation that serves the end of an hourly window over
+    /// <paramref name="legacyHourly"/>: the successor when the read is stitched, otherwise the relation
+    /// <see cref="HourlyRelationNameFor"/> names. Null when it has no measured ceiling, which means no bound. Every
+    /// hourly reader (the MCP reads and the Viewer's grids) binds a bucket below this value so an unfinished bucket
+    /// is never read.
     /// </summary>
     public DateTime? HourlyEndCeiling(string legacyHourly, DateTime windowStartUtc)
     {
@@ -20921,18 +20696,15 @@ public sealed class RollupCoverage
 
     /// <summary>
     /// The hourly tier's per-server coverage probe when the read is stitched: the first bucket the ranked read's
-    /// window actually holds for this server. A stitched <c>UNION ALL</c> cannot give an ordered first row (the
-    /// planner cannot merge-append it in order, so <c>ORDER BY ... LIMIT 1</c> over it sorts every row the server
-    /// has), so the probe splits at the stitch floor F, the same F <see cref="StitchedRelationSql"/>
-    /// uses (<see cref="StitchFloor"/> is documented to agree with it exactly). The legacy relation
-    /// only holds rows below F, so the first bucket of the stitch is <c>least()</c> of the legacy relation's first
-    /// bucket below F and the successor's first bucket from F; <c>least()</c> ignores a null half. Each half is an
-    /// ordered <c>LIMIT 1</c> over one relation. $1 server_id, $2/$3 window (naive UTC), $4 F (naive UTC).
-    /// Null when the server has no bucket in the window. <c>$LEGACY$</c> and <c>$SUCCESSOR$</c> are relation names.
-    /// #5329: moved here from the service's reader so the Viewer's grids and the MCP tools run ONE copy of the probe
-    /// (the start edge is per server on both). The window end is EXCLUSIVE (<c>bucket &lt; $3</c>), as the grids' is: the first bucket
-    /// names the start of the rows the grid read, so a server whose only bucket is the one that begins AT the end has no start
-    /// (its grid is empty).
+    /// window holds for this server. A stitched <c>UNION ALL</c> cannot give an ordered first row
+    /// (<c>ORDER BY ... LIMIT 1</c> over it sorts every row the server has), so the probe splits at the stitch floor
+    /// F, the same F as <see cref="StitchedRelationSql"/> (<see cref="StitchFloor"/> agrees with it exactly). The
+    /// first bucket is <c>least()</c> of the legacy's first bucket below F and the successor's from F, and
+    /// <c>least()</c> ignores a null half. $1 server_id, $2/$3 window (naive UTC), $4 F (naive UTC). Null when the
+    /// server has no bucket in the window. <c>$LEGACY$</c> and <c>$SUCCESSOR$</c> are relation names.
+    /// #5329: the Viewer's grids and the MCP tools share this one copy (the start edge is per server on both). The
+    /// window end is exclusive (<c>bucket &lt; $3</c>), as the grids' is, so a server whose only bucket begins at
+    /// the end has no start.
     /// </summary>
     public const string HourlyFirstBucketSql =
         "SELECT least(" +
@@ -20945,11 +20717,9 @@ public sealed class RollupCoverage
     public const string HourlyFirstBucketIoPlaceholder = "$IOPROBE$";
 
     /// <summary>
-    /// The coverage probe when <see cref="StitchFloor"/> answers null: the window is served by ONE
-    /// relation, and <c>$FROM$</c> is replaced with the exact single-relation splice
-    /// <see cref="StitchedRelationSql"/> returns. <c>ORDER BY ... LIMIT 1</c> stops at the first
-    /// bucket. Never used over a stitch (a <c>UNION ALL</c> cannot be read in order; see
-    /// <see cref="HourlyFirstBucketSql"/>). $1 server_id, $2/$3 window (naive UTC).
+    /// The coverage probe when <see cref="StitchFloor"/> answers null: one relation serves the window, and
+    /// <c>$FROM$</c> is replaced with the single-relation splice <see cref="StitchedRelationSql"/> returns. Never
+    /// used over a stitch (see <see cref="HourlyFirstBucketSql"/>). $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string HourlyFirstBucketSingleRelationSql =
         "SELECT f.bucket FROM $FROM$ WHERE f.server_id = $1 AND f.bucket >= $2 AND f.bucket < $3$CEIL$ ORDER BY f.bucket LIMIT 1";
@@ -20968,12 +20738,12 @@ public sealed class RollupCoverage
     public static string HourlyCeilingClause(int ordinal) => " AND f.bucket < $" + ordinal.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>Runs the coverage probe for <paramref name="legacy"/>'s hourly tier: two ordered first-row probes
-    /// split at the stitch floor when the read is stitched (<see cref="HourlyFirstBucketSql"/>), one probe when a
-    /// single relation serves the window (<see cref="HourlyFirstBucketSingleRelationSql"/>). It is per SERVER: the
-    /// first bucket THIS server holds in the window, which is what a window that starts before the server was added
-    /// needs (the store-wide floor belongs to the oldest server). Null when the server has no bucket in the window.
-    /// The single seam the service's MCP reads and the Viewer's grids share (#5329). <paramref name="alone"/> probes
-    /// <paramref name="legacy"/> by itself with no stitch, for a read that names it alone (the MCP io route, #10226).</summary>
+    /// split at the stitch floor when stitched (<see cref="HourlyFirstBucketSql"/>), one probe when a single
+    /// relation serves the window (<see cref="HourlyFirstBucketSingleRelationSql"/>). Per server, so a window that
+    /// starts before the server was added gets that server's first bucket, not the store-wide floor. Null when the
+    /// server has none. Shared by the MCP reads and the Viewer's grids (#5329). <paramref name="alone"/> probes
+    /// <paramref name="legacy"/> by itself with no stitch, for a read that names it alone (the MCP io route,
+    /// #10226).</summary>
     public async Task<DateTime?> GetHourlyFirstBucketAsync(
         NpgsqlDataSource dataSource, string legacy, int serverId, DateTime startUtc, DateTime endUtc,
         DateTime? ceiling, int commandTimeoutSeconds, CancellationToken cancellationToken, bool alone = false)
