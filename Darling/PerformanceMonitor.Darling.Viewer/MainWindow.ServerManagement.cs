@@ -20,18 +20,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The MainWindow server-management + status-chrome partial (ported to parity with Lite's MainWindow):
-/// the sidebar's favorite pinning + collection-freshness status dots, the right-click server menu, the
-/// footer Add / Manage / Import / log buttons, the sidebar collapse toggle, and the multi-field status bar.
+/// The MainWindow server-management and status-chrome partial: the sidebar's favorite pinning and collection-freshness status
+/// dots, the right-click server menu, the footer Add / Manage / Import / log buttons, the sidebar collapse toggle and the status bar.
 ///
-/// <para>Control plane (Stage 3): Add / Edit / Remove / Enable WRITE the desired-state
-/// <c>config.config_monitored_servers</c> through <see cref="ViewerDataService"/>, so the Darling service
-/// starts/stops collecting on its next reload — the sidebar shows that config-driven managed set
-/// (<see cref="ViewerDataService.GetManagedServersAsync"/>), enriched with the observed collection facts.
-/// The dots still come from collection freshness (the viewer never pings a monitored server), and
-/// Connect/Disconnect have no meaning and are omitted. Favorites remain viewer-local
-/// (<see cref="ViewerServerStore"/>, filed under the server's id so an edit of its host keeps the star, #4768),
-/// starred and sorted-to-top here.</para>
+/// <para>Add, Edit, Remove and Enable write the desired-state <c>config.config_monitored_servers</c> through
+/// <see cref="ViewerDataService"/>, so the Darling service starts or stops collecting on its next reload. The sidebar shows
+/// that managed set (<see cref="ViewerDataService.GetManagedServersAsync"/>) with the observed collection facts. The dots come
+/// from collection freshness (the viewer never pings a monitored server), so Connect and Disconnect do not exist. Favorites
+/// are viewer-local (<see cref="ViewerServerStore"/>, filed under the server id so a host edit keeps the star, #4768).</para>
 /// </summary>
 public partial class MainWindow
 {
@@ -47,9 +43,8 @@ public partial class MainWindow
     // ── Server-list enrichment (favorites + freshness) ──────────────────────────────
 
     /// <summary>
-    /// Stamps each row's favorite flag from the registry (by server id; #4768) and returns the list sorted
-    /// favorites-first, then by display name — Lite's pin ordering. Called on load and after a registry change.
-    /// A flag an earlier version filed under the server's name is carried over to the id on this read.
+    /// Stamps each row's favorite flag from the registry (by server id, #4768) and returns the list sorted favorites first,
+    /// then by display name. A flag filed under the server's name is carried over to the id on this read.
     /// </summary>
     private List<DarlingServer> ApplyFavoritesAndSort(List<DarlingServer> servers)
     {
@@ -96,27 +91,21 @@ public partial class MainWindow
     private bool _statusRefreshRequested;
 
     /// <summary>
-    /// Refreshes the sidebar status dots and the status bar's collector-health + collection fields from a
-    /// collection-freshness query (the same MAX(collection_time) signal the Overview cards use).
-    /// Updates each row in place so the dots recolour without resetting the list's selection.
+    /// Refreshes the sidebar status dots and the status bar's collector-health and collection fields from a
+    /// collection-freshness query (the same MAX(collection_time) signal the Overview cards use). Rows update in place so
+    /// the list's selection is kept.
     ///
-    /// <para><b>Single-flight</b>, because both fleet timers fire this unawaited on an interval an operator can
-    /// dial down to 10s (<see cref="ViewerAppSettings.NocRefreshIntervalSeconds"/>) and nothing else bounds it.
-    /// One pass is TWO store reads — the freshness query plus <see cref="UpdateCollectorHealthTextAsync"/>'s own
-    /// — each capped at <see cref="ViewerCommandDeadlines.CurrentInteractiveReadSeconds"/>, which is the solo
-    /// 15 s when this is called on its own and the wider figure when a caller has declared a fan-out around it
-    /// (both fleet-timer callers do). So an unguarded pass could hold a permit for twice that against the store
-    /// connection pool (<see cref="ViewerStorePool.MaxPoolSize"/> — ten on a managed seat, the operator's value
-    /// on a bring-your-own one) while the next tick started another. A deadline caps how long one stacked read
-    /// holds a permit; it cannot stop the stacking, which is what this does.</para>
+    /// <para>Single-flight. Both fleet timers fire this unawaited at an interval an operator can set down to 10s
+    /// (<see cref="ViewerAppSettings.NocRefreshIntervalSeconds"/>), and one pass is two store reads (the freshness query and
+    /// <see cref="UpdateCollectorHealthTextAsync"/>'s), each capped at <see cref="ViewerCommandDeadlines.CurrentInteractiveReadSeconds"/>.
+    /// An unguarded pass could hold permits against the store pool (<see cref="ViewerStorePool.MaxPoolSize"/>) while the next
+    /// tick started another. A deadline cannot stop that stacking, this guard does.</para>
     ///
-    /// <para><paramref name="replayIfBusy"/> is why this is not <c>_alertPollInFlight</c>'s plain drop. A
-    /// PERIODIC caller drops, because the next tick IS its retry and replaying one would delete the interval's
-    /// gap exactly when the store is slowest — back-to-back reads is the state being fixed, not a fix. A caller
-    /// whose STATE changed under the in-flight read replays, because that read cannot answer for it: the
-    /// freshness dictionary is fetched before an add/edit/remove and applied to <c>_fleet.All</c> after it, so a
-    /// server registered mid-read is simply absent from the dictionary and paints as never-collected until
-    /// something re-reads. The flag coalesces, so N requests during one pass cost one extra pass, not N.</para>
+    /// <para><paramref name="replayIfBusy"/>: a periodic caller drops, because the next tick is its retry and a replay would
+    /// run back-to-back reads when the store is slowest. A caller whose state changed under the in-flight read replays, because
+    /// the freshness dictionary is fetched before an add, edit or remove and applied to <c>_fleet.All</c> after it, so a server
+    /// registered mid-read paints as never-collected until something re-reads. The flag coalesces: N requests during one
+    /// pass cost one extra pass.</para>
     /// </summary>
     private async Task RefreshServerStatusAsync(bool replayIfBusy = false)
     {
@@ -152,9 +141,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Drops the viewer-local favorite pin and alert-acknowledgement state for a server that left the
-    /// registry. The one cleanup both kinds of remove run: the context-menu remove in this window, and a
-    /// remove made elsewhere that <see cref="SyncServerSetAsync"/> notices.
+    /// Drops the viewer-local favorite pin and alert-acknowledgement state for a server that left the registry. Both removal
+    /// paths run it: the context-menu remove and a remove elsewhere that <see cref="SyncServerSetAsync"/> notices.
     /// </summary>
     private void ForgetRemovedServer(DarlingServer server)
     {
@@ -168,22 +156,17 @@ public partial class MainWindow
     private bool _serverSetSyncSkipping;
 
     /// <summary>
-    /// Picks up servers added or removed outside this window (another viewer, the web viewer, the MCP add and
-    /// remove tools) on the fleet refresh tick. Reads the config server list, which on a seeded store is the
-    /// list <see cref="LoadServersAsync"/> loads, and compares its server ids with the loaded fleet's
-    /// (<see cref="ViewerServerSetSync"/>). An unchanged set ends there, with no reload and no sidebar
-    /// rebuild. A changed set runs <see cref="ForgetRemovedServer"/> for each server that left, then the
+    /// Picks up servers added or removed outside this window (another viewer, the web viewer, the MCP tools) on the fleet
+    /// refresh tick. It compares the config server list's ids with the loaded fleet's (<see cref="ViewerServerSetSync"/>).
+    /// An unchanged set ends there. A changed set runs <see cref="ForgetRemovedServer"/> for each server that left, then the
     /// reload a local add or remove ends with, which keeps the selection.
     ///
-    /// <para>Only the config list can change anything. When the store is not seeded, or the seeded check
-    /// fails this tick, there is no config list and the pass does nothing: the observed list the load falls
-    /// back to lacks every configured server that has never collected, and comparing it would forget each of
-    /// them. A store an older service has not seeded keeps the behavior it had before this sync: changes made
-    /// elsewhere show after a restart.</para>
+    /// <para>Only the config list can change anything. With no seeded store, or a failed seeded check this tick, the pass does
+    /// nothing: the observed list the load falls back to lacks every configured server that never collected, and comparing it
+    /// would forget each of them. On an unseeded store, changes made elsewhere show after a restart.</para>
     ///
-    /// <para>Single-flight like the tick's other reads: a tick that lands while a pass is still in flight
-    /// drops, and the next tick compares again. A failed read is logged and left to the next tick rather than
-    /// shown as a connection failure, because nothing on screen is wrong yet that was not wrong before.</para>
+    /// <para>Single-flight: a tick that lands mid-pass drops. A failed read is logged and left to the next tick, not shown as a
+    /// connection failure.</para>
     /// </summary>
     private async Task SyncServerSetAsync()
     {
@@ -319,16 +302,10 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// The collector-health SCOPE the active tab defines: a per-server tab's server id, or null for the
-    /// fleet-cumulative total on an aggregate tab.
-    ///
-    /// <para>Extracted so <see cref="UpdateCollectorHealthTextAsync"/>'s capture and its post-read verify
-    /// are the SAME expression. Two spellings of "which scope is on screen" would compare two things and
-    /// mean neither, and the verify is only worth having if it cannot drift from what it verifies.</para>
-    ///
-    /// <para>The scope is the SERVER ID, not the tab: Overview / Alert History / FinOps / Recommendations
-    /// all read the same fleet aggregate, so moving between them is not a scope change and must not
-    /// invalidate a read that is already in flight for it.</para>
+    /// The collector-health scope the active tab defines: a per-server tab's server id, or null for the fleet-cumulative
+    /// total on an aggregate tab. One expression so <see cref="UpdateCollectorHealthTextAsync"/>'s capture and its post-read
+    /// verify cannot drift. The scope is the server id, not the tab: the aggregate tabs read the same fleet total, so moving
+    /// between them must not invalidate an in-flight read.
     /// </summary>
     private int? SelectedTabCollectorScope() =>
         MainTabs.SelectedItem is System.Windows.Controls.TabItem { Content: ViewerServerTab serverTab }
@@ -336,37 +313,24 @@ public partial class MainWindow
             : null;
 
     /// <summary>
-    /// Sets the status bar's collector-health field from the ACTIVE TAB's scope, mirroring Lite's
-    /// <c>UpdateCollectorHealth</c>: a per-server tab shows THAT server's collectors; an aggregate tab
-    /// (Overview / Alert History / FinOps / Recommendations) shows the FLEET-CUMULATIVE total across all
-    /// enabled servers (Lite's <c>GetHealthSummary(null)</c> on a non-server view). "Collectors: N OK" when
-    /// all healthy, or "Collectors: N erroring" (with the failing names) when any collector is FAILING. Reads
-    /// <see cref="ViewerDataService.GetFleetCollectionHealthByServerAsync"/> (#4226), whose rows carry the interval
-    /// each collector is scheduled at on its server (#4999), and the
-    /// <see cref="CollectorHealthRow.HealthStatus"/> banding the Collection Health tab's
-    /// <see cref="ViewerDataService.GetCollectionHealthAsync"/> uses, so the status bar and that tab always agree.
-    /// FAILING is the only "erroring" band — NO_PERMISSIONS (e.g. an RDS login lacking msdb rights) and
-    /// SKIPPED-as-healthy (e.g. running_jobs on Azure SQL DB) surface in the Collection Health tab, not here,
-    /// exactly like Lite. The server COUNT is a separate field (ServerCountText); this one is collectors,
-    /// which is why the pre-fix "Collectors: {online-servers} OK" read wrong.
+    /// Sets the status bar's collector-health field from the active tab's scope, mirroring Lite's <c>UpdateCollectorHealth</c>:
+    /// a per-server tab shows that server's collectors, an aggregate tab the fleet-cumulative total across enabled servers.
+    /// "Collectors: N OK" when all are healthy, "Collectors: N erroring" (with names) when any is FAILING. It reads
+    /// <see cref="ViewerDataService.GetFleetCollectionHealthByServerAsync"/> (#4226, rows carry each collector's scheduled interval, #4999)
+    /// with the <see cref="CollectorHealthRow.HealthStatus"/> banding of <see cref="ViewerDataService.GetCollectionHealthAsync"/>,
+    /// so the status bar and the Collection Health tab agree. Only FAILING is "erroring": NO_PERMISSIONS (an RDS login lacking
+    /// msdb rights) and SKIPPED-as-healthy (running_jobs on Azure SQL DB) show in the Collection Health tab only, as in Lite.
+    /// The server count is a separate field (ServerCountText).
     ///
-    /// <para><b>The scope is captured before the read and verified after it</b> (#2924). One field carries
-    /// every scope's answer, so an answer read for a scope that has since left the screen must be dropped
-    /// rather than painted: the operator can change tab during the read, which is one store read bounded at
-    /// <see cref="ViewerCommandDeadlines.CurrentInteractiveReadSeconds"/>.</para>
+    /// <para>The scope is captured before the read and verified after it (#2924). One field carries every scope's answer, so an
+    /// answer for a scope that left the screen during the read (bounded at <see cref="ViewerCommandDeadlines.CurrentInteractiveReadSeconds"/>)
+    /// is dropped. A drop is right here, unlike <see cref="RefreshServerStatusAsync"/>'s replay, because the event that
+    /// invalidates the scope is itself a re-read: <c>MainTabs_SelectionChanged</c> calls this method for the new tab, so a
+    /// replay would issue a third read for a scope two calls already answer.</para>
     ///
-    /// <para><b>A drop is right here, where <see cref="RefreshServerStatusAsync"/> needs a replay</b>, and
-    /// the difference is whether anything else is going to ask. The event that invalidates the scope IS a
-    /// re-read: <c>MainTabs_SelectionChanged</c> calls this method for the newly selected tab, so a
-    /// mismatching answer is stale by definition and its replacement is already in flight. Replaying here
-    /// would issue a third read for a scope two calls are already answering; dropping leaves the newest
-    /// call — the only one whose scope can still match when it lands — to paint.</para>
-    ///
-    /// <para>The verify is what makes the ORDER of two overlapping calls stop mattering.
-    /// <see cref="RefreshServerStatusAsync"/>'s guard serializes the timer path against itself, but the
-    /// tab-change caller reaches this method directly and so can overlap it; without the verify, the read
-    /// that STARTED later can land first and then be overwritten by the earlier one's stale scope, which
-    /// stands until the next fleet tick.</para>
+    /// <para>The verify makes the order of overlapping calls irrelevant. <see cref="RefreshServerStatusAsync"/>'s guard
+    /// serializes the timer path only, the tab-change caller reaches this method directly, and without the verify a read that
+    /// started later can land first and be overwritten by the earlier one's stale scope until the next fleet tick.</para>
     /// </summary>
     private async Task UpdateCollectorHealthTextAsync()
     {
@@ -462,12 +426,9 @@ public partial class MainWindow
     /// <summary>
     /// Refreshes the status bar's database-size field from the store's on-disk size.
     ///
-    /// <para><b>Single-flight with a plain drop</b> — <c>_alertPollInFlight</c>'s shape, not
-    /// <see cref="RefreshServerStatusAsync"/>'s replay — because a dropped request here is genuinely redundant
-    /// rather than merely late. This read takes no scope: one store-wide size, painted into one status-bar
-    /// field. So the in-flight read writes the same field with an answer no staler than a fresh read's, and no
-    /// caller can be left waiting on a value the running read will not produce. A replay flag would only buy a
-    /// second read of a number that moves in gigabytes per day, on the exact cadence being throttled.</para>
+    /// <para>Single-flight with a plain drop (<c>_alertPollInFlight</c>'s shape, not <see cref="RefreshServerStatusAsync"/>'s
+    /// replay). The read takes no scope: one store-wide size in one field, so the in-flight read's answer is no staler than a
+    /// fresh read's, and a replay would only re-read a number that moves in gigabytes per day.</para>
     /// </summary>
     private async Task RefreshStoreSizeAsync()
     {
@@ -629,15 +590,12 @@ public partial class MainWindow
     // ── Server-row silence (one-click whole-server alert mute via a server-scoped MuteRule) ─────
 
     /// <summary>
-    /// "Silence This Server" — writes a whole-server mute rule (see
-    /// <see cref="ViewerDataService.BuildServerSilenceRule"/>) the running Darling service honors on its next
-    /// config reload: every future alert for this server is flagged muted (channels skipped for email/Teams/Slack).
-    /// The tray does not wait for that: the rule joins <see cref="_viewerMuteRules"/> on success, so this viewer's
-    /// toast filter honors it from the next poll (#3570 — before, "never toasts" held only once the service had
-    /// reloaded and stamped the next row muted). The Darling shortcut over the multi-step Manage Mute Rules
-    /// dialog, mirroring Lite's one-click "Silence This Server". Idempotent: an existing active silence is
-    /// reported, not duplicated. Keyed on the server's store id (the display name is not unique). A read-only seat / schema-skew / failure degrades to the friendly status message like
-    /// the other server-row writes.
+    /// "Silence This Server": writes a whole-server mute rule (<see cref="ViewerDataService.BuildServerSilenceRule"/>) the
+    /// Darling service honors on its next config reload, flagging every future alert for the server muted (email, Teams and
+    /// Slack skipped). The rule also joins <see cref="_viewerMuteRules"/> on success, so this viewer's toast filter honors it
+    /// from the next poll (#3570). Idempotent: an existing active silence is reported, not duplicated. Keyed on the server's
+    /// store id (the display name is not unique). A read-only seat, schema skew or failure degrades to the friendly status
+    /// message like the other server-row writes.
     /// </summary>
     private async void ServerContextMenu_Silence_Click(object sender, RoutedEventArgs e)
     {
@@ -682,11 +640,9 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// "Unsilence" — removes every whole-server silence rule for this server (the counter-action to
-    /// <see cref="ServerContextMenu_Silence_Click"/>), so the service resumes delivering its alerts on the next
-    /// reload. Only blanket silences match (see <see cref="ViewerDataService.IsWholeServerSilence"/>), so a
-    /// specific metric/query mute the operator authored for the server is left alone. Reports when the server was
-    /// not silenced.
+    /// "Unsilence": removes every whole-server silence rule for this server (the counterpart of
+    /// <see cref="ServerContextMenu_Silence_Click"/>). Only blanket silences match (<see cref="ViewerDataService.IsWholeServerSilence"/>),
+    /// so a metric or query mute the operator authored is left alone. Reports when the server was not silenced.
     /// </summary>
     private async void ServerContextMenu_Unsilence_Click(object sender, RoutedEventArgs e)
     {
@@ -759,18 +715,13 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Refreshes every server's whole-server-silence indicator (#2031) from the store's mute rules — the
-    /// sidebar muted-bell and the context menu's Silence/Unsilence exclusivity both read the resulting
-    /// <see cref="DarlingServer.IsSilenced"/> flag — and, from the SAME read, replaces
-    /// <see cref="_viewerMuteRules"/>, the rule set the tray-toast filter judges polled rows against (#3570).
-    /// One store read serves both because they want the same thing: the rules in force right now, as the store
-    /// has them. Rides the alert poll (the same cadence as the badge), over the WHOLE fleet like the badge does,
-    /// so a rule created from another seat (or over MCP) reaches both the bell and the tray within a poll tick.
+    /// Refreshes every server's whole-server-silence indicator (#2031) from the store's mute rules (the sidebar muted-bell and
+    /// the Silence/Unsilence exclusivity read <see cref="DarlingServer.IsSilenced"/>) and, from the same read, replaces
+    /// <see cref="_viewerMuteRules"/>, the rule set the tray-toast filter judges polled rows against (#3570). It rides the alert
+    /// poll over the whole fleet, so a rule created from another seat or over MCP reaches both within a poll tick.
     ///
-    /// <para>Never throws — a broken read must not disturb the refresh loop — and on a failed read the rule set
-    /// is LEFT AS IT WAS rather than emptied: the previous read's rules, plus whatever this viewer wrote since,
-    /// stay in force for the tray until a read succeeds. Emptying it would let one store blip un-mute every
-    /// snoozed toast on this seat, which is the #3354 defect one process over.</para>
+    /// <para>Never throws. On a failed read the rule set is left as it was, not emptied: emptying it would let one store blip
+    /// un-mute every snoozed toast on this seat (#3354).</para>
     /// </summary>
     private async Task UpdateServerSilencedAsync()
     {
@@ -868,9 +819,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// One-time import of the pre-Stage-3 <c>viewer-servers.json</c> server DEFINITIONS into the store, run
-    /// once on first connect (see <see cref="ViewerServerMigration"/>). Best-effort: a failure never blocks
-    /// startup — the sidebar still shows whatever the store already holds.
+    /// One-time import of the <c>viewer-servers.json</c> server definitions into the store, run on first connect
+    /// (<see cref="ViewerServerMigration"/>). A failure never blocks startup.
     /// </summary>
     private async Task MigrateViewerServersAsync()
     {
@@ -895,11 +845,10 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// One-time import of the pre-Stage-3b viewer-local OPERATIONAL settings (alert engine, automated
-    /// analysis, SMTP + Teams/Slack, MCP) out of viewer-settings.json into the control-plane store — the
-    /// operational twin of <see cref="MigrateViewerServersAsync"/>. Defaults-only + marker-guarded (see
-    /// <see cref="ViewerControlPlaneMigration"/>): never clobbers an operator-tuned store, runs once,
-    /// best-effort. Read-only/disconnected seats skip.
+    /// One-time import of the viewer-local operational settings (alert engine, automated analysis, SMTP, Teams and Slack, MCP)
+    /// out of viewer-settings.json into the control-plane store, the twin of <see cref="MigrateViewerServersAsync"/>. Defaults-only
+    /// and marker-guarded (<see cref="ViewerControlPlaneMigration"/>), so it never clobbers an operator-tuned store. Read-only
+    /// and disconnected seats skip.
     /// </summary>
     private async Task MigrateControlPlaneSettingsAsync()
     {
@@ -963,11 +912,10 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Imports server definitions (and copies viewer settings/preferences when absent) from a previous
-    /// viewer's per-user config folder — the Darling analog of Lite's Import Settings. Lite's DuckDB
-    /// "Import Data" has no viewer meaning and is omitted. The migratable definitions are pushed into the
-    /// store (Stage 3) so the service picks them up; cross-machine secrets don't travel, so SQL servers
-    /// without a locally-resolvable secret land in the local registry only until re-credentialed.
+    /// Imports server definitions (and copies viewer settings and preferences when absent) from a previous viewer's per-user
+    /// config folder, the analog of Lite's Import Settings. The definitions are pushed into the store so the service picks them
+    /// up. Secrets do not travel across machines, so SQL servers without a locally resolvable secret stay in the local registry
+    /// until re-credentialed.
     /// </summary>
     private async void ImportSettingsButton_Click(object sender, RoutedEventArgs e)
     {

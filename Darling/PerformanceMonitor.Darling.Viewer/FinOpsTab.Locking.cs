@@ -20,12 +20,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Locking &amp; Contention sub-tab — a COPY of Lite's <c>FinOpsTab.Locking.cs</c> (#1138 Phase 2):
-/// a color-scaled wait-type grid (a heatmap in grid form) with a database selector and an index-detail
-/// drill. The four <c>*_wait_in_ms</c> columns are shaded per-column (log) by their wait category's hue via
-/// <see cref="PerformanceMonitor.Ui.HeatIntensityToBrushConverter"/> (the shared .Ui converter); the numeric
-/// values stay visible. Cumulative snapshot, no delta (§3B). Reads rewired to the viewer's Postgres reads;
-/// the heat math (<see cref="FinOpsHeatmapBuilder.ColumnLogIntensities"/>) is the shared Common helper.
+/// FinOps Locking &amp; Contention sub-tab, a copy of Lite's <c>FinOpsTab.Locking.cs</c> (#1138): a wait-type grid with a
+/// database selector and an index-detail drill. The four <c>*_wait_in_ms</c> columns are shaded per column (log) by
+/// <see cref="PerformanceMonitor.Ui.HeatIntensityToBrushConverter"/> using <see cref="FinOpsHeatmapBuilder.ColumnLogIntensities"/>.
+/// Cumulative snapshot, no delta.
 /// </summary>
 public partial class FinOpsTab
 {

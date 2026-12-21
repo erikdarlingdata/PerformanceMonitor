@@ -12,13 +12,9 @@ using System.Windows;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Recommendations sub-tab — the last deferred FinOps sub-tab, reproduced MONITOR-SIDE. Lite's
-/// Recommendations mixed collected reads with LIVE target queries; the headless viewer runs every check over the
-/// already-collected Postgres store (<see cref="ViewerDataService.GetRecommendationsAsync"/>) — NO live SQL. This
-/// partial projects the resulting rows (Category / Severity / Confidence / Finding / Detail / Est. Savings, sorted
-/// by severity in the read) into the grid; the selected server's monthly budget (<c>_server.MonthlyCostUsd</c>)
-/// drives the savings estimates (0 → the Est. Savings column stays blank, mirroring Lite). Load-on-view + a
-/// Refresh button, like the other FinOps sub-tabs.
+/// FinOps Recommendations sub-tab. Every check runs over the collected store
+/// (<see cref="ViewerDataService.GetRecommendationsAsync"/>), no live SQL. The selected server's monthly budget
+/// (<c>_server.MonthlyCostUsd</c>) drives the savings estimates, and 0 leaves the Est. Savings column blank.
 /// </summary>
 public partial class FinOpsTab
 {

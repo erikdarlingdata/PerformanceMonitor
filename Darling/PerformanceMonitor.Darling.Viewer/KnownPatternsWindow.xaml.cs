@@ -18,10 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's known-pattern manager (#6334): list, add, edit and delete over the entries, <see cref="MuteRulesWindow"/>'s shape.
-/// Writes go straight to Postgres through <see cref="ViewerDataService"/>; each write is awaited and the list reloaded from the
-/// store, so the grid shows what was persisted. A read-only seat can view but not change them, and a store older than V214 has no
-/// table: the window then says so and offers nothing to change.
+/// The viewer's known-pattern manager (#6334): list, add, edit and delete, in <see cref="MuteRulesWindow"/>'s shape. Each
+/// write goes to Postgres through <see cref="ViewerDataService"/> and the list is reloaded from the store. A read-only seat
+/// can view but not change them, and a store older than V214 has no table, so the window says so and offers nothing to change.
 /// </summary>
 public partial class KnownPatternsWindow : Window
 {

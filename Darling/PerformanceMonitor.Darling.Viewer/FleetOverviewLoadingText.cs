@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #8133: the fleet Overview's card area while its first read is in flight. On a store with many servers over a slow link
-/// that read takes tens of seconds, and an empty card area is the same picture as an empty fleet, so the area says it is
-/// loading until the read returns or fails.
+/// #8133: the fleet Overview's card area while its first read is in flight. An empty card area looks like an empty fleet,
+/// so the area says it is loading until the read returns or fails.
 /// </summary>
 public static class FleetOverviewLoadingText
 {
