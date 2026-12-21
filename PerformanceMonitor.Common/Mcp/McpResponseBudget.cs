@@ -13,61 +13,38 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The shared response-size target every MCP read tool's DEFAULT arguments are sized against (#4198). #4198
-/// measured 12 tools over 50 KB and 3 over 100 KB at default arguments on one server — the worst,
-/// <c>get_query_store_regressions</c>, at 211 KB — and Claude Code refused <c>get_fleet_overview</c> (67-81 KB)
-/// inline outright, spilling the result to a file instead.
-///
-/// <para>An earlier pass of this work trimmed any oversized reply after the fact, in one call-tool filter shared
-/// by every tool. #4198 ruled that out: a trim after the fact makes the tool's own <c>truncated</c> /
-/// <c>*_returned</c> fields wrong, cuts calls that explicitly asked for more rows, and — for anything sorted
-/// oldest-first — drops the newest rows instead of the oldest. So this is a SIZE TARGET for each tool's own
-/// default <c>limit</c>/<c>top</c> and field widths, not a filter: every tool sizes its own defaults so that a
-/// default call stays near this many bytes, the same way <see cref="TrendBuckets.McpPointBudget"/> is the point
-/// count trend reads size their own default bucketing against.</para>
+/// The response-size target every MCP read tool's default arguments are sized against (#4198). It is a target for each
+/// tool's own default <c>limit</c>/<c>top</c> and field widths, not a filter: a trim after the fact would make the tool's
+/// <c>truncated</c> and <c>*_returned</c> fields wrong, cut calls that asked for more rows, and drop the newest rows of an
+/// oldest-first read. <see cref="TrendBuckets.McpPointBudget"/> is the matching point count for trend reads.
 /// </summary>
 public static class McpResponseBudget
 {
     /// <summary>
-    /// The size target: 32 KB, roughly 8k tokens at a common 4-bytes-per-token estimate. Each read tool's
-    /// default arguments (row limits, field widths) are sized so a default call on a large production store
-    /// stays under this — #4198 measured Claude Code refusing three 65,860-80,816 CHARACTER
-    /// <c>get_fleet_overview</c> results outright ("result exceeds maximum allowed tokens") and writing them to
-    /// files instead.
+    /// The size target: 32 KB, roughly 8k tokens. Default arguments (row limits, field widths) keep a default call under it,
+    /// because Claude Code refuses oversized results inline and spills them to a file (#4198).
     /// </summary>
     public const int DefaultBytes = 32 * 1024;
 
     /// <summary>
-    /// <c>get_collection_log</c>'s fleet-wide form (#4199, both products) default row limit, shared so a caller
-    /// who omits <c>server_name</c> (or passes <c>"*"</c>) gets the same page size from Darling and Lite. The
-    /// per-server form keeps its own default — sized separately by <see cref="CollectionLogPerServerDefaultLimit"/>.
-    /// #4198 measured a per-server default call at 85-88 KB for 200 rows (about 435-440 bytes/row); the fleet
-    /// form's row is that same shape plus one added <c>server_name</c> field, so a page this size stays under
-    /// <see cref="DefaultBytes"/> with room for the envelope fields around the array. See the fleet-form
-    /// byte-budget tests in Darling.Tests / Lite.Tests for the measured number this was set from.
+    /// <c>get_collection_log</c>'s fleet-wide form (#4199) default row limit, shared so Darling and Lite return the same page
+    /// size. The per-server form is sized by <see cref="CollectionLogPerServerDefaultLimit"/>. The fleet row is the per-server
+    /// row plus <c>server_name</c> (#4198), so this page stays under <see cref="DefaultBytes"/> with room for the envelope.
     /// </summary>
     public const int CollectionLogFleetDefaultLimit = 60;
 
     /// <summary>
-    /// <c>get_collection_log</c>'s ONE-SERVER form (#4198) default row limit. The old default (200) measured
-    /// 85,206-90,514 bytes on a seeded store — about 2.6-2.8x <see cref="DefaultBytes"/> — with the SQL Server
-    /// target shape the wider of the two, because its <c>query_store</c> rows carry the <c>plan_fetch</c>/
-    /// <c>text_fetch</c> deferred-fetch split that PostgreSQL targets never populate. Sized down so a default
-    /// call stays under budget on the wider shape, with room for the envelope fields around the array; a
-    /// caller after more rows still passes <c>limit</c> explicitly. See
-    /// <c>McpCollectionLogPerServerResponseBudgetLivePostgresTests</c> / the Lite.Tests twin for the measured
-    /// numbers this was set from.
+    /// <c>get_collection_log</c>'s one-server form default row limit (#4198). Sized for the wider SQL Server row shape
+    /// (<c>query_store</c> rows carry the <c>plan_fetch</c>/<c>text_fetch</c> split), with room for the envelope. The
+    /// byte-budget tests (<c>McpCollectionLogPerServerResponseBudgetLivePostgresTests</c> and its Lite twin) hold the measurement.
     /// </summary>
     public const int CollectionLogPerServerDefaultLimit = 58;
 
     /// <summary>
-    /// #6180: how many LEADING items of a list a reply can carry and still fit <paramref name="budgetBytes"/>, for the
-    /// reads that answer a caller who asked for more than the budget holds (<c>full_detail</c>, a large <c>limit</c>) or
-    /// whose defaults were over it (<c>get_perfmon_stats</c>' whole counter set). The reply is serialized through
-    /// <paramref name="serializeFirst"/> with the first <c>n</c> items, so the envelope's own digits, flags and notes
-    /// count against the budget, and the largest <c>n</c> that fits wins (binary search: the size only grows with
-    /// <c>n</c>). At least <paramref name="minimum"/> items are always kept, so one item bigger than the budget is still
-    /// answered whole rather than cut mid-way or replaced by nothing. Items are never trimmed, only left off the end.
+    /// #6180: how many leading items of a list fit <paramref name="budgetBytes"/>. The reply is serialized through
+    /// <paramref name="serializeFirst"/> with the first <c>n</c> items, so the envelope counts against the budget, and the
+    /// largest <c>n</c> that fits wins (bisection: the size only grows with <c>n</c>). At least <paramref name="minimum"/>
+    /// items are kept, so one item bigger than the budget is answered whole. Items are never trimmed, only left off the end.
     /// </summary>
     /// <param name="total">How many items there are.</param>
     /// <param name="serializeFirst">The full reply for the first <c>n</c> items.</param>
@@ -110,12 +87,10 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// #12204: <see cref="FitPrefix"/> for rows that are not worth the same to the caller. <paramref name="items"/> are in reply order and
-    /// <paramref name="rank"/> says how soon an item is left off (the highest rank goes first, equal ranks keep their reply order). The reply
-    /// for everything is <paramref name="serialize"/> with every item kept and none left off, so a reply that fits is the reply as it is
-    /// without a cut. Past the budget the longest run of the best-ranked items that fits is kept, in reply order, and
-    /// <paramref name="serialize"/> receives the kept items and the items left off, both in reply order, so the reply can name what it dropped
-    /// and count that name against the budget. At least <paramref name="minimum"/> items are always kept.
+    /// #12204: <see cref="FitPrefix"/> for rows of unequal worth. The highest <paramref name="rank"/> is left off first, equal
+    /// ranks in reply order. A reply that fits is <paramref name="serialize"/> with nothing left off. Past the budget the longest
+    /// run of best-ranked items that fits is kept, in reply order, and <paramref name="serialize"/> receives the kept and the
+    /// left-off items so the reply can name what it dropped. At least <paramref name="minimum"/> items are kept.
     /// </summary>
     /// <returns>The count kept and the reply for it.</returns>
     public static (int Count, string Json) FitPrefixByRank<T>(
@@ -169,13 +144,11 @@ public static class McpResponseBudget
     public const int CutAppended = 5;
 
     /// <summary>
-    /// #12204, #12214: how soon a get_collection_health row is left off when the reply is over the budget, as the <c>rank</c> of
-    /// <see cref="FitPrefixByRank"/>: a lower rank is kept longer. A row that compacts is healthy by the tool's own predicate
-    /// (<paramref name="compactEligible"/>) and goes after every row that needs a look. Of the rest, a row with an error or a denied run is
-    /// <see cref="CutFailing"/>, whatever its band. A row whose band (<paramref name="healthStatus"/>, compared ordinally) is not HEALTHY is
-    /// <see cref="CutNotHealthy"/>. A row whose zero the finding explains (<paramref name="explainedZero"/>, the tool's own #9086 predicate) is
-    /// <see cref="CutExplainedZero"/>. Every other row is <see cref="CutNeedsLook"/>. The rows appended after the logged ones rank
-    /// <see cref="CutAppended"/> and are not ranked here.
+    /// #12204, #12214: the <c>rank</c> of <see cref="FitPrefixByRank"/> for a get_collection_health row, lowest kept longest.
+    /// A row that compacts (<paramref name="compactEligible"/>) goes first. Of the rest: an error or denied run is
+    /// <see cref="CutFailing"/>, a band (<paramref name="healthStatus"/>, ordinal) other than HEALTHY is <see cref="CutNotHealthy"/>,
+    /// a zero the finding explains (<paramref name="explainedZero"/>, #9086) is <see cref="CutExplainedZero"/>, and any other row is
+    /// <see cref="CutNeedsLook"/>. Rows appended after the logged ones rank <see cref="CutAppended"/> and are not ranked here.
     /// </summary>
     public static int CollectionHealthCutRank(
         bool compactEligible, bool explainedZero, string? healthStatus, long errorCount, long permissionDeniedCount) =>
@@ -190,11 +163,9 @@ public static class McpResponseBudget
                         : CutNeedsLook;
 
     /// <summary>
-    /// #12204, #12214: get_collection_health's <c>size_note</c> for a reply that left rows off. A <c>full_detail</c> call is told to call
-    /// again without it, which compacts the healthy rows. A default call is already that call, so it is told how to read a row it was
-    /// not given: get_collection_log with a <c>collector_name</c>, or the fleet form of the read (<c>server_name</c> of <c>*</c> with
-    /// <c>collector_name</c>). The note is the same whichever rows were left off: the rows appended after the logged ones are split off a logged
-    /// row or built from the catalog, and the two reads answer differently for each kind. The rows left off are named in <c>collectors_omitted</c>.
+    /// #12204, #12214: get_collection_health's <c>size_note</c> for a reply that left rows off. A <c>full_detail</c> call is
+    /// told to call again without it. A default call is told to read the row with get_collection_log and a <c>collector_name</c>,
+    /// or its fleet form. The note is the same for every kind of left-off row. They are named in <c>collectors_omitted</c>.
     /// </summary>
     public static string CollectionHealthSizeNote(int leftOff, int total, bool fullDetail)
     {
@@ -224,8 +195,7 @@ public static class McpResponseBudget
 
     /// <summary>
     /// #12204: <paramref name="payload"/> with <paramref name="key"/>, an array of <paramref name="names"/>, written right after
-    /// <paramref name="afterKey"/> (or last when that key is absent). With no names the payload is returned as it came, so a reply that left
-    /// nothing off carries no such key.
+    /// <paramref name="afterKey"/> (or last when that key is absent). With no names the payload is returned unchanged.
     /// </summary>
     public static object WithNamesAfter(
         object payload, string afterKey, string key, IReadOnlyList<string> names, System.Text.Json.JsonSerializerOptions options)
@@ -258,12 +228,9 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// How many leading rows of a page fit <paramref name="budgetBytes"/> (#6131). <paramref name="serializedBytes"/>
-    /// returns the byte size of the WHOLE answer carrying its first n rows, built the way the tool really writes it
-    /// (envelope, cut note and all), so the count is exact rather than an estimate from one row's size. The answer
-    /// grows with n, so the largest n that fits is found by bisection (about eight serializations for the 200-row
-    /// ceiling) instead of one per row. Never below one row when there is one: a single row wider than the budget is
-    /// still the answer, as <c>get_collection_log</c> and the Availability Group read treat it.
+    /// How many leading rows of a page fit <paramref name="budgetBytes"/> (#6131). <paramref name="serializedBytes"/> returns the
+    /// byte size of the whole answer carrying its first n rows, so the count is exact. Bisection finds the largest n that fits.
+    /// Never below one row when there is one: a single row wider than the budget is still the answer.
     /// </summary>
     public static int RowsThatFit(int rowCount, Func<int, int> serializedBytes, int budgetBytes = DefaultBytes)
     {
@@ -299,20 +266,17 @@ public static class McpResponseBudget
             $"TRUNCATED: {rowsInScope:#,0} {noun} were read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}). Lower the row count asked for, or narrow the window or database, to see the rest.");
 
     /// <summary>
-    /// <see cref="PageCutNote(int, int, string, string)"/> with the read's own way to the rows left out (#8568): a
-    /// page that has an <c>offset</c>, a filter or a narrower window names it in <paramref name="remedy"/>, a whole
-    /// sentence.
+    /// <see cref="PageCutNote(int, int, string, string)"/> with the read's own way to the rows left out (#8568), a whole
+    /// sentence in <paramref name="remedy"/>.
     /// </summary>
     public static string PageCutNote(int rowsInScope, int rowsReturned, string order, string noun, string remedy) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"TRUNCATED: {rowsInScope:#,0} {noun} were read; only {rowsReturned:#,0} fit the {DefaultBytes:#,0}-byte response budget ({order}), so {rowsInScope - rowsReturned:#,0} were left out. {remedy}");
 
     /// <summary>
-    /// A long text field cut to a preview for the response budget (#8568): the text to print, whether it was cut, and
-    /// the whole text's length in characters, so a row says how much of its field the caller is not looking at. The
-    /// cut lands on a whole text element (<see cref="McpHelpers.Truncate"/>'s rule) and carries no marker of its
-    /// own, because the row's <c>*_truncated</c> flag and <c>*_length</c> are the marker. <paramref name="whole"/>
-    /// keeps the text exactly, for a caller who asked for it.
+    /// A long text field cut to a preview for the response budget (#8568): the text, whether it was cut, and the whole text's
+    /// length in characters. The cut lands on a whole text element (<see cref="McpHelpers.Truncate"/>'s rule) and carries no
+    /// marker, because the row's <c>*_truncated</c> flag and <c>*_length</c> are the marker. <paramref name="whole"/> keeps the text.
     /// </summary>
     public static (string? Text, bool Truncated, int? Length) Preview(string? value, int maxLength, bool whole = false)
     {
@@ -327,32 +291,27 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// Cuts <paramref name="payload"/>'s <paramref name="arrayKey"/> array to the rows that fit <paramref name="budgetBytes"/> and says
-    /// so (#6131): <c>truncated</c> (true when rows were left out, false when none were) and <c>budget_note</c> (the
-    /// <see cref="PageCutNote"/> sentence, null when nothing was cut) are written onto the payload, and the answer is returned
-    /// serialized with <see cref="McpHelpers.JsonOptions"/>. The rows keep their order, so a ranked page loses its lightest rows.
-    /// <c>truncated</c> here is the budget cut only: a tool whose own payload also carries a window-floor flag keeps that
-    /// flag under its own name.
+    /// Cuts <paramref name="payload"/>'s <paramref name="arrayKey"/> array to the rows that fit <paramref name="budgetBytes"/> (#6131)
+    /// and writes <c>truncated</c> and <c>budget_note</c> (the <see cref="PageCutNote"/> sentence, null when nothing was cut).
+    /// Returns the payload serialized with <see cref="McpHelpers.JsonOptions"/>. A ranked page loses its lightest rows.
+    /// A tool whose own payload also carries a window-floor flag keeps that flag under its own name.
     /// </summary>
     public static string CapPage(System.Text.Json.Nodes.JsonObject payload, string arrayKey, string order, string noun, int budgetBytes = DefaultBytes) =>
         CapPage(payload, arrayKey, order, noun, remedy: null, budgetBytes);
 
     /// <summary>
-    /// <see cref="CapPage(System.Text.Json.Nodes.JsonObject, string, string, string, int)"/> with the read's own way to
-    /// the rows left out (#8568), a whole sentence, in place of the shared one: a ranked page keeps its heaviest rows,
-    /// so fewer rows asked for returns the same ones, and the read names the filter that lists the lighter ones.
+    /// <see cref="CapPage(System.Text.Json.Nodes.JsonObject, string, string, string, int)"/> with the read's own way to the
+    /// rows left out (#8568), a whole sentence. A ranked page keeps its heaviest rows, so the remedy names the filter for the lighter ones.
     /// </summary>
     public static string CapPage(System.Text.Json.Nodes.JsonObject payload, string arrayKey, string order, string noun, string? remedy, int budgetBytes = DefaultBytes) =>
         CapArray(payload, arrayKey, order, noun, remedy is null ? null : _ => remedy, budgetBytes, "truncated", "budget_note", null);
 
     /// <summary>
-    /// The general form of <see cref="CapPage(System.Text.Json.Nodes.JsonObject, string, string, string, string?, int)"/> for a read whose own
-    /// payload already uses <c>truncated</c> (a limit cut) or <c>window_truncated</c>, or that carries counts of the array it cuts (#8812). The
-    /// cut is written under <paramref name="truncatedKey"/> and <paramref name="noteKey"/> (the fleet overview's <c>budget_truncated</c> and
-    /// <c>budget_note</c>), the remedy is built from the count that was kept (a trend names the bucket width that fits that many points), and
-    /// <paramref name="onKept"/> rewrites the payload's own counts for the rows kept. By default the rows left off are the last ones, so a ranked page
-    /// loses its lightest rows. With <paramref name="keepNewest"/> they are the FIRST ones instead and the rows kept are the last that fit, still in
-    /// their order: a trend loses its oldest points and keeps the newest, which a caller checking a recent change needs.
+    /// The general form of <see cref="CapPage(System.Text.Json.Nodes.JsonObject, string, string, string, string?, int)"/> for a read
+    /// whose payload already uses <c>truncated</c> or <c>window_truncated</c>, or carries counts of the cut array (#8812). The cut is
+    /// written under <paramref name="truncatedKey"/> and <paramref name="noteKey"/>, the remedy is built from the kept count, and
+    /// <paramref name="onKept"/> rewrites the payload's counts. With <paramref name="keepNewest"/> the first rows are left off and the
+    /// last that fit are kept, so a trend keeps its newest points.
     /// </summary>
     public static string CapArray(
         System.Text.Json.Nodes.JsonObject payload, string arrayKey, string order, string noun, Func<int, string?>? remedyForKept, int budgetBytes,
@@ -383,9 +342,8 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// <c>discontinuities</c> (BaselineDiscontinuities.PayloadKey, which Common cannot name): every trend payload on both SKUs ends on it. The cut's
-    /// own keys are new to the payload and would land after it, so <see cref="KeepDiscontinuitiesLast"/> puts it back at the end (#11243). Other
-    /// payloads, get_analysis_facts' <c>collection_caveats</c> among them, keep the cut's keys last as they always have.
+    /// <c>discontinuities</c> (BaselineDiscontinuities.PayloadKey, which Common cannot name) ends every trend payload on both SKUs.
+    /// <see cref="KeepDiscontinuitiesLast"/> moves it back to the end after the cut adds its keys (#11243).
     /// </summary>
     private const string DiscontinuitiesKey = "discontinuities";
 
@@ -400,11 +358,9 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// <see cref="CapArray"/> for a reply that is already text and may be a status answer with no array (#9195): the analysis facts read
-    /// is finished (window notice attached) before it is cut, so the notice's own keys count against the budget. An answer that is not a
-    /// JSON object holding <paramref name="arrayKey"/> as an array is returned as it came. <paramref name="onKept"/> rewrites the
-    /// payload's own counts for the rows kept, and <paramref name="keepNewest"/> keeps the last rows that fit and leaves off the first
-    /// ones, as <see cref="CapArray"/> does.
+    /// <see cref="CapArray"/> for a reply that is already text and may be a status answer with no array (#9195). The notice's keys
+    /// count against the budget. An answer that is not a JSON object holding <paramref name="arrayKey"/> as an array is returned
+    /// unchanged. <paramref name="onKept"/> and <paramref name="keepNewest"/> work like <see cref="CapArray"/>'s.
     /// </summary>
     public static string CapArrayInReply(
         string reply, string arrayKey, string order, string noun, Func<int, string?>? remedyForKept, string truncatedKey, string noteKey,
@@ -426,12 +382,11 @@ public static class McpResponseBudget
     }
 
     /// <summary>
-    /// Keeps a time-binned grid inside <paramref name="budgetBytes"/> (#11910): the heatmap's cells, oldest bin first, cut to the newest
-    /// WHOLE bins that fit, because a bin with some of its cells missing reads as "nothing ran there" and not as "the read stopped here".
-    /// <paramref name="serialize"/> writes the reply for the cells it is given (oldest bin first), exactly as the tool answers when nothing is
-    /// cut, and that is what comes back when the cells fit. A cut reply is the same reply for the kept cells plus <c>budget_truncated</c> true,
-    /// <c>truncated</c> true (#12398: either cut leaves cells out, <c>budget_truncated</c> is the budget part alone) and <c>budget_note</c>, which names the bin width (<c>bucket_minutes</c>) that would put the window in the bins that fit, and
-    /// <c>as_of</c> for the bins before the first one kept. At least one bin is always kept. A reply that fits carries neither budget key, and its <c>truncated</c> is the cell cap's.
+    /// Keeps a time-binned grid inside <paramref name="budgetBytes"/> (#11910): the newest whole bins that fit, because a bin with
+    /// missing cells reads as "nothing ran there". <paramref name="serialize"/> writes the reply for the cells it is given, oldest bin
+    /// first, and that is the reply when everything fits. A cut reply adds <c>budget_truncated</c> true, <c>truncated</c> true (#12398),
+    /// <c>budget_note</c> naming the <c>bucket_minutes</c> that fits the window, and <c>as_of</c> for the bins before the first kept.
+    /// At least one bin is kept. A reply that fits carries neither budget key and its <c>truncated</c> is the cell cap's.
     /// </summary>
     public static string CapBinnedGrid<TCell>(
         IReadOnlyList<TCell> cells, Func<TCell, DateTime> binOf, Func<IReadOnlyList<TCell>, string> serialize,
