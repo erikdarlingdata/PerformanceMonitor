@@ -357,7 +357,7 @@ export function renderServer(main, server, tabId, opts) {
   /* #12019: the tiles under the title arrive with the fleet card and pushed the tab bar, the notes and every panel down by their height. A server this page has
      no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
   /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
-     named it PostgreSQL, or left an id for a server that is not (SQL Server). The sidebar's fleet read names the PostgreSQL ones (noteFleetEngines).
+     named it PostgreSQL, or left an id for a server that is not (SQL Server). The sidebar's fleet read names the PostgreSQL ones (sidebar.js).
      The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
   /* #12527: with no remembered height the placeholder holds the engine's usual extra chip too, and an engine nothing has named holds SQL Server's. */
@@ -879,12 +879,6 @@ function unknownServerText(name, found) {
   const names = found.matches.slice(0, 5).map((c) => c.display_name || c.server_name);
   const more = found.matches.length > names.length ? " and " + (found.matches.length - names.length) + " more" : "";
   return "\"" + name + "\" matches " + found.matches.length + " monitored servers (" + names.join(", ") + more + "). Open one from the sidebar or the Fleet page.";
-}
-
-/** #12527: notes which of a fleet roll-up's servers are PostgreSQL, so a first visit from the sidebar or the fleet page holds that engine's
- *  header room before the server's own card is in. */
-export function noteFleetEngines(cards) {
-  for (const card of cards || []) rememberEngine(cardRouteName(card), isPostgresTarget(card));
 }
 
 /* The server header's title, status dot, band badge, engine badge and the WHY beneath them, all from the card above.

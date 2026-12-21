@@ -49,7 +49,7 @@ import { renderAg } from "./pages/ag.js";
 import { renderSweeps } from "./pages/sweeps.js";
 import { renderStoreHealth } from "./pages/store-health.js";
 import { renderAdmin } from "./pages/admin.js";
-import { renderServer, holdsRenamedServerRoute, noteFleetEngines } from "./pages/server.js";
+import { renderServer, holdsRenamedServerRoute } from "./pages/server.js";
 import { renderFinops } from "./pages/finops.js";
 import { renderAlerts } from "./pages/alerts.js";
 import { renderInvestigations, requestIdFromQuery } from "./pages/investigations.js";
@@ -452,8 +452,6 @@ let lastSidebarFleet = null;
 function paintSidebar() {
   /* #6214: a signed-out page paints nothing: a late poll or a local change must not bring the old session's lists back. */
   if (isSessionExpired()) return;
-  /* #12527: the server page needs a server's engine before its card is in, to hold the right header room on a first visit. */
-  if (lastSidebarFleet) noteFleetEngines(lastSidebarFleet.data.cards);
   if (frontDoor()) {
     if (!lastStoreFleets) return;
     paintStoreServerLists(serverList, lastStoreFleets, currentRoute().name === "server" ? currentRoute().param : null, currentStore());
