@@ -22,15 +22,14 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #9195: DuckDB's own operator profile of the slow reads, for an install where nobody can run EXPLAIN ANALYZE against the store's
-/// file. Off by default (settings.json <see cref="SettingsKey"/>). When it is on, a read that goes through
-/// <see cref="ExecuteProfiledReaderAsync"/>, <see cref="ExecuteProfiledScalarAsync"/> or <see cref="ExecuteProfiledNonQueryAsync"/> runs
-/// with profiling on, on its own connection, written as JSON to <c>duckdb-profiles</c> under the logs folder, one file per statement.
-/// Profiling is turned off again on that connection straight after the statement, so a connection that goes back to the pool never
-/// carries it. Off, the three methods run the statement and nothing else: no extra statement, no folder.
+/// #9195: DuckDB's operator profile of the slow reads, for an install where nobody can run EXPLAIN ANALYZE against the store.
+/// Off by default (settings.json <see cref="SettingsKey"/>). On, a read through <see cref="ExecuteProfiledReaderAsync"/>,
+/// <see cref="ExecuteProfiledScalarAsync"/> or <see cref="ExecuteProfiledNonQueryAsync"/> runs with profiling on, on its own
+/// connection, and writes JSON to <c>duckdb-profiles</c> under the logs folder, one file per statement. Profiling is turned off
+/// straight after the statement so a pooled connection never carries it.
 ///
-/// <para>A profile is a diagnostic, so it never fails a read: a folder that cannot be written or a setting DuckDB refuses is logged
-/// once at Warning and the statement runs plain.</para>
+/// <para>A profile never fails a read: a folder that cannot be written or a setting DuckDB refuses is logged once at Warning
+/// and the statement runs plain.</para>
 /// </summary>
 internal static class DuckDbReadProfile
 {
@@ -213,10 +212,9 @@ internal static class DuckDbReadProfile
     }
 
     /// <summary>
-    /// #11909: once per folder (one folder in the shipped app, so once per process), with the first profile written: every DuckDB setting
-    /// as this connection sees it, to <see cref="SettingsFileName"/> beside the profiles. A fresh process and a long-running one can
-    /// differ in a setting the profile does not show, so the two are compared from this file. <c>duckdb_settings()</c> has no default
-    /// column, so every name and value is written. A diagnostic: a failure is logged once and the read runs on.
+    /// #11909: once per folder, with the first profile written: every DuckDB setting as this connection sees it, to
+    /// <see cref="SettingsFileName"/> beside the profiles, so a fresh process and a long-running one can be compared.
+    /// <c>duckdb_settings()</c> has no default column, so every name and value is written. A failure is logged once.
     /// </summary>
     private static void WriteSettingsOnce(DbConnection connection, string folder)
     {
@@ -302,9 +300,9 @@ internal static class DuckDbReadProfile
 }
 
 /// <summary>
-/// #9195: the profile files one call wrote, so its slow-read line can name them. Same shape as <see cref="ReadLockWaitTally"/>: a call
-/// opens a trail with <see cref="Begin"/>, a profiled read adds its file to the current trail and every trail around it, and the trail
-/// flows with the async call. A call that wrote none has an empty <see cref="Describe"/>, so the line is unchanged with the switch off.
+/// #9195: the profile files one call wrote, so its slow-read line can name them. Same shape as <see cref="ReadLockWaitTally"/>:
+/// <see cref="Begin"/> opens a trail, a profiled read adds its file to the current trail and every trail around it, and the
+/// trail flows with the async call. A call that wrote none has an empty <see cref="Describe"/>.
 /// </summary>
 internal sealed class DuckDbProfileTrail : IDisposable
 {

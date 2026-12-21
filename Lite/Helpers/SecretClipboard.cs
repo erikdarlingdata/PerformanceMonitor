@@ -13,10 +13,8 @@ using System.Windows;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Text for the clipboard that Windows must keep out of Clipboard History (Win+V) and out of the cloud clipboard that syncs
-/// to the user's other devices: the MCP token and the client setup command that carries it. The three registered formats and their
-/// values are the ones Microsoft documents under "Cloud Clipboard and Clipboard History Formats": the first only has to be present;
-/// the other two are a DWORD of zero.
+/// Text for the clipboard that Windows must keep out of Clipboard History (Win+V) and the cloud clipboard: the MCP token and the client setup command that carries it.
+/// The three formats are the ones Microsoft documents under "Cloud Clipboard and Clipboard History Formats": the first only has to be present, the other two are a DWORD of zero.
 /// </summary>
 internal static class SecretClipboard
 {
