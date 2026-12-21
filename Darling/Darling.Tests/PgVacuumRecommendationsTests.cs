@@ -148,6 +148,30 @@ public sealed class PgVacuumRecommendationsTests
         }
     }
 
+    /// <summary>#12485: the log is asked about the behind tables only, so with none behind the basis says that and does not blame the log or its logging threshold.</summary>
+    [Fact]
+    public void WithNoTableBehind_TheBasisSaysSoAndDoesNotBlameTheLog()
+    {
+        foreach (var basis in new[] { Build().Basis, Build([Table(behind: 2)]).Basis, Build([Table(live: 9_999)]).Basis })
+        {
+            Assert.StartsWith("statistics views only", basis, StringComparison.Ordinal);
+            Assert.Contains("is behind its autovacuum trigger", basis, StringComparison.Ordinal);
+            Assert.DoesNotContain(PgVacuumRecommendations.NoLogRunsReason, basis, StringComparison.Ordinal);
+            Assert.DoesNotContain("log_autovacuum_min_duration", basis, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>#12485: a table behind its trigger with no vacuum run in the log keeps the reason the log may be unread or under its threshold.</summary>
+    [Fact]
+    public void WithATableBehindAndNoLogRun_TheBasisKeepsTheLogReason()
+    {
+        foreach (var basis in new[] { Build([Table()]).Basis, Build([Table(), Table(table: "lines", behind: 1)]).Basis })
+        {
+            Assert.Contains(PgVacuumRecommendations.NoLogRunsReason, basis, StringComparison.Ordinal);
+            Assert.DoesNotContain("is behind its autovacuum trigger", basis, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void ATableUnderTenThousandLiveRows_GetsNoAdvice()
     {
