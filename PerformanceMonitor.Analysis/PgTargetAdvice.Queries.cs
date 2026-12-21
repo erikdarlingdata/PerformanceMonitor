@@ -15,37 +15,23 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the top statements (lane 7) and, since the 2026-09-20 ruling (lane 34), for the statement's
-/// own-normal deviation: the share stated as the number the card carries, the statement's OWN hour-of-week routine
-/// stated beside it as the number that DECIDES, the per-call figures stated as the lever, and the caveat that
-/// <c>queryid</c> is not stable across major upgrades, so occurrence tracking restarts at one.
-///
-/// <para><b>Value-stated, never folklore.</b> The composed card reads the fact the scorer graded —
-/// <c>share_of_window_time</c>, <c>share_band</c>, <c>calls</c>, <c>mean_exec_ms</c>, <c>calls_per_sec</c>,
-/// <c>max_exec_ms</c>, <c>database_count</c>, <c>temp_blks_written</c> — and, when the pass emitted
-/// <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>, that fact's verdict on THIS statement (<c>own_normal_&lt;queryid&gt;</c>: no
-/// trustworthy own-normal yet / within it / beyond it) and, for the statement the anomaly names, its routine and the
-/// sigma. The anomaly's own card (<see cref="ComposeBadActorShareAnomaly"/>) leads with the deviation — "held 61 %
-/// against its own routine of 22 % ± 4 % for this hour — 9.7σ" — and borrows the card's per-call figures when the
-/// card is in the fact set. The static blocks (an empty fact set: the read-time fallback for a finding persisted
-/// without frozen story text) say what each concludes without claiming any figure it does not have.</para>
-///
-/// <para><b>The share is context, said so.</b> Since the ruling the absolute share bars are measured-ROUTINE lines
-/// (2026-09-20, §C4: given a busy hour, top-1 share ≥ 0.25 on 85 % of hours, ≥ 0.60 on 44 %), so every card names
-/// them for what they are — "routine on this fleet" — and says which of three things is true of this statement's
-/// own normal. A card with no anomaly in its pass cannot tell "within its normal" from "no normal yet" (the
-/// detector's verdicts ride on the anomaly fact, which exists only when one candidate fired) and says exactly that,
-/// rather than either.</para>
-///
-/// <para><b>Two levers, both stated, neither chosen by a bar.</b> The SQL Server composer permutes on an
-/// execution-count constant (frequent-cheap vs rare-heavy). This one states the arithmetic instead — total =
-/// calls × mean — and names both levers with the figures beside them, because the honest split point is a
-/// judgment about THIS statement's mean against THIS workload, and a constant in prose would be a threshold
-/// the lineage rule could not see. Every recommendation names its counter-objective (OtterTune doctrine):
-/// running it less often trades result freshness; making a call cheaper with an index trades write
-/// amplification on the indexed table and vacuum work, and a new index can change OTHER statements' plans — so
-/// no DDL is written here and any index is a thing to test, never a promise.</para>
+/// Advice for the top statements and for the statement's own-normal deviation (ruling 2026-09-20). The share is the
+/// card's number, the statement's OWN hour-of-week routine beside it is the number that DECIDES, and the per-call
+/// figures are the lever. The caveat is that <c>queryid</c> is not stable across major upgrades.
 /// </summary>
+/// <remarks>
+/// When the pass emitted <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>, the card states that fact's verdict on THIS statement
+/// (<c>own_normal_&lt;queryid&gt;</c>: no trustworthy own-normal yet, within it, or beyond it). A card with no anomaly
+/// in its pass cannot tell "within its normal" from "no normal yet", because the verdicts ride on the anomaly fact, and
+/// says that. The anomaly card (<see cref="ComposeBadActorShareAnomaly"/>) leads with the deviation and borrows the
+/// card's per-call figures when present.
+/// The absolute share bars are measured-ROUTINE lines (2026-09-20, §C4: top-1 share ≥ 0.25 on 85 % of hours, ≥ 0.60 on
+/// 44 %), so every card calls them "routine on this fleet".
+/// The two levers are stated as arithmetic (total = calls × mean) with figures beside them, because the split point is
+/// a judgment about THIS statement's mean against THIS workload and a constant in prose would be a threshold the
+/// lineage rule could not see. Running it less often trades freshness. A cheaper call via an index trades write
+/// amplification and vacuum work and can change OTHER statements' plans, so no DDL is written.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_badActorStatic = new(
@@ -163,9 +149,9 @@ public static partial class PgTargetAdvice
             "beside it; get_pg_plans has the captured plan where auto_explain is configured. " + s_anomalyRemediation);
 
     /// <summary>
-    /// The composed block for <see cref="PgTargetFactKeys.AnomalyBadActorShare"/>: the window share against the
-    /// statement's own routine, the sigma on the peak and on the mean, and — when the statement's card is in the fact
-    /// set — its calls and per-call mean, so the anomaly's story states the same numbers the card does.
+    /// The block for <see cref="PgTargetFactKeys.AnomalyBadActorShare"/>: the window share against the statement's own
+    /// routine, the sigma on the peak and on the mean, and the statement card's calls and per-call mean when that card
+    /// is in the fact set, so both stories state the same numbers.
     /// </summary>
     private static AdviceBlock ComposeBadActorShareAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
     {
@@ -273,10 +259,9 @@ public static partial class PgTargetAdvice
     private static bool IsZeroHistory(Fact anomaly) => anomaly.Metadata.GetValueOrDefault("baseline_zero_history") > 0;
 
     /// <summary>The routine the anomaly judged against, in the SAME frame as the "times its usual variation" beside it
-    /// (#7396). When the gate scored in the robust frame (<c>baseline_robust_sigma</c> above zero) that is the median ±
-    /// the MAD-derived sigma; otherwise, and for a fact written before the key existed, the mean ± the classical
-    /// dispersion. Printing the classical dispersion beside a robust sigma let one card say "± 25.4%" and "25 times"
-    /// for a peak of 100%, two different measures. Percentages of the collection's execution time.</summary>
+    /// (#7396): median ± the MAD-derived sigma when <c>baseline_robust_sigma</c> is above zero, otherwise (and for a fact
+    /// without the key) the mean ± the classical dispersion. Mixing frames printed "± 25.4%" and "25 times" for a peak
+    /// of 100%. Percentages of the collection's execution time.</summary>
     private static string RoutineClause(Fact anomaly)
     {
         var median = anomaly.Metadata.GetValueOrDefault("baseline_median");
