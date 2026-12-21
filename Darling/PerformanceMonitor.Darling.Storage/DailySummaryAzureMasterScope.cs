@@ -17,22 +17,17 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4925: the daily summary for an Azure SQL Database master target that has separately monitored databases.
-/// A master's blocked-process reports and deadlocks include events from the sibling databases, which are
-/// monitored (and counted) as their own targets, so the master's day counted them twice. This scopes the two
-/// event CTEs of <see cref="DailySummarySql.RangeSql"/> the way the alert sweep and the fleet card scope them,
-/// without touching the frozen statement.
-///
-/// <para>The deadlock scope is a <c>FILTER</c> clause, not a <c>WHERE</c> clause, so the day spine and the
-/// signal-presence count stay as they were for it (#7028: the blocked-process scope is a predicate on the report source, so a
-/// sibling's reports never reach the hourly wait chain; the day still exists through the collection log): a day whose only events belonged to a sibling still exists
-/// and still counts its sources as present. Parameters <c>$1</c>-<c>$4</c> keep their meaning and the list of
-/// database names is <c>$5</c> (a <c>text[]</c>). The DMV blocking CTE is left alone: a master's DMV sees only
-/// its own sessions, so its fallback count is already the master's.</para>
-///
-/// <para>Deadlocks whose row names an own database count in SQL. A row stamped NULL or <c>master</c> (or with a
-/// sibling's name) may be a sibling-only graph, so those go through <see cref="GraphDeadlocksByDayAsync"/>,
-/// which applies the every-process rule: a graph counts unless every process in it ran in a listed database.</para>
+/// #4925: the daily summary for an Azure SQL Database master target that has separately monitored databases. A master's blocked-process
+/// reports and deadlocks include events from sibling databases, which are counted as their own targets, so the master's day counted them
+/// twice. This scopes the two event CTEs of <see cref="DailySummarySql.RangeSql"/> the way the alert sweep and the fleet card do, without
+/// touching the frozen statement.
+/// <para>The deadlock scope is a <c>FILTER</c> clause, not a <c>WHERE</c>, so the day spine and the signal-presence count are unchanged:
+/// a day whose only events belonged to a sibling still exists and counts its sources as present. The blocked-process scope is a predicate
+/// on the report source, so a sibling's reports never reach the hourly wait chain (#7028). The database names are <c>$5</c> (a
+/// <c>text[]</c>). The DMV blocking CTE is left alone: a master's DMV sees only its own sessions.</para>
+/// <para>Deadlocks whose row names an own database count in SQL. A row stamped NULL, <c>master</c> or a sibling's name may be a
+/// sibling-only graph, so those go through <see cref="GraphDeadlocksByDayAsync"/>, which counts a graph unless every process in it ran
+/// in a listed database.</para>
 /// </summary>
 public static class DailySummaryAzureMasterScope
 {
@@ -65,10 +60,9 @@ AND   collection_time >= $4
 AND   (database_name IS NULL OR lower(database_name) = 'master' OR lower(database_name) = ANY(SELECT lower(x) FROM unnest($5::text[]) x))";
 
     /// <summary>
-    /// <paramref name="routedSql"/> (any tier's <see cref="DailySummarySql.RangeSql"/> text) with the blocked-process
-    /// and deadlock counts scoped to the master's own events. Throws <see cref="InvalidOperationException"/> when
-    /// either CTE is not found, so editing <see cref="DailySummarySql.RangeSql"/> without updating this fails loudly.
-    /// The caller binds the list as <c>$5</c>.
+    /// <paramref name="routedSql"/> (any tier's <see cref="DailySummarySql.RangeSql"/> text) with the blocked-process and deadlock counts
+    /// scoped to the master's own events. Throws <see cref="InvalidOperationException"/> when either CTE is not found, so editing
+    /// <see cref="DailySummarySql.RangeSql"/> without updating this fails loudly. The caller binds the list as <c>$5</c>.
     /// </summary>
     public static string Scope(string routedSql)
     {
@@ -93,9 +87,9 @@ AND   (database_name IS NULL OR lower(database_name) = 'master' OR lower(databas
     }
 
     /// <summary>
-    /// The deadlocks per UTC day that the every-process rule keeps from the rows <see cref="Scope"/> leaves to the
-    /// graph check: one for each stored graph in [<paramref name="start"/>, <paramref name="end"/>) that is not
-    /// wholly inside <paramref name="separate"/>. Add each day's number to the scoped statement's deadlock count.
+    /// The deadlocks per UTC day that the every-process rule keeps from the rows <see cref="Scope"/> leaves to the graph check: one per
+    /// stored graph in [<paramref name="start"/>, <paramref name="end"/>) not wholly inside <paramref name="separate"/>. Add each day's
+    /// number to the scoped statement's deadlock count.
     /// </summary>
     public static async Task<Dictionary<DateTime, long>> GraphDeadlocksByDayAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end,

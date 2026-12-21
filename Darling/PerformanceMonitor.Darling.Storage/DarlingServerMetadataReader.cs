@@ -19,25 +19,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// Reads the store's newest <c>server_properties</c> row plus <c>max degree of parallelism</c>,
 /// <c>cost threshold for parallelism</c> and <c>max server memory (MB)</c> from <c>server_config</c>, plus
 /// (when a database name is given) the newest <c>database_config</c> row for that database, so plan-analysis
-/// rule 38 (#4530) and the Server Context card (#4597) can see the server's edition/MAXDOP/cost
-/// threshold/max memory and the plan's database name/compat level without a live connection. Darling
-/// analyzes STORED plans (<c>DarlingMcpPlanTools</c>, the drill-downs), where
-/// erikdarlingdata/PerformanceStudio fetches the same values live off the target server
-/// (<c>ServerMetadataService.FetchServerMetadataAsync</c> / <c>FetchDatabaseMetadataAsync</c>) — PM has no
-/// live session at these call sites, so it reads the collected copy instead. A failure or no rows is
-/// non-fatal (returns <c>null</c>, or leaves <c>Database</c> null), same as PS's fetch, because a missing
-/// value degrades rule 38 to its Info branch rather than failing the whole analysis.
+/// rule 38 (#4530) and the Server Context card (#4597) work without a live connection to the target. A failure or no rows is
+/// non-fatal (returns <c>null</c>, or leaves <c>Database</c> null): a missing value degrades rule 38 to its Info branch.
 /// </summary>
 public static class DarlingServerMetadataReader
 {
     /// <summary>
-    /// One statement per store: the newest <c>server_properties</c> row for hardware/edition, LEFT JOINed to
-    /// the latest MAXDOP/cost-threshold/max-memory values from <c>server_config</c> (the same
-    /// latest-value-per-name pattern <c>PgFactCollector.Config.cs.ServerConfigSql</c> uses, narrowed to the
-    /// three settings rule 38 and #4597 need), LEFT JOINed to the newest <c>database_config</c> row for
-    /// <paramref name="databaseName"/> when one is given. Anchored on <c>server_id</c>; no time window,
-    /// because "the server's current metadata" has no window, matching every other latest-snapshot config
-    /// read in this store.
+    /// One statement per store: the newest <c>server_properties</c> row, LEFT JOINed to the latest MAXDOP, cost threshold and max memory
+    /// values from <c>server_config</c> (the pattern of <c>PgFactCollector.Config.cs.ServerConfigSql</c>), LEFT JOINed to the newest
+    /// <c>database_config</c> row for <paramref name="databaseName"/> when one is given. No time window: current metadata has none.
     /// </summary>
     public const string ServerMetadataSql = @"
 WITH props AS (
@@ -94,12 +84,9 @@ LEFT JOIN maxmem ON true
 LEFT JOIN dbconfig ON true";
 
     /// <summary>
-    /// The server's edition/MAXDOP/cost threshold/max memory for plan analysis, plus the database's name
-    /// and compatibility level when <paramref name="databaseName"/> is given and the store has a
-    /// <c>database_config</c> row for it, or <c>null</c> when the store has no <c>server_properties</c> row
-    /// for this server, or the read fails. <paramref name="databaseName"/> is optional: a caller with no
-    /// database name at hand (a pasted plan, a stored plan keyed on hash alone) gets everything except
-    /// <see cref="ServerMetadata.Database"/>, which stays null.
+    /// The server's edition/MAXDOP/cost threshold/max memory for plan analysis, plus the database's name and compatibility level when
+    /// <paramref name="databaseName"/> is given and the store has a <c>database_config</c> row for it. <c>null</c> when the store has no
+    /// <c>server_properties</c> row for this server, or the read fails. Without a database name, <see cref="ServerMetadata.Database"/> stays null.
     /// </summary>
     public static async Task<ServerMetadata?> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string? databaseName = null, CancellationToken cancellationToken = default) =>
