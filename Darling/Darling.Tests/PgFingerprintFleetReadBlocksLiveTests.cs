@@ -25,6 +25,7 @@ namespace Darling.Tests;
 /// #12409: the fleet read's raw arm reads each built server from its own watermark, not the whole tail of every server. With every closed hour built the
 /// raw arm needs only the open hour, so the statement's scans of <c>collect.pg_statement_stats</c> must produce about that many rows, not 4 hours of them.
 /// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It reaches DARLING_TEST_PG only to create and drop its own database. */
 public sealed class PgFingerprintFleetReadBlocksLiveTests
 {
     private static readonly DateTime Now = new(2026, 11, 18, 12, 20, 0, DateTimeKind.Unspecified);
