@@ -8,10 +8,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The Client Timeouts read (#5640) — get_client_timeouts — over Lite's DuckDB store. The Lite twin of Darling's
-/// <c>DarlingMcpClientTimeoutTools</c>: both run the one shared <see cref="AttentionWindowSql"/> text and judge it with the one
-/// shared <see cref="ClientTimeoutsRead"/>, which applies the alert's own freshness and span rule, so the tool and the alert cannot
-/// disagree about how many timeouts a window held.
+/// get_client_timeouts (#5640) over Lite's DuckDB store, the twin of Darling's <c>DarlingMcpClientTimeoutTools</c>. Both run the
+/// shared <see cref="AttentionWindowSql"/> and <see cref="ClientTimeoutsRead"/>, so the tool and the alert agree on the count.
 /// </summary>
 [McpServerToolType]
 public sealed class McpClientTimeoutTools

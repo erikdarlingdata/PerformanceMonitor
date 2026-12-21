@@ -19,10 +19,10 @@ namespace PerformanceMonitorLite.Database;
 public sealed record InvestigationServerNames(string InstanceName, string? DisplayName);
 
 /// <summary>
-/// Reads the server names an investigation answers with (#6011). Lite's DuckDB <c>servers</c> table is created but nothing writes
-/// it, so the names come from <see cref="ServerManager"/>, the list the operator edits, read at call time so a rename shows on
-/// the next read. Darling's rule: the display name falls back to the list's server name and then to the name the request was
-/// opened with, so it is never null; the instance name is the list's server name, null once the server has left the list.
+/// Reads the server names an investigation answers with (#6011). Lite's DuckDB <c>servers</c> table is never written, so the
+/// names come from <see cref="ServerManager"/>, read at call time so a rename shows on the next read. The display name falls
+/// back to the list's server name, then to the name the request was opened with, so it is never null. The instance name is the
+/// list's server name, null once the server has left the list.
 /// </summary>
 public static class InvestigationServerNameLookup
 {

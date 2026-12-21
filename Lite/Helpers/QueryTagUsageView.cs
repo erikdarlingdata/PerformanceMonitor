@@ -26,9 +26,8 @@ public sealed record QueryTagUsageTable(
 public sealed record QueryTagUsageResult(string? Message, IReadOnlyList<QueryTagUsageTable> Tables);
 
 /// <summary>
-/// #5993 part B: the "Resource use by tag" view's model. It shapes what <see cref="QueryTagRollup"/> returns (the same roll-up
-/// <c>get_resource_use_by_tag</c> answers from) into one table per section, with the tag rows' own figures, the <c>untagged</c> row and
-/// the section's total. It never adds one section to another.
+/// #5993 part B: the "Resource use by tag" view's model. It shapes what <see cref="QueryTagRollup"/> returns (the roll-up <c>get_resource_use_by_tag</c> answers from)
+/// into one table per section: the tag rows, the <c>untagged</c> row and the section's total. It never adds one section to another.
 /// </summary>
 public static class QueryTagUsageView
 {

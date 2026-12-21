@@ -17,14 +17,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #9065: Lite's read behind <see cref="McpDatabaseNameFilter"/>: the stored spellings of a database name on one server, from that
-/// server's <c>database_states</c> lists (<see cref="LocalDataService.DatabaseNameCandidatesAsync"/>). Darling's twin is
-/// <c>DarlingMcpDatabaseNames</c>.
-///
-/// <para>The server is resolved as every tool resolves it (<see cref="ServerResolver.ResolveOrError"/>); one that does not resolve
-/// is left to the tool, which reports it. A server with no list (an Azure SQL Database, which writes none) has nothing to resolve
-/// against. Lite's resolver has one way to resolve a server, so a tool that changes state resolves it the same way a read
-/// does.</para>
+/// #9065: Lite's read behind <see cref="McpDatabaseNameFilter"/>: the stored spellings of a database name on one server, from its
+/// <c>database_states</c> lists (<see cref="LocalDataService.DatabaseNameCandidatesAsync"/>). Darling's twin is <c>DarlingMcpDatabaseNames</c>.
+/// A server that does not resolve is left to the tool to report. A server with no list (an Azure SQL Database) has nothing to resolve against.
 /// </summary>
 internal static class McpDatabaseNames
 {

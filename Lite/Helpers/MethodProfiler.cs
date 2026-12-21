@@ -59,15 +59,12 @@ public static class MethodProfiler
     }
 
     /// <summary>
-    /// Times an async operation under <paramref name="context"/>, logging it if it exceeds the
-    /// slow-method threshold. Use for per-section profiling of parallel data loads, e.g.:
-    /// <code>var task = MethodProfiler.TimeAsync("Overview.DefaultTrace", () => LoadDefaultTraceAsync());</code>
+    /// Times an async operation under <paramref name="context"/>, logging it if it exceeds the slow-method threshold.
     /// The timing covers the full wall-clock of the operation (including any connection-throttle wait).
     ///
-    /// <para>An operation that ends in <see cref="OperationCanceledException"/> (#5371), one a newer request stopped on purpose,
-    /// is not a slow method: at or past the threshold it logs ONE line, <c>&lt;context&gt; cancelled after N ms (superseded)</c>,
-    /// and no <c>SLOW METHOD</c> block; below it, nothing. A run that long before the cancel is the contention signal.
-    /// <paramref name="readLogsOwnCancellation"/> is for a read that writes that same line itself, with its phases
+    /// <para>An operation that ends in <see cref="OperationCanceledException"/> (#5371), one a newer request stopped on purpose, is not a slow method:
+    /// at or past the threshold it logs ONE line, <c>&lt;context&gt; cancelled after N ms (superseded)</c>, and no <c>SLOW METHOD</c> block.
+    /// <paramref name="readLogsOwnCancellation"/> is for a read that writes that line itself, with its phases
     /// (<see cref="PerformanceMonitorLite.Services.ReadPhaseTimer"/>), so it is not logged twice.</para>
     /// </summary>
     public static async Task<T> TimeAsync<T>(
@@ -212,9 +209,8 @@ public sealed class MethodTimingContext : IDisposable
     private bool _cancelled;
 
     /// <summary>
-    /// Marks the timed operation as one a newer request stopped on purpose (#5371): disposing it then writes no SLOW METHOD
-    /// block, because a superseded read is not a slow method. It writes one "cancelled after N ms (superseded)" line when the
-    /// operation passed the threshold, unless <paramref name="readLogsOwnCancellation"/> says the read already wrote that line.
+    /// Marks the timed operation as one a newer request stopped on purpose (#5371): disposing it writes no SLOW METHOD block and, past the threshold,
+    /// one "cancelled after N ms (superseded)" line unless <paramref name="readLogsOwnCancellation"/> says the read already wrote it.
     /// </summary>
     internal void Cancel(bool readLogsOwnCancellation = false)
     {
