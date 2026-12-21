@@ -1171,7 +1171,7 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
             Assert.Equal(on, settings.NotifyConnectionDownAtStartup);
             Assert.Equal(on, settings.NotifyAgHealth);
             Assert.Null(ParseAsPartialUpdate(new JsonObject { ["notify_connection_down_at_startup"] = on }).Error);
-            Assert.Null(ParseAsPartialUpdate(new JsonObject { ["notify_ag_health"] = on }).Error);
+            Assert.Null(ParseAsPartialUpdate(new JsonObject { ["ag"] = new JsonObject { ["enabled"] = on } }).Error);
         }
     }
 
