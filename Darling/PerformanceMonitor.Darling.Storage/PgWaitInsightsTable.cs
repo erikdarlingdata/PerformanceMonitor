@@ -11,13 +11,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V384 (#12055): <c>collect.pg_wait_insights</c>, AWS Performance Insights load by statement and wait event for an Aurora PostgreSQL target,
-/// one row per statement and wait event for each collection window. A new empty plain table and its (server, time) index, nothing scanned and no
-/// existing table altered. An older build never reads or writes it, so a rollback reads nothing differently. The text of the CREATE is what
-/// <c>PgSchemaGenerator</c> emits from the collector's payload columns, which
-/// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
-/// The text follows the collector's current columns, so it includes <c>sql_db_id</c> (V388, <see cref="PgWaitInsightsDbId"/>) and a store that never ran the older
-/// text gets the column from V388's idempotent ADD COLUMN.
+/// V384 (#12055): <c>collect.pg_wait_insights</c>, Performance Insights load by statement and wait event for an Aurora PostgreSQL target.
+/// A new empty table and its (server, time) index. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
+/// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts, so it includes <c>sql_db_id</c> (V388, <see cref="PgWaitInsightsDbId"/>).
 /// </summary>
 public static class PgWaitInsightsTable
 {

@@ -22,47 +22,30 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The closed-day rollups of <c>collect.query_store_interval_wide</c> that the Query Store grid and its slicer read whole UTC days
 /// from (#9111), so a long window reads the interval table only for its edges.
-///
-/// <para><b>Three tables.</b> <c>collect.query_store_grid_daily</c> holds one row per (server, UTC day, database, query, plan, query hash,
-/// execution type, replica role), the grid's own group, with every part the grid's columns recombine from: the execution count, the
-/// eleven execution-weighted sums (<c>avg_x * execution_count</c>), the eleven minimum and maximum pairs and the plan-state columns
-/// under the aggregate the grid applies. <c>collect.query_store_slicer_hourly</c> holds one row per (server, UTC hour, database, query)
-/// with the five weighted sums the slicer adds up; the query stays in the key so the slicer's distinct query count is exact for any bin
-/// of whole hours. <c>collect.query_store_closed_day_built</c> says which (server, day) both tables hold.</para>
-///
-/// <para><b>Clutter (#9148, <see cref="ClutterVersion"/>).</b> The same pass also builds two rollups of raw <c>collect.query_store_stats</c>
-/// for <c>get_query_store_clutter</c>'s plan-churn arm, placed by <c>collection_time</c> (<see cref="ClutterCreateSql"/>). They share
-/// the built row, its claim, its marks and the cleanup: a raw batch written into a closed day marks it
-/// (<see cref="TryMarkLateCollectionDayAsync"/>) as an interval row does, and a rebuild redoes all four tables.</para>
-///
-/// <para><b>Placement.</b> A row belongs to the day and hour of <c>COALESCE(interval_start_time_utc, collection_time)</c>, the
-/// expression the grid and the slicer place a row by, stored as naive UTC. A window is <c>[start, end)</c> on that expression, so a
-/// whole day inside the window is the same rows in the rollup and in the interval table.</para>
-///
-/// <para><b>What equal means.</b> The weighted sums are sums of whole numbers held as double precision, in the rollup as in the
-/// interval-table read. Below 2^53 such a sum is exact whatever the order it is added in, so a read that takes whole days from the
-/// rollup returns the interval-table read's digits. Minimums, maximums, counts and <c>bool_or</c> recombine exactly at any size.</para>
-///
-/// <para><b>When a day is built.</b> A day is closed once its end plus <see cref="CloseAfter"/> has passed: the longest interval a row
-/// can span plus the collector's longest catch-up, so no interval starting in the day is still being written. A closed day is built
-/// once, in one transaction that takes the day's built row first, clears the day from both tables and fills them again. The interval
-/// table's writer marks a day <c>rebuild_needed</c> when it writes a row into a day that is no longer open
-/// (<see cref="MarkLateDaysSql"/>); the reader leaves a marked day to the interval table and the next tick builds it again. The mark
-/// and the build take the same built row, so a row written while its day is being built is either read by that build or marks the
-/// day after it.</para>
-///
-/// <para><b>Retention (#9287).</b> The interval table is purged by <c>first_execution_time</c>, which can sit up to
-/// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> below a row's own day, so near the retention edge the interval table can already
-/// have lost early-keyed rows of a day that is still inside retention. A built day holds what was collected for that day, which is the
-/// truer answer, so a built day is kept and served until the whole day is before the retention edge. A tick removes every day wholly
-/// before the edge (<see cref="FirstWholeDay"/> is the first day wholly inside it) from both tables and leaves the newest removed day in
-/// the built table as <c>removed</c>. That row only moves forward: no day at or before it is built again. A reader takes only days
-/// wholly inside retention on the store's clock, so a tick that has not run yet, or a retention that was just lowered, never serves a
-/// day past the edge. <b>The exception:</b> an edge day served from its rollup answers as collected, and the same day read from the
-/// interval table (the fault fallback, or a day with no rollup) can lack the rows the purge dropped early. A day the purge may already have
-/// thinned, by time alone (<see cref="MayBeThinned"/>), is never built, and never rebuilt, from the interval table: a rebuild mark on
-/// it is cleared and its rollup stays. The reader takes a server's days only while its newest build is no older than
-/// <see cref="FreshFor"/>.</para>
+/// <para><c>collect.query_store_grid_daily</c> holds one row per (server, UTC day, database, query, plan, query hash, execution type,
+/// replica role) with every part the grid's columns recombine from. <c>collect.query_store_slicer_hourly</c> holds one row per
+/// (server, UTC hour, database, query) with the slicer's weighted sums, and the query stays in the key so the distinct query count is
+/// exact for any bin of whole hours. <c>collect.query_store_closed_day_built</c> says which (server, day) both tables hold.</para>
+/// <para>Clutter (#9148, <see cref="ClutterVersion"/>): the same pass builds two rollups of raw <c>collect.query_store_stats</c> for
+/// <c>get_query_store_clutter</c>'s plan-churn arm, placed by <c>collection_time</c> (<see cref="ClutterCreateSql"/>). They share the
+/// built row, its claim, its marks and the cleanup. A raw batch into a closed day marks it (<see cref="TryMarkLateCollectionDayAsync"/>).</para>
+/// <para>Placement: a row belongs to the day and hour of <c>COALESCE(interval_start_time_utc, collection_time)</c>, stored as naive
+/// UTC, the expression the grid and slicer place by. A window is <c>[start, end)</c> on it.</para>
+/// <para>Equality: the weighted sums are whole numbers held as double precision, exact below 2^53 in any order, so the rollup read
+/// returns the interval-table read's digits. Minimums, maximums, counts and <c>bool_or</c> recombine exactly at any size.</para>
+/// <para>A day is closed once its end plus <see cref="CloseAfter"/> has passed (the longest interval a row can span plus the longest
+/// collector catch-up). It is built once, in one transaction that takes the day's built row first, clears the day from both tables
+/// and refills them. The interval writer marks a day <c>rebuild_needed</c> when it writes into a closed day
+/// (<see cref="MarkLateDaysSql"/>), the reader leaves a marked day to the interval table, and the next tick rebuilds it. The mark and
+/// the build take the same built row, so a concurrent row is either read by the build or marks the day after it.</para>
+/// <para>Retention (#9287): the interval table is purged by <c>first_execution_time</c>, up to
+/// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> below a row's own day, so near the edge it can have lost early-keyed rows of a
+/// day still inside retention. A built day holds what was collected, the truer answer, so it is served until the whole day is before
+/// the edge (<see cref="FirstWholeDay"/>). A tick removes days wholly before the edge from both tables and leaves the newest removed
+/// day in the built table as <c>removed</c>, which only moves forward. A reader takes only days wholly inside retention on the store's
+/// clock. An edge day served from its rollup answers as collected, but read from the interval table it can lack rows the purge
+/// dropped. A day the purge may have thinned (<see cref="MayBeThinned"/>) is never built or rebuilt from the interval table: a mark on
+/// it is cleared and its rollup stays. The reader takes a server's days only while its newest build is within <see cref="FreshFor"/>.</para>
 /// </summary>
 public static class QueryStoreClosedDayRollup
 {
@@ -194,15 +177,12 @@ CREATE TABLE IF NOT EXISTS collect.query_store_closed_day_tick
     public const int ClutterVersion = 285;
 
     /// <summary>
-    /// #9148: the two closed-day rollups of raw <c>collect.query_store_stats</c> that <c>get_query_store_clutter</c>'s plan-churn arm reads
-    /// whole UTC days from. A row belongs to the day of its <c>collection_time</c>, the column the arm's window is on.
-    /// <c>query_store_clutter_plan_daily</c> holds one row per (server, day, database, query, plan) with the plan's first and last sighting
-    /// that day; <c>query_store_clutter_collections_daily</c> holds one row per (server, day, database) with the number of distinct
-    /// <c>collection_time</c> values. A collection belongs to exactly one day, so the daily counts add up to the window's count, and the
-    /// minimum of the daily first sightings and the maximum of the daily last sightings are the window's. <c>clutter_built_at</c> on the
-    /// built table says the day's clutter rows come from the build stamped <c>built_at</c>: a day built before this rung, or by a build
-    /// that does not know these tables, has a different value, so the reader leaves it to the raw table and the next tick builds it again.
-    /// Created empty, and idempotent.
+    /// #9148: the two closed-day rollups of raw <c>collect.query_store_stats</c> that <c>get_query_store_clutter</c>'s plan-churn arm
+    /// reads, a row placed by its <c>collection_time</c>. <c>query_store_clutter_plan_daily</c> holds one row per (server, day,
+    /// database, query, plan) with the plan's first and last sighting that day. <c>query_store_clutter_collections_daily</c> holds one
+    /// row per (server, day, database) with the distinct <c>collection_time</c> count. A collection belongs to one day, so daily counts
+    /// add up to the window's. <c>clutter_built_at</c> on the built table equals <c>built_at</c> when the day's clutter rows come from
+    /// its newest build, else the reader leaves the day to the raw table. Created empty, and idempotent.
     /// </summary>
     public const string ClutterCreateSql = @"
 CREATE TABLE IF NOT EXISTS collect.query_store_clutter_plan_daily
@@ -239,10 +219,9 @@ ALTER TABLE collect.query_store_closed_day_built ADD COLUMN IF NOT EXISTS clutte
     public static readonly TimeSpan CloseAfter = QueryStoreTopDaily.FinalBuildAfter;
 
     /// <summary>
-    /// #9287: the first day wholly inside the retention edge (<paramref name="nowUtc"/> less <paramref name="retentionDays"/>): the edge's
-    /// own date when the edge is at midnight, the next day otherwise. The rollups keep every day from the edge's date, so the day that
-    /// holds the edge is kept but never served. A day before it is wholly past the edge and goes. Retention is the interval table's
-    /// (<see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>), and the readers and the tick use the same edge.
+    /// #9287: the first day wholly inside the retention edge (<paramref name="nowUtc"/> less <paramref name="retentionDays"/>): the
+    /// edge's date when it is at midnight, the next day otherwise. The day holding the edge is kept but never served, and an earlier
+    /// day goes. Retention is the interval table's (<see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>) for readers and tick.
     /// </summary>
     public static DateOnly FirstWholeDay(DateTime nowUtc, int retentionDays)
     {
@@ -257,13 +236,10 @@ ALTER TABLE collect.query_store_closed_day_built ADD COLUMN IF NOT EXISTS clutte
         $"(({now} - make_interval(days => {retentionDays})) + interval '1 day' - interval '1 microsecond')::date";
 
     /// <summary>
-    /// #9287: whether the purge of the interval table can already have dropped a row of <paramref name="day"/>, by time alone. The purge
-    /// deletes on <c>first_execution_time</c> below its time less the retention, and a row of a day can be keyed up to
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> before the day starts (a row with no interval start is placed by its collection
-    /// time), so the earliest the cutoff can reach a row of the day is when the day's start less that margin is below the edge. A built day
-    /// that may be thinned is never built again from the interval table, and a never-built one is not built. Retention is the interval
-    /// table's (<see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>), the one the tick and the readers both use. No read of the
-    /// table is needed.
+    /// #9287: whether the interval table's purge can already have dropped a row of <paramref name="day"/>, by time alone. The purge
+    /// deletes on <c>first_execution_time</c> below its time less the retention, and a row can be keyed up to
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> before its day starts (a row with no interval start is placed by its
+    /// collection time). A built day that may be thinned is never rebuilt from the interval table, and a never-built one is not built.
     /// </summary>
     public static bool MayBeThinned(DateOnly day, DateTime nowUtc, int retentionDays) =>
         day.ToDateTime(TimeOnly.MinValue) - QueryStoreIntervalWide.PurgeEdgeMargin < nowUtc.AddDays(-retentionDays);
@@ -539,8 +515,8 @@ WHERE server_id = $1
 
     /// <summary>
     /// Marks the days a batch wrote into as needing a rebuild. $1 server_id, $2 the days (a <c>date[]</c>), $3 now. A day with no built
-    /// row gets one already marked, so a build of that day running at the same moment cannot record it as built without this row:
-    /// the insert waits on the build's own row and then marks it. A removed day stays as it is.
+    /// row gets one already marked, so a concurrent build cannot record it as built without this row: the insert waits on the
+    /// build's own row and then marks it. A removed day stays as it is.
     /// </summary>
     public const string MarkLateDaysSql = @"
 INSERT INTO collect.query_store_closed_day_built AS b (server_id, day_utc, built_at, source_rows, rebuild_needed)
@@ -552,10 +528,8 @@ WHERE NOT b.rebuild_needed
   AND NOT b.removed;";
 
     /// <summary>
-    /// The days of <paramref name="writtenDays"/> that can already be built at <paramref name="nowUtc"/>: a day is built no sooner
-    /// than a server's close time (<see cref="ServerCloseAfterAsync"/>, at most <see cref="CloseAfter"/>) after it ends. #10111: a day can
-    /// close a couple of hours after it ends, so every day before today is marked, and an ordinary batch marks nothing only while it writes
-    /// today.
+    /// The days of <paramref name="writtenDays"/> that can already be built at <paramref name="nowUtc"/>. A day can close a couple of
+    /// hours after it ends (<see cref="ServerCloseAfterAsync"/>, #10111), so every day before today is marked.
     /// </summary>
     public static DateOnly[] LateDays(IEnumerable<DateOnly> writtenDays, DateTime nowUtc)
     {
@@ -586,12 +560,10 @@ WHERE NOT b.rebuild_needed
     public const string LateCollectionDaySavepointName = "clutter_late_day";
 
     /// <summary>
-    /// #9148: marks the day of a raw <c>query_store_stats</c> batch's <c>collection_time</c> for a rebuild when that day may already be
-    /// built, in the batch's own transaction, so the clutter rollups do not serve a day without the rows the batch wrote into it. A live
-    /// batch is stamped now, so it is never late and sends nothing; a backfill or an import of an older collection marks its day. It runs
-    /// behind its own savepoint and never throws for a fault (the batch's rows must commit either way): a failed mark is logged, and the
-    /// day keeps its rollup until it is next built. A store below <see cref="ClutterVersion"/> has no rollup to mark. Returns whether it
-    /// marked.
+    /// #9148: marks the day of a raw batch's <c>collection_time</c> for a rebuild when it may already be built, in the batch's own
+    /// transaction. A live batch is stamped now and sends nothing. It runs behind its own savepoint and never throws (the batch's rows
+    /// must commit): a failed mark is logged and the day keeps its rollup until next built. A store below <see cref="ClutterVersion"/>
+    /// has no rollup to mark. Returns whether it marked.
     /// </summary>
     public static async Task<bool> TryMarkLateCollectionDayAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime collectionTime, DateTime nowUtc, int commandTimeoutSeconds,
@@ -654,13 +626,12 @@ WHERE NOT b.rebuild_needed
     }
 
     /// <summary>
-    /// The builds due now, newest day first, so the short windows are served within the first ticks after an upgrade and the older
-    /// days follow. $1 now, $2 retention days, $3 <see cref="CloseAfter"/>, $4 the cap, $5 and $6 the servers that have a shorter close
-    /// time and their close times (#10111, <see cref="ServerCloseAfterAsync"/>), which a server without one takes $3 for. Servers are the
-    /// enabled ones with an interval-table coverage claim, and a server's days start the day after its <c>filled_since</c>. Days run
-    /// from the first day wholly inside retention (<see cref="FirstWholeDay"/>) through the newest closed day, above the server's newest removed day. A day is due when
-    /// it has no built row or its row is marked, or (#9148) its clutter rows do not come from its newest build. <c>clutter_only</c> is true
-    /// for a day due for that last reason alone: <see cref="PlanBuildsAsync"/> builds it only when raw holds the day whole.
+    /// The builds due now, newest day first. $1 now, $2 retention days, $3 <see cref="CloseAfter"/>, $4 the cap, $5 and $6 the servers
+    /// with a shorter close time and those times (#10111, <see cref="ServerCloseAfterAsync"/>), which other servers take $3 for. Servers
+    /// are the enabled ones with an interval-table coverage claim, and their days start the day after <c>filled_since</c>. Days run
+    /// from <see cref="FirstWholeDay"/> through the newest closed day, above the server's newest removed day. A day is due when it has
+    /// no built row, its row is marked, or (#9148) its clutter rows do not come from its newest build. <c>clutter_only</c> is true for a
+    /// day due for that last reason alone: <see cref="PlanBuildsAsync"/> builds it only when raw holds the day whole.
     /// </summary>
     public static readonly string PlanSql = $@"
 SELECT s.server_id, d.day, (b.server_id IS NOT NULL AND NOT b.rebuild_needed) AS clutter_only
@@ -694,11 +665,11 @@ WHERE day_utc < ($1 - make_interval(days => $2))::date
   AND NOT removed
 RETURNING server_id, day_utc;";
 
-    /// <summary>#11147: deletes every per-hour slicer row before the retention edge's first day, whether or not its day has a built row. A
-    /// build without the per-hour table removes a day's grid and slicer rows and leaves its per-hour rows, and once that build has pruned the
-    /// day's built row nothing marks the day again. The recursive part walks the primary key one server at a time (one probe per server), and
-    /// the delete takes those servers as an array on the key's leading column, so each server's delete is a range of the key below the edge
-    /// whether or not the store's PostgreSQL has skip scan. The edge is <see cref="GcMarkRemovedSql"/>'s. $1 now, $2 retention days.</summary>
+    /// <summary>#11147: deletes every per-hour slicer row before the retention edge's first day, whether or not its day has a built
+    /// row (a build without the per-hour table leaves per-hour rows, and nothing marks the day once its built row is pruned). The
+    /// recursive part walks the primary key one server at a time and the delete takes those servers as an array on the key's leading
+    /// column, so each delete is a key range whether or not PostgreSQL has skip scan. The edge is <see cref="GcMarkRemovedSql"/>'s.
+    /// $1 now, $2 retention days.</summary>
     public const string GcDeleteSlicerHoursBeforeEdgeSql = @"
 DELETE FROM collect.query_store_slicer_hour_rollup AS h
 WHERE h.server_id = ANY
@@ -760,9 +731,9 @@ LEFT JOIN collect.query_store_closed_day_tick AS t ON t.server_id = c.server_id
 WHERE sv.is_enabled;";
 
     /// <summary>
-    /// Marks every built day that holds a row collected after the server's last heartbeat as needing a rebuild, and returns how many days it
-    /// marked. This is the mark an older service never writes: the first tick after a gap in the heartbeat makes it on that service's
-    /// behalf, from the rows themselves. A day with no built row is planned for a build anyway. $1 server_id, $2 the server's last heartbeat.
+    /// Marks every built day that holds a row collected after the server's last heartbeat as needing a rebuild, and returns how many.
+    /// An older service never writes this mark, so the first tick after a heartbeat gap makes it from the rows themselves. A day with
+    /// no built row is planned for a build anyway. $1 server_id, $2 the server's last heartbeat.
     /// </summary>
     public const string MarkChangedDaysSql = @"
 WITH late AS
@@ -794,11 +765,9 @@ SET ticked_at = EXCLUDED.ticked_at
 WHERE t.ticked_at < EXCLUDED.ticked_at;";
 
     /// <summary>
-    /// Whether the server's heartbeat is missing or older than $2, so the tick has not run lately and the server's built days are
-    /// not known to be current. A current service marks a late row's day in the same transaction as the row, and ticks every hour; an
-    /// older service does neither, so its heartbeat ages. The test reads one row of the heartbeat table: the interval table has no
-    /// <c>collection_time</c> index and is partitioned by <c>first_execution_time</c>, so a read that looked for rows collected since
-    /// the last tick would walk every partition of the server. $1 server_id.
+    /// Whether the server's heartbeat is missing or older than $2, so its built days are not known to be current. It reads one row of
+    /// the heartbeat table because the interval table has no <c>collection_time</c> index and is partitioned by
+    /// <c>first_execution_time</c>, so a read for rows collected since the last tick would walk every partition. $1 server_id.
     /// </summary>
     public const string StaleHeartbeatSql = @"
 SELECT NOT EXISTS
@@ -827,17 +796,15 @@ ORDER BY b.day_utc;";
 
     /// <summary>
     /// The built days of one server a reader may take, oldest first. $1 server_id, $2 the first day, $3 the day after the last,
-    /// $4 <see cref="FreshFor"/>, $5 the retention days, $6 the store's now (null for its own clock). No row comes back when the server's newest build is older than $4 on the store's
-    /// clock. #9287: only days wholly inside retention on the store's clock come back (<see cref="FirstWholeDay"/>), so a day past the
-    /// edge that the cleanup has not removed yet is never served, and a day near the edge is served from its rollup as collected.
+    /// $4 <see cref="FreshFor"/>, $5 the retention days, $6 the store's now (null for its own clock). No row comes back when the
+    /// server's newest build is older than $4. Only days wholly inside retention come back (<see cref="FirstWholeDay"/>, #9287).
     /// </summary>
     public static readonly string ServedDaysSql = @"
 SELECT b.day_utc" + ServedDaysFromSql;
 
     /// <summary>
-    /// #11138: <see cref="ServedDaysSql"/> with a second column, whether the day's per-hour slicer rows are its current build's
-    /// (<c>slicer_hour_built_at</c> equals <c>built_at</c>), so the slicer learns its per-hour arm's readiness from the served-days read.
-    /// The same body (<see cref="ServedDaysFromSql"/>), so the same parameters and days. On a store at
+    /// #11138: <see cref="ServedDaysSql"/> plus whether the day's per-hour slicer rows are its current build's
+    /// (<c>slicer_hour_built_at</c> equals <c>built_at</c>). The same body (<see cref="ServedDaysFromSql"/>) and parameters, for a store at
     /// <see cref="QueryStoreSlicerHourRollup.Version"/> or above, which has the column.
     /// </summary>
     public static readonly string ServedDaysWithSlicerHourSql = @"
@@ -865,10 +832,9 @@ WHERE b.server_id = $1
 ORDER BY day_utc;";
 
     /// <summary>
-    /// #9384: <see cref="ServedClutterDaysSql"/> and the days the hourly fold stamped and no late row has marked since
-    /// (<see cref="QueryStoreClutterDayFold"/>), on a store at <see cref="QueryStoreClutterDayFold.Version"/> or above. A folded day needs no grid
-    /// build, so it is not held to the grid's newest build. The day heartbeat check <c>ResolveAsync</c> makes after the days are read is the one
-    /// that says a service that marks late rows is running.
+    /// #9384: <see cref="ServedClutterDaysSql"/> plus the days the hourly fold stamped and no late row has marked since
+    /// (<see cref="QueryStoreClutterDayFold"/>), on a store at <see cref="QueryStoreClutterDayFold.Version"/> or above. A folded day needs
+    /// no grid build, so it is not held to the grid's newest build. <c>ResolveAsync</c>'s day heartbeat check says a service that marks late rows runs.
     /// </summary>
     public static readonly string ServedClutterDaysWithFoldedSql = ServedGridClutterDaysSelect + $@"
 UNION
@@ -895,9 +861,8 @@ ORDER BY day_utc;";
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime NowUtc, int RetentionDays)> ReadClocks = new();
 
     /// <summary>
-    /// #9287: a test seam. A live test whose seeded days sit in the past, on a store whose clock is the real one, tells the served-day
-    /// reads which clock and retention to clip to for the database it runs in, as the tick it ran was given them. No caller in the
-    /// service sets it, so a read clips to the store's own clock and <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>.
+    /// #9287: a test seam. A live test with seeded past days on a real-clock store passes the clock and retention to clip to.
+    /// No service caller sets it, so a read clips to the store's clock and <see cref="QueryStoreIntervalPartitions.WideHorizonDays"/>.
     /// </summary>
     internal static void SetReadClockForTests(string database, DateTime nowUtc, int retentionDays) => ReadClocks[database] = (nowUtc, retentionDays);
 
@@ -907,22 +872,19 @@ ORDER BY day_utc;";
     private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The longest unbroken run of built days that lies wholly inside <c>[readStart, end)</c>, or null when there is none. The read
-    /// takes that run from the rollups and everything on either side of it (the window's partial first and last days, the open days
-    /// and any day that is not built) from the interval table. Run it on the read's own connection and transaction, on a store at
-    /// <see cref="Version"/> or above.
+    /// The longest unbroken run of built days wholly inside <c>[readStart, end)</c>, or null. The read takes that run from the rollups
+    /// and everything beside it (partial first and last days, open days, unbuilt days) from the interval table. Run it on the read's
+    /// own connection and transaction, on a store at <see cref="Version"/> or above.
     /// </summary>
     public static async Task<ServedDays?> ResolveServedDaysAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         (await ResolveAsync(ServedDaysSql, connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken)).Served;
 
     /// <summary>
-    /// #9287: <see cref="ResolveServedDaysAsync"/> plus the reason no run was taken, so a slow read can say whether it read rollups. The
-    /// run is the same one, and the reason is <see cref="SourceReason.Served"/> when there is one. #9363: <c>BuiltDays</c> is every day
-    /// the one statement returned (built, current, inside retention), so a built day outside the longest run can be told from one that is
-    /// not built, without another read. #10111: <paramref name="includePartialFirstDay"/> lets the run start on the window's own first day when
-    /// the window starts inside it, for a read that takes that day's whole hours from an hourly rollup (the slicer): the run then starts at
-    /// that day's midnight, and the caller reads the hours before the first whole one from the interval table.
+    /// #9287: <see cref="ResolveServedDaysAsync"/> plus the reason no run was taken. The reason is <see cref="SourceReason.Served"/>
+    /// when there is one. #9363: <c>BuiltDays</c> is every day the statement returned, so a built day outside the longest run can be
+    /// told from an unbuilt one without another read. #10111: <paramref name="includePartialFirstDay"/> lets the run start on the
+    /// window's first day (at its midnight) for the slicer, which reads the hours before the first whole one from the interval table.
     /// </summary>
     public static Task<(ServedDays? Served, SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays)> ResolveServedDaysWithReasonAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken,
@@ -931,9 +893,8 @@ ORDER BY day_utc;";
 
     /// <summary>
     /// #11138: <see cref="ResolveServedDaysWithReasonAsync"/> for the slicer's 60 minute read, from <see cref="ServedDaysWithSlicerHourSql"/>,
-    /// plus <c>SlicerHourReady</c>: true when there is a run and every day of it carries per-hour rows from its current build. The run, the
-    /// reason and the days are the ones <see cref="ResolveServedDaysWithReasonAsync"/> gives, from the same one statement and the heartbeat
-    /// check. On a store at <see cref="QueryStoreSlicerHourRollup.Version"/> or above.
+    /// plus <c>SlicerHourReady</c>: true when there is a run and every day of it carries per-hour rows from its current build.
+    /// On a store at <see cref="QueryStoreSlicerHourRollup.Version"/> or above.
     /// </summary>
     public static Task<(ServedDays? Served, SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays, bool SlicerHourReady)> ResolveSlicerServedDaysAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken,
@@ -942,8 +903,8 @@ ORDER BY day_utc;";
 
     /// <summary>
     /// #9148: <see cref="ResolveServedDaysAsync"/> for the clutter rollups (<see cref="ServedClutterDaysSql"/>), on a store at
-    /// <see cref="ClutterVersion"/> or above. The run is of whole days inside <c>[readStart, end)</c>. #9384: <paramref name="foldedDays"/> adds the days
-    /// the hourly fold built (<see cref="ServedClutterDaysWithFoldedSql"/>), on a store that has its stamp table.
+    /// <see cref="ClutterVersion"/> or above. #9384: <paramref name="foldedDays"/> adds the days the hourly fold built
+    /// (<see cref="ServedClutterDaysWithFoldedSql"/>), on a store that has its stamp table.
     /// </summary>
     public static async Task<ServedDays?> ResolveServedClutterDaysAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken,
@@ -1040,8 +1001,7 @@ ORDER BY day_utc;";
 
     /// <summary>
     /// #9287: where one read's days came from. <see cref="RollupDays"/> are the UTC days taken from the rollups and
-    /// <see cref="IntervalDays"/> every other UTC day the window touches, read from the interval table (a partial first or last day and
-    /// the open day count as days). A caller reads the day lists, not the clock, to see whether closed days were read as intervals.
+    /// <see cref="IntervalDays"/> every other UTC day the window touches (a partial first or last day and the open day count).
     /// </summary>
     public sealed record ReadSource(
         IReadOnlyList<DateOnly> RollupDays, IReadOnlyList<DateOnly> IntervalDays, SourceReason Reason, bool EdgeDaysAsCollected = false)
@@ -1153,12 +1113,10 @@ ORDER BY day_utc;";
 
     /// <summary>
     /// #9363: <see cref="DescribeSource(DateTime, DateTime, ServedDays?, SourceReason, bool)"/> that also says, for each day the interval
-    /// table served, why no rollup did. <paramref name="nowUtc"/> and <paramref name="retentionDays"/> (the read's clock and the interval
-    /// table's retention, as <see cref="HoldsEdgeDays"/> takes them) tell a day that is not closed yet and a day the purge can already have
-    /// thinned (never built, <see cref="MayBeThinned"/>) from the rest. <paramref name="builtDays"/> is what the served-days statement already
-    /// returned, so a built day outside the longest run is told from a day with no usable rollup. Without a clock only the window's partial
-    /// first and last days are labelled. A day built after the read began cannot be told from one not built yet: the statement runs in the
-    /// read's snapshot, so both are the same absence.
+    /// table served, why no rollup did. <paramref name="nowUtc"/> and <paramref name="retentionDays"/> tell a day not closed yet and a day
+    /// the purge may have thinned (<see cref="MayBeThinned"/>) from the rest. <paramref name="builtDays"/> tells a built day outside the
+    /// longest run from an unusable one. Without a clock only the partial first and last days are labelled. A day built after the read
+    /// began looks unbuilt, because the statement runs in the read's snapshot.
     /// </summary>
     public static ReadSource DescribeSource(
         DateTime readStart, DateTime end, ServedDays? served, SourceReason reason, bool edgeDaysAsCollected,
@@ -1234,12 +1192,10 @@ ORDER BY day_utc;";
     }
 
     /// <summary>
-    /// #9287: the shape of a Query Store grid read's interval-table statements, for its slow-load line: the edge margin the read used
-    /// (<paramref name="edgeMargin"/>, from <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>), "fell back to" when it is the full
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> because the interval length could not be trusted, the longest interval span the
-    /// split arms' upper bound uses (<paramref name="longestSpan"/>, "fell back to" when it is the full
-    /// <see cref="QueryStoreIntervalWide.IntervalSpanMargin"/>), and whether the arms are split (<paramref name="splitBuilt"/>, the partial
-    /// index is built) or the read kept its one-arm bounds.
+    /// #9287: the shape of a grid read's interval-table statements, for its slow-load line: the edge margin used
+    /// (<paramref name="edgeMargin"/>), "fell back to" when it is the full <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>, the
+    /// longest span of the split arms' upper bound (<paramref name="longestSpan"/>, likewise against
+    /// <see cref="QueryStoreIntervalWide.IntervalSpanMargin"/>), and whether the arms are split (<paramref name="splitBuilt"/>).
     /// </summary>
     public static string DescribeShape(TimeSpan edgeMargin, TimeSpan longestSpan, bool splitBuilt)
     {
@@ -1283,12 +1239,11 @@ ORDER BY day_utc;";
     }
 
     /// <summary>
-    /// The tick's first step, for every server and whether or not anything is built after it: moves the heartbeat to
-    /// <paramref name="nowUtc"/> less <see cref="HeartbeatMargin"/>. When the last heartbeat is older than <see cref="HeartbeatFreshFor"/>
-    /// (an older service ran in between, or ticks stopped), it first marks the built days that hold a row collected since it, in the same
-    /// transaction, so the tick's builds redo them and the heartbeat never passes a row its day was built without. A fresh heartbeat
-    /// skips the mark: a current service marks a late row's day itself, and the scan that finds them walks every partition of the server.
-    /// A server whose step fails keeps its old heartbeat and is tried again next tick. Returns how many days it marked.
+    /// The tick's first step, for every server: moves the heartbeat to <paramref name="nowUtc"/> less <see cref="HeartbeatMargin"/>.
+    /// When the last heartbeat is older than <see cref="HeartbeatFreshFor"/> (an older service ran in between, or ticks stopped), it
+    /// first marks the built days holding a row collected since, in the same transaction, so the heartbeat never passes a row its day
+    /// was built without. A fresh heartbeat skips the mark because the scan walks every partition of the server. A failed server keeps
+    /// its old heartbeat. Returns how many days it marked.
     /// </summary>
     public static async Task<int> HeartbeatAsync(NpgsqlConnection connection, DateTime nowUtc, ILogger logger, CancellationToken cancellationToken)
     {
@@ -1339,13 +1294,10 @@ ORDER BY day_utc;";
     }
 
     /// <summary>
-    /// #10111: how long after a day ends it closes, for each enabled server whose longest Query Store interval can be trusted over the last
-    /// three days (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>, the trust test the reads' bounds use): that
-    /// span plus <see cref="WatermarkPolicy.MaxCatchup"/>, the last moment an interval that started in the day can still be written. The
-    /// <see cref="CloseAfter"/> default assumes a day-long interval, so it kept yesterday's rollup out of a "past 30 days" read until 25
-    /// hours after midnight whatever the server's real interval was. A server that cannot be trusted, or whose look fails, keeps
-    /// <see cref="CloseAfter"/>. A row written into the day after it is built marks it for a rebuild (<see cref="MarkLateDaysSql"/>), so the
-    /// time only decides how often a day is built twice, never what a read returns.
+    /// #10111: how long after a day ends it closes, per enabled server whose longest interval is trusted over the last three days
+    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync"/>): that span plus <see cref="WatermarkPolicy.MaxCatchup"/>.
+    /// An untrusted server, or a failed look, keeps <see cref="CloseAfter"/>, which assumes a day-long interval. A row written into a
+    /// built day marks it (<see cref="MarkLateDaysSql"/>), so the time only decides how often a day is built twice.
     /// </summary>
     internal static async Task<(int[] ServerIds, TimeSpan[] CloseAfters)> ServerCloseAfterAsync(
         NpgsqlConnection connection, DateTime nowUtc, CancellationToken cancellationToken)
@@ -1482,13 +1434,11 @@ SELECT MIN(s.collection_time)
 FROM collect.query_store_stats AS s
 WHERE s.server_id = $1;";
 
-    /// <summary>#9383: removes the clutter stamp of a built day that holds no clutter row and ends at or before its server's oldest raw row: a
-    /// build before #9287 stamped it empty, and the clutter route served it as "no plans" where raw never held it. With the stamp gone the day is
-    /// not served from the rollups, and it is not built again because raw does not hold it whole (<see cref="StatsHoldDayWhole"/>), so the span
-    /// reads as not collected. A day with clutter rows keeps its stamp. A server with no raw row is left alone. The oldest row is one read of the
-    /// raw table's <c>(server_id, collection_time)</c> index. Only a stamp built when raw could no longer hold its day is removed (built at or after
-    /// the day's start plus the days raw keeps): a stamp built while raw held the day is a quiet day, and it stays. $1 the days raw keeps
-    /// (<see cref="QueryStoreClutterHourly.RawHeldDaysAsync"/>).</summary>
+    /// <summary>#9383: removes the clutter stamp of a built day that holds no clutter row and ends at or before its server's oldest raw
+    /// row, so the clutter route does not serve it as "no plans" where raw never held it. Without the stamp the day is not built again
+    /// because raw does not hold it whole (<see cref="StatsHoldDayWhole"/>). A day with clutter rows keeps its stamp, as does a stamp built
+    /// while raw held the day (a quiet day). A server with no raw row is left alone. The oldest row is one read of the raw table's
+    /// <c>(server_id, collection_time)</c> index. $1 the days raw keeps (<see cref="QueryStoreClutterHourly.RawHeldDaysAsync"/>).</summary>
     public const string UnstampEmptyClutterDaysSql = @"
 UPDATE collect.query_store_closed_day_built AS b
 SET clutter_built_at = NULL
@@ -1603,9 +1553,8 @@ WHERE b.server_id = f.server_id
     }
 
     /// <summary>
-    /// #11061: fills the per-hour rows of one built day whose stamp is not its build's (a day built before V351, or rebuilt by an older
-    /// build), each day in its own transaction under its built row. Returns true when the day was filled, false when it was removed,
-    /// marked or filled since the plan.
+    /// #11061: fills the per-hour rows of one built day whose stamp is not its build's, each day in its own transaction under its
+    /// built row. Returns true when filled, false when the day was removed, marked or filled since the plan.
     /// </summary>
     public static async Task<bool> FillStaleSlicerHoursAsync(
         NpgsqlConnection connection, int serverId, DateOnly day, CancellationToken cancellationToken)
@@ -1673,11 +1622,10 @@ WHERE b.server_id = f.server_id
     }
 
     /// <summary>
-    /// #11061: VACUUM (not FULL) of <paramref name="tables"/>, one table at a time, outside any transaction, after the builds committed.
-    /// A table's VACUUM starts only while <paramref name="timeLeft"/> is above zero, and its command timeout is the time left (at most
-    /// <see cref="VacuumCommandTimeoutSeconds"/>), so the VACUUM stays inside the tick's budget. A VACUUM cut off by that timeout is logged
-    /// and no further table starts. A failure is logged and the next table goes on. Neither fails the tick: autovacuum still reaches the
-    /// tables. Returns the tables vacuumed.
+    /// #11061: VACUUM (not FULL) of <paramref name="tables"/>, one at a time, outside any transaction, after the builds committed.
+    /// A table starts only while <paramref name="timeLeft"/> is above zero, and its command timeout is the time left (at most
+    /// <see cref="VacuumCommandTimeoutSeconds"/>). A timeout cut-off stops further tables, a failure goes on to the next, and
+    /// neither fails the tick because autovacuum still reaches the tables. Returns the tables vacuumed.
     /// </summary>
     public static async Task<int> VacuumRebuiltTablesAsync(
         NpgsqlConnection connection, IReadOnlyCollection<string> tables, Func<TimeSpan> timeLeft, ILogger logger, CancellationToken cancellationToken)
@@ -1809,18 +1757,17 @@ WHERE b.server_id = f.server_id
     }
 
     /// <summary>
-    /// One maintenance tick: remove the days retention took, plan, then build each day in its own transaction, newest first. A build
-    /// that fails is logged and the loop goes on; the next tick plans it again. Once <see cref="MaxTickDuration"/> has passed no
-    /// further build starts, and the planned days left are reported as deferred.
+    /// One maintenance tick: remove the days retention took, plan, then build each day in its own transaction, newest first. A failed
+    /// build is logged and the next tick plans it again. Past <see cref="MaxTickDuration"/> no build starts and the rest are reported as deferred.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, ILogger logger, CancellationToken cancellationToken) =>
         RunTickAsync(dataSource, nowUtc, retentionDays, null, logger, cancellationToken);
 
     /// <summary>
-    /// <see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken)"/> that also runs the hourly clutter step (#9173,
-    /// <see cref="QueryStoreClutterHourly"/>) when <paramref name="rawRetentionDays"/> is given: the retention raw <c>query_store_stats</c>
-    /// is purged on, which the hourly rollups follow. Null skips the hourly step.
+    /// <see cref="RunTickAsync(NpgsqlDataSource, DateTime, int, ILogger, CancellationToken)"/> that also runs the hourly clutter step
+    /// (#9173, <see cref="QueryStoreClutterHourly"/>) when <paramref name="rawRetentionDays"/>, the retention raw
+    /// <c>query_store_stats</c> is purged on, is given. Null skips it.
     /// </summary>
     public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, int retentionDays, int? rawRetentionDays, ILogger logger, CancellationToken cancellationToken,

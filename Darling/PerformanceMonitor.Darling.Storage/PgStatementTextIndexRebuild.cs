@@ -19,25 +19,20 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The one-time rebuild of the stored statement text table's indexes (#12193), a tenant of the hourly store-maintenance tick. The stamp
-/// (<see cref="PgStatementTextStamp"/>, #12181) updates every stored row of <c>collect.pg_statement_text</c> once. Each update writes a new row version and a
-/// new entry in every index that covers the row (a partial index takes an entry only for a row it covers), vacuum only makes the dead space reusable,
-/// and the table's indexes keep the size they grew to.
+/// (<see cref="PgStatementTextStamp"/>, #12181) updates every stored row once, each update writes a new entry in every index that covers the row,
+/// and vacuum only makes the dead space reusable, so the indexes keep the size they grew to.
 ///
-/// <para><b>When it runs.</b> Once per store. The done marker is a <c>collect.collector_state</c> row under the fleet sentinel server id and
-/// <see cref="PgStatementText.CollectorName"/>, key <see cref="PgStatementText.StoredTextIndexesRebuiltStateKey"/>: with it the pass reads that one row and
-/// does nothing else. Without it the pass waits until every enabled server that holds stored text has its <see cref="PgStatementText.StoredTextStampedStateKey"/> key (a rebuild
-/// while the stamp still writes would be undone by it). A disabled server and a server with no stored text hold nothing, and there is no time limit on the wait. A server enabled again
-/// after the marker is written is stamped later, and the growth that stamp causes is not rebuilt (#12208).</para>
+/// <para>Once per store. The done marker is a <c>collect.collector_state</c> row under the fleet sentinel server id and <see cref="PgStatementText.CollectorName"/>,
+/// key <see cref="PgStatementText.StoredTextIndexesRebuiltStateKey"/>. Without it the pass waits until every enabled server that holds stored text has its
+/// <see cref="PgStatementText.StoredTextStampedStateKey"/> key (a rebuild while the stamp writes would be undone), with no time limit. A server enabled again after
+/// the marker is written is stamped later, and that growth is not rebuilt (#12208).</para>
 ///
-/// <para><b>How.</b> <see cref="StoreIndexRebuild"/> with <see cref="Targets"/> does the work: it drops the invalid <c>_ccnew</c> and <c>_ccold</c> copies a failed build left on the table, then rebuilds each
+/// <para><see cref="StoreIndexRebuild"/> with <see cref="Targets"/> drops the invalid <c>_ccnew</c> and <c>_ccold</c> copies a failed build left, then rebuilds each
 /// index the store's estimate says would give back <see cref="RebuildThresholdBytes"/> with <c>REINDEX INDEX CONCURRENTLY</c>, one at a time and with no
-/// <c>lock_timeout</c> (see <see cref="StoreIndexRebuild"/> for why). The marker is written when no rebuild failed and no invalid copy stays on the table,
-/// also when no index cleared the threshold. A failed rebuild, or a copy the drop could not remove, leaves no marker, so the next tick drops what it left
-/// and tries again. The targets are not part of <see cref="StoreIndexRebuild.Targets"/>: this pass runs once, the hourly one does not. A first background
-/// build of an index on this table (<c>CREATE INDEX CONCURRENTLY</c>) can make the pass wait.</para>
+/// <c>lock_timeout</c> (see <see cref="StoreIndexRebuild"/>). The marker is written when no rebuild failed and no invalid copy stays, also when no index cleared the threshold.
+/// Otherwise the next tick drops what was left and tries again. A first background <c>CREATE INDEX CONCURRENTLY</c> on this table can make the pass wait.</para>
 ///
-/// <para><b>The fingerprint index is left as it is.</b> It is partial, the stamp's growth of it is mostly new entries for rows that had none, and the
-/// store's estimate gives no reclaimable bytes for a partial index, so the pass could never pick it.</para>
+/// <para>The fingerprint index is left as it is: it is partial and the store's estimate gives no reclaimable bytes for a partial index.</para>
 /// </summary>
 public static class PgStatementTextIndexRebuild
 {
@@ -64,9 +59,8 @@ public static class PgStatementTextIndexRebuild
     private const string Table = "pg_statement_text";
 
     /// <summary>
-    /// The indexes of <c>collect.pg_statement_text</c> the stamp grows and the store's estimate can measure, as the store names them. The partial
-    /// fingerprint index is not listed: the estimate gives no reclaimable bytes for a partial index, and the stamp's growth of it is mostly new entries
-    /// for rows that had none.
+    /// The indexes of <c>collect.pg_statement_text</c> the stamp grows and the store's estimate can measure. The partial fingerprint index is not listed,
+    /// because the estimate gives no reclaimable bytes for a partial index.
     /// </summary>
     public static readonly IReadOnlyList<StoreIndexRebuild.Target> Targets =
     [
@@ -88,9 +82,9 @@ public static class PgStatementTextIndexRebuild
     public readonly record struct Result(Outcome Outcome, StoreIndexRebuild.Result Rebuild);
 
     /// <summary>
-    /// The step row a run records (#12208). A retry records a failed count of at least 1, so its outcome reads failed: the pass did not finish and no marker
-    /// is written. A retry over a leftover copy counts 1 with the leftover detail, and a retry after a failed rebuild keeps the rebuild's own count and detail.
-    /// A finished run records what the rebuild counted, and a run with nothing to do is skipped.
+    /// The step row a run records (#12208). A retry records a failed count of at least 1, so its outcome reads failed and no marker is written.
+    /// A retry over a leftover copy counts 1 with the leftover detail, and one after a failed rebuild keeps the rebuild's count and detail.
+    /// A run with nothing to do is skipped.
     /// </summary>
     public static StorePassSteps.StepCounts StepCountsFor(Result result) => result.Outcome switch
     {

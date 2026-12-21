@@ -19,38 +19,21 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// Flushes one collection batch's diverted payloads into the dimension tables (#1767).
-///
-/// <para>Runs inside the SAME transaction as the batch's fact COPY. That is the ordering guarantee
-/// the design actually needs: not "dims are inserted before facts" as a statement sequence, but
-/// "no session ever observes a fact row whose digest has no dim row". A transaction gives the
-/// stronger property, and gives it even though the digests are only KNOWN after the COPY has
-/// streamed them — the payloads are discovered while writing the rows that reference them, so a
-/// literal dims-first pass would mean calling the definition's WritePayload twice, which is not
-/// safe: WritePayload computes and CONSUMES the delta state (context.Deltas.CalculateDelta), so a
-/// second pass would report every delta as zero.</para>
+/// Runs in the same transaction as the batch's fact COPY, so no session sees a fact row whose digest has no dim row. A dims-first
+/// pass is not possible: WritePayload consumes the delta state, so a second call would report every delta as zero.
 /// </summary>
 public static class PayloadDimensionWriter
 {
     /// <summary>
-    /// Upserts every distinct payload the batch accumulated. One statement per dimension table,
-    /// each carrying the batch as two parallel arrays, so a 200-row batch costs two round trips
-    /// rather than 400. Callers pass the batch's own collection time as the last-seen watermark so
-    /// it matches the fact rows exactly (and so a backfilled/replayed batch cannot stamp content as
-    /// fresher than the rows referencing it).
+    /// Upserts every distinct payload the batch accumulated, one statement per dimension table with the batch as two parallel arrays.
+    /// Callers pass the batch's collection time as the last-seen watermark so a replayed batch cannot stamp content fresher than its rows.
     ///
-    /// <para><paramref name="commandTimeoutSeconds"/> is OPTIONAL and defaults to null, which leaves the
-    /// command on Npgsql's own default exactly as before — this method is shared with the general
-    /// per-collector payload flush, whose observed store phases run 1.8–11.4s and which #2776 has no
-    /// evidence against. Only the Query Store plan-fetch caller opts in, because that is the path where a
-    /// 12 MB flush plus map upsert in one transaction was being cancelled at 30s.</para>
+    /// <para><paramref name="commandTimeoutSeconds"/> defaults to null (Npgsql's default). Only the Query Store plan-fetch caller sets it,
+    /// because a 12 MB flush plus map upsert was cancelled at 30s (#2776).</para>
     ///
-    /// <para>Digests the batch's rows reference WITHOUT content (<see cref="PayloadDimensionBatch.AddTouch"/>)
-    /// get one more statement per dimension table in this same transaction, <see cref="PayloadDimensions.TouchSql"/>,
-    /// which keeps their <c>last_seen</c> alive under the same <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/>
-    /// guard as the insert path, so the dimension GC's liveness invariant is unchanged. The result is the
-    /// touched digests that have NO dim row, as upper-case hex (the form <c>Convert.ToHexString</c> gives)
-    /// whatever case the known digest was offered in, so a caller must compare case-insensitively or upper-case
-    /// its own digests first; empty when there are none, which is every batch that touches nothing.</para>
+    /// <para>Digests the batch references without content (<see cref="PayloadDimensionBatch.AddTouch"/>) get
+    /// <see cref="PayloadDimensions.TouchSql"/> under the same <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> guard. The result is
+    /// the touched digests with no dim row, as upper-case hex, so callers compare case-insensitively. Empty when nothing is touched.</para>
     /// </summary>
     public static async Task<IReadOnlyList<string>> FlushAsync(
         NpgsqlConnection connection,

@@ -11,38 +11,26 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The liveness stamp of the payload dimension tables (<c>collect.query_text_dim</c>, <c>collect.query_plan_dim</c>), in
-/// one narrow table each (#9304): <c>collect.{dim}_seen</c>, one row per digest holding only <c>last_seen</c>. It is
-/// <see cref="QueryStoreTextSeen"/>'s design (V281, #9043) applied to the dimensions.
+/// The liveness stamp of the payload dimension tables (<c>collect.query_text_dim</c>, <c>collect.query_plan_dim</c>), one narrow table each (#9304): <c>collect.{dim}_seen</c>, one row per digest holding only <c>last_seen</c>.
+/// It is <see cref="QueryStoreTextSeen"/>'s design (V281, #9043) applied to the dimensions.
 ///
-/// <para><b>Why the stamp is not on the dimension row.</b> <c>last_seen</c> of a dimension row was indexed (the dimension
-/// GC orders by it), so a refresh changed an indexed column and could never be a heap-only update. Each refresh wrote a
-/// new copy of the wide row, and for <c>query_text_dim</c> it also added every trigram of an unchanged text to the GIN
-/// index's pending list. Here the refresh writes a row of about 70 bytes and the GC orders by this table's own index. The
-/// dimension row is written once, when its content first arrives, and again only for the rollback refresh below.</para>
+/// <para>Why the stamp is not on the dimension row: <c>last_seen</c> there is indexed (the dimension GC orders by it), so a refresh could never be heap-only. Each refresh wrote a new copy of the wide row,
+/// and for <c>query_text_dim</c> added every trigram of an unchanged text to the GIN index's pending list. Here the refresh writes a row of about 70 bytes. The dimension row is written once, when its content first arrives,
+/// and again only for the rollback refresh below.</para>
 ///
-/// <para><b>Who writes it.</b> A statement trigger on each dimension table (<see cref="TriggerSql"/>) inserts the stamp
-/// row of every dimension row an <c>INSERT</c> lands, whatever build runs the insert: this build's
-/// <see cref="PayloadDimensions.UpsertSql"/>, an older build run against the same store after a rollback, or an older
-/// instance that shares the store. The refresh (<see cref="PayloadDimensions.TouchSql"/>) updates the stamp, and inserts
-/// one for a referenced digest that has none. The dimension GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) is the
-/// only statement that deletes a dimension row, and it deletes the stamp of every row it deletes in the same statement. No
-/// foreign key ties a stamp to its row (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), so a delete that is not the GC's
-/// leaves the stamp, and the GC deletes a stamp with no dimension row once it is behind the cutoff. When the same content is
-/// inserted again before that, the trigger's <c>DO NOTHING</c> keeps the old stamp on the new row, and the next refresh that
-/// references the digest brings it up to date. Until then the GC reads the stamp as stale and the row as fresh, so it leaves
-/// the row and the stamp alone. The GC first gives every
-/// dimension row with no stamp one (<see cref="AdoptSlice"/>).</para>
+/// <para>Who writes it: a statement trigger on each dimension table (<see cref="TriggerSql"/>) inserts the stamp row of every dimension row an <c>INSERT</c> lands, whatever build runs it
+/// (<see cref="PayloadDimensions.UpsertSql"/>, an older build after a rollback, or an older instance sharing the store). The refresh (<see cref="PayloadDimensions.TouchSql"/>) updates the stamp and inserts one for a referenced digest that has none.
+/// The dimension GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) is the only statement that deletes a dimension row, and it deletes the stamp of every row it deletes in the same statement.
+/// No foreign key ties a stamp to its row (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), so another delete leaves the stamp, and the GC deletes a stamp with no dimension row once it is behind the cutoff.
+/// When the same content is inserted again before that, the trigger's <c>DO NOTHING</c> keeps the old stamp on the new row and the next refresh that references the digest updates it. Until then the GC reads the stamp as stale
+/// and the row as fresh, so it leaves both alone. The GC first gives every dimension row with no stamp one (<see cref="AdoptSlice"/>).</para>
 ///
-/// <para><b>What an older build sees.</b> It keeps stamping and pruning on the dimension row's own <c>last_seen</c>, and
-/// never reads this table. Its prune has no index to order by after the rung, so it scans the dimension. To keep that
-/// prune from retiring live content, the dimension row's own <c>last_seen</c> is still refreshed, every
-/// <see cref="WideRowRefreshHours"/> instead of every <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/>, in the
-/// same statement and under the same lock rule. That refresh can be heap-only now that the index is gone.</para>
+/// <para>An older build keeps stamping and pruning on the dimension row's own <c>last_seen</c> and never reads this table. Its prune has no index to order by after the rung, so it scans the dimension.
+/// To keep that prune from retiring live content, the dimension row's own <c>last_seen</c> is still refreshed, every <see cref="WideRowRefreshHours"/> and not every <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/>,
+/// in the same statement under the same lock rule. That refresh can be heap-only because the index is gone.</para>
 ///
-/// <para>A plain table with one primary key and one index on <c>last_seen</c>. The index is what the GC orders by, so the
-/// stamp update is not heap-only, but the row is narrow: the index entry and the heap row together are a few percent of a
-/// dimension row and its trigrams.</para>
+/// <para>A plain table with one primary key and one index on <c>last_seen</c>, which the GC orders by. The stamp update is not heap-only, but the row is narrow:
+/// the index entry and heap row together are a few percent of a dimension row and its trigrams.</para>
 /// </summary>
 public static class PayloadDimensionSeen
 {
@@ -75,17 +63,14 @@ public static class PayloadDimensionSeen
     public static string WideIndexName(string dimTable) => "idx_" + dimTable + "_last_seen";
 
     /// <summary>
-    /// The smallest horizon an older build's dimension prune can use, in hours: its cutoff is the retention (at least one day,
-    /// the resolver's clamp) plus one day of margin (<c>DarlingRetention.ComputeDimensionCutoff</c> and the plan dimension's
-    /// dedicated horizon both subtract at least that).
+    /// The smallest horizon an older build's dimension prune can use, in hours: its cutoff is the retention (at least one day, the resolver's clamp) plus one day of margin
+    /// (<c>DarlingRetention.ComputeDimensionCutoff</c> and the plan dimension's dedicated horizon both subtract at least that).
     /// </summary>
     public const int OlderBuildCutoffHours = 48;
 
     /// <summary>
-    /// How stale the dimension row's own <c>last_seen</c> may get before the refresh rewrites it, in hours. Half of
-    /// <see cref="OlderBuildCutoffHours"/>: a live row's own stamp then trails by at most this plus one
-    /// <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> (the refresh only looks at a row when its stamp row is stale),
-    /// which stays well inside the older build's cutoff.
+    /// How stale the dimension row's own <c>last_seen</c> may get before the refresh rewrites it, in hours. Half of <see cref="OlderBuildCutoffHours"/>: a live row's own stamp then trails by at most this plus one
+    /// <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> (the refresh only looks at a row when its stamp row is stale), well inside the older build's cutoff.
     /// </summary>
     public const int WideRowRefreshHours = OlderBuildCutoffHours / 2;
 
@@ -94,22 +79,17 @@ public static class PayloadDimensionSeen
         "interval '" + WideRowRefreshHours.ToString(CultureInfo.InvariantCulture) + " hours'";
 
     /// <summary>
-    /// The invariant the derivation has to satisfy: the refresh is no more frequent than the stamp's own guard, and a live
-    /// digest's dimension row stays inside the dimension GC's smallest cutoff (<see cref="OlderBuildCutoffHours"/>). The
-    /// dimension row of a digest that keeps being referenced trails by at most the refresh interval plus one stamp guard
-    /// (the refresh only looks at a digest when its stamp is stale), and what is left of the cutoff after that must be at
-    /// least another guard width. That is also why every stamp the GC retires is behind <see cref="WideRowRefreshHours"/>, so
-    /// a refresh that races the GC always rewrites the dimension row the GC then re-checks.
+    /// The invariant the derivation must satisfy: the refresh is no more frequent than the stamp's own guard, and a live digest's dimension row stays inside the dimension GC's smallest cutoff (<see cref="OlderBuildCutoffHours"/>).
+    /// A row that keeps being referenced trails by at most the refresh interval plus one stamp guard, and what is left of the cutoff after that must be at least another guard width.
+    /// That is also why every stamp the GC retires is behind <see cref="WideRowRefreshHours"/>, so a refresh that races the GC always rewrites the dimension row the GC then re-checks.
     /// </summary>
     public static bool WideRowRefreshStaysInsideDimensionCutoff() =>
         WideRowRefreshHours >= PayloadDimensions.LastSeenRefreshGuardHours
         && WideRowRefreshHours + (2 * PayloadDimensions.LastSeenRefreshGuardHours) <= OlderBuildCutoffHours;
 
     /// <summary>
-    /// The table of the rung (V298), created with no key. <see cref="PrimaryKeySql"/>, <see cref="ForeignKeySql"/> and
-    /// <see cref="LastSeenIndexSql"/> are added after <see cref="BackfillSql"/>, because loading into a bare table is several
-    /// times cheaper than into one with its key and index in place (V281's measurement). Fillfactor 90 keeps room for the
-    /// rows the refresh rewrites.
+    /// The table of the rung (V298), created with no key. <see cref="PrimaryKeySql"/>, <see cref="ForeignKeySql"/> and <see cref="LastSeenIndexSql"/> are added after <see cref="BackfillSql"/>,
+    /// because loading a bare table is several times cheaper than loading one with its key and index (V281's measurement). Fillfactor 90 keeps room for the rows the refresh rewrites.
     /// </summary>
     public static string CreateTableSql(string dimTable) => $@"
 CREATE TABLE IF NOT EXISTS {TableName(dimTable)} (
@@ -130,9 +110,8 @@ END
 $$;";
 
     /// <summary>
-    /// The foreign key to the dimension row, <c>ON DELETE CASCADE</c>, as V298 creates it. V326 drops it
-    /// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), because it costs one lookup of the stamp table's primary key per deleted
-    /// dimension row, and the GC deletes the stamps itself. Only V298 runs this. Idempotent.
+    /// The foreign key to the dimension row, <c>ON DELETE CASCADE</c>, as V298 creates it. V326 drops it (<see cref="PayloadDimensionSeenForeignKeyDrop"/>): it costs one primary key lookup of the stamp table
+    /// per deleted dimension row, and the GC deletes the stamps itself. Only V298 runs this. Idempotent.
     /// </summary>
     public static string ForeignKeySql(string dimTable) => $@"
 DO $$
@@ -152,11 +131,9 @@ $$;";
         $"CREATE INDEX IF NOT EXISTS {LastSeenIndexName(dimTable)} ON {TableName(dimTable)} (last_seen);";
 
     /// <summary>
-    /// The trigger of the rung: after each <c>INSERT</c> statement on the dimension table, one <c>INSERT ... SELECT</c> writes
-    /// the stamp rows of the dimension rows that statement inserted, in key order. A statement trigger with a transition
-    /// table, so a batch costs one insert, and an <c>ON CONFLICT DO UPDATE</c> or <c>DO NOTHING</c> puts only the rows it
-    /// inserted there. <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock on the dimension table, held to the rung's
-    /// commit, so no insert falls between the trigger and the backfill. Idempotent.
+    /// The trigger of the rung: after each <c>INSERT</c> statement on the dimension table, one <c>INSERT ... SELECT</c> writes the stamp rows of the rows that statement inserted, in key order.
+    /// A statement trigger with a transition table, so a batch costs one insert, and <c>ON CONFLICT DO UPDATE</c> or <c>DO NOTHING</c> puts only the rows it inserted there.
+    /// <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock on the dimension table, held to the rung's commit, so no insert falls between the trigger and the backfill. Idempotent.
     /// </summary>
     public static string TriggerSql(string dimTable) => $@"
 CREATE OR REPLACE FUNCTION {TrackFunctionName(dimTable)}() RETURNS trigger
@@ -179,9 +156,8 @@ CREATE TRIGGER {InsertTriggerName(dimTable)}
     EXECUTE FUNCTION {TrackFunctionName(dimTable)}();";
 
     /// <summary>
-    /// Writes the stamp row of every dimension row that has none, stamped with the dimension row's own <c>last_seen</c>. The
-    /// rung runs it once after <see cref="TriggerSql"/>, when the stamp table is empty, as one sequential pass over the
-    /// dimension's main heap (it reads no TOAST). The anti-join makes a second run insert nothing.
+    /// Writes the stamp row of every dimension row that has none, stamped with the dimension row's own <c>last_seen</c>. The rung runs it once after <see cref="TriggerSql"/>,
+    /// when the stamp table is empty, as one sequential pass over the dimension's main heap (no TOAST). The anti-join makes a second run insert nothing.
     /// </summary>
     public static string BackfillSql(string dimTable) => $@"
 INSERT INTO {TableName(dimTable)} (digest, last_seen)
@@ -196,11 +172,9 @@ WHERE NOT EXISTS (SELECT 1 FROM {TableName(dimTable)} AS s WHERE s.digest = t.di
     public static string DropWideIndexSql(string dimTable) => $"DROP INDEX IF EXISTS collect.{WideIndexName(dimTable)};";
 
     /// <summary>
-    /// The GC's first step: gives every dimension row with no stamp row one, stamped with its own <c>last_seen</c>, so the GC
-    /// that follows judges it by that stamp. A dimension row is without one only when it was written with the trigger off (a
-    /// restore that disables triggers, a session in replica mode), and a GC that reads the stamp table alone would keep such a
-    /// row for good. It runs in keyset slices of the digest (<see cref="LivenessAdoptSlice"/>), so no statement reads either
-    /// primary key from end to end.
+    /// The GC's first step: gives every dimension row with no stamp row one, stamped with its own <c>last_seen</c>, so the GC judges it by that stamp. A row lacks one only when it was written with the trigger off
+    /// (a restore that disables triggers, a session in replica mode), and a GC that reads the stamp table alone would keep it for good.
+    /// It runs in keyset slices of the digest (<see cref="LivenessAdoptSlice"/>), so no statement reads either primary key from end to end.
     /// </summary>
     public static LivenessAdoptSlice AdoptSlice(string dimTable) =>
         new("collect." + dimTable, TableName(dimTable), new[] { PayloadDimensions.DigestColumn }, PayloadDimensions.LastSeenColumn);

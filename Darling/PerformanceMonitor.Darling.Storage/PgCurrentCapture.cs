@@ -11,30 +11,25 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one rule for "current" in the PostgreSQL state reads (#7878, #7910): a stored row is current only if it came from
-/// the collector's NEWEST successful run for the server. A row from an earlier run is the last thing seen before the
-/// state cleared (a holder that finished, a table vacuumed clean) or the object was dropped (a replication slot, a
-/// database), and must not be presented as present.
+/// The one rule for "current" in the PostgreSQL state reads (#7878, #7910): a stored row is current only if it came from the collector's
+/// newest successful run for the server. A row from an earlier run is the last thing seen before the state cleared or the object was
+/// dropped, and must not be presented as present.
 ///
-/// <para><b>Why the log, not the data table.</b> These collectors do not write a row for a state that is absent: the xmin
-/// and autovacuum collectors store nothing when nothing is wrong, and a capture of a server with no slots stores no
-/// slot rows. The newest data row therefore cannot say whether a later capture looked and found nothing. Only
-/// <c>collection_log</c> has one row per run, including the runs that stored nothing.</para>
+/// <para>The log, not the data table: these collectors write no row for an absent state (xmin and autovacuum store nothing when nothing is
+/// wrong), so the newest data row cannot say whether a later capture found nothing. Only <c>collection_log</c> has one row per run.</para>
 ///
-/// <para><b>Why the second-newest run, not the newest.</b> A row is stamped when its run STARTS and the run's
-/// <c>collection_log</c> row when it ENDS (<c>DarlingObservability.LogCollectionAsync</c> stamps the clock at log time), so
-/// comparing a row with the newest run's log time would call every row of the newest run stale. A row belongs to the
-/// newest run exactly when it was written after the run before it ended, so the cut is the second-newest SUCCESS run's log
-/// time. With fewer than two SUCCESS runs in the window there is no earlier run for a row to belong to, and every row is
-/// current. A run whose log write was skipped only makes the rule keep a row, never drop one.</para>
+/// <para>The second-newest run, not the newest: a row is stamped when its run starts and the run's <c>collection_log</c> row when it ends
+/// (<c>DarlingObservability.LogCollectionAsync</c>), so comparing with the newest run's log time would call every row of the newest run
+/// stale. A row belongs to the newest run exactly when it was written after the run before it ended, so the cut is the second-newest
+/// SUCCESS run's log time. With fewer than two SUCCESS runs in the window every row is current. A skipped log write only makes the rule keep
+/// a row, never drop one.</para>
 ///
-/// <para><b>Runs that skipped a database do not count.</b> The per-database autovacuum collector logs SUCCESS when some
-/// databases failed to read and records the loss only in the run's note. A run with that note is not a capture: counting
-/// it would call every table of the skipped database cleared. A database that fails every cycle therefore leaves fewer
-/// than two eligible runs, and every row is current.</para>
+/// <para>Runs that skipped a database do not count: the per-database autovacuum collector logs SUCCESS when some databases failed to read
+/// and records the loss only in the run's note. Counting such a run would call every table of the skipped database cleared, so a database
+/// that fails every cycle leaves fewer than two eligible runs and every row is current.</para>
 ///
-/// <para>The window end is the caller's <c>$3</c>, so an as-of read judges "current" at that instant, not at the clock.
-/// $1 server_id, $2/$3 window (naive UTC): the same parameters every reader here binds.</para>
+/// <para>The window end is the caller's <c>$3</c>, so an as-of read judges "current" at that instant. $1 server_id, $2/$3 window (naive
+/// UTC): the parameters every reader here binds.</para>
 /// </summary>
 public static class PgCurrentCapture
 {

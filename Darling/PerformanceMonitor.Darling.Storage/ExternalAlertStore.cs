@@ -60,11 +60,10 @@ public enum ExternalAlertOutcome
 }
 
 /// <summary>
-/// A state write waited longer than <see cref="ExternalAlertStore.StateWriteLockTimeoutMilliseconds"/> for a lock another
-/// session holds (#5654). That write was not made. For a fire nothing was sent either, because its state comes before the
-/// send. For a clear the PagerDuty resolve may already have posted, because the resolve comes before the clear's state
-/// write. The drain gives the row back to the queue for a later attempt rather than closing it; a repeated clear resolves
-/// again and clears the state again, and both steps can be repeated safely.
+/// A state write waited longer than <see cref="ExternalAlertStore.StateWriteLockTimeoutMilliseconds"/> for a lock another session
+/// holds (#5654). The write was not made. For a fire nothing was sent, because its state comes before the send. For a clear the
+/// PagerDuty resolve may already have posted, because the resolve comes before the state write. The drain returns the row to the
+/// queue for a later attempt, and both steps are safe to repeat.
 /// </summary>
 public sealed class ExternalAlertStateLockTimeoutException : Exception
 {
@@ -74,44 +73,39 @@ public sealed class ExternalAlertStateLockTimeoutException : Exception
 }
 
 /// <summary>
-/// What a fire recorded: whether the subject was already firing and at what severity, and the identity the episode is sent
-/// under. A fire that finds the subject firing keeps the identity the episode began with; a fire on a cleared or new subject
-/// takes the one it brought.
+/// What a fire recorded: whether the subject was already firing and at what severity, and the identity the episode is sent under.
+/// A fire on a firing subject keeps the identity the episode began with. A fire on a cleared or new subject takes its own.
 /// </summary>
 public sealed record ExternalAlertFireResult(
     bool WasFiring, string? PreviousSeverity, int ServerId, string ServerKey, string ServerName);
 
 /// <summary>
-/// The remembered firing state of one <c>(source, key, submitted server name)</c> subject, with the identity its fire was
-/// sent under: the server id (0 for a name that was not registered), the server key and the display name. A clear closes
-/// the incident under these, whatever the server registry says by then.
+/// The remembered firing state of one <c>(source, key, submitted server name)</c> subject, with the identity its fire was sent under:
+/// the server id (0 for an unregistered name), the server key and the display name. A clear closes the incident under these,
+/// whatever the registry says by then.
 /// </summary>
 public sealed record ExternalAlertFiringState(
     bool Firing, string? FiredSeverity, DateTime? LastFiredAtUtc, int ServerId, string ServerKey, string ServerName,
     string? FiredSeverities = null);
 
 /// <summary>
-/// The service's side of the external alert queue (#5654): claims what a source submitted through
-/// <c>config.submit_external_alert</c>, records what became of each row, expires what nobody took in time, reaps what a
-/// dead run left claimed, and remembers which keys are firing so a clear pairs with its fire.
+/// The service's side of the external alert queue (#5654): claims what a source submitted through <c>config.submit_external_alert</c>,
+/// records what became of each row, expires what nobody took in time, reaps what a dead run left claimed, and remembers which keys
+/// are firing so a clear pairs with its fire.
 ///
-/// <para><b>Delivery is at least once.</b> A row moves <c>pending</c> to <c>claimed</c> to one terminal status, and goes back
-/// to <c>pending</c> through two calls only: <see cref="ReleaseForRetryAsync"/>, which the drain calls for a state write that
-/// timed out on a lock (nothing was sent), a fire that every channel failed to send, and a PagerDuty resolve that failed
-/// (a repeat leaves the incident as it is), and <see cref="ReleaseUnattemptedAsync"/>, for rows a stopping pass never
-/// attempted. A send that timed out after its request left can therefore post twice: PagerDuty drops a repeat trigger that
-/// carries the same dedup key, but Slack, Teams, a generic webhook and email can show a duplicate. A run that dies between a
-/// send and the mark leaves a claimed row; the reap, which every pass runs, marks it <c>delivered</c> or <c>interrupted</c>
-/// once its claim is old enough, and it is not claimed again.</para>
+/// <para>Delivery is at least once. A row moves <c>pending</c> to <c>claimed</c> to one terminal status, and returns to
+/// <c>pending</c> only through <see cref="ReleaseForRetryAsync"/> (a state write that timed out on a lock, a fire every channel failed
+/// to send, a failed PagerDuty resolve) and <see cref="ReleaseUnattemptedAsync"/> (rows a stopping pass never attempted). A send that
+/// timed out after its request left can post twice: PagerDuty drops a repeat trigger with the same dedup key, but Slack, Teams, a
+/// webhook and email can show a duplicate. A run that dies between a send and the mark leaves a claimed row, which the reap (every
+/// pass) marks <c>delivered</c> or <c>interrupted</c> once old enough, and it is not claimed again.</para>
 ///
-/// <para><b>Order.</b> A claim takes at most one row per <c>(source, key)</c>, and only when no earlier row of that key is
-/// still pending or claimed, so a fire and the clear that follows it reach the drain in order. The claim runs under a
-/// transaction-scoped advisory lock, so two services that share the store cannot both pass that check for the same key
-/// in the same instant. The picked rows are also locked <c>FOR UPDATE SKIP LOCKED</c>, so a claimer never waits on a row
-/// another claimer holds.</para>
+/// <para>A claim takes at most one row per <c>(source, key)</c>, and only when no earlier row of that key is pending or claimed, so a
+/// fire and its clear reach the drain in order. It runs under a transaction-scoped advisory lock so two services sharing the store
+/// cannot both pass that check, and locks the picked rows <c>FOR UPDATE SKIP LOCKED</c> so a claimer never waits on another.</para>
 ///
-/// <para>Every command is parameterized, carries the store's command deadline, and takes a cancellation token. The tables
-/// are schema-qualified, so the caller's <c>search_path</c> decides nothing.</para>
+/// <para>Every command is parameterized, carries the store's command deadline and a cancellation token, and uses schema-qualified
+/// tables.</para>
 /// </summary>
 public sealed class ExternalAlertStore
 {
@@ -202,9 +196,9 @@ WHERE status = 'pending'
   AND expires_at <= now()";
 
     /// <summary>
-    /// Marks every row a dead run left claimed interrupted, and never sends it. $1 the instant a claim must predate (UTC now
-    /// minus the age, bound as <c>timestamptz</c> by <c>UtcAgo</c>, #5654: the store clock-discipline census
-    /// takes no bare clock beside a <c>claimed_at</c> name), so a live service's fresh claim is left alone.
+    /// Marks every row a dead run left claimed interrupted, and never sends it. $1 the instant a claim must predate (UTC now minus the
+    /// age, bound as <c>timestamptz</c> by <c>UtcAgo</c>, #5654: the store clock-discipline census takes no bare clock beside a
+    /// <c>claimed_at</c> name), so a live service's fresh claim is left alone.
     /// </summary>
     public const string ReapSql = @"
 UPDATE config.external_alert_pending
@@ -225,14 +219,12 @@ WHERE status = 'claimed'
   AND claimed_at < $1";
 
     /// <summary>
-    /// The reap with the delivered-if-logged refinement (#5654). $1 the instant a claim must predate, as <see cref="ReapSql"/>;
-    /// $2 the candidate pending ids and $3 their history <c>LIKE</c> patterns, one per id and built by the caller from
-    /// <c>AlertContextSerializer.BuildPendingIdLikePattern</c> (the one definition of what a drain history row carries).
-    /// A claimed row that old becomes <c>delivered</c> when a history row written after the claim matches its pattern and is
-    /// not a send that failed on every channel (the drain writes that row after the send, so its existence is the proof the
-    /// send happened), else <c>interrupted</c>. Either way it is never claimed again and never sent again. The status and
-    /// age guards are repeated on the update, so a row that was released or restamped since the candidates were read is
-    /// left alone. The history scan is bounded below by the claim time, so it reads only rows written since.
+    /// The reap with the delivered-if-logged refinement (#5654). $1 the instant a claim must predate, as <see cref="ReapSql"/>; $2 the
+    /// candidate pending ids and $3 their history <c>LIKE</c> patterns, built by <c>AlertContextSerializer.BuildPendingIdLikePattern</c>.
+    /// A claimed row that old becomes <c>delivered</c> when a history row written after the claim matches its pattern and is not a send
+    /// that failed on every channel (the drain writes that row after the send), else <c>interrupted</c>. Either way it is never claimed
+    /// or sent again. The status and age guards are repeated on the update so a row released or restamped since is left alone. The
+    /// history scan is bounded below by the claim time.
     /// </summary>
     public const string ReapWithHistorySql = @"
 WITH cand AS (
@@ -305,14 +297,12 @@ FROM config.external_alert_state
 WHERE source_id = $1 AND alert_key = $2 AND server_label = $3";
 
     /// <summary>
-    /// Records a fire and returns what the subject was before it (#5654). $1 source_id, $2 alert_key, $3 server_label,
-    /// $4 server_id, $5 server_key, $6 server_name. The returned row is the state read before the write, so a repeat fire
-    /// reports <c>true</c>. The identity the fire is sent under is kept with the state, and a repeat fire of a subject that is
-    /// still firing keeps the identity the episode began with (the columns it returns are the kept ones), so a server
-    /// registered or renamed mid-episode re-triggers the same incident.
-    /// <para><c>fired_severity</c> is the severity the operator was last TOLD about, as a built-in alert's delivered band is: a
-    /// fire that opens the subject leaves it null until <see cref="ConfirmFireSql"/> records a send that went out, and a
-    /// repeat fire keeps what was confirmed. A firing subject whose severity is still null is an incident that opened and
+    /// Records a fire and returns what the subject was before it (#5654). $1 source_id, $2 alert_key, $3 server_label, $4 server_id,
+    /// $5 server_key, $6 server_name. The returned row is the state read before the write, so a repeat fire reports <c>true</c>. A
+    /// repeat fire of a still-firing subject keeps the identity the episode began with, so a server registered or renamed
+    /// mid-episode re-triggers the same incident.
+    /// <para><c>fired_severity</c> is the severity the operator was last told about: a fire that opens the subject leaves it null until
+    /// <see cref="ConfirmFireSql"/> records a send that went out. A firing subject with null severity is an incident that opened and
     /// has not been delivered.</para>
     /// </summary>
     public const string RecordFireSql = @"
@@ -339,10 +329,10 @@ SELECT COALESCE((SELECT firing FROM prev), false), (SELECT fired_severity FROM p
 FROM up";
 
     /// <summary>
-    /// Records that a fire's send went out (#5654), so the severity is the one the operator was told. $1 source_id,
-    /// $2 alert_key, $3 server_label, $4 severity. Touches only a subject that is firing.
-    /// <para><c>fired_severities</c> (#6928) is every severity sent during the open episode, comma separated, each once, so the
-    /// clear can close what a Warning-only route opened after the alert climbed to Critical. <c>fired_severity</c> stays the newest.</para>
+    /// Records that a fire's send went out (#5654), so the severity is the one the operator was told. $1 source_id, $2 alert_key,
+    /// $3 server_label, $4 severity. Touches only a firing subject.
+    /// <para><c>fired_severities</c> (#6928) is every severity sent during the open episode, comma separated, each once, so the clear
+    /// can close what a Warning-only route opened after the alert climbed to Critical. <c>fired_severity</c> stays the newest.</para>
     /// </summary>
     public const string ConfirmFireSql = @"
 UPDATE config.external_alert_state
@@ -355,9 +345,8 @@ WHERE source_id = $1 AND alert_key = $2 AND server_label = $3
   AND firing";
 
     /// <summary>
-    /// Ends an incident whose opening fire gave up without a send going out (#5654), the way a built-in alert leaves a fire
-    /// no channel took undelivered. $1 source_id, $2 alert_key, $3 server_label. Touches only a firing subject whose
-    /// severity was never confirmed, so a repeat fire that gives up leaves the incident an earlier fire opened firing.
+    /// Ends an incident whose opening fire gave up without a send (#5654). $1 source_id, $2 alert_key, $3 server_label. Touches only a
+    /// firing subject whose severity was never confirmed, so a repeat fire that gives up leaves an earlier fire's incident firing.
     /// Returns a row when it ended one.
     /// </summary>
     public const string AbandonFireSql = @"
@@ -369,9 +358,8 @@ WHERE source_id = $1 AND alert_key = $2 AND server_label = $3
 RETURNING 1";
 
     /// <summary>
-    /// Records a clear. $1 source_id, $2 alert_key, $3 server_label. Returns the severity the subject fired at when it was
-    /// firing (empty when its fire was never confirmed sent), and no row when it was not, so a clear for a key that never
-    /// fired is told apart from a real one.
+    /// Records a clear. $1 source_id, $2 alert_key, $3 server_label. Returns the severity the subject fired at when firing (empty when
+    /// its fire was never confirmed sent), and no row when it was not, so a clear for a key that never fired is told apart.
     /// </summary>
     public const string RecordClearSql = @"
 UPDATE config.external_alert_state
@@ -381,11 +369,10 @@ WHERE source_id = $1 AND alert_key = $2 AND server_label = $3
 RETURNING COALESCE(fired_severity, '')";
 
     /// <summary>
-    /// The rows the drain gave up on inside a window (#5654), by source and terminal status: <c>expired</c> (past its deadline
-    /// still pending), <c>interrupted</c> (a stopped run left it claimed) and <c>failed</c> (every send failed, no retry
-    /// left). $1 the start of the window, UTC now minus the window, bound as <c>timestamptz</c> and compared with <c>completed_at</c>. Read by the self-monitor alert
-    /// "External Alerts Undelivered"; <c>delivered</c>, <c>muted</c>, <c>no_channel</c> and <c>ignored</c> are outcomes a
-    /// source or an operator chose, so they are not counted.
+    /// The rows the drain gave up on inside a window (#5654), by source and terminal status: <c>expired</c> (past its deadline still
+    /// pending), <c>interrupted</c> (a stopped run left it claimed) and <c>failed</c> (every send failed, no retry left). $1 the start
+    /// of the window, bound as <c>timestamptz</c> and compared with <c>completed_at</c>. Read by the self-monitor alert "External
+    /// Alerts Undelivered". <c>delivered</c>, <c>muted</c>, <c>no_channel</c> and <c>ignored</c> are chosen outcomes, not counted.
     /// </summary>
     public const string CountUndeliveredSql = @"
 SELECT s.source_name, p.status, count(*)::int
@@ -399,11 +386,10 @@ ORDER BY s.source_name, p.status";
     private const int MaxReasonLength = 500;
 
     /// <summary>
-    /// UTC now minus <paramref name="age"/>, <c>Kind=Utc</c> so Npgsql binds it as <c>timestamptz</c> (#5654). The queue's
-    /// time columns are <c>timestamptz</c>, so a Utc bound is the right frame; the store clock-discipline census takes the
-    /// bound from the service clock rather than a bare <c>now()</c> next to a column name that other tables hold as
-    /// naive UTC. The DB stamps <c>claimed_at</c> and <c>completed_at</c> itself, so the two clocks differ by their skew,
-    /// seconds against windows of a minute or more.
+    /// UTC now minus <paramref name="age"/>, <c>Kind=Utc</c> so Npgsql binds it as <c>timestamptz</c> (#5654). The queue's time columns
+    /// are <c>timestamptz</c>, and the store clock-discipline census takes the bound from the service clock rather than a bare
+    /// <c>now()</c> next to a column name other tables hold as naive UTC. The DB stamps <c>claimed_at</c> and <c>completed_at</c>
+    /// itself, so the clocks differ by their skew, seconds against windows of a minute or more.
     /// </summary>
     private static DateTime UtcAgo(TimeSpan age) => DateTime.SpecifyKind(DateTime.UtcNow - age, DateTimeKind.Utc);
 
@@ -411,9 +397,8 @@ ORDER BY s.source_name, p.status";
     private readonly int _commandTimeoutSeconds;
 
     /// <summary>
-    /// <paramref name="dataSource"/> must connect as the store owner (the service's owner pool): the queue and the state table
-    /// take writes from the owner and from the submit function only.
-    /// <paramref name="commandTimeoutSeconds"/> is applied to every command.
+    /// <paramref name="dataSource"/> must connect as the store owner (the service's owner pool): the queue and state table take writes
+    /// from the owner and the submit function only. <paramref name="commandTimeoutSeconds"/> applies to every command.
     /// </summary>
     public ExternalAlertStore(NpgsqlDataSource dataSource, int commandTimeoutSeconds)
     {
@@ -496,10 +481,9 @@ ORDER BY s.source_name, p.status";
     }
 
     /// <summary>
-    /// Puts a claimed row back in the queue to be tried again at <paramref name="nextAttemptAtUtc"/>, and counts the attempt.
-    /// Delivery is at least once: a send that timed out after the request left can post twice. PagerDuty drops a repeat trigger
-    /// with the same dedup key, but Slack, Teams, a webhook and email can show a duplicate. Expiry still ends the row if the
-    /// retries run past its deadline.
+    /// Puts a claimed row back in the queue to be tried again at <paramref name="nextAttemptAtUtc"/>, and counts the attempt. Delivery
+    /// is at least once, so a send that timed out after the request left can post twice (see the class remarks). Expiry still ends the
+    /// row if the retries run past its deadline.
     /// </summary>
     public async Task<bool> ReleaseForRetryAsync(
         long pendingId, DateTime nextAttemptAtUtc, string? reason, CancellationToken cancellationToken = default)
@@ -513,9 +497,9 @@ ORDER BY s.source_name, p.status";
     }
 
     /// <summary>
-    /// Sets <c>claimed_at</c> to now for the given rows this instance still holds, and returns the ids that are still claimed
-    /// by it. The drain calls it before each row's send, with that row and the rest of its batch, so a long pass keeps every
-    /// claim younger than the reap age. A row missing from the answer was taken by the reap and must not be sent.
+    /// Sets <c>claimed_at</c> to now for the given rows this instance still holds, and returns the ids still claimed by it. The drain
+    /// calls it before each row's send, with that row and the rest of its batch, so a long pass keeps every claim younger than the reap
+    /// age. A row missing from the answer was taken by the reap and must not be sent.
     /// </summary>
     public async Task<IReadOnlySet<long>> RestampClaimsAsync(
         string serviceInstance, IReadOnlyCollection<long> pendingIds, CancellationToken cancellationToken = default)
@@ -542,9 +526,9 @@ ORDER BY s.source_name, p.status";
     }
 
     /// <summary>
-    /// Gives the claimed rows this instance never attempted back to <c>pending</c>, with no attempt counted and the next
-    /// attempt time untouched. For a pass that stops (the service is stopping, or the store failed) with rows still in its
-    /// batch. Returns how many went back. A row the reap already took, or another instance holds, is left alone.
+    /// Gives the claimed rows this instance never attempted back to <c>pending</c>, with no attempt counted and the next attempt time
+    /// untouched, for a pass that stops (service stopping, store failure) with rows still in its batch. Returns how many went back. A
+    /// row the reap took, or another instance holds, is left alone.
     /// </summary>
     public async Task<int> ReleaseUnattemptedAsync(
         string serviceInstance, IReadOnlyCollection<long> pendingIds, CancellationToken cancellationToken = default)
@@ -607,10 +591,10 @@ ORDER BY s.source_name, p.status";
     }
 
     /// <summary>
-    /// <see cref="ReapAsync"/> with the delivered-if-logged refinement (#5654): a row a dead run left claimed is
-    /// <c>delivered</c> if the alert history holds a row carrying its pending id, else <c>interrupted</c>. Returns how
-    /// many rows went each way. Never sends anything. <paramref name="pendingIdLikePattern"/> builds the history
-    /// <c>LIKE</c> pattern for one pending id; production passes <c>AlertContextSerializer.BuildPendingIdLikePattern</c>.
+    /// <see cref="ReapAsync"/> with the delivered-if-logged refinement (#5654): a row a dead run left claimed is <c>delivered</c> if the
+    /// alert history holds a row carrying its pending id, else <c>interrupted</c>. Returns how many went each way. Never sends.
+    /// <paramref name="pendingIdLikePattern"/> builds the history <c>LIKE</c> pattern for one id (production:
+    /// <c>AlertContextSerializer.BuildPendingIdLikePattern</c>).
     /// </summary>
     public async Task<(int Delivered, int Interrupted)> ReapWithHistoryAsync(
         TimeSpan claimedFor, Func<long, string> pendingIdLikePattern, CancellationToken cancellationToken = default)
@@ -685,13 +669,12 @@ ORDER BY s.source_name, p.status";
     }
 
     /// <summary>
-    /// Records that the subject is firing and returns what it was before: whether it was already firing, and the severity the
-    /// operator was last told about (null when it never fired, or opened and has had no send confirmed). The subject is the
-    /// normalized submitted name <paramref name="serverLabel"/> (empty when none was given); <paramref name="serverId"/>,
-    /// <paramref name="serverKey"/> and <paramref name="serverName"/> are the identity this fire is sent under, kept so the
-    /// clear closes the same incident. Written before the send, so a clear that follows pairs with the fire even when a stopped
-    /// run never marked it; <see cref="ConfirmFireAsync"/> follows a send that went out and <see cref="AbandonFireAsync"/> a
-    /// fire that gave up.
+    /// Records that the subject is firing and returns what it was before: whether it was already firing, and the severity the operator
+    /// was last told about (null when it never fired, or opened with no send confirmed). The subject is the normalized submitted name
+    /// <paramref name="serverLabel"/> (empty when none); <paramref name="serverId"/>, <paramref name="serverKey"/> and
+    /// <paramref name="serverName"/> are the identity this fire is sent under, kept so the clear closes the same incident. Written
+    /// before the send, so a clear pairs with the fire even when a stopped run never marked it. <see cref="ConfirmFireAsync"/> follows
+    /// a send that went out and <see cref="AbandonFireAsync"/> a fire that gave up.
     /// </summary>
     public async Task<ExternalAlertFireResult> RecordFireAsync(
         int sourceId, string alertKey, string serverLabel, int serverId, string serverKey, string serverName,
@@ -771,10 +754,10 @@ ORDER BY s.source_name, p.status";
     }
 
     /// <summary>
-    /// Runs one state write in a transaction that waits at most <see cref="StateWriteLockTimeoutMilliseconds"/> for a lock.
-    /// The state table's foreign key to the source registry takes a share lock on the source's row, and a session that holds
-    /// that row (a submit left open in a transaction) would otherwise stall every write until the command deadline. A wait
-    /// that runs out surfaces as <see cref="ExternalAlertStateLockTimeoutException"/>: that write was not made.
+    /// Runs one state write in a transaction that waits at most <see cref="StateWriteLockTimeoutMilliseconds"/> for a lock. The state
+    /// table's foreign key to the source registry share-locks the source's row, and a session holding that row (a submit left open)
+    /// would otherwise stall every write until the command deadline. A wait that runs out surfaces as
+    /// <see cref="ExternalAlertStateLockTimeoutException"/>: that write was not made.
     /// </summary>
     private async Task<T> InStateWriteAsync<T>(
         Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> write, CancellationToken cancellationToken)

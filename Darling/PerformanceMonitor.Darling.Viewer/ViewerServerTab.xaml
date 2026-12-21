@@ -5685,8 +5685,8 @@
                           AutoGenerateColumns="False" IsReadOnly="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Scope" Binding="{Binding Scope}" Width="70"/>
-                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Table or setting" Binding="{Binding Table}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Advice" Binding="{Binding Summary}" Width="420"/>
                         <!-- The statement is the cell's text, so selecting the row and copying (Ctrl+C) puts it on the clipboard. -->
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="SQL" Binding="{Binding Sql}" Width="*"/>

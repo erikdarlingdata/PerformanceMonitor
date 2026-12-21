@@ -9,16 +9,14 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The persisted object usage chain (V299, #9349): the per-snapshot facts, the per-index contributions and the index presence runs that
-/// <c>get_object_usage</c> reads instead of every index row of every snapshot in its window.
+/// The persisted object usage chain (V299, #9349): the per-snapshot facts, the per-index contributions and the index presence runs that <c>get_object_usage</c> reads
+/// instead of every index row of every snapshot in its window.
 ///
-/// <para><b>Derived, never kept longer than its source.</b> All three tables are computed from <c>collect.index_object_stats</c>. The two
-/// per-snapshot tables are hypertables on <c>collection_time</c> where TimescaleDB is present (<see cref="TimescaleSupport.EnsureObjectUsageHypertablesAsync"/>),
-/// compressed on the same schedule and chunk interval as <c>index_object_stats</c>, and a plain table with the time-sliced DELETE otherwise.
-/// The retention pass purges them at the horizon it resolves for <c>index_object_stats</c> (<c>DarlingRetention.PurgeAsync</c>), so a per-collector
-/// retention override applies to all three at once and a derived row never outlives its raw rows. <see cref="RunsTable"/> is a plain table the same
-/// retention pass purges: a closed run until it is older than both the raw horizon and the oldest raw chunk still stored (<c>drop_chunks</c> keeps a raw chunk until
-/// all of it is past the horizon, and the full fold still reads those rows), and an open run of a pair that has no raw row left. The builder only writes runs.</para>
+/// <para>All three tables are derived from <c>collect.index_object_stats</c> and never outlive it. The two per-snapshot tables are hypertables on <c>collection_time</c> where TimescaleDB is present
+/// (<see cref="TimescaleSupport.EnsureObjectUsageHypertablesAsync"/>), compressed like <c>index_object_stats</c>, and plain tables with the time-sliced DELETE otherwise. The retention pass purges them at the horizon
+/// it resolves for <c>index_object_stats</c> (<c>DarlingRetention.PurgeAsync</c>), so a per-collector override applies to all three. <see cref="RunsTable"/> is a plain table purged by the same pass:
+/// a closed run once it is older than both the raw horizon and the oldest raw chunk still stored (<c>drop_chunks</c> keeps a raw chunk until all of it is past the horizon, and the full fold still reads those rows),
+/// and an open run of a pair with no raw row left. The builder only writes runs.</para>
 /// </summary>
 public static class ObjectUsageChain
 {
@@ -50,11 +48,10 @@ public static class ObjectUsageChain
     public const string CompressionSegmentBy = "server_id, database_name";
 
     /// <summary>
-    /// The three tables as the V299 rung runs them. Idempotent. The rung embeds this text, so editing it after it ships edits a shipped rung: add a
-    /// new rung instead. Plain tables here on every store; the hypertable conversion and the compression settings are applied afterwards by the
-    /// service where TimescaleDB is present, as for <c>collection_log</c>, because a migration runs before the extension is created on a fresh
-    /// store. Both primary keys lead with the identity and end in <c>collection_time</c> or past it, so they are valid on a hypertable. Needs no
-    /// GRANT: the <c>collect</c> schema's blanket SELECT covers a table a migration introduces, and the owner role that runs the service writes it.
+    /// The three tables as the V299 rung runs them. Idempotent. The rung embeds this text: add a new rung, never edit this one.
+    /// Plain tables here: the service applies the hypertable conversion and compression where TimescaleDB is present, as for <c>collection_log</c>,
+    /// because a migration runs before the extension is created on a fresh store. Both primary keys lead with the identity and end in <c>collection_time</c> or past it, so they are valid on a hypertable.
+    /// No GRANT needed: the <c>collect</c> schema's blanket SELECT covers a migration's new table.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS collect.object_usage_snapshots
