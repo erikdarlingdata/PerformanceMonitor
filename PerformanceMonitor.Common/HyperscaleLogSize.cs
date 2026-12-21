@@ -12,17 +12,11 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one spelling of how Database Sizes and File I/O treat the transaction log on Azure SQL Database Hyperscale,
-/// shared by Lite and Darling so both apps say the same thing. <c>FileIoStatsCollector.NoSizeLabel</c> points at
-/// <see cref="Display"/>; this class owns the words.
-///
-/// <para>On Hyperscale, <c>sys.database_files</c> reports the LOG file at about 1 TB (1,046,528 MB) while the data
-/// file reports its real allocation. The log lives in Hyperscale's log service, so that figure is not storage the
-/// database holds or pays for: Microsoft Learn, "What is the Hyperscale service tier?", says Hyperscale bills
-/// <i>allocated data storage</i>, allocated automatically from 10 GB, and the Hyperscale FAQ calls the log
-/// "practically infinite", with only its active portion capped at 1 TB. The collector therefore stores a NULL
-/// <c>total_size_mb</c> for that one row, and every reader shows <see cref="Display"/> where the size would be and
-/// leaves the row out of every allocated total.</para>
+/// How Database Sizes and File I/O treat the transaction log on Azure SQL Database Hyperscale, shared by Lite and Darling.
+/// <c>FileIoStatsCollector.NoSizeLabel</c> points at <see cref="Display"/>.
+/// On Hyperscale, <c>sys.database_files</c> reports the LOG file at about 1 TB, which is not storage the database holds
+/// or pays for (the log lives in the log service and only its active portion is capped). The collector stores a NULL
+/// <c>total_size_mb</c> for that row, and every reader shows <see cref="Display"/> and leaves the row out of allocated totals.
 /// </summary>
 public static class HyperscaleLogSize
 {

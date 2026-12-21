@@ -13,8 +13,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The product's own tool names a brief may carry in <c>next_calls</c> (#5820): the first calls per investigation family
-/// for each engine, and the only tools a brief may name at all. Each product passes its own, since its MCP server
-/// registers its own tools; <see cref="InvestigationBriefComposer"/> reads nothing else product-specific.
+/// for each engine, and the only tools a brief may name. Each product passes its own, since its MCP server registers its own tools.
 /// </summary>
 /// <param name="SqlServerFamilyCalls">The first calls per family on a SQL Server target, keyed by family.</param>
 /// <param name="PostgresFamilyCalls">The first calls per family on a PostgreSQL target, keyed by family; empty where the product has no PostgreSQL target.</param>

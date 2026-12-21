@@ -15,20 +15,9 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Parses a SQL Server deadlock graph XML into a <see cref="DeadlockGraphModel"/> — the waits-for graph
-    /// among processes. Pure and app-agnostic (Common). Robust to:
-    /// <list type="bullet">
-    /// <item>both the bare <c>&lt;deadlock&gt;</c> element the apps store and a full
-    ///   <c>&lt;event name="xml_deadlock_report"&gt;</c> / Azure <c>database_xml_deadlock_report</c> wrapper
-    ///   (anchors on the first <c>deadlock</c> descendant);</item>
-    /// <item>multiple victims (marks them all);</item>
-    /// <item>a resource with several owners/waiters (emits the cross product of waiter -&gt; owner edges);</item>
-    /// <item>parallel deadlocks (<c>exchangeEvent</c>/<c>SyncPoint</c>), including an owner == waiter self-edge;</item>
-    /// <item>missing object names (falls back to a kind + id label);</item>
-    /// <item>malformed XML (returns an empty model rather than throwing).</item>
-    /// </list>
-    /// Reuses the XPath knowledge of the apps' existing per-process parse, but keeps per-resource identity
-    /// and per-edge modes the flat parse discards.
+    /// Parses a SQL Server deadlock graph XML into a <see cref="DeadlockGraphModel"/>, the waits-for graph among processes.
+    /// Accepts the bare <c>&lt;deadlock&gt;</c> element or an event wrapper (anchors on the first <c>deadlock</c> descendant).
+    /// A resource with several owners or waiters emits the cross product of edges. Malformed XML returns an empty model.
     /// </summary>
     public static class DeadlockGraphParser
     {
@@ -217,11 +206,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Sets <see cref="DeadlockProcessNode.ContentiousObject"/> on each process to the resolved label of
-        /// the first lock resource it waits on (its first non-self lock edge). Pure projection of the edges
-        /// SQL Server already resolved — no object lookup. Empty for a process that only owns (no outgoing
-        /// wait), waits solely on a parallelism exchange (which is coordination, not a contended object), or
-        /// whose wait resource carried no object name.
+        /// Sets <see cref="DeadlockProcessNode.ContentiousObject"/> to the label of the first lock resource each process waits on.
+        /// Empty for a process that only owns, waits solely on a parallelism exchange, or whose resource has no object name.
         /// </summary>
         private static void AssignContendedObjects(
             IReadOnlyList<DeadlockProcessNode> processes,
@@ -256,11 +242,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The execution-stack frames that carry a usable <c>sqlhandle</c>, in stack order (#6205), each with its
-        /// <c>stmtstart</c>/<c>stmtend</c> (a missing start reads as 0 and a missing end as -1, to the end of the
-        /// batch), <c>procname</c> and <c>line</c>. A frame with no handle, or a handle whose hex digits are all
-        /// zeros (the sentinel SQL Server writes for dynamic SQL and system contexts, of any length), is skipped but
-        /// still counts in <see cref="DeadlockStackFrame.Position"/>. Every other frame is listed, repeats included.
+        /// The execution-stack frames with a usable <c>sqlhandle</c>, in stack order (#6205). A missing <c>stmtstart</c> reads as 0
+        /// and a missing <c>stmtend</c> as -1. A frame with no handle or an all-zero handle is skipped but still counts in
+        /// <see cref="DeadlockStackFrame.Position"/>.
         /// </summary>
         internal static IReadOnlyList<DeadlockStackFrame> ExtractStackFrames(XElement proc)
         {
@@ -287,10 +271,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The <c>sqlhandle</c> a deadlock graph can put on the <c>&lt;process&gt;</c> element itself (#6205), with that
-        /// element's <c>stmtstart</c>/<c>stmtend</c> (a missing start reads as 0 and a missing end as -1), the same read
-        /// the plan lookups make. <c>null</c> when there is none, when it is all zeros, or when an execution-stack frame
-        /// already lists the same handle with the same offsets (it would be a repeat line).
+        /// The <c>sqlhandle</c> on the <c>&lt;process&gt;</c> element itself (#6205), with its <c>stmtstart</c>/<c>stmtend</c>.
+        /// <c>null</c> when absent, all zeros, or already listed by an execution-stack frame with the same offsets.
         /// </summary>
         internal static DeadlockProcessHandle? ExtractProcessHandle(XElement proc)
         {
@@ -341,9 +323,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Builds a human label for a contended resource: a friendly kind word + the object name when
-        /// present ("PAGE hammerdb_tpcc.dbo.new_order"), else the kind + whatever id the element carries
-        /// (page/hobt/object/application) so a nameless Azure/system resource still reads.
+        /// Human label for a contended resource: a kind word plus the object name, else the kind plus whatever id the element
+        /// carries, so a nameless Azure or system resource still reads.
         /// </summary>
         private static string BuildResourceLabel(XElement lockEl, string kind)
         {
