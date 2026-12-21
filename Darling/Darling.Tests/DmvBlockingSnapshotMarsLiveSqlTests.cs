@@ -207,8 +207,10 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
                 var waiterRequests = await ScalarIntAsync(setup, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = " + waiterSpid + ";", ct);
                 Assert.True(waiterRequests > 1, "the MARS waiter has one sys.dm_exec_requests row, so the test would not cover a waiter with several requests");
 
-                /* The blocked SELECT, in the connection's database, not the open reader's statement or its database. */
-                Assert.Contains("SELECT v FROM " + table, pair[0].BlockedSqlText, StringComparison.Ordinal);
+                /* The blocked SELECT, in the connection's database, not the open reader's statement or its database. Matched by the
+                   table's own name, because SQL Server can parameterize the statement and return its text with bracketed names. */
+                Assert.Contains(table[(table.LastIndexOf('.') + 1)..], pair[0].BlockedSqlText, StringComparison.Ordinal);
+                Assert.Contains("SELECT", pair[0].BlockedSqlText, StringComparison.Ordinal);
                 Assert.DoesNotContain("CROSS JOIN", pair[0].BlockedSqlText, StringComparison.Ordinal);
                 Assert.Equal("master", pair[0].DatabaseName);
             }
