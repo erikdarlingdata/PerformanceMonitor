@@ -17,19 +17,12 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// Turns the three Tier 0 PostgreSQL outage predictors into fired alerts.
-/// <para>Deliberately NOT folded into <see cref="AlertEngine"/>. That class is 1500 lines shared with Lite
-/// and is what SQL Server monitoring alerts through today; adding engine-specific branches inside it would
-/// put the highest-blast-radius file on this branch in the path of every PostgreSQL change. This is a pure
-/// function of (rows, settings) instead — no I/O, no state — so it is exhaustively testable and the host
-/// keeps ownership of delivery and dedup.</para>
-/// <para><b>Thresholds are constants, on purpose, for this first cut</b> — the three outage predictors'
-/// on <see cref="PostgresOutagePredictorThresholds"/> (shared with the analysis scorer, #3542 D9), the
-/// poison-wait ones on <see cref="PoisonWaitEvaluator"/>, aliased here under their original names. Every
-/// one is derived from PostgreSQL's own mechanics rather than picked — see each constant — so there is no obvious knob a user
-/// would set differently, and the product's stated position is to add configuration when it is genuinely
-/// needed rather than speculatively (the same reasoning as having no collection-schedule settings). Making
-/// them configurable means new columns on <c>config_alert_settings</c>, a migration, and Settings-window
-/// work, and that is worth doing once someone wants a different number, not before.</para>
+/// <para>Not folded into <see cref="AlertEngine"/>, which is shared with Lite and carries SQL Server alerting. This is a
+/// pure function of (rows, settings) with no I/O or state, so the host keeps delivery and dedup.</para>
+/// <para>Thresholds are constants: the three outage predictors' on <see cref="PostgresOutagePredictorThresholds"/>
+/// (shared with the analysis scorer, #3542), the poison-wait ones on <see cref="PoisonWaitEvaluator"/>, aliased here.
+/// Each is derived from PostgreSQL's own mechanics (see each constant). Making them configurable needs new columns on
+/// <c>config_alert_settings</c>, a migration and Settings-window work.</para>
 /// </summary>
 public static class PostgresAlertEvaluator
 {
@@ -70,10 +63,9 @@ public static class PostgresAlertEvaluator
     public const int XminMinimumObservations = PostgresOutagePredictorThresholds.XminMinimumObservations;
 
     /// <summary>
-    /// The stable subject a horizon-arm fire carries when no single holder owns the incident (#3537). A
-    /// constant, like the metric names above, because the host's per-subject cooldown and history dedup
-    /// key on it: subjecting each parade member in turn would present every rotation as a brand-new
-    /// incident and page once per member for one continuously-pinned horizon.
+    /// The stable subject a horizon-arm fire carries when no single holder owns the incident (#3537). A constant,
+    /// because the host's per-subject cooldown and history dedup key on it: subjecting each parade member in turn would
+    /// page once per member for one continuously pinned horizon.
     /// </summary>
     public const string XminRotatingHoldersSubject = "rotating holders";
 
@@ -110,9 +102,8 @@ public static class PostgresAlertEvaluator
     public const int PoisonWaitWindowMinutes = PoisonWaitEvaluator.WindowMinutes;
 
     /// <summary>
-    /// Warning at one backend continuously stuck across the whole window (600 seconds of wait per 10
-    /// minutes) — shared with SQL Server; both engines' measured margins (~160x here, ~100x there) are on
-    /// <see cref="PoisonWaitEvaluator.WarningAvgWaiters"/>.
+    /// Warning at one backend continuously stuck across the whole window (600 seconds of wait per 10 minutes), shared
+    /// with SQL Server (see <see cref="PoisonWaitEvaluator.WarningAvgWaiters"/>).
     /// </summary>
     public const double PoisonWaitWarningAvgWaiters = PoisonWaitEvaluator.WarningAvgWaiters;
 
@@ -123,54 +114,34 @@ public static class PostgresAlertEvaluator
     public const double PoisonWaitCriticalAvgWaiters = PoisonWaitEvaluator.CriticalAvgWaiters;
 
     /// <summary>
-    /// #3444 (V122): the shipped default for <c>deadlocks.pg_count_threshold</c> — how many distinct
-    /// deadlocks inside the rolling window fire the PostgreSQL Deadlocks alert.
-    ///
-    /// <para><b>1 is the value the alert shipped with as a compile-time constant</b>, restated here as a
-    /// default rather than changed, so a store that upgrades and is never touched fires exactly where it
-    /// did. The knob exists because the number's right value is per-workload; the number itself is not a
-    /// product opinion this change is revising.</para>
-    ///
-    /// <para><b>Its own knob rather than SQL Server's <c>deadlocks.count_threshold</c>.</b> The two
-    /// engines' counts are tuned against different evidence: SQL Server's is captured deadlock GRAPHS, this
-    /// one is distinct deadlocks parsed from the server log, and an operator tuning one should not silently
-    /// move the other (#3444). When V122 shipped this column there was a second reason — a PostgreSQL server
-    /// had no deadlock BAND to agree with, because the fleet card read <c>v_deadlocks</c> and nulled the
-    /// structural zero — and that reason is gone: since #3539 the PostgreSQL card bands its own
-    /// <c>pg_stat_database.deadlocks</c> counter difference through the SAME
-    /// <c>health_bands.deadlock_warn_per_hour</c> tiers. So the #3444 move (raise the fire gate to meet the
-    /// band's Warning bar, so a page and an amber dot describe the same server) is now available on this
-    /// knob too; the knob stays separate so making it is a choice. The <c>enabled</c> switch IS shared,
-    /// matching <see cref="PoisonWaitMetric"/>'s own split: whether the condition is worth alerting on at
-    /// all is one preference, and the volume at which it is worth a page is not.</para>
+    /// #3444 (V122): the shipped default for <c>deadlocks.pg_count_threshold</c>, how many distinct deadlocks inside
+    /// the rolling window fire the PostgreSQL Deadlocks alert.
+    /// <para>1 keeps the compile-time value the alert shipped with, so an untouched store fires where it did.</para>
+    /// <para>Its own knob, not SQL Server's <c>deadlocks.count_threshold</c>: SQL Server counts captured deadlock graphs,
+    /// this counts distinct deadlocks parsed from the server log, and tuning one should not move the other (#3444). The
+    /// PostgreSQL card bands its own <c>pg_stat_database.deadlocks</c> difference through the same
+    /// <c>health_bands.deadlock_warn_per_hour</c> tiers (#3539), so raising the fire gate to meet the band's Warning bar
+    /// is possible on this knob. The <c>enabled</c> switch is shared, as with <see cref="PoisonWaitMetric"/>: whether the
+    /// condition is worth alerting on is one preference, the volume worth a page is not.</para>
     /// </summary>
     public const int DeadlockCountThresholdDefault = 1;
 
     /// <summary>
-    /// #3444 (V122): the shipped default for <c>blocking.pg_count_threshold</c> — how many distinct ROOT
-    /// blockers inside the rolling window fire the PostgreSQL Blocking alert. 1 when
-    /// shipped, for the same reproduce-today's-behaviour reason as <see cref="DeadlockCountThresholdDefault"/>;
-    /// 3 since #7083, with the same 15-second worst-wait floor and one-event wait bar as SQL Server
-    /// (<see cref="BlockingPageRule"/>).
-    ///
-    /// <para><b>The denominators differ, which is the second reason this is not SQL Server's
-    /// <c>blocking.count_threshold</c>.</b> That figure counts engine-recorded blocked-process reports and
-    /// DMV snapshot rows. This one counts distinct root blockers found in a PERIODIC SAMPLE of
-    /// <c>pg_stat_activity</c> — PostgreSQL records nothing unless asked, so the same numeral is a bar
-    /// against two different measurement processes.</para>
+    /// #3444 (V122): the shipped default for <c>blocking.pg_count_threshold</c>, how many distinct root blockers inside
+    /// the rolling window fire the PostgreSQL Blocking alert. The default is 3, with the same 15-second worst-wait floor
+    /// and one-event wait bar as SQL Server (<see cref="BlockingPageRule"/>, #7083).
+    /// <para>Not SQL Server's <c>blocking.count_threshold</c>: that counts engine-recorded blocked-process reports and
+    /// DMV snapshot rows, while this counts distinct root blockers in a periodic sample of <c>pg_stat_activity</c>.
+    /// The same numeral is a bar against two measurement processes.</para>
     /// </summary>
     public const int BlockingCountThresholdDefault = 3;
 
     /// <summary>
-    /// The FLOOR both #3444 count knobs clamp to on read, and the lower write bound
-    /// <c>update_alert_settings</c> enforces — one value so a bound the write path ACCEPTS cannot be a
-    /// value the read path then rewrites.
-    ///
-    /// <para><b>It is what keeps the knob a threshold.</b> At 0 the gate's <c>count &gt;= threshold</c>
-    /// test is true for a count of zero, so a store row hand-edited to 0 would fire "Deadlocks Detected"
-    /// on a server with no deadlocks. 1 is the tightest setting that still describes an occurrence. The
-    /// SQL Server twins take the same write bound and have no read-side floor; that asymmetry is named
-    /// rather than copied — see <c>DarlingAlertSettings</c>.</para>
+    /// The floor both #3444 count knobs clamp to on read, and the lower write bound <c>update_alert_settings</c>
+    /// enforces, one value so a bound the write path accepts is never rewritten by the read path.
+    /// <para>It keeps the knob a threshold: at 0 the gate's <c>count &gt;= threshold</c> is true for a count of zero, so a
+    /// hand-edited 0 would fire "Deadlocks Detected" on a server with no deadlocks. The SQL Server twins take the same
+    /// write bound and have no read-side floor (see <c>DarlingAlertSettings</c>).</para>
     /// </summary>
     public const int CountThresholdFloor = 1;
 
@@ -186,9 +157,10 @@ public static class PostgresAlertEvaluator
     public const string WalArchivingMetric = "PostgreSQL WAL Archiving Failing";
 
     /// <summary>
-    /// #12096: the <c>.ready</c> files in <c>archive_status</c> at or over which the backlog alerts. Each file is one 16 MB WAL segment (the default) the archiver has not
-    /// shipped, so 100 is about 1.6 GB piling up in <c>pg_wal</c>. A healthy archiver keeps this near zero. Like the other PostgreSQL predictors the line is a shipped
-    /// constant and not a knob: the failure count since the last snapshot is the signal that needs no tuning, and the backlog is the backstop for a stuck archiver that stops counting failures.
+    /// #12096: the <c>.ready</c> files in <c>archive_status</c> at or over which the backlog alerts. Each file is one
+    /// 16 MB WAL segment (the default) the archiver has not shipped, so 100 is about 1.6 GB piling up in <c>pg_wal</c>.
+    /// A shipped constant and not a knob: the failure count since the last snapshot needs no tuning, and the backlog
+    /// backstops a stuck archiver that stops counting failures.
     /// </summary>
     public const int ArchiveBacklogReadyFiles = 100;
 
@@ -205,9 +177,10 @@ public static class PostgresAlertEvaluator
     public const double ConnectionCriticalPercent = 90;
 
     /// <summary>
-    /// #12287: consecutive <c>pg_database_stats</c> collections at or over <see cref="ConnectionWarningPercent"/> before connection saturation is an incident. Three, the count the
-    /// other presence-shaped alerts on a one-minute collector use (<see cref="AlertEngine.TempDbSpaceBreachSamples"/>, <see cref="AlertEngine.BlockingWaitBreachSamples"/>): a pool
-    /// reconnect storm that crosses the line for one minute and drops back is the flap #3692 measured. Counted per collection, never per 30 second sweep.
+    /// #12287: consecutive <c>pg_database_stats</c> collections at or over <see cref="ConnectionWarningPercent"/> before
+    /// connection saturation is an incident. Three, as for the other presence-shaped alerts on a one-minute collector
+    /// (<see cref="AlertEngine.TempDbSpaceBreachSamples"/>, <see cref="AlertEngine.BlockingWaitBreachSamples"/>), so a pool
+    /// reconnect storm that crosses the line for one minute is not a flap (#3692). Counted per collection, not per sweep.
     /// </summary>
     public const int ConnectionSaturationBreachSamples = AlertEngine.TempDbSpaceBreachSamples;
 
@@ -271,23 +244,22 @@ public static class PostgresAlertEvaluator
     public const string IdleInTransactionClearedTitle = IdleInTransactionMetric + " Cleared";
 
     /// <summary>
-    /// #12052: the one band that pages, spelled as <c>PgSequenceHeadroom.BandCritical</c> spells it (95 percent used, or under
-    /// 7 days at the recent rate). The warning band is the analysis result and the read, not a page: like the other Tier 0
-    /// predictors the thresholds are the shipped bands and not a knob.
+    /// #12052: the one band that pages, spelled as <c>PgSequenceHeadroom.BandCritical</c> spells it (95 percent used, or
+    /// under 7 days at the recent rate). The warning band is the analysis result and the read, not a page. Shipped bands,
+    /// not a knob.
     /// </summary>
     public const string SequenceCriticalBand = "critical";
 
     /// <summary>
-    /// Deliberately the EXACT SQL Server metric string, not a "PostgreSQL "-prefixed one like the Tier 0
-    /// trio above — the same parity reasoning the #2711 Deadlocks/Blocking alerts documented: a mute rule,
-    /// a history filter, or a dashboard built against "Poison Wait" should not have to know which engine a
-    /// server runs, and the shared PoisonWaitEnabled switch already governs both engines' versions.
+    /// The exact SQL Server metric string, not a "PostgreSQL "-prefixed one, so a mute rule, history filter or dashboard
+    /// built against "Poison Wait" need not know the engine (the #2711 parity reasoning). The shared PoisonWaitEnabled
+    /// switch governs both.
     /// </summary>
     public const string PoisonWaitMetric = "Poison Wait";
 
     /// <summary>
-    /// One evaluated finding, ready for the host to turn into an <see cref="AlertOutcome"/>. Kept separate
-    /// from AlertOutcome so this library stays free of the host's mute/dedup concerns.
+    /// One evaluated finding, ready for the host to turn into an <see cref="AlertOutcome"/>. Separate from AlertOutcome so
+    /// this library stays free of the host's mute/dedup concerns.
     /// </summary>
     /// <param name="MetricName">Mute-rule and history key.</param>
     /// <param name="Severity">Graded per condition.</param>
@@ -382,10 +354,11 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// #12096: a WAL archiver that failed since the last snapshot, or a <c>.ready</c> backlog that holds at the line on two snapshots in a row. Critical when both hold: it is
-    /// failing and WAL is already piling up in <c>pg_wal</c>, which fills the volume and stops the server. Either alone is a Warning, because one failed attempt that the next
-    /// retry clears is not an outage and a backlog with no new failure can be a slow archive target catching up. A backlog over the line on the newest snapshot alone is a write
-    /// burst until the snapshot before it is at the line too, so it neither pages nor makes a failure Critical (failures page on their own, as before).
+    /// #12096: a WAL archiver that failed since the last snapshot, or a <c>.ready</c> backlog at the line on two snapshots
+    /// in a row. Critical when both hold: failing with WAL piling up in <c>pg_wal</c> fills the volume and stops the server.
+    /// Either alone is a Warning, since one failed attempt the next retry clears is not an outage and a backlog with no new
+    /// failure can be a slow archive target catching up. A backlog over the line on the newest snapshot alone is a write
+    /// burst, so it neither pages nor makes a failure Critical (failures page on their own).
     /// </summary>
     public static Finding? EvaluateArchiver(PostgresArchiverAlertInfo? archiver)
     {
@@ -493,10 +466,13 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// #12274: one Warning per standby that is behind on bytes AND age, or is missing from the newest samples. The bars are the facts': on a primary or a CloudWatch replica the
-    /// bytes bar of <c>PG_REPLICATION_LAG</c> (<see cref="ReplicationLagBytes"/>) and the age bar of <c>PG_STANDBY_STALLED</c> (<see cref="ReplicationLagSeconds"/> plus the apply delay);
-    /// on the standby itself the stalled fact's lag rule, bytes above zero and the same age. Age alone is silent on those sources: an idle primary leaves a standby with nothing behind
-    /// and a replay age that only grows. Aurora is the exception (#12303): its lag is storage apply and is judged on age alone, at <see cref="AuroraReplicaLagSeconds"/>. The lag fact has no Critical band, so neither does this alert. Empty for a read that did not answer.
+    /// #12274: one Warning per standby that is behind on bytes and age, or missing from the newest samples. On a primary or
+    /// a CloudWatch replica the bars are the bytes bar of <c>PG_REPLICATION_LAG</c> (<see cref="ReplicationLagBytes"/>) and
+    /// the age bar of <c>PG_STANDBY_STALLED</c> (<see cref="ReplicationLagSeconds"/> plus the apply delay). On the standby
+    /// itself it is the stalled fact's lag rule, bytes above zero and the same age. Age alone is silent on those sources:
+    /// an idle primary leaves a standby with nothing behind and a replay age that only grows. Aurora (#12303) judges storage
+    /// apply lag on age alone, at <see cref="AuroraReplicaLagSeconds"/>. The lag fact has no Critical band, so neither does
+    /// this alert. Empty for a read that did not answer.
     /// </summary>
     public static List<Finding> EvaluateReplicationLag(PostgresReplicationLagRead? read)
     {
@@ -577,9 +553,11 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// #12274: one finding per volume under the shared Low Disk bars (<see cref="PostgresStorageBars"/>), after the shared excluded-volumes list is applied. A volume is low when its free percent is under
-    /// the percent bar or its free GB is under the GB bar, the rule of the SQL Server Volume Free Space alert, and Critical when it is at or under the critical percent or critical GB. A volume with no percent
-    /// (an RDS instance with storage autoscaling on, Aurora's instance-local storage) is judged on GB alone. An RDS or Aurora volume uses <see cref="CloudStorageFloorGb"/> for its GB bar.
+    /// #12274: one finding per volume under the shared Low Disk bars (<see cref="PostgresStorageBars"/>), after the shared
+    /// excluded-volumes list. A volume is low when its free percent is under the percent bar or its free GB under the GB
+    /// bar (the SQL Server Volume Free Space rule), and Critical at or under the critical percent or critical GB. A volume
+    /// with no percent (RDS with storage autoscaling, Aurora's instance-local storage) is judged on GB alone. RDS and
+    /// Aurora use <see cref="CloudStorageFloorGb"/> for the GB bar.
     /// </summary>
     public static List<Finding> EvaluateStorage(PostgresStorageRead? read, PostgresStorageBars bars)
     {
@@ -860,15 +838,15 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// Grades one counter against its own setting, then OR-s in the absolute arms. Returns the severity, the
-    /// threshold actually breached, and whether it was one of the absolute ones — so the message can say which.
+    /// Grades one counter against its own setting, then ORs in the absolute arms. Returns the severity, the threshold
+    /// actually breached, and whether it was an absolute one, so the message can say which.
     /// </summary>
     /// <param name="freezingIsKeepingUp">#2689: whether this counter has come down from its own recent peak.
-    /// Gates the RELATIVE Warning arm only - a database sitting above its own setting but resetting every
-    /// cycle is the routine sawtooth, not a risk; the absolute arms stay unconditional, same as Critical's.</param>
-    /// <param name="overLineSustained">#10136: whether this counter has stayed at or over its setting for the
-    /// shared sustained time. Also gates the RELATIVE Warning arm only: the first sample over the line is the
-    /// routine forced vacuum starting, and the Warning waits for autovacuum to have had time to win.</param>
+    /// Gates the relative Warning arm only: a database above its own setting but resetting every cycle is the routine
+    /// sawtooth. The absolute arms stay unconditional, as Critical's do.</param>
+    /// <param name="overLineSustained">#10136: whether this counter has stayed at or over its setting for the shared
+    /// sustained time. Also gates the relative Warning arm only: the first sample over the line is the routine forced
+    /// vacuum starting, and the Warning waits for autovacuum to have had time to win.</param>
     private static (AlertSeverityLevel Severity, long Breached, bool ViaCeiling)? Grade(
         long age, long setting, bool freezingIsKeepingUp, bool overLineSustained)
     {
@@ -1065,16 +1043,13 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The Postgres Poison Wait analogue (#2711), one finding per wait event over the bar, worst-first.
-    /// <para>Kept OUT of <see cref="Evaluate"/> on purpose: the Tier 0 trio are levels with a fire-only
-    /// delivery loop, while this is an accumulation check whose host needs the Detected/Cleared active
-    /// flag and the #2704 unrefreshed-source-row guard — state that belongs to the host, not here. Pure
-    /// function of the rows, same as everything else in this class.</para>
-    /// <para>PER EVENT, not summed across the poison set: BtreePage (a hot index insert point) and
-    /// BufferIo (backends stacked behind in-flight reads) are different incidents with different remedies,
-    /// and the per-subject cooldown the host keys on (#1140) only works if each is its own finding. The
-    /// conservative consequence — two events each just under the bar do not fire — is accepted: an alert
-    /// neither earns is worse than one arriving a window later.</para>
+    /// The PostgreSQL Poison Wait analogue (#2711), one finding per wait event over the bar, worst first.
+    /// <para>Outside <see cref="Evaluate"/>: the Tier 0 trio are levels with a fire-only delivery loop, while this is an
+    /// accumulation check whose host needs the Detected/Cleared active flag and the #2704 unrefreshed-source-row guard,
+    /// which is host state. Pure function of the rows.</para>
+    /// <para>Per event, not summed: BtreePage (a hot index insert point) and BufferIo (backends stacked behind in-flight
+    /// reads) are different incidents with different remedies, and the host's per-subject cooldown (#1140) needs each as
+    /// its own finding. Two events each just under the bar do not fire.</para>
     /// </summary>
     public static List<Finding> EvaluatePoisonWaits(IReadOnlyList<PostgresPoisonWaitAlertInfo>? waits)
     {
@@ -1134,10 +1109,10 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The Warning-level Poison Wait that the two-window hold (#7082) is holding back right now: at or over the
-    /// Warning bar in the current window, under the Critical bar, and the earlier window under the Warning bar. The
-    /// host writes one held (digest) row per episode for it and pages nothing. Null for anything else, so a
-    /// finding <see cref="EvaluatePoisonWait"/> pages is never also held.
+    /// The Warning-level Poison Wait the two-window hold (#7082) is holding back: at or over the Warning bar in the
+    /// current window, under the Critical bar, and the earlier window under the Warning bar. The host writes one held
+    /// (digest) row per episode and pages nothing. Null otherwise, so a finding <see cref="EvaluatePoisonWait"/> pages is
+    /// never also held.
     /// </summary>
     public static Finding? EvaluateHeldPoisonWait(PostgresPoisonWaitAlertInfo wait)
     {
@@ -1179,21 +1154,19 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The subject string a poison row alerts under — Postgres's own <c>type:event</c> display convention,
-    /// in the server's stored casing. One definition, because the host matches read rows back to findings
-    /// by this exact string for the #2704 collection-time guard, and a drifted twin would silently
-    /// disconnect the guard from the findings it protects.
+    /// The subject string a poison row alerts under: PostgreSQL's own <c>type:event</c> convention, in the stored casing.
+    /// One definition, because the host matches read rows back to findings by this exact string for the #2704
+    /// collection-time guard, and a drifted twin would disconnect the guard from its findings.
     /// </summary>
     public static string PoisonWaitSubject(PostgresPoisonWaitAlertInfo wait) =>
         $"{wait.WaitType}:{wait.WaitEvent}";
 
     /// <summary>
-    /// The Poison Wait detail text on PostgreSQL (#7082): the top three wait events by average waiting backends
-    /// over the window, then the top three statements seen waiting on the alerting event, so a reader can judge
-    /// the page without opening a tool. Null when the read behind it failed: the alert still pages on its
-    /// figures, and an empty section would claim a quiet window that was never looked at.
+    /// The Poison Wait detail text on PostgreSQL (#7082): the top three wait events by average waiting backends over the
+    /// window, then the top three statements seen waiting on the alerting event. Null when the read behind it failed: the
+    /// alert still pages on its figures, and an empty section would claim a quiet window nobody looked at.
     /// <para>Statement text arrives at the <c>mcp.dataDetail</c> level already (see
-    /// <see cref="PostgresPoisonWaitStatement"/>). It is cut with <see cref="AlertContextBuilders.TruncateStatement"/>
+    /// <see cref="PostgresPoisonWaitStatement"/>) and is cut with <see cref="AlertContextBuilders.TruncateStatement"/>
     /// like every other statement in an alert text.</para>
     /// </summary>
     public static string? BuildPoisonWaitDetailText(PostgresPoisonWaitDetail? detail, string subject)
@@ -1240,9 +1213,9 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// The two poison events present identically as "everything got slow at once" and have completely
-    /// different fixes, so the alert carries the fix — the same reasoning as <see cref="RemedyFor"/>.
-    /// Matched case-insensitively because wait-event name casing differs between Aurora majors.
+    /// The two poison events both present as "everything got slow at once" with different fixes, so the alert carries
+    /// the fix, as <see cref="RemedyFor"/> does. Matched case-insensitively because wait-event casing differs between
+    /// Aurora majors.
     /// </summary>
     public static string PoisonWaitRemedyFor(string? waitEvent) => waitEvent?.ToLowerInvariant() switch
     {
