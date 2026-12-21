@@ -298,6 +298,11 @@ public sealed class DarlingComposeTests
             PostgresMajorVersion = 17, PostgresVersionNum = 170_005, IsInRecovery = false,
         };
 
+        var selfHostedWriter = new CollectorTargetInfo
+        {
+            Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17, PostgresVersionNum = 170_005, IsInRecovery = false,
+        };
+
         /* #12055: pg_wait_sampling applies on Aurora again (the sampler arm), so every PostgreSQL measure clears the Aurora writer. */
 
         var pg = PostgresMeasures();
@@ -312,8 +317,10 @@ public sealed class DarlingComposeTests
             Assert.False(CollectorCatalog.AppliesTo(collector!, sqlServer),
                 $"pg measure '{measure.Key}' source '{measure.SourceTable}' must not apply to a SQL Server target.");
 
-            Assert.True(CollectorCatalog.AppliesTo(collector!, auroraWriter),
-                $"pg measure '{measure.Key}' source '{measure.SourceTable}' must apply to a modern Aurora writer.");
+            /* #12551: a collector reading an extension no managed service offers applies to a self-hosted writer only. */
+            var writer = ManagedPostgresExtensions.HasNoSourceOnManaged(collector!) ? selfHostedWriter : auroraWriter;
+            Assert.True(CollectorCatalog.AppliesTo(collector!, writer),
+                $"pg measure '{measure.Key}' source '{measure.SourceTable}' must apply to a modern Aurora writer, or a self-hosted one.");
         }
     }
 
