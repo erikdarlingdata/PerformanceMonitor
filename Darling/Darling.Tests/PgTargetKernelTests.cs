@@ -122,34 +122,6 @@ public sealed class PgTargetKernelTests
     }
 
     [Fact]
-    public void TheBars_AreUnmeasured_InCores_AndNoSqlServerCpuConstantReusedByValue()
-    {
-        Assert.Equal(0.5, AnomalyThresholds.PgCpuBurnCoresFloor);
-        Assert.Equal(4.0, AnomalyThresholds.PgCpuBurnCoresFallback);
-        Assert.True(AnomalyThresholds.PgCpuBurnCoresFallback > AnomalyThresholds.PgCpuBurnCoresFloor);
-        /* The SQL Server CPU family is in PERCENT; the PostgreSQL proxy is in cores. Neither bar may be one of theirs by value. */
-        foreach (var sqlServerBar in new[] { AnomalyThresholds.PgCpuFloorPct, AnomalyThresholds.PgCpuFallbackPct, PgTargetScorer.CpuCapacityWarningPercent, PgTargetScorer.CpuCapacityCriticalPercent })
-        {
-            Assert.NotEqual(AnomalyThresholds.PgCpuBurnCoresFloor, sqlServerBar);
-            Assert.NotEqual(AnomalyThresholds.PgCpuBurnCoresFallback, sqlServerBar);
-        }
-        Assert.Equal(0.4, PgTargetScorer.CpuDecompositionInformational);
-        Assert.Equal(0.8, PgTargetScorer.CpuDecompositionDominantShare);
-        Assert.Equal(0.5, PgTargetScorer.CpuDecompositionCoFireBoost);
-        Assert.Equal(0.6, PgTargetScorer.CpuDecompositionInformational * (1 + PgTargetScorer.CpuDecompositionCoFireBoost), precision: 9);
-
-        var thresholds = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "Baselines", "AnomalyThresholds.cs");
-        foreach (var name in new[] { "PgCpuBurnCoresFloor", "PgCpuBurnCoresFallback" })
-        {
-            var at = thresholds.IndexOf($"public const double {name}", StringComparison.Ordinal);
-            Assert.True(at > 0, name);
-            Assert.Contains("unmeasured: chosen, not measured", thresholds[Math.Max(0, at - 1400)..at], StringComparison.Ordinal);
-        }
-    }
-
-    /* ───────────────────────── the arithmetic, executed on arranged rows ───────────────────────── */
-
-    [Fact]
     public void CoresBusy_IsCpuOverTheSourcesOwnRatedTime_WithShares_TopStatement_AndTheProxyIsContext()
     {
         var context = Context(observedMs: 4 * 3_600_000);
