@@ -50,6 +50,12 @@ static int Run(string[] args)
             continue;
         }
 
+        // The guard's own source is reviewed in the PR that changes it, and would otherwise flag itself as added.
+        if (newPath.StartsWith("tools/comment-sweep/", StringComparison.Ordinal))
+        {
+            continue;
+        }
+
         checkedFiles++;
         if (code[0] == 'A' || code[0] == 'D')
         {
