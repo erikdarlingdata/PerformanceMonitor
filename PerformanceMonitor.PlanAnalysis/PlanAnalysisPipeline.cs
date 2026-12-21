@@ -13,15 +13,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// #4546: the one place a parsed plan is analyzed and scored. Every entry point that used to call
-/// <see cref="PlanAnalyzer.Analyze"/> directly calls <see cref="Run"/> instead, so
-/// <see cref="BenefitScorer.Score"/> always runs right after the analyzer — before this, the scorer
-/// existed but nothing ever called it, so <c>PlanWarning.MaxBenefitPercent</c> and
-/// <c>PlanStatement.WaitBenefits</c> were always empty everywhere. Skips a plan with no statements
-/// (nothing for either pass to do), same as PerformanceStudio's <c>PlanAnalysisPipeline</c>. Also
-/// skips a plan that failed to parse (#4551): a refused or exception-terminated parse leaves
-/// <see cref="ParsedPlan.ParseError"/> set, and whatever content parsed before the failure is
-/// partial, so neither pass runs against it.
+/// #4546: the one place a parsed plan is analyzed and scored, so <see cref="BenefitScorer.Score"/> always runs right
+/// after the analyzer. Skips a plan with no statements, as PerformanceStudio's <c>PlanAnalysisPipeline</c> does, and a
+/// plan that failed to parse (#4551): <see cref="ParsedPlan.ParseError"/> is set and whatever parsed before the failure
+/// is partial.
 /// </summary>
 public static class PlanAnalysisPipeline
 {
@@ -29,19 +24,16 @@ public static class PlanAnalysisPipeline
         Run(plan, CancellationToken.None);
 
     /// <summary>
-    /// #4512: the token flows into the analyzer and the scorer, with a check between each stage
-    /// and inside their own per-statement walks, so a caller cancelling mid-run stops the
-    /// pipeline before the next stage rather than finishing analysis and scoring on a plan
-    /// nobody is waiting for.
+    /// #4512: the token flows into the analyzer and the scorer, with a check between stages and inside their
+    /// per-statement walks, so a cancel stops the pipeline before the next stage.
     /// </summary>
     public static ParsedPlan Run(ParsedPlan plan, CancellationToken cancellationToken) =>
         Run(plan, null, null, cancellationToken);
 
     /// <summary>
-    /// #4535: the config/serverMetadata overload, mirroring erikdarlingdata/PerformanceStudio dev
-    /// (85492a1) <c>src/PlanViewer.Core/Services/PlanAnalysisPipeline.cs:52-72</c>. The other
-    /// overloads forward with nulls, which <see cref="PlanAnalyzer.Analyze"/> treats as
-    /// <see cref="AnalyzerConfig.Default"/>.
+    /// #4535: the config/serverMetadata overload, mirroring erikdarlingdata/PerformanceStudio dev (85492a1)
+    /// <c>src/PlanViewer.Core/Services/PlanAnalysisPipeline.cs:52-72</c>. The other overloads forward nulls, which
+    /// <see cref="PlanAnalyzer.Analyze"/> treats as <see cref="AnalyzerConfig.Default"/>.
     /// </summary>
     public static ParsedPlan Run(
         ParsedPlan plan,
@@ -64,10 +56,9 @@ public static class PlanAnalysisPipeline
     }
 
     /// <summary>
-    /// Parses <paramref name="xml"/> on the async path (<see cref="ShowPlanParser.ParseAsync"/>,
-    /// a thin wrapper over the same dedicated-thread parse <see cref="ShowPlanParser.Parse"/>
-    /// uses, with the same up-front <see cref="ShowPlanParser.MaxParseCharacters"/> check), then
-    /// runs the same analyze/score pipeline as <see cref="Run"/>.
+    /// Parses <paramref name="xml"/> on the async path (<see cref="ShowPlanParser.ParseAsync"/>, the same dedicated-thread
+    /// parse and <see cref="ShowPlanParser.MaxParseCharacters"/> check as <see cref="ShowPlanParser.Parse"/>), then runs
+    /// the pipeline of <see cref="Run"/>.
     /// </summary>
     public static async Task<ParsedPlan> RunAsync(string xml, CancellationToken cancellationToken)
     {

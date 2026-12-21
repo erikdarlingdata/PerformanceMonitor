@@ -42,11 +42,10 @@ public enum TagRefusalKind
 public sealed record TagRefusal(TagRefusalKind Kind, string? Code, string Message);
 
 /// <summary>
-/// The tag-tree write rules, pure and shared by every tag kind and every writer (the Darling viewer and MCP tools
-/// through their stores, and Lite's Manage Tags window): name, duplicate, depth, cycle, parent and colour. Each
-/// check returns null when the write may proceed, or the refusal to hand back. The tree is a few dozen rows read
-/// whole, so every walk is in memory and guarded at <see cref="MaxWalkSteps"/> steps, the same bound as the alert
-/// rules' tag-subtree read, so a malformed cycle in the data cannot hang a check.
+/// The tag-tree write rules, pure and shared by every tag kind and writer (the Darling viewer and MCP tools through
+/// their stores, and Lite's Manage Tags window): name, duplicate, depth, cycle, parent and colour. Each check returns
+/// null when the write may proceed, or the refusal. Walks are in memory and bounded at <see cref="MaxWalkSteps"/>
+/// steps, as in the alert rules' tag-subtree read, so a cyclic row set cannot hang a check.
 /// </summary>
 public static class TagTreeRules
 {

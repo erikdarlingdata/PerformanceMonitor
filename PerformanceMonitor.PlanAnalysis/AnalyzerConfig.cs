@@ -12,10 +12,9 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Per-rule analyzer configuration (#4535). Ported from erikdarlingdata/PerformanceStudio dev
-/// (85492a1) <c>src/PlanViewer.Core/Models/AnalyzerConfig.cs:6-35</c>. A null <see cref="Rules"/>
-/// (or a null property inside it) behaves the same as an empty one: no rule is disabled, and no
-/// severity is overridden. This step ports the shape only; nothing in the analyzer reads it yet.
+/// Per-rule analyzer configuration (#4535). Ported from erikdarlingdata/PerformanceStudio dev (85492a1)
+/// <c>src/PlanViewer.Core/Models/AnalyzerConfig.cs:6-35</c>. A null <see cref="Rules"/> or null property inside it
+/// means no rule is disabled and no severity is overridden.
 /// </summary>
 public class AnalyzerConfig
 {

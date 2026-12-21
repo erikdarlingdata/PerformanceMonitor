@@ -13,45 +13,32 @@ using System.Globalization;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// #3313: narrows an alert to the incidents a channel should actually RENDER, given the per-fingerprint
-/// <see cref="IncidentCooldown"/> decision that let the alert post at all.
+/// #3313: narrows an alert to the incidents a channel should render, given the per-fingerprint <see cref="IncidentCooldown"/>
+/// decision that let it post at all.
 /// <para>
-/// <see cref="IncidentCooldown"/> answers "does this alert post", and #1154 makes that answer "yes if ANY
-/// fingerprint is outside its own window" so a genuinely distinct incident is never throttled by an
-/// unrelated prior one. Nothing answered the second question — WHICH incidents the card then contains — so
-/// the channel builders rendered every entry in <see cref="AlertContext.Incidents"/>, including ones still
-/// inside their own window that had been delivered minutes earlier. One new fingerprint dragged every
-/// co-resident stale fingerprint back into the channel with it. Measured on a 42-server store: a card
-/// delivered fingerprint <c>bf7e29b4</c> alone, then 41 minutes later re-delivered it as "Deadlock 2 of 2"
-/// riding on a new fingerprint, with <c>Total Occurrences: 1</c> proving it had not recurred — it was simply
-/// still inside the rolling read window. Raising the cooldown cannot fix that: the repeat is a passenger on
-/// another fingerprint's card, not a second firing of its own.
+/// <see cref="IncidentCooldown"/> posts when any fingerprint is outside its own window (#1154), but the builders rendered every
+/// entry in <see cref="AlertContext.Incidents"/>, so one new fingerprint dragged every co-resident stale fingerprint back into
+/// the card (a deadlock re-delivered minutes later as "2 of 2" with <c>Total Occurrences: 1</c>). Raising the cooldown cannot fix
+/// that: the repeat is a passenger on another fingerprint's card.
 /// </para>
 /// <para>
-/// <b>Delivery filters; persistence does not.</b> This returns a COPY and never mutates its input, so the
-/// <c>config_alert_log</c> row its caller writes afterwards — <c>detail_text</c> and the context JSON the MCP
-/// reader, the triage page, the Viewer's detail pane and <c>AlertMuteContext.PopulateFromDetailText</c> all
-/// read — still carries every incident. The same split #3317 shipped for analysis prose
-/// (<c>EmailAlertService</c>'s <c>deliverProse</c>), for the same reason.
+/// Delivery filters, persistence does not: this returns a copy and never mutates its input, so the <c>config_alert_log</c> row
+/// written afterwards (<c>detail_text</c> and the context JSON the MCP reader, triage page, Viewer detail pane and
+/// <c>AlertMuteContext.PopulateFromDetailText</c> read) still carries every incident. The same split as #3317 for analysis prose
+/// (<c>EmailAlertService</c>'s <c>deliverProse</c>).
 /// </para>
 /// <para>
-/// <b>Per-event mode (#1141) does not RE-DELIVER a stale incident, and this filter does not change it.</b>
-/// <c>PerEventNotification.Split</c> already emits one message per incident, each carrying a single-incident
-/// context, and each goes through its own send — so an in-window fingerprint fails its own
-/// <see cref="IncidentCooldown.Decision.ShouldSend"/> and never posts. Its trailing "+N more" overflow
-/// message is the one per-event payload carrying several fingerprints, and it is filtered here like any
-/// other batch because this sits at the delivery boundary every message crosses.
-/// <para>Scoped to re-delivery deliberately: per-event mode had its own separate defect in what it
-/// ATTACHED (#3330 — every message carried the first graph in the window), fixed where the splitter builds
-/// each message rather than here.</para>
+/// Per-event mode (#1141) is unchanged: <c>PerEventNotification.Split</c> emits one message per incident, each with a
+/// single-incident context and its own send, so an in-window fingerprint fails its own
+/// <see cref="IncidentCooldown.Decision.ShouldSend"/>. Its trailing "+N more" overflow message carries several fingerprints and is
+/// filtered here like any other batch. The per-event attachment defect (#3330) was fixed where the splitter builds each message.
 /// </para>
 /// </summary>
 public static class IncidentDeliveryFilter
 {
     /// <summary>
-    /// Heading of the one-line footer standing in for the omitted incidents. A footer rather than silence:
-    /// an operator reading a one-incident card needs to know the server still has others open, and the
-    /// alternative — restating each of them — is the defect.
+    /// Heading of the one-line footer standing in for the omitted incidents. A footer rather than silence: an operator reading a
+    /// one-incident card needs to know the server still has others open.
     /// </summary>
     public const string OtherIncidentsHeading = "Other Incidents";
 
@@ -63,64 +50,48 @@ public static class IncidentDeliveryFilter
     /// The delivery-scoped view of an alert.
     /// </summary>
     /// <param name="Context">
-    /// What the channel builders should render: the input instance itself when nothing is filtered and no
-    /// #3430 roster is owed (so an unfiltered alert with no roster is byte-identical to pre-#3313), otherwise
-    /// a copy carrying the deliverable incidents, their detail items, every non-incident item, the footer,
-    /// and the roster.
+    /// What the channel builders render: the input instance when nothing is filtered and no #3430 roster is owed, otherwise a copy
+    /// carrying the deliverable incidents, their detail items, every non-incident item, the footer and the roster.
     /// </param>
     /// <param name="Prose">
-    /// The alert's flat prose detail to render, resolved through <see cref="AlertDetailText.ProseForDelivery"/>
-    /// against the UNFILTERED context — see the remarks on <see cref="ForDelivery"/> for why that basis is
-    /// the only correct one.
+    /// The alert's flat prose detail, resolved through <see cref="AlertDetailText.ProseForDelivery"/> against the unfiltered context
+    /// (see <see cref="ForDelivery"/>).
     /// </param>
     /// <param name="SuppressedIncidentCount">
-    /// How many incidents were held back, so a caller can log or count them. Zero whenever
-    /// <see cref="Context"/> is the input instance.
+    /// How many incidents were held back. Zero whenever <see cref="Context"/> is the input instance.
     /// </param>
     /// <param name="CurrentValue">
-    /// #10433: the current-value text a card that holds incidents back should show in place of the full count the
-    /// engine wrote, or null when the caller's own value stands (nothing held back, or the alert's builder named no
-    /// delivery-scoped value). A display override: the alert-history row and the numeric value never read it.
+    /// #10433: the current-value text a card that holds incidents back shows in place of the full count the engine wrote, or null
+    /// when the caller's own value stands. A display override: the alert-history row and the numeric value never read it.
     /// </param>
     public readonly record struct Render(AlertContext? Context, string? Prose, int SuppressedIncidentCount, string? CurrentValue = null);
 
     /// <summary>
-    /// Filters <paramref name="context"/> down to the incidents named by <paramref name="deliverableDedupKeys"/>
-    /// and resolves the prose to deliver alongside them.
+    /// Filters <paramref name="context"/> down to the incidents named by <paramref name="deliverableDedupKeys"/> and resolves the
+    /// prose to deliver alongside them.
     /// <para>
-    /// <paramref name="deliverableDedupKeys"/> is <see cref="IncidentCooldown.Decision.DeliverableDedupKeys"/>:
-    /// the fingerprints that were outside their own window at evaluation time. <c>null</c> means the alert
-    /// carried no fingerprint at all and was evaluated on the metric-level fallback key (CPU, memory,
-    /// poison wait, runnable queue, tempdb, failed job, and the #2109 AG database alerts, whose context is one plain detail
-    /// item and no incidents) — there is nothing to filter, so the input is returned unchanged.
+    /// <paramref name="deliverableDedupKeys"/> is <see cref="IncidentCooldown.Decision.DeliverableDedupKeys"/>. <c>null</c> means the
+    /// alert carried no fingerprint and was evaluated on the metric-level fallback key (CPU, memory, poison wait, runnable queue,
+    /// tempdb, failed job, and the #2109 AG database alerts), so there is nothing to filter and the input is returned unchanged.
     /// </para>
     /// <para>
-    /// <b>The prose is resolved against the unfiltered context, and that is load-bearing.</b> Every engine
-    /// alert's <c>detailText</c> IS <see cref="AlertDetailText.Flatten"/> of its own context, which is how
-    /// <see cref="AlertDetailText.ProseForDelivery"/> recognises it as a restatement and suppresses it.
-    /// Comparing it against the FILTERED copy instead would find them unequal and print the whole flattened
-    /// alert as prose — resurrecting, in prose, exactly the stale incidents just removed from the structure.
+    /// The prose is resolved against the unfiltered context. An engine alert's <c>detailText</c> is
+    /// <see cref="AlertDetailText.Flatten"/> of its own context, which is how <see cref="AlertDetailText.ProseForDelivery"/>
+    /// recognises a restatement. Comparing against the filtered copy would find them unequal and print the whole flattened alert as
+    /// prose, resurrecting the stale incidents just removed.
     /// </para>
     /// <para>
-    /// Five channel builders re-run <see cref="AlertDetailText.ProseForDelivery"/> on whatever prose they are
-    /// handed, against the context they are handed. That is a no-op on a null prose and on any prose that
-    /// differs from that context's own flatten — but rather than leave it argued, the one shape that would
-    /// break it (a prose equal to the FILTERED copy's flatten) takes the unfiltered path below. Failing that
-    /// way costs a repeated incident; failing the other way would discard an operator's only copy of a
-    /// remedy, which is #3296.
+    /// Five channel builders re-run <see cref="AlertDetailText.ProseForDelivery"/> on the prose and context they are handed. That is a
+    /// no-op unless the prose equals the filtered copy's flatten, a shape that takes the unfiltered path below. Failing that way
+    /// costs a repeated incident, failing the other way would discard an operator's only copy of a remedy (#3296).
     /// </para>
     /// </summary>
     /// <param name="aggregateRoster">
-    /// #3430's roster item (<see cref="RepeatDeliveryBudget.Decision.Roster"/>) naming the already-reported
-    /// incidents on OTHER servers this post is carrying for, or null when none is owed. Appended here rather
-    /// than by the caller because this is the one function that produces a delivery-scoped COPY of a context:
-    /// a caller appending to its own instance would put the roster into the <c>config_alert_log</c> row and
-    /// every surface that reads it, breaking the split the remarks above draw — the delivery view carries
-    /// what one message says, persistence carries what happened.
-    /// <para>Appended LAST, after the "Other Incidents" footer, so a card reads incidents, then what this
-    /// server is still holding back, then what other servers are. Appended on every return path that
-    /// produces a context, including the unfiltered ones: nothing about "this alert had no stale co-resident
-    /// incident" says the fleet has no folded ones.</para>
+    /// #3430's roster item (<see cref="RepeatDeliveryBudget.Decision.Roster"/>) naming the already-reported incidents on other servers
+    /// this post carries, or null when none is owed. Appended here because this is the one function that produces a delivery-scoped
+    /// copy: a caller appending to its own instance would put the roster into the <c>config_alert_log</c> row.
+    /// <para>Appended last, after the "Other Incidents" footer, and on every return path that produces a context, including the
+    /// unfiltered ones: an alert with no stale co-resident incident can still have folded ones fleet-wide.</para>
     /// </param>
     public static Render ForDelivery(
         AlertContext? context,
@@ -264,17 +235,14 @@ public static class IncidentDeliveryFilter
     }
 
     /// <summary>
-    /// Returns <paramref name="context"/> with <paramref name="roster"/> appended, as a COPY — or the input
-    /// instance itself when there is no roster, which keeps the no-roster path byte-identical to pre-#3430.
-    /// <para>A null context with a roster becomes a context carrying only the roster. That is the metric-level
-    /// fan-out — one CPU threshold breached on fifteen servers, or a self-alert, neither of which builds a
-    /// context at all — and it is the case where the roster is the only thing naming the other fourteen. The
-    /// five members are enumerated rather than cloned wholesale because <see cref="AlertContext"/> has no copy
-    /// ctor; the filtered copy above enumerates the same five (<see cref="AlertContext.AgReplicaIdentity"/>
-    /// rides along so the PagerDuty key derived from THIS copy stays per replica — WebhookAlertService derives
-    /// it from <c>render.Context</c>, so a fold-carrying render that dropped the identity would re-key a paired
-    /// alert per server and the resolve would miss its incident), so a sixth member arriving would be missing
-    /// from both, which is what <c>Lite.Tests</c>' member-count pin on this type is for.</para>
+    /// Returns <paramref name="context"/> with <paramref name="roster"/> appended, as a copy, or the input instance when there is no
+    /// roster.
+    /// <para>A null context with a roster becomes a context carrying only the roster: the metric-level fan-out (one CPU threshold
+    /// breached on fifteen servers, or a self-alert) builds no context, and there the roster is the only thing naming the others.
+    /// The five members are enumerated because <see cref="AlertContext"/> has no copy ctor, as in the filtered copy above.
+    /// <see cref="AlertContext.AgReplicaIdentity"/> rides along so the PagerDuty key derived from this copy stays per replica
+    /// (WebhookAlertService derives it from <c>render.Context</c>), otherwise a paired alert re-keys per server and the resolve
+    /// misses its incident. <c>Lite.Tests</c>' member-count pin on this type catches a sixth member.</para>
     /// </summary>
     private static AlertContext? WithRoster(AlertContext? context, AlertDetailItem? roster)
     {

@@ -20,21 +20,16 @@ using System.Windows.Threading;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Gives every tab, grid column header, grid row and empty grid cell an accessible name taken from what is on screen
-/// (Lite click-through F17).
-///
-/// <para>A tab whose header is a panel (the server tabs: a name, a badge and a close button) and a grid column whose header
-/// is a panel (the filter button beside the title) have no <c>AutomationProperties.Name</c>, so UI Automation names them by
-/// the type name of the header ("System.Windows.Controls.StackPanel"). A grid row is named by its data item's type name
-/// ("...ViewerJobHistoryRow"). A screen reader or a UI test then cannot say which tab, column or row it is on. A string header is named correctly by WPF already, and a name set by hand always wins.</para>
-///
-/// <para>It is a class handler on the control types, not a style or a template: every theme and every control that
-/// declares its own template gets it, and no header has to be edited one at a time.</para>
-///
-/// <para>Cost: the handlers run on every <c>SizeChanged</c> of every header, tab, row and cell. After an element has been
-/// looked at once, that path is a property read and a return: no allocation and no tree walk. The tree is walked, and text
-/// watchers are added, only when the element is first seen, when its content or text changes, and when a virtualized row or cell is
-/// reused for another item.</para>
+/// Gives every tab, grid column header, grid row and empty grid cell an accessible name taken from what
+/// is on screen (Lite click-through F17).
+/// <para>A tab or column whose header is a panel has no <c>AutomationProperties.Name</c>, so UI Automation
+/// names it by the header's type name ("System.Windows.Controls.StackPanel"), and a grid row by its item's
+/// type name. A string header is named correctly by WPF already, and a name set by hand always wins.</para>
+/// <para>A class handler on the control types, not a style or template, so every theme and every control with
+/// its own template gets it.</para>
+/// <para>The handlers run on every <c>SizeChanged</c>. After an element is first seen, that path is a property
+/// read and a return. The tree is walked and text watchers added only on first sight, on a content or text
+/// change, and when a virtualized row or cell is reused for another item.</para>
 /// </summary>
 public static class AccessibleNames
 {
@@ -128,11 +123,11 @@ public static class AccessibleNames
         "RowWatch", typeof(TextWatch), typeof(AccessibleNames), new PropertyMetadata(null));
 
     /// <summary>
-    /// A grid cell with nothing visible in it (a Retries column on a job that never retried) is named by UI Automation from the
-    /// row's type name: "Item: PerformanceMonitor...ViewerJobHistoryRow, Column Display Index: 7". The cell is named
-    /// "&lt;column&gt;: blank" instead, and the name is dropped again if its text fills in. A text cell and a cell built from a template
-    /// are judged the same way: it is blank when it holds only empty text blocks and plain layout panels. Anything else (a check box,
-    /// a button, an image, a coloured box) counts as content and the cell is left alone, as is a cell with text or a name set by hand.
+    /// A grid cell with nothing visible in it (a Retries column on a job that never retried) is named by UI
+    /// Automation from the row's type name ("Item: ...ViewerJobHistoryRow, Column Display Index: 7"). The cell
+    /// is named "&lt;column&gt;: blank" instead, dropped again if its text fills in. A cell is blank when it holds
+    /// only empty text blocks and plain layout panels. Anything else (check box, button, image, coloured box)
+    /// is content, as is a cell with text or a hand-set name.
     /// </summary>
     internal static void OnCellSized(object sender, RoutedEventArgs e)
     {
@@ -412,9 +407,9 @@ public static class AccessibleNames
     }
 
     /// <summary>
-    /// The text the cell of <paramref name="column"/> in <paramref name="row"/> would show, built from the row's item: a text column's
-    /// own binding (its string format and converter included) on a probe text block, or a template column's cell template built on a presenter of its own.
-    /// Other column types show no text in a cell, so they give none here either.
+    /// The text the cell of <paramref name="column"/> in <paramref name="row"/> would show: a text column's own
+    /// binding (string format and converter included) on a probe text block, or a template column's cell
+    /// template on a presenter of its own. Other column types give none.
     /// </summary>
     internal static string? UnrealizedCellText(DataGridColumn column, DataGridRow row)
     {
@@ -451,9 +446,9 @@ public static class AccessibleNames
     private static string Cap(string part) => part.Length <= MaxPartLength ? part : part.Substring(0, MaxPartLength - 3).TrimEnd() + "...";
 
     /// <summary>
-    /// True when <paramref name="node"/> shows nothing: only empty text blocks inside layout panels and plain borders. Every text
-    /// block met is added to <paramref name="leaves"/> (empty or not) so the caller can watch them. Anything else, including a
-    /// panel or border that draws a colour, is content, but the text inside it is still collected.
+    /// True when <paramref name="node"/> shows nothing: only empty text blocks inside layout panels and plain
+    /// borders. Every text block met goes into <paramref name="leaves"/> so the caller can watch it. Anything
+    /// else, including a panel or border that draws a colour, is content, but its text is still collected.
     /// </summary>
     private static bool IsBlank(DependencyObject node, List<TextBlock> leaves)
     {
@@ -593,9 +588,8 @@ public static class AccessibleNames
     }
 
     /// <summary>
-    /// Names <paramref name="element"/> from <paramref name="header"/> unless a hand-set name is there or the header is plain text.
-    /// A name this class set before is replaced when the header text has changed since (an edited server tab, a bound column
-    /// title), and a changed text is picked up from then on without another call.
+    /// Names <paramref name="element"/> from <paramref name="header"/> unless a hand-set name exists or the
+    /// header is plain text. A name set here is replaced when the header text changes, with no further call.
     /// </summary>
     public static void Name(DependencyObject element, object? header)
     {

@@ -15,11 +15,11 @@ using ScottPlot.Plottables;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #7386: where the X axis of a time chart starts. Charts pin the axis to the picked range, so a server with three hours of
-    /// history under "Past day" drew a day with its lines in the right eighth. The axis starts at the LATER of the picked start and
-    /// the server's data start, the first time the server was collected at all. The data start is a server-level fact, never the
-    /// first point of a series: a wait that first appeared an hour ago on a server collected all day still shows the quiet day
-    /// before it, and charts stacked on one page keep one ruler because they all get the same start.
+    /// Where the X axis of a time chart starts (#7386). Charts pin the axis to the picked range, so a server with
+    /// three hours of history under "Past day" drew its lines in the right eighth. The axis starts at the LATER of
+    /// the picked start and the server's data start (the first time it was collected at all). The data start is
+    /// never a series' first point: a wait that first appeared an hour ago still shows the quiet day before it,
+    /// and stacked charts keep one ruler because they get the same start.
     /// </summary>
     public static class ChartAxisStart
     {
@@ -32,10 +32,9 @@ namespace PerformanceMonitor.Ui
         private const int RunInDivisor = 50;
 
         /// <summary>
-        /// The X axis start for a chart over [<paramref name="pickedStart"/>, <paramref name="pickedEnd"/>]. The picked start when
-        /// <paramref name="dataStart"/> is null (no claim), at or before the picked start, at or after the picked end (a window the
-        /// server was not collected in at all stays as picked), or when the axis it would give is shorter than
-        /// <see cref="MinimumSpan"/>. Otherwise the data start less its run-in, never earlier than the picked start.
+        /// The X axis start for [<paramref name="pickedStart"/>, <paramref name="pickedEnd"/>]. The picked start when
+        /// <paramref name="dataStart"/> is null, at or before it, or at or after the picked end, or when the axis would
+        /// be shorter than <see cref="MinimumSpan"/>. Otherwise the data start less its run-in, never before the picked start.
         /// </summary>
         public static DateTime XStart(DateTime pickedStart, DateTime pickedEnd, DateTime? dataStart)
         {
@@ -69,14 +68,12 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The earliest X a chart actually drew, as an instant, or null when it drew nothing with a usable time. Read from the
-        /// plot's own plottables, so a series from a relation that reaches back further than the server's data start (an hourly tier,
-        /// a collector with its own longer retention) is seen no matter which reader fed it.
-        ///
-        /// <para>Only real data counts. A hidden plottable, a line or span (the Overview lanes' hidden crosshair line sits at X = 0
-        /// and their baseline band reads as X limits), a text label, and a synthetic baseline (<see cref="Baseline"/>,
-        /// <see cref="PaddedFrom"/>) each report an X that is not a collected point, and would otherwise stand in for "the earliest
-        /// point" and cancel the trim.</para>
+        /// The earliest X a chart actually drew, as an instant, or null when it drew nothing with a usable time. Read
+        /// from the plot's plottables, so a series from a relation reaching back past the server's data start (an
+        /// hourly tier, a collector with longer retention) is seen whichever reader fed it.
+        /// <para>Only real data counts. A hidden plottable, a line or span (the Overview lanes' hidden crosshair sits at
+        /// X = 0 and their baseline band reads as X limits), a text label and a synthetic baseline (<see cref="Baseline"/>,
+        /// <see cref="PaddedFrom"/>) report an X that is not a collected point and would cancel the trim.</para>
         /// </summary>
         public static DateTime? EarliestPlotted(Plot plot)
         {

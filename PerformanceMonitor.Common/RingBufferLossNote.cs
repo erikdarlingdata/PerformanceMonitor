@@ -13,9 +13,9 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #8146: the counts a ring-buffer collector leaves on its run when the buffer evicted events before the read or the
-/// session dropped them, and the reader that turns them back into a sentence. The labels live here so the writer and
-/// every reader move together (same reason as <see cref="RingBufferTruncationNote"/>).
+/// #8146: the counts a ring-buffer collector leaves on its run when the buffer evicted events before the read or
+/// the session dropped them, and the reader that turns them back into a sentence. The labels live here so the
+/// writer and every reader move together (see <see cref="RingBufferTruncationNote"/>).
 /// </summary>
 public static class RingBufferLossNote
 {
@@ -212,8 +212,8 @@ public static class RingBufferLossNote
         }
 
         /// <summary>
-        /// The payload of <c>ring_buffer_loss</c>. A window whose lossy runs were all restarts has nothing countable, so both counts are
-        /// null there, never 0: an unknowable value is not a zero (REVIEW-TRAPS:20/36). <paramref name="databaseFiltered"/> adds the note
+        /// The payload of <c>ring_buffer_loss</c>. A window whose lossy runs were all restarts has nothing countable, so
+        /// both counts are null there, never 0 (REVIEW-TRAPS:20/36). <paramref name="databaseFiltered"/> adds the note
         /// that a database filter does not narrow the loss.
         /// </summary>
         public IReadOnlyDictionary<string, object?> ToPayload(bool databaseFiltered = false)
@@ -242,9 +242,8 @@ public static class RingBufferLossNote
         private static string Iso(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
 
         /// <summary>
-        /// The <c>note</c> of the payload: the window's totals, then the newest lossy run's own sentence (<see cref="Describe"/>), which is
-        /// where the advice and the setting to raise come from. The raw labels stay out of it. The totals come from the summed fields, so a
-        /// window combined from two collectors reads the same way as one.
+        /// The <c>note</c> of the payload: the window's totals, then the newest lossy run's own sentence
+        /// (<see cref="Describe"/>), which carries the advice and the setting to raise.
         /// </summary>
         private string Sentence()
         {

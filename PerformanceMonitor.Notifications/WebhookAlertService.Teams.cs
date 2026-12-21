@@ -25,12 +25,10 @@ namespace PerformanceMonitor.Notifications;
 
 public partial class WebhookAlertService
 {
-    /// <summary>Posts to Teams. Returns null when the post succeeded, or the error text when it did not —
-    /// a bool loses the reason, and the reason is what the alert log's <c>send_error</c> carries on a
-    /// <see cref="AlertDelivery.ChannelFailed"/> row. <paramref name="webhookUrl"/> is the ROUTED destination
-    /// (#3598) — the parent's URL when no route touched this firing — while the proxy stays the parent's:
-    /// a route says where a family lands, not how the channel type is reached. The outcome is counted against every
-    /// health entry that names the destination (<see cref="EntriesNaming"/>).</summary>
+    /// <summary>Posts to Teams. Returns null on success, or the error text (what <c>send_error</c> carries on a
+    /// <see cref="AlertDelivery.ChannelFailed"/> row). <paramref name="webhookUrl"/> is the routed destination (#3598),
+    /// while the proxy stays the parent's. The outcome is counted against every health entry that names the
+    /// destination (<see cref="EntriesNaming"/>).</summary>
     private async Task<string?> TrySendTeamsAlertAsync(
         IAlertSettings settings,
         string webhookUrl,
@@ -79,19 +77,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// #2710: the Datadog-parity <c>resource_name</c> tag — the first incident's involved objects,
-    /// joined. Mirrors the SAME "first incident is the correlation anchor" precedent
-    /// <see cref="DerivePagerDutyDedupKey"/> already uses for an alert carrying more than one
-    /// fingerprint: whichever incident PagerDuty's dedup_key names is also the one a human reading
-    /// the tag should look at first. Null when the alert carries no fingerprintable incident (alert
-    /// type not wired to #1140's <see cref="AlertContext.Incidents"/>, or the objects were
-    /// unresolved) — a top-level tag naming nothing would read worse than the tag being absent.
-    /// <see cref="AlertFingerprint.ForObjects"/>'s callers filter out blank objects before they ever
-    /// reach here, but a caller of the sibling <see cref="AlertFingerprint.ForKey"/> overload can pass
-    /// an unfiltered blank display object (review catch: <c>AlertContextBuilders.VolumeFreeSpaceIncidents</c>
-    /// / <c>AnomalousJobIncidents</c> pass the raw mount point / job name) — so the join is checked
-    /// for blank the same way <see cref="AlertFingerprint.ForKey"/> already checks <c>Database</c>,
-    /// rather than trusting every caller to have pre-filtered.
+    /// #2710: the Datadog-parity <c>resource_name</c> tag, the first incident's involved objects joined, matching
+    /// <see cref="DerivePagerDutyDedupKey"/>'s first-incident anchor. Null when the alert carries no
+    /// fingerprintable incident. The join is checked for blank because <see cref="AlertFingerprint.ForKey"/>
+    /// callers can pass an unfiltered blank display object.
     /// </summary>
     private static string? DeriveResourceName(AlertContext? context)
     {
@@ -107,21 +96,17 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// #2710: the Datadog-parity <c>env</c>-adjacent database scope — the first incident's
-    /// <see cref="AlertIncident.Database"/>, the SAME incident <see cref="DeriveResourceName"/>
-    /// reads (kept as its own tag rather than folded into resource_name: per #2361's doc comment on
-    /// <see cref="AlertIncident.Database"/>, it is WHERE the resource lives, not what it is). Null on
-    /// every alert type <see cref="AlertIncident.Database"/> already documents as unscoped (a volume
-    /// or a job is not database-scoped) or with no incident at all.
+    /// #2710: the Datadog-parity database scope, the first incident's <see cref="AlertIncident.Database"/> (the same
+    /// incident <see cref="DeriveResourceName"/> reads), kept as its own tag per #2361. Null for unscoped alert
+    /// types or no incident.
     /// </summary>
     private static string? DeriveResourceDatabase(AlertContext? context) =>
         context?.Incidents is { Count: > 0 } incidents ? incidents[0].Database : null;
 
     /// <summary>
     /// Slack mrkdwn treats <c>&lt;!channel&gt;</c>, <c>&lt;@U123&gt;</c> and <c>&lt;https://...|label&gt;</c> as live
-    /// mentions and masked links, so alert text (a title, a detail, a server label, a query) is escaped before it is
-    /// placed in a mrkdwn string: <c>&amp;</c>, <c>&lt;</c> and <c>&gt;</c> become their entities, which Slack shows as the
-    /// characters themselves. Darling's own formatting (<c>*Server:*</c> and the like) is written outside this call.
+    /// mentions and masked links, so alert text is escaped to <c>&amp;</c>, <c>&lt;</c> and <c>&gt;</c> entities
+    /// before it goes into a mrkdwn string.
     /// </summary>
     internal static string SlackEscape(string? text) =>
         string.IsNullOrEmpty(text)
@@ -137,10 +122,9 @@ public partial class WebhookAlertService
     internal const int TeamsProseMaxBytes = 20_000;
 
     /// <summary>
-    /// #7202: cuts already-escaped prose to <see cref="TeamsProseMaxBytes"/> at a line break (else a space) and says so. The cut
-    /// is made on the escaped text, where a break is never inside an escape (an escape is a backslash and one punctuation
-    /// character, or an entity with no space in it) and no backtick span is open (<see cref="TeamsEscape"/> escapes every
-    /// backtick). Prose with no break at all inside the ceiling is dropped for the notice alone, rather than cut mid-token.
+    /// #7202: cuts already-escaped prose to <see cref="TeamsProseMaxBytes"/> at a line break (else a space) and says so.
+    /// A break in escaped text is never inside an escape and no backtick span is open (<see cref="TeamsEscape"/>).
+    /// Prose with no break inside the ceiling is dropped for the notice alone.
     /// </summary>
     internal static string CapTeamsProse(string escaped)
     {
@@ -177,15 +161,11 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// An Adaptive Card <c>TextBlock</c>, and a fact's title and value, render markdown, so alert text is placed in them with
-    /// the characters that form links, images, emphasis and mentions backslash-escaped: <c>[ ] * `</c>, a <c>_</c> that is not
-    /// inside a word (markdown reads <c>query_stats</c> literally), a <c>~</c> in a <c>~~</c> pair, and a backslash that precedes
-    /// punctuation (markdown reads that pair as an escape, so a path such as <c>C:\temp</c> is left as it is).
-    /// <c>&amp;</c>, <c>&lt;</c> and <c>&gt;</c> become the entities <c>&amp;amp;</c>, <c>&amp;lt;</c> and <c>&amp;gt;</c>
-    /// (the ampersand first, so no entity is escaped twice): a markdown reader shows an entity as the character, and
-    /// an Adaptive Card takes no HTML.
-    /// A <c>TextBlock</c> has no plain-text mode, so the text is escaped. Darling's own formatting (the <c>_label_</c> of a
-    /// record) is written outside this call, and a record's text goes in a <c>TextRun</c>, which is not markdown.
+    /// An Adaptive Card <c>TextBlock</c>, and a fact's title and value, render markdown, so alert text has the
+    /// characters that form links, images, emphasis and mentions backslash-escaped: <c>[ ] * `</c>, a <c>_</c> not
+    /// inside a word, a <c>~</c> in a <c>~~</c> pair, and a backslash before punctuation. <c>&amp;</c>, <c>&lt;</c>
+    /// and <c>&gt;</c> become entities (ampersand first, so none is escaped twice). A <c>TextBlock</c> has no
+    /// plain-text mode. A record's text goes in a <c>TextRun</c>, which is not markdown.
     /// </summary>
     internal static string TeamsEscape(string? text)
     {
@@ -234,9 +214,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// A line of Teams markdown that opens with a heading marker (<c>#</c> runs), a bullet (<c>-</c> or <c>+</c>), an ordered-list
-    /// number (<c>1.</c> or <c>1)</c>) or a rule (three or more <c>-</c> or <c>=</c>) is read as that structure and loses the marker.
-    /// A marker counts only when white space or the end of the line follows it, so <c>#1</c>, <c>-5</c>, <c>3.5</c> and <c>==</c> are text.
+    /// A line of Teams markdown that opens with a heading marker, a bullet, an ordered-list number or a rule is read
+    /// as that structure and loses the marker. A marker counts only when white space or the end of the line follows
+    /// it, so <c>#1</c>, <c>-5</c>, <c>3.5</c> and <c>==</c> are text.
     /// </summary>
     private static readonly Regex TeamsLineStartMarker = new(
         @"^(?<marker>#+|[-+]|[0-9]+[.)]|-{3,}|={3,})(?=\s|$)",
@@ -249,11 +229,9 @@ public partial class WebhookAlertService
     private static readonly Regex TeamsLineIndent = new(@"^[ \t]+", RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Backslash-escapes the marker at the start of each line of already-escaped Teams prose, so a line that a source wrote as
-    /// <c>- 5 retries left</c> or <c># of failed rows: 3</c> shows with its marker. Every punctuation character of a marker is
-    /// escaped (<c>\#\#</c>, <c>\-\-\-</c>), and the digits of a number stay as they are (<c>1\.</c>). A line's indentation is
-    /// dropped first (<see cref="TeamsLineIndent"/>), so a marker after it is at the line start. Markdown reads a backslash before ASCII punctuation as an escape, as it does for the escapes in
-    /// <see cref="TeamsEscape"/>. A marker in the middle of a line is not at a line start and is left alone.
+    /// Backslash-escapes the marker at the start of each line of already-escaped Teams prose, so <c>- 5 retries left</c>
+    /// shows with its marker. Every punctuation character of a marker is escaped, the digits of a number are not
+    /// (<c>1\.</c>). Indentation is dropped first (<see cref="TeamsLineIndent"/>). A marker mid-line is left alone.
     /// </summary>
     internal static string TeamsEscapeLineStarts(string escaped)
     {
@@ -283,9 +261,8 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// A record text as the text of a monospace <c>TextRun</c>: each run of line breaks (CR, LF, CR LF, NEL, and the line and
-    /// paragraph separators) becomes one space, so the text reads as one wrapped line. A <c>TextRun</c> shows its text as it
-    /// is (it is not markdown), so nothing else is changed and nothing is escaped.
+    /// A record text as the text of a monospace <c>TextRun</c>: each run of line breaks becomes one space. A
+    /// <c>TextRun</c> is not markdown, so nothing is escaped.
     /// </summary>
     internal static string TeamsRunText(string? text) =>
         string.IsNullOrEmpty(text)
@@ -313,9 +290,8 @@ public partial class WebhookAlertService
     internal const int TeamsPayloadMaxBytes = 28 * 1024;
 
     /// <summary>
-    /// The Adaptive Card container style nearest a severity color: <c>attention</c> for red, <c>warning</c> for amber,
-    /// <c>good</c> for green and <c>accent</c> for blue. An Adaptive Card has no free color, so the header band takes the
-    /// style whose color is closest to the one the email and Slack show. A color that does not parse reads as blue.
+    /// The Adaptive Card container style nearest a severity color: <c>attention</c> red, <c>warning</c> amber,
+    /// <c>good</c> green, <c>accent</c> blue. A color that does not parse reads as blue.
     /// </summary>
     internal static string TeamsCardStyle(string hexColor)
     {
@@ -378,10 +354,9 @@ public partial class WebhookAlertService
     internal const TeamsDetailLines TeamsExternalDetailLines = TeamsDetailLines.DoubledLineFeed;
 
     /// <summary>
-    /// The blocks under the <c>Details</c> heading for already-escaped prose, cut by <see cref="CapTeamsProse"/>. An engine
-    /// alert's prose is one <c>TextBlock</c> as it is. An external alert's detail has its line-start markers escaped
-    /// (<see cref="TeamsEscapeLineStarts"/>), each line is sent without its leading spaces and tabs, and its lines are set in
-    /// <paramref name="form"/>. Markdown shows a run of spaces inside a line as one in either form.
+    /// The blocks under the <c>Details</c> heading for already-escaped prose, cut by <see cref="CapTeamsProse"/>. An
+    /// external alert's detail has its line-start markers escaped (<see cref="TeamsEscapeLineStarts"/>), its leading
+    /// spaces and tabs dropped, and its lines set in <paramref name="form"/>.
     /// </summary>
     internal static List<object> TeamsDetailBlocks(string escapedProse, bool external, TeamsDetailLines form)
     {
@@ -412,26 +387,17 @@ public partial class WebhookAlertService
     private static object TeamsSection(List<object> items) => new { type = "Container", separator = true, items };
 
     /// <summary>
-    /// Builds the Teams payload: one Adaptive Card in the message envelope a Teams webhook takes
-    /// (<c>type: message</c>, and an <c>attachments</c> entry whose <c>contentType</c> is
-    /// <c>application/vnd.microsoft.card.adaptive</c>, whose <c>contentUrl</c> is null and whose <c>content</c> is the card).
-    /// A Workflows webhook shows a MessageCard's text but not its buttons, and shows an Adaptive Card whole, so every Teams
-    /// URL gets this one format.
-    /// <para>The card reads top to bottom: a header band in the severity's style (<see cref="TeamsCardStyle"/>) holding the
-    /// title and the edition and server line, the lead facts, the <c>Details</c> prose, one section per incident, the
-    /// newest-sample age line, and the snooze footer. The card asks for the full message width.</para>
-    /// <para>#2710: a non-null <paramref name="triageUrl"/> adds an <c>Action.OpenUrl</c> button pointing at the computed
-    /// triage page, the one action kind a webhook card needs and Teams supports there. Null (base URL unset, a test send, or
-    /// Lite, which has no triage page) sends a card with no <c>actions</c>.</para>
-    /// <para>#3297: <paramref name="detailText"/> is the alert's flat prose detail. It becomes its own <c>Details</c> section
-    /// ahead of the per-incident ones, because a multi-paragraph remedy in a label/value fact renders as an unreadable
-    /// column.</para>
-    /// <para>#3612: this card carries NO analogue of the Slack block budget, on purpose. An Adaptive Card has no
-    /// element-count limit, and the one hard ceiling is the payload size (<see cref="TeamsPayloadMaxBytes"/>).
-    /// <c>SlackDetailsSizeTests</c> pins the heaviest shape the analysis page can produce (fifteen incidents, 25 items)
-    /// against that ceiling, so a producer that widens the page finds out there rather than in a lost delivery.</para>
-    /// <para>#7202: that reasoning covers the analysis page only. A flat detail that lists one name per database can run to
-    /// hundreds of kilobytes, so the Details prose is cut by <see cref="CapTeamsProse"/> to <see cref="TeamsProseMaxBytes"/>.</para>
+    /// Builds the Teams payload: one Adaptive Card in the message envelope a Teams webhook takes. A Workflows webhook
+    /// shows a MessageCard's text but not its buttons, and shows an Adaptive Card whole, so every Teams URL gets this
+    /// format.
+    /// <para>#2710: a non-null <paramref name="triageUrl"/> adds an <c>Action.OpenUrl</c> button. Null sends a card
+    /// with no <c>actions</c>.</para>
+    /// <para>#3297: <paramref name="detailText"/> is the alert's flat prose detail, its own <c>Details</c> section
+    /// ahead of the per-incident ones, because a multi-paragraph remedy in a fact renders as an unreadable column.</para>
+    /// <para>#3612: no Slack-style block budget. An Adaptive Card has no element-count limit, and the one ceiling is
+    /// <see cref="TeamsPayloadMaxBytes"/>, which <c>SlackDetailsSizeTests</c> pins for the analysis page.</para>
+    /// <para>#7202: a flat detail can run to hundreds of kilobytes, so the Details prose is cut by
+    /// <see cref="CapTeamsProse"/> to <see cref="TeamsProseMaxBytes"/>.</para>
     /// </summary>
     internal static string BuildTeamsPayload(
         string metricName,

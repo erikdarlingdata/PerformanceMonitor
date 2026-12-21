@@ -26,12 +26,12 @@ namespace PerformanceMonitor.Notifications;
 public partial class WebhookAlertService
 {
     /// <summary>
-    /// Closes the PagerDuty incident an external alert's fire opened (#5654), and does nothing else: the clear's email,
-    /// Teams, Slack and generic webhook posts are #5825's resolution send. Sends a <c>resolve</c> on the dedup key the fire's trigger used
-    /// (<paramref name="firingMetric"/> on <paramref name="serverId"/>), to the routing key the route resolves for that
-    /// metric, and only when PagerDuty auto-resolve is on. Returns <see cref="AlertChannelOutcome.NotAttempted"/> when it
-    /// is off or PagerDuty is not routed for the metric, <see cref="AlertChannelOutcome.Delivered"/> or
-    /// <see cref="AlertChannelOutcome.Failed"/> otherwise. Never throws except for the caller's own cancellation.
+    /// Closes the PagerDuty incident an external alert's fire opened (#5654) and does nothing else (the clear's email,
+    /// Teams, Slack and generic posts are #5825's resolution send). Sends a <c>resolve</c> on the dedup key the fire's
+    /// trigger used (<paramref name="firingMetric"/> on <paramref name="serverId"/>) to the routing key the route resolves
+    /// for that metric, and only when PagerDuty auto-resolve is on. Returns <see cref="AlertChannelOutcome.NotAttempted"/>
+    /// when it is off or PagerDuty is not routed for the metric, else <see cref="AlertChannelOutcome.Delivered"/> or
+    /// <see cref="AlertChannelOutcome.Failed"/>. Never throws except for the caller's own cancellation.
     /// </summary>
     public Task<AlertChannelOutcome> TrySendPagerDutyResolveAsync(
         string firingMetric, string serverName, string serverId, string? detailText,
@@ -40,9 +40,9 @@ public partial class WebhookAlertService
 
     /// <summary>
     /// The same close for an episode that fired at more than one tier (#6928). The route is resolved at each of
-    /// <paramref name="firedSeverities"/> (a null entry resolves with no tier, as before the filter), and a <c>resolve</c> goes to every
-    /// distinct routing key that gives, so a Warning-only route's incident is closed after the alert climbed to Critical and a
-    /// Critical-only route took the later fires. Delivered when a resolve posted and none failed, Failed when any failed.
+    /// <paramref name="firedSeverities"/> (a null entry resolves with no tier), and a <c>resolve</c> goes to every distinct
+    /// routing key that gives, so a Warning-only route's incident closes after the alert climbed to Critical. Delivered
+    /// when a resolve posted and none failed, Failed when any failed.
     /// </summary>
     public async Task<AlertChannelOutcome> TrySendPagerDutyResolveAsync(
         string firingMetric, string serverName, string serverId, string? detailText,
@@ -107,15 +107,14 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Posts one alert resolution (#5825) to the Teams, Slack or generic webhook destination its fire reached, in that
-    /// channel's alert shape with <paramref name="title"/> (the resolution's own name, such as "CPU Resolved") as the
-    /// headline. No cooldown and no route: the caller passes the destination the fire used. Null when the post
-    /// succeeded, the error text when it did not; never throws except for the caller's own cancellation.
+    /// Posts one alert resolution (#5825) to the Teams, Slack or generic destination its fire reached, in that channel's
+    /// alert shape with <paramref name="title"/> (the resolution's own name, such as "CPU Resolved") as the headline. No
+    /// cooldown and no route: the caller passes the destination the fire used. Null when the post succeeded, the error text
+    /// when not. Never throws except for the caller's own cancellation.
     /// </summary>
     /// <param name="genericDedupKey">#6718: the <c>{{dedup_key}}</c> the fire's generic post rendered. Required for the
-    /// generic channel, which renders it as given and does not derive one: a key derived here has no incidents to anchor
-    /// on and would close a key the fire never opened. Null on the generic channel is not sent and returns an error.
-    /// Ignored on Teams and Slack.</param>
+    /// generic channel, which renders it as given: a key derived here has no incidents to anchor on and would close a key
+    /// the fire never opened. Null on the generic channel is not sent and returns an error. Ignored on Teams and Slack.</param>
     internal async Task<string?> TrySendResolutionAsync(
         string channel, string destination, AlertResolutionFacts facts, string serverId, string? genericDedupKey,
         CancellationToken cancellationToken = default)
@@ -181,10 +180,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// #6003, D5: posts one investigation event to an agent route's own generic URL, signed with that route's keys (#5998),
-    /// with the event's id as <c>webhook-id</c> so a receiver that saw it already can drop it. <paramref name="payload"/> is
-    /// sent as given: no body template and no configured headers, which belong to the alert channel. A route whose key would
-    /// not open is not sent to, rather than sent unsigned. Null on success, else the error.
+    /// #6003: posts one investigation event to an agent route's own generic URL, signed with that route's keys (#5998),
+    /// with the event's id as <c>webhook-id</c> so a receiver that saw it can drop it. <paramref name="payload"/> is sent
+    /// as given, with no body template and no configured headers. A route whose key would not open is not sent to, rather
+    /// than sent unsigned. Null on success, else the error.
     /// </summary>
     internal async Task<string?> TrySendInvestigationEventAsync(
         int routeId, string url, string payload, string eventId, CancellationToken cancellationToken = default)
@@ -219,11 +218,10 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Closes one PagerDuty incident an alert's fire opened (#5825): a <c>resolve</c> on <paramref name="dedupKey"/> (the
-    /// key the fire's trigger used) to <paramref name="routingKey"/> (the service the fire went to). The caller checks
-    /// <c>pagerduty_auto_resolve</c>. A delivered resolve clears the fire's cooldown entry, as
-    /// <see cref="TrySendPagerDutyResolveAsync"/> does, so the next fire opens a new incident. Null when it posted, the
-    /// error text when it did not; never throws except for the caller's own cancellation.
+    /// Closes one PagerDuty incident an alert's fire opened (#5825): a <c>resolve</c> on <paramref name="dedupKey"/> to
+    /// <paramref name="routingKey"/>. The caller checks <c>pagerduty_auto_resolve</c>. A delivered resolve clears the
+    /// fire's cooldown entry, as <see cref="TrySendPagerDutyResolveAsync"/> does, so the next fire opens a new incident.
+    /// Null when it posted, the error text when not. Never throws except for the caller's own cancellation.
     /// </summary>
     internal async Task<string?> TrySendPagerDutyResolveAsync(
         string routingKey, string dedupKey, string firingMetric, string serverName, string serverId, string? detailText,
@@ -317,21 +315,16 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Builds a PagerDuty Events API v2 payload. Firing conditions send event_action: "trigger". The CLOSING
-    /// edge of an edge-type alert pair (<see cref="AlertFamily.RecoveryPairs"/> — "Server Restored",
-    /// "AG Replica Reconnected") sends "resolve" ONLY when <paramref name="autoResolve"/> is set — an opt-in,
-    /// PagerDuty-only auto-close of the incident its firing edge's trigger opened — otherwise it is an
-    /// info-severity trigger on the same dedup_key and the incident stays open. Teams/Slack/Generic still
-    /// deliver no "Cleared" notifications; this is PagerDuty's own incident lifecycle. The dedup_key
-    /// correlates repeated triggers for the same ongoing incident into one PagerDuty alert.
-    /// <para>#2710: a non-null <paramref name="triageUrl"/> rides in BOTH the Events v2 <c>links</c> array
-    /// (which PD renders as a first-class link on the alert) and <c>custom_details["Triage"]</c> (so an
-    /// integration reading only the details table still gets it). Null renders the pre-#2710 payload — no
-    /// empty <c>links</c> key is ever sent.</para>
-    /// <para>#3297: <paramref name="detailText"/>, the alert's flat prose detail, rides in
-    /// <c>custom_details["Details"]</c>. Not in <c>summary</c>: PD-CEF caps that at 1024 characters and it
-    /// is the one-line headline PD pages on, while custom_details is the table view and what most
-    /// downstream integrations read — the same reasoning that put the triage link there.</para>
+    /// Builds a PagerDuty Events API v2 payload. Firing conditions send event_action "trigger". The closing edge of an
+    /// edge-type pair (<see cref="AlertFamily.RecoveryPairs"/>, such as "Server Restored") sends "resolve" only when
+    /// <paramref name="autoResolve"/> is set, an opt-in PagerDuty-only auto-close of the incident the firing edge opened.
+    /// Otherwise it is an info-severity trigger on the same dedup_key and the incident stays open. Teams, Slack and
+    /// Generic deliver no "Cleared" notifications. The dedup_key correlates repeated triggers for one ongoing incident.
+    /// <para>#2710: a non-null <paramref name="triageUrl"/> rides in both the Events v2 <c>links</c> array (a first-class
+    /// link in PD) and <c>custom_details["Triage"]</c> (for integrations reading only the details table). Null sends no
+    /// empty <c>links</c> key.</para>
+    /// <para>#3297: <paramref name="detailText"/>, the alert's flat prose detail, rides in <c>custom_details["Details"]</c>.
+    /// Not in <c>summary</c>: PD-CEF caps that at 1024 characters and PD pages on it as the one-line headline.</para>
     /// </summary>
     internal static string BuildPagerDutyPayload(
         string metricName,
@@ -435,9 +428,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Builds the custom_details object for the PagerDuty payload. Flattens context details the same way
-    /// Teams/Slack do (T-SQL code blocks → TsqlWebhookHint, never inlined), but as a JSON object (key/value
-    /// pairs) rather than a flattened string, since PD-CEF's custom_details renders as a table in the UI.
+    /// Builds the custom_details object for the PagerDuty payload. Flattens context details as Teams and Slack do (T-SQL
+    /// code blocks become <see cref="TsqlWebhookHint"/>, never inlined), but as key/value pairs, since PD-CEF's
+    /// custom_details renders as a table.
     /// </summary>
     private static Dictionary<string, object> BuildPagerDutyCustomDetails(
         bool isTest,
@@ -512,24 +505,20 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// The send-path twin of <see cref="DerivePagerDutyDedupKey"/>: the same key derivation, with the
-    /// operator's PagerDutyAutoResolve choice already read from <paramref name="settings"/>, so the live
-    /// call sites stay one-liners rather than each repeating it. Static: it reads a settings parameter,
-    /// not the service's own — this is also what lets the email path (which holds a WebhookAlertService
-    /// only for the fan-out) and the test path pass their own.
+    /// The send-path twin of <see cref="DerivePagerDutyDedupKey"/> with the operator's PagerDutyAutoResolve already read
+    /// from <paramref name="settings"/>. Static so the email path (which holds a WebhookAlertService only for the fan-out)
+    /// and the test path can pass their own settings.
     /// </summary>
     internal static string DerivePagerDutyDedupKeyForSend(string serverId, string metricName, AlertContext? context, IAlertSettings settings) =>
         DerivePagerDutyDedupKey(serverId, metricName, context, settings.PagerDutyAutoResolve);
 
     /// <summary>
-    /// The per-replica identity of an AG pair edge, or null (#5469): non-null only with auto-resolve on, for
-    /// either edge of the AG Replica Disconnected / Reconnected pair, and only when the alert carries
-    /// <see cref="AlertContext.AgReplicaIdentity"/>. The ONE place the rule lives: the PagerDuty dedup key
-    /// appends it so each replica is its own incident, and the webhook cooldown folds it into the metric-level
-    /// key so each replica's window is its own too. Null leaves both keys exactly as they were, so a flag off,
-    /// the server pair and an AG edge without the identity are all byte-identical to the per-server shape.
-    /// The AG firing literal is spelled here rather than read from PerformanceMonitor.Common's AG consts: this
-    /// assembly must not take that dependency.
+    /// The per-replica identity of an AG pair edge, or null (#5469): non-null only with auto-resolve on, for either edge
+    /// of the AG Replica Disconnected / Reconnected pair, and only when the alert carries
+    /// <see cref="AlertContext.AgReplicaIdentity"/>. The PagerDuty dedup key appends it so each replica is its own
+    /// incident, and the webhook cooldown folds it into the metric-level key so each replica's window is its own. Null
+    /// leaves both keys in the per-server shape. The AG firing literal is spelled here because this assembly must not
+    /// depend on PerformanceMonitor.Common's AG consts.
     /// </summary>
     internal static string? PairedReplicaScope(string metricName, AlertContext? context, bool autoResolve)
     {
@@ -545,42 +534,25 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Derives the PagerDuty dedup_key from the same fingerprint the cooldown uses, so repeated alerts for
-    /// the same ongoing incident correlate into one PagerDuty alert. Falls back to a stable server+incident
-    /// key when there is no incident (mirrors the cooldown's own "no incidents → metric-level fallback key"
-    /// rule).
-    ///
-    /// <para><b>Edge pairs are renamed to their incident — but only when the operator asked for the paired
-    /// lifecycle.</b> The edge-type alerts ("Server Unreachable" / "Server Restored", "AG Replica
-    /// Disconnected" / "AG Replica Reconnected") are two halves of ONE incident, so when
-    /// <paramref name="autoResolve"/> is on both edges derive the key from the pair's canonical FIRING name
-    /// (<see cref="AlertFamily.RecoveryPairs"/>) instead of keying on the metric name: the name encodes the
-    /// current STATE, so using it minted a distinct dedup_key per edge and PagerDuty showed two incidents for
-    /// one outage (and a closing edge could never resolve the open one — its key named a different
-    /// incident). Every future pair added to that census joins this by construction. With the default off,
-    /// each edge keeps its own state-named key, so the triage link reads exactly as it did before this rung:
-    /// correlation is an opt-in behaviour change, scoped entirely to the operator who switched it on. The
-    /// generic webhook's <c>{{dedup_key}}</c> token is NOT part of the opt-in (#5469): its send derives the key
-    /// with the default <c>autoResolve = false</c>, so it stays on per-state keys with the flag on or off.</para>
-    ///
-    /// <para>The AG pair's key is also scoped per replica: "{serverId}:AG Replica Disconnected:{ag}:{replica}"
-    /// from <see cref="AlertContext.AgReplicaIdentity"/>. Without that there is still one key per SERVER for
-    /// the whole group: with auto-resolve on, one replica's reconnect would resolve the incident a
-    /// still-disconnected sibling is still holding open (and with the re-fire defaulting to 0, nothing opens
-    /// it again). The identity is a single "AG:replica" member (not two) so it can't be set half-way; a pair
-    /// that arrives WITHOUT the identity keeps the old server-level key rather than failing the render —
-    /// the per-replica key is the better incident, not a contract, and a deploy that hasn't applied the new
-    /// fire sites yet still converges to one key per server per firing.</para>
-    ///
-    /// <para>The rename runs before the incident-fingerprint path on purpose: a closing edge that ever
-    /// carried incident fingerprints would hash them under its own state name and split the pair again, and
-    /// the deliverable recovery set is pinned to stateless notices — the incident identity IS the firing's
-    /// canonical name. The consumers that follow the flag (PagerDuty and the triage link) share the
-    /// normalized key, which is the cross-channel correlation those call sites document. The generic
-    /// <c>{{dedup_key}}</c> token does not follow it (#5469).</para>
-    ///
-    /// <para>Internal (#4220), not private: <see cref="EmailSendCore"/> reads it too, so the triage link's
-    /// dedup key agrees with PagerDuty's for the same firing across every channel, email included.</para>
+    /// Derives the PagerDuty dedup_key from the fingerprint the cooldown uses, so repeated alerts for one ongoing incident
+    /// correlate into one PagerDuty alert. Falls back to a stable server+incident key when there is no incident (the
+    /// cooldown's metric-level fallback rule).
+    /// <para><b>Edge pairs share one key only when the operator opted in.</b> The edge-type alerts ("Server Unreachable" /
+    /// "Server Restored", "AG Replica Disconnected" / "AG Replica Reconnected") are two halves of one incident. With
+    /// <paramref name="autoResolve"/> on, both edges derive the key from the pair's canonical firing name
+    /// (<see cref="AlertFamily.RecoveryPairs"/>). Keying on the metric name encodes the current state, which minted a
+    /// distinct dedup_key per edge, so PagerDuty showed two incidents for one outage and a closing edge could never
+    /// resolve the open one. With it off, each edge keeps its own state-named key. The generic webhook's
+    /// <c>{{dedup_key}}</c> is not part of the opt-in (#5469): its send derives the key with <c>autoResolve = false</c>.</para>
+    /// <para>The AG pair's key is also scoped per replica, "{serverId}:AG Replica Disconnected:{ag}:{replica}", from
+    /// <see cref="AlertContext.AgReplicaIdentity"/>. Otherwise one replica's reconnect would resolve the incident a
+    /// still-disconnected sibling holds open. The identity is a single "AG:replica" member so it cannot be set half-way. A
+    /// pair that arrives without it keeps the server-level key rather than failing the render.</para>
+    /// <para>The rename runs before the incident-fingerprint path, because a closing edge that carried incident
+    /// fingerprints would hash them under its own state name and split the pair again. PagerDuty and the triage link share
+    /// the normalized key, which is the cross-channel correlation.</para>
+    /// <para>Internal (#4220): <see cref="EmailSendCore"/> reads it too, so the triage link's dedup key agrees with
+    /// PagerDuty's for the same firing.</para>
     /// </summary>
     internal static string DerivePagerDutyDedupKey(string serverId, string metricName, AlertContext? context, bool autoResolve = false)
     {

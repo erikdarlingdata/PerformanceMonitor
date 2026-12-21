@@ -4,12 +4,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The axis label a blocking chart wears when it knows which collector answered (#5244), in one place for both apps. The blocking
-/// trend and severity reads draw from the blocked-process-report XE session when it holds a row in the window for the chosen
-/// databases, and from the DMV snapshot only when it holds none, so a filter of [A] can draw A's DMV-only event that [A, B] drops.
-/// The MCP answers already name the arm (the <c>source</c> key); this puts the same two tags on the screens. Lite builds its labels
-/// in <c>ServerTab.UpdateBlockingTrendChart</c> and the stats charts, the Darling viewer in <c>ViewerServerTab.Blocking.cs</c>, so
-/// the two apps cannot word it differently.
+/// The axis label a blocking chart wears when it knows which collector answered (#5244), one place for both
+/// apps. The trend and severity reads draw from the blocked-process-report XE session when it holds a row in
+/// the window for the chosen databases, else from the DMV snapshot, so a filter of [A] can draw A's DMV-only
+/// event that [A, B] drops. The MCP answers name the arm in their <c>source</c> key, and this puts the same
+/// two tags on the screens.
 /// </summary>
 internal static class BlockingSourceLabel
 {
@@ -20,9 +19,9 @@ internal static class BlockingSourceLabel
     internal const string DmvSnapshot = "DMV snapshot";
 
     /// <summary>
-    /// <paramref name="baseLabel"/> with the answering arm appended in parentheses, for example <c>Block Duration (ms) (DMV snapshot)</c>.
-    /// The reads answer from ONE arm, so the first recognized tag names the chart. No rows, or rows carrying no recognized tag (the
-    /// deadlock reads leave it null), return <paramref name="baseLabel"/> unchanged: nothing answered, so nothing is named.
+    /// <paramref name="baseLabel"/> with the answering arm appended, for example <c>Block Duration (ms) (DMV snapshot)</c>.
+    /// The reads answer from ONE arm, so the first recognized tag names the chart. No rows, or no recognized
+    /// tag (the deadlock reads leave it null), return <paramref name="baseLabel"/> unchanged.
     /// </summary>
     /// <param name="baseLabel">The chart's usual axis label.</param>
     /// <param name="sources">The <c>Source</c> of each drawn point.</param>
@@ -42,13 +41,12 @@ internal static class BlockingSourceLabel
 }
 
 /// <summary>
-/// #7219: the blocking trend chart counts blocked-process REPORT rows per minute (one wait can write several reports), not blocked
-/// sessions. When the window holds no reports for the chosen databases the same read counts DMV blocking SNAPSHOT rows instead
-/// (<see cref="BlockingSourceLabel.DmvSnapshot"/>: the AWS RDS case and the database-filter case), and a snapshot row is not a
-/// report, so every screen that draws it names the arm that answered. One place for both apps, so Lite and the Darling viewer
-/// cannot word it differently. Each <c>...For</c> member takes the <c>Source</c> of the drawn points, as
-/// <see cref="BlockingSourceLabel.For"/> does; no rows, or no recognized tag, read as the reports arm (nothing answered, so the
-/// usual wording stands).
+/// The blocking trend chart counts blocked-process REPORT rows per minute (one wait can write several), not
+/// blocked sessions (#7219). When the window holds no reports for the chosen databases the same read counts
+/// DMV blocking SNAPSHOT rows (<see cref="BlockingSourceLabel.DmvSnapshot"/>: AWS RDS, database filters), which
+/// are not reports, so every screen names the arm that answered. Each <c>...For</c> member takes the
+/// <c>Source</c> of the drawn points like <see cref="BlockingSourceLabel.For"/>, and no rows or no recognized
+/// tag read as the reports arm.
 /// </summary>
 internal static class BlockingTrendLabels
 {

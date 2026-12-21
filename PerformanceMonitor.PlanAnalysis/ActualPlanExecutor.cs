@@ -16,14 +16,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Executes a query against SQL Server with SET STATISTICS XML ON to capture the actual execution plan with
-/// runtime statistics. All data result sets are consumed and discarded — only the plan XML is returned.
-///
-/// <para>Shared by every edition (Lite, the deprecated Dashboard, and the Darling service) — it lives next to
-/// <see cref="ReproScriptBuilder"/>, which it uses to build the repro, and is parameterized by
-/// <c>productName</c> for the repro header. RE-EXECUTING the query is how an ACTUAL plan (with runtime stats)
-/// is obtained; this ALWAYS runs the query and applies its side effects, so callers must gate it behind
-/// informed consent (see <see cref="QueryModificationDetector"/> for the data-modification flag).</para>
+/// Executes a query against SQL Server with SET STATISTICS XML ON to capture the actual execution plan. All data
+/// result sets are consumed and discarded, only the plan XML is returned.
+/// <para>Shared by every edition and parameterized by <c>productName</c> for the repro header (built by
+/// <see cref="ReproScriptBuilder"/>). This ALWAYS re-runs the query and applies its side effects, so callers must gate
+/// it behind informed consent (see <see cref="QueryModificationDetector"/>).</para>
 /// </summary>
 public static class ActualPlanExecutor
 {
@@ -131,11 +128,9 @@ public static class ActualPlanExecutor
     }
 
     /// <summary>
-    /// Walks every result set the SET-STATISTICS-XML batch produces, discarding the data rows and capturing the
-    /// single-column row whose value begins with <c>&lt;ShowPlanXML</c> (the plan result set SQL Server appends
-    /// after each statement). Pure over an <see cref="IActualPlanResultReader"/> so Darling.Tests can pin the
-    /// capture-vs-discard logic with a scripted reader and no live SQL Server. The LAST plan result set wins
-    /// (a multi-statement batch's final actual plan), matching the original Lite/Dashboard loop verbatim.
+    /// Walks every result set of the SET-STATISTICS-XML batch, discarding data rows and capturing the single-column row
+    /// that begins with <c>&lt;ShowPlanXML</c>. The last plan result set wins. Pure over an
+    /// <see cref="IActualPlanResultReader"/> so tests use a scripted reader.
     /// </summary>
     internal static async Task<string?> CapturePlanXmlAsync(IActualPlanResultReader reader, CancellationToken cancellationToken)
     {

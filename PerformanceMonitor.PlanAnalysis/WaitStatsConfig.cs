@@ -16,9 +16,8 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Loads and serves the wait stats configuration from Resources/WaitStats.json (embedded in
-/// PerformanceMonitor.PlanAnalysis). This is the single source of truth for per-wait display
-/// flags and curated descriptions — no other file duplicates a wait type's classification.
+/// Loads and serves the wait stats configuration from the embedded Resources/WaitStats.json, the single
+/// source of truth for per-wait display flags and curated descriptions.
 /// </summary>
 public static class WaitStatsConfig
 {
@@ -68,9 +67,7 @@ public static class WaitStatsConfig
     }
 
     /// <summary>
-    /// True iff effective per-wait latency (wait_ms / wait_count) should be surfaced alongside
-    /// totals. Defaults to false when the wait isn't in the config — unknown waits don't get a
-    /// latency line.
+    /// True when per-wait latency (wait_ms / wait_count) is shown with totals. False for a wait not in the config.
     /// </summary>
     public static bool ShowAverageWaitTime(string waitType)
         => Get(waitType)?.ShowAverageWaitTime ?? false;
@@ -105,10 +102,8 @@ public static class WaitStatsConfig
     }
 
     /// <summary>
-    /// Parses a WaitStats.json document (the same shape as the embedded resource) into a
-    /// case-insensitive lookup by wait name. Internal seam so tests can pin the parsing/lookup
-    /// mechanism (description round-trip, unknown-wait miss) against a small synthetic document
-    /// instead of depending on which real entries happen to have a curated description filled in.
+    /// Parses a WaitStats.json document into a case-insensitive lookup by wait name. Internal so tests can
+    /// pin parsing and lookup against a small synthetic document.
     /// </summary>
     internal static Dictionary<string, Entry> ParseDocument(string json)
     {
