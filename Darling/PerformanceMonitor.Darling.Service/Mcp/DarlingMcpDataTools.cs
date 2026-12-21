@@ -2195,7 +2195,7 @@ ORDER BY server_name";
                or fleet schedule override first. One read of every schedule row, resolved per server in memory, only for that collector, so no other
                fleet answer pays a read. A failed read fails the tool: the shipped cadence would give a band the one-server read does not.
                #12147: the same for a collector whose stopped-producing check measures quiet time against its cadence. */
-            if (string.Equals(collector, CollectorHealthClassifier.PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            if (CollectorHealthClassifier.IsPerformanceInsightsCollector(collector)
                 || CollectorHealthClassifier.IsActivitySourcedCollector(collector))
             {
                 var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(postgres, serverId: null, cancellationToken, throwOnFailure: true);

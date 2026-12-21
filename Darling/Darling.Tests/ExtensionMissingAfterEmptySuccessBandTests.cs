@@ -29,6 +29,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
 {
     private const string Collector = "pg_plan_capture";
     private const string PgCpu = "pg_cpu_utilization";
+    private const string PgWaitInsights = "pg_wait_insights";
 
     private sealed record Run(DateTime At, string Status, int Rows);
 
@@ -284,31 +285,85 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             .Concat(Hourly(now, 59, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
             .ToList();
 
-    /// <summary>
-    /// #12407: the errors in the window predate the newest runs, which are all EXTENSION_MISSING. For pg_cpu_utilization that is the Performance
-    /// Insights setup state on every surface, as it is when the window holds no error. Another collector keeps the success clock, so it stays FAILING.
-    /// </summary>
-    [Fact]
-    public void PgCpuUtilization_ErrorsThenOnlyExtensionMissing_PastTheStaleCutoff_BandsExtensionMissing()
-    {
-        var runs = SuccessesThenErrorsThenExtensionMissing(DateTime.UtcNow);
+    /// <summary>Errors for twelve hours, the newest sixty hours old, then nothing but EXTENSION_MISSING: no success in the window.</summary>
+    private static List<Run> ErrorsThenOnlyExtensionMissing(DateTime now) =>
+        Hourly(now, 71, 60, "ERROR")
+            .Concat(Hourly(now, 59, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .ToList();
 
-        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, runs, PgCpu);
-        AssertEverySurface(CollectorHealthClassifier.Failing, runs);
+    /// <summary>EXTENSION_MISSING, one error an hour ago, then EXTENSION_MISSING again: the error is inside the stale cutoff and not the newest run.</summary>
+    private static List<Run> ExtensionMissingAroundARecentError(DateTime now, bool withEarlierSuccesses) =>
+        (withEarlierSuccesses ? Hourly(now, 144, 72, "SUCCESS", 5) : Enumerable.Empty<Run>())
+            .Concat(Hourly(now, 71, 2, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .Concat(Hourly(now, 1, 1, "ERROR"))
+            .Concat(Hourly(now, 0, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .ToList();
+
+    /// <summary>
+    /// #12407: every error in the window is older than the stale cutoff and the runs since are all EXTENSION_MISSING. For a Performance
+    /// Insights collector that is the setup state on every surface, with or without a success in the window. Another collector keeps the
+    /// success clock, so it stays FAILING.
+    /// </summary>
+    [Theory]
+    [InlineData(PgCpu)]
+    [InlineData(PgWaitInsights)]
+    public void PerformanceInsightsCollector_ErrorsThenOnlyExtensionMissing_PastTheStaleCutoff_BandsExtensionMissing(string collector)
+    {
+        var now = DateTime.UtcNow;
+        var noSuccess = ErrorsThenOnlyExtensionMissing(now);
+        var withSuccesses = SuccessesThenErrorsThenExtensionMissing(now);
+
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, noSuccess, collector);
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, withSuccesses, collector);
+        AssertEverySurface(CollectorHealthClassifier.Failing, noSuccess);
+        AssertEverySurface(CollectorHealthClassifier.Failing, withSuccesses);
     }
 
     /// <summary>
-    /// #12407: a pg_cpu_utilization read that fails after the setup state ends, with Performance Insights on, is a real failure: its newest
-    /// run is the error, so the window is not the setup state and the success clock bands it FAILING.
+    /// #12407: an error inside the stale cutoff is a real failure, whether it sits between EXTENSION_MISSING runs or is the newest run, so the
+    /// row stays FAILING on every surface, the fleet liveness form included.
     /// </summary>
-    [Fact]
-    public void PgCpuUtilization_AnErrorAfterTheExtensionMissingRuns_StaysFailing()
+    [Theory]
+    [InlineData(PgCpu)]
+    [InlineData(PgWaitInsights)]
+    public void PerformanceInsightsCollector_AnErrorInsideTheStaleCutoff_StaysFailing(string collector)
     {
         var now = DateTime.UtcNow;
-        var runs = SuccessesThenErrorsThenExtensionMissing(now)
-            .Append(new Run(now.AddMinutes(-1), "ERROR", 0))
-            .ToList();
 
-        AssertEverySurface(CollectorHealthClassifier.Failing, runs, PgCpu);
+        AssertEverySurface(CollectorHealthClassifier.Failing, ExtensionMissingAroundARecentError(now, withEarlierSuccesses: false), collector);
+        AssertEverySurface(CollectorHealthClassifier.Failing, ExtensionMissingAroundARecentError(now, withEarlierSuccesses: true), collector);
+        AssertEverySurface(
+            CollectorHealthClassifier.Failing,
+            SuccessesThenErrorsThenExtensionMissing(now).Append(new Run(now.AddMinutes(-1), "ERROR", 0)).ToList(),
+            collector);
+    }
+
+    /// <summary>
+    /// #12407: the fleet liveness form reads a setup state exactly when the one-server row bands EXTENSION_MISSING, for a window whose errors
+    /// are all old (the setup state) and for one with an error an hour ago (not the setup state).
+    /// </summary>
+    [Theory]
+    [InlineData(PgCpu)]
+    [InlineData(PgWaitInsights)]
+    public void PerformanceInsightsCollector_FleetLivenessAgreesWithTheOneServerRow_ForAnOldAndARecentError(string collector)
+    {
+        var now = DateTime.UtcNow;
+        var windows = new[]
+        {
+            (Runs: SuccessesThenErrorsThenExtensionMissing(now), IsSetupState: true),
+            (Runs: ErrorsThenOnlyExtensionMissing(now), IsSetupState: true),
+            (Runs: ExtensionMissingAroundARecentError(now, withEarlierSuccesses: true), IsSetupState: false),
+            (Runs: ExtensionMissingAroundARecentError(now, withEarlierSuccesses: false), IsSetupState: false),
+        };
+
+        foreach (var (runs, isSetupState) in windows)
+        {
+            var bands = Bands(runs, collector);
+            var oneServerIsSetupState = bands["get_collection_health row"] == CollectorHealthClassifier.ExtensionMissing;
+            var livenessIsSetupState = bands["fleet liveness outcome"] == CollectorHealthClassifier.ExtensionMissing;
+
+            Assert.Equal(isSetupState, oneServerIsSetupState);
+            Assert.Equal(oneServerIsSetupState, livenessIsSetupState);
+        }
     }
 }

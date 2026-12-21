@@ -2941,6 +2941,14 @@ namespace PerformanceMonitor.Common
         /// <summary>The collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
         public const string PgCpuUtilizationCollectorName = "pg_cpu_utilization";
 
+        /// <summary>The second collector whose <c>EXTENSION_MISSING</c> run means Performance Insights is off (#12407).</summary>
+        public const string PgWaitInsightsCollectorName = "pg_wait_insights";
+
+        /// <summary>True for the collectors that record <c>EXTENSION_MISSING</c> when Performance Insights is off (#12407).</summary>
+        public static bool IsPerformanceInsightsCollector(string? collectorName) =>
+            string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            || string.Equals(collectorName, PgWaitInsightsCollectorName, StringComparison.Ordinal);
+
         /// <summary>
         /// The success count <see cref="Classify"/> is given (#9101): zero when
         /// <see cref="EmptySuccessesBeforeExtensionMissing"/> holds, so the ladder reads the window as the skip
@@ -2960,13 +2968,14 @@ namespace PerformanceMonitor.Common
             string? collectorName,
             double hoursSinceLastSuccess,
             int frequencyMinutes = 0,
-            long errorCount = 0) =>
+            long errorCount = 0,
+            double hoursSinceLastNonSkip = 0) =>
             EmptySuccessesBeforeExtensionMissing(
                 totalRuns, successCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc, lastProductiveTimeUtc,
                 collectorName, hoursSinceLastSuccess, frequencyMinutes)
                 || SetupStateAfterErrors(
                     collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
-                    hoursSinceLastSuccess, frequencyMinutes)
+                    hoursSinceLastNonSkip, frequencyMinutes)
                 ? 0
                 : successCount;
 
@@ -2982,20 +2991,19 @@ namespace PerformanceMonitor.Common
             DateTime? lastRunTimeUtc,
             DateTime? lastNonSkipTimeUtc,
             string? collectorName,
-            double hoursSinceLastSuccess,
+            double hoursSinceLastNonSkip,
             int frequencyMinutes = 0) =>
             SetupStateAfterErrors(
                 collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
-                hoursSinceLastSuccess, frequencyMinutes)
+                hoursSinceLastNonSkip, frequencyMinutes)
                 ? 0
                 : errorCount;
 
         /// <summary>
-        /// Whether a <c>pg_cpu_utilization</c> window of successes, errors and <c>EXTENSION_MISSING</c> runs ends in the Performance
-        /// Insights setup state (#12407). The newest run is the named skip and the last success is past the STALE cutoff, so the errors
-        /// are older than the setting being off and the collector is not failing now. A window that also holds a refusal, an
-        /// abandoned or a yielded run keeps the ordinary ladder, and so does one whose newest run is an error: a read that fails
-        /// while Performance Insights is on stays FAILING.
+        /// Whether a window of successes, errors and <c>EXTENSION_MISSING</c> runs for a Performance Insights collector
+        /// (<see cref="IsPerformanceInsightsCollector"/>) ends in the setup state (#12407). The newest run is the named skip and the newest
+        /// error or success is past the STALE cutoff, so no error is recent and the collector is not failing now. A window that also
+        /// holds a refusal, an abandoned or a yielded run keeps the ordinary ladder, and so does one with an error inside the cutoff.
         /// </summary>
         public static bool SetupStateAfterErrors(
             string? collectorName,
@@ -3005,10 +3013,10 @@ namespace PerformanceMonitor.Common
             long extensionMissingCount,
             DateTime? lastRunTimeUtc,
             DateTime? lastNonSkipTimeUtc,
-            double hoursSinceLastSuccess,
+            double hoursSinceLastNonSkip,
             int frequencyMinutes)
         {
-            if (!string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            if (!IsPerformanceInsightsCollector(collectorName)
                 || errorCount <= 0
                 || extensionMissingCount <= 0
                 || totalRuns != successCount + errorCount + extensionMissingCount
@@ -3019,7 +3027,7 @@ namespace PerformanceMonitor.Common
             }
 
             return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value
-                && hoursSinceLastSuccess > StaleThresholdHours(frequencyMinutes);
+                && hoursSinceLastNonSkip > StaleThresholdHours(frequencyMinutes);
         }
 
         /// <summary>True for the Always On collectors (the two ordinary AG ones and the two distributed AG link ones, #12342). On a SQL Server without Always On they run, find nothing and log HEALTHY
