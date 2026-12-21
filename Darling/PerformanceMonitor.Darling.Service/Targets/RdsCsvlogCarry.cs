@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <summary>
 /// The RDS/Aurora csvlog partial-record carry (#4053 part c1), extracted from <see cref="RdsLogEventIngestor"/> so
 /// <see cref="RdsDeadlockIngestor"/> reads the same <c>.csv</c> file through it (#4053 part c2). The rules (forward-only parity from offset 0,
-/// never trusting a file's end, the 1 MiB bound, the RDS truncation-notice downgrade) face untrusted field content. A read that follows the
+/// trusting a file's end only at a final end, the 1 MiB bound, the RDS truncation-notice downgrade) face untrusted field content. A read that follows the
 /// file-start read starts with an unknown record start (#12335).
 /// </summary>
 internal static class RdsCsvlogCarry
@@ -51,7 +51,7 @@ internal static class RdsCsvlogCarry
     /// treats a file's end as a record boundary only at a final end (below), and only for the leftover tail, and has no resync trigger to game.</para>
     /// <para>Forward mode (<see cref="CsvCarry.StartKnown"/>): the portion from offset 0 is parsed with
     /// <see cref="PgServerLogCsvParser.CsvBodyEdges.StartsOnRecordBoundary"/> only, whether or not more data is pending. The text after the last
-    /// true boundary is always carried, so a half-written record waits for its completion. The next carry's start is unknown, because a marker
+    /// true boundary is carried, except at a final end (below), so a half-written record waits for its completion. The next carry's start is unknown, because a marker
     /// read does not start where the previous read ended (#12335).</para>
     /// <para>Unknown-start mode (first contact via the tail read, and every marker read): parsed with
     /// <see cref="PgServerLogCsvParser.CsvBodyEdges.None"/>, or <c>EndsOnRecordBoundary</c> when no more data is pending and the body ends in
