@@ -15,10 +15,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The store seam of the web's Generate now button (#6389): queue one <c>analyze_now</c> command (the same command
-/// the Viewer queues; it takes no arguments) and read its state. Enqueue throws a <see cref="PostgresException"/> carrying the store
-/// function's code: <c>DL404</c> no such server, <c>DL409</c> an analysis run for the server is queued or running, <c>DL429</c> too soon
-/// (the hint is the next allowed time).
+/// The store seam of the web's Generate now button (#6389): queue one <c>analyze_now</c> command and read its state.
+/// Enqueue throws a <see cref="PostgresException"/> carrying the store function's code: <c>DL404</c> no such server,
+/// <c>DL409</c> a run for the server is queued or running, <c>DL429</c> too soon (the hint is the next allowed time).
 /// </summary>
 internal interface IAnalyzeNowStore
 {
@@ -76,9 +75,9 @@ internal sealed class PostgresAnalyzeNowStore : IAnalyzeNowStore
 }
 
 /// <summary>
-/// The guarded request for an analysis run (#6389): queues through the store function and turns its refusal codes into the
-/// outcome shape <see cref="SnapshotNowRequests"/> uses, so the web route answers like the run-collectors-now route. The function is the
-/// guard (one run per server at a time, not within 15 seconds of the last); the web adds nothing of its own.
+/// The guarded request for an analysis run (#6389): queues through the store function, which is the guard (one run per
+/// server at a time, not within 15 seconds of the last), and maps its refusal codes to <see cref="SnapshotNowRequests"/>'s
+/// outcome shape.
 /// </summary>
 internal static class AnalyzeNowRequests
 {

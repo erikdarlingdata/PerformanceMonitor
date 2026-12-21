@@ -19,42 +19,15 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The per-database counters of the window, differenced per <c>database_name</c> series and summed —
-    /// one row per database, spilled bytes first. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC),
-    /// <c>$4</c> the window's midpoint (naive UTC) — the transactions and intervals of the SECOND half ride as two
-    /// extra columns so <c>PG_TPS</c> can carry a trend (second-half rate minus first-half rate) as a reader's
-    /// figure in its metadata, without a second scan, and the observed seconds of the differences taken, in the
-    /// second half and in all, ride as the two last columns (#8156) so each half's rate is over its own seconds —
-    /// and <c>$5</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, the gap policy (#8156): a
-    /// difference whose own interval is longer than it spans a collector outage, and is left out of every sum the
-    /// way the coverage witness leaves its seconds out of the observed time, so a rate over observed seconds counts
-    /// only what was observed. Nothing in the engine reads the trend since #3747 retired the
-    /// raw-trend co-fire hook it was first stamped for; the columns stay because the figure is cheap here and
-    /// useful on the fact.
-    ///
-    /// <para><b>The differencing is <c>DarlingPgDatabaseReader.PgDatabaseSql</c>'s, verbatim</b>: per-series
-    /// <c>LAG</c>, <c>GREATEST(raw, 0)</c>, and the explicit reset as <c>ROW_NUMBER() OVER series &gt; 1 AND
-    /// stats_reset IS DISTINCT FROM LAG(stats_reset)</c>. The comment on that read records why the first
-    /// sample is excluded by its ROW_NUMBER and not by <c>LAG(stats_reset) IS NOT NULL</c> — <c>stats_reset</c>
-    /// is NULL until the first reset ever, so a database's FIRST reset moves it NULL → timestamp and a guard
-    /// on the LAG evaluates false. That trap is not re-derived here; this is the fifth site of the shape
-    /// (the reader, the fleet card's <c>FleetPgDeadlockSql</c>, the buffer composite's database arm, the
-    /// write arm) and the five must agree on a server or the analysis contradicts the tool it sends a
-    /// reader to. The implicit reset (<c>counter_rewind_count</c>, any selected counter below its
-    /// predecessor) rides beside it for the crash-restart case the timestamp cannot see.</para>
-    ///
-    /// <para><b>The columns this family owns.</b> Transactions (<c>xact_commit</c> + <c>xact_rollback</c>),
-    /// temp files and bytes, deadlocks. <c>blks_hit</c> / <c>blks_read</c> are NOT read here: the buffer
-    /// composite (<c>PgTargetFactCollector.Buffer.cs</c>) differences them for its hit-ratio arm, and a second
-    /// hit-ratio fact from this read would be the same condition counted twice (D2). <c>intervals</c> is the
-    /// count of differences actually taken (<c>count(raw_deadlocks)</c> — NULL on the first sample of every
-    /// series), and it is what makes a zero a MEASUREMENT: a series with one sample has had no difference
-    /// taken, and its 0 is the arithmetic of an empty set, not an observation that nothing happened.</para>
-    ///
-    /// <para>No <c>HAVING</c> and no <c>LIMIT</c>, unlike the reader: the pass wants the server TOTAL, so every
-    /// database's row is summed in the C#, and an idle database's zeros cost nothing. The NULL-named
-    /// shared-relation row PostgreSQL emits is its own series under <c>PARTITION BY</c> (grouping semantics)
-    /// and sums in.</para>
+    /// Per-database counters of the window, differenced per <c>database_name</c> series and summed, one row per database.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> window midpoint (for the <c>PG_TPS</c> second-half rate),
+    /// <c>$5</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>: a difference over a longer interval spans a collector
+    /// outage and is left out of every sum and of the observed seconds (#8156).
+    /// Differencing matches <c>DarlingPgDatabaseReader.PgDatabaseSql</c>: the first sample is excluded by ROW_NUMBER, not
+    /// <c>LAG(stats_reset) IS NOT NULL</c>, because a database's first reset moves <c>stats_reset</c> from NULL to a timestamp.
+    /// The fleet card's <c>FleetPgDeadlockSql</c> and the buffer composite use the same shape and must agree.
+    /// <c>intervals</c> counts differences taken, so a zero is a measurement. <c>blks_hit</c>/<c>blks_read</c> belong to the buffer
+    /// composite (D2). No <c>HAVING</c> or <c>LIMIT</c>: the pass sums every database, including the NULL-named shared-relation row.
     /// </summary>
     public const string PgTargetDatabaseCountersSql = @"
 WITH differenced AS (
@@ -114,14 +87,9 @@ GROUP BY database_name
 ORDER BY coalesce(SUM(GREATEST(raw_temp_bytes, 0)), 0) DESC";
 
     /// <summary>
-    /// How many deadlock reports the LOG capture holds for the window — the exemplar count that rides beside
-    /// the counter on <c>PG_DEADLOCK_RATE</c>, never the rate itself. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
-    /// window (naive UTC), <c>$4</c> the <see cref="PerformanceMonitor.Darling.Storage.EventWindowFloor"/> for <c>$2</c>.
-    /// Windowed on when the report HAPPENED (<c>occurred_at</c>, which the deadlock grid and the MCP reader use), falling
-    /// back to <c>collection_time</c> for a report whose timestamp the parser could not read (the column is nullable),
-    /// with the floor on <c>collection_time</c> beside it as the chunk-excluding bound (no upper side, so a report
-    /// collected a cadence late still counts). A plain <c>count(*)</c> because a captured graph IS an observation — the collector
-    /// looked at the log and found this many — where the counter above is a difference.
+    /// Deadlock reports captured from the log for the window, the exemplar figure beside the <c>PG_DEADLOCK_RATE</c> counter.
+    /// <c>$4</c> is the <see cref="PerformanceMonitor.Darling.Storage.EventWindowFloor"/> for <c>$2</c>. Windowed on <c>occurred_at</c>,
+    /// falling back to <c>collection_time</c> when the parser could not read it (nullable), with the floor as chunk-excluding bound.
     /// </summary>
     public const string PgTargetDeadlockExemplarCountSql = @"
 SELECT CAST(count(*) AS integer) AS exemplar_count
@@ -132,65 +100,16 @@ AND   COALESCE(occurred_at, collection_time) <= $3
 AND   collection_time >= $4";
 
     /// <summary>
-    /// The ONE <c>pg_database_stats</c> read of the pass, emitting three facts (filled by lane 6 — #3542 step 6,
-    /// design §3.9; the plan first placed this read with lane 2, whose buffer partial took only the block
-    /// counters): <c>PG_TPS</c>, <c>PG_DEADLOCK_RATE</c> and <c>PG_TEMP_SPILL</c>.
-    /// <c>PG_HIT_RATIO</c> is declared in the vocabulary but NOT emitted — the hit ratio is one arm of
-    /// <c>PG_BUFFER_CACHE_PRESSURE</c> (<c>PgTargetFactCollector.Buffer.cs</c>), and a second fact over the
-    /// same two counters would double-count the condition the composite exists to collapse (D2).
-    ///
-    /// <para><b>Every rate is over OBSERVED time (#3538 A7).</b> Transactions per second, deadlocks per hour and
-    /// spilled bytes per second all divide by <see cref="AnalysisContext.ObservedDurationMs"/>, never the
-    /// nominal window, so a 24-hour read and a 4-hour read of the same server say the same thing. Nothing is
-    /// emitted when the window has no observed time or no difference was taken (<c>intervals = 0</c> across
-    /// every series — one sample per database, or none): a difference needs two rows, and a zero over none is
-    /// not an observation.</para>
-    ///
-    /// <para><b>Flat counters are silence, per fact.</b> Each fact is emitted only when ITS counter moved in the
-    /// window — a transaction committed or rolled back, a deadlock counted, a temp file written. This is the
-    /// convention every family reading this series keeps (the buffer composite is "emitted whenever blocks
-    /// moved"), and it is load-bearing: the plumbing e2e plants a day of flat counters and pins that the pass
-    /// emits exactly the registry fact, and three sibling lanes' e2es pin their <c>total_facts</c> over the same
-    /// flat series. A zero rate beside a fired deadlock alert is <c>get_pg_database_stats</c>' to state, with its
-    /// interval count; here a fact that says "0 per hour" would be a claim the census forbids and a card no
-    /// reader asked for.</para>
-    ///
-    /// <para><b><c>PG_TPS</c></b> is context (base 0): <c>xact_commit + xact_rollback</c> per observed second,
-    /// with the rollback share stamped so the advice for a busier fact can say what kind of busy, and
-    /// <c>tps_trend</c> — the second half of the window's rate minus the first half's, each over its own
-    /// observed seconds, the seconds of the differences that fell in it — as a reader's figure: the offered-vs-delivered co-fire it was stamped for reads the
-    /// anomaly pair since #3747, and nothing in the engine reads the trend. On any server doing work it is also
-    /// this family's witness that the read ran: a pass with a <c>PG_TPS</c> and no <c>PG_TEMP_SPILL</c> means "nothing
-    /// spilled", not "not collected".</para>
-    ///
-    /// <para><b><c>PG_DEADLOCK_RATE</c></b> is the COUNTER's deadlocks per observed hour — never a
-    /// <c>pg_deadlocks</c> row count. The counter is complete (the engine counts every deadlock it detected,
-    /// in every database, including ones no session the log parser sees was party to); the log tail is lossy
-    /// on exactly the busiest servers (<c>CollectorScheduleDefaults</c>' ~14 KB/s note). The two disagree in
-    /// public unless the fact says why, so <c>counter_count</c> and <c>exemplar_count</c> ride together and
-    /// the advice says "the engine counted N; M were captured from the log". The exemplar read is a
-    /// separate command behind its own degrade, run only when the counter moved: a store without the
-    /// log-capture table (or one whose tail transport is not configured) loses the exemplar figure, never the
-    /// rate.</para>
-    ///
-    /// <para><b><c>PG_TEMP_SPILL</c></b> is spilled bytes per observed second, emitted only when something
-    /// spilled (<c>temp_files &gt; 0</c>) — "no spill" is honest absence and <c>PG_TPS</c> is the proof the read
-    /// ran. <see cref="Fact.DatabaseName"/> names the database that spilled the most with its share stamped,
-    /// so the advice can say where. <c>work_mem</c> and <c>max_connections</c> are read off the config facts
-    /// the collector emitted a moment ago (emission order: Config before Database) and stamped as
-    /// <c>work_mem_bytes</c> / <c>max_connections</c>, so the advice can do the overcommit arithmetic with the
-    /// host's own numbers; absent when the config snapshot has not been collected, and the advice then says
-    /// so rather than assuming 4 MB.</para>
-    ///
-    /// <para><b>The D5 co-fire is stamped, not inferred.</b> <c>CONFIG_PG_WORK_MEM</c> is emitted by the config
-    /// read with source <c>pg_config</c>, so its BASE severity is <c>PgTargetScorer.ScoreConfigFact</c>'s,
-    /// which sees one fact at a time; and <c>FactScorer.ScoreAll</c> never runs an amplifier over a base of 0.
-    /// For the knob to reach the incident line only beside a spill, the spill evidence has to be ON the knob
-    /// fact when its base is graded — so this method stamps <c>temp_spill_bytes_per_sec</c> onto the
-    /// <c>CONFIG_PG_WORK_MEM</c> fact it finds in the list, and <c>PgTargetScorer.Temp.cs</c> grades the knob
-    /// from that stamp against the same floor the spill fact is graded on. No stamp (no spill, or no config
-    /// snapshot) means the knob's base stays 0 and it roots nothing, which is D5's "no spill evidence, no
-    /// finding" made structural.</para>
+    /// The one <c>pg_database_stats</c> read of the pass, emitting <c>PG_TPS</c>, <c>PG_DEADLOCK_RATE</c> and <c>PG_TEMP_SPILL</c>.
+    /// <c>PG_HIT_RATIO</c> is not emitted: it is an arm of <c>PG_BUFFER_CACHE_PRESSURE</c> and a second fact would double-count it (D2).
+    /// Rates divide by <see cref="AnalysisContext.ObservedDurationMs"/> (#3538), not the nominal window. Each fact is emitted only
+    /// when its own counter moved, and nothing when no difference was taken. The plumbing e2e pins flat counters to the registry fact.
+    /// <c>PG_DEADLOCK_RATE</c> is the counter's rate, never a <c>pg_deadlocks</c> row count, because the log tail is lossy on busy servers.
+    /// <c>counter_count</c> and <c>exemplar_count</c> ride together. The exemplar read has its own degrade and runs only when the counter moved.
+    /// <c>PG_TEMP_SPILL</c> names the top-spilling database. <c>work_mem</c> and <c>max_connections</c> come from the config facts
+    /// emitted earlier (Config before Database).
+    /// <c>temp_spill_bytes_per_sec</c> is stamped onto <c>CONFIG_PG_WORK_MEM</c> because the scorer grades one fact at a time and
+    /// <c>FactScorer.ScoreAll</c> never amplifies a base of 0 (D5).
     /// </summary>
     private async partial Task CollectDatabaseFactsAsync(AnalysisContext context, List<Fact> facts)
     {

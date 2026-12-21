@@ -44,11 +44,8 @@ internal static partial class AlertNotebookEndpoint
         return cells;
     }
 
-    /// <summary>Failed Agent Job / Long-Running Job / Agent Not Running (spec §3): header, status,
-    /// <c>get_running_jobs</c>, then a markdown note that per-job run history is not available in this
-    /// notebook — <c>get_running_jobs</c> only ever answers what is running RIGHT NOW, and this family has no
-    /// history read to fall back on (unlike, say, the deadlock family's trend). The note says the history is
-    /// unavailable HERE, not that it does not exist: SQL Server Agent's own job-history log still has it.</summary>
+    /// <summary>Failed Agent Job, Long-Running Job and Agent Not Running: header, status, <c>get_running_jobs</c>, then a note
+    /// that per-job run history is not available here (the read only answers what is running now).</summary>
     private static JsonArray BuildAgentJobCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status)
@@ -64,12 +61,9 @@ internal static partial class AlertNotebookEndpoint
         return cells;
     }
 
-    /// <summary>A read cell for a catalog entry that declares NOTHING but <c>server</c> (#4223:
-    /// <c>get_collection_health</c>, <c>get_running_jobs</c>) — <see cref="AuthoredReadCell"/> cannot be
-    /// reused here because it always forces <c>hours</c>, <c>limit</c> and (when supplied) <c>as_of</c> onto
-    /// the params object, and none of those three are declared params on either read; sending one would trip
-    /// <c>ValidateReadPanelSpec</c>'s unknown-parameter check. <c>viz</c> is "table", same as every other
-    /// drill-down read cell.</summary>
+    /// <summary>A read cell for a read that declares only <c>server</c> (#4223: <c>get_collection_health</c>,
+    /// <c>get_running_jobs</c>). <see cref="AuthoredReadCell"/> always adds <c>hours</c>, <c>limit</c> and <c>as_of</c>, which
+    /// would trip <c>ValidateReadPanelSpec</c>'s unknown-parameter check.</summary>
     private static JsonObject ServerOnlyReadCell(string read, string title, string? serverName)
     {
         var parameters = new JsonObject();

@@ -19,10 +19,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The registry's two PostgreSQL facts for one server — the major (V100, #2653) and the engine KIND (V82,
-    /// #2530). The same shape the MCP capability helper reads; declared here because this assembly cannot
-    /// reference the service's. <c>$1</c> server_id. Reads <c>servers</c>, the one non-collector table an
-    /// analysis read may name.
+    /// The registry's PostgreSQL major (V100, #2653) and engine kind (V82, #2530), the shape the MCP capability helper reads. This assembly
+    /// cannot reference the service's. <c>$1</c> server_id. Reads <c>servers</c>, the one non-collector table an analysis read may name.
     /// </summary>
     public const string PgTargetServerMetadataSql = @"
 SELECT postgres_major_version, engine_kind,
@@ -31,16 +29,9 @@ FROM servers
 WHERE server_id = $1";
 
     /// <summary>
-    /// The PostgreSQL twin of <c>CollectServerMetadataFactsAsync</c>'s <c>SERVER_MAJOR_VERSION</c>: one
-    /// point-in-time context fact, <see cref="PgTargetFactKeys.ServerMajorVersion"/>, Value = the probed major,
-    /// metadata <c>is_aurora</c> decoded from the registry kind through <see cref="MonitoredEngineKind"/> rather
-    /// than by string comparison. Base severity 0 — it roots nothing and amplifies nothing; it is the fact the
-    /// D6 flavour disclosure ("CPU: not collected on this flavour") will hang on, and until the content lanes
-    /// land it is the one fact a skeleton pass can honestly emit.
-    ///
-    /// <para>Emitted only when the registry KNOWS the major: a NULL is a row no connect has stamped since V100
-    /// landed, and it makes no claim (#2530) — rendering it as version 0 would be the "fabricated zero" the
-    /// #3541 A12 sweep just finished removing elsewhere.</para>
+    /// PostgreSQL twin of <c>CollectServerMetadataFactsAsync</c>'s <c>SERVER_MAJOR_VERSION</c>: one context fact,
+    /// <see cref="PgTargetFactKeys.ServerMajorVersion"/>, with <c>is_aurora</c> decoded through <see cref="MonitoredEngineKind"/>. Base severity 0.
+    /// Emitted only when the registry knows the major: a NULL makes no claim (#2530) and must not render as version 0 (#3541).
     /// </summary>
     private async partial Task CollectServerMetadataFactsAsync(AnalysisContext context, List<Fact> facts)
     {

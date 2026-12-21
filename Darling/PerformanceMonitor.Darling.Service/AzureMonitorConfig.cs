@@ -14,10 +14,9 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The <c>azureMonitor</c> block of darling.json (#12299): the one credential the service uses to read Azure Monitor metrics for
-/// Azure Database for PostgreSQL flexible servers, and the subscriptions it may read. File-only and read at start, so an edit applies on
-/// restart. Omit it for the defaults: the default credential chain and no subscription listed, which allows no resource id from the web or MCP.
-/// This part holds the settings and their checks only. The credential is built where the metrics are read.
+/// The <c>azureMonitor</c> block of darling.json (#12299): the credential the service uses to read Azure Monitor metrics
+/// for Azure Database for PostgreSQL flexible servers, and the subscriptions it may read. File-only, read at start.
+/// The default is the default credential chain and no subscription, which allows no resource id from the web or MCP.
 /// </summary>
 public sealed class AzureMonitorConfig
 {
@@ -55,9 +54,9 @@ public sealed class AzureMonitorConfig
     public string? Secret { get; set; }
 
     /// <summary>
-    /// The Azure subscriptions the web and MCP may point a server's resource id at: subscription guids. A resource id whose subscription is
-    /// not here is refused at add and edit, and not read. A <c>servers[]</c> entry in darling.json that names an <c>azureResourceId</c> counts
-    /// as listed, as a role in <c>awsRoleArn</c> does. Empty by default.
+    /// The Azure subscriptions (guids) the web and MCP may point a server's resource id at. A resource id from another
+    /// subscription is refused at add and edit. A <c>servers[]</c> entry naming an <c>azureResourceId</c> counts as listed,
+    /// as a role in <c>awsRoleArn</c> does.
     /// </summary>
     [JsonPropertyName("allowedAzureSubscriptions")]
     public List<string> AllowedAzureSubscriptions { get; set; } = new();

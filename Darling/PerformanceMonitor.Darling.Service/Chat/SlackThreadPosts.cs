@@ -39,12 +39,11 @@ public sealed record SlackThreadPostContent(string Text, IReadOnlyList<object> B
 }
 
 /// <summary>
-/// #7656: the posts of a request's thread, built from service data. Every collected value (a server name, a metric, an agent's text,
-/// an object name) goes through <see cref="Bounded"/>: escaped by <see cref="Escape"/>, the one helper, before it is placed in mrkdwn,
-/// so <c>&lt;!channel&gt;</c> and masked links in collected text show as characters, and held to its bound AFTER escaping, cut on a
-/// whole text element (the #3625 rule), so a bound holds against Slack's 3,000-character section text whatever the value holds, and
-/// no emoji is cut in half. Free text follows <c>mcp.dataDetail</c>: <c>full</c> as stored, <c>maskLiterals</c> through the prose
-/// masker, <c>metadataOnly</c> left out, so the thread then carries verdicts, states and links.
+/// #7656: the posts of a request's thread, built from service data. Every collected value goes through <see cref="Bounded"/>:
+/// escaped by <see cref="Escape"/> before it is placed in mrkdwn, so <c>&lt;!channel&gt;</c> and masked links in collected text
+/// show as characters, then held to its bound AFTER escaping and cut on a whole text element (the #3625 rule), so it fits
+/// Slack's 3,000-character section limit and no emoji is cut in half. Free text follows <c>mcp.dataDetail</c>: <c>full</c> as
+/// stored, <c>maskLiterals</c> through the prose masker, <c>metadataOnly</c> left out.
 /// </summary>
 public static class SlackThreadPosts
 {

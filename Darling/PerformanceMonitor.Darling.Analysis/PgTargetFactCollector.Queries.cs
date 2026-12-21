@@ -19,12 +19,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// How many statements the read returns, heaviest first — a PAGE SIZE, not a threshold: it bounds how
-    /// many <c>PG_BAD_ACTOR_*</c> facts one pass can emit, and the share bar in <c>PgTargetScorer.Queries.cs</c>
-    /// decides which of them fire. Five is the SQL Server family's cut (<see cref="PgFactCollector.BadActorSql"/>,
-    /// <c>LIMIT 5</c>) kept as a shape, because the reason for it is engine-independent: a story needs ONE
-    /// query-shaped leaf, and a handful of candidates is what the greedy traversal can choose among without
-    /// the finding list turning into a top-queries report — which is <c>get_pg_top_queries</c>' job.
+    /// Page size, not a threshold: bounds how many <c>PG_BAD_ACTOR_*</c> facts a pass emits, and the share bar in <c>PgTargetScorer.Queries.cs</c> decides which fire.
+    /// Five matches <see cref="PgFactCollector.BadActorSql"/>. A story needs one query-shaped leaf, and more would turn findings into a top-queries report.
     /// </summary>
     internal const int TopStatementCount = 5;
 
@@ -35,65 +31,24 @@ public sealed partial class PgTargetFactCollector
     internal static readonly string QueriesFamily = FamilyOfThisFile();
 
     /// <summary>
-    /// The top statements of the window from <c>pg_statement_stats</c> — the read behind
-    /// <c>PG_BAD_ACTOR_&lt;queryid&gt;</c>. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC),
-    /// <c>$4</c> the row cap (<see cref="TopStatementCount"/>), <c>$5</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (bound: a const string cannot interpolate an int).
-    ///
-    /// <para><b>The deltas are READ, not re-derived.</b> <c>delta_calls</c> and <c>delta_total_exec_time_ms</c>
-    /// are written at collection, where the previous reading was in hand and the reset / eviction /
-    /// first-sighting cases were classified by <c>CollectorDeltaCalculator</c>; differencing the cumulative
-    /// columns again here would give a different answer whenever a stored snapshot is missing (the collector's
-    /// delta spans the gap it observed; a LAG here would span the gap in the stored rows). This is the
-    /// <c>DarlingPgTrendReader.QueryDurationTrendSql</c> / <c>DarlingPgStatementReader.PgTopQueriesSql</c>
-    /// discipline, copied, not reinvented. The one column that keeps no stored delta and matters to this
-    /// family — <c>temp_blks_written</c>, the per-statement half of lane 6's spill evidence — is differenced
-    /// inside the window: <c>GREATEST(x − LAG(x), 0)</c> over the FULL series identity
-    /// <c>(queryid, database_id, user_id, toplevel)</c>, so a reset interval drops and two databases' series
-    /// never interleave. The scorer reads that figure only as a yes/no spill signal (<c>&gt; 0</c>), so it is not
-    /// seeded from the row before the window the way <c>PgTopQueriesSql</c> and the bad-actor drill-down seed
-    /// the block figures they show.</para>
-    ///
-    /// <para><b><c>database_id</c> is the collector's key and stays so (#3540 A11c).</b> It is the
-    /// <c>datid</c> OID <c>pg_stat_statements</c> reports, and an OID is reused after <c>DROP DATABASE</c> /
-    /// <c>CREATE DATABASE</c> — a series can therefore splice two databases' histories under one id. That is
-    /// a MEASUREMENT fact about the source, recorded there and in the delta seeder, and this read reproduces
-    /// the key as written rather than "fixing" it: a different partition here would difference series the
-    /// collector never differenced and disagree with every stored delta. The fact is rolled up to
-    /// <c>queryid</c> alone — the grain the key, the text store and <c>pg_plan_capture</c> share — and
-    /// carries <c>database_count</c> so a statement shape running against several databases says so.</para>
-    ///
-    /// <para><b>The rate's denominator is the seconds the collector's RUNS covered (#7566), the rule
-    /// <c>QueryDurationTrendBucketedSql</c> uses.</b> Per snapshot the stored <c>sample_interval_seconds</c> (V128,
-    /// #3540) is the span a delta accrued over, taken as <c>MAX</c> over the queryid's rows: 0 means every row was
-    /// unknowable (a first sighting or a <c>pg_stat_statements_reset()</c>) and NULL is a pre-V128 row. But this
-    /// collector skips idle rows at the write, so dividing a statement's calls by the seconds of only the snapshots it
-    /// had a row in reads a statement that runs a batch every 5 minutes at 0.48 per second where its rate is 0.097.
-    /// The denominator is therefore every SUCCESS run's seconds in the window (a run the statement had no row in is
-    /// zero calls over its real seconds), less the runs rated out for this statement: an outage gap, and a run whose
-    /// rows for the statement carry interval 0, which leave their calls out with their seconds. A snapshot no run
-    /// claims (a store without the log) is rated on its own, stored interval else the <c>LAG</c> over the queryid's
-    /// unclaimed snapshots, which is the old rule. The rate is NULL when no snapshot of the statement is rated, which
-    /// the C# renders as no <c>calls_per_sec</c> at all. There is no <c>ELSE 0</c>.</para>
-    ///
-    /// <para><b>The denominator of the share is the WINDOW's, not the page's (#3541 A7 / #3613).</b>
-    /// <c>SUM(SUM(total_exec_ms)) OVER ()</c> is a window aggregate over the grouped result, evaluated after
-    /// <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>, so it is the execution time
-    /// of every statement shape that ran, identical on every row; a share taken over the five rows returned
-    /// would sum to 100% by construction. The share is the family's decision variable, so getting its
-    /// denominator wrong would be getting the family wrong.</para>
-    ///
-    /// <para><b>Units.</b> <c>total_exec_time_ms</c> is milliseconds on every row: the collector's SELECT
-    /// names <c>total_exec_time</c>, the PostgreSQL ≥ 13 column (<c>total_time</c> before 13 — see
-    /// <c>PgStatementStatsCollector.BuildQueryText</c>), so a pre-13 target never populates this table and
-    /// there is no unit branch to write here.</para>
-    ///
-    /// <para><b>Text is read only to leave out the service's own statements, never for display (#7567).</b>
-    /// <c>pg_statement_text</c> is dimension-shaped (V73: "not a hypertable and not a collector table"), and
-    /// this read touches it only through <c>PgOwnStatement.NotOwnOnStats</c>, an anti-join that drops the
-    /// statements whose stored text carries the service's marker comment. No text and no <c>hashtext()</c>
-    /// (the breadcrumb that survives the <c>queryid</c> re-key a major upgrade performs) is selected: those
-    /// are the drill-down's (<c>PgTargetDrillDownCollector.Queries.cs</c>), where the text is read for
-    /// display. The fact carries <c>queryid</c> in its key and its metadata.</para>
+    /// Top statements of the window from <c>pg_statement_stats</c>, the read behind <c>PG_BAD_ACTOR_&lt;queryid&gt;</c>. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC),
+    /// <c>$4</c> row cap (<see cref="TopStatementCount"/>), <c>$5</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (bound: a const string cannot interpolate an int).
+    /// Deltas are read, not re-derived: <c>delta_calls</c> and <c>delta_total_exec_time_ms</c> were classified by <c>CollectorDeltaCalculator</c> at collection, and a LAG here
+    /// would span gaps in the stored rows that the collector's delta does not (as <c>DarlingPgTrendReader.QueryDurationTrendSql</c> and <c>DarlingPgStatementReader.PgTopQueriesSql</c>).
+    /// <c>temp_blks_written</c> keeps no stored delta and is differenced here with <c>GREATEST(x − LAG(x), 0)</c> over <c>(queryid, database_id, user_id, toplevel)</c>.
+    /// The scorer reads it only as a yes/no spill signal, so it is not seeded from the row before the window.
+    /// <c>database_id</c> stays the collector's key (#3540): it is the <c>datid</c> OID, reused after <c>DROP DATABASE</c>/<c>CREATE DATABASE</c>, so a series can splice
+    /// two databases. A different partition would difference series the collector never did. The fact rolls up to <c>queryid</c> and carries <c>database_count</c>.
+    /// The rate's denominator is the seconds the collector's runs covered (#7566), as <c>QueryDurationTrendBucketedSql</c>. The collector skips idle rows, so dividing by
+    /// only the snapshots the statement appeared in reads a batch every 5 minutes at 0.48 per second instead of 0.097. The denominator is every SUCCESS run's seconds, less
+    /// runs rated out for this statement (an outage gap, or interval 0). A snapshot no run claims is rated on its stored interval, else the <c>LAG</c> over unclaimed snapshots.
+    /// The rate is NULL when none is rated, with no <c>ELSE 0</c>. <c>sample_interval_seconds</c> (V128) is the span a delta accrued over, MAX over the queryid's rows:
+    /// 0 is unknowable (first sighting or reset), NULL is pre-V128.
+    /// The share's denominator is the window's: <c>SUM(SUM(total_exec_ms)) OVER ()</c> runs after <c>GROUP BY</c>/<c>HAVING</c> and before <c>LIMIT</c>, so a share over
+    /// the returned rows would sum to 100% by construction (#3541, #3613).
+    /// <c>total_exec_time_ms</c> is ms on every row because the collector selects the PostgreSQL 13+ column, so a pre-13 target never populates the table.
+    /// Text is read only to leave out the service's own statements (#7567), through <c>PgOwnStatement.NotOwnOnStats</c>, an anti-join on the service's marker comment.
+    /// No text or <c>hashtext()</c> is selected here (that is the drill-down's, <c>PgTargetDrillDownCollector.Queries.cs</c>).
     /// </summary>
     public const string PgTargetTopStatementsSql = @"
 WITH stmt_series AS (
@@ -263,38 +218,15 @@ ORDER BY SUM(p.total_exec_ms) DESC
 LIMIT $4";
 
     /// <summary>
-    /// Emits one <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> fact per top statement of the window (at most
-    /// <see cref="TopStatementCount"/>), keyed through <see cref="PgTargetFactKeys.BadActorKey"/> — the
-    /// query-shaped leaf every PostgreSQL story needs from day one (#3542 v1 step 7; filled by lane 7). The
-    /// read is <see cref="PgTargetTopStatementsSql"/>; the SQL Server sibling is
-    /// <see cref="PgFactCollector.BadActorSql"/>, whose SHAPE (top statements, one fact each, per-statement
-    /// metadata the scorer and advice read) transfers and whose numbers do not.
-    ///
-    /// <para><b>What the fact carries.</b> <see cref="Fact.Value"/> is the statement's SHARE of the window's
-    /// total execution time — the decision variable, a fraction of the same rows' total, so it scales with
-    /// <c>hours_back</c> by construction. Metadata: <c>share_of_window_time</c> (the value again, named);
-    /// <c>window_total_exec_ms</c>; <c>window_busy_fraction</c> = that total over
-    /// <see cref="AnalysisContext.ObservedDurationMs"/>, the "was this server doing anything" gate the scorer
-    /// reads so that 60% of nothing on an idle box never roots a card; <c>calls</c>, <c>total_exec_ms</c>,
-    /// <c>mean_exec_ms</c> (absent when calls is 0 — a mean over no calls is not 0 ms), <c>max_exec_ms</c>;
-    /// <c>calls_per_sec</c> over the seconds the collector's runs covered in the window (#7566; absent when
-    /// the statement has no rated snapshot — see the SQL);
-    /// <c>max_exec_peakmem_bytes</c> (#3691) — Aurora's per-query peak executor memory, present only where
-    /// <c>aurora_stat_statements()</c> populated it, absent (never zero) off Aurora; a CONTEXT fact with no
-    /// bar and no threshold, carried the same way <c>max_exec_ms</c> is, and read by nothing that grades a
-    /// finding — a distribution read is a separate ruling; <c>temp_blks_written</c> for lane 6's co-fire; <c>database_count</c>. The <c>queryid</c> is in the KEY
-    /// and nowhere else: the metadata is doubles-only, a 64-bit id is exact in a double only up to 2^53, and
-    /// most real ids exceed that — a lossy copy a reader could paste into <c>get_pg_top_queries</c> and match
-    /// nothing is worse than none. The drill-down carries <c>text_hash</c> beside the text.</para>
-    ///
-    /// <para><b>No fact without an observed window.</b> <c>ObservedDurationMs</c> of 0 means the coverage
-    /// witness stamped nothing (#3538 A2): a busy fraction over it is undefined, and emitting the facts
-    /// without their gate would let an unobserved window root a card on the share alone. The pass reports
-    /// <c>unavailable</c> in that case anyway; this method simply contributes nothing to it.</para>
-    ///
-    /// <para><see cref="Fact.DatabaseName"/> stays null: <c>pg_statement_stats</c> carries the OID, not the
-    /// name, and the rollup is to <c>queryid</c> across databases. The drill-down's per-database breakdown is
-    /// where the OIDs are listed.</para>
+    /// Emits one <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> fact per top statement (at most <see cref="TopStatementCount"/>), keyed by <see cref="PgTargetFactKeys.BadActorKey"/>,
+    /// from <see cref="PgTargetTopStatementsSql"/>. The SQL Server sibling is <see cref="PgFactCollector.BadActorSql"/>: its shape transfers and its numbers do not.
+    /// <see cref="Fact.Value"/> is the statement's share of the window's total execution time. <c>window_busy_fraction</c> (that total over
+    /// <see cref="AnalysisContext.ObservedDurationMs"/>) stops 60% of nothing on an idle box rooting a card. <c>mean_exec_ms</c> is absent when calls is 0.
+    /// <c>calls_per_sec</c> is over the seconds the collector's runs covered (#7566), absent when no snapshot is rated.
+    /// <c>max_exec_peakmem_bytes</c> (#3691) is Aurora's peak executor memory, absent (never zero) elsewhere, context only, graded by nothing.
+    /// The <c>queryid</c> is in the key only: metadata is doubles, a 64-bit id is exact only to 2^53, and a lossy copy would match nothing in <c>get_pg_top_queries</c>.
+    /// No fact when <c>ObservedDurationMs</c> is 0 (#3538): the busy gate is undefined and an unobserved window would root a card on share alone.
+    /// <see cref="Fact.DatabaseName"/> stays null: the table carries the OID and the rollup spans databases.
     /// </summary>
     private async partial Task CollectQueryFactsAsync(AnalysisContext context, List<Fact> facts)
     {

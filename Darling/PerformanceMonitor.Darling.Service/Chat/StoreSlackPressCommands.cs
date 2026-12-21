@@ -20,17 +20,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>
-/// #7658: one step of a plan change's undo: the show (<paramref name="confirm"/> false: the statement the undo runs now, nothing written) or the
-/// write (<paramref name="confirm"/> true, with <paramref name="shownStatement"/> the statement the person was shown). The product's step is
-/// <see cref="DarlingMcpPlanForceTools.UndoPlanChangeAsync"/>, which reads the monitored server; a test stands its own server in.
+/// #7658: one step of a plan change's undo: the show (<paramref name="confirm"/> false: the statement the undo runs, nothing
+/// written) or the write (<paramref name="confirm"/> true, with <paramref name="shownStatement"/> the statement the person was
+/// shown). The product's step is <see cref="DarlingMcpPlanForceTools.UndoPlanChangeAsync"/>.
 /// </summary>
 public delegate Task<PlanUndoAnswer> SlackPlanUndoStep(long calledId, string login, bool confirm, string? shownStatement, CancellationToken cancellationToken);
 
 /// <summary>
-/// #7658: the press commands on the store owner's connection. The proposal presses are <see cref="ActionProposalPress"/>, the same two presses the
-/// web and the Viewer run; a refusal is the store's <see cref="InvestigationRequestStore.RefuseProposalAsync"/>; an undo is the person's undo
-/// (<see cref="AgentChangeUndo"/>, or the plan undo for a plan change), a verdict the feedback store's record, and a note decision the store's
-/// one decide statement. The person is recorded as <c>person:&lt;id&gt;</c> everywhere, as the proposal press records it.
+/// #7658: the press commands on the store owner's connection. The proposal presses are <see cref="ActionProposalPress"/>, the
+/// same two the web and the Viewer run. A refusal is <see cref="InvestigationRequestStore.RefuseProposalAsync"/>, an undo is
+/// <see cref="AgentChangeUndo"/> (or the plan undo), a verdict is the feedback store's record, and a note decision is the
+/// store's one decide statement. The person is recorded as <c>person:&lt;id&gt;</c>, as the proposal press records it.
 /// </summary>
 public sealed class StoreSlackPressCommands : ISlackPressCommands
 {
