@@ -21,28 +21,20 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's <see cref="IAlertDeliverer"/> — Lite's <c>EmailAlertService.TrySendAlertEmailAsync</c>
-/// record-and-send cadence transplanted: the shared <see cref="EmailSendCore"/> attempts email
-/// (when SMTP is configured and outside the per-fingerprint cooldown) and fans out to the shared
-/// <see cref="WebhookAlertService"/> (Teams/Slack), then ONE combined <c>config_alert_log</c> row
-/// is written per fired alert regardless of channel outcome — including muted alerts (flagged
-/// muted, channels skipped) and alerts with no channel configured at all, whose row states
-/// <see cref="AlertDelivery.ChannelNoneConfigured"/> (the headless smoke asserts the row exists).
-/// Throws only the caller's own cancellation — a dead SMTP server or Postgres store must not abort the
-/// engine's sweep, but a service that is stopping must not be told its abandoned delivery failed.
+/// Darling's <see cref="IAlertDeliverer"/>, Lite's <c>EmailAlertService.TrySendAlertEmailAsync</c> record-and-send cadence: the shared
+/// <see cref="EmailSendCore"/> attempts email (when SMTP is configured and outside the per-fingerprint cooldown) and fans out to the
+/// shared <see cref="WebhookAlertService"/>, then one combined <c>config_alert_log</c> row is written per fired alert regardless of
+/// channel outcome, including muted alerts (channels skipped) and alerts with no channel configured, whose row states
+/// <see cref="AlertDelivery.ChannelNoneConfigured"/>. Throws only the caller's own cancellation, so a dead SMTP server or store
+/// cannot abort the sweep, and a stopping service is not told its abandoned delivery failed.
 ///
-/// <para>The row's disposition comes from <see cref="AlertDelivery.FromFanout"/> with
-/// <c>trayChannelPresent: false</c>. This service is headless: it has no tray icon and no toast code, so
-/// Lite's <c>tray</c> fallback — which is truthful there, where the deliverer really does show a balloon —
-/// would assert a UI event that cannot occur here (#3169).</para>
+/// <para>The row's disposition comes from <see cref="AlertDelivery.FromFanout"/> with <c>trayChannelPresent: false</c>. This service
+/// is headless, so Lite's <c>tray</c> fallback would assert a UI event that cannot occur (#3169).</para>
 ///
-/// <para>Delivery-mode fan-out (Lite/Dashboard parity): the effective mode is the shared
-/// <see cref="AlertDeliveryModeResolver"/> of a per-server override (#1236,
-/// <see cref="MonitoredServer.AlertDeliveryModeOverride"/> via the injected resolver) against the global
-/// <see cref="DarlingAlertSettings.DeliveryMode"/>. In Per-event mode an alert carrying incidents is split by
-/// the shared <see cref="PerEventNotification.Split"/> into one send+row per distinct incident (capped at
-/// <see cref="DarlingAlertSettings.PerEventMax"/> with a trailing "+N more"); Summary mode — or any alert
-/// without incidents (CPU, low-disk, jobs) — takes the single combined send unchanged.</para>
+/// <para>The effective delivery mode is the shared <see cref="AlertDeliveryModeResolver"/> of a per-server override (#1236,
+/// <see cref="MonitoredServer.AlertDeliveryModeOverride"/>) against <see cref="DarlingAlertSettings.DeliveryMode"/>. Per-event mode splits an
+/// alert carrying incidents with <see cref="PerEventNotification.Split"/> into one send and row per incident (capped at
+/// <see cref="DarlingAlertSettings.PerEventMax"/> with a trailing "+N more"). Summary mode, or an alert without incidents, takes the single combined send.</para>
 /// </summary>
 public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSender
 {
@@ -72,19 +64,17 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
     /// <param name="resolveServerOverride">
     /// Maps a fired alert's <see cref="AlertOutcome.ServerKey"/> to that server's
-    /// <see cref="MonitoredServer.AlertDeliveryModeOverride"/> (or null to inherit the global mode). Optional —
-    /// null (the default) means every server inherits the global <see cref="DarlingAlertSettings.DeliveryMode"/>,
-    /// which is also correct for incident-free self-alerts. The service passes a resolver over its live server set.
+    /// <see cref="MonitoredServer.AlertDeliveryModeOverride"/>. Null means every server inherits
+    /// <see cref="DarlingAlertSettings.DeliveryMode"/>, which is also right for incident-free self-alerts.
     /// </param>
     /// <param name="investigationDispatcher">
-    /// #5632 Phase A: called once per history row, so an alert whose route sends it to an agent opens or joins an
-    /// investigation request; since #5821 before the channels post, so the generic webhook can carry the request. Optional: null (the default, and every test that predates it) dispatches nothing.
+    /// #5632: called once per history row, so an alert whose route sends it to an agent opens or joins an
+    /// investigation request, before the channels post (#5821) so the generic webhook can carry it. Null dispatches nothing.
     /// </param>
     /// <param name="isAlertMuted">
-    /// #5825: the mute check a resolution consults before it is sent, the same rule set that mutes fires. Optional: null
-    /// (the default) mutes no resolution.
+    /// #5825: the mute check a resolution consults before it is sent, the same rule set that mutes fires. Null mutes no resolution.
     /// </param>
-    /// <param name="utcNow">#5825: the clock a fire's and its clear's times are read from. Optional: null is the system clock.</param>
+    /// <param name="utcNow">#5825: the clock a fire's and its clear's times are read from. Null is the system clock.</param>
     public DarlingAlertDeliverer(
         DarlingAlertSettings settings,
         IAlertHistoryStore historyStore,
@@ -119,25 +109,18 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         DeliverAndReportAsync(outcome, cancellationToken);
 
     /// <summary>
-    /// The delivery, reporting its disposition (#3580). Every send goes through here —
-    /// <see cref="DeliverAsync"/> is this with the answer discarded — so there is one delivery path and
-    /// not a reporting one beside a silent one.
+    /// The delivery, reporting its disposition (#3580). Every send goes through here, and <see cref="DeliverAsync"/> discards the answer.
     ///
-    /// <para><b>What comes back.</b> On the combined send (Summary mode, or any alert without incidents,
-    /// which is every self-alert) the exact <see cref="AlertDelivery"/> the history row was written with.
-    /// On a Per-event split there are N sends and N rows, and this returns the one
-    /// <see cref="FailedSendBackoff.ReportForSplit"/> picks (#4822): a delivery that reached a channel, else a
-    /// failed one so the engine tries the alert again, else <c>null</c> — "unreported" — when no send was
-    /// attempted; the callers that read the answer (the three daily documents) carry structured
-    /// <see cref="AlertContext.Details"/> since #3834 but no
-    /// <see cref="AlertContext.Incidents"/>, so the Per-event branch below — which is gated on incidents,
-    /// not on a context existing — remains unreachable for them and their disposition is always reported.
-    /// That is a property of what a report IS rather than an accident of how it fires: an incident-carrying
-    /// context would enter these documents into per-event splitting and the incident delivery filter, which
-    /// are paging mechanisms a once-a-day report stays outside of (#3834 states this at each builder). The
-    /// belt-and-suspenders catch below answers <see cref="AlertDelivery.DelivererFailed"/> (#8246): both
-    /// <c>TrySendAsync</c> and <c>RecordAlertAsync</c> are failure-isolated themselves, so a throw here is something
-    /// outside the channels, and nothing is known to have reached anyone, so the engine tries the alert again.</para>
+    /// <para>On the combined send (Summary mode, or any alert without incidents) it returns the exact <see cref="AlertDelivery"/> the history
+    /// row was written with. On a Per-event split it returns the one <see cref="FailedSendBackoff.ReportForSplit"/> picks (#4822): a delivery
+    /// that reached a channel, else a failed one so the engine tries again, else <c>null</c> when no send was attempted.</para>
+    ///
+    /// <para>The three daily documents carry <see cref="AlertContext.Details"/> but no <see cref="AlertContext.Incidents"/>, so they never take
+    /// the Per-event branch and their disposition is always reported. An incident-carrying context would enter them into per-event splitting
+    /// and the incident filter, which are paging mechanisms a once-a-day report stays outside of (#3834).</para>
+    ///
+    /// <para>The catch below answers <see cref="AlertDelivery.DelivererFailed"/> (#8246). <c>TrySendAsync</c> and <c>RecordAlertAsync</c> isolate their
+    /// own failures, so a throw here is outside the channels, and nothing is known to have reached anyone, so the engine tries again.</para>
     /// </summary>
     public async Task<AlertDelivery?> DeliverAndReportAsync(AlertOutcome outcome, CancellationToken cancellationToken = default)
     {
@@ -163,13 +146,10 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                 var deliveries = new List<AlertDelivery?>();
                 foreach (var message in PerEventNotification.Split(outcome.Context, _settings.PerEventMax))
                 {
-                    /* Per-incident card: message.CurrentValue is the incident's occurrence count. The row's numeric is the
-                       alert's measurement (#8246): the engine reads the newest open row's value back as the level it last
-                       announced (Volume Free Space's free percent, PVS's percent), and the history shows the value the
-                       threshold was judged against. message.NumericValue, the incident's count, is the row's numeric only
-                       for an alert with no measurement of its own (#1830: the overflow message's "+N more" text is
-                       unparseable, so the store's text fallback silently recorded 0). Threshold is the outcome's,
-                       unchanged. Matches Lite's per-event sends; detail text rebuilt from the split context. */
+                    /* Per-incident card: message.CurrentValue is the incident's occurrence count. The row's numeric is the alert's
+                       measurement (#8246): the engine reads the newest open row's value back as the level it last announced, so the history
+                       shows the value the threshold was judged against. message.NumericValue, the incident's count, is the row's numeric only
+                       for an alert with no measurement of its own (#1830: the overflow "+N more" text is unparseable and recorded 0). */
                     deliveries.Add(await SendAndRecordAsync(
                         outcome, message.CurrentValue, message.Context,
                         AlertContextBuilders.ContextToDetailText(message.Context),
@@ -200,40 +180,30 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     }
 
     /// <summary>
-    /// Sends one alert message (email + webhook fan-out via the shared core) and writes exactly one combined
-    /// <c>config_alert_log</c> row for it — Lite's record-and-send cadence. Called once for a Summary alert and
-    /// once per split incident in Per-event mode, so every send is paired with its own history row (the
-    /// structured context persists as JSON alongside the flat detail_text). Muted alerts skip both channels but
-    /// still record (flagged muted).
+    /// Sends one alert message (email and webhook fan-out via the shared core) and writes exactly one combined
+    /// <c>config_alert_log</c> row for it. Called once for a Summary alert and once per split incident in Per-event mode.
+    /// Muted alerts skip both channels but still record.
     /// </summary>
     /// <param name="deliveryMode">
-    /// The mode <see cref="DeliverAndReportAsync"/> resolved for this server, forwarded to the shared send
-    /// core for #3430's per-metric repeat ceiling. Passed rather than re-resolved so one alert's two channels
-    /// and its history row all describe the same decision, and passed FAITHFULLY on the Per-event split —
-    /// those messages must not be aggregated, which is that mode's own contract.
+    /// The mode <see cref="DeliverAndReportAsync"/> resolved for this server, forwarded for #3430's per-metric repeat ceiling. Passed
+    /// as resolved so the channels and the history row describe one decision, and unchanged on the Per-event split, whose messages
+    /// must not be aggregated.
     /// </param>
     /// <param name="cancellationToken">
-    /// #4752: the token <see cref="DeliverAndReportAsync"/> received, handed to the webhook posts so a service
-    /// that is stopping does not wait out an endpoint that never answers. A cancel from this token comes out of
-    /// here as the <see cref="OperationCanceledException"/> it is, before any row is written:
-    /// <see cref="DeliverAndReportAsync"/> lets it through and records nothing for a delivery the service
-    /// abandoned. A post that merely times out is still that channel's failure, and the row is still written.
+    /// #4752: the token <see cref="DeliverAndReportAsync"/> received, handed to the webhook posts so a stopping service does not wait out
+    /// an endpoint that never answers. A cancel comes out as <see cref="OperationCanceledException"/> before any row is written, and
+    /// nothing is recorded for an abandoned delivery. A post that merely times out is that channel's failure and the row is still written.
     /// </param>
-    /// <returns>The disposition the history row was written with — the same value, so what the caller is
-    /// told and what the operator later reads in the alert log cannot disagree (#3580).</returns>
+    /// <returns>The disposition the history row was written with, so the caller and the alert log cannot disagree (#3580).</returns>
     private async Task<AlertDelivery> SendAndRecordAsync(
         AlertOutcome outcome, string currentValue, AlertContext? context, string? detailText,
         double? numericCurrentValue, double? numericThresholdValue, AlertNotificationMode deliveryMode,
         CancellationToken cancellationToken)
     {
-        /* #2090: the fire site's severity rode AlertOutcome.Severity but the channel builders read
-           only Context.SeverityOverride — so every self-alert (fired with Context: null) rendered
-           INFO-blue in Teams/Slack/PagerDuty/webhooks while its log line said Critical. Fold the
-           outcome's severity into the context here, once, upstream of every channel; ??= so an
-           explicit override set by a context builder still wins. The context serializes into alert
-           history below, and since #3539 A8e the serializer carries this property as the row's Severity
-           member — so the history grids and get_alert_history read the tier the alert fired at (before
-           that the projection dropped it, and this comment's "replays keep the severity" was not true). */
+        /* #2090: the fire site's severity rode AlertOutcome.Severity but the channel builders read only Context.SeverityOverride, so a
+           self-alert (fired with Context: null) rendered INFO-blue in Teams, Slack, PagerDuty and webhooks while its log line said
+           Critical. Fold the severity into the context here, once, upstream of every channel. ??= keeps an explicit override a context
+           builder set. The serializer carries the property as the row's Severity member (#3539 A8e), so history reads the fired tier. */
         if (outcome.Severity is not null)
         {
             context ??= new AlertContext();
@@ -276,12 +246,10 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
             return held;
         }
 
-        /* #5632 Phase A: the row's time is stamped once, here, so the investigation link names this exact row.
-           #5821: the request is opened or joined BEFORE the channels post, so the generic webhook's {{investigation_json}}
-           can carry it; per row (a Per-event split comes through here once per incident). A muted alert, a report, a
-           recovery or an alert with no agent route opens nothing and waits on no store call; the dispatcher never throws.
-           The history row is written after the send, so the link rows carry the values it will store: an agent that claims
-           while the page is in flight reads them in its brief. */
+        /* #5632: the row's time is stamped once, here, so the investigation link names this exact row. #5821: the request is opened or joined
+           before the channels post, so the generic webhook's {{investigation_json}} can carry it, per row (a Per-event split comes through
+           once per incident). A muted alert, a report, a recovery or an alert with no agent route opens nothing, and the dispatcher never
+           throws. The history row is written after the send, so the link rows carry the values it will store. */
         var alertTimeUtc = AlertHistoryEscalationSeed.TruncateToMicroseconds(DateTime.UtcNow);
         var investigationJson = _investigations is null
             ? null
@@ -292,11 +260,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
                     context is not null ? AlertContextSerializer.Serialize(context) : null),
                 cancellationToken: cancellationToken);
 
-        /* Lite's EmailAlertService.cs:65-66 — muted alerts skip both channels but still record below.
-           outcome.DisplayName (a custom rule's human name, or null for built-ins) renders in the
-           subject/body/webhook titles in place of the "Custom:<id>" metric name; the metric name stays the
-           cooldown/history/mute key. detailText is the same prose this method records as the history row's
-           detail_text (#3297) — the channels get the alert's remedy, not only its number. */
+        /* Muted alerts skip both channels but still record below (Lite's EmailAlertService). outcome.DisplayName (a custom rule's
+           name, null for built-ins) renders in titles in place of the "Custom:<id>" metric name, which stays the cooldown, history and
+           mute key. detailText is the prose recorded as the row's detail_text (#3297), so the channels get the remedy. */
         var result = await _core.TrySendAsync(
             outcome.MetricName, outcome.ServerName, currentValue, outcome.ThresholdValue,
             outcome.ServerKey, context, attemptChannels: !outcome.Muted, detailText: detailText,
@@ -312,20 +278,12 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         /* #5825: remember where a delivered fire went, so its clear can follow it there. */
         NoteDeliveredFire(outcome, currentValue, context, detailText, result);
 
-        /* #3598 (design point 3): the ledger says WHERE the post went. The send core reports the routing
-           decision the fan-out actually used — resolved once, after the cooldown, so it is the decision and
-           not a re-derivation that could disagree with it if the route list reloaded in between — and it
-           rides the row's context_json as the trailing Route member, beside #3539 A8e's Severity, with no
-           schema change. Null when no channel reached resolution (throttled, folded, muted, unconfigured):
-           a row that consulted no destination records none. The context is created here if the alert had
-           none (every self-alert fires with Context: null), exactly as #2090 does for the severity above;
-           the Viewer's detail window falls back to detail_text for a context with no detail items, so an
-           empty-Details context carrying only provenance costs the operator nothing.
+        /* #3598: the ledger says where the post went. The send core reports the routing decision the fan-out used, resolved once after
+           the cooldown, and it rides the row's context_json as the trailing Route member with no schema change. Null when no channel
+           reached resolution (throttled, folded, muted, unconfigured). The context is created here if the alert had none, as #2090 does.
 
-           #4750: the record also says what each channel's send DID. One success used to stand for the whole
-           fan-out, so a channel that failed beside a channel that delivered read as delivered on the row and
-           nowhere else. Only the outcome word is stored: a webhook error can carry its endpoint's URL, so the
-           reason stays in send_error and out of the context. */
+           #4750: the record also says what each channel's send did. Only the outcome word is stored, because a webhook error can carry
+           its endpoint's URL, so the reason stays in send_error and out of the context. */
         if (result.Route is { } route)
         {
             context ??= new AlertContext();
@@ -409,9 +367,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     }
 
     /// <summary>
-    /// Records where a fire that reached at least one channel went (#5825). A closing edge of a recovery pair ("Server
-    /// Restored", "AG Replica Reconnected") is not a fire: it is delivered as an alert of its own and closes nothing here.
-    /// Repeats of an open alert add their channels; the episode keeps its first fire's time and triage link.
+    /// Records where a fire that reached at least one channel went (#5825). The closing edge of a recovery pair ("Server
+    /// Restored", "AG Replica Reconnected") is delivered as an alert of its own and closes nothing here. Repeats of an open alert
+    /// add their channels, and the episode keeps its first fire's time and triage link.
     /// </summary>
     private void NoteDeliveredFire(
         AlertOutcome outcome, string currentValue, AlertContext? context, string? detailText, EmailFanoutResult result)
@@ -485,15 +443,13 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// <summary>
     /// Sends an alert's clear to the destinations its delivered fire reached, then writes the resolution row (#5825).
     ///
-    /// <para><b>Who gets it.</b> Only a channel a delivered fire of the same alert (server key and firing metric name)
-    /// reached, and only where <see cref="NotificationRouteResolutions.SendsResolutions"/> says yes for the route that
-    /// supplied that destination. PagerDuty follows <c>pagerduty_auto_resolve</c> alone and gets a <c>resolve</c> on each
-    /// incident the fire opened. No delivered fire (muted, digest, throttled, unconfigured) sends nothing, and the row is
-    /// today's <c>none</c> row. No minimum episode length: a delivered fire always gets its clear.</para>
+    /// <para>Only a channel a delivered fire of the same alert (server key and firing metric name) reached, and only where
+    /// <see cref="NotificationRouteResolutions.SendsResolutions"/> says yes for the supplying route. PagerDuty follows
+    /// <c>pagerduty_auto_resolve</c> alone and gets a <c>resolve</c> on each incident the fire opened. No delivered fire (muted,
+    /// digest, throttled, unconfigured) sends nothing and the row is the <c>none</c> row.</para>
     ///
-    /// <para><b>Mute rules.</b> A rule that matches the alert stops the clear: nothing is sent, and the row says
-    /// <c>muted</c>. <b>The two recovery pairs</b> ("Server Unreachable" and "AG Replica Disconnected") close through their
-    /// own recovery alert, so their clear sends nothing more.</para>
+    /// <para>A mute rule that matches the alert stops the clear and the row says <c>muted</c>. The two recovery pairs ("Server
+    /// Unreachable", "AG Replica Disconnected") close through their own recovery alert, so their clear sends nothing more.</para>
     /// </summary>
     public async Task DeliverResolutionAsync(
         AlertResolution resolution, AlertResolutionSendOptions? options = null, CancellationToken cancellationToken = default)
@@ -524,7 +480,7 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// <summary>
     /// #6003, D8: the human channels of <paramref name="route"/> a notice can go to: Teams, Slack and email, each where the
     /// route has a destination and does not turn the channel off. The generic webhook is the agent's channel and PagerDuty
-    /// would open an incident nothing resolves, so neither carries a notice.
+    /// would open an incident nothing resolves.
     /// </summary>
     public static IReadOnlyList<(string Channel, string Destination)> NoticeTargets(NotificationRoute route)
     {
@@ -770,11 +726,10 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     /// <summary>
     /// #8525: the tier the open firing <paramref name="firing"/> on <paramref name="serverKey"/> was delivered at, for the route of its
     /// recovery <paramref name="recovery"/>. The AG pair is one incident per replica, so the record is read and dropped by
-    /// <paramref name="identity"/> (the replica's <see cref="AlertContext.AgReplicaIdentity"/>; empty for the server pair), and the
-    /// entry goes when no replica is left on it. After a restart the firing's open history rows answer, but a stored row does not say
-    /// which replica fired, so history gives a tier only when every open row agrees on one. Null when nothing is recorded, the rows
-    /// disagree, or the firing carried no tier; the recovery then routes as a tierless firing of its name does. Never throws except
-    /// for the caller's own cancellation.
+    /// <paramref name="identity"/> (<see cref="AlertContext.AgReplicaIdentity"/>, empty for the server pair). After a restart the open
+    /// history rows answer, but a row does not say which replica fired, so history gives a tier only when every open row agrees.
+    /// Null when nothing is recorded, the rows disagree, or the firing carried no tier, and the recovery then routes as a tierless
+    /// firing. Throws only for the caller's own cancellation.
     /// </summary>
     private async Task<AlertSeverityLevel?> FiredRouteTierAsync(
         string serverKey, string firing, string recovery, string identity, CancellationToken cancellationToken)
@@ -821,12 +776,11 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     }
 
     /// <summary>
-    /// The open episode's delivered fires, read back from alert history (#5825): the clear's fallback when this
-    /// deliverer's memory has no record of the alert, which is every clear after a service restart. The fire rows'
-    /// <c>Route</c> records name each channel that delivered and the route that supplied it; the destination is that
-    /// route's CURRENT one (a URL is a secret, so the row never holds it), or the channel's current default when no route
-    /// supplied it. A route deleted or disabled since the fire gives that channel no destination. Null when the store
-    /// cannot read history, no delivered fire is open, or the read fails (logged): the clear then sends nothing.
+    /// The open episode's delivered fires, read back from alert history (#5825): the clear's fallback when this deliverer has no
+    /// record, which is every clear after a restart. The fire rows' <c>Route</c> records name each channel that delivered and the route
+    /// that supplied it. The destination is that route's current one (a URL is a secret, so the row never holds it), or the channel's
+    /// default when no route supplied it. A route deleted or disabled since gives no destination. Null when the store cannot read
+    /// history, no delivered fire is open, or the read fails (logged), and the clear then sends nothing.
     /// </summary>
     private async Task<DeliveredFire?> ReadDeliveredFireAsync(AlertResolution resolution, CancellationToken cancellationToken)
     {

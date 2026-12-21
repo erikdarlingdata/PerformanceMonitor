@@ -12,25 +12,17 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5003: decides which collector failures get their stack written to the service log. A failed run logs one line with
-/// the exception's message and nothing else, which is enough for a timeout or a refused login and useless for a bug in
-/// our own code: two runs failed with "Collection was modified; enumeration operation may not execute" and the log
-/// could not say which collection or which line. The first failure of each kind from each collector since the service
-/// started is therefore written once more with its full text; the repeats keep the one line.
+/// #5003: decides which collector failures get their stack written to the service log. The first failure of each kind
+/// from each collector since the service started is written once more with its full text, and repeats keep the one line.
 ///
 /// <para>A kind is the collector, the exception's type and the type of the exception underneath it. The root type is
-/// part of it because an RDS log read wraps whatever went wrong in one exception type
-/// (<see cref="Targets.RdsLogUnavailableException"/>), so a network fault and a bug inside the read would otherwise
-/// share one first line, and the fault that came first would use it up.</para>
+/// part of it because an RDS log read wraps every fault in <see cref="Targets.RdsLogUnavailableException"/>, so a network
+/// fault and a bug inside the read would otherwise share one first line.</para>
 ///
-/// <para>An <see cref="OutOfMemoryException"/> is never given a stack, whether it is the exception itself or the one
-/// underneath it: the RDS ingestors wrap every fault that is not a cancellation, so an out-of-memory read arrives
-/// inside <see cref="Targets.RdsLogUnavailableException"/>. The failure arm is where an out-of-memory run lands, and
-/// building the text allocates; the line it already writes is the one that has to survive.</para>
+/// <para>An <see cref="OutOfMemoryException"/>, itself or underneath, is never given a stack: building the text
+/// allocates, and the line already written has to survive.</para>
 ///
-/// <para>The text is built before the kind is claimed. If building it throws, the kind is still claimed, with one short
-/// line that names what threw, so the kind logs once and a throwing <see cref="Exception.ToString"/> does not take its
-/// only detail line with it.</para>
+/// <para>The kind is claimed even when building the text throws, with one short line naming what threw.</para>
 /// </summary>
 internal sealed class CollectorFaultStackLog
 {
@@ -38,8 +30,7 @@ internal sealed class CollectorFaultStackLog
 
     /// <summary>
     /// The full text of <paramref name="exception"/> when this is the first failure of its kind from
-    /// <paramref name="collectorName"/> since this object was created, otherwise null. Never throws: this runs in the
-    /// failure arm, where a second fault would escape the run's own handler.
+    /// <paramref name="collectorName"/>, otherwise null. Never throws: it runs in the failure arm.
     /// </summary>
     public string? TakeFirst(string collectorName, Exception exception)
     {

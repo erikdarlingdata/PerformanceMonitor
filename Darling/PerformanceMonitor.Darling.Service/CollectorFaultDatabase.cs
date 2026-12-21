@@ -11,27 +11,17 @@ using System;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Carries the database a per-database collection fault happened in, ON the exception, so a fault handler
+/// Carries the database a per-database collection fault happened in, on the exception, so a fault handler
 /// upstream can name it (#2997).
 ///
-/// <para><b>Why this is needed at all.</b> A <c>RunsPerDatabase</c> collector does not use the runtime's
-/// own connection: the per-database loop opens one connection per database. When EVERY database fails the
-/// loop rethrows only the first failure, bare, and the handler's only other source of a database name is
-/// <c>ServerRuntime.ConnectedDatabase</c> - an <c>init</c>-only field stamped once during the initial
-/// connect-and-probe, from whatever database the probe landed on. For a per-database collector that is
-/// simply a different database from the one that failed, so a message built on it names the wrong one with
-/// full confidence. Many collectors fan out per database, <c>pg_index_bloat</c> among them, and on Azure SQL
-/// Database so does <c>database_size_stats</c> (#5498). A count kept here goes stale each time one is added, so
-/// it is not kept.</para>
+/// <para>A <c>RunsPerDatabase</c> collector opens one connection per database. When every database fails the
+/// loop rethrows only the first failure, and <c>ServerRuntime.ConnectedDatabase</c> (stamped once at the initial
+/// probe) would name the wrong database for it (#5498).</para>
 ///
-/// <para><b>Why <see cref="Exception.Data"/> and not a wrapper exception.</b> Fault classification keys on
-/// the exception's TYPE and SQLSTATE - <c>PostgresTargetProvider.Classify</c> asks whether it is a
-/// <c>PostgresException</c>, an <c>NpgsqlException</c>, or wraps a <c>TimeoutException</c>. Wrapping the
-/// failure would change the type every one of those checks sees and silently re-route the fault, which is
-/// a far larger change than adding a name to a message. <c>Data</c> rides along and alters nothing.</para>
+/// <para>It rides on <see cref="Exception.Data"/> and not a wrapper exception because fault classification keys
+/// on the exception's type and SQLSTATE (<c>PostgresTargetProvider.Classify</c>), and a wrapper would re-route it.</para>
 ///
-/// <para>Reading is total: an unstamped exception, or one whose payload is not a string, falls back to
-/// whatever the caller had before. So a non-per-database collector behaves exactly as it always did.</para>
+/// <para>Reading is total: an unstamped exception, or one whose payload is not a string, falls back to what the caller had.</para>
 /// </summary>
 internal static class CollectorFaultDatabase
 {
@@ -41,8 +31,7 @@ internal static class CollectorFaultDatabase
 
     /// <summary>
     /// Records <paramref name="databaseName"/> on <paramref name="exception"/>. Best-effort: an exception
-    /// type can override <see cref="Exception.Data"/> to be read-only or fixed-size, and losing a name from
-    /// a diagnostic message must never turn into a second fault on the failure path.
+    /// type can make <see cref="Exception.Data"/> read-only, and a lost name must not become a second fault.
     /// </summary>
     internal static void Stamp(Exception? exception, string? databaseName)
     {

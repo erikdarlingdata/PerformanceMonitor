@@ -16,17 +16,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The hidden <c>--self-check-launch-memory [&lt;expected-limit-mib&gt;]</c> verb (#6995): samples the Linux launch
-/// guard's memory reader once, prints the metric and where the limit came from, and exits non-zero unless the reader
-/// measures resident memory against the cgroup limit when the container has one. The Linux container smoke runs it
-/// inside the built image under <c>docker run --memory 512m</c>, because the test project runs on Windows and so
-/// only ever feeds the sampler fake <c>/proc</c> files (#5479 read VmData against a limit that was not the container's,
-/// and no test ran the real files).
+/// The hidden <c>--self-check-launch-memory [&lt;expected-limit-mib&gt;]</c> verb (#6995): samples the Linux launch guard's memory reader
+/// once, prints the metric and the limit's source, and exits non-zero unless the reader measures resident memory against the cgroup limit
+/// when the container has one. The Linux container smoke runs it in the built image under <c>docker run --memory 512m</c>, because the
+/// Windows test project only feeds the sampler fake <c>/proc</c> files (#5479).
 ///
-/// <para>The sampler is the guard's own (<see cref="LaunchMemoryGuard.CreateLinuxSampler"/>), so the verb fails when the
-/// guard's reader regresses. The cgroup limit is read here a second time, through the same resolver the host profile
-/// uses, so a sampler that stops asking the cgroup is caught rather than agreeing with itself. With an expected limit
-/// the reading must also be that size, which proves the limit the container was started with reaches the guard.</para>
+/// <para>The sampler is the guard's own (<see cref="LaunchMemoryGuard.CreateLinuxSampler"/>). The cgroup limit is read here a second time
+/// through the host profile's resolver, so a sampler that stops asking the cgroup is caught. With an expected limit the reading must
+/// also be that size.</para>
 /// </summary>
 internal static class DarlingLaunchMemorySelfCheck
 {
@@ -102,10 +99,9 @@ internal static class DarlingLaunchMemorySelfCheck
     }
 
     /// <summary>
-    /// The decision, PURE so a test can feed it readings. Every sentence in the returned list is one way the reader is wrong;
-    /// an empty list is a pass. <paramref name="cgroupLimitBytes"/> is the cgroup limit read independently of the sampler, null
-    /// when there is none; <paramref name="expectedLimitBytes"/> is the limit the container was started with, null when the
-    /// caller does not say.
+    /// The decision, pure so a test can feed it readings. Each returned sentence is one way the reader is wrong; an empty list is a pass.
+    /// <paramref name="cgroupLimitBytes"/> is the cgroup limit read independently of the sampler (null when none),
+    /// <paramref name="expectedLimitBytes"/> the limit the container was started with (null when not given).
     /// </summary>
     internal static IReadOnlyList<string> Evaluate(LaunchMemoryReading reading, long? cgroupLimitBytes, long? expectedLimitBytes)
     {

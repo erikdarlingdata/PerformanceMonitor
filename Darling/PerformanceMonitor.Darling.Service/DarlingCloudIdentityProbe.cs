@@ -15,11 +15,9 @@ using System.Threading.Tasks;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>The store host's cloud instance identity (#4214 part 2b): the EC2 instance type or Azure VM size,
-/// when this host runs on one of those two clouds. <see cref="Provider"/> is <c>"aws"</c> or <c>"azure"</c>, or
-/// null when nothing was found — a failed probe is never an error (ruling 4), just an empty answer. No
-/// disk-class mapping or other derived fact rides along (ruling 4): just the provider and the raw instance
-/// type/VM size string.</summary>
+/// <summary>The store host's cloud instance identity (#4214 part 2b): the EC2 instance type or Azure VM size.
+/// <see cref="Provider"/> is <c>"aws"</c> or <c>"azure"</c>, or null when nothing was found. A failed probe is an
+/// empty answer, never an error.</summary>
 internal readonly record struct CloudIdentity(string? Provider, string? InstanceType)
 {
     /// <summary>Nothing found — a timeout, a non-2xx response, a redirect, an oversized body, or a value that
@@ -28,28 +26,17 @@ internal readonly record struct CloudIdentity(string? Provider, string? Instance
 }
 
 /// <summary>
-/// Probes the link-local instance metadata endpoint (169.254.169.254) for the cloud instance type/VM size this
-/// store host runs on (#4214 part 2b). Called ONLY from <see cref="DarlingStoreHostProfile.GatherAsync"/>
-/// (ruling 3) — never from <see cref="DarlingStoreHostProfile.GatherStartupProfileAsync"/> or anything
-/// <c>DarlingWorker</c> runs at service start, so a host with no metadata endpoint never pays this probe's cost
-/// on every collection cycle; <c>get_store_host</c>'s own cache (<see cref="Mcp.StoreHostProfileCache"/>) means
-/// one probe per cache fill from there too.
+/// Probes the link-local instance metadata endpoint for the cloud instance type or VM size (#4214 part 2b). Called only
+/// from <see cref="DarlingStoreHostProfile.GatherAsync"/>, never from startup, so a host with no metadata endpoint never
+/// pays the probe on each collection cycle.
 ///
-/// <para><b>Safety (ruling 2).</b> <see cref="CreateHandler"/> builds a handler used for nothing else in the
-/// process: <c>UseProxy = false</c> (a configured proxy must never carry these requests) and
-/// <c>AllowAutoRedirect = false</c> (a redirect off the link-local address is never legitimate metadata, and a
-/// followed hop could leave the link-local address entirely). Every request targets the link-local IP literal
-/// <see cref="MetadataHost"/> directly — no DNS name is ever resolved for this probe. The whole probe — the
-/// EC2 token PUT, the EC2 instance-type GET, and, only when EC2 found nothing, the Azure GET — shares ONE
-/// <see cref="ProbeBudget"/> (200 ms) from a single cancellation source, not a per-request timeout, so a slow
-/// first hop cannot spend the budget twice. A response is read only up to <see cref="MaxResponseBytes"/> (256)
-/// bytes and rejected past that cap. The final value must match <see cref="ValuePattern"/> or it does not
-/// count. ANY failure the probe causes itself — timeout, non-2xx status, a redirect, an oversized body, a
-/// pattern mismatch, a thrown exception — returns <see cref="CloudIdentity.None"/> rather than throwing
-/// (ruling 4): a caller never needs its own try/catch around those. The one exception: the caller's own
-/// cancellation still throws <see cref="OperationCanceledException"/> rather than collapsing to
-/// <see cref="CloudIdentity.None"/>, so <see cref="StoreHostProfileCache"/>'s single-flight gather never
-/// caches a wrong "not found" for a caller that gave up mid-probe.</para>
+/// <para><b>Safety.</b> <see cref="CreateHandler"/> builds a handler used for nothing else: no proxy and no redirects,
+/// so a request cannot leave the link-local address. Every request targets the IP literal <see cref="MetadataHost"/>,
+/// so no DNS name is resolved. The whole probe shares ONE <see cref="ProbeBudget"/> from a single cancellation source,
+/// so a slow first hop cannot spend it twice. A body is read only up to <see cref="MaxResponseBytes"/>, and the final
+/// value must match <see cref="ValuePattern"/>. Any failure the probe causes itself returns <see cref="CloudIdentity.None"/>
+/// rather than throwing. The caller's own cancellation still throws <see cref="OperationCanceledException"/>, so
+/// <see cref="StoreHostProfileCache"/>'s single-flight gather never caches a wrong "not found".</para>
 /// </summary>
 internal static class DarlingCloudIdentityProbe
 {
@@ -72,11 +59,9 @@ internal static class DarlingCloudIdentityProbe
     /// trip bounded by a 200 ms budget, not the minimum IMDSv2 allows.</summary>
     private const string Ec2TokenTtlSeconds = "60";
 
-    /// <summary>200 ms TOTAL for the whole probe (ruling 2) — the EC2 attempt (token PUT + instance-type GET)
-    /// and, when that finds nothing, the Azure GET all share this one budget. Also <see cref="CreateHandler"/>'s
-    /// <c>ConnectTimeout</c>, so a cancelled connect attempt cannot keep retrying past the handler's own
-    /// disposal. Internal, not private, so <see cref="DarlingCloudIdentityProbeTests"/> can assert the handler
-    /// was built with this exact value rather than a duplicated magic number.</summary>
+    /// <summary>The total budget for the whole probe, shared by the EC2 and Azure attempts. Also the handler's
+    /// <c>ConnectTimeout</c>, so a cancelled connect cannot keep retrying after disposal. Internal so
+    /// <see cref="DarlingCloudIdentityProbeTests"/> can assert the handler uses it.</summary>
     internal static readonly TimeSpan ProbeBudget = TimeSpan.FromMilliseconds(200);
 
     /// <summary>The response cap (ruling 2): a body is read only up to this many bytes, then rejected as
@@ -84,13 +69,9 @@ internal static class DarlingCloudIdentityProbe
     /// well under this.</summary>
     private const int MaxResponseBytes = 256;
 
-    /// <summary>The only values ruling 2 accepts for the final reported instance type/VM size: 1-64 characters
-    /// of the set every real value is drawn from. Anything else — empty, oversized, or carrying a character
-    /// neither cloud's naming scheme uses — counts as "not found", the same as a network failure. Deliberately
-    /// NOT applied to the intermediate EC2 token (a base64-ish string that legitimately carries <c>+</c>,
-    /// <c>/</c> and <c>=</c>, none of which this pattern allows) — only the value this probe actually reports.
-    /// Anchored with <c>\z</c>, not <c>$</c>: <c>$</c> also matches immediately before a trailing <c>\n</c>, so
-    /// a value smuggling one past the last accepted character would still pass.</summary>
+    /// <summary>The only values accepted as the reported instance type or VM size. Not applied to the intermediate EC2 token,
+    /// which legitimately carries <c>+</c>, <c>/</c> and <c>=</c>. Anchored with <c>\z</c>, not <c>$</c>: <c>$</c> also
+    /// matches before a trailing <c>\n</c>, which would let a smuggled newline pass.</summary>
     internal static readonly Regex ValuePattern = new(@"^[A-Za-z0-9._-]{1,64}\z", RegexOptions.Compiled);
 
     /// <summary>The production entry point: builds this probe's own handler (ruling 2) and runs it.</summary>
@@ -102,13 +83,10 @@ internal static class DarlingCloudIdentityProbe
         return await ProbeAsync(handler, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>This probe's own handler (ruling 2) — never a handler shared with any other outbound call in
-    /// the process. <c>ConnectTimeout</c> bounds a stuck TCP handshake to
-    /// the same budget the rest of the probe shares, so a cancelled connect does not keep retrying for its own
-    /// default timeout after this handler is disposed. <c>MaxResponseDrainSize = 0</c> means disposing this
-    /// handler with a response in flight never reads and discards up to the runtime's 1 MiB default drain.
-    /// <c>ActivityHeadersPropagator = null</c> so no diagnostic listener can ever add a <c>traceparent</c> or
-    /// <c>baggage</c> header to a request that leaves the process for a link-local metadata endpoint.</summary>
+    /// <summary>This probe's own handler, never shared with another outbound call. <c>ConnectTimeout</c> bounds a stuck
+    /// handshake to the probe budget. <c>MaxResponseDrainSize = 0</c> keeps disposal from draining up to the 1 MiB default.
+    /// <c>ActivityHeadersPropagator = null</c> keeps a diagnostic listener from adding <c>traceparent</c> or <c>baggage</c>
+    /// to a request bound for a metadata endpoint.</summary>
     internal static HttpMessageHandler CreateHandler() => new SocketsHttpHandler
     {
         UseProxy = false,
@@ -200,12 +178,9 @@ internal static class DarlingCloudIdentityProbe
         return value is not null && ValuePattern.IsMatch(value) ? value : null;
     }
 
-    /// <summary>Reads a response body capped at <see cref="MaxResponseBytes"/> (ruling 2): a non-2xx status — a
-    /// redirect included, since <see cref="CreateHandler"/> disables auto-redirect so a 3xx surfaces here as
-    /// its own status rather than a followed hop — or a body over the cap both return null. The trimmed text is
-    /// returned un-pattern-checked; callers apply <see cref="ValuePattern"/> themselves, since the EC2 token
-    /// (never pattern-checked) and the final instance-type/vmSize value (always pattern-checked) share this one
-    /// capped read.</summary>
+    /// <summary>Reads a body capped at <see cref="MaxResponseBytes"/>. A non-2xx status (a redirect included, since
+    /// auto-redirect is off) or an oversized body returns null. The text is not pattern-checked here: the EC2 token is
+    /// never checked and the final value always is, and both share this read.</summary>
     private static async Task<string?> ReadCappedValueAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         if (!response.IsSuccessStatusCode)
