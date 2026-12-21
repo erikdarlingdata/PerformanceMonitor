@@ -15,22 +15,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The Availability Group TOPOLOGY read for Lite's AG tab (#991) — the DuckDB half only. Banding and the card
-/// projection come from <see cref="AgTopology"/> (PerformanceMonitor.Common), shared with Darling's viewer tab
-/// and the web dashboard, so the three surfaces cannot disagree about the same AG.
+/// The Availability Group topology read for Lite's AG tab (#991), the DuckDB half only. Banding and the card projection
+/// come from <see cref="AgTopology"/> (PerformanceMonitor.Common), shared with Darling's viewer tab and the web dashboard.
 ///
-/// <para><b>Why this is not <c>GetLatestAgReplicaStatesAsync</c>.</b> That read serves the ALERT path (#1696) and
-/// is right for it, but wrong here for two reasons. It selects five columns — the topology view also needs
-/// operational state, recovery health, synchronization health, availability and failover mode, and the endpoint.
-/// And it DROPS rows whose <c>ag_name</c> or <c>replica_server_name</c> is NULL, correctly, because those are the
-/// alert's state-key identity and a row that cannot be keyed cannot have an edge tracked for it. A topology view
-/// must do the opposite: those NULLs appear under WSFC quorum loss, which is exactly when an operator most wants
-/// to look at the page, so the rows are kept and render as "—" rather than vanishing.</para>
+/// <para>Not <c>GetLatestAgReplicaStatesAsync</c>: that read serves the alert path (#1696), selects five columns, and
+/// drops rows whose <c>ag_name</c> or <c>replica_server_name</c> is NULL because they cannot be keyed. Those NULLs appear
+/// under WSFC quorum loss, when the page matters most, so this read keeps them and they render as a dash.</para>
 ///
-/// <para>Lite monitors one server, so this returns that server's own perspective — a single card per AG. That is
-/// the same per-reporting-server rule Darling applies, with one reporter. On a secondary the DMV returns only
-/// local information, so a Lite instance pointed at a secondary honestly shows one replica and no primary; that
-/// is the truth from where it stands, not a defect.</para>
+/// <para>Lite monitors one server, so each AG gets one card from that server's perspective. On a secondary the DMV
+/// returns only local information, so Lite shows one replica and no primary.</para>
 /// </summary>
 public partial class LocalDataService
 {

@@ -20,32 +20,25 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
-    /// <summary>Re-probe at most this often per server (#4226 lane V1b): measured 46-58 ms on a seeded
-    /// 20-collector/7-day/1-minute-cadence DuckDB (Lite's realistic scale for one server), against a 30 s
-    /// floor on the auto-refresh timer (<c>ServerTab.AutoRefreshSecondsForIndex</c>) — over the ~50 ms bar
-    /// worth memoizing, even though Lite has no fleet fan-out to amortize across. The same "benignly racy"
-    /// TTL shape Darling's <c>GetFleetCollectionHealthByServerAsync</c> uses, not a lock: a refresh racing a
-    /// cold per-server entry may run the scan twice, which is still far cheaper than never caching.</summary>
+    /// <summary>Re-probe at most this often per server (#4226): the scan is slow enough to memoize against a 30 s floor on
+    /// the auto-refresh timer (<c>ServerTab.AutoRefreshSecondsForIndex</c>). A benignly racy TTL, as Darling's
+    /// <c>GetFleetCollectionHealthByServerAsync</c> uses, not a lock: a refresh racing a cold entry may run the scan twice.</summary>
     private static readonly TimeSpan PermissionDeniedCountMemoLifetime = TimeSpan.FromSeconds(20);
 
     private readonly Dictionary<int, (List<string> Collectors, DateTime AtUtc)> _permissionDeniedCollectorsByServer = new();
 
     /// <summary>
-    /// #1591, #7241: the Collection Health tab header's count: how many collectors were refused on their latest attempt after their
-    /// last success. A collector counts when <see cref="CollectorHealthClassifier.DeniedSinceLastSuccess"/> says so, the rule
-    /// <c>get_collection_health</c> exposes as <c>denied_since_last_success</c>. So one refused, then successful since, reads 0.
-    /// One refused on every run in the window and never successful reads 1, and so does one that succeeded earlier and has been
-    /// refused on every run since (a revoked grant), from its first refused run. A collector that logged any ERROR in the window
-    /// is not counted, as the rule has it.
+    /// #1591, #7241: the Collection Health tab header's count of collectors refused on their latest attempt after their last
+    /// success, by <see cref="CollectorHealthClassifier.DeniedSinceLastSuccess"/> (the <c>denied_since_last_success</c> rule of
+    /// <c>get_collection_health</c>). One refused then successful reads 0. One refused on every run and never successful reads
+    /// 1, as does one revoked after an earlier success. A collector that logged any ERROR in the window is not counted.
     ///
-    /// <para>Deliberately its own narrow read rather than <c>GetCollectionHealthAsync</c>: that one is per-collector, only runs
-    /// when its tab is selected and aggregates far more than this needs. This runs on every refresh alongside the alert-count badge,
-    /// so a denied collector is discoverable from any tab. One GROUP BY per collector over the 7-day window, with its own short memo.
-    /// Counts collectors, not rows, so one collector failing every cycle for a week reads as "1".</para>
+    /// <para>Its own narrow read rather than <c>GetCollectionHealthAsync</c>, which is per-collector and only runs when its
+    /// tab is selected. This runs on every refresh beside the alert-count badge so a denial shows from any tab: one GROUP BY
+    /// per collector over the 7-day window, with its own short memo. It counts collectors, not rows.</para>
     ///
-    /// <para><paramref name="isEngineGated"/> names the collectors this server's engine does not run. Those are never counted, as
-    /// Darling's badge does: a collector that does not run here cannot be fixed with a grant. The memo holds the refused collector
-    /// names, so the gate is applied to each answer, and an engine read after the first call is honored.</para>
+    /// <para><paramref name="isEngineGated"/> names the collectors this engine does not run. Those are never counted, as in
+    /// Darling's badge, since no grant fixes them. The memo holds the refused names and the gate applies to each answer.</para>
     /// </summary>
     public async Task<int> GetPermissionDeniedCollectorCountAsync(int serverId, Func<string, bool>? isEngineGated = null)
     {
@@ -99,12 +92,9 @@ HAVING COUNT(*) FILTER (WHERE status = 'PERMISSIONS') > 0";
     }
 
     /// <summary>
-    /// The 7-day per-collector aggregate behind the Collection Health grid. A named constant rather
-    /// than an inline literal so <c>Lite.Tests</c> can pin its SHAPE by reference, the way its four
-    /// Darling twins are pinned - #2926 needs every one of the five banding reads asserted to count
-    /// abandonment the same way, and a pin that greps this file instead cannot tell the SQL from the
-    /// prose around it. Byte-parity with Darling's <c>CollectionHealthSql</c> is the standing contract:
-    /// both MCP surfaces read this result set POSITIONALLY.
+    /// The 7-day per-collector aggregate behind the Collection Health grid. A named constant so <c>Lite.Tests</c> can pin its
+    /// shape by reference (#2926). Byte-parity with Darling's <c>CollectionHealthSql</c> is the contract: both MCP surfaces
+    /// read this result set positionally.
     /// </summary>
     internal const string CollectionHealthSql = $@"
 WITH health AS
@@ -483,11 +473,10 @@ ORDER BY h.collector_name";
     internal Action<string, double, string>? CollectionHealthPhaseSink { get; set; }
 
     /// <summary>
-    /// Drops every memoized Collection Health result (#5371). The auto-refresh timer's tick calls it before it asks for a
-    /// read, so a tick at ANY refresh setting reads fresh data, and so does a manual refresh or a range or filter change.
-    /// What is left for the memo to absorb is a second request inside one refresh interval from a different trigger (a
-    /// tab switch, the coordinator's replay). A read that began before the call does not store its result afterwards: the
-    /// generation it started under is stale.
+    /// Drops every memoized Collection Health result (#5371). The auto-refresh tick calls it before a read, so a tick at any
+    /// refresh setting, a manual refresh, or a range or filter change reads fresh data. The memo absorbs only a second
+    /// request inside one interval from another trigger (a tab switch, a replay). A read that began before the call does
+    /// not store its result: its generation is stale.
     /// </summary>
     internal void InvalidateCollectionHealthMemo()
     {
@@ -501,25 +490,18 @@ ORDER BY h.collector_name";
     /// <summary>
     /// Gets collection health summary for all collectors on a server.
     ///
-    /// <para><b>Cancellable (#5371).</b> The token reaches the read-lock wait, the connection open, the statement and the
-    /// drain. A token fired mid-statement reaches <c>duckdb_interrupt</c> through <c>DuckDBCommand.Cancel()</c>: the
-    /// statement stops, the connection and the read lock are released, and the call throws
-    /// <see cref="OperationCanceledException"/>. A superseded refresh pass uses this to stop its Health read instead of
-    /// finishing a result nobody will paint.</para>
+    /// <para>Cancellable (#5371): the token reaches the read-lock wait, the connection open, the statement and the drain. A
+    /// token fired mid-statement reaches <c>duckdb_interrupt</c> through <c>DuckDBCommand.Cancel()</c>, the connection and
+    /// read lock are released, and the call throws <see cref="OperationCanceledException"/>.</para>
     ///
-    /// <para><b>Memo (#5371).</b> <paramref name="allowMemo"/> reuses a result for <paramref name="memoLifetime"/> (default
-    /// <see cref="CollectionHealthMemoLifetime"/>) counted from when the read that produced it STARTED, per server. It is
-    /// opt-in, so the MCP tool and every other caller still read the store each time. The tab passes its auto-refresh
-    /// interval, and the timer's tick, a manual refresh and a range or filter change call
-    /// <see cref="InvalidateCollectionHealthMemo"/> first, so a tick at any refresh setting reads fresh data; only a second
-    /// request inside the interval from a different trigger (a tab switch, a coordinator replay) is answered from the
-    /// memo. Callers get their own copies of the rows, because the tab stamps each row's clock, and a memo hit re-applies
-    /// the CURRENT scheduled frequencies to them (<see cref="ApplyScheduledFrequencies"/>), so a schedule edit shows at
-    /// once instead of after the memo expires.</para>
+    /// <para>Memo (#5371): <paramref name="allowMemo"/> reuses a result for <paramref name="memoLifetime"/> (default
+    /// <see cref="CollectionHealthMemoLifetime"/>) counted from when the producing read started, per server. It is opt-in, so
+    /// the MCP tool and other callers read the store each time. Callers get their own copies of the rows, because the tab
+    /// stamps each row's clock, and a hit re-applies the current scheduled frequencies
+    /// (<see cref="ApplyScheduledFrequencies"/>) so a schedule edit shows at once.</para>
     ///
-    /// <para><b>Phase timing (#5371).</b> A read whose total passes the slow-method threshold logs one line naming the
-    /// lock wait, open, execute (prepare and bind included) and row read times. A read a newer request cancelled logs one
-    /// "cancelled after N ms (superseded)" line instead, and no <c>SLOW METHOD</c> block.</para>
+    /// <para>A read past the slow-method threshold logs one line with the lock wait, open, execute and row read times. A
+    /// read a newer request cancelled logs one "cancelled after N ms (superseded)" line and no <c>SLOW METHOD</c> block.</para>
     /// </summary>
     public async Task<List<CollectorHealthRow>> GetCollectionHealthAsync(int serverId, bool allowMemo = false, TimeSpan? memoLifetime = null, CancellationToken cancellationToken = default)
     {
@@ -574,12 +556,12 @@ ORDER BY h.collector_name";
 
     /// <summary>
     /// Runs one timed store read (#5371): the read fills <c>timer</c>'s phases, and when it ends, whatever way, the timer
-    /// reports. A read that ended in <see cref="OperationCanceledException"/> reports as cancelled (one plain line), not as
-    /// a slow method.
+    /// reports. A read that ended in <see cref="OperationCanceledException"/> reports as cancelled, not as a slow method.
     /// </summary>
     /// <summary>
-    /// #6254: the newest Query Store run's <c>read_source</c> on this server in the trailing 7 days. The newest run, not the newest run that
-    /// had one, so a server whose Query Store replica setting was turned off stops showing a source as soon as its runs stop writing one.
+    /// #6254: the newest Query Store run's <c>read_source</c> on this server in the trailing 7 days. The newest run, not the
+    /// newest run that had one, so a server whose Query Store replica setting was turned off stops showing a source as soon
+    /// as its runs stop writing one.
     /// </summary>
     internal const string CollectionHealthReadSourceSql = @"
 SELECT read_source
@@ -591,9 +573,8 @@ ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
 
     /// <summary>
-    /// #6254: stamps the Query Store row with <see cref="CollectionHealthReadSourceSql"/>'s value, before the rows are memoized. Null everywhere
-    /// with the setting off, and then no row changes. A failed read leaves the rows unstamped: the view answers without the extra note.
-    /// A cancellation is not swallowed.
+    /// #6254: stamps the Query Store row with <see cref="CollectionHealthReadSourceSql"/>'s value before the rows are
+    /// memoized. A failed read leaves the rows unstamped. A cancellation is not swallowed.
     /// </summary>
     private async Task ApplyReadSourceAsync(List<CollectorHealthRow> rows, int serverId, CancellationToken cancellationToken)
     {
@@ -616,9 +597,9 @@ LIMIT 1";
     /// <summary>
     /// #7242: the gaps between the runs of the trailing zero-row streak, for the rows the activity quiet bar decides
     /// (<see cref="CollectorHealthClassifier.NeedsObservedQuietRuns"/>), as <c>(runs, sum of the gaps of an hour or less,
-    /// each longer gap)</c> per collector. The streak starts at the newest run that was not a zero-row SUCCESS (the abandonment
-    /// exclusion is the health read's own) and the first gap starts at that run. $1 server id, $2 window start, then one
-    /// collector name each. The gaps carry no interval, so the rows can be memoized and read at the cadence in force.
+    /// each longer gap)</c> per collector. The streak starts at the newest run that was not a zero-row SUCCESS and the first
+    /// gap starts at that run. $1 server id, $2 window start, then one collector name each. The gaps carry no interval, so
+    /// the rows can be memoized and read at the cadence in force.
     /// </summary>
     internal static string ObservedQuietGapsSql(int collectorCount)
     {
@@ -667,9 +648,9 @@ GROUP BY collector_name";
     }
 
     /// <summary>
-    /// #7242: stamps <see cref="CollectorHealthRow.ObservedQuietGaps"/> on the rows the activity quiet bar decides, before the rows are
-    /// memoized. No row needs it, no statement. A failed read leaves the rows unstamped, which falls back to runs times the interval.
-    /// A cancellation is not swallowed.
+    /// #7242: stamps <see cref="CollectorHealthRow.ObservedQuietGaps"/> on the rows the activity quiet bar decides, before
+    /// the rows are memoized. A failed read leaves them unstamped, which falls back to runs times the interval. A
+    /// cancellation is not swallowed.
     /// </summary>
     private async Task ApplyObservedQuietGapsAsync(List<CollectorHealthRow> rows, int serverId, CancellationToken cancellationToken)
     {
@@ -838,14 +819,12 @@ GROUP BY collector_name";
     private Func<int, string, int?>? _collectorFrequencyMinutes;
 
     /// <summary>
-    /// #4999: Lite's schedule store as the health read sees it: a server's EFFECTIVE interval for one collector
-    /// (<c>ScheduleManager.GetFrequencyForStorageServer</c>, the per-server override else the global schedule),
-    /// keyed by the storage server id this reader takes, or null for an unknown server or collector. Null here
-    /// means no schedule store is wired, and every row keeps the shipped cadence it was judged by before.
-    /// <para>An instance's own value wins (the MCP host sets one); an instance that has none reads
-    /// <see cref="DefaultCollectorFrequencyMinutes"/>, the app-wide one, each time it is asked. The Collection
-    /// Health tab builds its own service, and nothing handed that one a resolver, so the tab banded a collector
-    /// moved to every 720 minutes against its shipped five while the MCP tool, on the host's instance, used 720.</para>
+    /// #4999: Lite's schedule store as the health read sees it: a server's effective interval for one collector
+    /// (<c>ScheduleManager.GetFrequencyForStorageServer</c>, the per-server override else the global schedule), keyed by the
+    /// storage server id, or null for an unknown server or collector. Null means no schedule store is wired and every row
+    /// keeps its shipped cadence.
+    /// <para>An instance's own value wins (the MCP host sets one), else <see cref="DefaultCollectorFrequencyMinutes"/> is
+    /// read each time. The Collection Health tab builds its own service and is never handed a resolver.</para>
     /// </summary>
     internal Func<int, string, int?>? CollectorFrequencyMinutes
     {
@@ -854,13 +833,10 @@ GROUP BY collector_name";
     }
 
     /// <summary>
-    /// #4999: the schedule store's answer for EVERY <see cref="LocalDataService"/> in the process, set once at
-    /// startup (the main window wires it next to the schedule manager it builds). It is read where the answer is
-    /// used, not copied when an instance is built, so an instance that exists before it is set, and one a future
-    /// caller builds without knowing it exists, judge a collector by its schedule the same as the rest: no
-    /// caller has to remember to hand a resolver to the service it makes. Null, as in a test, leaves every row on
-    /// its shipped cadence. Process-wide, like <c>AnalysisService.SeparatelyMonitoredDatabasesProvider</c>, so a
-    /// test that sets it runs alone.
+    /// #4999: the schedule store's answer for every <see cref="LocalDataService"/> in the process, set once at startup. It is
+    /// read where used, not copied at construction, so an instance built before it is set judges a collector by its schedule
+    /// too. Null, as in a test, leaves every row on its shipped cadence. Process-wide, like
+    /// <c>AnalysisService.SeparatelyMonitoredDatabasesProvider</c>, so a test that sets it runs alone.
     /// </summary>
     internal static Func<int, string, int?>? DefaultCollectorFrequencyMinutes { get; set; }
 
@@ -869,8 +845,8 @@ GROUP BY collector_name";
     /// <summary>
     /// #9139: whether one collector is switched on for a server (<c>ScheduleManager.IsCollectorEnabledForStorageServer</c>),
     /// keyed by the storage server id, or null for an unknown server or collector. Null means the schedule cannot say, which
-    /// every reader takes as enabled. Laid out like <see cref="CollectorFrequencyMinutes"/>: an instance's own value wins,
-    /// else <see cref="DefaultCollectorEnabled"/>.
+    /// every reader takes as enabled. As <see cref="CollectorFrequencyMinutes"/>: an instance's own value wins, else
+    /// <see cref="DefaultCollectorEnabled"/>.
     /// </summary>
     internal Func<int, string, bool?>? CollectorEnabled
     {
@@ -885,13 +861,11 @@ GROUP BY collector_name";
     internal static Func<int, string, bool?>? DefaultCollectorEnabled { get; set; }
 
     /// <summary>
-    /// #4999: stamps each catalog collector's row with the interval it is scheduled at on
-    /// <paramref name="serverId"/>: the schedule store's answer through
-    /// <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/> (an answer that cannot be honoured falls
-    /// back to the shipped default, as the analysis lookback does), then
-    /// <see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/> as the scheduler does, so an
-    /// on-load collector reads as its daily recapture. A name the catalog does not know is left unstamped.
-    /// Pure, so a test applies a set of schedules without a database.
+    /// #4999: stamps each catalog collector's row with its scheduled interval on <paramref name="serverId"/>: the schedule
+    /// store's answer through <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/> (an answer that cannot be
+    /// honoured falls back to the shipped default), then <see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/>
+    /// as the scheduler does, so an on-load collector reads as its daily recapture. A name the catalog does not know is left
+    /// unstamped. Pure, so a test applies schedules without a database.
     /// </summary>
     internal static void ApplyScheduledFrequencies(
         IEnumerable<CollectorHealthRow> rows, int serverId, Func<int, string, int?>? collectorFrequencyMinutes)
@@ -915,12 +889,10 @@ GROUP BY collector_name";
     }
 
     /// <summary>
-    /// Whether this server has EVER recorded a collector run, ignoring any window.
-    /// <para>Lets an empty log read say WHICH kind of nothing it found. "No runs in the last N hours" is
-    /// true both of a quiet window and of a server that has never collected, and those want opposite
-    /// responses from the caller -- widen the window, versus go find out why collection is not running.
-    /// Darling's twin is <c>DarlingDataReader.HasAnyCollectionLogAsync</c>; the two must stay in step so a
-    /// user moving between the SKUs is not told a different story about the same state.</para>
+    /// Whether this server has ever recorded a collector run, ignoring any window.
+    /// <para>"No runs in the last N hours" is true both of a quiet window and of a server that never collected, and those
+    /// want opposite responses: widen the window, or find out why collection is not running. Darling's twin is
+    /// <c>DarlingDataReader.HasAnyCollectionLogAsync</c> and the two must stay in step.</para>
     /// </summary>
     public async Task<bool> HasAnyCollectionLogAsync(int serverId)
     {
@@ -939,10 +911,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The Collection Log grid's row cap (#4989): the default <c>maxRows</c> of <see cref="GetRecentCollectionLogAsync"/>,
-    /// so the grid reads the newest this many runs of the window. The grid's "Showing since" notice reads it too, as the
-    /// cap that says the grid dropped older runs (<c>ServerTab.RefreshCappedGridBannerAsync</c>), so the read's
-    /// <c>LIMIT</c> and the notice's cap are the one value.
+    /// The Collection Log grid's row cap (#4989): the default <c>maxRows</c> of <see cref="GetRecentCollectionLogAsync"/>.
+    /// The grid's "Showing since" notice reads it too (<c>ServerTab.RefreshCappedGridBannerAsync</c>), so the read's
+    /// <c>LIMIT</c> and the notice's cap are one value.
     /// </summary>
     public const int CollectionLogGridCap = 500;
 
