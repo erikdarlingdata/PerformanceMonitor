@@ -178,7 +178,7 @@ internal static class RdsCsvlogCarry
 /// <see cref="RdsLogEventIngestor.IngestAsync"/>: keyed by instance alone with the file name carried inside (a rotation to a new file name
 /// resets the carry and counts one discard on commit), a read at a known file start
 /// (<see cref="RdsLogSource.LogChunk.StartsAtFileStart"/>) seeds a known-start carry with nothing carried, and the carry advances only
-/// alongside a genuinely advanced resume marker, never on a replay.
+/// alongside a genuinely advanced resume marker or a position moved to the next file, never on a replay.
 /// <para>One book per ingestor, never shared, for the reason <see cref="RdsLogSource"/> is not shared between the plan, deadlock and
 /// log-event ingestors: each keeps its own in-memory resume marker, consumed once per read, so a shared book would starve whichever runs second
 /// in a cycle.</para>
@@ -249,7 +249,7 @@ internal sealed class RdsCsvlogCarryBook
 
     /// <summary>
     /// The carry update after <see cref="RdsLogSource.CommitResume"/>, called exactly once at the marker's commit and only when the marker
-    /// advanced. <c>CommitResume</c> is a no-op on an empty or null marker (a replay), and gluing this portion's carry onto itself then would
+    /// advanced or the position moved to the next file (#12520). <c>CommitResume</c> is a no-op on an empty or null marker (a replay), and gluing this portion's carry onto itself then would
     /// apply the same bytes' tail twice, so the caller must not call this on a replay.
     /// </summary>
     /// <param name="carryKey">The key <see cref="CarryFor"/> returned for this chunk.</param>
