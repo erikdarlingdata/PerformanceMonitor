@@ -42,6 +42,12 @@ public sealed class PgWriteStatsWalAvailabilityTests
         var reason = AvailabilityOf(replies["stock12"]);
         Assert.StartsWith("not_collected", reason, StringComparison.Ordinal);
         Assert.Contains("12", reason, StringComparison.Ordinal);
+
+        /* The web panel shows only the text before the first ", ", so that clause names the missing view and the major on its own. */
+        var cut = reason!.IndexOf(", ", StringComparison.Ordinal);
+        Assert.True(cut > 0, reason);
+        Assert.Contains("pg_stat_wal", reason[..cut], StringComparison.Ordinal);
+        Assert.Contains("12", reason[..cut], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -49,14 +55,23 @@ public sealed class PgWriteStatsWalAvailabilityTests
     {
         var replies = await ReadAsync(
             new Target("aurora16", MonitoredEngineKind.AuroraPostgres, 16),
-            new Target("aurora12", MonitoredEngineKind.AuroraPostgres, 12));
+            new Target("aurora12", MonitoredEngineKind.AuroraPostgres, 12),
+            new Target("stock12", MonitoredEngineKind.Postgres, 12),
+            new Target("kindunknown12", null, 12));
 
         var current = AvailabilityOf(replies["aurora16"]);
         Assert.StartsWith("not_collected", current, StringComparison.Ordinal);
         Assert.Contains("Aurora", current, StringComparison.Ordinal);
 
-        /* An Aurora server on a major below 14 is told the Aurora reason too: it is the engine, not the version, that has no pg_stat_wal. */
+        /* An Aurora server on a major below 14 is told the Aurora reason and the Aurora note too: it is the engine, not the version, that has no pg_stat_wal. */
         Assert.Equal(current, AvailabilityOf(replies["aurora12"]));
+        Assert.Equal(NoteOf(replies["aurora16"]), NoteOf(replies["aurora12"]));
+
+        /* A target whose kind is unknown but whose major is below 14 is told the below-14 reason, the same as a stock server of that major. */
+        var unknownKind = AvailabilityOf(replies["kindunknown12"]);
+        Assert.StartsWith("not_collected", unknownKind, StringComparison.Ordinal);
+        Assert.NotEqual(current, unknownKind);
+        Assert.Equal(AvailabilityOf(replies["stock12"]), unknownKind);
     }
 
     [Fact]
@@ -100,9 +115,9 @@ public sealed class PgWriteStatsWalAvailabilityTests
         /* 12 and 16 sit on the same side of the PostgreSQL 17 backend-counter change, so only the WAL clause can tell their notes apart. */
         var replies = await ReadAsync(
             new Target("stock12", MonitoredEngineKind.Postgres, 12),
-            new Target("stock16", MonitoredEngineKind.Postgres, 16));
+            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true));
 
-        Assert.NotEqual(NoteOf(replies["stock16"]), NoteOf(replies["stock12"]));
+        Assert.NotEqual(NoteOf(replies["stock16wal"]), NoteOf(replies["stock12"]));
     }
 
     [Fact]
@@ -110,13 +125,32 @@ public sealed class PgWriteStatsWalAvailabilityTests
     {
         var replies = await ReadWithRestartAsync(
             new Target("stock12", MonitoredEngineKind.Postgres, 12),
-            new Target("stock16", MonitoredEngineKind.Postgres, 16));
+            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true));
 
         Assert.True(replies["stock12"].GetProperty("postmaster_restarted").GetBoolean());
-        Assert.True(replies["stock16"].GetProperty("postmaster_restarted").GetBoolean());
+        Assert.True(replies["stock16wal"].GetProperty("postmaster_restarted").GetBoolean());
 
         /* The stock restart note ends on a sentence that points at the WAL figures, which a server below 14 does not carry. */
-        Assert.NotEqual(LastSentenceOf(NoteOf(replies["stock16"])), LastSentenceOf(NoteOf(replies["stock12"])));
+        Assert.NotEqual(LastSentenceOf(NoteOf(replies["stock16wal"])), LastSentenceOf(NoteOf(replies["stock12"])));
+    }
+
+    [Fact]
+    public async Task ARestartNote_FollowsTheWalValuesOfTheRow_NotTheRegistryMajor_AgainstDevPostgres()
+    {
+        /* A 14+ server whose row carries no WAL values (its WAL counters were reset inside the window) is not told its WAL figures are stated. */
+        var replies = await ReadWithRestartAsync(
+            new Target("stock12", MonitoredEngineKind.Postgres, 12),
+            new Target("stock16", MonitoredEngineKind.Postgres, 16),
+            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true));
+
+        foreach (var name in new[] { "stock12", "stock16", "stock16wal" })
+        {
+            Assert.True(replies[name].GetProperty("postmaster_restarted").GetBoolean(), name);
+        }
+
+        var noWalBelow14 = LastSentenceOf(NoteOf(replies["stock12"]));
+        Assert.Equal(noWalBelow14, LastSentenceOf(NoteOf(replies["stock16"])));
+        Assert.NotEqual(noWalBelow14, LastSentenceOf(NoteOf(replies["stock16wal"])));
     }
 
     /* ───────────────────────── fixtures ───────────────────────── */

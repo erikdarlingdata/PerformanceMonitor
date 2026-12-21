@@ -763,9 +763,9 @@ public sealed class DarlingMcpPgServerStateTools
                 postgres, resolved.ServerId, cancellationToken);
             var backendCountersRemoved = postgresMajor >= BuffersBackendRemovedInMajor;
             var walAbsentOnAurora = MonitoredEngineKind.IsAurora(engineKind);
-            /* #12416: a registry major that has not caught up with an upgrade must not contradict WAL figures the row carries. */
-            var walAbsentBelowView = postgresMajor > 0 && postgresMajor < WalViewFirstMajor
-                && row.WalRecords is null && row.WalBytes is null;
+            /* #12416: the note's WAL claims follow the row's WAL values, so a registry major that lags an upgrade never contradicts figures the row carries. */
+            var walCarried = row.WalRecords is not null || row.WalBytes is not null;
+            var walAbsentBelowView = postgresMajor > 0 && postgresMajor < WalViewFirstMajor && !walCarried;
 
             /* #12136: the SLRU caches, from rows already stored. Three answers that are not interchangeable: below PostgreSQL 13 the view does not exist (not collected on this
                major), a server with no rows in the window has had no sample yet, and a cache under the block floor is too quiet to judge, which is not the same as healthy. */
@@ -841,7 +841,7 @@ public sealed class DarlingMcpPgServerStateTools
                 wal_sync_time_ms = row.WalSyncTimeMs,
                 /* The flavour sibling of buffers_backend_availability, named for the same reason: without
                    it a permanently absent column and an idle server both render as NULL. Absent from the
-                   payload unless the registry says Aurora or a major below 14 (#12416), so a target whose
+                   payload unless the registry says Aurora, or a major below 14 with no WAL values in the row (#12416), so a target whose
                    kind and major are unknown gets no claim rather than a guessed one. */
                 wal_availability = walAbsentOnAurora
                     ? "not_collected: Aurora does not implement pg_stat_wal, so the CLUSTER-WIDE WAL "
@@ -889,21 +889,23 @@ public sealed class DarlingMcpPgServerStateTools
                          ? "buffers_backend and buffers_backend_fsync are NULL because PostgreSQL 17 removed "
                            + "them from pg_stat_bgwriter, not because nothing was measured: the question they "
                            + "answered - whether backends are writing their own buffers - is answered on this "
-                           + "server by pg_stat_io, which get_pg_io_stats reads. "
+                           + "server by pg_stat_io, which get_pg_io_stats reads."
                          : "buffers_backend is a write a QUERY had to perform itself for want of a clean "
-                           + "buffer. ")
+                           + "buffer.")
                      + (walAbsentOnAurora
-                         ? "The wal_* columns are NULL because Aurora does not implement pg_stat_wal, not "
+                         ? " The wal_* columns are NULL because Aurora does not implement pg_stat_wal, not "
                            + "because no WAL was written: Aurora replaced the WAL layer with its own "
                            + "distributed storage. The cluster-wide total is unavailable here, but "
                            + "per-statement WAL volume is collected and get_pg_top_queries reads it, so "
                            + "which statement is generating WAL is still answerable. The "
                            + "background-writer figures above are collected, and checkpoint_note says what the checkpoint figures mean."
                          : walAbsentBelowView
-                             ? $"The wal_* columns are NULL because pg_stat_wal was added in PostgreSQL {WalViewFirstMajor} and this server runs {postgresMajor}, "
+                             ? $" The wal_* columns are NULL because pg_stat_wal was added in PostgreSQL {WalViewFirstMajor} and this server runs {postgresMajor}, "
                                + "not because no WAL was written. wal_availability says so."
-                             : "wal_fpi counts full-page images, which is why WAL volume spikes just after "
-                               + "each checkpoint.")
+                             : walCarried
+                                 ? " wal_fpi counts full-page images, which is why WAL volume spikes just after "
+                                   + "each checkpoint."
+                                 : string.Empty)
                      + (row.ResetDuringWindow
                          ? " The counters were RESET inside this window, so these figures cover only the "
                            + "time since the reset."
@@ -926,7 +928,7 @@ public sealed class DarlingMcpPgServerStateTools
                                  + "buffers_written_checkpoint are null rather than figures that would read "
                                  + "the restart as write pressure. Set hours_back (or as_of) so the window starts after that "
                                  + "restart to see them. The timed count (which a restart does not move) "
-                                 + (walAbsentBelowView ? "is still stated." : "and the WAL figures are still stated."))
+                                 + (walCarried ? "and the WAL figures are still stated." : "is still stated."))
                          : string.Empty),
             }, McpHelpers.JsonOptions);
 
