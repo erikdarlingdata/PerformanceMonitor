@@ -6,10 +6,9 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports the Postgres store's `pg_statement_text` content dimension. Unlike every other optional table, it has no
-/// per-row time column and is never read with a window WHERE: its key set is the distinct (server_name, queryid) pairs
-/// of the SAME hour's `pg_statement_stats` rows, already streamed by that table's own optional-table read. This adds
-/// no second read of the fact table own requirement).
+/// Exports the Postgres store's `pg_statement_text` content dimension. It has no per-row time column and no window WHERE:
+/// its key set is the distinct (server_name, queryid) pairs of the SAME hour's `pg_statement_stats` rows, already streamed
+/// by that table's optional-table read, so there is no second read of the fact table.
 /// </summary>
 public static class PgStatementTextExporter
 {
@@ -32,12 +31,10 @@ public static class PgStatementTextExporter
     public const string ExecTimeColumn = "total_exec_time_ms_last";
 
     /// <summary>
-    /// The DuckDB query that computes the key set from the already-streamed `pg_statement_stats` rows in <paramref
-    /// name="statsTable"/> -- a DuckDB table/view name, not a store table "computed in DuckDB from the rows already
-    /// streamed", so this is never run against the store). With <paramref name="applyGate"/> it keeps only keys whose
+    /// The DuckDB query that computes the key set from the streamed `pg_statement_stats` rows in <paramref name="statsTable"/>
+    /// (a DuckDB table or view name, never run against the store). With <paramref name="applyGate"/> it keeps only keys whose
     /// max `calls_last` is at least <see cref="PgTextMinCalls"/> or whose max `total_exec_time_ms_last` is at least
-    /// <see cref="PgTextMinExecMs"/>, and also returns the per-key `passes` flag so the caller can count the keys the
-    /// gate dropped.
+    /// <see cref="PgTextMinExecMs"/>, and returns a per-key `passes` flag so the caller can count the dropped keys.
     /// </summary>
     public static string KeySetSql(string statsTable, bool applyGate = false)
     {
@@ -85,10 +82,10 @@ public static class PgStatementTextExporter
     public sealed record KeySetResult(List<(string? ServerName, long QueryId)> Keys, int BelowThresholdSkipped, bool GateApplied);
 
     /// <summary>
-    /// Reads the (server_name, queryid) key set out of a DuckDB connection holding the hour's pg_statement_stats
-    /// rows. When <paramref name="fetchAll"/> is false and the table has both gate columns, keys below the
-    /// threshold (see <see cref="KeySetSql"/>) are dropped and counted; otherwise every key is returned.
-    /// <paramref name="log"/> receives one line when the gate is off because the columns are missing.
+    /// Reads the (server_name, queryid) key set from a DuckDB connection holding the hour's pg_statement_stats rows. When
+    /// <paramref name="fetchAll"/> is false and the table has both gate columns, keys below the threshold (see
+    /// <see cref="KeySetSql"/>) are dropped and counted. <paramref name="log"/> gets one line when the gate is off because
+    /// the columns are missing.
     /// </summary>
     public static KeySetResult ReadKeySetGated(DuckDBConnection duckDb, string statsTable, bool fetchAll, TextWriter? log = null)
     {
@@ -129,16 +126,14 @@ public static class PgStatementTextExporter
     /// <summary>One fetched `pg_statement_text` row.</summary>
     /// <remarks>
     /// <c>OwnEntries</c> is the store's JSON array of <c>{"u": user_id, "d": database_id}</c> pairs naming which entries of the
-    /// queryid are the monitoring service's own statements, or null when none is. It lets a reader of
-    /// `pg_statement_stats_hourly` (keyed by user_id, database_id) leave the monitor's own load out. Like first_seen and
-    /// last_seen it is the value at the time of the fetch: the dimension is fetched once per key.
+    /// queryid are the monitoring service's own statements, or null. It lets a reader of `pg_statement_stats_hourly` leave the
+    /// monitor's own load out. Like first_seen and last_seen it is the value at fetch time: the dimension is fetched once per key.
     /// </remarks>
     public sealed record TextRow(int ServerId, long QueryId, string QueryText, DateTime FirstSeen, DateTime LastSeen, string? OwnEntries);
 
     /// <summary>
-    /// Fetches content for <paramref name="unknownKeys"/> in batches of <see cref="KeyBatchSize"/>, paced by <paramref
-    /// name="sleep"/> after every batch. <paramref name="sleep"/> is injected so tests can assert the pacing math
-    /// without a real clock.
+    /// Fetches content for <paramref name="unknownKeys"/> in batches of <see cref="KeyBatchSize"/>, calling
+    /// <paramref name="sleep"/> after every batch. <paramref name="sleep"/> is injected so tests can assert the pacing.
     /// </summary>
     public static async Task<List<TextRow>> FetchContentAsync(
         NpgsqlConnection connection,

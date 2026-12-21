@@ -5,27 +5,21 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports the `procedure_plan` dimension table: module plans from `collect.procedure_stats`, keyed by (server,
-/// database, schema, object, shape). One row per distinct shape per object, with an example digest and its parsed
-/// statement features written to `plan_features` / `plan_warnings` / `plan_missing_indexes` alongside the ones
-/// plan_shape writes (see DimensionTableExporter). Digests already known to map to a shape (StateStore's
-/// `procedure_digests`) skip a re-fetch of their content; keys already recorded in `procedure_plan_keys` are dropped
-/// before any content fetch used for writing runs. the plan keys and the oversized-plan count come from the
-/// shared, run-scoped <see cref="ProcedureStatsWindowCache"/> (<see cref="SqlBuilder.ProcedurePlanKeyDuckDbSql"/>,
-/// <see cref="SqlBuilder.ProcedurePlanOversizedCountDuckDbSql"/>) rather than two dedicated store reads (<see
-/// cref="SqlBuilder.ProcedurePlanKeySql"/>, <see cref="SqlBuilder.ProcedurePlanOversizedCountSql"/> stay in <see
-/// cref="SqlBuilder"/> only as test oracles). pass 1 and pass 2 are merged into one ordered walk. <see
-/// cref="SqlBuilder.ProcedurePlanKeyDuckDbSql"/>'s explicit ORDER BY (server, database, schema, object, object_type,
-/// digest) means the keys for one object are visited in ascending digest order, so the FIRST digest that resolves to a
-/// given (object, shape) is always the smallest digest for that shape -- the same "first in ORDER BY wins" rule Q6
-/// already uses elsewhere. The walk fetches unresolved digests in batches of <see cref="DigestBatchSize"/>, computes
-/// each one's shape from the content it just fetched, and -- if that digest is the first sighting of a NEW (object,
-/// shape) group -- keeps that same content (in <c>groupExampleContent</c>, bounded by the number of distinct groups
-/// this run, not the number of digests) to write the row and its parsed features later, once the group survives the
-/// bulk `procedure_plan_keys` filter. A digest whose shape was already known from a previous run (StateStore's
-/// `procedure_digests`) but which turns out to be a NEW group's example still needs exactly one content fetch to write
-/// it -- unavoidable, since that digest's content was never read before, and not a repeat of anything read in this
-/// run.
+/// Exports the `procedure_plan` dimension table: module plans from `collect.procedure_stats`, keyed by (server, database,
+/// schema, object, shape). One row per distinct shape per object, with an example digest and its parsed features written to
+/// `plan_features` / `plan_warnings` / `plan_missing_indexes` alongside plan_shape's (see DimensionTableExporter). Digests
+/// whose shape is known (StateStore's `procedure_digests`) skip a content re-fetch, and keys in `procedure_plan_keys` are
+/// dropped before any content fetch. The plan keys and the oversized-plan count come from the run-scoped
+/// <see cref="ProcedureStatsWindowCache"/> (<see cref="SqlBuilder.ProcedurePlanKeyDuckDbSql"/>,
+/// <see cref="SqlBuilder.ProcedurePlanOversizedCountDuckDbSql"/>). <see cref="SqlBuilder.ProcedurePlanKeySql"/> and
+/// <see cref="SqlBuilder.ProcedurePlanOversizedCountSql"/> stay in <see cref="SqlBuilder"/> only as test oracles.
+/// The ORDER BY of the key SQL (server, database, schema, object, object_type, digest) visits one object's keys in ascending
+/// digest order, so the FIRST digest that resolves to an (object, shape) is the smallest for that shape ("first in ORDER BY
+/// wins", as in Q6). The walk fetches unresolved digests in batches of <see cref="DigestBatchSize"/>, computes each shape
+/// from the fetched content, and when a digest is the first of a NEW (object, shape) group keeps that content in
+/// <c>groupExampleContent</c> (bounded by distinct groups) to write the row and features once the group survives the bulk
+/// `procedure_plan_keys` filter. A digest with a known shape that becomes a NEW group's example still needs one content fetch,
+/// because its content was never read.
 /// </summary>
 public static class ProcedurePlanExporter
 {
@@ -151,21 +145,15 @@ public static class ProcedurePlanExporter
                 .GroupBy(k => (k.ServerName, k.DatabaseName, k.SchemaName, k.ObjectName))
                 .ToDictionary(g => g.Key, g => g.First().ObjectType);
 
-            // Step 3/4/5 merged: one ordered walk over procedureKeys (already sorted by
-            // digest within object). Shapes are resolved in batches of unresolved digests as
-            // the walk needs them; each freshly resolved digest that turns out to be the first
-            // sighting of a NEW (object, shape) group copies its content into groupExampleContent for the
-            // write step below. Fetched content is held in pendingBatchContent until the last key that carries
-            // its digest has been walked, so the held set is the digests with a key still ahead in the walk.
+            // One ordered walk over procedureKeys (sorted by digest within object). Shapes resolve in batches of unresolved digests.
+            // A digest that is the first of a NEW (object, shape) group copies its content into groupExampleContent for the write step.
             var shapeByDigest = new Dictionary<string, string>(knownShapeByDigest, StringComparer.Ordinal);
             var recordedProcedureDigests = new List<(string PlanDigest, string ShapeHash)>();
             var shapeKeys = new Dictionary<(string?, string?, string?, string?, string), ShapeKey>();
             var groupExampleContent = new Dictionary<(string?, string?, string?, string?, string), (string Content, IReadOnlyList<string> StatementPlanHashes)>();
-            // Content fetched for the batches resolved so far, keyed by digest hex. The keys are sorted by object, not by
-            // digest, so a digest shared by many servers has keys far apart. Each entry stays until the last key that
-            // carries its digest has been walked, so every group that digest starts gets its example without another
-            // fetch; a digest with one key is released right after that key. Local to this call -- ExportAsync has no
-            // shared mutable state across concurrent runs.
+            // Content fetched so far, keyed by digest hex. Keys are sorted by object, not digest, so a digest shared by many servers has
+            // keys far apart. An entry stays until the last key with its digest is walked, so every group that digest starts gets its
+            // example without another fetch. Local to this call: ExportAsync shares no mutable state across concurrent runs.
             var pendingBatchContent = new DigestContentHold(procedureKeys.Select(k => DimensionContent.ToHexDigest(k.ExampleDigest)).ToList());
             long keysWithoutContent = 0;
 
@@ -519,9 +507,9 @@ public static class ProcedurePlanExporter
     }
 
     /// <summary>
-    /// Fetches and resolves one example digest's plan content: one store call, paced like every other content fetch
-    /// (the pacer sleeps after it) and counted in <paramref name="timings"/>. Null when the store has no content.
-    /// <paramref name="fetch"/> is the store call, injectable so a test can count pacer runs without a store.
+    /// Fetches one example digest's plan content: one store call, paced like every content fetch and counted in
+    /// <paramref name="timings"/>. Null when the store has no content. <paramref name="fetch"/> is the store call, injectable so
+    /// a test can count pacer runs without a store.
     /// </summary>
     private const int FallbackContentCacheLimit = 256;
 
@@ -547,8 +535,8 @@ public static class ProcedurePlanExporter
 
 /// <summary>
 /// Plan content held between the batch that fetched it and the last key that can use it. <paramref name="hexByIndex"/> is the
-/// example digest of every key, in walk order. An entry is released when the walk has passed the last key with its digest, so
-/// a digest shared by several objects is fetched once, and one that appears once is gone right after its key.
+/// example digest of every key, in walk order. An entry is released after the last key with its digest, so a digest shared
+/// by several objects is fetched once.
 /// </summary>
 internal sealed class DigestContentHold(IReadOnlyList<string> hexByIndex)
 {

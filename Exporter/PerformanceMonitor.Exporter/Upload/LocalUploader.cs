@@ -2,8 +2,8 @@ namespace PerformanceMonitor.Exporter.Upload;
 
 /// <summary>
 /// Uploads to a local or network (UNC) folder. Each file is copied to a hidden <c>.&lt;name&gt;.&lt;guid&gt;.partial</c>
-/// file in the destination folder and then moved over the final name, so a reader never opens a half-written file.
-/// Whether the move is atomic on every SMB server is not verified; trust only files a manifest lists.
+/// file and then moved over the final name, so a reader never opens a half-written file.
+/// Atomicity of the move on every SMB server is not verified: trust only files a manifest lists.
 /// </summary>
 public sealed class LocalUploader : IUploader
 {
