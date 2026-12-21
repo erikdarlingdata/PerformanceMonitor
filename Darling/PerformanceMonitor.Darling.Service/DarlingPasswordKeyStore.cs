@@ -20,18 +20,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// What <see cref="DarlingPasswordKeyStore.SnapshotLegacyPinsAsync"/> did. <see cref="MarkerState"/> is <c>done</c> (the
-/// step finished: <see cref="Pinned"/> values pinned, possibly none), <c>skipped</c> (a host that is not Windows left the
-/// step open for one that is), <c>not-here</c> (values still match the record but this machine opens none of them, so
-/// the step stays open for a machine that can), <c>unprotected</c> (a key table's protection is not as expected, so the
-/// step did not run), <c>none</c> (no marker row), or the marker's own state when it is not open.
+/// What <see cref="DarlingPasswordKeyStore.SnapshotLegacyPinsAsync"/> did. <see cref="MarkerState"/> is <c>done</c>
+/// (<see cref="Pinned"/> values pinned, possibly none), <c>skipped</c> (a non-Windows host left the step open),
+/// <c>not-here</c> (values match but this machine opens none, so the step stays open), <c>unprotected</c> (a key table's
+/// protection is not as expected), <c>none</c> (no marker row), or the marker's own state when it is not open.
 /// </summary>
 internal sealed record LegacyPinSnapshot(string MarkerState, int Pinned);
 
 /// <summary>
-/// The service's reads and writes of the password key tables (#5366): the published key, the per-host state row, the
-/// legacy pin snapshot and the reset. Every write runs as the store owner (the service's own connection); the
-/// owner-only triggers refuse everyone else, and <see cref="CheckTriggersAsync"/> confirms they are all still in place.
+/// The service's reads and writes of the password key tables (#5366). Every write runs as the store owner, the owner-only
+/// triggers refuse everyone else, and <see cref="CheckTriggersAsync"/> confirms they are still in place.
 /// </summary>
 internal static class DarlingPasswordKeyStore
 {
@@ -211,26 +209,21 @@ RETURNING key_id;", c);
     }
 
     /// <summary>
-    /// The legacy pin step, in one transaction. First the catalog must show every owner-only trigger on every key table,
-    /// the candidate table's included; if not, nothing runs and the outcome is <c>unprotected</c>. Then the marker row is
-    /// locked. On Windows (<paramref name="windows"/>) the step runs only while the marker is <c>pending</c> or
-    /// <c>skipped</c> (a Linux host set <c>skipped</c> and left the step to a Windows machine); on anything else it sets
-    /// <c>skipped</c> from <c>pending</c> and pins nothing.
+    /// The legacy pin step, in one transaction. The catalog must first show every owner-only trigger on every key table, the
+    /// candidate table's included, else nothing runs and the outcome is <c>unprotected</c>. Then the marker row is locked. On
+    /// Windows (<paramref name="windows"/>) the step runs only while the marker is <c>pending</c> or <c>skipped</c>. Elsewhere
+    /// it sets <c>skipped</c> from <c>pending</c> and pins nothing.
     ///
-    /// <para>The step pins from the record the V167 rung took of the old-format values present at the upgrade
-    /// (<see cref="LegacyPinCandidateTables"/>). A live value matches a candidate only when its stored text and the
-    /// connection it is saved for both hash to what the record holds (both compared in fixed time); only a match is
-    /// offered to <paramref name="canOpen"/>, which says whether this machine opens it and never returns the value. Four
-    /// outcomes, by <see cref="LegacyPinSnapshot.MarkerState"/>: <c>done</c> with every opened match pinned (and none
-    /// when nothing matches any more), the record cleared and, when anything was pinned, <c>config_version</c> raised
-    /// in the same transaction so every host reloads; <c>not-here</c> when values match but this machine opens none of
-    /// them (the transaction is rolled back, the marker and the record stay for a machine that can); <c>unprotected</c>;
-    /// and, for a marker that is not open or a missing marker row (<c>none</c>), nothing changes. A failure inside the
-    /// transaction changes no pin.</para>
+    /// <para>It pins from the record the V167 rung took of old-format values (<see cref="LegacyPinCandidateTables"/>). A live
+    /// value matches only when its stored text and its connection both hash to the record (fixed-time compare), and only a
+    /// match is offered to <paramref name="canOpen"/>. Outcomes by <see cref="LegacyPinSnapshot.MarkerState"/>: <c>done</c>
+    /// (record cleared, and <c>config_version</c> raised in the same transaction when anything was pinned so every host
+    /// reloads), <c>not-here</c> (rolled back, the record stays for a machine that can), <c>unprotected</c>, and no change for
+    /// a closed or missing marker. A failure inside the transaction changes no pin.</para>
     /// </summary>
     /// <param name="canOpen">True when this machine opens the stored text. May throw
     /// <see cref="CryptographicException"/> / <see cref="FormatException"/> / <see cref="PlatformNotSupportedException"/>
-    /// for a value it cannot open (counted as not opened, logged without the value); any other exception escapes.</param>
+    /// for a value it cannot open (counted as not opened, logged without the value). Any other exception escapes.</param>
     /// <param name="timeoutSeconds">The command timeout of every statement the step runs.</param>
     internal static async Task<LegacyPinSnapshot> SnapshotLegacyPinsAsync(
         NpgsqlDataSource postgres, bool windows, Func<string, bool> canOpen, int timeoutSeconds, ILogger logger, CancellationToken ct)
