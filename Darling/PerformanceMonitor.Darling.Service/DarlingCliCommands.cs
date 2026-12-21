@@ -30,13 +30,9 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
-/// <summary>
-/// What the exe should do for its command-line, decided from the FIRST argument by
-/// <see cref="DarlingCliCommands.ClassifyStartupArgs"/> (#1581). Before this, an UNRECOGNIZED flag
-/// (the incident's <c>Service.exe --version</c>) fell through into a real service startup, spawning a
-/// second instance — the outage. Now only <see cref="StartHost"/> (no args) or a recognized verb reaches
-/// the host; anything else prints and exits.
-/// </summary>
+/// <summary>What the exe should do for its command line, decided from the first argument by <see cref="DarlingCliCommands.ClassifyStartupArgs"/> (#1581).
+/// An unrecognized flag must not fall through into a service startup, which would spawn a second instance.
+/// Only <see cref="StartHost"/> (no args) or a recognized verb reaches the host.</summary>
 public enum StartupAction
 {
     /// <summary>No arguments — run the service host (also how the SCM starts it).</summary>
@@ -55,14 +51,9 @@ public enum StartupAction
     UnknownOption,
 }
 
-/// <summary>
-/// One-shot CLI verbs the service exe supports alongside the Windows-service host — currently the
-/// <c>--test-connection</c> / <c>--validate-config</c> pre-flight (Stage 2). It loads darling.json,
-/// validates its shape, and probes EVERY configured server for reachability + permissions, reusing the SAME
-/// <see cref="DarlingServerConnector.ProbeAsync"/> path the <c>test_connect</c> command runs — so a config
-/// that validates from the CLI connects identically under the running service. Pure output formatting
-/// (<see cref="FormatProbeLine"/>) is split out so it is unit-testable without live SQL.
-/// </summary>
+/// <summary>One-shot CLI verbs the service exe supports alongside the Windows-service host, such as the <c>--test-connection</c> / <c>--validate-config</c> pre-flight.
+/// It probes every configured server through the same <see cref="DarlingServerConnector.ProbeAsync"/> path the <c>test_connect</c> command runs,
+/// so a config that validates here connects identically under the service. Output formatting (<see cref="FormatProbeLine"/>) is split out to test without live SQL.</summary>
 public static partial class DarlingCliCommands
 {
     /// <summary>The verb that encrypts a SQL-auth password for darling.json (reads stdin).</summary>
@@ -156,13 +147,9 @@ public static partial class DarlingCliCommands
     public static bool IsGrantCertKeyAccessVerb(string arg) =>
         string.Equals(arg, DarlingTlsKeyAccess.VerbName, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// <c>--grant-cert-key-access &lt;thumbprint&gt; [--account &lt;name&gt;] [--store-location &lt;LocalMachine|CurrentUser&gt;]
-    /// [--store-name &lt;name&gt;]</c> (#7718): adds one Read entry for one account (the service's registered account unless
-    /// <c>--account</c> names another) to the private key of the certificate the thumbprint names, keeping every existing
-    /// entry, and changes nothing without elevation (LocalMachine) or when the account already has Read. The rules and
-    /// the seams are <see cref="DarlingTlsKeyAccess"/>. Returns the process exit code.
-    /// </summary>
+    /// <summary><c>--grant-cert-key-access &lt;thumbprint&gt; [--account &lt;name&gt;] [--store-location &lt;LocalMachine|CurrentUser&gt;]
+    /// [--store-name &lt;name&gt;]</c> (#7718): adds one Read entry for one account (default the service's registered account) to the certificate's private key,
+    /// keeping every existing entry. Changes nothing without elevation (LocalMachine) or when the account already has Read. See <see cref="DarlingTlsKeyAccess"/>.</summary>
     [SupportedOSPlatform("windows")]
     public static int GrantCertKeyAccess(string[] rest, TextWriter output, TextWriter error)
     {
@@ -180,11 +167,8 @@ public static partial class DarlingCliCommands
     public static bool IsTlsKeyFilesOnlyFlag(string arg) =>
         string.Equals(arg, "--tls-key-files-only", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// The arguments after <c>--harden-files</c>: <c>[--tls-key-files-only] [--config &lt;path to darling.json&gt;]</c>. The
-    /// config path may also be given as the one bare argument (the verb's long-standing form), but not both. Returns false
-    /// with a ready-to-print <paramref name="errorMessage"/> on anything else.
-    /// </summary>
+    /// <summary>The arguments after <c>--harden-files</c>: <c>[--tls-key-files-only] [--config &lt;path to darling.json&gt;]</c>.
+    /// The config path may also be the one bare argument, but not both. Returns false with a printable <paramref name="errorMessage"/> otherwise.</summary>
     public static bool TryParseHardenFilesArgs(string[] rest, out string? configPath, out bool tlsKeyFilesOnly, out string? errorMessage)
     {
         configPath = null;
@@ -224,11 +208,8 @@ public static partial class DarlingCliCommands
         return true;
     }
 
-    /// <summary>
-    /// The first lines <c>--harden-files</c> prints (#5700): the config file it checks, and, when no path was passed and
-    /// <c>DARLING_CONFIG</c> is set, that the path came from that variable. The service does not read the variable, so an
-    /// administrator whose session has it set can be checking a different file from the service's.
-    /// </summary>
+    /// <summary>The first lines <c>--harden-files</c> prints (#5700): the config file checked and, when no path was passed and <c>DARLING_CONFIG</c> is set, that the path came from it.
+    /// The service does not read the variable, so the administrator may be checking a different file from the service's.</summary>
     internal static void WriteConfigSource(TextWriter output, string? passedPath, string resolvedConfig, Func<string, string?> environment)
     {
         output.WriteLine($"Config file: {resolvedConfig}");
@@ -305,11 +286,8 @@ public static partial class DarlingCliCommands
     public static bool IsExportInvestigationsVerb(string arg) =>
         string.Equals(arg, "--export-investigations", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The verb <see cref="ToggleCollectorAsync"/> handles with <c>enable: true</c> — turn one collector ON in the
-    /// store's schedule overrides, fleet-wide or for one server (#3752). Until this verb the only writer of that
-    /// flag was the WPF Viewer's Collector Schedules window, which needs an interactive desktop and the
-    /// <c>admin</c> role — and the one collector that ships OFF (<c>long_query_completions</c>) cannot run at all
-    /// without someone flipping it, so a headless install had no supported way to use it.</summary>
+    /// <summary>The verb <see cref="ToggleCollectorAsync"/> handles with <c>enable: true</c>: turn one collector ON in the store's schedule overrides,
+    /// fleet-wide or for one server (#3752). The one collector that ships OFF (<c>long_query_completions</c>) cannot run without it on a headless install.</summary>
     public static bool IsEnableCollectorVerb(string arg) =>
         string.Equals(arg, "--enable-collector", StringComparison.OrdinalIgnoreCase);
 
@@ -336,14 +314,10 @@ public static partial class DarlingCliCommands
     public static bool IsSelfCheckLaunchMemoryVerb(string arg) =>
         string.Equals(arg, "--self-check-launch-memory", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Which account <c>--validate-config</c> judges a <c>file:</c> <c>passwordKey</c> as, on Windows: the account the service is
-    /// registered under, the one that reads the key at start, and only when the service is not registered the account running this
-    /// process (a console run, or a check before install). The owner and folder checks trust that account along with SYSTEM and
-    /// Administrators, so judging as the caller let an administrator's own folder pass a check the service then refused. Reuses the
-    /// process-wide setting <c>--harden-files</c> uses (#2371), set only when the service is registered; the verb is a one-shot process.
-    /// Returns the line that names the account, or null when no <c>file:</c> key is configured.
-    /// </summary>
+    /// <summary>Which account <c>--validate-config</c> judges a <c>file:</c> <c>passwordKey</c> as, on Windows: the account the service is registered under,
+    /// else the account running this process. The owner and folder checks trust that account along with SYSTEM and Administrators,
+    /// so judging as the caller would pass a folder the service then refuses. Reuses the process-wide setting <c>--harden-files</c> uses (#2371).
+    /// Returns the line that names the account, or null when no <c>file:</c> key is configured.</summary>
     [SupportedOSPlatform("windows")]
     internal static string? ApplyValidateConfigAccount(DarlingConfig config, Func<string, SecurityIdentifier?> registeredServiceAccount)
     {
@@ -369,14 +343,10 @@ public static partial class DarlingCliCommands
 
     private const string NewPasswordKeyUsage = "Usage: --new-password-key <path>";
 
-    /// <summary>
-    /// <c>--new-password-key &lt;path&gt;</c> (#8006): generates a password key and writes it to <paramref name="rest"/>'s one
-    /// path as one line of base64 PKCS#8, the form <c>passwordKey</c> reads, then prints the path and the key's fingerprint,
-    /// never the key. It reads no configuration and opens no store. It never writes over anything: a path that holds
-    /// anything at all is refused, and the file is created with create-new semantics, so one that appears in between makes
-    /// the write fail. On Windows the file is created with the hardened ACL already applied; elsewhere it is mode 0600.
-    /// Returns 0 when written; 1 for a usage error, a path that holds something, or a write that failed.
-    /// </summary>
+    /// <summary><c>--new-password-key &lt;path&gt;</c> (#8006): writes a new password key to <paramref name="rest"/>'s one path as one line of base64 PKCS#8,
+    /// then prints the path and the key's fingerprint, never the key. It reads no configuration and opens no store.
+    /// It never writes over anything: the file is created with create-new semantics and a path that holds anything is refused.
+    /// On Windows the hardened ACL is applied at creation, elsewhere the mode is 0600. Returns 0 when written, else 1.</summary>
     public static int NewPasswordKey(string[] rest, TextWriter output, TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(rest);
@@ -396,11 +366,8 @@ public static partial class DarlingCliCommands
     /// <see cref="Path"/> and the key's display <see cref="Fingerprint"/> (never the key).</summary>
     internal readonly record struct NewPasswordKeyWrite(int ExitCode, string? Path, string? Fingerprint);
 
-    /// <summary>
-    /// The write behind <c>--new-password-key</c> and the MCP <c>new_password_key</c> tool (#9644). With
-    /// <paramref name="fixedPath"/> the file goes there. With <paramref name="pathForKeyId"/> the path is made from the new
-    /// key's fingerprint, after the key exists (the pending folder's generated name). Never writes over anything.
-    /// </summary>
+    /// <summary>The write behind <c>--new-password-key</c> and the MCP <c>new_password_key</c> tool (#9644). With <paramref name="fixedPath"/> the file goes there.
+    /// With <paramref name="pathForKeyId"/> the path is made from the new key's fingerprint, after the key exists. Never writes over anything.</summary>
     internal static NewPasswordKeyWrite WriteNewPasswordKey(
         string? fixedPath, Func<string, string>? pathForKeyId, TextWriter output, TextWriter error)
     {
@@ -554,12 +521,9 @@ public static partial class DarlingCliCommands
             : $"Restart the service. It will make a new password key, and these {count} saved passwords must be entered again.";
     }
 
-    /// <summary>
-    /// <c>--reset-password-key [--config &lt;path&gt;]</c>: on the owner connection, in one transaction, counts the saved
-    /// passwords sealed to the current key and marks that key <c>replaced</c> with the reason <c>reset</c>. Without
-    /// <c>passwordKey</c>, the next service start retires the key file and makes a new key; with it, the start reports
-    /// <c>reset_pending</c> until a new key is put in that source (#8006). Key files are never touched here.
-    /// </summary>
+    /// <summary><c>--reset-password-key [--config &lt;path&gt;]</c>: on the owner connection, in one transaction, counts the saved passwords sealed to the current key
+    /// and marks that key <c>replaced</c> with the reason <c>reset</c>. Without <c>passwordKey</c>, the next service start retires the key file and makes a new one.
+    /// With it, the start reports <c>reset_pending</c> until a new key is put in that source (#8006). Key files are never touched here.</summary>
     public static async Task<int> ResetPasswordKeyAsync(
         string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -612,11 +576,10 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>What <see cref="ResetPasswordKeyInStoreAsync"/> did: <see cref="Replaced"/> is false when the store published no
-    /// current key (or the call was refused by <see cref="FingerprintMismatch"/>), <see cref="SealedPasswords"/> is how many saved
-    /// passwords were sealed to it, and <see cref="Text"/> is the sentence the CLI prints and the MCP <c>reset_password_key</c> tool
-    /// returns. <see cref="FingerprintMismatch"/> is true when an expected fingerprint was given and the current key was another one:
-    /// nothing was changed.</summary>
+    /// <summary>What <see cref="ResetPasswordKeyInStoreAsync"/> did: <see cref="Replaced"/> is false when the store published no current key
+    /// or <see cref="FingerprintMismatch"/> refused the call. <see cref="SealedPasswords"/> counts the passwords sealed to it,
+    /// and <see cref="Text"/> is the sentence the CLI prints and the MCP <c>reset_password_key</c> tool returns.
+    /// <see cref="FingerprintMismatch"/> is true when an expected fingerprint was given and the current key differed: nothing changed.</summary>
     internal sealed record PasswordKeyResetOutcome(bool Replaced, int SealedPasswords, string Text, bool FingerprintMismatch = false);
 
     /// <summary>What <see cref="PreviewPasswordKeyResetAsync"/> found: the current key's display fingerprint (null when the
@@ -640,15 +603,12 @@ public static partial class DarlingCliCommands
     internal static bool SameFingerprint(string a, string b) =>
         string.Equals(a.Replace("-", "", StringComparison.Ordinal).Trim(), b.Replace("-", "", StringComparison.Ordinal).Trim(), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// The one place a password key reset is made (#9644): on a connection with the store owner's rights, in one transaction,
-    /// marks the current key <c>replaced</c> with the reason <c>reset</c>, which takes that row's lock, and only then counts the saved
-    /// passwords sealed to it, so a password saved before the lock is counted. <c>--reset-password-key</c> and the MCP
-    /// <c>reset_password_key</c> tool both call it, so the count, the mark and the words are the same. With
-    /// <paramref name="expectedFingerprint"/> the key marked must be that one, or the transaction is rolled back and nothing is
-    /// changed. Once the mark is made the commit does not take <paramref name="cancellationToken"/>: a caller that goes away then
-    /// must not leave the work half done. Key files are never touched. Throws what the store throws.
-    /// </summary>
+    /// <summary>The one place a password key reset is made (#9644), on the store owner's connection in one transaction.
+    /// It marks the current key <c>replaced</c> with the reason <c>reset</c>, which takes that row's lock, and only then counts the sealed passwords,
+    /// so a password saved before the lock is counted. <c>--reset-password-key</c> and the MCP <c>reset_password_key</c> tool both call it.
+    /// With <paramref name="expectedFingerprint"/> the marked key must match or the transaction rolls back.
+    /// Once the mark is made the commit ignores <paramref name="cancellationToken"/>, so a caller that goes away does not leave the work half done.
+    /// Key files are never touched. Throws what the store throws.</summary>
     internal static async Task<PasswordKeyResetOutcome> ResetPasswordKeyInStoreAsync(
         NpgsqlDataSource dataSource, bool fromSetting, CancellationToken cancellationToken, string? expectedFingerprint = null)
     {
@@ -690,11 +650,9 @@ public static partial class DarlingCliCommands
     public static bool IsSetCollectorRetentionVerb(string arg) =>
         string.Equals(arg, "--set-collector-retention", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The verb <see cref="DropXeSessionsAsync(string[], TextWriter, TextWriter, CancellationToken)"/> handles — drop the
-    /// Extended Events sessions Darling created on a server this service still monitors (run it just before the server is
-    /// removed), or with <c>--print-sql</c> print the guarded DROP statements for a server that is no longer configured (#4732).
-    /// The service never drops them when a server is removed: the names are shared with Lite and any other Darling service, and
-    /// an unreachable server cannot be cleaned.</summary>
+    /// <summary>The verb <see cref="DropXeSessionsAsync(string[], TextWriter, TextWriter, CancellationToken)"/> handles: drop the Extended Events sessions
+    /// Darling created on a server this service still monitors, or with <c>--print-sql</c> print the guarded DROP statements for one no longer configured (#4732).
+    /// The service never drops them on server removal: the names are shared with Lite and any other Darling service, and an unreachable server cannot be cleaned.</summary>
     public static bool IsDropXeSessionsVerb(string arg) =>
         string.Equals(arg, "--drop-xe-sessions", StringComparison.OrdinalIgnoreCase);
 
@@ -710,11 +668,8 @@ public static partial class DarlingCliCommands
         || string.Equals(arg, "-?", StringComparison.Ordinal)
         || string.Equals(arg, "/?", StringComparison.Ordinal);
 
-    /// <summary>
-    /// Every one-shot CLI verb the exe recognizes as its FIRST argument — the allow-list
-    /// <see cref="ClassifyStartupArgs"/> uses and the single source of truth Program's dispatch mirrors, so the
-    /// two can never drift. Excludes <c>--version</c>/<c>--help</c> (those are their own classifications).
-    /// </summary>
+    /// <summary>Every one-shot CLI verb the exe recognizes as its FIRST argument: the allow-list <see cref="ClassifyStartupArgs"/> uses and that Program's dispatch mirrors.
+    /// Excludes <c>--version</c> and <c>--help</c>, which are their own classifications.</summary>
     public static bool IsKnownVerb(string arg) =>
         IsEncryptPasswordVerb(arg)
         || IsValidateConfigVerb(arg)
@@ -758,12 +713,8 @@ public static partial class DarlingCliCommands
         || IsSelfCheckPasswordKeyVerb(arg)
         || IsSelfCheckLaunchMemoryVerb(arg);
 
-    /// <summary>
-    /// Classifies the exe's command line from its FIRST argument (#1581): no args → run the host; a recognized
-    /// verb → dispatch it; <c>--version</c>/<c>--help</c> → print + exit; ANYTHING else → an unknown option that
-    /// must NOT start the host (the incident: <c>Service.exe --version</c> used to fall through into a real
-    /// startup and spawn a second instance). Pure so it pins directly.
-    /// </summary>
+    /// <summary>Classifies the exe's command line from its FIRST argument (#1581): no args run the host, a recognized verb dispatches,
+    /// <c>--version</c> and <c>--help</c> print and exit, and anything else is an unknown option that must NOT start the host (it would spawn a second instance).</summary>
     public static StartupAction ClassifyStartupArgs(string[]? args)
     {
         if (args is null || args.Length == 0)
@@ -790,11 +741,7 @@ public static partial class DarlingCliCommands
         return StartupAction.UnknownOption;
     }
 
-    /// <summary>
-    /// The product version string for <c>--version</c> — the assembly's informational version (the csproj
-    /// <c>&lt;Version&gt;</c>), with any SemVer <c>+build</c> metadata suffix stripped, falling back to the
-    /// assembly version. Pure (reads this assembly's own attributes), so it pins directly.
-    /// </summary>
+    /// <summary>The product version for <c>--version</c>: the assembly's informational version with any <c>+build</c> suffix stripped, else the assembly version.</summary>
     public static string ProductVersion()
     {
         var assembly = typeof(DarlingCliCommands).Assembly;
@@ -878,21 +825,12 @@ public static partial class DarlingCliCommands
         "  " + entryPoint + " --prepare-provision-roles --login <file> --login-kind password|connection-string --passwords <dir> --out <dir> --wait-seconds <n> [--host <h> --port <p> --database <d> --username <u> --ssl-mode <mode> [--root-certificate <path>]]   Used by the chart's store-roles Job: wait for the store schema, check ownership and write the rendered provision-roles.sql, a pgpass and a libpq env file into --out. Prints no password." + Environment.NewLine +
         "  " + entryPoint + " --backfill-rollups --dry-run   Show the plan, the disk estimate and the time budget, and change nothing.";
 
-    /// <summary>
-    /// Loads + validates darling.json, then probes servers. Prints one PASS/FAIL line per server and a
-    /// summary. Returns 0 only when the config is valid AND every probed server is reachable; 1 otherwise (so
-    /// it is usable as a deployment gate). Store data/collection are never touched — this is a pre-flight.
+    /// <summary>Loads and validates darling.json, then probes servers. Prints one PASS/FAIL line per server and a summary.
+    /// Returns 0 only when the config is valid and every probed server is reachable, so it works as a deployment gate. Store data is never touched.
     ///
-    /// <para><b>#4214's fix: probes the STORE'S REGISTRY when the store can be reached, not the file's seed
-    /// list.</b> Before this it always probed <c>config.Servers</c> (darling.json), which is authoritative
-    /// only once, at first bootstrap (<see cref="StoreConfigProvider.SeedIfEmptyAsync"/>) — every start after
-    /// that, the store governs, and a field store still carrying two long-removed servers in the file made
-    /// this verb exit 1 forever, on a store monitoring 42 healthy servers with a config that parses cleanly.
-    /// A file-only server (never reached the registry, or removed from it since) is now a WARNING on stdout,
-    /// not a probe failure — it cannot be reached because nothing runs it, which is not what this verb tests.
-    /// When the store itself cannot be reached, this falls back to the file's list and says so plainly, which
-    /// is the one case where the file genuinely is the best available answer.</para>
-    /// </summary>
+    /// <para>#4214: probes the store's registry when the store can be reached, not the file's seed list, which is authoritative only at first bootstrap
+    /// (<see cref="StoreConfigProvider.SeedIfEmptyAsync"/>). A file-only server is a stdout WARNING, not a probe failure, because nothing runs it.
+    /// When the store cannot be reached it falls back to the file's list and says so.</para></summary>
     public static Task<int> ValidateConfigAsync(
         string? configPath, TextWriter output, TextWriter error, CancellationToken cancellationToken) =>
         ValidateConfigAsync(
@@ -1040,16 +978,14 @@ public static partial class DarlingCliCommands
         return allReachable && !tokenSignInFailed ? 0 : 1;
     }
 
-    /// <summary>
-    /// The <c>web.network.oidc.tokenSignIn</c> lines <c>--validate-config</c> prints (#8735), each starting <c>ERROR:</c>, <c>NOTE:</c>
-    /// or <c>INFO:</c>. An <c>ERROR:</c> is a configuration the service refuses to start: an unknown value, or <c>off</c> with no
-    /// OIDC or no exposed dashboard, worded by the start's own <see cref="DarlingWebHostService.TokenSignInStartProblem"/> so the two
-    /// say the same thing. "Exposed" is the service's own verdict, <see cref="DarlingWebHostService.ResolveWebBind"/> (listen, allowFrom, a
-    /// token or the <c>off</c> + OIDC widening, and a managed store or a container), so a configuration the start would degrade to
-    /// loopback-only is not called exposed here. <paramref name="inContainer"/> is the ambient container marker unless a test passes it. The OIDC client the start refuses (a bad authority, say) needs a live start, so it is not judged here. Empty under <c>on</c> or with no
-    /// <c>web.network.oidc</c> block. With <c>web.enabled</c> false it is one <c>INFO:</c> line and nothing else, because the service never
-    /// evaluates the setting for a dashboard that is not started. Never holds a token.
-    /// </summary>
+    /// <summary>The <c>web.network.oidc.tokenSignIn</c> lines <c>--validate-config</c> prints (#8735), each starting <c>ERROR:</c>, <c>NOTE:</c> or <c>INFO:</c>.
+    /// An <c>ERROR:</c> is a configuration the service refuses to start (an unknown value, or <c>off</c> with no OIDC or no exposed dashboard),
+    /// worded by <see cref="DarlingWebHostService.TokenSignInStartProblem"/>. "Exposed" is the service's own verdict, <see cref="DarlingWebHostService.ResolveWebBind"/>,
+    /// so a configuration the start would degrade to loopback-only is not called exposed.
+    /// <paramref name="inContainer"/> is the ambient container marker unless a test passes it.
+    /// An OIDC client the start refuses (a bad authority, say) needs a live start and is not judged here.
+    /// Empty under <c>on</c> or with no <c>web.network.oidc</c> block. With <c>web.enabled</c> false it is one <c>INFO:</c> line.
+    /// Never holds a token.</summary>
     internal static IReadOnlyList<string> TokenSignInFindings(DarlingConfig config, bool? inContainer = null)
     {
         var findings = new List<string>();
@@ -1097,11 +1033,8 @@ public static partial class DarlingCliCommands
         return findings;
     }
 
-    /// <summary>
-    /// Probes each target and prints its PASS/FAIL line; true only when every one is reachable. A Windows-authentication target goes through
-    /// <see cref="DarlingServiceConnectionTest.TestAsync"/>, so the line says whose identity was tested (#6476). The seams are the service
-    /// tester and the in-process probe, so the loop runs under test without a SQL Server or a store.
-    /// </summary>
+    /// <summary>Probes each target and prints its PASS/FAIL line, true only when every one is reachable.
+    /// A Windows-authentication target goes through <see cref="DarlingServiceConnectionTest.TestAsync"/>, so the line says whose identity was tested (#6476).</summary>
     internal static async Task<bool> ProbeTargetsAsync(
         IReadOnlyList<MonitoredServer> targets,
         TextWriter output,
@@ -1154,14 +1087,10 @@ public static partial class DarlingCliCommands
         return allReachable;
     }
 
-    /// <summary>
-    /// The agent dispatch checks for <c>--validate-config</c> (#6263): investigations on with MCP off, with no usable token,
-    /// with writes also on, or with no agent route. Nothing is read or printed when <c>mcp.allowInvestigations</c> is off and
-    /// <c>mcp.tokens</c> is not set. With <c>mcp.tokens</c> set, its own findings print too (#6542).
-    /// Each finding is a <c>WARNING:</c> or a <c>NOTE:</c> line on <paramref name="output"/>, the same shape as the other
-    /// warnings in this verb. None of them changes the exit code: those configs ran before, so an upgrade must not start
-    /// failing a validation. The MCP switch and the route count come from the store when it answers, else from the file.
-    /// </summary>
+    /// <summary>The agent dispatch checks for <c>--validate-config</c> (#6263): investigations on with MCP off, with no usable token, with writes also on,
+    /// or with no agent route. Nothing is read or printed when <c>mcp.allowInvestigations</c> is off and <c>mcp.tokens</c> is not set (#6542).
+    /// Each finding is a <c>WARNING:</c> or <c>NOTE:</c> line on <paramref name="output"/> and none changes the exit code, so an upgrade does not start failing validation.
+    /// The MCP switch and the route count come from the store when it answers, else from the file.</summary>
     internal static async Task ReportAgentDispatchAsync(
         DarlingConfig config, TextWriter output, CancellationToken cancellationToken)
     {
@@ -1207,16 +1136,10 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// The probe target list for <see cref="ValidateConfigAsync"/> (#4214): the store's registry
-    /// (<c>config_monitored_servers</c>) when the store can be reached, with a warning per file-only server;
-    /// darling.json's own list, with a stated reason, when it cannot. Never throws — a store connection
-    /// failure here is the "store unreachable" case, not a fatal error for this verb. The one thing that is not
-    /// that case is a store SETTING that cannot be used at all (#4744): that is printed on <paramref name="error"/>
-    /// and comes back as null, and the verb exits 1 on it like any other invalid configuration. The notes name what the
-    /// calling verb does with the list, so <paramref name="wording"/> defaults to <c>--validate-config</c>'s, whose text
-    /// tests pin.
-    /// </summary>
+    /// <summary>The probe target list for <see cref="ValidateConfigAsync"/> (#4214): the store's registry (<c>config_monitored_servers</c>) when the store can be reached,
+    /// with a warning per file-only server, else darling.json's own list with a stated reason. Never throws on a store connection failure.
+    /// A store SETTING that cannot be used at all (#4744) is printed on <paramref name="error"/> and comes back as null, and the verb exits 1.
+    /// <paramref name="wording"/> defaults to <c>--validate-config</c>'s, whose text tests pin.</summary>
     private static async Task<IReadOnlyList<MonitoredServer>?> ResolveValidationTargetsAsync(
         DarlingConfig config, TextWriter output, TextWriter error, CancellationToken cancellationToken,
         RegistryListWording? wording = null)
@@ -1319,11 +1242,8 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// #9695: the note printed when the store's registry cannot be read. A store that has never been started has no registry
-    /// table yet (42P01), which is a state and not a failure, so it gets one plain sentence. Any other fault keeps its
-    /// own text.
-    /// </summary>
+    /// <summary>#9695: the note printed when the store's registry cannot be read. A store never started has no registry table yet (42P01),
+    /// which is a state and not a failure, so it gets one plain sentence. Any other fault keeps its own text.</summary>
     internal static string RegistryReadFailureNote(Exception ex, string whenFileListIsUsed)
         => ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable }
             ? $"NOTE: the store has no server registry yet, so {whenFileListIsUsed}"
@@ -1346,26 +1266,16 @@ public static partial class DarlingCliCommands
         "matching the server name against darling.json's own server list instead.",
         "They are not matched against the server name you typed; the store governs which servers actually run.");
 
-    /// <summary>
-    /// The ONE place a CLI verb turns darling.json's <c>postgres</c> section into the string it opens the store with
-    /// (#4744). Building it can throw in two ways, and a verb that let either escape ended in an unhandled exception
-    /// instead of an exit code: a managed store's credential file that cannot be read or unprotected, and a
-    /// bring-your-own <c>postgres.connectionString</c> that Npgsql cannot parse (<c>sslmode=NotARealSslMode</c>, say).
-    /// Both are caught HERE, and the message that says so is written HERE; a verb prints <paramref name="unusable"/>
-    /// and exits with its own configuration code, so no verb keeps a copy of the catch.
+    /// <summary>The ONE place a CLI verb turns darling.json's <c>postgres</c> section into the string it opens the store with (#4744).
+    /// Two failures are caught HERE so a verb never ends in an unhandled exception: a managed store's credential file that cannot be read or unprotected,
+    /// and a bring-your-own <c>postgres.connectionString</c> that Npgsql cannot parse. A verb prints <paramref name="unusable"/> and exits with its own configuration code.
     ///
-    /// <para><b>What a <c>true</c> return means.</b> Nothing threw. The string may still be null or blank — a
-    /// bring-your-own string that is not set, or a managed credential the service has not written yet — and every
-    /// verb words that its own way (<c>--check-settings</c> and <c>--validate-config</c> give it their own exit, or
-    /// none), so it is not judged here. A non-blank string is proved by building it the way the verb is about to: with
-    /// the session time zone pinned and the application name set, Npgsql parses it, and the verb's own build a few
-    /// lines later cannot throw on it. The build is repeated here rather than handed back because the connection
-    /// census tests want the pin and the name on the very call that constructs each verb's connection.</para>
+    /// <para>A <c>true</c> return means nothing threw. The string may still be null or blank, and each verb words that its own way.
+    /// A non-blank string is proved by building it the way the verb will (session time zone pinned, application name set).
+    /// The build is repeated here because the connection census tests want the pin and the name on the call that constructs each verb's connection.</para>
     ///
-    /// <para><paramref name="ensureStoreSearchPath"/> (on by default since #6630, because most verbs name store tables bare)
-    /// gives a bring-your-own string the worker's collect/config search path (a managed string already carries it) BEFORE the
-    /// proof, so the string that is proved is the string that is used.</para>
-    /// </summary>
+    /// <para><paramref name="ensureStoreSearchPath"/> (on by default since #6630, because most verbs name store tables bare) gives a bring-your-own string
+    /// the worker's collect/config search path BEFORE the proof, so the string proved is the string used.</para></summary>
     private static bool TryBuildStoreConnectionString(
         PostgresConfig? postgres, out string? connectionString, out string? unusable, bool ensureStoreSearchPath = true)
     {
@@ -1426,14 +1336,10 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// The platform decision for the store verbs that open the store with the owner credential
-    /// (<c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c>, <c>--recompress-plan-dim</c>, #6071). Windows is
-    /// needed only for a MANAGED store, whose credential is DPAPI-protected and only Windows can read. A
-    /// bring-your-own store connects with <c>postgres.connectionString</c> on any platform. Returns null when the verb
-    /// may run, else the refusal text, which says why and what to do. Pure, because
-    /// <see cref="OperatingSystem.IsWindows"/> cannot be faked in a test.
-    /// </summary>
+    /// <summary>The platform decision for the store verbs that open the store with the owner credential
+    /// (<c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c>, <c>--recompress-plan-dim</c>, #6071).
+    /// Windows is needed only for a MANAGED store, whose credential is DPAPI-protected. A bring-your-own store connects with <c>postgres.connectionString</c> anywhere.
+    /// Returns null when the verb may run, else the refusal text. Pure, because <see cref="OperatingSystem.IsWindows"/> cannot be faked in a test.</summary>
     internal static string? ManagedStoreCredentialRefusal(string verb, bool isWindows, bool managedStore) =>
         managedStore && !isWindows
             ? $"{verb} cannot run on this host: a managed Postgres store keeps its credential in DPAPI, which only Windows can read. "
@@ -1441,14 +1347,10 @@ public static partial class DarlingCliCommands
                 + "(and managed to false). A bring-your-own store works on any platform."
             : null;
 
-    /// <summary>
-    /// Why a managed store's stored credential could not be read, in the operator's terms (#4744): a Windows Data
-    /// Protection failure is <see cref="DarlingSecrets.DescribeStoreCredentialDecryptFailure"/>'s explanation, not
-    /// <c>CryptographicException</c>'s "Key not valid for use in specified state", which reads as the store rejecting
-    /// a login, and not <see cref="DarlingSecrets.DescribeDecryptFailure"/>'s, whose remedies are for a monitored
-    /// server's saved password and do nothing for the store's own credential. Anything else — a file that is not a
-    /// credential, a permission error — keeps its own message, which already says what it is.
-    /// </summary>
+    /// <summary>Why a managed store's credential could not be read (#4744). A Windows Data Protection failure gets
+    /// <see cref="DarlingSecrets.DescribeStoreCredentialDecryptFailure"/>'s explanation, not <c>CryptographicException</c>'s "Key not valid for use in specified state"
+    /// (which reads as a rejected login) and not <see cref="DarlingSecrets.DescribeDecryptFailure"/>'s remedies, which are for a monitored server's password.
+    /// Anything else keeps its own message.</summary>
     [SupportedOSPlatform("windows")]
     private static string StoreCredentialFailureDetail(Exception ex) =>
         ex is CryptographicException
@@ -1477,11 +1379,8 @@ public static partial class DarlingCliCommands
         public const int LeakGuard = 5;
     }
 
-    /// <summary>
-    /// <c>--diagnostics-bundle</c> (#5097): writes one aliased JSON file a user can attach to a bug report. Reads only.
-    /// An unreachable store still writes a reduced bundle (the config shape and the service log) and exits 2; a
-    /// verifier hit exits 5 and writes nothing. See <see cref="DiagnosticsBundle"/>.
-    /// </summary>
+    /// <summary><c>--diagnostics-bundle</c> (#5097): writes one aliased JSON file a user can attach to a bug report. Reads only.
+    /// An unreachable store still writes a reduced bundle and exits 2. A verifier hit exits 5 and writes nothing. See <see cref="DiagnosticsBundle"/>.</summary>
     public static async Task<int> DiagnosticsBundleAsync(
         string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -1681,14 +1580,9 @@ public static partial class DarlingCliCommands
         public const int StaleSettings = 3;
     }
 
-    /// <summary>
-    /// <c>--check-settings</c> (#4214, part 1): prints the store host profile and a verdict per
-    /// sizing-relevant setting (text, or <c>--json</c> for automation). Exits
-    /// <see cref="CheckSettingsExitCode.StaleSettings"/> when any verdict is <c>stale-after-hardware-change</c>,
-    /// so an install/upgrade script can gate on it. A config parse error and an unreachable store each get
-    /// their own exit code, separate from the settings result — a parse error is not a sizing problem, and an
-    /// unreachable store never produced a settings result to judge.
-    /// </summary>
+    /// <summary><c>--check-settings</c> (#4214): prints the store host profile and a verdict per sizing-relevant setting (text, or <c>--json</c>).
+    /// Exits <see cref="CheckSettingsExitCode.StaleSettings"/> when any verdict is <c>stale-after-hardware-change</c>, so an install or upgrade script can gate on it.
+    /// A config parse error and an unreachable store each get their own exit code.</summary>
     public static async Task<int> CheckSettingsAsync(
         string? configPath, bool json, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -1812,20 +1706,12 @@ public static partial class DarlingCliCommands
         return passLine + Environment.NewLine + $"{replicaPrefix}{serverName}: Primary: connected. {replicaLine}";
     }
 
-    /// <summary>
-    /// Prints a paste-ready remote-viewer connection string PER ADMITTED ROLE (#2665) and the server TLS
-    /// certificate for the opt-in store network endpoint (darling-network-endpoints D8). It DPAPI-decrypts the
-    /// credential of every role <c>postgres.network.role</c> names (default <c>viewer</c>, read-only) and reads
-    /// the generated <c>server.crt</c>, so it must run ON the managed store's host under an account that can decrypt them —
-    /// hence Windows-only (the caller is <c>OperatingSystem.IsWindows()</c>-guarded, mirroring
-    /// <c>--encrypt-password</c>). The operator pastes the string into the VIEWER machine's darling.json
-    /// (<c>postgres.managed = false</c>, into <c>postgres.connectionString</c>, consumed verbatim — no viewer
-    /// code change) and saves the emitted PEM where <c>Root Certificate</c> points. Returns 0 on success; 1 on a
-    /// mode/role/credential error. Managed-mode only (BYO governs its own exposure, D-BYO); network config lives
-    /// out of the all-fatal <see cref="DarlingConfig.Validate"/>, so this verb never calls it.
-    /// <para><b>STDOUT carries a LIVE SECRET</b> (the role password) — the verb warns (on STDERR) to redirect it
-    /// to an ACL'd file or the clipboard, never scrollback / CI / a screenshare.</para>
-    /// </summary>
+    /// <summary>Prints a paste-ready remote-viewer connection string PER ADMITTED ROLE (#2665) and the server TLS certificate for the opt-in store network endpoint.
+    /// It decrypts the DPAPI credential of every role <c>postgres.network.role</c> names and reads the generated <c>server.crt</c>,
+    /// so it runs ON the managed store's host under an account that can decrypt them: Windows only, managed mode only.
+    /// The operator pastes the string into the viewer's <c>postgres.connectionString</c> (<c>postgres.managed = false</c>) and saves the PEM where <c>Root Certificate</c> points.
+    /// Returns 0 on success, 1 on a mode, role or credential error. Network config lives outside <see cref="DarlingConfig.Validate"/>, so this verb never calls it.
+    /// <para>STDOUT carries a LIVE SECRET (the role password): the verb warns on STDERR to redirect it to an ACL'd file or the clipboard.</para></summary>
     [SupportedOSPlatform("windows")]
     public static async Task<int> PrintViewerConnectionAsync(
         string? configPath, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -1972,13 +1858,8 @@ public static partial class DarlingCliCommands
        and only then saw the redirect advice, which is precisely backwards.
        --------------------------------------------------------------------------------------------------- */
 
-    /// <summary>Reprints the MCP bearer token from <c>mcp.network</c>. See the block above for the
-    /// disclosure analysis. Returns 0 when a token was printed, 1 otherwise.
-    ///
-    /// <para>No <c>Async</c> suffix, deliberately: this reads one file and decrypts one blob, with nothing
-    /// to await. It follows <c>HardenFiles</c> rather than the <c>PrintViewerConnectionAsync</c> directly
-    /// above, which really is async - naming a synchronous method <c>…Async</c> invites a caller to await
-    /// something that never yields (review catch on #2479).</para></summary>
+    /// <summary>Reprints the MCP bearer token from <c>mcp.network</c>. Returns 0 when a token was printed, 1 otherwise.
+    /// No <c>Async</c> suffix: it reads one file and decrypts one blob with nothing to await (#2479).</summary>
     [SupportedOSPlatform("windows")]
     public static int PrintMcpToken(string? configPath, TextWriter output, TextWriter error)
     {
@@ -2035,16 +1916,8 @@ public static partial class DarlingCliCommands
             error);
     }
 
-    /// <summary>
-    /// The shared body. Split out so the elevation refusal, the disclosure warning and the redirect advice
-    /// are written once and cannot drift between the two endpoints - the same reason
-    /// <c>DescribeToggleOverride</c> takes a section name rather than existing twice.
-    ///
-    /// <para><paramref name="elevated"/> is passed IN rather than measured here, the same way the pure alert
-    /// gates take <c>nowUtc</c>: it makes both branches - the refusal and the disclosure - drivable in a test
-    /// on any runner, elevated or not. A verb whose refusal path is only exercised when the CI agent happens
-    /// to be unprivileged is a refusal nobody has checked.</para>
-    /// </summary>
+    /// <summary>The shared body, so the elevation refusal, the disclosure warning and the redirect advice are written once for both endpoints.
+    /// <paramref name="elevated"/> is passed in so a test can drive both the refusal and the disclosure on any runner.</summary>
     internal static int PrintEndpointToken(
         string section,
         string tokenName,
@@ -2136,35 +2009,21 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>
-    /// The name the exported/pasted client-side certificate takes on the VIEWER machine, and therefore the
-    /// <c>Root Certificate=</c> value both viewer verbs emit. Deliberately the same file name the store
-    /// generates, so an operator who copies the folder never has to re-point anything.
-    /// </summary>
+    /// <summary>The name of the certificate on the VIEWER machine, and the <c>Root Certificate=</c> value both viewer verbs emit.
+    /// It matches the store's own file name, so a copied folder needs no re-pointing.</summary>
     public const string ViewerClientCertificateFileName = "server.crt";
 
-    /// <summary>Everything a remote viewer seat needs, resolved from darling.json + the managed store's
-    /// on-disk material: where to dial, as whom, with which password, and the server cert to pin. Shared by
-    /// <see cref="PrintViewerConnectionAsync"/> and <see cref="ExportViewerConfigAsync"/> so the two verbs
-    /// cannot disagree about any of it.</summary>
-    /// <param name="CertificatePath">The store-side <c>server.crt</c>; may not exist yet (each verb decides
-    /// whether that is fatal — the print verb still has a useful string, the export does not).</param>
+    /// <summary>Everything a remote viewer seat needs, from darling.json and the managed store's on-disk material: where to dial, as whom, with which password,
+    /// and the server cert to pin. Shared by <see cref="PrintViewerConnectionAsync"/> and <see cref="ExportViewerConfigAsync"/>.</summary>
+    /// <param name="CertificatePath">The store-side <c>server.crt</c>. It may not exist yet: the print verb still has a useful string, the export does not.</param>
     private sealed record ViewerHandoff(
         string Host, int Port, string Role, string Password, string CertificatePath);
 
-    /// <summary>
-    /// Resolves the remote-viewer handoff material (D8) for EVERY role the exposure admits (#2665), in
-    /// <see cref="DarlingNetwork.NormalizeNetworkRoles"/>' order, writing every refusal + warning to
-    /// <paramref name="error"/> and returning null when the caller must exit 1. Managed-mode only: the DPAPI
-    /// credential files and the generated TLS cert it reads exist only there — in BYO the operator's own
-    /// PostgreSQL governs exposure + credentials (D-BYO). Windows-only (DPAPI-LocalMachine). The two string
-    /// parameters shape message WORDING only — never the logic, so both verbs resolve identically.
-    /// <para>Fail-closed on the FIRST role whose credential is missing or will not decrypt, rather than
-    /// returning the roles that worked. Both credentials are provisioned in the same act by
-    /// <c>DarlingManagedRoles</c>, so one missing means the store's bootstrap did not complete — which is
-    /// what the shared missing-credential diagnostic below actually explains. A partial handoff would bury
-    /// that under an export that looks like it succeeded.</para>
-    /// </summary>
+    /// <summary>Resolves the remote-viewer handoff material for EVERY role the exposure admits (#2665), in <see cref="DarlingNetwork.NormalizeNetworkRoles"/>' order.
+    /// Every refusal and warning goes to <paramref name="error"/>, and null means the caller must exit 1.
+    /// Managed mode and Windows only: the DPAPI credential files and generated TLS cert exist only there. The two string parameters shape message wording only.
+    /// <para>Fails closed on the FIRST role whose credential is missing or will not decrypt. <c>DarlingManagedRoles</c> provisions both credentials together,
+    /// so one missing means the bootstrap did not complete, and a partial handoff would hide that.</para></summary>
     /// <param name="verb">The CLI verb to name in refusals, e.g. <c>--export-viewer-config</c>.</param>
     /// <param name="action">What the verb would have produced, e.g. "print" / "export", for the no-remote-connection refusal.</param>
     [SupportedOSPlatform("windows")]
@@ -2271,13 +2130,8 @@ public static partial class DarlingCliCommands
         return handoffs;
     }
 
-    /// <summary>
-    /// The single seat <c>--export-viewer-config</c> writes when the exposure admits both roles (#2665): the
-    /// LEAST-PRIVILEGE one. The verb produces one folder holding one live credential, and the folder is what
-    /// gets handed to somebody else — so where there is a choice it must be the read-only seat, the same call
-    /// D7 makes for the default. The admin string stays one <c>--print-viewer-connection</c> away, and the
-    /// verb says so rather than leaving the choice invisible. Pure.
-    /// </summary>
+    /// <summary>The single seat <c>--export-viewer-config</c> writes when the exposure admits both roles (#2665): the LEAST-PRIVILEGE one,
+    /// because the folder holds a live credential and is handed to someone else. The admin string stays one <c>--print-viewer-connection</c> away. Pure.</summary>
     private static ViewerHandoff SelectExportSeat(IReadOnlyList<ViewerHandoff> handoffs)
     {
         foreach (var handoff in handoffs)
@@ -2291,30 +2145,16 @@ public static partial class DarlingCliCommands
         return handoffs[0];
     }
 
-    /// <summary>
-    /// #1953 — writes the viewer machine's COMPLETE handoff folder: a ready-to-use <c>darling.json</c> (the
-    /// resolved connection string, <c>"managed": false</c> already set, every field commented in place), the
-    /// store's <c>server.crt</c> beside it, and a <c>README.txt</c> that documents the fields — including the
-    /// valid <c>Root Certificate=</c> values — for an operator who never opens the JSON. The field report that
-    /// motivated this had to hand-merge <c>--print-viewer-connection</c>'s output into JSON copied out of the
-    /// docs and discover the <c>managed</c> flip by trial; nobody writes that file by hand anymore.
-    /// <para>Managed-mode + Windows only (same DPAPI/TLS material as <see cref="PrintViewerConnectionAsync"/>,
-    /// resolved by the same helper). The cert is REQUIRED here, unlike the print verb: a folder whose
-    /// verify-full connection cannot be completed is exactly the half-finished handoff this verb exists to
-    /// kill, so a missing cert fails with the reason instead of exporting something broken.</para>
-    /// <para><b>The written darling.json holds a LIVE credential</b> — the verb says so on STDERR, naming the
-    /// file, before writing it, then ACLs it to SYSTEM + Administrators + this account + INTERACTIVE and
-    /// CONFIRMS that (returning 2, not 0, when the secret is still readable — "exported" must not read as
-    /// "protected" to a script). The password value itself is never echoed.</para>
-    /// <para>It also refuses destinations rather than clobbering them, all decided BEFORE any config load or
-    /// credential decrypt because they are pure path questions whose failure cannot be undone: the service's
-    /// OWN config directory (exporting there replaced darling.json with the viewer's, destroying its servers,
-    /// encrypted passwords and tokens — reproduced, and one keystroke from a legitimate command); a
-    /// darling.json this verb did not write (an operator's file, or one pre-created by a local user who would
-    /// keep OWNERSHIP through the harden — a Windows owner keeps WRITE_DAC); and a junction/symlink
-    /// destination (creating one needs no privilege, and it redirects the cleartext credential). Re-exporting
-    /// over its OWN output is silent — that is the documented step after a rotation.</para>
-    /// </summary>
+    /// <summary>#1953: writes the viewer machine's COMPLETE handoff folder: a ready-to-use <c>darling.json</c> (connection string, <c>"managed": false</c>, every field commented),
+    /// the store's <c>server.crt</c>, and a <c>README.txt</c> documenting the fields.
+    /// <para>Managed mode and Windows only (same DPAPI and TLS material as <see cref="PrintViewerConnectionAsync"/>).
+    /// The cert is REQUIRED here, unlike the print verb: a folder whose verify-full connection cannot complete is a half-finished handoff, so a missing cert fails with the reason.</para>
+    /// <para>The written darling.json holds a LIVE credential. The verb says so on STDERR before writing, then ACLs it and CONFIRMS that,
+    /// returning 2 when the secret is still readable. The password is never echoed.</para>
+    /// <para>Destinations are refused rather than clobbered, all decided BEFORE any config load or decrypt because a failure cannot be undone:
+    /// the service's OWN config directory (exporting there would replace its darling.json),
+    /// a darling.json this verb did not write (an operator's file, or one a local user pre-created and would keep owning, since a Windows owner keeps WRITE_DAC),
+    /// and a junction or symlink (it redirects the cleartext credential). Re-exporting over its OWN output is silent.</para></summary>
     /// <param name="outputDirectory">Where to write; null = a <c>viewer-config</c> folder beside darling.json.</param>
     /// <returns>0 exported and protected; 1 refused or failed; 2 exported but the secret is NOT protected.</returns>
     [SupportedOSPlatform("windows")]
@@ -2576,12 +2416,8 @@ public static partial class DarlingCliCommands
     public const string ViewerConfigFileName = "darling.json";
     public const string ViewerReadmeFileName = "README.txt";
 
-    /// <summary>
-    /// The first comment line of an exported viewer config, and the way a re-export tells ITS OWN previous
-    /// output apart from a file it must not clobber (an operator's real darling.json, or a pre-created one an
-    /// attacker wants to keep ownership of). Re-exporting after a rotation is a documented workflow, so our
-    /// own file is replaced silently; anything lacking this line stops the run.
-    /// </summary>
+    /// <summary>The first comment line of an exported viewer config, and how a re-export tells its OWN previous output from a file it must not clobber
+    /// (an operator's real darling.json, or one pre-created by an attacker who wants to keep ownership). Anything lacking this line stops the run.</summary>
     public const string ViewerConfigMarker = "PerformanceMonitor Darling - VIEWER configuration.";
 
     /// <summary>The README's own first line — its half of the same identity check.</summary>
@@ -2593,15 +2429,9 @@ public static partial class DarlingCliCommands
     /// and replacing it silently is the behavior being prevented.</summary>
     public const string CertificatePemMarker = "-----BEGIN CERTIFICATE-----";
 
-    /// <summary>
-    /// Parses <c>--export-viewer-config</c>'s arguments STRICTLY, in the spirit of #1581's classifier: never
-    /// guess. A last-wins loop like the sibling <c>--dry-run</c> verbs' would take an unrecognized flag as the
-    /// DESTINATION — and a bare <c>--config</c> with no value would write a live cleartext password to a
-    /// folder literally named <c>--config</c>, under whatever the working directory is (for the elevated
-    /// prompt the docs prescribe, <c>C:\Windows\System32</c>). Returns false with a ready-to-print
-    /// <paramref name="errorMessage"/> on anything unrecognized. Pure — unit-testable, which is why it lives
-    /// here rather than inline in Program.
-    /// </summary>
+    /// <summary>Parses <c>--export-viewer-config</c>'s arguments STRICTLY, never guessing. A last-wins loop would take an unrecognized flag as the DESTINATION,
+    /// and a bare <c>--config</c> would write a live cleartext password to a folder literally named <c>--config</c>.
+    /// Returns false with a printable <paramref name="errorMessage"/> otherwise. Pure.</summary>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static bool TryParseExportViewerConfigArgs(
         string[] rest, out string? configPath, out string? outputDirectory, out string? errorMessage)
@@ -2645,11 +2475,7 @@ public static partial class DarlingCliCommands
         return true;
     }
 
-    /// <summary>
-    /// Where <see cref="ExportViewerConfigAsync"/> writes: the operator's directory when they named one,
-    /// else a <c>viewer-config</c> folder beside the service's darling.json — next to the file the operator
-    /// already knows, not buried under ProgramData. Pure (no I/O), so it pins directly.
-    /// </summary>
+    /// <summary>Where <see cref="ExportViewerConfigAsync"/> writes: the operator's directory when named, else a <c>viewer-config</c> folder beside the service's darling.json. Pure.</summary>
     public static string ResolveViewerExportDirectory(string configPath, string? outputDirectory)
     {
         if (!string.IsNullOrWhiteSpace(outputDirectory))
@@ -2663,16 +2489,10 @@ public static partial class DarlingCliCommands
             "viewer-config");
     }
 
-    /// <summary>
-    /// The exported viewer <c>darling.json</c> (#1953 items 1 + 4): the two fields the Viewer actually reads —
-    /// <c>managed: false</c> and the verbatim connection string — with every field, and the valid
-    /// <c>Root Certificate=</c> values, documented in <c>//</c> comments IN the file. The Viewer parses with
-    /// <c>JsonCommentHandling.Skip</c> + <c>AllowTrailingCommas</c> (the same tolerance darling.sample.json
-    /// relies on), so the commented file is consumed as-is — <see cref="!:ViewerSettings"/> is pinned against
-    /// this text by <c>DarlingExportViewerConfigTests</c>. Hand-composed rather than serialized precisely
-    /// because <c>System.Text.Json</c> cannot WRITE comments, and the comments are the point.
-    /// Pure — unit-testable.
-    /// </summary>
+    /// <summary>The exported viewer <c>darling.json</c> (#1953): <c>managed: false</c> and the verbatim connection string, with every field and the valid
+    /// <c>Root Certificate=</c> values documented in <c>//</c> comments IN the file. The Viewer parses with <c>JsonCommentHandling.Skip</c> and <c>AllowTrailingCommas</c>,
+    /// so it is consumed as-is (<see cref="!:ViewerSettings"/> is pinned against this text by <c>DarlingExportViewerConfigTests</c>).
+    /// Hand-composed because <c>System.Text.Json</c> cannot write comments. Pure.</summary>
     public static string BuildViewerConfigJson(string connectionString, DateTimeOffset generatedUtc) =>
         "{" + Environment.NewLine +
         "  // " + ViewerConfigMarker + Environment.NewLine +
@@ -2719,12 +2539,8 @@ public static partial class DarlingCliCommands
         "  }" + Environment.NewLine +
         "}" + Environment.NewLine;
 
-    /// <summary>
-    /// The exported <c>README.txt</c> (#1953 item 4): the same field reference as the JSON's comments, for an
-    /// operator who never opens the JSON, plus the one-line "copy this folder" instruction. Takes no password
-    /// — the credential lives in exactly one exported file and is never echoed anywhere else. Pure —
-    /// unit-testable.
-    /// </summary>
+    /// <summary>The exported <c>README.txt</c> (#1953): the field reference from the JSON's comments plus the "copy this folder" instruction.
+    /// Takes no password: the credential lives in one exported file only. Pure.</summary>
     public static string BuildViewerConfigReadme(string host, int port, string role, DateTimeOffset generatedUtc) =>
         "PerformanceMonitor Darling - remote Viewer setup" + Environment.NewLine +
         "================================================" + Environment.NewLine +
@@ -2789,17 +2605,10 @@ public static partial class DarlingCliCommands
         $"  - The service host must be reachable on port {port} (its firewall rule is scoped to the allowed CIDR)," + Environment.NewLine +
         "    and its postgres.network block must still name this network." + Environment.NewLine;
 
-    /// <summary>
-    /// Decides whether one export target can be written, WITHOUT touching it: refuses a symlink/junction at
-    /// the path (it redirects the write to wherever the link points, and creating one needs no privilege on
-    /// Windows), and refuses an existing file that is not recognizably a previous export's. Applied to all
-    /// three exported files — the ownership and redirection problems belong to the PATH, not to what the file
-    /// happens to contain, so the certificate and README get the same treatment as the secret.
-    /// <para>The link check reads the path's ATTRIBUTES, which describe the LINK; every other file API here
-    /// follows it to the target. Without this check a planted link is not merely written through — a link to
-    /// a target that does not exist yet still reports as existing on Windows, so the identity check below
-    /// would try to read it, fail, and refuse with a puzzling "could not read" instead of naming the link.</para>
-    /// </summary>
+    /// <summary>Decides whether one export target can be written, WITHOUT touching it: refuses a symlink or junction (it redirects the write, and creating one needs no privilege on Windows)
+    /// and an existing file that is not recognizably a previous export's. Applied to all three exported files, because ownership and redirection belong to the PATH, not the contents.
+    /// <para>The link check reads the path's ATTRIBUTES, which describe the LINK, while every other file API follows it.
+    /// A link to a missing target still reports as existing on Windows, so the identity check would fail with a puzzling "could not read" instead of naming the link.</para></summary>
     private static bool TryCheckExportTarget(string path, string ourMarker, TextWriter error)
     {
         FileAttributes attributes;
@@ -2874,15 +2683,11 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Best-effort removal of ONE file left by a failed export, naming the outcome either way (#1973). The
-    /// verb's premise is that it refuses to hand over a partial setup, so a failure that leaves anything on
-    /// disk has to say WHICH file — and a removal that itself fails must neither mask the original error nor
-    /// stop the other removals, which is why every path out of here is a message rather than a throw.
-    /// </summary>
+    /// <summary>Best-effort removal of ONE file left by a failed export (#1973), naming the outcome either way.
+    /// A failure that leaves anything on disk must say WHICH file, and a failed removal must neither mask the original error nor stop the other removals, so every path out is a message, not a throw.</summary>
     /// <param name="path">The exported file to remove.</param>
     /// <param name="whyRemoved">Parenthetical for the "Removed" line: for darling.json, that it held the secret.</param>
-    /// <param name="whatItIs">What a survivor is, for the "left behind" line — the operator has to decide what to do about it.</param>
+    /// <param name="whatItIs">What a survivor is, for the "left behind" line.</param>
     private static void TryRemovePartialExport(string path, string whyRemoved, string whatItIs, TextWriter error)
     {
         try
@@ -2921,16 +2726,10 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Writes one exported file so that THIS process owns it. Delete-then-<see cref="FileMode.CreateNew"/>
-    /// rather than a truncating overwrite: an overwrite keeps the existing file's OWNER, and a Windows owner
-    /// keeps <c>WRITE_DAC</c> — so writing over a file someone else created would leave them able to undo the
-    /// ACL applied afterwards. <c>CreateNew</c> also closes the gap between
-    /// <see cref="TryCheckExportTarget"/> and this write: anything that reappears at the path in between
-    /// makes the create FAIL rather than be written through. With <paramref name="restrictToOperators"/> (the file
-    /// that carries the live password) the file is created with <see cref="DarlingFileSecurity.CreateHardenedFile"/>'s
-    /// ACL already applied, so no inherited entry from the target folder ever covers it.
-    /// </summary>
+    /// <summary>Writes one exported file so THIS process owns it. Delete then <see cref="FileMode.CreateNew"/> rather than overwrite, because an overwrite keeps the existing owner
+    /// and a Windows owner keeps <c>WRITE_DAC</c>, so someone else's file could have its ACL undone.
+    /// <c>CreateNew</c> also makes anything that reappears after <see cref="TryCheckExportTarget"/> fail the create.
+    /// With <paramref name="restrictToOperators"/> the file is created with <see cref="DarlingFileSecurity.CreateHardenedFile"/>'s ACL already applied.</summary>
     [SupportedOSPlatform("windows")]
     private static async Task WriteExportFileAsync(
         string path, string content, bool restrictToOperators, CancellationToken cancellationToken)
@@ -2950,15 +2749,9 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Confirms the exported viewer config, which was created restricted to SYSTEM + Administrators + the service
-    /// account + the operator group (the admin/viewer-credential posture — the Viewer reads it as an operator), is
-    /// not readable by ordinary users. Returns whether the file is protected —
-    /// "we tried" is not the same claim as "the secret is not readable", which is why the credential-writing
-    /// harden sites pair the call with <see cref="DarlingFileSecurity.IsReadableByOrdinaryUsers"/> and why
-    /// the caller's exit code depends on this answer. Never throws: the export's value is the file, so a
-    /// failure is reported with the icacls that fixes it rather than throwing the folder away.
-    /// </summary>
+    /// <summary>Confirms the exported viewer config, created restricted to SYSTEM, Administrators, the service account and the operator group, is not readable by ordinary users.
+    /// "We tried" is not "not readable", so the credential-writing harden sites pair the call with <see cref="DarlingFileSecurity.IsReadableByOrdinaryUsers"/> and the exit code depends on the answer.
+    /// Never throws: a failure is reported with the icacls that fixes it rather than throwing the folder away.</summary>
     [SupportedOSPlatform("windows")]
     private static bool ConfirmExportedSecretIsProtected(string path, TextWriter error)
     {
@@ -2985,13 +2778,8 @@ public static partial class DarlingCliCommands
         return true;
     }
 
-    /// <summary>
-    /// The <c>Host=</c> value for the remote viewer connection (D8 / Round 4 #12): the bind IP itself when
-    /// <paramref name="listen"/> is a concrete IP (not IPv4 loopback, not a <c>0.0.0.0</c>/<c>::</c> wildcard) —
-    /// verify-full then validates it against the cert's iPAddress SAN — otherwise the machine's hostname, which
-    /// the cert also carries as a dnsName SAN (the fallback for a wildcard bind, a hostname listen, or an unset
-    /// listen). Pure — unit-testable.
-    /// </summary>
+    /// <summary>The <c>Host=</c> value for the remote viewer connection: the bind IP itself when <paramref name="listen"/> is a concrete IP (not IPv4 loopback or a wildcard),
+    /// which verify-full validates against the cert's iPAddress SAN, else the machine's hostname, which the cert carries as a dnsName SAN. Pure.</summary>
     public static string ResolveViewerHost(string? listen)
     {
         var trimmed = listen?.Trim();
@@ -3007,14 +2795,9 @@ public static partial class DarlingCliCommands
         return Environment.MachineName;
     }
 
-    /// <summary>
-    /// The remote viewer's paste-ready Npgsql connection string (D8): the resolved host, the network role,
-    /// verify-full TLS against the pinned server cert, the <c>darling</c> database, and the collect/config
-    /// search path — the exact string the operator drops into the viewer machine's darling.json
-    /// <c>postgres.connectionString</c> (<c>managed = false</c>, consumed verbatim). The managed role password
-    /// is service-generated alphanumeric (no connection-string metacharacters), so a hand-built string is safe
-    /// and yields the exact documented shape. Pure — unit-testable.
-    /// </summary>
+    /// <summary>The remote viewer's paste-ready Npgsql connection string: resolved host, network role, verify-full TLS against the pinned server cert,
+    /// the <c>darling</c> database and the collect/config search path, for the viewer's <c>postgres.connectionString</c> (<c>managed = false</c>).
+    /// The managed role password is service-generated alphanumeric, so building the string by hand is safe. Pure.</summary>
     public static string BuildViewerConnectionString(
         string host, int port, string role, string password, string rootCertificatePath) =>
         $"Host={host};Port={port};Username={role};Password={password};Database=darling;" +
@@ -3054,14 +2837,10 @@ public static partial class DarlingCliCommands
 
     internal const string ServiceName = "PerformanceMonitor Darling";
 
-    /// <summary>
-    /// Interactive wizard that guides the operator through the opt-in store / MCP / web-dashboard LAN exposure and writes
-    /// a comment-preserving, resolver-validated edit to darling.json behind a timestamped backup. Managed
-    /// mode only (BYO exposure is governed by the operator's own PostgreSQL). Windows-only (it generates a
-    /// DPAPI-protected token and controls the Windows service). <paramref name="input"/> is the scripted-
-    /// input testability lever — the tests drive the whole flow with a <see cref="StringReader"/>. Returns
-    /// 0 on a completed run (including a clean quit) and 1 on a load/parse/write error or a BYO refusal.
-    /// </summary>
+    /// <summary>Interactive wizard for the opt-in store, MCP and web-dashboard LAN exposure. Writes a comment-preserving, resolver-validated edit to darling.json behind a timestamped backup.
+    /// Managed mode and Windows only (it generates a DPAPI-protected token and controls the Windows service).
+    /// <paramref name="input"/> lets tests drive the flow with a <see cref="StringReader"/>.
+    /// Returns 0 on a completed run (including a clean quit), 1 on a load, parse or write error or a BYO refusal.</summary>
     [SupportedOSPlatform("windows")]
     public static async Task<int> ConfigureNetworkAsync(
         string? configPath, TextReader input, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -3385,12 +3164,8 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>
-    /// Parses the surface-selection choice: "1"/"2"/"3" (store/MCP/web), "4" = all three, or a comma
-    /// combination like "1,3". STRICT — every token must be a known surface digit, so a typo ("1,shop")
-    /// rejects the whole input instead of silently configuring a subset. False = unrecognized (nothing
-    /// selected). Pure.
-    /// </summary>
+    /// <summary>Parses the surface choice: "1", "2", "3" (store, MCP, web), "4" for all, or a comma list like "1,3".
+    /// STRICT: every token must be a known digit, so a typo ("1,shop") rejects the whole input instead of silently configuring a subset. Pure.</summary>
     internal static bool TryParseSurfaceChoice(string choice, out bool doStore, out bool doMcp, out bool doWeb)
     {
         doStore = false;
@@ -3416,12 +3191,8 @@ public static partial class DarlingCliCommands
         return doStore || doMcp || doWeb;
     }
 
-    /// <summary>
-    /// The store's generated TLS cert/key paths (beside the data directory), passed to
-    /// <c>ResolveNetworkExposure</c> so the whitespace-in-path degrade (a spaced path the pg_ctl -o
-    /// override cannot pass to postgres) is caught pre-write, exactly as the service would. Mirrors the
-    /// path idiom in <see cref="PrintViewerConnectionAsync"/>.
-    /// </summary>
+    /// <summary>The store's generated TLS cert and key paths, passed to <c>ResolveNetworkExposure</c> so the whitespace-in-path degrade
+    /// (the pg_ctl -o override cannot pass a spaced path to postgres) is caught before the write, as the service would. Mirrors <see cref="PrintViewerConnectionAsync"/>.</summary>
     [SupportedOSPlatform("windows")]
     private static (string CertPath, string KeyPath) ResolveStoreCertPaths(PostgresConfig postgres)
     {
@@ -3544,14 +3315,10 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Gathers listen / allowFrom / role(s) for the store, RE-PROMPTING with the store resolver's own degrade
-    /// reason until it accepts them (or the operator cancels). The whitespace-in-path degrade is a config
-    /// problem the loop cannot fix, so it is reported and the surface is abandoned. Returns null on cancel.
-    /// <para>The returned Role is the resolver's CANONICAL joined list (#2665): <c>"viewer + admin"</c> comes
-    /// back as <c>"admin,viewer"</c>, so darling.json holds the text the service would itself compute and a
-    /// re-run of the wizard is a no-op rather than a reorder.</para>
-    /// </summary>
+    /// <summary>Gathers listen, allowFrom and role(s) for the store, RE-PROMPTING with the resolver's degrade reason until it accepts them or the operator cancels.
+    /// The whitespace-in-path degrade cannot be fixed by the loop, so the surface is abandoned. Returns null on cancel.
+    /// <para>The returned Role is the resolver's CANONICAL joined list (#2665): <c>"viewer + admin"</c> comes back as <c>"admin,viewer"</c>,
+    /// so a re-run of the wizard is a no-op rather than a reorder.</para></summary>
     [SupportedOSPlatform("windows")]
     private static (string Listen, string AllowFrom, string Role)? GatherStoreInputs(
         TextReader input, TextWriter output, TextWriter error, string certPath, string keyPath)
@@ -3614,12 +3381,8 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Gathers the MCP token (default KEEP an existing one; else generate a fresh 32-char token and
-    /// DPAPI-protect it) plus listen / allowFrom, RE-PROMPTING with the MCP resolver's degrade reason
-    /// until it accepts them. Returns the fields to write plus the generated plaintext (non-null only when
-    /// a token was generated, so the caller prints it once). Returns null on cancel.
-    /// </summary>
+    /// <summary>Gathers the MCP token (default KEEP an existing one, else generate a fresh one and DPAPI-protect it) plus listen and allowFrom,
+    /// RE-PROMPTING with the MCP resolver's degrade reason. The generated plaintext is non-null only when a token was generated, so the caller prints it once. Returns null on cancel.</summary>
     [SupportedOSPlatform("windows")]
     private static (string Listen, string AllowFrom, string? EncryptedToken, string? PlainToken, string? GeneratedPlain)? GatherMcpInputs(
         TextReader input, TextWriter output, TextWriter error, McpConfig currentMcp)
@@ -3693,13 +3456,8 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Gathers the web dashboard access token (default KEEP an existing one; else generate a fresh 32-char
-    /// token and DPAPI-protect it) plus listen / allowFrom, RE-PROMPTING with the web bind resolver's degrade
-    /// reason until it accepts them — the web twin of <see cref="GatherMcpInputs"/> (#1617). Returns the
-    /// fields to write plus the generated plaintext (non-null only when a token was generated, so the caller
-    /// prints it once). Returns null on cancel.
-    /// </summary>
+    /// <summary>The web twin of <see cref="GatherMcpInputs"/> (#1617): gathers the dashboard access token (default KEEP an existing one) plus listen and allowFrom,
+    /// RE-PROMPTING with the web bind resolver's degrade reason. Returns null on cancel.</summary>
     [SupportedOSPlatform("windows")]
     private static (string Listen, string AllowFrom, string? EncryptedToken, string? PlainToken, string? GeneratedPlain)? GatherWebInputs(
         TextReader input, TextWriter output, TextWriter error, WebConfig currentWeb)
@@ -3805,12 +3563,9 @@ public static partial class DarlingCliCommands
         _ => "the MCP resolver rejected these values.",
     };
 
-    /// <summary>
-    /// PURE: the darling.json text <see cref="DisableExposureAsync"/> writes, with the text after each step so the caller
-    /// can tell which sections changed. The <c>postgres.network</c> block goes whole. The <c>mcp.network</c> and
-    /// <c>web.network</c> blocks lose only their exposure keys (<see cref="DarlingNetworkConfigEditor.EndpointExposureKeys"/>)
-    /// and keep the token, which still gates the loopback listener.
-    /// </summary>
+    /// <summary>PURE: the darling.json text <see cref="DisableExposureAsync"/> writes, with the text after each step so the caller can tell which sections changed.
+    /// <c>postgres.network</c> goes whole. <c>mcp.network</c> and <c>web.network</c> lose only their exposure keys
+    /// (<see cref="DarlingNetworkConfigEditor.EndpointExposureKeys"/>) and keep the token, which still gates the loopback listener.</summary>
     internal static (string AfterPostgres, string AfterMcp, string NewText) DisabledExposureText(string originalText)
     {
         var afterPostgres = DarlingNetworkConfigEditor.RemoveNetworkBlock(originalText, "postgres");
@@ -4010,17 +3765,10 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// The TLS line the <c>--configure-network</c> exposure summary prints under an EXPOSED endpoint. #2562 wrote
-    /// it for the dashboard and #5288 shares it with MCP, so the two cannot drift. <paramref name="section"/> is
-    /// <c>"web"</c> or <c>"mcp"</c>: it names the setting (<c>{section}.network.tls</c>) in every branch, through
-    /// <see cref="DarlingWebTls.Describe"/>, which is also the decision the running service makes.
-    /// <paramref name="surface"/> names what binds loopback-only when the block is MISCONFIGURED, and
-    /// <paramref name="cleartextRisk"/> says what crosses the segment when there is no block. With the dashboard's
-    /// words the text is byte-for-byte what it was before MCP had a line. The PKCS#12 / PEM warning rides along
-    /// because this verb is the one an operator runs to see what is open, and a stale password beside a working
-    /// PEM pair is the "I thought the bundle was being served" state they came here to resolve. Pure.
-    /// </summary>
+    /// <summary>The TLS line the <c>--configure-network</c> exposure summary prints under an EXPOSED endpoint, shared by the dashboard (#2562) and MCP (#5288).
+    /// <paramref name="section"/> is <c>"web"</c> or <c>"mcp"</c> and names <c>{section}.network.tls</c> in every branch, through <see cref="DarlingWebTls.Describe"/>, the decision the running service makes.
+    /// <paramref name="surface"/> names what binds loopback-only when the block is MISCONFIGURED, and <paramref name="cleartextRisk"/> what crosses the segment when there is no block.
+    /// The PKCS#12 / PEM warning rides along because a stale password beside a working PEM pair is the "I thought the bundle was being served" state the operator comes here to resolve. Pure.</summary>
     internal static string DescribeExposureTls(WebTlsConfig? tls, string section, string surface, string cleartextRisk)
     {
         var plan = DarlingWebTls.Describe(tls, section);
@@ -4041,12 +3789,8 @@ public static partial class DarlingCliCommands
         };
     }
 
-    /// <summary>
-    /// Where the <c>store</c> form's certificate lives and how it is picked, for the status line (#7718):
-    /// <c>LocalMachine\My, 0123...</c> for a thumbprint, <c>LocalMachine\My, newest valid for name</c> for a subject.
-    /// A location that does not parse is shown as written, since <see cref="DarlingWebTls.Describe"/> already refuses
-    /// it before this line is chosen. Pure.
-    /// </summary>
+    /// <summary>Where the <c>store</c> form's certificate lives and how it is picked, for the status line (#7718): <c>LocalMachine\My, 0123...</c> for a thumbprint,
+    /// <c>LocalMachine\My, newest valid for name</c> for a subject. A location that does not parse is shown as written, since <see cref="DarlingWebTls.Describe"/> refuses it first. Pure.</summary>
     internal static string DescribeStoreCertificate(WebTlsStoreConfig store)
     {
         var location = DarlingWebTls.TryParseStoreLocation(store.Location, out var parsed)
@@ -4060,21 +3804,13 @@ public static partial class DarlingCliCommands
         return $"{location}\\{name}, {pick}";
     }
 
-    /// <summary>
-    /// The browser-login hint the wizard prints after it writes a web block: the URL a remote browser opens once
-    /// with the token, then one line on what becomes of the token. Pure, so the three facts it states can be pinned.
-    ///
+    /// <summary>The browser-login hint the wizard prints after it writes a web block: the URL a remote browser opens once with the token, then one line on what becomes of the token. Pure.
     /// <list type="bullet">
-    /// <item><b>The scheme follows the certificate (#5288).</b> It is <c>https</c> when <c>web.network.tls</c> names a
-    /// PKCS#12 bundle, a PEM pair or a store entry, because the network listener then speaks TLS only and an <c>http://</c> URL
-    /// fails the handshake. Anything else, a MISCONFIGURED block included, keeps <c>http</c>: a refused block
-    /// leaves the dashboard loopback-only, so there is no remote URL to get right.</item>
-    /// <item><b>A wildcard listen has no single address to print.</b> <c>0.0.0.0</c> and <c>::</c> both print the
-    /// placeholder. Any other IPv6 literal is bracketed, because <c>http://2001:db8::5:5153/</c> is not a URL.</item>
-    /// <item><b>Loopback presents the token too.</b> While the dashboard is exposed a request from the box itself
-    /// still needs the token or the cookie (#1649), so the line no longer says loopback needs no token.</item>
-    /// </list>
-    /// </summary>
+    /// <item>The scheme is <c>https</c> when <c>web.network.tls</c> names a PKCS#12 bundle, a PEM pair or a store entry (#5288), because the listener then speaks TLS only.
+    /// Anything else, a MISCONFIGURED block included, keeps <c>http</c>: a refused block leaves the dashboard loopback-only.</item>
+    /// <item>A wildcard listen (<c>0.0.0.0</c>, <c>::</c>) prints the placeholder. Any other IPv6 literal is bracketed.</item>
+    /// <item>Loopback presents the token too: while the dashboard is exposed a request from the box itself still needs the token or the cookie (#1649).</item>
+    /// </list></summary>
     internal static IReadOnlyList<string> BuildWebLoginHint(string? listen, int port, WebTlsConfig? tls)
     {
         var scheme = DarlingWebTls.Describe(tls).Shape is DarlingWebTls.TlsShape.Pfx or DarlingWebTls.TlsShape.Pem or DarlingWebTls.TlsShape.Store
@@ -4105,26 +3841,10 @@ public static partial class DarlingCliCommands
         return DarlingListenUrl.FormatHost(listen);
     }
 
-    /// <summary>
-    /// Backs up darling.json to a timestamped sibling, then writes the new text. Returns false (with a
-    /// message) on any I/O failure.
-    ///
-    /// <para><b>The backup is hardened, because it is a second copy of the secret.</b> Every edit here
-    /// copies a file holding each monitored server's encrypted password and the MCP/web tokens, and
-    /// <c>File.Copy</c> does NOT carry the source's DACL — the new file takes the DIRECTORY's inheritable
-    /// ACEs instead. Measured, not assumed: copying a file whose DACL is protected with one ACE produces a
-    /// backup that is unprotected with three inherited ones. On the documented install location, a folder
-    /// created directly under <c>C:\</c>, those inherited ACEs include <c>BUILTIN\Users: Read</c> — so
-    /// without this every <c>--rotate-token</c> or <c>--disable</c> would drop a world-readable copy of
-    /// every credential beside a correctly hardened <c>darling.json</c>, defeating the ACL that is the
-    /// whole protection boundary for LocalMachine-scope DPAPI blobs (#1721).</para>
-    ///
-    /// <para>Copy-then-harden leaves a sub-millisecond window where the backup exists with inherited
-    /// access. That is stated rather than hidden: closing it would mean creating the file with an explicit
-    /// security descriptor, which is a bigger change than the exposure warrants for an operator-initiated,
-    /// elevated, interactive command — but it is the reason this is a mitigation of a leak rather than a
-    /// proof of its absence.</para>
-    /// </summary>
+    /// <summary>Backs up darling.json to a timestamped sibling, then writes the new text. Returns false (with a message) on any I/O failure.
+    /// <para>The backup is hardened because it is a second copy of every encrypted password and token. <c>File.Copy</c> does NOT carry the source's DACL:
+    /// the new file takes the directory's inheritable ACEs, which on a folder created directly under <c>C:\</c> include <c>BUILTIN\Users: Read</c> (measured).
+    /// That would defeat the ACL that is the whole protection boundary for LocalMachine-scope DPAPI blobs (#1721).</para></summary>
     internal static async Task<bool> WriteWithBackupAsync(
         string resolvedPath, string newText, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -4165,26 +3885,12 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Locks a freshly written config backup to SYSTEM, Administrators and the service account — and,
-    /// unlike <c>darling.json</c> itself, NOT to <c>NT AUTHORITY\INTERACTIVE</c> (#1769).
-    ///
-    /// <para>A backup is a byte-for-byte copy of the config: every monitored server's
-    /// <c>encryptedPassword</c>, the MCP bearer token, the web access token. Those are DPAPI
-    /// <b>LocalMachine</b> blobs with an entropy constant that ships in an open-source repo, so READ access
-    /// IS the secret. The live config grants INTERACTIVE read because things genuinely read it as the
-    /// interactive operator — the Viewer (<c>ViewerSettings.TryLoad</c>) and the CLI verbs. <b>Nothing reads
-    /// a backup.</b> The service builds the name in <c>DarlingConfigBackup.BackupPath</c> and lists
-    /// it in <c>DarlingConfigBackup.ListBackups</c> (the start-up hardening and the CLI permission check); it only ever
-    /// hardens a backup, never reads one. Restoring one is a hand operation that already requires elevation, because
-    /// writing <c>darling.json</c> does — INTERACTIVE only ever had Read here, never Write. So the grant
-    /// bought nothing and cost a second copy of every secret, readable by any interactively-logged-on user.</para>
-    ///
-    /// <para>The backup is CREATED with that ACL, not copied and hardened after: the install folder grants Users
-    /// read, and a plain copy carried that for the moment between the copy and the harden. A failure here fails
-    /// the write the way a failed copy always did (the caller reports it and leaves darling.json untouched): an
-    /// unprotected copy of every secret is not an acceptable side effect of an edit.</para>
-    /// </summary>
+    /// <summary>Creates a config backup restricted to SYSTEM, Administrators and the service account, and unlike <c>darling.json</c> NOT <c>NT AUTHORITY\INTERACTIVE</c> (#1769).
+    /// A backup copies every server's <c>encryptedPassword</c> and the MCP and web tokens, which are DPAPI LocalMachine blobs with an entropy constant in an open-source repo,
+    /// so READ access IS the secret. Nothing reads a backup: the service only builds its name (<c>DarlingConfigBackup.BackupPath</c>), lists it and hardens it,
+    /// and restoring is a hand operation that needs elevation.
+    /// The backup is CREATED with that ACL, not copied and hardened after, because the install folder grants Users read in between.
+    /// A failure fails the write and leaves darling.json untouched.</summary>
     [SupportedOSPlatform("windows")]
     private static void CopyToHardenedBackup(string sourcePath, string backupPath)
     {
@@ -4213,13 +3919,9 @@ public static partial class DarlingCliCommands
         return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
-    /// <summary>
-    /// The actionable message for a verb that read EOF where it expected a human (#2097, gotqn): in the
-    /// PowerShell ISE, remote/PSRemoting sessions, and some integrated terminals, stdin is not an
-    /// interactive console — <c>ReadLine()</c> returns null immediately — and STDERR (where the prompts
-    /// and errors went) is not surfaced at all, so the verb read as a silent no-op. This goes to STDOUT,
-    /// the one stream every host shows, and names both the cause and the ways forward.
-    /// </summary>
+    /// <summary>The actionable message for a verb that read EOF where it expected a human (#2097). In the PowerShell ISE, PSRemoting sessions and some integrated terminals,
+    /// stdin is not interactive (<c>ReadLine()</c> returns null) and STDERR, where the prompts went, is not surfaced, so the verb read as a silent no-op.
+    /// This goes to STDOUT, which every host shows, and names the cause and the ways forward.</summary>
     internal static void WriteNonInteractiveGuidance(TextWriter output)
     {
         output.WriteLine();
@@ -4280,13 +3982,10 @@ public static partial class DarlingCliCommands
        Program dispatch is OperatingSystem.IsWindows()-guarded, mirroring --print-viewer-connection.
        ================================================================================================ */
 
-    /// <summary>The CLI's targeted store write that ENABLES the MCP endpoint on the single config_service row
-    /// (id=1). Sets only <c>mcp_enabled</c> + the audit columns; the BEFORE-UPDATE self-bump trigger fires
-    /// <c>config_version</c> (deliberately NOT set here) so the worker hot-reloads. Pure — Darling.Tests pin the shape.
-    /// <para>#2414: it also RETURNS <c>mcp_port</c>. The firewall half of this verb has to name its rule for the
-    /// port the endpoint BINDS, which is this column and not darling.json's seed, and returning it from the write
-    /// itself makes that read free, atomic with the toggle, and impossible to skip — a separate SELECT is a second
-    /// resolution path, which is exactly how the two ports drifted apart in the first place.</para></summary>
+    /// <summary>The CLI's targeted store write that ENABLES the MCP endpoint on the single config_service row (id=1). Sets only <c>mcp_enabled</c> and the audit columns:
+    /// the BEFORE-UPDATE self-bump trigger fires <c>config_version</c> (deliberately NOT set here) so the worker hot-reloads.
+    /// <para>#2414: it also RETURNS <c>mcp_port</c>, because the firewall half of this verb must name its rule for the port the endpoint BINDS,
+    /// which is this column and not darling.json's seed. A separate SELECT would be a second resolution path.</para></summary>
     public const string EnableMcpStoreSql =
         "UPDATE config.config_service SET mcp_enabled = TRUE, updated_at = (now() AT TIME ZONE 'UTC'), updated_by = 'cli' WHERE id = 1 RETURNING mcp_port";
 
@@ -4330,12 +4029,9 @@ public static partial class DarlingCliCommands
         Handoff,
     }
 
-    /// <summary>
-    /// PURE: the line <c>--enable-mcp</c> / <c>--enable-web</c> prints when darling.json gives that endpoint no token and
-    /// its <c>allowTokenlessLoopback</c> is off, because the service then does not start it; null when a token is set, the
-    /// opt-out is on, the dashboard's <c>tokenSignIn</c> is <c>off</c> with OIDC configured (#8735), or (MCP only) <c>mcp.tokens</c> names tokens, which the host honors without a legacy token (#6542).
-    /// Reads only whether a token value is present, never the token.
-    /// </summary>
+    /// <summary>PURE: the line <c>--enable-mcp</c> / <c>--enable-web</c> prints when darling.json gives that endpoint no token and its <c>allowTokenlessLoopback</c> is off,
+    /// because the service then does not start it. Null when a token is set, the opt-out is on, the dashboard's <c>tokenSignIn</c> is <c>off</c> with OIDC configured (#8735),
+    /// or (MCP only) <c>mcp.tokens</c> names tokens (#6542). Reads only whether a token value is present.</summary>
     internal static string? EnableTokenNote(bool mcp, DarlingConfig config)
     {
         var section = mcp ? "mcp" : "web";
@@ -4357,12 +4053,9 @@ public static partial class DarlingCliCommands
         ? !string.IsNullOrWhiteSpace(config.Mcp.Network?.EncryptedToken) || !string.IsNullOrWhiteSpace(config.Mcp.Network?.Token)
         : !string.IsNullOrWhiteSpace(config.Web.Network?.EncryptedToken) || !string.IsNullOrWhiteSpace(config.Web.Network?.Token);
 
-    /// <summary>
-    /// The scheme a loopback client uses to reach the endpoint. Plain <c>http</c>, except when the network listener is
-    /// TLS and its listen is a wildcard or loopback address: then there is ONE listener, HTTPS for loopback too (#5288
-    /// review F11), so the loopback address must be opened over <c>https</c>. Mirrors the host's own decision
-    /// (<see cref="DarlingListenerTls.DescribeLoopbackListener"/>); a certificate that fails to load is not known here.
-    /// </summary>
+    /// <summary>The scheme a loopback client uses to reach the endpoint: <c>http</c>, except when the network listener is TLS and its listen is a wildcard or loopback address.
+    /// Then there is ONE listener, HTTPS for loopback too (#5288), so loopback must be opened over <c>https</c>.
+    /// Mirrors <see cref="DarlingListenerTls.DescribeLoopbackListener"/>. A certificate that fails to load is not known here.</summary>
     private static string LoopbackScheme(bool mcp, DarlingConfig config)
     {
         var exposed = mcp
@@ -4380,16 +4073,12 @@ public static partial class DarlingCliCommands
             : "http";
     }
 
-    /// <summary>
-    /// What <c>--enable-mcp</c> / <c>--enable-web</c> print after "now on" (#6474): the web address to open, or the
-    /// <c>claude mcp add</c> command the Viewer's Settings copies (built by the same <see cref="DarlingEndpointClientText"/>
-    /// call, so they match except when the scheme is <c>https</c> on loopback: the <c>tls</c> block lives only in darling.json
-    /// on the service host, which the Viewer cannot see, so its copy stays <c>http</c> and its status line says to change it), and, when darling.json sets a token, the verb that shows it. The token value is never
-    /// printed: the command carries the <c>&lt;token&gt;</c> placeholder. <paramref name="port"/> is the port the endpoint
-    /// binds, as the store row the verb just wrote reports it. Prints nothing when the service will not start the
-    /// endpoint (no token and no <c>allowTokenlessLoopback</c>): <see cref="EnableTokenNote"/> has said so, and an address
-    /// that refuses the connection is no next step.
-    /// </summary>
+    /// <summary>What <c>--enable-mcp</c> / <c>--enable-web</c> print after "now on" (#6474): the web address to open, or the <c>claude mcp add</c> command the Viewer's Settings copies
+    /// (built by the same <see cref="DarlingEndpointClientText"/> call). They differ when the scheme is <c>https</c> on loopback:
+    /// the <c>tls</c> block lives only in darling.json on the service host, so the Viewer's copy stays <c>http</c>.
+    /// When darling.json sets a token, it names the verb that shows it. The token value is never printed: the command carries the <c>&lt;token&gt;</c> placeholder.
+    /// <paramref name="port"/> is the port the store row the verb just wrote reports.
+    /// Prints nothing when the service will not start the endpoint (no token and no <c>allowTokenlessLoopback</c>), since <see cref="EnableTokenNote"/> has said so.</summary>
     internal static void WriteEnableNextSteps(bool mcp, DarlingConfig config, int port, TextWriter output)
     {
         var optOut = mcp ? config.Mcp.AllowTokenlessLoopback : config.Web.AllowTokenlessLoopback;
@@ -4444,27 +4133,16 @@ public static partial class DarlingCliCommands
         Valid,
     }
 
-    /// <summary>
-    /// PURE <c>allowFrom</c> gate for a toggle verb (#1646, a CIDR LIST since #5288). <c>darling.json</c> is
-    /// operator-supplied text that <see cref="DarlingConfig.Load"/> only deserializes — it never calls
-    /// <see cref="DarlingConfig.Validate"/> — so this is the gate in front of the PowerShell <c>-Command</c>
-    /// string that <see cref="DarlingManagedPostgres.BuildFirewallEnableCommand"/> builds, where a blank-check
-    /// was once the only gate. Every other call site already passes a canonical list; this makes that universal.
+    /// <summary>PURE <c>allowFrom</c> gate for a toggle verb (#1646, a CIDR LIST since #5288). <see cref="DarlingConfig.Load"/> only deserializes darling.json and never calls
+    /// <see cref="DarlingConfig.Validate"/>, so this is the gate in front of the PowerShell <c>-Command</c> string that <see cref="DarlingManagedPostgres.BuildFirewallEnableCommand"/> builds.
     ///
-    /// <para>Parsing is the security property, not the formatting. The text goes through
-    /// <see cref="CidrAllowList.TryParse"/>, the one parser the bind ladder and both hosts' gates use (no second
-    /// split, trim or de-dupe lives here to drift from it), and <paramref name="canonicalCidr"/> is that
-    /// parser's <see cref="CidrAllowList.ToString"/>, never the caller's string. So every ELEMENT that reaches
-    /// the command is parser output: an <c>address/prefix</c> pair that <see cref="IPNetwork"/> formatted
-    /// itself, and no shell metacharacter, statement separator or hostile token can survive the parse (one bad
-    /// or empty entry refuses the whole list). The comma is the only separator a list adds, and
-    /// <see cref="DarlingManagedPostgres.BuildFirewallEnableCommand"/> splits on it and single-quotes each element
-    /// on its own, so the second layer holds per element too.</para>
+    /// <para>Parsing is the security property. The text goes through <see cref="CidrAllowList.TryParse"/>, the one parser the bind ladder and both hosts' gates use,
+    /// and <paramref name="canonicalCidr"/> is its <see cref="CidrAllowList.ToString"/>, never the caller's string.
+    /// So every element that reaches the command is an <c>address/prefix</c> pair <see cref="IPNetwork"/> formatted itself, and no shell metacharacter can survive
+    /// (one bad or empty entry refuses the whole list). <see cref="DarlingManagedPostgres.BuildFirewallEnableCommand"/> also single-quotes each element.</para>
     ///
-    /// <para>The canonical form is load-bearing rather than belt-and-braces: the parser MASKS host bits instead
-    /// of rejecting them (<c>192.168.1.5/24</c> parses, as <c>192.168.1.0/24</c>), so "validate, then use the
-    /// original" would forward a string the parser had already decided meant something else.</para>
-    /// </summary>
+    /// <para>The canonical form is load-bearing: the parser MASKS host bits instead of rejecting them (<c>192.168.1.5/24</c> parses as <c>192.168.1.0/24</c>),
+    /// so validating and then using the original would forward a string the parser read differently.</para></summary>
     public static EndpointAllowFromVerdict ClassifyAllowFrom(string? allowFrom, out string canonicalCidr)
     {
         canonicalCidr = "";
@@ -4483,14 +4161,10 @@ public static partial class DarlingCliCommands
         return EndpointAllowFromVerdict.Valid;
     }
 
-    /// <summary>
-    /// Enables the embedded MCP endpoint on a headless managed deployment: flips
-    /// <c>config.config_service.mcp_enabled</c> TRUE (the live switch — the worker hot-reloads within one sweep
-    /// via the self-bump trigger, no restart) and, when mcp.network opts into LAN exposure, opens the scoped
-    /// firewall rule if elevated (else prints it as an elevated handoff — the toggle still succeeded). Managed-
-    /// mode only; Windows-only (the caller is <c>OperatingSystem.IsWindows()</c>-guarded, mirroring
-    /// <see cref="PrintViewerConnectionAsync"/>). Returns 0 on a successful toggle; 1 on a load/mode/credential/unseeded error.
-    /// </summary>
+    /// <summary>Enables the embedded MCP endpoint on a headless managed deployment: flips <c>config.config_service.mcp_enabled</c> TRUE
+    /// (the worker hot-reloads within one sweep via the self-bump trigger) and, when mcp.network opts into LAN exposure, opens the scoped firewall rule if elevated,
+    /// else prints it as an elevated handoff (the toggle still succeeded). Managed mode and Windows only.
+    /// Returns 0 on a successful toggle, 1 on a load, mode, credential or unseeded error.</summary>
     [SupportedOSPlatform("windows")]
     public static Task<int> EnableMcpAsync(
         string? configPath, TextWriter output, TextWriter error, CancellationToken cancellationToken) =>
@@ -4659,35 +4333,18 @@ public static partial class DarlingCliCommands
         _ => throw new ArgumentOutOfRangeException(nameof(endpoint)),
     };
 
-    /// <summary>
-    /// What a bring-your-own deployment is told instead of a toggle: the flags live in the operator's own
-    /// PostgreSQL, and the UPDATE is the whole procedure. Composed here rather than inline because #2626
-    /// needs the SAME sentence from a second caller — the platform guard, which is the one a non-Windows
-    /// operator actually reaches.
-    /// </summary>
+    /// <summary>What a bring-your-own deployment is told instead of a toggle: the flags live in the operator's own PostgreSQL and the UPDATE is the whole procedure.
+    /// Shared with the platform guard (#2626), which a non-Windows operator actually reaches.</summary>
     private static string ByoEndpointToggleMessage(string verb, string column, bool enable) =>
         $"{verb} applies to the managed store only. In bring-your-own mode (postgres.connectionString), the "
         + $"endpoint enable flags live in YOUR PostgreSQL's config.config_service ({column}) — toggle them "
         + $"there:\n    UPDATE config.config_service SET {column} = {(enable ? "true" : "false")};\n"
         + "The service picks that up within one sweep; no restart is needed.";
 
-    /// <summary>
-    /// The message for an endpoint-toggle verb invoked on a non-Windows host (#2626).
-    ///
-    /// <para>
-    /// "requires Windows" alone is true of the verb and MISLEADING about the situation. The two Windows
-    /// dependencies — the DPAPI-protected owner credential and the firewall reconcile — are both MANAGED-mode
-    /// concerns, and a non-Windows deployment is necessarily bring-your-own, where the verb would refuse
-    /// anyway with the message that actually helps. Reading the platform message on macOS or Linux, an
-    /// operator concludes the DASHBOARD is Windows-only; it is not, and one UPDATE turns it on.
-    /// </para>
-    ///
-    /// <para>
-    /// So the config is loaded here, best effort, purely to decide which sentence to print. A config that
-    /// cannot be loaded, or a managed one (which on a non-Windows host should not exist), gets the platform
-    /// sentence — the honest answer when we cannot tell.
-    /// </para>
-    /// </summary>
+    /// <summary>The message for an endpoint-toggle verb invoked on a non-Windows host (#2626).
+    /// "Requires Windows" alone misleads: the DPAPI owner credential and the firewall reconcile are both MANAGED-mode concerns,
+    /// and a non-Windows deployment is bring-your-own, where one UPDATE turns the dashboard on.
+    /// The config is loaded here, best effort, only to pick the sentence. A config that cannot be loaded, or a managed one, gets the platform sentence.</summary>
     public static int WriteEndpointVerbPlatformRefusal(
         bool isMcp, bool enable, string? configPath, TextWriter error)
     {
@@ -4723,12 +4380,9 @@ public static partial class DarlingCliCommands
         _ => throw new ArgumentOutOfRangeException(nameof(endpoint)),
     };
 
-    /// <summary>
-    /// #9894: whether the host keeps an endpoint on loopback only because the own store gives it no login of its own: the resolver's
-    /// <c>DedicatedLoginRequired</c>, or <c>OwnerUserUnknown</c> (postgres.connectionString names no user, so the names cannot prove the two
-    /// logins differ). Either holds whenever the listen is a network address, whatever else is missing from the block. The name-level rule,
-    /// since the CLI does not connect to the store: the host refuses the same two, and also refuses a login its probe finds privileged.
-    /// </summary>
+    /// <summary>#9894: whether the host keeps an endpoint on loopback only because the own store gives it no login of its own:
+    /// the resolver's <c>DedicatedLoginRequired</c>, or <c>OwnerUserUnknown</c> (postgres.connectionString names no user, so the names cannot prove the two logins differ).
+    /// Either holds whenever the listen is a network address. The name-level rule, since the CLI does not connect to the store: the host also refuses a login its probe finds privileged.</summary>
     internal static bool DedicatedLoginRefusesExposure(DarlingConfig config, bool mcp) =>
         (mcp
             ? (DarlingHostBinding.BindReason)(int)DarlingMcpHostService.ResolveMcpBind(config.Mcp, config.Postgres, frontDoor: config.IsFrontDoor).Reason
@@ -4747,21 +4401,14 @@ public static partial class DarlingCliCommands
     private static bool DedicatedLoginRefusesExposure(EndpointKind endpoint, DarlingConfig config) =>
         DedicatedLoginRefusesExposure(config, endpoint == EndpointKind.Mcp);
 
-    /// <summary>
-    /// The firewall half of a toggle (defense-in-depth, never the boundary — pg_hba/token + the in-app CIDR
-    /// check are). Only acts when the endpoint's darling.json network block opts into LAN exposure (a non-loopback
-    /// listen, via the shared <see cref="DarlingNetwork.IsExposedListenAddress"/>). Uses the SAME scoped,
-    /// idempotent-by-DisplayName rule name the host's start-up check looks for
-    /// (<see cref="DarlingMcpHostService.McpFirewallRuleName"/> / <see cref="DarlingWebHostService.WebFirewallRuleName"/>)
-    /// and the SAME pure command builders. Elevated -> runs the rule; otherwise prints the exact elevated command
-    /// — the store toggle already succeeded, so a non-elevated shell is a handoff, never a failure. A firewall
-    /// failure is likewise non-fatal.
+    /// <summary>The firewall half of a toggle (defense in depth, never the boundary: pg_hba, the token and the in-app CIDR check are).
+    /// Acts only when the endpoint's darling.json network block opts into LAN exposure (<see cref="DarlingNetwork.IsExposedListenAddress"/>).
+    /// Uses the same scoped rule name (<see cref="DarlingMcpHostService.McpFirewallRuleName"/> / <see cref="DarlingWebHostService.WebFirewallRuleName"/>)
+    /// and the same pure command builders as the host's start-up check. Elevated runs the rule, otherwise it prints the elevated command:
+    /// the store toggle already succeeded, so a non-elevated shell is a handoff, never a failure. A firewall failure is non-fatal too.
     ///
-    /// <para>#2414: the port comes from <paramref name="toggle"/>, i.e. from the control plane, NOT from
-    /// <c>config.Mcp.Port</c>/<c>config.Web.Port</c>. Those are the first-run seed; the supervisor binds the store's
-    /// value, so naming the rule from the file opened one port while the endpoint served another. The caller
-    /// resolves the toggle from the row it just wrote, so this method cannot be reached with a guessed port.</para>
-    /// </summary>
+    /// <para>#2414: the port comes from <paramref name="toggle"/> (the control plane), NOT from <c>config.Mcp.Port</c> or <c>config.Web.Port</c>, which are the first-run seed.
+    /// The supervisor binds the store's value, so naming the rule from the file opened one port while the endpoint served another.</para></summary>
     [SupportedOSPlatform("windows")]
     private static async Task ReconcileEndpointFirewallAsync(
         EndpointKind endpoint, bool enable, DarlingConfig config, DarlingHostBinding.EndpointToggle toggle,
@@ -4926,51 +4573,29 @@ public static partial class DarlingCliCommands
         Remove,
     }
 
-    /// <summary>One surface's desired firewall state. <paramref name="Note"/> is a human explanation printed
-    /// alongside, non-null only where the reason is not self-evident (a fail-closed exposure, or a surface the
-    /// control plane has switched off).
-    /// <paramref name="PortNote"/> (#2414) says which PLANE supplied <paramref name="Port"/> and, when the store
-    /// could not be read, what would make the chosen port wrong — non-null only on an Open plan, since a Remove
-    /// sweeps every port of the surface and does not depend on picking the right one.
-    /// <para><paramref name="SweepOtherPorts"/> (#2436) is permission to remove this surface's rules on ports
-    /// OTHER than <paramref name="Port"/>. That sweep is how a rule stranded by a port change gets collected,
-    /// and its whole justification is that the sweeper knows what this surface is actually doing — so it is
-    /// withheld on exactly one combination: a surface darling.json exposes on the LAN, on a run that could not
-    /// read the control plane. There, BOTH store-backed values are a guess. The port may have moved, so another
-    /// port's rule may be the live one; and <c>mcp_enabled</c> may have been turned on with <c>--enable-mcp</c>
-    /// or in the Viewer, which never writes back to darling.json — so the file's <c>enabled = false</c> may be
-    /// years stale and the surface may be serving right now. Either way the wildcard would delete the rule the
-    /// endpoint is being served on, which is the outage this whole change exists to prevent. Nothing is exposed
-    /// by deferring: the store is unreadable because the service is stopped, so no Darling endpoint is
-    /// listening on any port until a run that CAN read the control plane is possible again.</para>
-    /// <para>The other half is certain and always sweeps. Whether a surface is network-exposed at all is
-    /// decided by <c>mcp.network</c> / <c>web.network</c>, which are FILE-ONLY and have no config_service
-    /// equivalent by design (#2389) — the control plane can switch an exposed surface off, never switch an
-    /// unexposed one on. So a bind that resolves loopback-only is loopback-only whatever the store would have
-    /// said, no rule belongs on any port, and collecting them needs no knowledge this run is missing. Same for
-    /// the store surface, whose <c>postgres.port</c> has no config_service column to disagree with it.</para></summary>
+    /// <summary>One surface's desired firewall state. <paramref name="Note"/> is non-null only where the reason is not self-evident (a fail-closed exposure, or a surface the control plane has switched off).
+    /// <paramref name="PortNote"/> (#2414) says which PLANE supplied <paramref name="Port"/> and, when the store could not be read, what would make it wrong.
+    /// It is non-null only on an Open plan, since a Remove sweeps every port of the surface.
+    /// <para><paramref name="SweepOtherPorts"/> (#2436) permits removing this surface's rules on ports OTHER than <paramref name="Port"/>, which collects a rule stranded by a port change.
+    /// It is withheld on one combination: a surface darling.json exposes on the LAN, on a run that could not read the control plane.
+    /// There both store-backed values are a guess: the port may have moved, and <c>enabled = false</c> in the file may be stale because <c>--enable-mcp</c> and the Viewer never write back to it.
+    /// The wildcard would then delete the rule the live endpoint is served on. Nothing is exposed by deferring, because the store is unreadable only while the service is stopped.</para>
+    /// <para>The other half always sweeps. Network exposure is decided by <c>mcp.network</c> and <c>web.network</c>, which are FILE-ONLY by design (#2389),
+    /// so a bind that resolves loopback-only is loopback-only whatever the store says and no rule belongs on any port.
+    /// The same holds for the store surface, whose <c>postgres.port</c> has no config_service column.</para></summary>
     public readonly record struct FirewallRulePlan(
         string Surface, string RuleName, int Port, FirewallRuleAction Action, string? Cidr, string? Note, string? PortNote,
         bool SweepOtherPorts = true);
 
-    /// <summary>
-    /// PURE desired-state for all three rules, so the whole decision pins without a live firewall.
-    /// <para>Every surface is resolved by the SAME resolver the RUNNING service fail-closes on
-    /// (<see cref="DarlingManagedPostgres.ResolveNetworkExposure"/>,
-    /// <see cref="DarlingMcpHostService.ResolveMcpBind"/>, <see cref="DarlingWebHostService.ResolveWebBind"/>)
-    /// rather than by re-reading <c>listen</c>/<c>allowFrom</c> here. That is the load-bearing choice: a config
-    /// the service degrades to loopback (an unparseable listen, a mismatched address family, a missing CIDR)
-    /// must NOT get an open port, and the service's own start-up check must reach the same verdict this did —
-    /// otherwise every start would report a rule this verb had just deliberately created.</para>
-    /// <para>BYO mode resolves loopback for MCP/web (their resolvers take <c>managed</c> and refuse exposure
-    /// without it) and skips the store entirely, whose exposure the operator's own PostgreSQL governs.</para>
-    /// <para>#2414: the MCP and web PORTS come from <paramref name="mcpStore"/>/<paramref name="webStore"/> when
-    /// the caller could read <c>config.config_service</c>, because that is the port the supervisor binds; they fall
-    /// back to darling.json's seed when it could not, which is the normal state at install time and carries a
-    /// <see cref="FirewallRulePlan.PortNote"/> saying so. The store surface has no such split — <c>postgres.port</c>
-    /// is file-only, with no config_service column to disagree with it — so it is resolved from the file, full
-    /// stop, and gets no note.</para>
-    /// </summary>
+    /// <summary>PURE desired-state for all three rules, so the decision pins without a live firewall.
+    /// <para>Every surface is resolved by the same resolver the RUNNING service fail-closes on
+    /// (<see cref="DarlingManagedPostgres.ResolveNetworkExposure"/>, <see cref="DarlingMcpHostService.ResolveMcpBind"/>, <see cref="DarlingWebHostService.ResolveWebBind"/>),
+    /// not by re-reading <c>listen</c> and <c>allowFrom</c> here. A config the service degrades to loopback (an unparseable listen, a mismatched address family, a missing CIDR)
+    /// must NOT get an open port, and the service's start-up check must reach the same verdict, or every start would report a rule this verb had just created.</para>
+    /// <para>BYO mode resolves loopback for MCP and web (their resolvers refuse exposure without <c>managed</c>) and skips the store, whose exposure the operator's PostgreSQL governs.</para>
+    /// <para>#2414: the MCP and web PORTS come from <paramref name="mcpStore"/> and <paramref name="webStore"/> when <c>config.config_service</c> could be read,
+    /// because that is the port the supervisor binds. Otherwise they fall back to darling.json's seed with a <see cref="FirewallRulePlan.PortNote"/> saying so.
+    /// The store surface has no such split (<c>postgres.port</c> is file-only), so it comes from the file and gets no note.</para></summary>
     [SupportedOSPlatform("windows")]
     public static IReadOnlyList<FirewallRulePlan> PlanFirewallRules(
         DarlingConfig config,
@@ -5056,31 +4681,16 @@ public static partial class DarlingCliCommands
     private static string? CanonicalCidrOrNull(string? allowFrom) =>
         ClassifyAllowFrom(allowFrom, out var canonical) == EndpointAllowFromVerdict.Valid ? canonical : null;
 
-    /// <summary>
-    /// Why a surface that IS configured for LAN exposure still gets no rule: it is switched OFF (#2436), so
-    /// the supervisor never starts it and there is nothing behind the port.
+    /// <summary>Why a surface configured for LAN exposure still gets no rule: it is switched OFF (#2436), so the supervisor never starts it and nothing is behind the port.
     ///
-    /// <para><b>The decision, because the alternative is arguable.</b> Leaving the rule open would mean an
-    /// operator who enables the endpoint from the Viewer's Settings — a store write the running service picks
-    /// up within one poll interval, with no elevated step anywhere in it — finds the LAN path already open.
-    /// That convenience is real, and it is what this verb used to do. It loses to three things. The product's
-    /// own posture everywhere else is that no listener means no rule: <c>--disable-mcp</c> sweeps the surface,
-    /// <see cref="DarlingMcpHostService"/>'s stop path documents an admin removing the rule with THIS verb,
-    /// and #2414 was fixed precisely because an inbound allow on a port nothing serves is the inverse of what
-    /// scoping a rule to a port is for. Worse, the two disagreed: <c>--disable-mcp</c> closed the port and the
-    /// next <c>--configure-firewall</c> — which every upgrade runs — silently re-opened it, so the disable verb
-    /// did not stay done. And the convenience is not lost, only deferred to one elevated action the service
-    /// already asks for by name: its start-up check reports the missing rule and prints the command.</para>
+    /// <para>No listener means no rule, as everywhere else: <c>--disable-mcp</c> sweeps the surface, <see cref="DarlingMcpHostService"/>'s stop path documents removing the rule with this verb,
+    /// and #2414 fixed an inbound allow on a port nothing serves. A rule left open would also be re-opened by the next <c>--configure-firewall</c> (every upgrade runs it),
+    /// so the disable verb would not stay done. The start-up check reports the missing rule and prints the command.</para>
     ///
-    /// <para>Two messages, on the same three-state honesty <see cref="DarlingHostBinding.DescribeFirewallPortAuthority"/>
-    /// applies to the port — and for a reason review had to point out. <c>Origin == File</c> is NOT "fresh
-    /// install": <see cref="TryReadEndpointTogglesAsync"/> collapses BYO, a missing credential, a timeout and
-    /// every other connection failure into the same answer, so this branch is also reached on a long-lived box
-    /// whose store is merely unreachable this minute and may well hold <c>mcp_enabled = true</c>. Asserting the
-    /// endpoint is off there would contradict the sweep-declined line printed a few lines later in the same
-    /// run, which says the opposite — that the off may be stale and the rule may be the live one — and it is
-    /// the sweep-declined line that is right.</para>
-    /// </summary>
+    /// <para>Two messages, as in <see cref="DarlingHostBinding.DescribeFirewallPortAuthority"/>. <c>Origin == File</c> is NOT "fresh install":
+    /// <see cref="TryReadEndpointTogglesAsync"/> collapses BYO, a missing credential, a timeout and every other connection failure into one answer,
+    /// so a long-lived box whose store is unreachable this minute may hold <c>mcp_enabled = true</c>.
+    /// Saying the endpoint is off there would contradict the sweep-declined line printed later in the same run.</para></summary>
     private static string DescribeDisabledSurface(
         DarlingHostBinding.EndpointToggle toggle, string section, string? storeUnavailableReason)
         => toggle.Origin == DarlingHostBinding.EndpointToggleOrigin.ControlPlane
@@ -5114,12 +4724,8 @@ public static partial class DarlingCliCommands
             _ => null,
         };
 
-    /// <summary>
-    /// One target of <see cref="HardenFiles"/>: a path, whether the interactive operator legitimately reads it
-    /// (for a directory: walks through it, never reads it), and what it is called in the report. Kept as data so
-    /// the list is readable as a policy rather than as control flow — which file gets INTERACTIVE read is the
-    /// only judgement in this verb, and it should be visible at a glance.
-    /// </summary>
+    /// <summary>One target of <see cref="HardenFiles"/>: a path, whether the interactive operator legitimately reads it (for a directory: walks through it),
+    /// and what it is called in the report. Kept as data so the list reads as a policy: which file gets INTERACTIVE read is the only judgement in this verb.</summary>
     internal readonly record struct HardenTarget(string Path, bool AllowInteractive, bool IsDirectory, string What);
 
     /// <summary>One file <see cref="TlsKeyFilesNamed"/> lists: the path as written, the setting that names it, and what
@@ -5133,13 +4739,9 @@ public static partial class DarlingCliCommands
             : $"the TLS key file, {Setting}";
     }
 
-    /// <summary>
-    /// The TLS secret files darling.json names (#5700): the PKCS#12 bundle (<c>pfxPath</c>) and the PEM key
-    /// (<c>keyPath</c>) of <c>web.network.tls</c> and <c>mcp.network.tls</c>, and the file a <c>pfxPassword</c> points at
-    /// when it is a <c>file:</c> reference, trimmed as the loader trims them and listed once each. A <c>certPath</c> is a
-    /// public certificate and is not listed. Each entry is the path as written, the setting that names it, and the kind
-    /// of content the file has to hold.
-    /// </summary>
+    /// <summary>The TLS secret files darling.json names (#5700): the PKCS#12 bundle (<c>pfxPath</c>) and the PEM key (<c>keyPath</c>) of <c>web.network.tls</c> and <c>mcp.network.tls</c>,
+    /// and the file a <c>pfxPassword</c> points at when it is a <c>file:</c> reference, trimmed as the loader trims them and listed once each.
+    /// A <c>certPath</c> is a public certificate and is not listed. Each entry has the path as written, the setting that names it, and the kind of content it must hold.</summary>
     [SupportedOSPlatform("windows")]
     internal static IReadOnlyList<TlsKeyFileEntry> TlsKeyFilesNamed(DarlingConfig config)
     {
@@ -5167,23 +4769,15 @@ public static partial class DarlingCliCommands
         return found;
     }
 
-    /// <summary>
-    /// The <c>icacls</c> line that leaves a TLS key file to SYSTEM and Administrators with full control and the
-    /// service account with read only, nothing inherited: the ACL <see cref="HardenTlsKeyFiles"/> applies to a key
-    /// inside the install folder, and the line an administrator runs for one outside it. The read grant is the same
-    /// shape the service logs when it finds such a file readable by ordinary users.
-    /// </summary>
+    /// <summary>The <c>icacls</c> line that leaves a TLS key file to SYSTEM and Administrators with full control and the service account with read only, nothing inherited.
+    /// <see cref="HardenTlsKeyFiles"/> applies that ACL to a key inside the install folder, and an administrator runs the line for one outside it.</summary>
     [SupportedOSPlatform("windows")]
     internal static string TlsKeyFileIcaclsLine(string path) =>
         $"icacls \"{path}\" /inheritance:r /grant:r \"*S-1-5-18:F\" \"*S-1-5-32-544:F\" \"{DarlingFileSecurity.ServiceAccountDisplayName}:(R)\"";
 
-    /// <summary>
-    /// Why a TLS key path from darling.json is not changed, or null when it is a fully qualified path on a drive
-    /// letter (#5700). A UNC path would rewrite a remote file's ACL (and the service reads it as the machine account,
-    /// not as itself); a path from the root of the current drive, a path relative to a drive's current directory
-    /// and a relative path all resolve against a directory this verb cannot know, so it never resolves them against
-    /// its own.
-    /// </summary>
+    /// <summary>Why a TLS key path from darling.json is not changed, or null when it is a fully qualified path on a drive letter (#5700).
+    /// A UNC path would rewrite a remote file's ACL (and the service reads it as the machine account).
+    /// A path from the root of the current drive, relative to a drive's current directory, or relative all resolve against a directory this verb cannot know.</summary>
     internal static string? TlsKeyPathProblem(string keyFile)
     {
         var driveLetter = keyFile.Length >= 2 && char.IsAsciiLetter(keyFile[0]) && keyFile[1] == ':';
@@ -5206,11 +4800,9 @@ public static partial class DarlingCliCommands
         return "a relative path, which the service resolves from its own working directory, so this verb did not guess." + Advice;
     }
 
-    /// <summary>The tally <see cref="HardenTlsKeyFiles"/> hands <see cref="HardenFiles"/>: files that exist and were
-    /// examined; files readable by ordinary users, or whose ACL could not be applied or leaves the service locked out
-    /// (<c>Exposed</c>); files that accounts other than SYSTEM, Administrators and the service account are allowed to
-    /// (<c>OtherAccess</c>); files whose owner is not one of the three (<c>UntrustedOwner</c>); files refused; and files
-    /// named but not found. A file that ordinary users can read is counted only as readable, not also as open to other accounts; it can still be in the owner count. Each needs an administrator's action.</summary>
+    /// <summary>The tally <see cref="HardenTlsKeyFiles"/> hands <see cref="HardenFiles"/>: files examined, files readable by ordinary users or whose ACL could not be applied or locks the service out (<c>Exposed</c>),
+    /// files that accounts other than SYSTEM, Administrators and the service account may access (<c>OtherAccess</c>), files with an untrusted owner (<c>UntrustedOwner</c>), files refused, and files named but not found.
+    /// A file ordinary users can read counts only as readable, not also as <c>OtherAccess</c>, but can still be in the owner count. Each needs an administrator's action.</summary>
     internal readonly record struct TlsKeyFileResult(int Examined, int Exposed, int Refused, int Missing, int OtherAccess = 0, int UntrustedOwner = 0);
 
     /// <summary>The closing lines for the other-access and untrusted-owner counts of <paramref name="tls"/>, each in its
@@ -5228,17 +4820,12 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// The TLS key-file step of <see cref="HardenFiles"/> (#5700): each private-key file darling.json names, one
-    /// report line each. A key inside the install folder (<paramref name="installRoot"/>) is changed through a handle
-    /// to exactly the checked file (<see cref="DarlingFileSecurity.HardenKeyFileWithoutFollowingLinks"/>): SYSTEM and
-    /// Administrators full control, the service account read only, nothing inherited. A key outside it is never
-    /// changed (an ACL set by path follows every junction a user-writable folder can hold): it is reported with
-    /// whether ordinary users can read it and the <c>icacls</c> line for an administrator to run. A path that is
-    /// not fully qualified on a drive letter is skipped with the reason, and a named file that is not there is
-    /// reported, because the service fails to load a certificate it cannot find. A line that is not SECURED goes to
-    /// <paramref name="problems"/>.
-    /// </summary>
+    /// <summary>The TLS key-file step of <see cref="HardenFiles"/> (#5700): one report line per private-key file darling.json names.
+    /// A key inside the install folder (<paramref name="installRoot"/>) is changed through a handle to exactly the checked file
+    /// (<see cref="DarlingFileSecurity.HardenKeyFileWithoutFollowingLinks"/>): SYSTEM and Administrators full control, the service account read only, nothing inherited.
+    /// A key outside it is never changed (an ACL set by path follows every junction a user-writable folder can hold): the line says whether ordinary users can read it and gives the <c>icacls</c> line.
+    /// A path not fully qualified on a drive letter is skipped with the reason, and a named file that is missing is reported, because the service fails to load a certificate it cannot find.
+    /// A line that is not SECURED goes to <paramref name="problems"/>.</summary>
     [SupportedOSPlatform("windows")]
     internal static TlsKeyFileResult HardenTlsKeyFiles(DarlingConfig config, string installRoot, TextWriter output, TextWriter problems, string? configFile = null)
     {
@@ -5406,12 +4993,8 @@ public static partial class DarlingCliCommands
             || (IsFolder && IsBelow(Path, full));
     }
 
-    /// <summary>
-    /// What a TLS key setting may not name (#5700): the config file the verb loaded, its backups, the store's files
-    /// (its credentials and TLS key), the log-hash key and the folder it lives in. The store's own folder is not listed:
-    /// only files, and the log-hash key folder, are kept from the targets <see cref="HardenFiles"/> hardens under their
-    /// own rules, so a setting that named one would give it the key ACL instead.
-    /// </summary>
+    /// <summary>What a TLS key setting may not name (#5700): the config file the verb loaded, its backups, the store's files (credentials and TLS key), the log-hash key and its folder.
+    /// The store's own folder is not listed. A setting that named any of these would give it the key ACL instead of its own rules in <see cref="HardenFiles"/>.</summary>
     [SupportedOSPlatform("windows")]
     internal static List<NotKeyTarget> NotKeyTargets(DarlingConfig config, string configFile)
     {
@@ -5435,12 +5018,9 @@ public static partial class DarlingCliCommands
             .ToList();
     }
 
-    /// <summary>
-    /// The report line for a TLS key file that is not in the state <see cref="HardenTlsKeyFiles"/> leaves, or null when it
-    /// is (SECURED): not readable by ordinary users, the service account can read it, every Allow entry is SYSTEM,
-    /// Administrators or the service account (an allowlist, so a named user or a domain group does not pass), and the
-    /// owner is one of the three (an owner can always change who may read the file).
-    /// </summary>
+    /// <summary>The report line for a TLS key file not in the state <see cref="HardenTlsKeyFiles"/> leaves, or null when it is (SECURED): not readable by ordinary users,
+    /// readable by the service account, every Allow entry SYSTEM, Administrators or the service account (an allowlist, so a named user or domain group does not pass),
+    /// and the owner one of the three (an owner can always change who may read the file).</summary>
     [SupportedOSPlatform("windows")]
     internal static string? TlsKeyFileUnsecured(string full, string what)
     {
@@ -5469,12 +5049,9 @@ public static partial class DarlingCliCommands
 
     private static string OneLine(string text) => text.ReplaceLineEndings(" ");
 
-    /// <summary>
-    /// Only the TLS key-file step of <see cref="HardenFiles"/>, for the install and upgrade scripts
-    /// (<c>--harden-files --tls-key-files-only</c>; not in the help text). One line per file on standard output; the
-    /// exit code is 0 whenever the step ran, whatever it reported for each file, and 2 only when it could not run:
-    /// not elevated, no darling.json that loads, or no registered service account to grant the read to.
-    /// </summary>
+    /// <summary>Only the TLS key-file step of <see cref="HardenFiles"/>, for the install and upgrade scripts (<c>--harden-files --tls-key-files-only</c>, not in the help text).
+    /// One line per file on standard output. The exit code is 0 whenever the step ran, whatever it reported per file, and 2 only when it could not run:
+    /// not elevated, no darling.json that loads, or no registered service account to grant the read to.</summary>
     [SupportedOSPlatform("windows")]
     public static int HardenTlsKeyFilesOnly(string? configPath, TextWriter output, TextWriter error) =>
         HardenTlsKeyFilesOnly(configPath, output, error, IsElevated(), DarlingFileSecurity.RegisteredServiceAccount(ServiceName));
@@ -5534,12 +5111,8 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>
-    /// The files and folders <see cref="HardenFiles"/> hardens that are not TLS key files (#5700 keeps them apart from the
-    /// key files darling.json names): the live config, its backups, the store's folder and credentials, the store's own TLS
-    /// key and the log-hash key. Built from the loaded config's data and key folders, or the documented default store
-    /// location when the config did not load.
-    /// </summary>
+    /// <summary>The files and folders <see cref="HardenFiles"/> hardens that are not TLS key files (#5700): the live config, its backups, the store's folder and credentials,
+    /// the store's own TLS key and the log-hash key. Built from the loaded config's data and key folders, or the documented default store location when the config did not load.</summary>
     [SupportedOSPlatform("windows")]
     internal static List<HardenTarget> HardenTargets(string resolvedConfig, string dataDirectory, string? keyDirectory)
     {
@@ -5603,26 +5176,16 @@ public static partial class DarlingCliCommands
         return targets;
     }
 
-    /// <summary>
-    /// Re-applies the secret-file ACLs, elevated (#2352).
+    /// <summary>Re-applies the secret-file ACLs, elevated (#2352).
     ///
-    /// <para><b>Why this exists as a verb.</b> The service already computes the correct DACL
-    /// (<see cref="DarlingFileSecurity.HardenFile"/>) and already detects when the real one is wrong
-    /// (<see cref="DarlingFileSecurity.IsReadableByOrdinaryUsers"/>). What it lacks is authority: re-ACLing a
-    /// file it does not own needs WRITE_DAC, and taking ownership needs a privilege a virtual service account is
-    /// not granted, so it can only log the remedy and continue. Until now the only thing that ever APPLIED the
-    /// rule to an existing install was <c>install-darling.ps1</c>, which leaves anyone who registered the exe by
-    /// hand — the README's own <c>sc create</c> path — typing three <c>icacls</c> lines out of a log message.</para>
+    /// <para>The service computes the correct DACL (<see cref="DarlingFileSecurity.HardenFile"/>) and detects a wrong one (<see cref="DarlingFileSecurity.IsReadableByOrdinaryUsers"/>),
+    /// but re-ACLing a file it does not own needs WRITE_DAC and a virtual service account has no privilege to take ownership, so it can only log the remedy.
+    /// This verb applies it for installs registered by hand (the README's <c>sc create</c> path).</para>
     ///
-    /// <para><b>It verifies rather than claims.</b> Every target is re-read after the attempt and reported as
-    /// SECURED or STILL READABLE, and the exit code is 1 if anything is still exposed. "We tried" is not the
-    /// same statement as "the secret is not readable" — a distinction <see cref="ConfirmExportedSecretIsProtected"/>'s own
-    /// contract already makes, and the reason a permissions call that silently did nothing was able to hide.</para>
+    /// <para>It verifies rather than claims: every target is re-read and reported as SECURED or STILL READABLE, and the exit code is 1 if anything is still exposed.
+    /// "We tried" is not "the secret is not readable" (see <see cref="ConfirmExportedSecretIsProtected"/>).</para>
     ///
-    /// <para>Idempotent, so it is safe on a healthy box and can simply live in a runbook. Missing targets are
-    /// skipped quietly: a BYO-Postgres install has no managed credential files, and their absence is not a
-    /// fault.</para>
-    /// </summary>
+    /// <para>Idempotent. Missing targets are skipped quietly: a BYO-Postgres install has no managed credential files.</para></summary>
     [SupportedOSPlatform("windows")]
     public static int HardenFiles(string? configPath, TextWriter output, TextWriter error, Func<string, string?>? environment = null)
     {
@@ -5830,14 +5393,10 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>
-    /// Why <paramref name="target"/> must not be hardened by path: the first junction or symbolic link (any reparse
-    /// point) on its path below <paramref name="configDirectory"/>, the target itself included, or a component that
-    /// could not be checked for one; null when there is none (#4004 review). An ACL set by path
-    /// follows every one of them, and the config's folder can let any local user create one, so
-    /// <see cref="HardenFiles"/> refuses such a target rather than rewrite whatever it points at. A target outside that
-    /// folder (the store's) is checked itself.
-    /// </summary>
+    /// <summary>Why <paramref name="target"/> must not be hardened by path: the first junction or symbolic link (any reparse point) on its path below <paramref name="configDirectory"/>,
+    /// the target itself included, or a component that could not be checked for one. Null when there is none (#4004).
+    /// An ACL set by path follows every one of them and the config's folder can let any local user create one, so <see cref="HardenFiles"/> refuses such a target.
+    /// A target outside that folder (the store's) is checked itself.</summary>
     internal static string? ReparsePointOnPath(string configDirectory, string target)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configDirectory));
@@ -5927,32 +5486,17 @@ public static partial class DarlingCliCommands
         SweepCommandUnverified,
     }
 
-    /// <summary>
-    /// PURE: what the not-elevated branch owes ONE plan. <paramref name="rulesFound"/> is the read-only probe's
-    /// answer for this surface's wildcard — null when it could not answer — and is only ever consulted for a
-    /// Remove, because only there does the answer change anything.
+    /// <summary>PURE: what the not-elevated branch owes ONE plan. <paramref name="rulesFound"/> is the read-only probe's answer for this surface's wildcard (null when it could not answer)
+    /// and is consulted only for a Remove.
     ///
-    /// <para><b>Why the Remove half is measured and the Open half is not.</b> An Open plan already knows the
-    /// verb's whole job: the rule has to exist with these exact parameters, the enable command is idempotent
-    /// (it removes its own DisplayName first), and a probe could at best say a rule with that name exists —
-    /// not that its port, direction and RemoteAddress are the ones this config asks for. So the probe would buy
-    /// nothing there and this keeps the pre-#2445 behaviour exactly. A Remove is the opposite: the desired
-    /// state is the ABSENCE of a rule, absence is the overwhelmingly common case (every default loopback
-    /// install), and the two things this branch has to decide — whether to print a command at all, and whether
-    /// to report failure — are BOTH answered by "is one actually there". The alternative considered and
-    /// rejected was gating on <c>Note is not null</c>, which is a proxy for "a rule might exist" and is wrong in
-    /// both directions: it prints a sweep for a fail-closed surface that never had a rule, and stays silent
-    /// about a plain-loopback surface holding a stale rule from an exposure someone turned off by hand — the
-    /// exact state <see cref="FirewallRuleVerdict.LoopbackStaleRule"/> exists to name.</para>
+    /// <para>An Open plan needs no probe: the enable command is idempotent (it removes its own DisplayName first), and a probe could not say the existing rule has this config's port, direction and RemoteAddress.
+    /// A Remove wants the ABSENCE of a rule, which is the common case (every default loopback install), and both decisions here, whether to print a command and whether to report failure,
+    /// turn on whether one is actually there. Gating on <c>Note is not null</c> would be wrong both ways: it prints a sweep for a fail-closed surface that never had a rule,
+    /// and stays silent about a loopback surface holding a stale rule (<see cref="FirewallRuleVerdict.LoopbackStaleRule"/>).</para>
     ///
-    /// <para><b>Why a withheld sweep hands over nothing at all.</b> #2436 withholds
-    /// <see cref="FirewallRulePlan.SweepOtherPorts"/> for a surface darling.json exposes on a run that could not
-    /// read the control plane, because there the file's "switched off" may be years stale and the rule matching
-    /// the wildcard may be the one the endpoint is being served on. Printing that sweep command would hand the
-    /// operator, by copy and paste, the very outage the elevated path just declined to cause — and the operator
-    /// pasting it has no way to see that it was declined. The plan's <see cref="FirewallRulePlan.Note"/> is
-    /// printed above and says why; the remedy is a re-run with the store up, not a command.</para>
-    /// </summary>
+    /// <para>A withheld sweep hands over nothing. #2436 withholds <see cref="FirewallRulePlan.SweepOtherPorts"/> when the control plane could not be read,
+    /// because the rule matching the wildcard may be the one the live endpoint is served on. Printing the command would let the operator paste that outage,
+    /// without knowing it was declined. The plan's <see cref="FirewallRulePlan.Note"/> says why, and the remedy is a re-run with the store up.</para></summary>
     public static FirewallHandoff ClassifyNotElevatedHandoff(
         FirewallRuleAction action, bool sweepOtherPorts, bool? rulesFound) =>
         action == FirewallRuleAction.Open ? FirewallHandoff.OpenCommand
@@ -5964,35 +5508,22 @@ public static partial class DarlingCliCommands
             _ => FirewallHandoff.SweepCommandUnverified,
         };
 
-    /// <summary>
-    /// PURE: whether a not-elevated run has to report failure — true only where an elevated shell really has
-    /// work to do, which is what the exit code is supposed to mean.
-    /// <para><see cref="FirewallHandoff.SweepCommandUnverified"/> deliberately does not count. A non-zero exit
-    /// from this verb is a signal other things act on — <c>install-darling.ps1</c> prints a re-run banner on
-    /// it — and turning "the probe did not answer" into that signal would report drift the run never saw.
-    /// Under-reporting there is the safe direction: the running service probes the same rule on every start
-    /// and WARNs a stale one by name (<see cref="DarlingFirewallCheck"/>), so an unmeasured rule is found
-    /// within one service start, whereas a bogus failure teaches operators to ignore the banner.</para>
-    /// </summary>
+    /// <summary>PURE: whether a not-elevated run has to report failure: true only where an elevated shell really has work to do.
+    /// <para><see cref="FirewallHandoff.SweepCommandUnverified"/> does not count. A non-zero exit is a signal other things act on (<c>install-darling.ps1</c> prints a re-run banner),
+    /// and reporting "the probe did not answer" would report drift the run never saw. The running service probes the same rule on every start and WARNs a stale one
+    /// (<see cref="DarlingFirewallCheck"/>).</para></summary>
     public static bool NotElevatedRunHasWork(IEnumerable<FirewallHandoff> handoffs) =>
         handoffs.Any(h => h is FirewallHandoff.OpenCommand or FirewallHandoff.SweepCommand);
 
-    /// <summary>
-    /// Read-only "does ANY rule for this surface exist" for the not-elevated branch (#2445). True/false when the
-    /// probe answered, null when it could not. Never writes anything and never throws except on cancellation.
+    /// <summary>Read-only "does ANY rule for this surface exist" for the not-elevated branch (#2445). True or false when the probe answered, null when it could not.
+    /// Never writes and never throws except on cancellation.
     ///
-    /// <para>It runs <see cref="DarlingFirewallCheck.BuildProbeCommand"/> — the probe the RUNNING service
-    /// already uses, shaped to exit 0 whether or not a rule matches — against
-    /// <see cref="DarlingFirewallCheck.SurfaceRuleWildcard"/>, which is the same wildcard the elevated sweep
-    /// deletes by. That pairing is the point rather than convenience: a narrower question would report "nothing
-    /// to do" about rules the sweep would still collect, and a wider one would offer a command covering rules
-    /// this product does not own. Probe and remedy share the builders, so they cannot come to disagree.</para>
+    /// <para>It runs <see cref="DarlingFirewallCheck.BuildProbeCommand"/>, the probe the RUNNING service uses, against <see cref="DarlingFirewallCheck.SurfaceRuleWildcard"/>,
+    /// the same wildcard the elevated sweep deletes by. A narrower question would report "nothing to do" about rules the sweep would still collect,
+    /// and a wider one would offer a command covering rules this product does not own.</para>
     ///
-    /// <para>Affordable precisely HERE, in the one branch that by definition holds no privilege:
-    /// <c>Get-NetFirewallRule</c> needs no elevation — reads succeed under a restricted token where writes
-    /// return PermissionDenied — and this costs at most one bounded PowerShell round trip per surface, only on
-    /// a path <c>install-darling.ps1</c> cannot take, since it refuses to run unelevated at all.</para>
-    /// </summary>
+    /// <para><c>Get-NetFirewallRule</c> needs no elevation (reads succeed under a restricted token where writes return PermissionDenied),
+    /// so this is one bounded PowerShell round trip per surface, only on a path <c>install-darling.ps1</c> cannot take because it refuses to run unelevated.</para></summary>
     [SupportedOSPlatform("windows")]
     private static async Task<bool?> ProbeSurfaceRulesAsync(string wildcard, FirewallShell shell, CancellationToken cancellationToken)
     {
@@ -6017,12 +5548,8 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Creates or removes every scoped Darling firewall rule so the live firewall matches darling.json.
-    /// Requires elevation (that is the entire point of the verb) and is idempotent — safe to re-run on every
-    /// upgrade, which is exactly how install-darling.ps1 uses it. Returns 0 when the firewall ends up matching
-    /// the config, 1 when it could not be made to.
-    /// </summary>
+    /// <summary>Creates or removes every scoped Darling firewall rule so the live firewall matches darling.json.
+    /// Requires elevation and is idempotent, so <c>install-darling.ps1</c> re-runs it on every upgrade. Returns 0 when the firewall ends up matching the config, 1 when it could not be made to.</summary>
     [SupportedOSPlatform("windows")]
     public static async Task<int> ConfigureFirewallAsync(
         string? configPath, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -6041,13 +5568,9 @@ public static partial class DarlingCliCommands
         return await ConfigureFirewallAsync(config, output, error, FirewallShell.Machine, cancellationToken);
     }
 
-    /// <summary>
-    /// What <c>--configure-firewall</c> asks of the machine, as one seam (#9788): whether the shell is elevated,
-    /// how a PowerShell command runs, and how the control plane's endpoint toggles are read. The verb runs
-    /// through <see cref="Machine"/>. <c>Darling.Tests</c> passes a recording shell instead, so the verb's
-    /// behaviour (which commands run, in which order, and what it prints and returns) is observable without an
-    /// elevated Windows host, a live firewall or a store.
-    /// </summary>
+    /// <summary>What <c>--configure-firewall</c> asks of the machine, as one seam (#9788): whether the shell is elevated, how a PowerShell command runs,
+    /// and how the control plane's endpoint toggles are read. The verb runs through <see cref="Machine"/>.
+    /// <c>Darling.Tests</c> passes a recording shell instead, so the verb is observable without an elevated Windows host, a live firewall or a store.</summary>
     internal sealed class FirewallShell
     {
         public required Func<bool> IsElevated { get; init; }
@@ -6287,24 +5810,15 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>
-    /// BEST-EFFORT read of the control plane's effective endpoint toggles for <c>--configure-firewall</c> (#2414).
+    /// <summary>BEST-EFFORT read of the control plane's effective endpoint toggles for <c>--configure-firewall</c> (#2414).
     /// Returns nulls plus a human reason on every failure and NEVER throws except on caller cancellation.
     ///
-    /// <para><b>Why best-effort and not required.</b> Every other consumer of these values runs inside the
-    /// service, where the store is a precondition. This verb is the opposite: install-darling.ps1 calls it while
-    /// elevated, before the service has ever started, on a box where <c>config.config_service</c> does not exist
-    /// yet — and it is correct there, because the store row is SEEDED from darling.json's ports, so at that moment
-    /// the file IS the control plane's future answer. Refusing would fail every fresh networked install to close a
-    /// window in which the file cannot be wrong.</para>
+    /// <para>Not required, because <c>install-darling.ps1</c> calls this elevated before the service has ever started, when <c>config.config_service</c> does not exist yet.
+    /// The store row is SEEDED from darling.json's ports, so the file IS the control plane's future answer, and refusing would fail every fresh networked install.</para>
     ///
-    /// <para><b>Why it must still say so.</b> The same fallback on a box whose port HAS been moved in the Viewer is
-    /// the whole of #2414: a rule for a port nothing serves, recreated on every run of the verb that is supposed to
-    /// fix it. So the reason travels back with the nulls and is printed, rather than being swallowed into a silent
-    /// default. Bounded to <see cref="ServiceCommandDeadlines.CliStoreReadSeconds"/> because "the store is down"
-    /// and "the store is slow" must not differ in how long an installer hangs — the same bound the command itself
-    /// now carries, so the budget and the deadline cannot disagree about one wait.</para>
-    /// </summary>
+    /// <para>The reason travels back with the nulls and is printed, because the same fallback on a box whose port was moved in the Viewer is #2414:
+    /// a rule for a port nothing serves, recreated on every run. The read is bounded to <see cref="ServiceCommandDeadlines.CliStoreReadSeconds"/>
+    /// so a down store and a slow store hang an installer equally long.</para></summary>
     [SupportedOSPlatform("windows")]
     private static async Task<((bool Enabled, int Port)? Mcp, (bool Enabled, int Port)? Web, string? Unavailable)>
         TryReadEndpointTogglesAsync(DarlingConfig config, CancellationToken cancellationToken)
@@ -6419,36 +5933,21 @@ public static partial class DarlingCliCommands
        the whole reason nothing has been lost on these stores is that exactly one thing decides it.
        ================================================================================================ */
 
-    /// <summary>
-    /// <c>--collapse-legacy-slices</c> (#1912): repair the Query Store rows collected before #1907, then
-    /// re-materialize the rollups they fed.
+    /// <summary><c>--collapse-legacy-slices</c> (#1912): repair the Query Store rows collected before #1907, then re-materialize the rollups they fed.
     ///
-    /// <para>Before #1907 the collector stored Query Store's FLUSHED and still-IN-MEMORY slice of one interval
-    /// as two rows. They are ADDITIVE, so the read-side dedup — which keeps one row per key — reports a
-    /// fraction of the interval's work, and the rollups materialized that fraction. #1907 made the choice
-    /// deterministic; this makes it correct, for the rows it can still reach.</para>
+    /// <para>Before #1907 the collector stored Query Store's FLUSHED and still-IN-MEMORY slice of one interval as two ADDITIVE rows.
+    /// The read-side dedup keeps one row per key, so it reported a fraction of the interval's work and the rollups materialized that fraction.</para>
     ///
-    /// <para><b>Bounded on purpose, and the bound is raw retention.</b> Only rows still in the raw tier can be
-    /// collapsed, so on a Darling store the repair reaches the last few days — which at upgrade time is the
-    /// operator's most-looked-at recent history, and is why running it PROMPTLY after upgrading is what makes
-    /// it worth anything. Everything older keeps its understated counts permanently: the daily tiers are kept
-    /// indefinitely and cannot be rebuilt from raw that no longer exists. That residue is disclosed in the
-    /// release notes rather than papered over, the same shape #1849 used for the inflated-rollup boundary.</para>
+    /// <para>Bounded by raw retention: only rows still in the raw tier can be collapsed, so run it promptly after upgrading.
+    /// Older rows keep their understated counts, because the daily tiers cannot be rebuilt from raw that no longer exists.</para>
     ///
-    /// <para><b>The refresh is CLAMPED to the rows actually collapsed, and that is a safety property rather
-    /// than an optimization.</b> A refresh whose range lies entirely within DROPPED raw chunks DESTROYS the
-    /// materialization there — with force and without, measured on PG 18.4 + TimescaleDB 2.28.1 and pinned by
-    /// <c>QueryStoreSliceRepairLiveTests</c>. Aiming at a nominal "pre-fix period" instead of at the collapsed
-    /// rows' own span would therefore blank the retained hourly tier and the indefinitely-kept daily below raw's
-    /// floor, which is precisely the history #1759/#1793 forbid destroying. Collapsed rows are inside raw's
-    /// extent by definition, so deriving the window from them cannot reach under it.</para>
+    /// <para>The refresh is CLAMPED to the rows actually collapsed, as a safety property: a refresh whose range lies entirely within DROPPED raw chunks DESTROYS the materialization there
+    /// (with force and without, measured on PG 18.4 + TimescaleDB 2.28.1 and pinned by <c>QueryStoreSliceRepairLiveTests</c>).
+    /// A nominal "pre-fix period" would blank the retained hourly tier and the kept daily below raw's floor (#1759, #1793). Collapsed rows are inside raw's extent by definition.</para>
     ///
-    /// <para><b>Safe to re-run.</b> The pre-fix signature — two or more rows sharing the whole dedup key AND
-    /// <c>collection_time</c> — cannot match a row collected since #1907, which emits at most one row per
-    /// interval per cycle. A second run finds nothing and says so.</para>
+    /// <para>Safe to re-run: the pre-fix signature (two or more rows sharing the whole dedup key AND <c>collection_time</c>) cannot match a row collected since #1907. A second run finds nothing and says so.</para>
     ///
-    /// <para>Returns 0 when the repair completed or had nothing to do, 1 on a load/mode/credential error.</para>
-    /// </summary>
+    /// <para>Returns 0 when the repair completed or had nothing to do, 1 on a load, mode or credential error.</para></summary>
     public static async Task<int> CollapseLegacySlicesAsync(
         string? configPath, bool dryRun, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -6713,12 +6212,11 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>The slice repair's line for a rollup the refresh floor left out entirely (#10692). The reason names what the view holds
-    /// below its floor: the corrected daily holds days copied from the legacy daily, and the interval daily and the day-grain daily hold days
-    /// their source's retention has dropped or is about to drop. A floor of <see cref="DateTime.MaxValue"/> is a source that holds no
-    /// row, which is said as that and not as a date. <paramref name="partialDayReason"/> is the skip's own reason when the range was only
-    /// the partial day (<see cref="PartialDayReason"/>, #10809), and replaces the floor's reason, which is not what
-    /// stopped the refresh. A floor on an hour (the corrected hourly's) prints with its hour.</summary>
+    /// <summary>The slice repair's line for a rollup the refresh floor left out entirely (#10692). The reason names what the view holds below its floor:
+    /// the corrected daily holds days copied from the legacy daily, and the interval daily and the day-grain daily hold days their source's retention has dropped or is about to drop.
+    /// A floor of <see cref="DateTime.MaxValue"/> is a source that holds no row, said as that and not as a date.
+    /// <paramref name="partialDayReason"/> is the skip's own reason when the range was only the partial day (<see cref="PartialDayReason"/>, #10809), and replaces the floor's reason.
+    /// A floor on an hour (the corrected hourly's) prints with its hour.</summary>
     internal static string RepairSkipLine(string view, DateTime from, DateTime to, DateTime floor, string? partialDayReason = null)
     {
         var span = $"{from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
@@ -6831,14 +6329,9 @@ public static partial class DarlingCliCommands
     private static DateTime Floor(DateTime value, TimeSpan bucket)
         => bucket <= TimeSpan.Zero ? value : new DateTime(value.Ticks - (value.Ticks % bucket.Ticks), value.Kind);
 
-    /// <summary>
-    /// The collapse loop's narrowing decision, pure so it pins without a live timeout: the smallest
-    /// failure count whose <see cref="QueryStoreBackfillState.AdaptiveSpan"/> width actually narrows a
-    /// slice that COVERED <paramref name="actualWidth"/> (a clamped final slice can be narrower than
-    /// several nominal halving steps, and re-running an identical window just re-hits the same wall), or
-    /// null when no step can — the slice already sits at/below the adaptive floor, where the caller's
-    /// one same-width fresh-connection retry is the only move left.
-    /// </summary>
+    /// <summary>The collapse loop's narrowing decision, pure so it pins without a live timeout: the smallest failure count whose <see cref="QueryStoreBackfillState.AdaptiveSpan"/> width
+    /// narrows a slice that COVERED <paramref name="actualWidth"/> (a clamped final slice can be narrower than several halving steps, and an identical window re-hits the same wall).
+    /// Null when no step can: the slice is at or below the adaptive floor, where the caller's one same-width fresh-connection retry is the only move left.</summary>
     internal static int? NextNarrowingFailureCount(TimeSpan fullWidth, int consecutiveFailures, TimeSpan actualWidth)
     {
         var next = consecutiveFailures + 1;
@@ -6879,11 +6372,8 @@ public static partial class DarlingCliCommands
         Skip,
     }
 
-    /// <summary>
-    /// Parses the verb's trailing arguments. PURE so the flag grammar pins: <c>--dry-run</c>,
-    /// <c>--vacuum-full</c>, <c>--no-vacuum-full</c> in any order, at most one bare argument (the config
-    /// path). Unknown flags are NOT config paths — refusing beats silently treating a typo as a file.
-    /// </summary>
+    /// <summary>Parses the verb's trailing arguments. PURE so the flag grammar pins: <c>--dry-run</c>, <c>--vacuum-full</c>, <c>--no-vacuum-full</c> in any order, at most one bare argument (the config path).
+    /// Unknown flags are NOT config paths: refusing beats silently treating a typo as a file.</summary>
     public static (string? ConfigPath, bool DryRun, RecompressVacuumMode Mode, long? FreeBytes, string? Error) ParseRecompressArgs(
         ReadOnlySpan<string> rest)
     {
@@ -6934,11 +6424,8 @@ public static partial class DarlingCliCommands
         return (configPath, dryRun, mode, freeBytes, null);
     }
 
-    /// <summary>
-    /// Parses <c>--backfill-rollups</c>'s trailing arguments: <c>--dry-run</c>, <c>--free-space &lt;size&gt;</c> and at
-    /// most one bare argument (the config path), in any order. Unknown <c>--</c> options are refused: before
-    /// <c>--free-space</c> existed a typo here was read as the config path, and now it would swallow the size too.
-    /// </summary>
+    /// <summary>Parses <c>--backfill-rollups</c>'s trailing arguments: <c>--dry-run</c>, <c>--free-space &lt;size&gt;</c> and at most one bare argument (the config path), in any order.
+    /// Unknown <c>--</c> options are refused: a typo would be read as the config path, or swallow the size.</summary>
     public static (string? ConfigPath, bool DryRun, long? FreeBytes, string? Error) ParseBackfillArgs(
         ReadOnlySpan<string> rest)
     {
@@ -7003,12 +6490,8 @@ public static partial class DarlingCliCommands
         return null;
     }
 
-    /// <summary>
-    /// Parses a <c>--free-space</c> size: a whole number of bytes, or a number followed by K, M, G or T, optionally
-    /// followed by B or iB, in any case. All units are 1024-based, the way <c>df -h</c> prints them, so the
-    /// <c>41G</c> that <c>df -h</c> shows is accepted as written. Zero and negative sizes are refused: a store with
-    /// no free space is a refusal the verb reaches by comparing, not a value to type in.
-    /// </summary>
+    /// <summary>Parses a <c>--free-space</c> size: a whole number of bytes, or a number followed by K, M, G or T, optionally followed by B or iB, in any case.
+    /// All units are 1024-based, as <c>df -h</c> prints them, so its <c>41G</c> is accepted as written. Zero and negative sizes are refused: the verb reaches a no-free-space refusal by comparing.</summary>
     public static (long? Bytes, string? Error) ParseFreeSpaceSize(string? text)
     {
         var unreadable = $"--free-space could not read '{text}' as a size. Use a number of bytes, or a number with K, M, G or T, for example 41G or 512M.";
@@ -7047,13 +6530,8 @@ public static partial class DarlingCliCommands
         @"^\s*(?<number>-?\d+(?:\.\d+)?)\s*(?:(?<unit>[KMGTkmgt])(?:[iI]?[bB])?|[bB])?\s*$",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
-    /// <summary>
-    /// #2171: whether the store's plan_xml_compression setting is 'none' — the mode where the live
-    /// writer stores plans as plain text and recompression would fight it forever. Reads defensively:
-    /// the column arrives at V62, and the verb must keep working against the older stores it exists
-    /// to convert, so a missing column (42703) is "no mode to conflict with". Public-for-tests via
-    /// the live suite; the verb is its only production caller.
-    /// </summary>
+    /// <summary>#2171: whether the store's plan_xml_compression setting is 'none', the mode where the live writer stores plans as plain text and recompression would fight it forever.
+    /// Reads defensively: the column arrives at V62 and the verb must keep working against older stores it exists to convert, so a missing column (42703) means no mode to conflict with.</summary>
     internal static async Task<bool> StoreIsSetToPlainTextPlansAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -7075,30 +6553,20 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// <c>--recompress-plan-dim</c> (#2076): convert the plan dimension's pre-V54 text rows to the gzip form
-    /// V54's write path produces (#2069), in bounded batches, while the service keeps running.
+    /// <summary><c>--recompress-plan-dim</c> (#2076): convert the plan dimension's pre-V54 text rows to the gzip form V54's write path produces (#2069),
+    /// in bounded batches, while the service keeps running.
     ///
-    /// <para><b>Why a verb.</b> V54 left old rows to convert by GC attrition, but the dimension GC retires a
-    /// row only when its digest stops being re-seen — a STABLE plan's text row never ages out, so the tail
-    /// never converts on its own. Rewriting the store's largest table runs when a person decides it should
-    /// (the <c>--collapse-legacy-slices</c> rationale), with <c>--dry-run</c> measuring the real ratio on
-    /// this store's own content first.</para>
+    /// <para>A verb because the dimension GC retires a row only when its digest stops being re-seen, so a STABLE plan's text row never converts by attrition.
+    /// It rewrites the store's largest table when a person decides to, and <c>--dry-run</c> measures the real ratio first.</para>
     ///
-    /// <para><b>No outage.</b> Each 1,000-row batch is one transaction against rows the collectors only ever
-    /// touch via <c>ON CONFLICT ... SET last_seen</c>; the service stays up, collection keeps running, and an
-    /// interrupted run resumes from wherever it stopped (the fetch predicate IS the resume point). Every
-    /// row's gzip bytes are round-trip verified before its text is nulled — a row that fails keeps its text
-    /// and is counted, never converted blind.</para>
+    /// <para>No outage: each batch is one transaction against rows the collectors only touch via <c>ON CONFLICT ... SET last_seen</c>,
+    /// and an interrupted run resumes where it stopped (the fetch predicate IS the resume point).
+    /// Every row's gzip bytes are round-trip verified before its text is nulled. A row that fails keeps its text and is counted.</para>
     ///
-    /// <para><b>Disclosed limit.</b> Converts live content; does not shrink the file — PostgreSQL returns old
-    /// row versions as reusable space INSIDE the relation, so the observable outcome is the dimension's
-    /// growth flatlining. Handing space back to the volume is a separate one-time VACUUM FULL/repack.</para>
+    /// <para>It converts live content but does not shrink the file, because PostgreSQL returns old row versions as free space inside the relation.
+    /// Handing space back to the volume needs VACUUM FULL or repack.</para>
     ///
-    /// <para>Returns 0 when the conversion completed (or had nothing to do), 1 on a load/mode/credential
-    /// error or when any row failed round-trip verification (those rows keep their text; re-run after
-    /// investigating).</para>
-    /// </summary>
+    /// <para>Returns 0 when done or nothing to do, 1 on a load, mode or credential error or when any row failed verification.</para></summary>
     public static async Task<int> RecompressPlanDimAsync(
         string? configPath, bool dryRun, RecompressVacuumMode vacuumMode, TextWriter output, TextWriter error,
         CancellationToken cancellationToken, long? freeSpaceBytes = null)
@@ -7383,13 +6851,10 @@ public static partial class DarlingCliCommands
     /// comma-decimal machine as in the docs (#6791).</summary>
     private static string Inv(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>
-    /// The dry run's version of the closing VACUUM FULL's free-disk check (#6791): resolves the free space exactly
-    /// as the real compaction does (the operator's <c>--free-space</c>, else measured), then runs the shared
-    /// <see cref="WritePlanDimVacuumPreflight"/>. <paramref name="projectedEstimate"/> is the post-conversion size
-    /// when rows are still pending; null means nothing is pending and the real run's own estimate applies.
-    /// Returns 0 when the compaction would fit, 1 when the real run would refuse it.
-    /// </summary>
+    /// <summary>The dry run's version of the closing VACUUM FULL's free-disk check (#6791): resolves the free space as the real compaction does
+    /// (<c>--free-space</c>, else measured), then runs <see cref="WritePlanDimVacuumPreflight"/>.
+    /// <paramref name="projectedEstimate"/> is the post-conversion size when rows are still pending, null when nothing is pending and the real run's own estimate applies.
+    /// Returns 0 when the compaction would fit, 1 when the real run would refuse it.</summary>
     private static async Task<int> PreviewCompactionAsync(
         NpgsqlConnection connection, long? freeSpaceBytes, long? projectedEstimate, bool conversionWouldRun,
         TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -7415,14 +6880,10 @@ public static partial class DarlingCliCommands
             : 1;
     }
 
-    /// <summary>
-    /// The free-disk check in front of the closing VACUUM FULL, shared by the real run and the dry run so they
-    /// cannot disagree (#6791). PURE over its inputs: the estimate, the resolved free space (a number, or the
-    /// refusal text from <c>ResolveStoreFreeSpaceAsync</c>) and whether that number came from <c>--free-space</c>.
-    /// Writes the provenance line when it did, and the estimate / required / free table on a shortfall (a dry run
-    /// also writes it when the compaction fits, since showing the comparison is its job). Returns true when the
-    /// compaction fits. The real run's wording is unchanged; a dry run says what the real run WOULD do.
-    /// </summary>
+    /// <summary>The free-disk check in front of the closing VACUUM FULL, shared by the real run and the dry run so they cannot disagree (#6791).
+    /// PURE over the estimate, the resolved free space (a number, or the refusal text from <c>ResolveStoreFreeSpaceAsync</c>) and whether it came from <c>--free-space</c>.
+    /// Writes the provenance line when it did, and the estimate, required and free table on a shortfall (a dry run also writes it when the compaction fits).
+    /// Returns true when the compaction fits.</summary>
     internal static bool WritePlanDimVacuumPreflight(
         long estimated, long freeBytes, string? freeError, bool freeFromOption, bool dryRun, bool conversionWouldRun,
         TextWriter output, TextWriter error)
@@ -7498,14 +6959,9 @@ public static partial class DarlingCliCommands
     private static string GbText(long bytes) =>
         (bytes / (1024.0 * 1024 * 1024)).ToString("N1", CultureInfo.InvariantCulture);
 
-    /// <summary>
-    /// The closing VACUUM FULL (#2076): rewrites the dimension to its live content so the conversion's
-    /// saving reaches the VOLUME, not just the relation's internal free-space map. Preflighted against free
-    /// disk on the store's own volume (the rewrite needs room for the compacted copy while the original
-    /// still exists); an unmeasurable volume is a REFUSAL, not a shrug — "probably fits" is not a plan for
-    /// a rewrite of the store's largest table. Returns 0 on success, 1 on a preflight refusal or a failed
-    /// vacuum (the conversion itself is already committed either way).
-    /// </summary>
+    /// <summary>The closing VACUUM FULL (#2076): rewrites the dimension to its live content so the saving reaches the VOLUME.
+    /// Preflighted against free disk on the store's own volume (the rewrite needs room for the compacted copy). An unmeasurable volume is a REFUSAL.
+    /// Returns 0 on success, 1 on a preflight refusal or a failed vacuum (the conversion is committed either way).</summary>
     private static async Task<int> CompactPlanDimAsync(
         NpgsqlConnection connection, long? freeSpaceBytes, TextWriter output, TextWriter error,
         CancellationToken cancellationToken)
@@ -7554,11 +7010,8 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>
-    /// The non-secret fields <c>--add-server</c> takes as flags (#6476) so one server needs no JSON file. There is deliberately NO password
-    /// flag: an argument is visible in the process list and in shell history, which is why the JSON path reads stdin. A login that has a
-    /// password is asked for it, hidden.
-    /// </summary>
+    /// <summary>The non-secret fields <c>--add-server</c> takes as flags (#6476) so one server needs no JSON file.
+    /// There is NO password flag: an argument shows in the process list and shell history. A login that has a password is asked for it, hidden.</summary>
     public sealed record AddServerFlags(
         string? Host = null, string? DisplayName = null, string? Auth = null, string? Username = null,
         string? Engine = null, string? Database = null, int? Port = null, bool? TrustServerCertificate = null,
@@ -7575,15 +7028,10 @@ public static partial class DarlingCliCommands
     internal static string AddServerAuthWord(string value) =>
         value.Trim().Equals("integrated", StringComparison.OrdinalIgnoreCase) ? "windows" : value;
 
-    /// <summary>
-    /// Parses the arguments after <c>--add-server</c> (#6476): at most one bare argument, the config path (as before), or
-    /// <c>--config &lt;path&gt;</c>, and the flags <c>--host</c>, <c>--name</c>, <c>--auth</c>, <c>--username</c> (or <c>--login</c>),
-    /// <c>--engine</c>, <c>--database</c>, <c>--port</c> (a whole number from 1 to 65535, #9750) and <c>--encrypt-mode</c> (optional, mandatory or
-    /// strict, #9893), each as <c>--flag value</c> or <c>--flag=value</c>, and the switches <c>--trust-server-certificate</c>,
-    /// <c>--read-only-intent</c> and <c>--multi-subnet-failover</c> (#9893), each alone for true or with true or false as Lite's add reads them.
-    /// A password flag is refused with the reason.
-    /// Anything else starting with '-' is refused rather than taken as a path. Pure so the grammar pins.
-    /// </summary>
+    /// <summary>Parses the arguments after <c>--add-server</c> (#6476): at most one bare config path or <c>--config &lt;path&gt;</c>,
+    /// the server flags as <c>--flag value</c> or <c>--flag=value</c> (#9750, #9893), and the switches <c>--trust-server-certificate</c>,
+    /// <c>--read-only-intent</c> and <c>--multi-subnet-failover</c>, each alone for true or with true or false as Lite's add reads them.
+    /// A password flag is refused with the reason, and any other '-' argument is refused rather than taken as a path. Pure.</summary>
     public static bool TryParseAddServerArgs(string[] rest, out string? configPath, out AddServerFlags flags, out string? errorMessage)
     {
         configPath = null;
@@ -7734,11 +7182,8 @@ public static partial class DarlingCliCommands
         : string.Equals(text?.Trim(), "false", StringComparison.OrdinalIgnoreCase) ? false
         : null;
 
-    /// <summary>
-    /// Builds the one-entry JSON array the add core reads from the flags (#6476), asking <paramref name="readPassword"/> for the password
-    /// of a login that has one (SQL authentication and service principal). Returns the JSON, or a ready-to-print problem. The password goes
-    /// into the returned text and nowhere else.
-    /// </summary>
+    /// <summary>Builds the one-entry JSON array the add core reads from the flags (#6476), asking <paramref name="readPassword"/> for the password of a login that has one.
+    /// Returns the JSON or a printable problem. The password goes into the returned text and nowhere else.</summary>
     internal static (string? Json, string? Problem) BuildAddServerJson(AddServerFlags flags, Func<string, string?> readPassword)
     {
         var entry = new System.Text.Json.Nodes.JsonObject { ["host"] = flags.Host!.Trim() };
@@ -7827,11 +7272,8 @@ public static partial class DarlingCliCommands
         return (new System.Text.Json.Nodes.JsonArray(entry).ToJsonString(), null);
     }
 
-    /// <summary>
-    /// Reads a password at a keyboard without echoing it (#6476): it reads keys with the echo off and ends on Enter. The prompt goes to
-    /// <paramref name="output"/>, never the typed text. A pipe or a file is never read here: <see cref="ReadLoginPassword"/> reads one
-    /// with its strict byte reader and calls this only when stdin is a terminal (#9753).
-    /// </summary>
+    /// <summary>Reads a password at a keyboard without echo (#6476). The prompt goes to <paramref name="output"/>, never the typed text.
+    /// A pipe or file is never read here: <see cref="ReadLoginPassword"/> reads one with its strict byte reader and calls this only when stdin is a terminal (#9753).</summary>
     internal static string? ReadPasswordFromConsole(string prompt, TextWriter output)
     {
         output.Write(prompt);
@@ -7865,11 +7307,8 @@ public static partial class DarlingCliCommands
         return typed.ToString();
     }
 
-    /// <summary>
-    /// What <c>--add-server</c> prints when stdin carries nothing — to STDOUT, per the [#2097] lesson that a
-    /// prompt or error on STDERR is invisible in the ISE and some integrated terminals, so a verb that writes
-    /// only there reads as hung.
-    /// </summary>
+    /// <summary>What <c>--add-server</c> prints when stdin carries nothing. It goes to STDOUT because a prompt or error on STDERR is invisible in the ISE
+    /// and some integrated terminals (#2097), so a verb writing only there reads as hung.</summary>
     public static string AddServerUsageText() => AddServerUsageText(OperatingSystem.IsWindows(), OperatorVerbForm.EntryPointHere());
 
     /// <summary>The same text for a host and an entry point the caller names (#9751). Windows shows the PowerShell and cmd.exe pipes, and any other host shows one shell pipe that names its own entry point.</summary>
@@ -7901,16 +7340,11 @@ public static partial class DarlingCliCommands
         "     \"auth\":\"SQL\",\"username\":\"darling_monitor\",\"password\":\"...\"}" + Environment.NewLine +
         "  ]";
 
-    /// <summary>
-    /// Renders the <c>add_servers</c> result JSON as operator lines plus an exit code. PURE, so the formatting and
-    /// the exit-code policy pin without a store — the same split <see cref="FormatProbeLine"/> uses.
+    /// <summary>Renders the <c>add_servers</c> result JSON as operator lines plus an exit code. PURE, like <see cref="FormatProbeLine"/>.
     ///
-    /// <para>Exit 0 requires that something landed and that nothing failed and nothing collided. A batch of pure
-    /// duplicates exits 0: re-running the same file is idempotent, not an error. A collided server (#4789) was not
-    /// added and cannot be by retrying, so it exits 1 exactly as a failed one does, even beside servers that
-    /// landed. Nothing at all landed (an empty array, or every entry rejected) exits 1, because a verb that changed
-    /// nothing must not report success to a deployment script.</para>
-    /// </summary>
+    /// <para>Exit 0 needs that something landed and nothing failed or collided. A batch of pure duplicates exits 0 (re-running a file is idempotent).
+    /// A collided server (#4789) cannot be added by retrying, so it exits 1 like a failed one, even beside servers that landed.
+    /// Nothing landing exits 1, because a verb that changed nothing must not report success to a deployment script.</para></summary>
     internal static (IReadOnlyList<string> Lines, int ExitCode) FormatAddServerOutcome(string resultJson)
     {
         var lines = new List<string>();
@@ -8011,14 +7445,9 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// <see cref="BuildAddServerJson"/> with the password read the way <c>--set-login-password</c> reads it (#9753): at a terminal
-    /// (<paramref name="inputRedirected"/> false) the hidden prompt, from a pipe or a file the strict byte reader
-    /// <see cref="ReadLoginPassword"/>, so a byte order mark, a NUL byte, a lone carriage return, a second non-empty line, a
-    /// password over the cap and bytes that are not UTF-8 are each refused with that reader's sentence, and the characters
-    /// saved are the UTF-8 characters sent. A refusal is the problem, with no JSON. <paramref name="readPassword"/>, when given,
-    /// stands in for the reader.
-    /// </summary>
+    /// <summary><see cref="BuildAddServerJson"/> with the password read as <c>--set-login-password</c> reads it (#9753): the hidden prompt at a terminal
+    /// (<paramref name="inputRedirected"/> false), else the strict byte reader <see cref="ReadLoginPassword"/>, which refuses each bad input with its own sentence
+    /// and saves the UTF-8 characters sent. A refusal is the problem, with no JSON. <paramref name="readPassword"/> replaces the reader when given.</summary>
     internal static (string? Json, string? Problem) BuildAddServerJsonFromStdin(
         AddServerFlags flags, Stream stdin, TextWriter output, bool inputRedirected, Func<string, string?>? readPassword = null)
     {
@@ -8028,17 +7457,12 @@ public static partial class DarlingCliCommands
         return refusal is null ? (json, problem) : (null, refusal);
     }
 
-    /// <summary>
-    /// <c>--add-server</c> (#2256): registers monitored server(s) in the store from a JSON array on stdin, through
-    /// the SAME core the MCP <c>add_servers</c> tool uses (<see cref="DarlingMcpServerAdminTools.AddServersFromHostCommandLineAsync"/>) — so validation, dedupe,
-    /// the in-process connection probe, password encryption and the identity computation are shared rather than
-    /// reimplemented. <c>server_id</c> in particular is a hash of the storage name, which is exactly the part an
-    /// operator cannot safely produce by hand.
+    /// <summary><c>--add-server</c> (#2256): registers monitored server(s) in the store from a JSON array on stdin, through the SAME core as the MCP <c>add_servers</c> tool
+    /// (<see cref="DarlingMcpServerAdminTools.AddServersFromHostCommandLineAsync"/>), so validation, dedupe, the connection probe, password encryption and identity are shared.
+    /// <c>server_id</c> is a hash of the storage name, which an operator cannot safely produce by hand.
     ///
-    /// <para>Why this exists: the store is authoritative after the first seed, so darling.json edits are ignored,
-    /// and the web surface deliberately excludes the write tools. A headless host — the field report ran Windows
-    /// Server 2012, which cannot run the Viewer at all — had no supported path.</para>
-    /// </summary>
+    /// <para>The store is authoritative after the first seed, so darling.json edits are ignored, and the web surface excludes the write tools.
+    /// A headless host had no supported path.</para></summary>
     public static async Task<int> AddServerAsync(
         string? configPath, TextReader input, TextWriter output, TextWriter error, CancellationToken cancellationToken,
         AddServerFlags? flags = null, Func<string, string?>? readPassword = null,
@@ -8234,12 +7658,9 @@ public static partial class DarlingCliCommands
 
     /* ───────────────────── --add / --rotate / --remove / --list -alert-source (#5654) ───────────────────── */
 
-    /// <summary>
-    /// Parses the alert source verbs' arguments STRICTLY (the posture <see cref="TryParseCollectorToggleArgs"/> takes): one
-    /// bare argument, the source name, for the three verbs that need one, none for <c>--list-alert-sources</c>; <c>--config
-    /// &lt;path&gt;</c> takes a value; anything else starting with '-' is refused rather than taken as a name. Pure so the
-    /// grammar pins. Returns false with a ready-to-print <paramref name="errorMessage"/>.
-    /// </summary>
+    /// <summary>Parses the alert source verbs' arguments STRICTLY (as <see cref="TryParseCollectorToggleArgs"/> does): one bare argument, the source name, for the three verbs that need one,
+    /// none for <c>--list-alert-sources</c>. <c>--config &lt;path&gt;</c> takes a value, and any other '-' argument is refused rather than taken as a name.
+    /// Pure. Returns false with a printable <paramref name="errorMessage"/>.</summary>
     /// <param name="verb">The verb as typed (for the messages).</param>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     /// <param name="takesName">Whether the verb takes a source name.</param>
@@ -8317,12 +7738,9 @@ public static partial class DarlingCliCommands
     public static Task<int> ListAlertSourcesAsync(string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken) =>
         RunAlertSourceVerbAsync("--list-alert-sources", rest, takesName: false, output, error, cancellationToken);
 
-    /// <summary>
-    /// The one body behind the four alert source verbs: parse, open the store as its owner (the connection
-    /// <see cref="ToggleCollectorAsync"/> opens, so a refusal reads the same), run the verb on one connection and print the outcome.
-    /// Exit codes are <see cref="CollectorToggleExitCode"/>'s: 1 for a usage, configuration or name problem, 2 when the store
-    /// cannot be reached or refuses the change.
-    /// </summary>
+    /// <summary>The one body behind the four alert source verbs: parse, open the store as its owner (the connection <see cref="ToggleCollectorAsync"/> opens, so a refusal reads the same),
+    /// run the verb on one connection and print the outcome. Exit codes are <see cref="CollectorToggleExitCode"/>'s: 1 for a usage, configuration or name problem,
+    /// 2 when the store cannot be reached or refuses the change.</summary>
     private static async Task<int> RunAlertSourceVerbAsync(
         string verb, string[] rest, bool takesName, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -8383,11 +7801,9 @@ public static partial class DarlingCliCommands
     /// the group admits, and why the live pg_hba line could not be dropped (null when it was or there was none).</summary>
     internal sealed record AlertSourceChange(ExternalAlertSourceAdmin.Result Result, IReadOnlyList<string>? GroupExtras, string? LineDropFailure);
 
-    /// <summary>
-    /// The change itself behind <c>--add-alert-source</c>, <c>--rotate-alert-source</c> and <c>--remove-alert-source</c> (#5654), apart from the
-    /// printing, so the MCP tools of the same names (#9641) run exactly the steps the command line does and print through
-    /// <see cref="PrintAlertSourceResult"/>. The verb is one of the three that change a source.
-    /// </summary>
+    /// <summary>The change behind <c>--add-alert-source</c>, <c>--rotate-alert-source</c> and <c>--remove-alert-source</c> (#5654), apart from the printing,
+    /// so the MCP tools of the same names (#9641) run the same steps and print through <see cref="PrintAlertSourceResult"/>.
+    /// The verb is one of the three that change a source.</summary>
     internal static async Task<AlertSourceChange> ChangeAlertSourceAsync(
         string verb, NpgsqlConnection connection, string sourceName, CancellationToken cancellationToken, PostgresConfig? postgres = null,
         Func<NpgsqlConnection, CancellationToken, Task<IReadOnlyList<string>>>? readGroupExtras = null)
@@ -8567,13 +7983,10 @@ public static partial class DarlingCliCommands
     /// <summary>A source's connection string for another machine, the certificate file it names, and whether the store's network roles list <c>sources</c> now.</summary>
     internal sealed record RemoteAlertSourceString(string ConnectionString, string CertificatePath, bool SourcesListed);
 
-    /// <summary>
-    /// The connection string for a source on another machine (#5654), built exactly as the remote viewer's is
-    /// (<see cref="BuildViewerConnectionString"/>: the host <see cref="ResolveViewerHost"/> picks, SSL Mode=VerifyFull and the store's
-    /// own certificate as the root), with the source's login and password. For a managed store, whether or not
-    /// <c>postgres.network.role</c> lists <c>sources</c> yet (<see cref="RemoteAlertSourceString.SourcesListed"/>); null for a store
-    /// Darling does not manage, which gets <see cref="ExternalAlertSourceAdmin.BuildRemoteSourceConnectionString"/>. Pure: nothing is written or kept.
-    /// </summary>
+    /// <summary>The connection string for a source on another machine (#5654), built as the remote viewer's is
+    /// (<see cref="BuildViewerConnectionString"/>: the host <see cref="ResolveViewerHost"/> picks, SSL Mode=VerifyFull, the store's own certificate as root) with the source's login and password.
+    /// Built for a managed store whether or not <c>postgres.network.role</c> lists <c>sources</c> yet (<see cref="RemoteAlertSourceString.SourcesListed"/>).
+    /// Null for a store Darling does not manage, which gets <see cref="ExternalAlertSourceAdmin.BuildRemoteSourceConnectionString"/>. Pure: nothing is written.</summary>
     internal static RemoteAlertSourceString? BuildRemoteAlertSourceConnectionString(PostgresConfig? postgres, string roleName, string password)
     {
         if (postgres is null || !postgres.Managed)
@@ -8590,19 +8003,15 @@ public static partial class DarlingCliCommands
             sourcesListed);
     }
 
-    /// <summary>
-    /// The add and rotate text's note on a source that runs on another machine (#5654): whether the store admits alert source
-    /// logins from the network now, and if not, the one change that does. On the managed store that is the <c>sources</c> token
-    /// in <c>postgres.network.role</c>, which writes <c>hostssl darling +darling_alert_sources &lt;allowFrom&gt; scram-sha-256</c>
-    /// into the managed pg_hba block; the suggested value keeps every role the field admits today. A bring-your-own store's own
-    /// pg_hba.conf decides, so the note names the line to add there. Pure.
+    /// <summary>The add and rotate text's note on a source on another machine (#5654): whether the store admits alert source logins from the network, and if not the one change that does.
+    /// On the managed store that is the <c>sources</c> token in <c>postgres.network.role</c>, which writes <c>hostssl darling +darling_alert_sources &lt;allowFrom&gt; scram-sha-256</c>
+    /// into the managed pg_hba block, and the suggested value keeps every role admitted today.
+    /// A bring-your-own store's own pg_hba.conf decides, so the note names the line to add. Pure.
     /// <para><paramref name="groupExtras"/> are the roles besides the source logins that are members of the group at any depth
-    /// (<see cref="DarlingManagedRoles.ReadAlertSourceGroupExtrasAsync"/>), which a <c>+</c> line admits too. Each is named:
-    /// on the managed store the verb has just taken the alert source line out of pg_hba.conf and reloaded the server
-    /// (<see cref="DarlingManagedPostgres.DropAlertSourcePgHbaLineAsync"/>), or, when <paramref name="lineDropFailure"/> says
-    /// it could not, the note says the line written at the last start stays live until the service restarts. A
-    /// bring-your-own store gets a <c>reject</c> line for each, to go above the group line.</para>
-    /// </summary>
+    /// (<see cref="DarlingManagedRoles.ReadAlertSourceGroupExtrasAsync"/>), which a <c>+</c> line admits too. Each is named.
+    /// On the managed store the verb has just removed the alert source line from pg_hba.conf and reloaded (<see cref="DarlingManagedPostgres.DropAlertSourcePgHbaLineAsync"/>),
+    /// or, when <paramref name="lineDropFailure"/> says it could not, the note says the line written at the last start stays live until the service restarts.
+    /// A bring-your-own store gets a <c>reject</c> line for each, to go above the group line.</para></summary>
     internal static IReadOnlyList<string> BuildAlertSourceNetworkNote(PostgresConfig? postgres, IReadOnlyList<string>? groupExtras = null, string? lineDropFailure = null)
     {
         var lines = BuildAlertSourceNetworkNoteCore(postgres);
@@ -8724,13 +8133,9 @@ public static partial class DarlingCliCommands
 
     /* ───────────────────── --enable-collector / --disable-collector (#3752) ───────────────────── */
 
-    /// <summary>
-    /// What the collector toggle verbs print when their arguments do not parse or name no known collector — to
-    /// STDOUT, per the [#2097] lesson <see cref="AddServerUsageText"/> follows: a verb that explains itself only
-    /// on STDERR reads as hung in the ISE and some integrated terminals. The one-line refusal itself still goes
-    /// to STDERR, where a script's error stream expects it. Ends with the collector list, because the commonest
-    /// way to arrive here is a misspelled name and the fix is to see the real ones.
-    /// </summary>
+    /// <summary>What the collector toggle verbs print when their arguments do not parse or name no known collector.
+    /// It goes to STDOUT (#2097, as <see cref="AddServerUsageText"/>), while the one-line refusal goes to STDERR for scripts.
+    /// It ends with the collector list, because the commonest cause is a misspelled name.</summary>
     public static string CollectorToggleUsageText() =>
         "Usage:" + Environment.NewLine +
         "  " + OperatorVerbForm.EntryPointHere() + " --enable-collector <collector> [--server <server>] [--config <path to darling.json>]" + Environment.NewLine +
@@ -8744,11 +8149,8 @@ public static partial class DarlingCliCommands
         "Known collectors (\"ships OFF\" = opt-in, like long_query_completions, whose enabling creates its Extended Events session on the monitored servers (on Azure SQL Database, in each monitored database) and whose disabling drops it):" + Environment.NewLine +
         KnownCollectorsText();
 
-    /// <summary>
-    /// The collector names the verbs accept — <see cref="CollectorScheduleDefaults.All"/>'s keys, sorted, two
-    /// spaces in, wrapped so a 60-name list is a paragraph rather than a screen. The opt-in ones are tagged,
-    /// because they are the reason the verb exists. Pure, so the listing pins.
-    /// </summary>
+    /// <summary>The collector names the verbs accept: <see cref="CollectorScheduleDefaults.All"/>'s keys, sorted and wrapped into a paragraph.
+    /// The opt-in ones are tagged, since they are the reason the verb exists. Pure.</summary>
     internal static string KnownCollectorsText() => KnownCollectorsText(null);
 
     /// <summary>
@@ -8784,14 +8186,10 @@ public static partial class DarlingCliCommands
         return string.Join(Environment.NewLine, lines);
     }
 
-    /// <summary>
-    /// The dictionary's OWN spelling of a collector name the operator typed, or null when no collector matches.
-    /// <see cref="CollectorScheduleDefaults.All"/> looks names up case-insensitively and so does the runner's
-    /// <c>StoreConfigProvider.ResolveSchedule</c> — but the store's two partial unique indexes on
-    /// <c>config_collector_schedules</c> compare <c>collector_name</c> exactly, so <c>Wait_Stats</c> and
-    /// <c>wait_stats</c> would be TWO fleet rows and the resolver's first-match would pick one by row order.
-    /// Writing the canonical key makes the CLI's row the same row the Viewer writes. Pure.
-    /// </summary>
+    /// <summary>The dictionary's OWN spelling of a collector name the operator typed, or null when none matches.
+    /// <see cref="CollectorScheduleDefaults.All"/> and <c>StoreConfigProvider.ResolveSchedule</c> look names up case-insensitively,
+    /// but the store's two partial unique indexes on <c>config_collector_schedules</c> compare <c>collector_name</c> exactly, so <c>Wait_Stats</c> and <c>wait_stats</c> would be TWO fleet rows.
+    /// Writing the canonical key makes the CLI's row the Viewer's row. Pure.</summary>
     internal static string? CanonicalCollectorName(string? typed)
     {
         if (string.IsNullOrWhiteSpace(typed))
@@ -8811,15 +8209,9 @@ public static partial class DarlingCliCommands
         return null;
     }
 
-    /// <summary>
-    /// Parses the toggle verbs' trailing arguments STRICTLY — the #1581 posture
-    /// <see cref="TryParseExportViewerConfigArgs"/> takes: never guess. Exactly one bare argument (the collector
-    /// name); <c>--server &lt;name&gt;</c> and <c>--config &lt;path&gt;</c> each take a value; anything else
-    /// starting with '-' is refused rather than taken as a name, because a typo'd flag that became a collector
-    /// name would be refused one step later with a LESS useful message, and a bare <c>--server</c> with no value
-    /// would otherwise swallow the next flag as a server name. Pure so the grammar pins. Returns false with a
-    /// ready-to-print <paramref name="errorMessage"/>.
-    /// </summary>
+    /// <summary>Parses the toggle verbs' trailing arguments STRICTLY (#1581), never guessing: exactly one bare argument (the collector name), and <c>--server &lt;name&gt;</c>
+    /// and <c>--config &lt;path&gt;</c> each taking a value. Any other '-' argument is refused, because a typo'd flag taken as a collector name would be refused later with a LESS useful message,
+    /// and a bare <c>--server</c> would swallow the next flag as a server name. Pure. Returns false with a printable <paramref name="errorMessage"/>.</summary>
     /// <param name="verb">The verb as typed (for the messages).</param>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static bool TryParseCollectorToggleArgs(
@@ -8881,12 +8273,9 @@ public static partial class DarlingCliCommands
         return true;
     }
 
-    /// <summary>
-    /// The store command the verb stands in for: the <c>enable_collector</c> / <c>disable_collector</c> row the
-    /// command plane (<c>config.config_command</c>, #1262 Stage 2) carries for the same request, minus the queue.
-    /// <c>CommandId</c> 0 because no row exists; <c>RequestedBy</c> names the surface. Internal so a pin can hold
-    /// the verb's command to the shape the executor's own tests feed <see cref="DarlingCommandExecutor.ResolvePlan"/>.
-    /// </summary>
+    /// <summary>The store command the verb stands in for: the <c>enable_collector</c> / <c>disable_collector</c> row the command plane (<c>config.config_command</c>, #1262) carries for the same request, minus the queue.
+    /// <c>CommandId</c> is 0 because no row exists, and <c>RequestedBy</c> names the surface.
+    /// Internal so a pin can hold it to the shape <see cref="DarlingCommandExecutor.ResolvePlan"/>'s own tests feed.</summary>
     internal static ClaimedCommand BuildCollectorToggleCommand(bool enable, string collectorName, int? serverId) =>
         new(
             CommandId: 0,
@@ -8895,23 +8284,15 @@ public static partial class DarlingCliCommands
             ArgsJson: JsonSerializer.Serialize(new { collector_name = collectorName }),
             RequestedBy: "cli");
 
-    /// <summary>
-    /// The plan the verb executes — <see cref="DarlingCommandExecutor.ResolvePlan"/> over
-    /// <see cref="BuildCollectorToggleCommand"/>, nothing else. This is the whole of the ONE-WRITE-PATH claim:
-    /// the SQL, its parameters, the success status and the "unknown collector" refusal are the executor's, and a
-    /// test holds this equal to the executor's plan for the same inputs. Pure.
-    /// </summary>
+    /// <summary>The plan the verb executes: <see cref="DarlingCommandExecutor.ResolvePlan"/> over <see cref="BuildCollectorToggleCommand"/>, nothing else.
+    /// The SQL, its parameters, the success status and the "unknown collector" refusal are the executor's, and a test holds this equal to the executor's plan. Pure.</summary>
     internal static CommandPlan PlanCollectorToggle(bool enable, string collectorName, int? serverId) =>
         DarlingCommandExecutor.ResolvePlan(BuildCollectorToggleCommand(enable, collectorName, serverId));
 
-    /// <summary>
-    /// The read-back after the write: every override row for the collector, both scopes, each per-server row
-    /// labelled from the registry (display name, else storage name; a server_id with no registry row — a server
-    /// that has never connected — prints as its id). Matched on <c>lower()</c> because that is how the runner's
-    /// <c>ResolveSchedule</c> matches, so what prints is what the service will resolve, including any mixed-case
-    /// row an older writer left. Schema-qualified like the executor's write, so it does not depend on the
-    /// connection's search_path. $1 collector_name. Internal const so Darling.Tests can pin the dialect.
-    /// </summary>
+    /// <summary>The read-back after the write: every override row for the collector, both scopes, each per-server row labelled from the registry
+    /// (display name, else storage name, else the id for a server that never connected). Matched on <c>lower()</c> as the runner's <c>ResolveSchedule</c> matches,
+    /// so what prints is what the service resolves, including a mixed-case row an older writer left. Schema-qualified, so it does not depend on search_path.
+    /// $1 collector_name. Internal const so Darling.Tests can pin the dialect.</summary>
     internal const string CollectorScheduleReadbackSql = @"
 SELECT cs.server_id, cs.collector_name, cs.frequency_minutes, cs.retention_days, cs.enabled, cs.databases,
        COALESCE(s.display_name, s.server_name) AS server_label, s.server_name
@@ -8956,13 +8337,9 @@ ORDER BY cs.server_id NULLS FIRST, server_label, cs.server_id";
         return rows;
     }
 
-    /// <summary>
-    /// The read-back of the collector's run times (#4938): the rows of <c>config.config_collector_run_times</c> for the
-    /// collector, both scopes, each per-server row labelled from the registry the way <see cref="CollectorScheduleReadbackSql"/>
-    /// labels it. Its own read, because a run time is not a column of the schedule rows (the viewer's schedule Save deletes and
-    /// re-inserts those rows). Matched on <c>lower()</c> like the schedule read-back, and schema-qualified, so a 42P01 from it can
-    /// only mean this table is missing. $1 collector_name. Internal const so Darling.Tests can pin the dialect.
-    /// </summary>
+    /// <summary>The read-back of the collector's run times (#4938): the <c>config.config_collector_run_times</c> rows for the collector, both scopes, labelled like <see cref="CollectorScheduleReadbackSql"/>.
+    /// Its own read, because a run time is not a column of the schedule rows (the viewer's schedule Save deletes and re-inserts those).
+    /// Matched on <c>lower()</c> and schema-qualified, so a 42P01 from it can only mean this table is missing. $1 collector_name. Internal const so Darling.Tests can pin the dialect.</summary>
     internal const string CollectorRunTimeReadbackSql = @"
 SELECT rt.server_id, rt.collector_name, rt.run_at_minute, COALESCE(s.display_name, s.server_name) AS server_label
 FROM config.config_collector_run_times rt
@@ -8975,12 +8352,9 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     /// "no fixed time on this server".</summary>
     internal sealed record CollectorRunTimeReadbackRow(int? ServerId, string CollectorName, int RunAtMinute, string? ServerLabel);
 
-    /// <summary>
-    /// Reads the collector's run-time rows (#4938). A store the service has not migrated to V160 yet has no such table, which is
-    /// "no run times" (what every collector had before it existed) and not a failure: the toggle verbs work against a store older
-    /// than the binary, so their read-back must not fail on a store whose write succeeded. The state code, not the message text,
-    /// is what is matched: lc_messages is not always English. Any other failure propagates.
-    /// </summary>
+    /// <summary>Reads the collector's run-time rows (#4938). A store not yet migrated to V160 has no such table, which is "no run times" and not a failure:
+    /// the toggle verbs work against a store older than the binary, so their read-back must not fail after a successful write.
+    /// The state code is matched, not the message text, because lc_messages is not always English. Any other failure propagates.</summary>
     internal static async Task<List<CollectorRunTimeReadbackRow>> ReadCollectorRunTimeRowsAsync(
         NpgsqlDataSource postgres, string? collectorName, CancellationToken cancellationToken)
     {
@@ -9008,12 +8382,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return rows;
     }
 
-    /// <summary>
-    /// Renders the read-back as operator lines: the code default first (so "(default)" in a row has a number
-    /// beside it), then one line per override row — scope, enabled, frequency, retention, and the database scope
-    /// when the row carries one — then, when the collector has run times (#4938), one line per run-time row. PURE, so the
-    /// layout pins without a store (the <see cref="FormatProbeLine"/> split).
-    /// </summary>
+    /// <summary>Renders the read-back as operator lines: the code default first (so "(default)" in a row has a number beside it), one line per override row,
+    /// then one per run-time row (#4938). PURE, like <see cref="FormatProbeLine"/>.</summary>
     internal static IReadOnlyList<string> FormatCollectorScheduleRows(
         string collectorName, IReadOnlyList<CollectorScheduleReadbackRow> rows, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes = null,
         IReadOnlySet<string>? gatedRawRelations = null, bool gatedRawUnreadable = false)
@@ -9102,11 +8472,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
                 ? string.Format(CultureInfo.InvariantCulture, "server_id {0} (not in the servers registry)", serverId)
                 : string.Format(CultureInfo.InvariantCulture, "{0} (server_id {1})", serverLabel, serverId);
 
-    /// <summary>
-    /// The run-time lines of the read-back (#4938): a heading and one line per run-time row (scope, then the time on the
-    /// server's clock, or "none" for a server that is opted out of the fleet's time). Nothing is printed for a collector with no run
-    /// time, so every other read-back reads exactly as it always has.
-    /// </summary>
+    /// <summary>The run-time lines of the read-back (#4938): a heading and one line per row (scope, then the time on the server's clock, or "none" for a server opted out of the fleet's time).
+    /// Nothing is printed for a collector with no run time.</summary>
     private static void AppendRunTimeLines(List<string> lines, string collectorName, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes)
     {
         if (runTimes is null || runTimes.Count == 0)
@@ -9125,11 +8492,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     private static string DescribeFrequency(int minutes) =>
         minutes == 0 ? "on load only" : string.Format(CultureInfo.InvariantCulture, "every {0} min", minutes);
 
-    /// <summary>
-    /// A stored run time as the read-back prints it (#4938): <c>HH:MM server time</c> for a minute after midnight, and for -1 the
-    /// "no fixed time" reading, which on a server's own row also says it stops the fleet's time for that server. A value outside
-    /// the column's own range (a CHECK keeps it from ever being stored) prints as what it is rather than failing the read-back.
-    /// </summary>
+    /// <summary>A stored run time as the read-back prints it (#4938): <c>HH:MM server time</c>, or for -1 the "no fixed time" reading, which on a server's own row also says it stops the fleet's time for that server.
+    /// A value outside the column's range (a CHECK keeps it from being stored) prints as what it is rather than failing the read-back.</summary>
     private static string DescribeRunAt(int runAtMinute, bool fleetRow) =>
         runAtMinute == -1
             ? (fleetRow ? "none (no fixed time)" : "none (no fixed time on this server)")
@@ -9156,44 +8520,25 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         public const int StoreUnavailable = 2;
     }
 
-    /// <summary>
-    /// <c>--enable-collector</c> / <c>--disable-collector</c> (#3752): flips one collector's <c>enabled</c> flag
-    /// in <c>config.config_collector_schedules</c> — fleet-wide, or for one server with <c>--server</c> — and
-    /// prints the rows read back from the store.
+    /// <summary><c>--enable-collector</c> / <c>--disable-collector</c> (#3752): flips one collector's <c>enabled</c> flag in <c>config.config_collector_schedules</c>,
+    /// fleet-wide or for one server with <c>--server</c>, and prints the rows read back.
     ///
-    /// <para><b>Why this exists.</b> <c>long_query_completions</c> is the one collector that ships OFF
-    /// (<see cref="CollectorScheduleDefaults"/>, #1496 — a completion trace is not free), and enabling it is
-    /// what creates its Extended Events session on the monitored servers. The only writer of that flag was the
-    /// WPF Viewer's Collector Schedules window: an interactive desktop plus the <c>admin</c> role, on a product
-    /// whose design point is a headless service. The MCP surface has config writers but none for schedules, and
-    /// adding one there is a product decision this verb does not take.</para>
+    /// <para>Why it exists: <c>long_query_completions</c> ships OFF (<see cref="CollectorScheduleDefaults"/>, #1496) and enabling it creates its Extended Events session on the monitored servers.
+    /// The only writer was the WPF Viewer's Collector Schedules window, which a headless service lacks.</para>
     ///
-    /// <para><b>One write path.</b> The verb owns no SQL. It builds the same <see cref="ClaimedCommand"/> the
-    /// store's command plane carries for <c>enable_collector</c>, asks <see cref="DarlingCommandExecutor.ResolvePlan"/>
-    /// for the plan — which is where "unknown collector" is refused and where the two ON CONFLICT arbiters live —
-    /// and runs that plan through the executor's own <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>.
-    /// The plan touches ONLY <c>enabled</c>, so a frequency/retention override already on the row survives, and
-    /// the V17 <c>trg_bump_collector_schedules</c> trigger bumps <c>config_version</c> so the running service
-    /// re-resolves schedules within one sweep. Executed in-process rather than enqueued, because a queued command
-    /// needs the service RUNNING to be claimed, and an operator flipping a collector before the first start — or
-    /// while the service is stopped for exactly this — would wait forever on a row nothing reads.</para>
+    /// <para>One write path: the verb owns no SQL. It builds the <see cref="ClaimedCommand"/> the command plane carries for <c>enable_collector</c>,
+    /// asks <see cref="DarlingCommandExecutor.ResolvePlan"/> for the plan (which refuses an unknown collector and holds the two ON CONFLICT arbiters),
+    /// and runs it through <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>.
+    /// The plan touches ONLY <c>enabled</c>, so a frequency or retention override survives, and the V17 <c>trg_bump_collector_schedules</c> trigger bumps <c>config_version</c>.
+    /// It runs in-process rather than enqueued, because a queued command needs the service RUNNING to be claimed.</para>
     ///
-    /// <para><b>Scope.</b> No <c>--server</c> = the fleet-wide row (<c>server_id</c> NULL), the executor's own
-    /// default when a command carries no target. <c>--server</c> resolves a display name or storage name against
-    /// the enabled <c>servers</c> registry the MCP read tools resolve against, by the write rule (exact case on the
-    /// storage name, where the read tools also take it in another letter case),
-    /// <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/> (#3541 A14): a storage name that matches one
-    /// registration exactly (case-sensitive) picks it, otherwise every exact match counts, a
-    /// partial match is honored only when unique, and anything ambiguous is refused with the candidates named —
-    /// a first-wins partial is a coin an operator did not know was being flipped.</para>
+    /// <para>Scope: no <c>--server</c> is the fleet-wide row (<c>server_id</c> NULL). <c>--server</c> resolves a display or storage name against the enabled <c>servers</c> registry by the write rule,
+    /// <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/> (#3541): an exact case-sensitive storage name picks one registration, otherwise every exact match counts,
+    /// a partial match is honored only when unique, and anything ambiguous is refused with the candidates named.</para>
     ///
-    /// <para><b>Platform.</b> The <c>--add-server</c> posture: no Windows guard on the verb, because Windows is
-    /// needed only for a MANAGED store's DPAPI credential, which is checked here; a Linux host on bring-your-own
-    /// Postgres can toggle a collector. Exit codes are <see cref="CollectorToggleExitCode"/>'s (#4744): 0 when the row was written
-    /// and read back; 1 on an argument, config, credential or server-resolution problem; 2 when the store cannot be
-    /// reached or refuses the change (a failure reading the row back after the write included), so a script can tell
-    /// its own mistake from a store that is down.</para>
-    /// </summary>
+    /// <para>No Windows guard (as <c>--add-server</c>): Windows is needed only for a MANAGED store's DPAPI credential, which is checked here.
+    /// Exit codes are <see cref="CollectorToggleExitCode"/>'s (#4744): 0 when the row was written and read back, 1 on an argument, config, credential or server-resolution problem,
+    /// 2 when the store cannot be reached or refuses the change (a failed read-back included), so a script can tell its own mistake from a store that is down.</para></summary>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static async Task<int> ToggleCollectorAsync(
         bool enable, string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -9259,14 +8604,10 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return await PrintCollectorScheduleReadbackAsync(dataSource, collectorName, output, error, cancellationToken);
     }
 
-    /// <summary>
-    /// The store connection the collector schedule verbs open, <see cref="ToggleCollectorAsync"/> and
-    /// <see cref="SetCollectorRunAtAsync"/>: load darling.json, check the platform for a managed store's credential, build the
-    /// connection string and create the data source. One body for both, so a refusal reads the same from either verb and the
-    /// store-opening call sites stay the ones <c>DarlingCliUnusableStoreConnectionTests</c> counts. Returns null after writing the
-    /// reason to <paramref name="error"/>; every refusal here is <see cref="CollectorToggleExitCode.UsageOrConfig"/>. The caller
-    /// disposes the data source.
-    /// </summary>
+    /// <summary>The store connection the collector schedule verbs open, <see cref="ToggleCollectorAsync"/> and <see cref="SetCollectorRunAtAsync"/>: load darling.json,
+    /// check the platform for a managed store's credential, build the connection string and create the data source.
+    /// One body, so a refusal reads the same from either and the store-opening call sites stay the ones <c>DarlingCliUnusableStoreConnectionTests</c> counts.
+    /// Returns null after writing the reason to <paramref name="error"/> (always <see cref="CollectorToggleExitCode.UsageOrConfig"/>). The caller disposes the data source.</summary>
     private static NpgsqlDataSource? TryCreateCollectorStoreDataSource(string verb, string? configPath, TextWriter error)
     {
         DarlingConfig config;
@@ -9333,13 +8674,9 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         public static CollectorScope Failed(int exitCode) => new(null, string.Empty, exitCode);
     }
 
-    /// <summary>
-    /// The scope of a collector schedule write, shared by <see cref="ToggleCollectorAsync"/> and <see cref="SetCollectorRunAtAsync"/>:
-    /// no <c>--server</c> is the fleet-wide row; a name is resolved against the enabled <c>servers</c> registry by the WRITE rule,
-    /// <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/> (#3541 A14), and a miss or an ambiguous partial name is refused
-    /// with the candidates named and "Nothing was changed." The one place either verb resolves a server, so the two cannot learn
-    /// different rules.
-    /// </summary>
+    /// <summary>The scope of a collector schedule write, shared by <see cref="ToggleCollectorAsync"/> and <see cref="SetCollectorRunAtAsync"/>: no <c>--server</c> is the fleet-wide row,
+    /// a name is resolved against the enabled <c>servers</c> registry by the WRITE rule, <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/> (#3541),
+    /// and a miss or ambiguous partial name is refused with the candidates named and "Nothing was changed." The one place either verb resolves a server.</summary>
     internal static async Task<CollectorScope> ResolveCollectorScopeAsync(NpgsqlDataSource dataSource, string? serverName, TextWriter error)
     {
         if (serverName is null)
@@ -9393,11 +8730,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return new CollectorScope(resolved.ServerId, scopeLabel, null, resolved.ServerName);
     }
 
-    /// <summary>
-    /// The read-back both collector schedule verbs end with: every override row for the collector, printed, then the line that says
-    /// no restart is needed. Returns <see cref="CollectorToggleExitCode.Success"/>, or
-    /// <see cref="CollectorToggleExitCode.StoreUnavailable"/> when the rows cannot be read back (the write is already committed).
-    /// </summary>
+    /// <summary>The read-back both collector schedule verbs end with: every override row printed, then the line that says no restart is needed.
+    /// Returns <see cref="CollectorToggleExitCode.Success"/>, or <see cref="CollectorToggleExitCode.StoreUnavailable"/> when the rows cannot be read back (the write is already committed).</summary>
     private static async Task<int> PrintCollectorScheduleReadbackAsync(
         NpgsqlDataSource dataSource, string collectorName, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -9439,12 +8773,10 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
 
     /* ───────────────────── --set-collector-run-at (#4938) ───────────────────── */
 
-    /// <summary>
-    /// What <c>--set-collector-run-at</c> prints when its arguments do not parse, name no known collector or carry a time that is not
-    /// <c>HH:MM</c>, <c>none</c> or <c>default</c>: to STDOUT, as <see cref="CollectorToggleUsageText"/> does, with the one-line refusal
-    /// itself on STDERR. It lists the collectors that run once a day or less often by default, because those are the ones the verb
-    /// accepts (a frequency override can make another one daily, and the verb judges that against the store).
-    /// </summary>
+    /// <summary>What <c>--set-collector-run-at</c> prints when its arguments do not parse, name no known collector or carry a time that is not <c>HH:MM</c>, <c>none</c> or <c>default</c>:
+    /// to STDOUT as <see cref="CollectorToggleUsageText"/> does, with the one-line refusal on STDERR.
+    /// It lists the collectors that run once a day or less often by default, because those are the ones the verb accepts
+    /// (a frequency override can make another one daily, and the verb judges that against the store).</summary>
     public static string CollectorRunAtUsageText() =>
         "Usage:" + Environment.NewLine +
         "  " + OperatorVerbForm.EntryPointHere() + " --set-collector-run-at <collector> <HH:MM|none|default> [--server <server>] [--config <path to darling.json>]" + Environment.NewLine +
@@ -9465,13 +8797,9 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         KnownCollectorsText((name, _) => CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
             CollectorScheduleDefaults.ResolveFrequencyMinutes(name, null, null, runAtSet: true))));
 
-    /// <summary>
-    /// Parses <c>--set-collector-run-at</c>'s trailing arguments STRICTLY, the posture <see cref="TryParseCollectorToggleArgs"/> takes:
-    /// exactly two bare arguments, the collector name and then the time (<c>HH:MM</c>, <c>none</c> or <c>default</c>, which the plan
-    /// checks, not this grammar), plus <c>--server &lt;name&gt;</c> and <c>--config &lt;path&gt;</c>, each taking a value, in any order.
-    /// Anything else starting with '-' is refused rather than taken as a name or a time. Pure, so the grammar pins. Returns false with
-    /// a ready-to-print <paramref name="errorMessage"/> that names <paramref name="verb"/>.
-    /// </summary>
+    /// <summary>Parses <c>--set-collector-run-at</c>'s trailing arguments STRICTLY, as <see cref="TryParseCollectorToggleArgs"/> does: exactly two bare arguments, the collector name and the time
+    /// (<c>HH:MM</c>, <c>none</c> or <c>default</c>, which the plan checks, not this grammar), plus <c>--server &lt;name&gt;</c> and <c>--config &lt;path&gt;</c>, each taking a value, in any order.
+    /// Any other '-' argument is refused. Pure. Returns false with a printable <paramref name="errorMessage"/> that names <paramref name="verb"/>.</summary>
     /// <param name="verb">The verb as typed (for the messages).</param>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static bool TryParseCollectorRunAtArgs(
@@ -9547,11 +8875,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return true;
     }
 
-    /// <summary>
-    /// The store command this verb stands in for: the <c>set_collector_run_at</c> row the command plane carries for the same request,
-    /// minus the queue (<see cref="BuildCollectorToggleCommand"/>'s shape). <c>CommandId</c> 0 because no row exists, <c>RequestedBy</c>
-    /// names the surface, and <paramref name="runAt"/> is the text as typed, which the plan reads.
-    /// </summary>
+    /// <summary>The store command this verb stands in for: the <c>set_collector_run_at</c> row the command plane carries for the same request, minus the queue
+    /// (<see cref="BuildCollectorToggleCommand"/>'s shape). <paramref name="runAt"/> is the text as typed, which the plan reads.</summary>
     internal static ClaimedCommand BuildCollectorRunAtCommand(string collectorName, string runAt, int? serverId) =>
         new(
             CommandId: 0,
@@ -9560,20 +8885,14 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             ArgsJson: JsonSerializer.Serialize(new { collector_name = collectorName, run_at = runAt }),
             RequestedBy: "cli");
 
-    /// <summary>
-    /// The plan the verb executes: <see cref="DarlingCommandExecutor.ResolvePlan"/> over <see cref="BuildCollectorRunAtCommand"/>,
-    /// nothing else, so the verb owns no SQL and the refusals ("unknown collector", a time that is not <c>HH:MM</c>) are the
-    /// executor's. A test holds this equal to the executor's plan for the same inputs. Pure.
-    /// </summary>
+    /// <summary>The plan the verb executes: <see cref="DarlingCommandExecutor.ResolvePlan"/> over <see cref="BuildCollectorRunAtCommand"/>, nothing else,
+    /// so the refusals ("unknown collector", a time that is not <c>HH:MM</c>) are the executor's. A test holds this equal to the executor's plan. Pure.</summary>
     internal static CommandPlan PlanCollectorRunAt(string collectorName, string runAt, int? serverId) =>
         DarlingCommandExecutor.ResolvePlan(BuildCollectorRunAtCommand(collectorName, runAt, serverId));
 
-    /// <summary>
-    /// The interval, in minutes, a run time would be judged against for the row the verb writes: the target row's frequency, else
-    /// (for a server) the fleet row's, else the code default, by <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/>, the
-    /// rule the service schedules by, then <see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/> so an on-load
-    /// collector counts as a daily one. Pure over the rows <see cref="ReadCollectorScheduleRowsAsync"/> read.
-    /// </summary>
+    /// <summary>The interval, in minutes, a run time is judged against for the row the verb writes: the target row's frequency, else (for a server) the fleet row's, else the code default,
+    /// by <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes"/> (the rule the service schedules by), then <see cref="CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes"/>
+    /// so an on-load collector counts as daily. Pure over the rows <see cref="ReadCollectorScheduleRowsAsync"/> read.</summary>
     internal static int ResolveRunAtInterval(string collectorName, int? serverId, IReadOnlyList<CollectorScheduleReadbackRow> rows)
     {
         var fleet = rows.FirstOrDefault(r => r.ServerId is null);
@@ -9583,42 +8902,30 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequency);
     }
 
-    /// <summary>
-    /// The refusal for a time of day on a collector whose interval, for the row being written, is not a whole number of days
-    /// (<see cref="CollectorRunTime.AllowsRunAt"/> over <see cref="ResolveRunAtInterval"/>), or null when the time is fine. One rule for
-    /// <c>--set-collector-run-at</c> and the MCP <c>set_collector_run_at</c> tool (#6227). Pure over the rows already read.
-    /// </summary>
+    /// <summary>The refusal for a time of day on a collector whose interval for the row being written is not a whole number of days
+    /// (<see cref="CollectorRunTime.AllowsRunAt"/> over <see cref="ResolveRunAtInterval"/>), or null when it is fine.
+    /// One rule for <c>--set-collector-run-at</c> and the MCP <c>set_collector_run_at</c> tool (#6227). Pure over the rows already read.</summary>
     internal static string? RunAtIntervalRefusal(string collectorName, int? serverId, IReadOnlyList<CollectorScheduleReadbackRow> rows)
     {
         var interval = ResolveRunAtInterval(collectorName, serverId, rows);
         return CollectorRunTime.AllowsRunAt(interval) ? null : CollectorRunTime.IntervalRefusalMessage(collectorName, interval);
     }
 
-    /// <summary>
-    /// <c>--set-collector-run-at</c> (#4938): sets, stops or clears the time of day a once-a-day collector runs, in
-    /// <c>config.config_collector_run_times</c>, fleet-wide or for one server with <c>--server</c>, and prints the rows
-    /// read back from the store.
+    /// <summary><c>--set-collector-run-at</c> (#4938): sets, stops or clears the time of day a once-a-day collector runs, in <c>config.config_collector_run_times</c>,
+    /// fleet-wide or for one server with <c>--server</c>, and prints the rows read back.
     ///
-    /// <para><b>Same shape as the toggle verbs.</b> It parses strictly, checks the collector name and the time through the executor's
-    /// own plan before it touches config or the store, opens the store through the one shared body
-    /// (<see cref="TryCreateCollectorStoreDataSource"/>), resolves <c>--server</c> through the one shared resolver
-    /// (<see cref="ResolveCollectorScopeAsync"/>), writes the executor's plan through
-    /// <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>, and reads the rows back.
-    /// The verb owns no SQL. The run time has a table of its own, so the plan never touches a schedule row (the enabled flag, frequency
-    /// and retention are neither read nor written), and the table's <c>trg_bump_collector_run_times</c> trigger bumps <c>config_version</c>
-    /// so the running service re-resolves within one sweep.</para>
+    /// <para>Same shape as the toggle verbs: strict parse, the collector name and time checked through the executor's own plan before config or the store is touched,
+    /// the shared store opener (<see cref="TryCreateCollectorStoreDataSource"/>) and server resolver (<see cref="ResolveCollectorScopeAsync"/>),
+    /// the plan executed through <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>, then the read-back.
+    /// The verb owns no SQL. The run time has its own table, so the plan never touches a schedule row, and the table's <c>trg_bump_collector_run_times</c> trigger bumps <c>config_version</c>.</para>
     ///
-    /// <para><b>The interval check.</b> A time is accepted only when the collector's interval, for the row being written, is a whole
-    /// number of days (<see cref="CollectorRunTime.AllowsRunAt"/>): the target row's frequency, else the fleet row's, else the code
-    /// default (<see cref="ResolveRunAtInterval"/>). Otherwise it is refused with <see cref="CollectorRunTime.IntervalRefusalMessage"/>,
-    /// the text the Viewer shows, and exit code 1; nothing is written. <c>none</c> and <c>default</c> are never refused, because clearing
-    /// is the remedy that refusal names.</para>
+    /// <para>A time is accepted only when the collector's interval for the row being written is a whole number of days (<see cref="CollectorRunTime.AllowsRunAt"/>, <see cref="ResolveRunAtInterval"/>).
+    /// Otherwise it is refused with <see cref="CollectorRunTime.IntervalRefusalMessage"/>, the text the Viewer shows, with exit 1 and nothing written.
+    /// <c>none</c> and <c>default</c> are never refused, because clearing is the remedy that refusal names.</para>
     ///
-    /// <para>Exit codes are <see cref="CollectorToggleExitCode"/>'s: 0 when the row was written and read back; 1 on an argument, config,
-    /// time, interval, credential or server-resolution problem, or when the store has not been upgraded to the run-time table yet
-    /// (<see cref="RunTimeTableMissingMessage"/>: nothing is written, and the service migrates the store when it starts); 2 when the
-    /// store cannot be reached or refuses the change for any other reason.</para>
-    /// </summary>
+    /// <para>Exit codes are <see cref="CollectorToggleExitCode"/>'s: 0 when written and read back, 1 on an argument, config, time, interval, credential or server-resolution problem
+    /// or when the store lacks the run-time table (<see cref="RunTimeTableMissingMessage"/>, nothing written, and the service migrates the store at start),
+    /// 2 when the store cannot be reached or refuses the change for any other reason.</para></summary>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static async Task<int> SetCollectorRunAtAsync(
         string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -9766,12 +9073,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     internal static string? PerServerRetentionRefusal(bool isRetention, bool clears, string? serverName) =>
         isRetention && !clears && !string.IsNullOrWhiteSpace(serverName) ? PerServerRetentionRefusalText : null;
 
-    /// <summary>
-    /// Parses <c>--set-collector-frequency</c> / <c>--set-collector-retention</c>'s trailing arguments STRICTLY, as
-    /// <see cref="TryParseCollectorRunAtArgs"/> does: exactly two bare arguments, the collector name and then the value (a number or
-    /// <c>default</c>, which the executor's plan checks, not this grammar), plus <c>--server &lt;name&gt;</c> and
-    /// <c>--config &lt;path&gt;</c> in any order. Pure.
-    /// </summary>
+    /// <summary>Parses <c>--set-collector-frequency</c> and <c>--set-collector-retention</c>'s trailing arguments STRICTLY, as <see cref="TryParseCollectorRunAtArgs"/> does:
+    /// two bare arguments, the collector name and the value (a number or <c>default</c>, which the plan checks), plus <c>--server &lt;name&gt;</c> and <c>--config &lt;path&gt;</c> in any order. Pure.</summary>
     public static bool TryParseCollectorColumnArgs(
         string verb, CollectorScheduleColumn column, string[] rest, out string? collectorName, out string? value, out string? serverName, out string? configPath, out string? errorMessage)
     {
@@ -9847,11 +9150,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return true;
     }
 
-    /// <summary>
-    /// The store command these verbs stand in for: the <c>set_collector_frequency</c> / <c>set_collector_retention</c> row the command
-    /// plane carries for the same request, minus the queue. A value that reads as a whole number goes as a JSON number; anything else
-    /// goes as the text typed (<c>default</c> clears), which the plan checks.
-    /// </summary>
+    /// <summary>The store command these verbs stand in for: the <c>set_collector_frequency</c> / <c>set_collector_retention</c> row the command plane carries, minus the queue.
+    /// A whole-number value goes as a JSON number and anything else as the text typed (<c>default</c> clears), which the plan checks.</summary>
     internal static ClaimedCommand BuildCollectorColumnCommand(CollectorScheduleColumn column, string collectorName, string value, int? serverId)
     {
         var frequency = column == CollectorScheduleColumn.FrequencyMinutes;
@@ -9871,14 +9171,9 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     internal static CommandPlan PlanCollectorColumn(CollectorScheduleColumn column, string collectorName, string value, int? serverId) =>
         DarlingCommandExecutor.ResolvePlan(BuildCollectorColumnCommand(column, collectorName, value, serverId));
 
-    /// <summary>
-    /// <c>--set-collector-frequency</c> and <c>--set-collector-retention</c> (#6227): set or clear one column of the collector's row in
-    /// <c>config.config_collector_schedules</c>, fleet-wide or for one server with <c>--server</c>, and print the rows read back. The
-    /// same shape as <see cref="SetCollectorRunAtAsync"/>: strict parse, the executor's own plan checked before config or the store is
-    /// touched, the one shared store opener and server resolver, the plan executed through
-    /// <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>, the shared read-back.
-    /// The verbs own no SQL and no bounds. Exit codes are <see cref="CollectorToggleExitCode"/>'s.
-    /// </summary>
+    /// <summary><c>--set-collector-frequency</c> and <c>--set-collector-retention</c> (#6227): set or clear one column of the collector's row in <c>config.config_collector_schedules</c>,
+    /// fleet-wide or for one server with <c>--server</c>, and print the rows read back. The same shape as <see cref="SetCollectorRunAtAsync"/>.
+    /// The verbs own no SQL and no bounds. Exit codes are <see cref="CollectorToggleExitCode"/>'s.</summary>
     /// <param name="column">Which value the verb sets.</param>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static async Task<int> SetCollectorColumnAsync(
@@ -9996,13 +9291,10 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         "      Print guarded DROP statements for the shared sessions, and a query that lists every install's sessions with their DROP statements, in both scopes, and connect to nothing, for a server that is no longer configured." + Environment.NewLine +
         "Credentials come only from the configuration, never from arguments.";
 
-    /// <summary>
-    /// Parses <c>--drop-xe-sessions</c>'s arguments STRICTLY, the #1581 posture <see cref="TryParseCollectorToggleArgs"/> takes:
-    /// one bare server name, <c>--dry-run</c>, <c>--print-sql</c>, and <c>--config &lt;path&gt;</c> (which takes a value); anything
-    /// else that starts with '-' is refused. <c>--print-sql</c> prints the same statements for every server and connects to
-    /// nothing, so it takes no server name, no <c>--dry-run</c> and no <c>--config</c> rather than quietly ignoring them. Pure, so
-    /// the grammar pins. Returns false with a ready-to-print <paramref name="errorMessage"/>.
-    /// </summary>
+    /// <summary>Parses <c>--drop-xe-sessions</c>'s arguments STRICTLY (#1581, as <see cref="TryParseCollectorToggleArgs"/> does): one bare server name, <c>--dry-run</c>, <c>--print-sql</c>
+    /// and <c>--config &lt;path&gt;</c> (which takes a value). Any other '-' argument is refused.
+    /// <c>--print-sql</c> prints the same statements for every server and connects to nothing, so it takes no server name, <c>--dry-run</c> or <c>--config</c> rather than quietly ignoring them.
+    /// Pure. Returns false with a printable <paramref name="errorMessage"/>.</summary>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static bool TryParseDropXeSessionsArgs(
         string[] rest, out string? serverName, out bool dryRun, out bool printSql, out string? configPath, out string? errorMessage)
@@ -10088,12 +9380,9 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return true;
     }
 
-    /// <summary>
-    /// The servers a typed <c>--drop-xe-sessions</c> name picks, by the WRITE rule the toggle verbs use: a storage name that
-    /// equals one server's exactly (case-sensitive) picks it; otherwise every server whose display name or storage name
-    /// equals the text ignoring case. No partial match: a drop that lands on the wrong sibling is not something to guess at.
-    /// Pure. Zero results is an unknown name; more than one is ambiguous.
-    /// </summary>
+    /// <summary>The servers a typed <c>--drop-xe-sessions</c> name picks, by the WRITE rule the toggle verbs use: a storage name equal to one server's exactly (case-sensitive) picks it,
+    /// otherwise every server whose display or storage name equals the text ignoring case. No partial match, because a drop on the wrong sibling is not something to guess at.
+    /// Pure. Zero results is an unknown name, more than one is ambiguous.</summary>
     internal static IReadOnlyList<MonitoredServer> MatchDropXeSessionsTarget(IReadOnlyList<MonitoredServer> servers, string typed)
     {
         var byStorageName = servers.Where(s => string.Equals(s.StorageName, typed, StringComparison.Ordinal)).ToList();
@@ -10108,30 +9397,21 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             .ToList();
     }
 
-    /// <summary>
-    /// <c>--drop-xe-sessions</c> (#4732): drops the Extended Events sessions Darling created on a server this service still
-    /// monitors (run it just before the server is removed), or with <c>--print-sql</c> prints the guarded statements to run
-    /// by hand.
+    /// <summary><c>--drop-xe-sessions</c> (#4732): drops the Extended Events sessions Darling created on a server this service still monitors (run it just before the server is removed),
+    /// or with <c>--print-sql</c> prints the guarded statements to run by hand.
     ///
-    /// <para><b>Why a verb.</b> The service does not drop these sessions when a server is removed: the names are shared with Lite
-    /// and with any other Darling service that monitors the same server, and a server that is unreachable from the service
-    /// cannot be cleaned by it. Leaving the deadlock and blocked-process sessions costs a 4 MB ring buffer each; the opt-in
-    /// long-query completion session has one too and also tests every completed statement and batch, and the service drops it
-    /// itself only for a server it still monitors. An operator who wants them gone says so here.</para>
+    /// <para>A verb because the service does not drop these sessions on server removal: the names are shared with Lite and any other Darling service monitoring the server,
+    /// and an unreachable server cannot be cleaned by it. The opt-in long-query completion session also tests every completed statement and batch,
+    /// and the service drops it itself only for a server it still monitors.</para>
     ///
-    /// <para><b>Resolution and connection are the pre-flight's.</b> The server is resolved from the store's registry (darling.json's
-    /// list when the store cannot be reached) by <see cref="ResolveValidationTargetsAsync"/>, the resolution
-    /// <see cref="ValidateConfigAsync"/> uses, and reached through <see cref="DarlingServerConnector.ConnectAsync"/>, the connector
-    /// the service and that pre-flight use. Credentials come only from the configuration; nothing on the command line carries one.
-    /// A PostgreSQL target has no Extended Events, so naming one connects to nothing and succeeds.</para>
+    /// <para>The server is resolved from the store's registry (darling.json's list when the store cannot be reached) by <see cref="ResolveValidationTargetsAsync"/>, as <see cref="ValidateConfigAsync"/> does,
+    /// and reached through <see cref="DarlingServerConnector.ConnectAsync"/>. Credentials come only from the configuration.
+    /// A PostgreSQL target has no Extended Events, so it connects to nothing and succeeds.</para>
     ///
-    /// <para><b>A server that is no longer configured cannot be connected to</b> (its definition, and with it the credentials, are
-    /// gone), so an unknown name exits 1 and names <c>--print-sql</c>, which prints the same statements to run on the server
-    /// yourself. Exit codes are <see cref="DropXeSessionsExitCode"/>'s: 0 when everything found was dropped (or listed, or none
-    /// was there), 1 for an argument, configuration or name problem, 2 when the server cannot be reached or searched or a drop is
-    /// refused. No Windows guard, the <c>--enable-collector</c> posture: Windows is needed only for a managed store's DPAPI
-    /// credential and for encrypted SQL passwords, and the paths that read them say so themselves.</para>
-    /// </summary>
+    /// <para>A server no longer configured cannot be connected to (its credentials are gone), so an unknown name exits 1 and names <c>--print-sql</c>.
+    /// Exit codes are <see cref="DropXeSessionsExitCode"/>'s: 0 when everything found was dropped (or listed, or none was there), 1 for an argument, configuration or name problem,
+    /// 2 when the server cannot be reached or searched or a drop is refused.
+    /// No Windows guard (as <c>--enable-collector</c>): Windows is needed only for a managed store's DPAPI credential and encrypted SQL passwords, and the paths that read them say so.</para></summary>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static Task<int> DropXeSessionsAsync(
         string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken) =>
@@ -10267,13 +9547,11 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         return await DarlingXeSessionCleanup.RunAsync(server.DisplayName, dryRun, target, output, error, cancellationToken, facts.InstallId);
     }
 
-    /// <summary>
-    /// What <c>--drop-xe-sessions</c> reads from the store before it connects to the server (#4961): this install's id
-    /// (<see cref="StoreInstallId.TryReadAsync(NpgsqlConnection, CancellationToken)"/>, which only reads: the service makes the row),
-    /// the long-query schedule rows, so another registration's setting is its effective one, and each registration's last-known
-    /// instance name. A store that cannot be reached, or holds no id, gives no id and the verb handles no install's sessions. A
-    /// store that gives the id but not the schedules or names gives them as unknown, which the guards read as "kept".
-    /// </summary>
+    /// <summary>What <c>--drop-xe-sessions</c> reads from the store before it connects (#4961): this install's id
+    /// (<see cref="StoreInstallId.TryReadAsync(NpgsqlConnection, CancellationToken)"/>, read only, the service makes the row),
+    /// the long-query schedule rows so another registration's setting is its effective one, and each registration's last-known instance name.
+    /// A store that cannot be reached or holds no id gives no id, and the verb handles no install's sessions.
+    /// A store that gives the id but not the schedules or names gives them as unknown, which the guards read as "kept".</summary>
     private static async Task<XeCleanupStoreFacts> ReadXeCleanupStoreFactsAsync(DarlingConfig config, CancellationToken cancellationToken)
     {
         if (!TryBuildStoreConnectionString(config.Postgres, out var connectionString, out _) || string.IsNullOrWhiteSpace(connectionString))
@@ -10372,25 +9650,15 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         return names;
     }
 
-    /// <summary>
-    /// Materializes the query-acceleration rollups back over pre-existing history so the held raw retention
-    /// policies can arm themselves (#1759 Phase 2). Runs while the service is UP.
+    /// <summary>Materializes the query-acceleration rollups back over pre-existing history so the held raw retention policies can arm themselves (#1759). Runs while the service is UP.
     ///
-    /// <para><b>Concurrency.</b> <c>refresh_continuous_aggregate</c> takes no lock that blocks writers on the
-    /// source hypertable, so collection keeps running throughout; readers are likewise unaffected (Phase 1 has
-    /// them on raw for these windows anyway, and a window whose coverage a slice has just filled starts
-    /// resolving to the rollup at the next probe). What the refresh DOES contend with is the compression policy
-    /// on the same chunks, which is why slices are one chunk wide — a short window cannot sit across a
-    /// compression job long enough to deadlock (the #1778 watch). It cannot run inside a transaction
-    /// (<c>PreventInTransactionBlock</c>), so each slice is its own statement and partial progress survives an
-    /// abort.
+    /// <para>Concurrency: <c>refresh_continuous_aggregate</c> takes no lock that blocks writers on the source hypertable, so collection keeps running and readers are unaffected.
+    /// It does contend with the compression policy on the same chunks, so slices are one chunk wide and a short window cannot sit across a compression job long enough to deadlock (#1778).
+    /// It cannot run inside a transaction (<c>PreventInTransactionBlock</c>), so each slice is its own statement and partial progress survives an abort.</para>
     ///
-    /// <para><b>Resumable and idempotent.</b> Every pass re-plans from the MEASURED coverage floor, so an
-    /// interrupted run continues where it stopped and a completed one converges to a no-op.</para>
+    /// <para>Resumable and idempotent: every pass re-plans from the MEASURED coverage floor.</para>
     ///
-    /// <para>Returns 0 when every rollup reached coverage (or already had it), 1 on a load/mode/credential
-    /// error, on a preflight refusal, or when any rollup finished short of raw.</para>
-    /// </summary>
+    /// <para>Returns 0 when every rollup reached coverage (or already had it), 1 on a load, mode or credential error, a preflight refusal, or any rollup finishing short of raw.</para></summary>
     public static async Task<int> BackfillRollupsAsync(
         string? configPath, bool dryRun, TextWriter output, TextWriter error, CancellationToken cancellationToken,
         long? freeSpaceBytes = null)
@@ -10880,13 +10148,8 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         return 0;
     }
 
-    /// <summary>
-    /// Free space on the volume the store's data directory lives on. Asked of the STORE
-    /// (<c>current_setting('data_directory')</c>) rather than derived from config, so it is right in
-    /// bring-your-own mode too. Returns an error string rather than a number in the two cases where measuring
-    /// would measure the WRONG volume: the login cannot read the setting, or the store is on another host so
-    /// the path does not exist here.
-    /// </summary>
+    /// <summary>Free space on the volume the store's data directory lives on. Asked of the STORE (<c>current_setting('data_directory')</c>) rather than derived from config, so it is right in bring-your-own mode too.
+    /// Returns an error string rather than a number where measuring would measure the WRONG volume: the login cannot read the setting, or the store is on another host so the path does not exist here.</summary>
     internal static Task<(long FreeBytes, string? Error)> ResolveStoreFreeSpaceAsync(
         NpgsqlConnection connection, long? givenFreeBytes, CancellationToken cancellationToken)
         => ResolveFreeSpaceAsync(
@@ -10895,12 +10158,9 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
             readAvailableFreeBytes: null,
             cancellationToken);
 
-    /// <summary>
-    /// The step that picks the free-space number (#6791). With <paramref name="givenFreeBytes"/> (the operator's
-    /// <c>--free-space</c>) the store is NOT asked for its data directory and the path is NOT looked for on this
-    /// machine, because the store is on another host and neither answer would be about its volume. Without it the
-    /// store is asked and the directory is measured here. The caller runs the same comparison on either number.
-    /// </summary>
+    /// <summary>The step that picks the free-space number (#6791). With <paramref name="givenFreeBytes"/> (the operator's <c>--free-space</c>) the store is NOT asked for its data directory
+    /// and the path is NOT looked for here, because the store is on another host and neither answer would be about its volume.
+    /// Without it the store is asked and the directory is measured here.</summary>
     internal static async Task<(long FreeBytes, string? Error)> ResolveFreeSpaceAsync(
         long? givenFreeBytes,
         Func<CancellationToken, Task<string?>> readDataDirectory,
@@ -10921,12 +10181,8 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         " Check the free space of the store's data volume on the store host (for example df -h <data_directory> there)" +
         " and pass it with --free-space <size>, for example --free-space 41G.";
 
-    /// <summary>
-    /// The mount a path lives on: of <paramref name="mountRoots"/>, the one whose root is the longest path prefix
-    /// of <paramref name="fullPath"/> (#6791). A root matches only on a separator boundary, so /var/lib/pg does not
-    /// claim /var/lib/pgdata. Null when no root contains the path. PURE, so a test can give it a container's mount
-    /// table. Paths use '/' (the Linux and macOS case; Windows reads its volume another way).
-    /// </summary>
+    /// <summary>The mount a path lives on: of <paramref name="mountRoots"/>, the one whose root is the longest path prefix of <paramref name="fullPath"/> (#6791).
+    /// A root matches only on a separator boundary, so /var/lib/pg does not claim /var/lib/pgdata. Null when no root contains the path. PURE. Paths use '/' (Linux and macOS).</summary>
     internal static string? ChooseMountRoot(IEnumerable<string> mountRoots, string fullPath)
     {
         string? best = null;
@@ -10950,11 +10206,8 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         return best;
     }
 
-    /// <summary>
-    /// Free bytes on the volume holding <paramref name="directory"/> outside Windows: the mount with the longest
-    /// matching root, not the path root, which is always / on Linux and is the wrong volume whenever the data
-    /// directory has a mount of its own (#6791).
-    /// </summary>
+    /// <summary>Free bytes on the volume holding <paramref name="directory"/> outside Windows: the mount with the longest matching root, not the path root,
+    /// which is always / on Linux and is the wrong volume when the data directory has a mount of its own (#6791).</summary>
     private static long ReadMountAvailableFreeBytes(string directory)
     {
         var fullPath = Path.GetFullPath(directory);
@@ -10964,14 +10217,9 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         return (drive ?? new DriveInfo(Path.GetPathRoot(fullPath)!)).AvailableFreeSpace;
     }
 
-    /// <summary>
-    /// <see cref="ResolveStoreFreeSpaceAsync"/> once the data directory is known. On Windows the free space is
-    /// read for the volume that holds the directory, so a data directory on a volume mounted at a folder is
-    /// judged by its own volume and not by the one behind its drive letter, which is the number that decides
-    /// whether a materialization or a rewrite has room. Elsewhere the free-space call does not exist and the read is the
-    /// path root's. <paramref name="readAvailableFreeBytes"/> replaces the read, so a test can say what the
-    /// volume holds and what a failed read looks like.
-    /// </summary>
+    /// <summary><see cref="ResolveStoreFreeSpaceAsync"/> once the data directory is known. On Windows the free space is read for the volume that holds the directory,
+    /// so a directory on a volume mounted at a folder is judged by its own volume, not the one behind its drive letter.
+    /// <paramref name="readAvailableFreeBytes"/> replaces the read so a test can say what the volume holds and what a failed read looks like.</summary>
     internal static (long FreeBytes, string? Error) ResolveDirectoryFreeSpace(
         string? dataDirectory, Func<string, long>? readAvailableFreeBytes = null)
     {
@@ -11007,11 +10255,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
         }
     }
 
-    /// <summary>
-    /// The refusal, with the exact shortfall and the two things an operator can actually do about it. PURE, so
-    /// the numbers and the options pin in a unit test — which matters precisely because this message only ever
-    /// appears in the situation nobody wants to reproduce by hand.
-    /// </summary>
+    /// <summary>The refusal, with the exact shortfall and the two things an operator can do about it. PURE, so the numbers and options pin in a unit test.</summary>
     public static string FormatDiskRefusal(long estimatedBytes, long freeBytes)
     {
         var required = RollupBackfill.RequiredBytes(estimatedBytes);

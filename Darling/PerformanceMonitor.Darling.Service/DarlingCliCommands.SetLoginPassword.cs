@@ -80,13 +80,8 @@ public static partial class DarlingCliCommands
     public static string SetLoginPasswordUsageText() =>
         $"Usage: {SetLoginPasswordVerb} --username <login> [--dry-run] [--config <path to darling.json>]   (the password is read from stdin, never from an argument)";
 
-    /// <summary>
-    /// Parses the arguments STRICTLY: <c>--username</c> is required, and anything that is not a known option is refused.
-    /// Option names match without regard to capitals, as every other verb's do. A refusal never repeats an argument it does
-    /// not know, whether or not it starts with a dash: it names the argument's position and nothing of its text, because the
-    /// likeliest stray argument is a password put on the command line by mistake, and the refusal goes to the terminal and to
-    /// whatever captures it (#9689).
-    /// </summary>
+    /// <summary>Parses the arguments strictly: <c>--username</c> is required and any unknown option is refused. A refusal names the argument's position and none of its
+    /// text, because a stray argument is likely a password typed on the command line and the refusal reaches whatever captures the terminal (#9689).</summary>
     internal static bool TryParseSetLoginPasswordArgs(string[] rest, out SetLoginPasswordArgs? parsed, out string? errorMessage)
     {
         parsed = null;
@@ -179,25 +174,16 @@ public static partial class DarlingCliCommands
     internal const string SqlServerPasswordTooLongText =
         "SQL Server takes a password of at most 128 characters, and this one is longer.";
 
-    /// <summary>
-    /// PURE: the refusal for a password meant for a SQL Server target that is longer than SQL Server takes (#9693), or null. A
-    /// PostgreSQL target has no such limit: its driver sends any password the reader takes, and a token used as a password there
-    /// (an RDS IAM token) is several hundred characters, so the limit is never applied to one.
-    /// </summary>
+    /// <summary>PURE: the refusal for a password for a SQL Server target longer than SQL Server takes (#9693), or null.
+    /// A PostgreSQL target has no such limit (an RDS IAM token used as a password is several hundred characters).</summary>
     internal static string? SqlServerPasswordRefusal(string? password, bool targetIsPostgres) =>
         !targetIsPostgres && password is { Length: > SqlServerMaxPasswordCharacters } ? SqlServerPasswordTooLongText : null;
 
-    /// <summary>
-    /// Reads the one password line (#9689). At a terminal (<paramref name="inputRedirected"/> false) it is the hidden prompt.
-    /// From a pipe or a file it reads <paramref name="stdin"/> as BYTES, never through the console's own text decoding, so the
-    /// bytes the operator sent are the characters saved on every platform: at most <see cref="PasswordSeal.MaxPlaintextBytes"/>
-    /// plus a line ending are read (more is refused as too long, so a pipe of any size is never held), a byte order mark, a NUL
-    /// byte, a lone carriage return and a byte sequence that is not UTF-8 are each refused with a sentence that does not repeat
-    /// the text, and the text must hold one non-empty line. Blank lines and the line ending (<c>\n</c> or <c>\r\n</c>) are
-    /// nothing. A second non-empty line sets <paramref name="refusal"/> and returns null. The line is used as read, never
-    /// trimmed. A pipe is read to its end, so a command that keeps stdin open and prints nothing more makes the verb wait for it
-    /// to close.
-    /// </summary>
+    /// <summary>Reads the one password line (#9689): the hidden prompt at a terminal, else <paramref name="stdin"/> as BYTES, so the operator's bytes are the characters
+    /// saved on every platform. At most <see cref="PasswordSeal.MaxPlaintextBytes"/> plus a line ending are read (more is refused, so a pipe of any size is never held).
+    /// A byte order mark, NUL, lone carriage return and non-UTF-8 sequence are refused with a sentence that does not repeat the text.
+    /// Blank lines are ignored, a second non-empty line sets <paramref name="refusal"/> and returns null, and the line is never trimmed.
+    /// A pipe is read to its end, so a command that keeps stdin open makes the verb wait.</summary>
     internal static string? ReadLoginPassword(string prompt, Stream stdin, TextWriter output, bool inputRedirected, out string? refusal)
     {
         refusal = null;
@@ -213,11 +199,8 @@ public static partial class DarlingCliCommands
             out refusal);
     }
 
-    /// <summary>
-    /// PURE: null when the line read from stdin can be saved as a password, otherwise the sentence to refuse it with. The
-    /// sentence never repeats the value. The line is used exactly as read: nothing is trimmed, so a password that ends in
-    /// a space keeps it.
-    /// </summary>
+    /// <summary>PURE: null when the line can be saved as a password, else the sentence to refuse it with, never repeating the value.
+    /// Nothing is trimmed, so a trailing space is kept.</summary>
     internal static string? LoginPasswordRefusal(string? line)
     {
         if (string.IsNullOrEmpty(line))
@@ -242,11 +225,8 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// PURE: the reason a run must stop when <paramref name="password"/> is longer than SQL Server takes and a line of
-    /// <paramref name="plan"/> would set it for a SQL Server (#9693), or null. Lines that skip or leave a password unchanged, and
-    /// lines for a PostgreSQL server, never stop a run. The reason names the limit and how many servers, never the password.
-    /// </summary>
+    /// <summary>PURE: the reason a run must stop when <paramref name="password"/> is longer than SQL Server takes and a line of <paramref name="plan"/>
+    /// would set it for a SQL Server (#9693), or null. Skipped, unchanged and PostgreSQL lines never stop a run. The reason never holds the password.</summary>
     internal static string? LoginPasswordTooLongReason(IEnumerable<LoginPasswordPlanLine> plan, string password)
     {
         var servers = plan
@@ -259,22 +239,14 @@ public static partial class DarlingCliCommands
             : $"{SqlServerPasswordTooLongText} {CountOf(servers, "server that would get it is", "servers that would get it are")} SQL Server.";
     }
 
-    /// <summary>
-    /// PURE: what the verb does with each saved password of each server that uses <paramref name="username"/> (compared
-    /// exactly, as the service compares a login), in the order given. A server is in the answer for its own login and, on a
-    /// line of its own, for its remediation login when that login's name matches too. Servers with another login are not in the
-    /// answer at all. A server in <paramref name="disabledServerIds"/> is planned like any other and its lines say it is
-    /// switched off.
+    /// <summary>PURE: what the verb does with each saved password of each server that uses <paramref name="username"/> (compared exactly, as the service compares a login).
+    /// A server appears for its own login and, on its own line, for its remediation login when that name matches.
+    /// A server in <paramref name="disabledServerIds"/> is planned and its lines say it is switched off.
     ///
-    /// <para>A password that comes from an <c>env:</c> or <c>file:</c> reference, or from darling.json, is skipped:
-    /// a saved value written beside it would take the place of the source the operator chose. A saved value that opens
-    /// with <paramref name="ring"/> and is already <paramref name="password"/> is unchanged. Every other password is set:
-    /// one with no saved password, one whose saved value was sealed with another key (a store moved from another machine,
-    /// or a key that was reset), one saved in the old Windows format, and one whose saved password is a different one. A
-    /// ring that cannot open anything (the key file is not readable by this account, or the key is not ready) makes no
-    /// password unchanged, so each is set. A remediation login that has a name and no saved password is skipped: the verb
-    /// never arms a remediation login, it only replaces a password that one already has.</para>
-    /// </summary>
+    /// <para>A password from an <c>env:</c> or <c>file:</c> reference or from darling.json is skipped, because a saved value would replace the source the operator chose.
+    /// A saved value that opens with <paramref name="ring"/> and equals <paramref name="password"/> is unchanged.
+    /// Every other password is set, including one sealed with another key, one in the old Windows format, and any when the ring cannot open anything.
+    /// A remediation login with a name and no saved password is skipped: the verb only replaces a password one already has.</para></summary>
     internal static IReadOnlyList<LoginPasswordPlanLine> PlanLoginPassword(
         IEnumerable<MonitoredServer> servers, string username, string password, IPasswordKeyRing ring,
         LoginPasswordContext? context = null)
@@ -419,16 +391,11 @@ public static partial class DarlingCliCommands
     private static string CountOf(int count, string one, string many) =>
         count == 1 ? $"1 {one}" : string.Create(CultureInfo.InvariantCulture, $"{count} {many}");
 
-    /// <summary>
-    /// <c>--set-login-password --username &lt;login&gt; [--dry-run] [--config &lt;path&gt;]</c> (#9689): reads one password
-    /// from stdin and saves it, sealed with the service's password key, for every server that uses the login, disabled
-    /// servers included, and for the remediation login of a server when that login's name matches. The password is read from
-    /// stdin only (a pipe of one non-empty line, or a hidden prompt at a terminal): never an argument, never an
-    /// environment variable, and it is written to no output, error or log line. <c>--dry-run</c> reads the password the
-    /// same way, lists what a run would do with each server, and changes nothing.
-    /// Exit codes are <see cref="CollectorToggleExitCode"/>'s: 0 done, 1 usage or configuration (which includes no password,
-    /// more than one line on stdin, no server with the login, and a password key that cannot seal), 2 a store that cannot be reached or refuses the write.
-    /// </summary>
+    /// <summary><c>--set-login-password --username &lt;login&gt; [--dry-run] [--config &lt;path&gt;]</c> (#9689): reads one password from stdin and saves it,
+    /// sealed with the service's password key, for every server that uses the login (disabled included) and for a matching remediation login.
+    /// The password is never an argument or environment variable and is written to no output or log line.
+    /// <c>--dry-run</c> lists what a run would do and changes nothing.
+    /// Exit codes are <see cref="CollectorToggleExitCode"/>'s: 0 done, 1 usage or configuration, 2 store unreachable or refusing the write.</summary>
     public static async Task<int> SetLoginPasswordAsync(
         string[] rest, Stream input, TextWriter output, TextWriter error, CancellationToken cancellationToken,
         Func<string, string?>? readPassword = null)
@@ -497,11 +464,8 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// PURE: the line printed before the password is read. It names the store's host, port and database as the configuration
-    /// reaches them (read from the connection string without its password) and the password key the password will be sealed
-    /// to, or why none can be, so a configuration that points somewhere unexpected is seen before a password is spent on it.
-    /// </summary>
+    /// <summary>PURE: the line printed before the password is read: the store's host, port and database and the key the password will be sealed to
+    /// (or why none can be), so a misdirected configuration is seen before a password is spent on it.</summary>
     internal static string StoreAndKeyLine(string connectionString, IPasswordKeyRing ring)
     {
         var store = new NpgsqlConnectionStringBuilder(connectionString);
@@ -511,11 +475,9 @@ public static partial class DarlingCliCommands
             : $"{where} No password key is ready to seal with: {ring.Status.Reason ?? DarlingPasswordKey.NotReadyReason}";
     }
 
-    /// <summary>
-    /// PURE: the reason a run must stop when the key the password would be sealed to is not the store's current key, or null.
-    /// The key is chosen on its own connection before the registry is read, so a key reset between the two leaves a ring for a
-    /// retired key, and every value sealed to it would open for nobody. A ring that cannot seal is answered elsewhere.
-    /// </summary>
+    /// <summary>PURE: the reason a run must stop when the key the password would be sealed to is not the store's current key, or null.
+    /// The key is chosen on its own connection before the registry is read, so a key reset between the two leaves a retired key that opens nothing.
+    /// A ring that cannot seal is answered elsewhere.</summary>
     internal static string? PasswordKeyChangedReason(string? currentKeyId, IPasswordKeyRing ring)
     {
         if (!ring.Status.CanSeal)
@@ -528,15 +490,9 @@ public static partial class DarlingCliCommands
             : "The store's password key is no longer the one this run chose (a password key reset or a new key came in between). Nothing was saved. Run the verb again.";
     }
 
-    /// <summary>
-    /// The store half of <see cref="SetLoginPasswordAsync"/>, on a connection with the store owner's rights. The registry
-    /// (disabled servers included) is read and written in one REPEATABLE READ transaction, so the rows written are the rows
-    /// that were listed: a server edited or removed by someone else meanwhile fails the transaction, and nothing is changed.
-    /// Each password is sealed for the connection settings its row holds, as every saved password is, so it opens for that
-    /// connection only (a remediation password for its own binding, which names the remediation login). The write is the
-    /// slot's <c>encrypted_password</c> or <c>remediation_encrypted_password</c> and the row's <c>modified_at</c>. Throws what
-    /// the store throws.
-    /// </summary>
+    /// <summary>The store half of <see cref="SetLoginPasswordAsync"/>, on a connection with the store owner's rights. The registry (disabled servers included)
+    /// is read and written in one REPEATABLE READ transaction, so a server edited or removed meanwhile fails it and nothing changes.
+    /// Each password is sealed for the connection settings its row holds, so it opens for that connection only. Throws what the store throws.</summary>
     internal static async Task<int> SetLoginPasswordInStoreAsync(
         NpgsqlDataSource dataSource, DarlingConfig config, IPasswordKeyRing ring, string? sealNotice, SetLoginPasswordArgs args,
         string password, TextWriter output, TextWriter error, CancellationToken cancellationToken)

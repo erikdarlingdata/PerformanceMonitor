@@ -25,135 +25,56 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's <see cref="IAlertReadAdapter"/> (Phase-5 slice B): the seven collected alert feeds
-/// read from Postgres — each query is Lite's DuckDB read ported dialect-for-dialect against the
-/// same table names and columns (the generated PG schema mirrors Lite's — see PgSchemaGenerator),
-/// with three deliberate adjustments:
-/// (1) no <c>v_</c> views exist here — the raw tables are queried directly;
-/// (2) Lite's long-running-query read uses DuckDB's bare <c>NOW()</c>; the PG twin binds a
-///     parameterized naive-UTC now instead (the poison-wait read's parameterization style),
-///     because a bare <c>now()</c> is <c>timestamptz</c> and comparing it against the naive-UTC
-///     <c>timestamp</c> columns would resolve in the server's time zone;
-/// (3) DuckDB's <c>N'...'</c> literals become plain <c>'...'</c> (Postgres has no N-prefix).
-/// All bound timestamps are naive-UTC Kind-Unspecified, matching the COPY writer's storage
-/// discipline. The blocking read reproduces Lite's XE-preferred + DMV-fallback merge via the
+/// Darling's <see cref="IAlertReadAdapter"/>: the collected alert feeds read from Postgres, each query Lite's DuckDB read ported
+/// against the same table and column names (see PgSchemaGenerator), with three adjustments:
+/// (1) no <c>v_</c> views exist here, so the raw tables are queried directly
+/// (2) Lite's long-running-query read uses a bare <c>NOW()</c>, which here is <c>timestamptz</c> and would resolve in the server's time
+///     zone against the naive-UTC <c>timestamp</c> columns, so the PG twin binds a parameterized naive-UTC now
+/// (3) DuckDB's <c>N'...'</c> literals become plain <c>'...'</c>
+/// Bound timestamps are naive-UTC Kind-Unspecified, as the COPY writer stores them. The blocking read merges XE and DMV rows with the
 /// shared <see cref="BlockedProcessReportMerge"/>.
 /// <para>
-/// <c>serverKey</c> is the deterministic storage-name hash rendered as a string (the engine's
-/// identity across the Phase-5 seams), parsed back to the <c>server_id</c> int here.
+/// <c>serverKey</c> is the deterministic storage-name hash rendered as a string, parsed back to the <c>server_id</c> int here.
 /// </para>
 /// </summary>
 public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
 {
     /// <summary>
-    /// The explicit command deadline for EVERY read in the alert evaluation pass (#2874).
+    /// The explicit command deadline for every read in the alert evaluation pass (#2874). Without one each read inherited Npgsql's 30 s
+    /// default, and a timeout surfaced as "Exception while reading from stream", which reads as a network fault (#2826).
     ///
-    /// <para>All forty-five commands across the six alert-pass types ran with no
-    /// <c>CommandTimeout</c>, so every one inherited Npgsql's undocumented 30 s default. Nobody chose
-    /// 30 s; it was simply what happened. On 2026-09-04 the forced-plan read failed five times on the
-    /// production store, each time surfacing as "Exception while reading from stream" — which is how
-    /// Npgsql renders its OWN deadline, and which read literally says the network broke (the same
-    /// misdiagnosis #2826 exists to prevent).</para>
+    /// <para>This pass has no enclosing budget (<c>EvaluateAlertsAsync</c> gets the plain stopping token), so the per-command deadline is
+    /// the pass budget times the reads in sequence, while the body holds one of <see cref="DarlingWorker.MaxConcurrentServerSweeps"/> fleet
+    /// permits. The other timeouts (#2810, #2871) sit under <c>DarlingWorker.s_analysisTimeout</c> and cannot be copied here.</para>
     ///
-    /// <para><b>Why this pass needed its own number rather than the 60 s #2810 and #2871 chose.</b>
-    /// Those two sit under <c>DarlingWorker.s_analysisTimeout</c>, a 120 s <c>CancelAfter</c> that
-    /// bounds the whole pass however long an individual command runs. <b>This pass has no enclosing
-    /// budget at all</b> — <c>EvaluateAlertsAsync</c> is called with the plain stopping token — so the
-    /// per-command deadline IS the pass budget, multiplied by however many reads run in sequence.
-    /// At the inherited 30 s that is 45 x 30 s of worst-case exposure while the body holds one of only
-    /// <see cref="DarlingWorker.MaxConcurrentServerSweeps"/> fleet permits, and the sweep skips
-    /// relaunch for that server the whole time. Copying 60 s here would have doubled it.</para>
+    /// <para><b>Bounded below</b> by measurement: the slowest read, the forced-plan check (<see cref="ForcePlanFailuresSql"/>), cost 1,744.9 ms cold
+    /// when it scanned ~6.0 GB of <c>query_store_stats</c>, and every other read lands under 3 ms. Ten seconds is 5.7x that. That figure is the
+    /// floor the number came from, not a current cost: the covering index in <c>PgTableTuning</c> made the read an Index Only Scan (#3573).
+    /// The collection-signals read's top-N sort once breached the margin too and was fixed by making it chunk-orderable (#3496).</para>
     ///
-    /// <para><b>Bounded below</b> by measurement: the shipped queries were timed against the
-    /// production store on its three busiest servers, cold and warm. The whole pass is dominated by
-    /// one read — the forced-plan check at <b>1,744.9 ms</b> cold, scanning ~6.0 GB of
-    /// <c>query_store_stats</c>; every other read in the family lands under 3 ms. Ten seconds is 5.7x
-    /// that worst case, so it absorbs a substantial stall rather than only the happy path. That margin
-    /// has been measured being eaten twice, and both times restored by fixing the read rather than by
-    /// moving this number. First the collection-signals read's whole-history top-N sort grew with the
-    /// 90-day retention fill until its cold excursions clocked ~12 s — the first measured breach — and
-    /// #3496 made that read chunk-orderable. Then the 1,744.9 ms read itself: the ~6.0 GB it was measured
-    /// over became 23 GB, and its plan turned out to have been paying a fleet-width tax the whole time —
-    /// the planner walked the entire fleet's two-hour slice through the time index and filtered 95% of it
-    /// away per server (<c>Rows Removed by Filter: 691,058</c>, 57,307 buffers) rather than take the
-    /// <c>(server_id, collection_time)</c> composite that was already there — so the cold tail crossed
-    /// this deadline at 10.3 s while the fixed #3496 site sat at zero (#3573). The covering index in
-    /// <c>PgTableTuning</c> made that read an Index Only Scan over one server's rows (50 buffers against
-    /// 1,514 for the same statement on the rig; see <see cref="ForcePlanFailuresSql"/>). The 1,744.9 ms
-    /// figure therefore stands as the measured floor this number was derived from and as the recorded
-    /// cost of the access path that has since been replaced, not as a current cost — and 10 s stays: the
-    /// cadence bound below has not moved, and a deadline re-fitted to a read that now costs milliseconds
-    /// would only mean the next drift is caught later.</para>
+    /// <para><b>Bounded above</b> by the 30 s cadence (<c>s_alertSweepInterval</c>): a stalled read must leave the pass able to finish inside it.
+    /// A read over this deadline skips one alert check and logs it, and the next pass runs 30 s later, while a read that runs long holds a fleet
+    /// permit and delays collection for every server behind it. So erring short is right here, the reverse of #2810.</para>
     ///
-    /// <para><b>Bounded above</b> by the cadence this pass runs on: <c>s_alertSweepInterval</c> is
-    /// 30 s, so one stalled read must still leave the pass able to finish inside the interval that
-    /// will start it again. Ten seconds keeps a single stall well inside that, and caps the unbudgeted
-    /// worst case at 45 x 10 s instead of 45 x 30 s.</para>
+    /// <para><b>After #3848's retry.</b> A read over the deadline is retried once, two seconds later (<see cref="ExecuteWithOneRetryAsync"/>),
+    /// so a stalled read costs at most 22 s, reached only when every read on every server stalls twice, a fleet-wide store outage. The case
+    /// the retry is for costs 12 s on one read: sparse transients in the store's own write bands (compression, the daily-tier WAL storm,
+    /// hourly refreshes, 8 to 25 s fsync tails). The retry is reader-side and independent of the write-band grid redesign (#3678, #3781, #3745).</para>
     ///
-    /// <para><b>The arithmetic after #3848's retry, and why the bound above still holds.</b> A read that
-    /// crosses this deadline is now retried ONCE, two seconds later, under this same deadline
-    /// (<see cref="ExecuteWithOneRetryAsync"/>), so a stalled read costs at most 22 s rather than 10 s and
-    /// the pass's unbudgeted worst case becomes 45 x 22 s. That figure is reached only when EVERY read on
-    /// EVERY server stalls twice — a fleet-wide store outage, which is precisely the case where this pass
-    /// SHOULD be slow and where a fast pass would only mean it gave up on all forty-five conditions
-    /// quickly. The case the retry is FOR costs 12 s on one read of one server: the measured population is
-    /// sparse transients inside the store's own write bands (raw-hypertable compression, the daily-tier
-    /// materialization's WAL storm, the hourly successor refreshes, timed-checkpoint fsync tails of
-    /// 8–25 s), every one of which the monitoring seat's own retry-once discipline survived while this
-    /// pass — which had no retry — recorded a blind condition and ran into the same band 30 s later. So the
-    /// upper bound moves by a factor the outage case earns and the ordinary case never pays.</para>
+    /// <para>The data cannot fit a distribution: every observed failure was killed at the 30 s ceiling, so the record is right-censored.
+    /// Ten seconds comes from the measured cost and the cadence.</para>
     ///
-    /// <para>The number itself does NOT move, and that is the point of retrying instead: the asymmetry
-    /// below still says err short, because a read that runs long holds a fleet-sweep permit. A retry re-asks
-    /// the same question after the band has had two seconds to pass, which is a different lever from
-    /// waiting longer inside one attempt — and it is the only one of the two that a 25-second fsync tail
-    /// can be survived on without raising this deadline past the 30 s cadence.</para>
-    ///
-    /// <para><b>Deliberately reader-side, and independent of the three-band grid redesign</b> (#3678 /
-    /// #3781 / #3745, which decide together when the store writes). That work changes whether the bands
-    /// collide; this changes whether a twelve-second write burst blinds an alert. Both are wanted, neither
-    /// waits on the other, and this one carries no coupling to the grid's shape — so a rescheduled band
-    /// makes the retry rarer rather than wrong.</para>
-    ///
-    /// <para><b>The asymmetry is why erring SHORT is right here, and it is the reverse of #2810.</b>
-    /// A read that exceeds this deadline skips one alert check and logs it; the next pass runs 30 s
-    /// later, so the cost is one cycle of delay on one alert. A read that runs long holds a fleet
-    /// sweep permit and delays collection for every other server queued behind it. The recoverable
-    /// failure is strictly cheaper than the unrecoverable one, so this is the first value in the
-    /// family set BELOW what it inherited rather than above it.</para>
-    ///
-    /// <para><b>What the data cannot say.</b> Every observed failure was killed AT the 30 s ceiling,
-    /// so the record is right-censored: nothing here establishes whether a stalled read wanted 35 s or
-    /// 300 s. Ten seconds is chosen from the measured cost and the cadence above, NOT fitted to the
-    /// failure distribution — a number claiming to fit that data would be invented.</para>
-    ///
-    /// <para><b>What this does NOT cover.</b> <c>PgPlanForceActionStore</c> sits beside these
-    /// types and is not one of them: its only caller is <c>PlanForceBot.RunAfterAnalysisAsync</c>,
-    /// dispatched as the analysis pass's post-pass hook over the plain stopping token. It shares
-    /// the unbudgeted shape but runs on the analysis interval, not this pass's 30 s cadence, so the
-    /// upper bound derived above does not apply to it and it is left for its own group (#2874).</para>
+    /// <para><c>PgPlanForceActionStore</c> is not covered. Its only caller is <c>PlanForceBot.RunAfterAnalysisAsync</c> on the analysis interval,
+    /// so the cadence bound does not apply to it (#2874).</para>
     /// </summary>
     internal const int AlertPassCommandTimeoutSeconds = 10;
 
     /// <summary>
-    /// How long <see cref="ExecuteWithOneRetryAsync"/> waits between a read's two attempts (#3848).
-    ///
-    /// <para>Two seconds, and the number is the monitoring seat's measured one rather than a guess: its
-    /// retry-once-sequential discipline uses this pause and did not lose a read across the week that
-    /// produced this issue, over the same store and the same bands. What the pause has to outlast is a
-    /// transient measured in seconds — a checkpoint fsync tail, a compression chunk, one hourly
-    /// materialization's WAL burst — and what it must NOT do is re-ask while the band is still on, which
-    /// is what a zero-wait retry does: a second attempt issued immediately against a store that just held
-    /// a statement for ten seconds spends another ten and buys the same answer, turning one blind
-    /// condition into a 20-second permit hold with nothing to show. Two seconds is also small enough that
-    /// the pass's worst case stays legible arithmetic (22 s per stalled read against a 30 s cadence);
-    /// a pause long enough to outlast a 25 s fsync tail would not be a retry, it would be a second
-    /// deadline.</para>
-    ///
-    /// <para>Not fitted to the failure distribution, deliberately and for the reason the deadline above
-    /// states about itself: every observed kill was censored AT the deadline, so nothing in the record
-    /// says how much longer any individual read wanted. This is chosen from a working discipline's
-    /// measured value and from the cadence, and a number claiming to fit that data would be invented.</para>
+    /// How long <see cref="ExecuteWithOneRetryAsync"/> waits between a read's two attempts (#3848). It is the monitoring seat's
+    /// retry-once pause, which lost no read across the week that produced the issue. It has to outlast a transient measured in seconds
+    /// (a checkpoint fsync tail, a compression chunk, an hourly materialization's WAL burst), because a zero-wait retry against a store
+    /// that just held a statement for ten seconds spends another ten for the same answer. A pause long enough to outlast a 25 s fsync
+    /// tail would be a second deadline. Like the deadline above, it is not fitted to the censored failure data.
     /// </summary>
     internal const int AlertPassRetryDelaySeconds = 2;
 
@@ -165,28 +86,24 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     private readonly ILogger? _logger;
 
     /// <param name="runningJobsCadenceMinutes">
-    /// Resolves a server's EFFECTIVE running_jobs collection cadence (minutes) for the #1812
-    /// snapshot-freshness bound — the worker supplies its own schedule resolution (the same
-    /// <c>StoreConfigProvider.ResolveSchedule</c> the sweep runs on). Null (test call sites) or a
-    /// non-positive answer falls back to the shared <see cref="CollectorScheduleDefaults"/> cadence.
+    /// Resolves a server's effective running_jobs collection cadence in minutes for the #1812 snapshot-freshness bound, from the same
+    /// <c>StoreConfigProvider.ResolveSchedule</c> the sweep uses. Null or a non-positive answer falls back to the
+    /// <see cref="CollectorScheduleDefaults"/> cadence.
     /// </param>
     /// <param name="blockingSnapshotCadenceMinutes">
     /// The same resolver for the dmv_blocking_snapshot cadence, behind #1839's freshness bound.
     /// </param>
     /// <param name="readFailures">
-    /// #3848: the process counter every RETRIED read is tallied on. Passed explicitly by the worker rather
-    /// than defaulted to <see cref="AlertReadFailureCounter.Shared"/> inside this type, matching how the
-    /// engine takes it — a test constructs its own and cannot pollute the shared one. Null (most test call
-    /// sites) retries exactly the same way and counts nothing.
+    /// #3848: the counter every retried read is tallied on. Passed explicitly, as the engine takes it, so a test cannot pollute
+    /// <see cref="AlertReadFailureCounter.Shared"/>. Null retries the same way and counts nothing.
     /// </param>
     /// <param name="queryStoreWriteFence">
-    /// #4659: the fence the collector runner brackets every Query Store write with. Null = the forced-plan
-    /// failure read saves and reuses nothing: every pass runs the full read (any other construction site).
+    /// #4659: the fence the collector runner brackets every Query Store write with. Null means the forced-plan failure read saves
+    /// and reuses nothing, and every pass runs the full read.
     /// </param>
     /// <param name="delay">
-    /// The pause between a read's two attempts, injectable so a pin can assert the seam WAITED
-    /// <see cref="AlertPassRetryDelaySeconds"/> without spending two seconds of test time doing it.
-    /// Defaults to <see cref="Task.Delay(TimeSpan, CancellationToken)"/>, which is what production runs.
+    /// The pause between a read's two attempts, injectable so a test can assert the wait of <see cref="AlertPassRetryDelaySeconds"/>
+    /// without spending it. Defaults to <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.
     /// </param>
     public DarlingAlertReadAdapter(
         NpgsqlDataSource postgres,
@@ -209,100 +126,53 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     /* ---------------- the retry seam (#3848) ---------------- */
 
     /// <summary>
-    /// Runs one alert-pass read under the <see cref="AlertPassCommandTimeoutSeconds"/> deadline its own
-    /// command carries; on a COMMAND-TIMEOUT failure and nothing else, waits
-    /// <see cref="AlertPassRetryDelaySeconds"/> and runs it once more (#3848).
+    /// Runs one alert-pass read under the <see cref="AlertPassCommandTimeoutSeconds"/> deadline its command carries. On a command-timeout
+    /// failure and nothing else, it waits <see cref="AlertPassRetryDelaySeconds"/> and runs the read once more (#3848).
     ///
-    /// <para><b>One seam rather than fourteen edits.</b> This type issues nineteen commands across
-    /// fourteen public reads, and the retry decision is one decision — fourteen copies of it would be free
-    /// to disagree the moment any of them grew an arm, which is the argument
-    /// <see cref="PostgresTransportFault"/> already makes for the write side's two callers. Each read's
-    /// body is passed in whole, so the retry re-runs the read from its CONNECTION OPEN outward rather than
-    /// re-executing a half-consumed command: the multi-statement reads (database state's four maintenance
-    /// statements ahead of the deviation read; the anomalous-jobs freshness probe ahead of its page) are
-    /// re-run from the top, which is sound because every one of those statements is idempotent by
-    /// construction — they are <c>INSERT ... ON CONFLICT DO NOTHING</c>, an <c>UPDATE</c> to a fixed value,
-    /// a <c>DELETE</c> of rows absent from the newest snapshot, and reads. That property is what makes a
-    /// whole-read retry safe here and is NOT a general licence: it holds because this type performs no
-    /// accumulating write at all, which is the same test
-    /// <see cref="StoreWriteReattempt.IsSafeToReattempt"/> applies one seam over and answers differently.
-    /// The store-write precedent is deliberately not reused wholesale — its <c>StoreCopyPhase</c> conjunct
-    /// is about a COPY's exactly-once property and has no meaning for a read.</para>
+    /// <para>One seam, because the retry decision is one decision. Each read's body is passed in whole, so the retry re-runs from the
+    /// connection open and not a half-consumed command. The multi-statement reads (database state's maintenance statements, the
+    /// anomalous-jobs freshness probe) are safe to re-run because every statement is <c>INSERT ... ON CONFLICT DO NOTHING</c>, an
+    /// <c>UPDATE</c> to a fixed value, a <c>DELETE</c> of rows absent from the newest snapshot, or a read. That holds only because this type
+    /// makes no accumulating write, the test <see cref="StoreWriteReattempt.IsSafeToReattempt"/> applies, and a <c>StoreCopyPhase</c> conjunct
+    /// has no meaning for a read.</para>
     ///
-    /// <para><b>What counts as a command timeout, MEASURED against Npgsql 10.0.3 rather than assumed.</b>
-    /// A client-side <c>CommandTimeout</c> expiry arrives as an <see cref="NpgsqlException"/> whose
-    /// <see cref="Exception.InnerException"/> is a <see cref="TimeoutException"/> — message "Exception
-    /// while reading from stream" over "Timeout during reading attempt", with NO SQLSTATE, which is the
-    /// rendering #2826 and #3013 both exist because of. Verified on a rig (postgres:17-alpine,
-    /// <c>SELECT pg_sleep(30)</c> at <c>CommandTimeout = 2</c>) in all three places the wait can land:
-    /// <c>ExecuteScalarAsync</c>, <c>ExecuteReaderAsync</c>, and <c>ReadAsync</c> mid-stream while rows
-    /// are being consumed. All three produce that identical pair, and the connection is left
-    /// <c>State = Open</c> and immediately reusable afterwards — measured, including a second
-    /// <c>ExecuteReaderAsync</c> on the same connection after a mid-stream kill — with the backend's
-    /// statement genuinely cancelled (<c>pg_stat_activity</c> held zero surviving <c>pg_sleep</c> backends
-    /// one second later). So the second attempt neither inherits a poisoned connection nor races a
-    /// statement that is still running.</para>
+    /// <para><b>What counts as a command timeout</b> (measured on Npgsql 10.0.3, postgres:17-alpine, <c>pg_sleep(30)</c> at
+    /// <c>CommandTimeout = 2</c>). A client-side expiry arrives as an <see cref="NpgsqlException"/> whose <see cref="Exception.InnerException"/>
+    /// is a <see cref="TimeoutException"/>, with no SQLSTATE (#2826, #3013). It looked the same from <c>ExecuteScalarAsync</c>,
+    /// <c>ExecuteReaderAsync</c> and <c>ReadAsync</c> mid-stream. The connection stays open and reusable, and the backend statement is
+    /// cancelled, so the second attempt neither inherits a poisoned connection nor races a running statement.</para>
     ///
-    /// <para><b>And what does NOT, which is the load-bearing half.</b> Three neighbouring shapes were
-    /// measured on the same rig, and each is excluded on its own evidence:</para>
+    /// <para><b>What does not count</b>, each measured:</para>
     /// <list type="bullet">
-    /// <item>The store's OWN <c>statement_timeout</c> cancelling the read arrives as a
-    /// <see cref="PostgresException"/>, SQLSTATE <c>57014</c>, with no <see cref="TimeoutException"/>
-    /// anywhere in the chain. That is the backend answering, and an identical second attempt gets an
-    /// identical answer — <see cref="PostgresTransportFault"/>'s reasoning, and the reason the
-    /// <see cref="PostgresException"/> test comes FIRST at every level of the chain walk below.</item>
-    /// <item>The pass's stopping token cancelling the read arrives as an
-    /// <see cref="OperationCanceledException"/> wrapping a <see cref="PostgresException"/> at
-    /// <c>57014</c> ("canceling statement due to user request"). A pre-cancelled token produces a bare
-    /// <see cref="OperationCanceledException"/>. Both propagate untouched, and the <c>passToken</c> guard
-    /// is checked besides — belt and braces, because a retry that outlives an orderly stop while holding a
-    /// sweep permit is the one case where a second attempt is guaranteed useless
-    /// (<see cref="StoreWriteReattempt"/>'s reasoning, verbatim).</item>
-    /// <item>A CONNECT timeout is an <see cref="NpgsqlException"/> over a
-    /// <see cref="TimeoutException"/> too — "Failed to connect to ..." over "Timeout during connection
-    /// attempt" — so it is inside this predicate and is retried. That is deliberate and not a leak: a
-    /// store that could not be reached inside the connect timeout is exactly a store worth asking again
-    /// two seconds later, it is the same transient population, and the cost is bounded by the same
-    /// arithmetic. The predicate does not try to tell the two apart because the only discriminator is an
-    /// exception MESSAGE, which is what #3013 refuses to key on.</item>
+    /// <item>The store's own <c>statement_timeout</c> arrives as a <see cref="PostgresException"/>, SQLSTATE <c>57014</c>, with no
+    /// <see cref="TimeoutException"/> in the chain. The backend answered, and an identical retry gets the same answer, so the
+    /// <see cref="PostgresException"/> test comes first at every level of the chain walk (<see cref="PostgresTransportFault"/>).</item>
+    /// <item>The pass's stopping token arrives as an <see cref="OperationCanceledException"/> wrapping a <see cref="PostgresException"/> at
+    /// <c>57014</c>, or bare when pre-cancelled. Both propagate, and the <c>passToken</c> guard is checked too, because a retry that outlives
+    /// an orderly stop while holding a sweep permit is useless (<see cref="StoreWriteReattempt"/>).</item>
+    /// <item>A connect timeout is an <see cref="NpgsqlException"/> over a <see cref="TimeoutException"/> too, so it is retried. That is
+    /// deliberate: a store unreachable inside the connect timeout is worth asking again two seconds later. The only discriminator is an
+    /// exception message, which #3013 refuses to key on.</item>
     /// </list>
     ///
-    /// <para>Any other exception propagates unchanged, on the first attempt, with no delay: a
-    /// <see cref="PostgresException"/> is the store's considered answer and re-asking buys a second round
-    /// trip against a backend that just said no, while turning a legible SQLSTATE into a doubled one.</para>
+    /// <para>Any other exception propagates on the first attempt with no delay.</para>
     ///
-    /// <para><b>Both truths are counted.</b> A retry that succeeds records
-    /// <see cref="AlertReadFailureCounter.RecordRetriedRead"/> and nothing else — the condition WAS judged,
-    /// on evidence that arrived late, and the cost stays visible as a count instead of as a blind alert. A
-    /// retry that ALSO times out records the retry and then propagates, so the caller's own catch arm
-    /// records today's read failure exactly as it did before this change: one failure, not two, and the
-    /// caller's elapsed still measures its own last attempt because every counted site restarts its clock
-    /// between consecutive awaits. The retry is therefore counted per attempt-PAIR rather than per success,
-    /// which is the honest direction — a retry counted only when it worked would understate the write
-    /// bands' cost by exactly the episodes where the band was worst.</para>
+    /// <para>A retry that succeeds records <see cref="AlertReadFailureCounter.RecordRetriedRead"/> and nothing else. A retry that also times
+    /// out records the retry and propagates, so the caller's catch arm records one read failure and its elapsed measures its last attempt.
+    /// The retry is counted per attempt pair, so a count only on success would understate the write bands' cost.</para>
     /// </summary>
-    /// <param name="read">The whole read, run under the caller's token — re-invoked as-is on the retry.</param>
+    /// <param name="read">The whole read, run under the caller's token and re-invoked as-is on the retry.</param>
     /// <param name="serverKey">
-    /// The alert pass's server key, so a retry lands in the same bucket the read's failure would. Taken as
-    /// the caller's raw string (not the parsed <c>server_id</c>) because that is the spelling the counter is
-    /// keyed on, and the surface derives its lookup the same way — the silent-zero hazard
-    /// <c>AlertReadFailureSurfaceTests</c> pins from source.
+    /// The alert pass's server key as the caller's raw string, not the parsed <c>server_id</c>, because that is the spelling the counter is
+    /// keyed on (the silent-zero hazard <c>AlertReadFailureSurfaceTests</c> pins from source).
     /// </param>
     /// <param name="readName">The read's short constant name, for the counter.</param>
     /// <param name="passToken">
-    /// The pass's stopping token. A read cancelled through it is never a retry candidate, and the 2 s wait
-    /// honours it — so a service stopping mid-band does not spend two seconds per in-flight read waiting to
-    /// re-ask a store it is shutting down.
+    /// The pass's stopping token. A read cancelled through it is never retried, and the wait honours it.
     /// </param>
     /// <remarks>
-    /// <c>internal</c> rather than private so <c>AlertReadRetrySeamTests</c> can drive it with a fake read
-    /// that throws the exact exception shapes the rig measured, on a fake delay — the alternative is a pin
-    /// that needs a live store to stall on demand, which is the shape that gets skipped in CI and then
-    /// stops being evidence. The twelve production callers are all in this file.
-    ///
-    /// <para>The body is the static overload below, which <c>DarlingSelfAlertEvaluator</c>'s seven reads
-    /// also hold (#3854) — see there for why ONE seam serves both types rather than each carrying a copy
-    /// of the retry decision.</para>
+    /// <c>internal</c> so <c>AlertReadRetrySeamTests</c> can drive it with a fake read throwing the measured exception shapes on a fake
+    /// delay, without a live store. The body is the static overload below, which <c>DarlingSelfAlertEvaluator</c>'s reads also hold (#3854).
     /// </remarks>
     internal Task<T> ExecuteWithOneRetryAsync<T>(
         Func<CancellationToken, Task<T>> read,
@@ -314,30 +184,18 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     /// <summary>
     /// The seam's body, with the counter and the pause passed in rather than read off an instance (#3854).
     ///
-    /// <para><b>One seam for BOTH alert-pass types, not two truths.</b> #3848 put the retry decision on this
-    /// adapter's twelve reads; the same alert pass issues seven more store reads that were not on this type
-    /// at all — six on <c>DarlingSelfAlertEvaluator</c> and the worker's latest-CPU read — running on this
-    /// same <see cref="AlertPassCommandTimeoutSeconds"/> deadline and counted on the same
-    /// <see cref="AlertReadFailureCounter"/>. Giving those a seam of their OWN would put two copies of one
-    /// decision in the tree, free to disagree the moment either grew an arm: exactly the argument the
-    /// summary above makes against fourteen copies inside this file, one scope out. So the discrimination,
-    /// the ordering of the cancellation arm ahead of the filter, the single attempt-pair count, and the
-    /// honouring of the pass token during the pause are all defined HERE, once, and every retried read in
-    /// the service — whichever type holds it — reaches this method.</para>
-    ///
-    /// <para>Static rather than an interface or a base class because the two callers share nothing else:
-    /// one is a read adapter over a fleet of SQL Server targets, the other is the store's own self-alert
-    /// evaluator, and a shared base would exist solely to carry four lines. The instance overload above
-    /// stays as the adapter's twelve reads' entry point so their forwarder shape — and the census pin that
-    /// derives from it — is untouched.</para>
+    /// <para>One seam serves every alert-pass read, on this adapter and on <c>DarlingSelfAlertEvaluator</c> and the worker's latest-CPU
+    /// read, all on the same <see cref="AlertPassCommandTimeoutSeconds"/> deadline and the same <see cref="AlertReadFailureCounter"/>. The
+    /// discrimination, the cancellation arm ahead of the filter, the attempt-pair count and the pass token's hold on the pause are defined
+    /// here once, so two copies cannot disagree. It is static because the callers share nothing else. The instance overload stays as the
+    /// adapter's entry point so its forwarder shape, and the census pin derived from it, is untouched.</para>
     /// </summary>
     /// <param name="readFailures">
-    /// Where the retry is tallied, or null when nothing is counting. Passed explicitly so a caller whose
-    /// counter lives on its own instance does not have to route its reads through this type to be counted.
+    /// Where the retry is tallied, or null when nothing is counting. Passed explicitly so a caller whose counter lives on its own
+    /// instance need not route its reads through this type.
     /// </param>
     /// <param name="delay">
-    /// The pause between the two attempts, injected for the same reason the instance one is: a pin asserts
-    /// the seam WAITED <see cref="AlertPassRetryDelaySeconds"/> as a value rather than by sleeping.
+    /// The pause between the two attempts, injected so a test asserts the seam waited <see cref="AlertPassRetryDelaySeconds"/> as a value.
     /// </param>
     internal static async Task<T> ExecuteWithOneRetryAsync<T>(
         Func<CancellationToken, Task<T>> read,
@@ -354,12 +212,9 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
         {
             return await read(passToken);
         }
-        /* Ahead of the filter rather than relying on it to answer false, exactly as StoreWriteReattempt
-           orders its arms: a cancellation must never be reclassified as a retryable stall, and an arm whose
-           correctness rests on a predicate NOT matching is one predicate edit away from retrying through a
-           shutdown. It also catches the shape the rig measured for a token cancel — an
-           OperationCanceledException wrapping PostgresException 57014 — whose inner chain the predicate
-           below would otherwise have to reason about at all. */
+        /* Ahead of the filter, as StoreWriteReattempt orders its arms: a cancellation must never be reclassified as a retryable stall,
+           and an arm that relies on a predicate not matching is one edit from retrying through a shutdown. It also catches a token cancel
+           measured as an OperationCanceledException wrapping PostgresException 57014. */
         catch (OperationCanceledException)
         {
             throw;
@@ -367,55 +222,37 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
         catch (Exception firstAttempt) when (
             !passToken.IsCancellationRequested && IsCommandTimeout(firstAttempt))
         {
-            /* Counted HERE, before the second attempt runs, rather than after it returns — so the figure
-               means "a read crossed the deadline and was re-asked" whatever the retry then does. Recorded
-               after the wait would drop every retry that a shutdown interrupts; recorded only on success
-               would understate the bands' cost by exactly the episodes where the band was worst, and the
-               surface's own note commits to counting both outcomes here. */
+            /* Counted here, before the second attempt, so the figure means "a read crossed the deadline and was re-asked" whatever the
+               retry does. Counting after the wait would drop retries a shutdown interrupts, and counting only on success would understate
+               the bands' cost. */
             readFailures?.RecordRetriedRead(serverKey, readName, firstAttemptClock.ElapsedMilliseconds);
 
-            /* The pause, on the PASS's token: a service stopping mid-band must not spend two seconds per
-               in-flight read waiting to re-ask a store it is shutting down. A trip here throws
-               TaskCanceledException (measured), which is an OperationCanceledException — so the caller's
-               own cancellation arm sees a cancellation, and no second attempt is made. */
+            /* The pause runs on the pass's token, so a stopping service does not wait out two seconds per in-flight read. A trip throws
+               TaskCanceledException (measured), an OperationCanceledException, so no second attempt is made. */
             await delay(TimeSpan.FromSeconds(AlertPassRetryDelaySeconds), passToken);
 
-            /* The SAME read, re-invoked whole, under the SAME deadline its command carries. A failure on
-               this attempt propagates: the caller's fault arm records it as today's single read failure,
-               which is why a read that stalls twice counts once as a failure and once as a retry. The
-               first attempt's exception is not chained onto it — StoreWriteReattempt's reasoning: two
-               different faults in one message column is worse than the one that actually ended the read. */
+            /* The same read, re-invoked whole under the same deadline. A failure here propagates and the caller's fault arm records one
+               read failure, so a read that stalls twice counts once as a failure and once as a retry. The first exception is not chained
+               on, as StoreWriteReattempt does, since two faults in one message column is worse than the one that ended the read. */
             return await read(passToken);
         }
     }
 
     /// <summary>
-    /// Whether <paramref name="exception"/> is a client-side command (or connect) deadline expiry — the
-    /// only fault #3848 retries.
+    /// Whether <paramref name="exception"/> is a client-side command (or connect) deadline expiry, the only fault #3848 retries.
     ///
-    /// <para>The chain is WALKED rather than the outermost type tested, because Npgsql wraps: the measured
-    /// shape is <see cref="NpgsqlException"/> over <see cref="TimeoutException"/>, and both render as the
-    /// same "Exception while reading from stream" text a lost connection does, so neither the outermost
-    /// type nor the message can separate them. Same walk shape as
-    /// <see cref="PostgresTransportFault.IsTransportFault"/> and deliberately NOT that predicate: the
-    /// transport test also admits <see cref="System.Net.Sockets.SocketException"/> and
-    /// <see cref="System.IO.IOException"/> — a reset socket and a torn stream — which are connection
-    /// faults rather than the read taking too long. Those propagate here, because the population this
-    /// retry is sized for is a store that is UP and slow inside a write band, and a broken connection
-    /// during an alert pass is a different condition that the count should keep saying out loud.</para>
+    /// <para>The chain is walked, because Npgsql wraps: the measured shape is <see cref="NpgsqlException"/> over
+    /// <see cref="TimeoutException"/>, and both render as the "Exception while reading from stream" text a lost connection does. The walk
+    /// is <see cref="PostgresTransportFault.IsTransportFault"/>'s but not its predicate, which also admits
+    /// <see cref="System.Net.Sockets.SocketException"/> and <see cref="System.IO.IOException"/>. Those are connection faults and not a slow
+    /// read on a live store, so they propagate and stay counted.</para>
     ///
-    /// <para><b><see cref="PostgresException"/> answers false at EVERY level of the chain</b>, tested
-    /// before the timeout test at each step. It means the backend received the statement and replied —
-    /// including its own <c>statement_timeout</c> cancelling us at SQLSTATE <c>57014</c>, which the rig
-    /// measured as a bare <see cref="PostgresException"/> with no <see cref="TimeoutException"/> in the
-    /// chain at all. An identical second attempt gets an identical answer, and retrying past a SQLSTATE
-    /// turns a legible error into a doubled one.</para>
+    /// <para><see cref="PostgresException"/> answers false at every level, tested before the timeout at each step. The backend received the
+    /// statement and replied, including its own <c>statement_timeout</c> at SQLSTATE <c>57014</c> (measured as a bare
+    /// <see cref="PostgresException"/>), and an identical second attempt gets the same answer.</para>
     ///
-    /// <para>Unlike the transport predicate this does NOT fall back to "any
-    /// <see cref="NpgsqlException"/>": a bare one with no <see cref="TimeoutException"/> inside it is some
-    /// other client-side fault, and a retry gate that ends in a catch-all would drift into retrying
-    /// everything the first time Npgsql introduces a wrapper. The whole value of this gate is that it is
-    /// narrow.</para>
+    /// <para>There is no fallback to "any <see cref="NpgsqlException"/>". A bare one with no <see cref="TimeoutException"/> inside is another
+    /// client fault, and a catch-all would drift into retrying everything when Npgsql adds a wrapper. The gate is narrow on purpose.</para>
     /// </summary>
     internal static bool IsCommandTimeout(Exception exception)
     {
@@ -438,14 +275,12 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     /* ---------------- blocking (XE-preferred + DMV fallback) ---------------- */
 
     /// <summary>
-    /// The XE blocked-process-report read — Lite's query with the column list trimmed to the
-    /// shared alert row's fields (same WHERE / ORDER BY event_time DESC / LIMIT 200 semantics).
-    /// $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// The XE blocked-process-report read, Lite's query with the column list trimmed to the shared alert row's fields (same WHERE,
+    /// ORDER BY event_time DESC and LIMIT 200). $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
-    /// <remarks>#9340: leaves out a pair whose two sessions are both the monitor's own (the monitor's collectors queued behind each other), so
-    /// it raises no blocking alert. A pair with a user session on either side, or a NULL app name, stays. Deliberately windows on <c>collection_time</c>, NOT <c>event_time</c>: the alert sweep is a
-    /// delivery cursor ("rows collected since the last sweep"). On the event time, a report collected seconds
-    /// late, or hours late after an outage, would fall before the window and never alert.</remarks>
+    /// <remarks>#9340: leaves out a pair whose two sessions are both the monitor's own, so it raises no blocking alert. A pair with a user
+    /// session on either side, or a NULL app name, stays. It windows on <c>collection_time</c> and not <c>event_time</c>: the sweep is a delivery
+    /// cursor, and on the event time a report collected late would fall before the window and never alert.</remarks>
     public const string BlockedProcessReportsSql = @"
 SELECT
     event_time,
@@ -467,9 +302,8 @@ ORDER BY event_time DESC
 LIMIT 200";
 
     /// <summary>
-    /// The always-on DMV blocking-snapshot fallback read — Lite's query trimmed the same way
-    /// (dmv_blocking_snapshots has no report XML column). Same parameters as
-    /// <see cref="BlockedProcessReportsSql"/>.
+    /// The always-on DMV blocking-snapshot fallback read, Lite's query trimmed the same way (dmv_blocking_snapshots has no report XML
+    /// column). Same parameters as <see cref="BlockedProcessReportsSql"/>.
     /// </summary>
     public const string DmvBlockingSnapshotsSql = @"
 SELECT
@@ -493,12 +327,8 @@ LIMIT 200";
     public Task<List<BlockedProcessAlertRow>> GetRecentBlockedProcessReportsAsync(
         string serverKey, int hoursBack, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetRecentBlockedProcessReportsCoreAsync(serverKey, hoursBack, ct),
             serverKey,
@@ -579,23 +409,18 @@ LIMIT 200";
     /* ---------------- current blocking wait (#1839) ---------------- */
 
     /// <summary>
-    /// Lite's latest-blocking-snapshot sum, ported dialect-for-dialect: ONE snapshot selected by
-    /// <c>collection_time = MAX(collection_time)</c> (never a window — see
-    /// <see cref="CurrentBlockingWaitResult"/>), its <c>wait_time_ms</c> summed and its distinct
-    /// blocked SPIDs counted. $1 server_id, used twice.
+    /// Lite's latest-blocking-snapshot sum: one snapshot selected by <c>collection_time = MAX(collection_time)</c> (never a window, see
+    /// <see cref="CurrentBlockingWaitResult"/>), its <c>wait_time_ms</c> summed and its distinct blocked SPIDs counted. $1 server_id, used twice.
     /// <para>
-    /// #6645: a row whose blocked and blocking spid are the same is a parallel query waiting on itself, not
-    /// blocking. The two aggregates leave those rows out with FILTER rather than the WHERE, so a newest snapshot
-    /// that holds only such rows still reads as a snapshot (its time and freshness) with nothing blocked.
+    /// #6645: a row whose blocked and blocking spid are the same is a parallel query waiting on itself. The aggregates leave those rows out
+    /// with FILTER and not the WHERE, so a newest snapshot of only such rows still reads as a snapshot with nothing blocked.
     /// </para>
     /// <para>
-    /// #7028: the total is <see cref="BlockingWaits.SnapshotTotalWaitMsSql"/>, the one SUM expression the blocking band's
-    /// snapshot arm aggregates too, so the band and this alert read the same measure.
+    /// #7028: the total is <see cref="BlockingWaits.SnapshotTotalWaitMsSql"/>, which the blocking band's snapshot arm aggregates too.
     /// </para>
     /// <para>
-    /// ONE statement, deliberately: Npgsql fails SILENTLY on multi-statement commands with positional
-    /// parameters, so the freshness probe cannot be batched onto this — the snapshot time comes back as
-    /// a column of this same aggregate instead, which is one round trip rather than two anyway.
+    /// One statement, because Npgsql fails silently on multi-statement commands with positional parameters, so the freshness probe comes back
+    /// as a column of this aggregate.
     /// </para>
     /// </summary>
     public const string CurrentBlockingWaitSql = $@"
@@ -615,12 +440,8 @@ GROUP BY collection_time";
     public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetCurrentBlockingWaitCoreAsync(serverKey, ct),
             serverKey,
@@ -680,12 +501,8 @@ LIMIT 50";
     public Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(
         string serverKey, int hoursBack, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetRecentDeadlocksCoreAsync(serverKey, hoursBack, ct),
             serverKey,
@@ -725,52 +542,33 @@ LIMIT 50";
     /* ---------------- poison waits ---------------- */
 
     /// <summary>
-    /// Accumulated poison wait per wait type over the alert's window (#3539 A4) — the SQL Server twin of
-    /// <see cref="DarlingPostgresAlertReadAdapter.PoisonWaitSql"/>, over <c>wait_stats</c>. $1 server_id,
-    /// $2 the parameterized naive-UTC window floor (now minus <see cref="PoisonWaitEvaluator.WindowMinutes"/>;
-    /// the parameterization style the long-running-query twin copies — a bare <c>now()</c> is timestamptz
-    /// and would compare in the server's time zone against these naive-UTC columns).
+    /// Accumulated poison wait per wait type over the alert's window (#3539 A4), the SQL Server twin of
+    /// <see cref="DarlingPostgresAlertReadAdapter.PoisonWaitSql"/>, over <c>wait_stats</c>. $1 server_id, $2 the parameterized naive-UTC window
+    /// floor (now minus <see cref="PoisonWaitEvaluator.WindowMinutes"/>), because a bare <c>now()</c> is timestamptz and would compare in the
+    /// server's time zone.
     ///
-    /// <para><b>What changed from the retired read and why.</b> The old text selected the newest three rows
-    /// with <c>delta_waiting_tasks &gt; 0</c> and let the engine judge each row's avg-ms-per-wait; this one
-    /// SUMs every row in the window per wait type and applies no threshold. Three consequences, each
-    /// deliberate: there is no <c>LIMIT</c>, because a limit on a sum is an undercount; the
-    /// <c>delta_waiting_tasks &gt; 0</c> filter is gone, because the measured fleet holds THREADPOOL rows with
-    /// hundreds of ms of wait and ZERO completed tasks (a task still waiting across the interval boundary)
-    /// and that wait is evidence — the old filter dropped it; and every wait type with any row in the window
-    /// comes back whatever its sum, because the engine needs "observed and quiet" as an answer distinct
-    /// from "not observed" (an empty result holds a standing alert open; a sub-bar row clears it).</para>
+    /// <para>It SUMs every row in the window per wait type and applies no threshold. There is no <c>LIMIT</c>, because a limit on a sum
+    /// undercounts. There is no <c>delta_waiting_tasks &gt; 0</c> filter, because THREADPOOL rows can hold hundreds of ms of wait and zero
+    /// completed tasks (a task still waiting across the interval boundary), and that wait is evidence. Every wait type with any row in the
+    /// window comes back whatever its sum, because the engine needs "observed and quiet" distinct from "not observed" (an empty result holds a
+    /// standing alert open, and a sub-bar row clears it).</para>
     ///
-    /// <para><b>(0, 0) rows.</b> The delta calculator writes <c>delta_wait_time_ms = 0, delta_waiting_tasks
-    /// = 0</c> both for a genuinely idle interval and for "no delta is knowable here" (first sighting, counter
-    /// reset, a gap past the policy) — the two are indistinguishable in this table today. A SUM treats them
-    /// identically and correctly: zero contributes nothing to the accumulated wait, and the evaluator's
-    /// denominator is the window's wall clock, not a row count, so a fabricated zero neither inflates nor
-    /// deflates the figure. It does count toward <c>observed_intervals</c>, which is honest for the one
-    /// question that column answers — did the collector deliver a row — and is why that column is not a
-    /// "known quiet" claim. Deltas are never negative (the calculator returns 0 on a reset), so no floor is
-    /// applied; a defensive one would only hide a calculator regression.</para>
+    /// <para><b>(0, 0) rows.</b> The delta calculator writes zero deltas both for an idle interval and for "no delta is knowable" (first
+    /// sighting, counter reset, a gap past the policy), and the two cannot be told apart. A SUM treats them correctly, since zero adds nothing and
+    /// the evaluator's denominator is the window's wall clock. They count toward <c>observed_intervals</c>, which only says the collector delivered
+    /// a row and is not a "known quiet" claim. Deltas are never negative (the calculator returns 0 on a reset), so no floor is applied.</para>
     ///
-    /// <para><b>newest_collection_time (#9338).</b> It is the newest row that ADDED wait (a positive delta in time or
-    /// tasks), not the newest row of any kind. The engine refuses to re-fire on evidence it already fired on by comparing
-    /// this time, and the collector keeps writing (0, 0) rows after a spike. Taken over every row, each zero row looked like
-    /// new evidence, so one spike re-fired at every cooldown while it stayed in the window. A type with no wait in the
-    /// window returns NULL here, which the reader turns into <see cref="DateTime.MinValue"/>; it is under the bar and
-    /// never fires.</para>
+    /// <para><b>newest_collection_time (#9338).</b> It is the newest row that added wait (a positive delta in time or tasks), not the newest row
+    /// of any kind. The engine will not re-fire on evidence it already fired on, and the collector keeps writing (0, 0) rows after a spike, which
+    /// would otherwise look like new evidence and re-fire at every cooldown. A type with no wait in the window returns NULL, which the reader turns
+    /// into <see cref="DateTime.MinValue"/>, so it is under the bar and never fires.</para>
     ///
-    /// <para><b>Cost, under the alert pass's 10-second read deadline while the hourly CAGG refresh runs</b>
-    /// (#3597: 4–7 minutes on the largest store). Cheap by SHAPE, not by any index the planner may or may not
-    /// pick: the WHERE is predicate-identical to the retired read's — one server_id, the three wait_type
-    /// literals, a collection_time floor ten minutes back — so it touches exactly the rows that read touched
-    /// and aggregates them instead of ordering them for a <c>LIMIT 3</c>. At the wait_stats collector's
-    /// one-minute cadence that is at most ~10 collections × 3 types ≈ 30 rows per server, all inside the
-    /// last ten minutes of the current one-day chunk (uncompressed head; chunk exclusion keeps compressed
-    /// history out of the plan). The PostgreSQL twin (<see cref="DarlingPostgresAlertReadAdapter.PoisonWaitSql"/>)
-    /// has run this exact aggregate shape over pg_wait_stats under the same deadline since #2711.</para>
+    /// <para><b>Cost</b> under the 10-second read deadline while the hourly CAGG refresh runs (#3597). The WHERE is predicate-identical to the
+    /// retired read's (one server_id, the three wait_type literals, a collection_time floor ten minutes back), so it touches the same rows and
+    /// aggregates them: about 30 rows per server in the uncompressed head of the current chunk. The PostgreSQL twin
+    /// (<see cref="DarlingPostgresAlertReadAdapter.PoisonWaitSql"/>) has run this shape since #2711.</para>
     ///
-    /// <para>The V128 keystone lane is adding <c>sample_interval_seconds</c> to this table and may later
-    /// guard readers on it; this text deliberately carries no interval handling so that lane can rebase
-    /// onto it cleanly.</para>
+    /// <para>This text carries no <c>sample_interval_seconds</c> handling, so the V128 lane adding that column can rebase onto it.</para>
     /// </summary>
     public const string PoisonWaitsSql = @"
 SELECT
@@ -789,12 +587,8 @@ ORDER BY accumulated_wait_ms DESC";
     public Task<List<PoisonWaitAccumulation>> GetPoisonWaitAccumulationAsync(
         string serverKey, int windowMinutes, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetPoisonWaitAccumulationCoreAsync(serverKey, windowMinutes, ct),
             serverKey,
@@ -836,23 +630,17 @@ ORDER BY accumulated_wait_ms DESC";
 
     /// <summary>
     /// The Runnable Queue alert's sample read (#5641) over <c>cpu_scheduler_stats</c>, the PostgreSQL-store twin of
-    /// <c>LocalDataService.RunnableQueueSamplesSql</c>. $1 server_id, $2 the parameterized naive-UTC floor (now minus
-    /// the engine's lookback; a bare <c>now()</c> is timestamptz and would compare in the server's time zone against
-    /// these naive-UTC columns, the Poison Wait read's reasoning). PostgreSQL keeps microseconds in
-    /// <c>collection_time</c>, so the floor is bound as a full-precision <see cref="DateTime"/>, never truncated.
+    /// <c>LocalDataService.RunnableQueueSamplesSql</c>. $1 server_id, $2 the parameterized naive-UTC floor (now minus the engine's lookback,
+    /// bound at full precision because PostgreSQL keeps microseconds in <c>collection_time</c>).
     ///
-    /// <para>One row per <c>collection_time</c>, newest first. The collector can write several rows for one
-    /// collection_time, each covering a subset of the schedulers while every row says the full
-    /// <c>scheduler_count</c> (#5710; old rows stay split), so rows are folded by the shared <see cref="CpuSchedulerCollectionSql"/> (one definition for every reader, #5641 review): a lone row uses its own
-    /// <c>avg_runnable_tasks_count</c> (the collector's <c>AVG(runnable_tasks_count)</c> over <c>VISIBLE ONLINE</c>
-    /// schedulers, runnable tasks per scheduler: the number the bars were measured on, never the node or offline-CPU
-    /// columns, #5656); several use <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c>. The shared fold
-    /// casts the sum to <c>numeric</c> first, so the division is never integer division. A row whose
-    /// average is NULL is not a row (the filter is on the stored rows, before the fold). No ORDER BY tiebreaker: after the GROUP BY there is no tie.</para>
+    /// <para>One row per <c>collection_time</c>, newest first. The collector can write several rows for one collection_time, each covering a
+    /// subset of the schedulers while every row says the full <c>scheduler_count</c> (#5710), so rows are folded by the shared
+    /// <see cref="CpuSchedulerCollectionSql"/>. A lone row uses its own <c>avg_runnable_tasks_count</c> (the average over <c>VISIBLE ONLINE</c>
+    /// schedulers, the number the bars were measured on, never the node or offline-CPU columns, #5656). Several use
+    /// <c>SUM(total_runnable_tasks_count) / MAX(scheduler_count)</c>, cast to <c>numeric</c> first so the division is not integer division. A row
+    /// whose average is NULL is not a row, since the filter runs before the fold. After the GROUP BY there is no tie, so no ORDER BY tiebreaker.</para>
     ///
-    /// <para><b>Cost.</b> One server, a <c>collection_time</c> floor of the engine's 60-minute read
-    /// (<c>RunnableQueueEvaluator.ReadLookbackMinutes</c>, which the cadence is derived from): about 60 collections at the
-    /// 1-minute cadence, all in the newest chunk, the same predicate shape as the poison-wait read beside it.</para>
+    /// <para><b>Cost.</b> One server and the engine's 60-minute lookback (<c>RunnableQueueEvaluator.ReadLookbackMinutes</c>), all in the newest chunk.</para>
     /// </summary>
     public static readonly string RunnableQueueSql = $"""
 SELECT
@@ -911,12 +699,9 @@ ORDER BY collection_time DESC
     /* ---------------- client timeouts (#5640) ---------------- */
 
     /// <summary>
-    /// The Client Timeouts alert's window read (#5640), the PostgreSQL-store twin of
-    /// <c>LocalDataService.GetAttentionWindowAsync</c>: five statements from the one shared <see cref="AttentionWindowSql"/> text over
-    /// <c>collection_log</c> and <c>attention_events</c> (successful runs, count rows, sample groups, then the three top-5
-    /// lists), on ONE connection. $1 server_id, $2 the parameterized naive-UTC floor (a bare <c>now()</c> is timestamptz and
-    /// would compare in the server's time zone against these naive-UTC columns; PostgreSQL keeps microseconds, so the floor is
-    /// a full-precision <see cref="DateTime"/>). Dumb by contract: no span, threshold or rule is applied here.
+    /// The Client Timeouts alert's window read (#5640), the PostgreSQL-store twin of <c>LocalDataService.GetAttentionWindowAsync</c>: five
+    /// statements from the shared <see cref="AttentionWindowSql"/> text over <c>collection_log</c> and <c>attention_events</c>, on one
+    /// connection. $1 server_id, $2 the parameterized naive-UTC floor at full precision. No span, threshold or rule is applied here.
     /// </summary>
     public Task<AttentionWindow> GetAttentionWindowAsync(
         string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default)
@@ -1091,37 +876,24 @@ ORDER BY collection_time DESC
     internal const int AlertStatementPreviewLength = 300;
 
     /// <summary>
-    /// Lite's long-running-query read with the two PG dialect adjustments: DuckDB's bare
-    /// <c>NOW() - INTERVAL '10 MINUTES'</c> becomes the parameterized naive-UTC $4 (a bare
-    /// <c>now()</c> is timestamptz — wrong basis against naive-UTC timestamp columns), and the
-    /// N'' literals in the opt-out filters (<c>{0}</c> placeholder) lose their N prefix.
-    /// $1 server_id, $2 elapsed-ms threshold, $3 max results, $4 staleness floor; <c>{1}</c> and <c>{2}</c> are
-    /// the #3653 (A5, Q5) opt-out knob's two arm expressions and <c>{3}</c> is the shared <c>excludedDatabases</c>
-    /// list's (#3742) — the shared
-    /// <see cref="LongRunningQueryExclusions.BuildSqlPredicates(string, string, string, IReadOnlyList{string}, int)"/>
-    /// text (the literal <c>FALSE</c> for an arm with no entries) whose operands bind as $5 onward, program
-    /// prefixes first, then logins, then databases.
+    /// Lite's long-running-query read with two PG dialect adjustments: the bare <c>NOW() - INTERVAL '10 MINUTES'</c> becomes the parameterized
+    /// naive-UTC $4 (a bare <c>now()</c> is timestamptz), and the opt-out filters (<c>{0}</c>) lose their N'' prefix.
+    /// $1 server_id, $2 elapsed-ms threshold, $3 max results, $4 staleness floor. <c>{1}</c> and <c>{2}</c> are the #3653 opt-out knob's two arm
+    /// expressions and <c>{3}</c> is the <c>excludedDatabases</c> list's (#3742), from
+    /// <see cref="LongRunningQueryExclusions.BuildSqlPredicates(string, string, string, IReadOnlyList{string}, int)"/> (the literal <c>FALSE</c> for
+    /// an arm with no entries), whose operands bind from $5 onward: program prefixes, then logins, then databases.
     ///
-    /// <para><b>Why a CTE and three flags rather than one more <c>AND NOT</c>.</b> The knob is applied ahead of
-    /// <c>LIMIT</c> (the sessions it removes are the longest-running by construction and would otherwise fill
-    /// the cap), and the fire payload wants to know how many it removed and WHICH ARM did it. Flagging every
-    /// over-threshold row once per arm lets the outer query keep the unflagged ones under the cap AND count the
-    /// flagged ones as uncorrelated scalars over the same CTE — one statement (Npgsql positional parameters
-    /// do not survive a batch), one snapshot, so the rows and the counts describe the same instant. The counts
-    /// are DISTINCT <c>session_id</c>s, not rows: the read looks at one collection of one server, where the
-    /// (server_id, session_id, tran_start_time) session identity collapses to <c>session_id</c>, and a MARS
-    /// session with two request rows is one session. The login count is taken <c>AND NOT</c> the program flag so
-    /// a session matching both arms counts once, under the program prefix. The outer alias is <c>r</c> like the
-    /// inner's so the pins on this text keep reading.</para>
+    /// <para><b>Why a CTE and three flags and not one more <c>AND NOT</c>.</b> The knob applies ahead of <c>LIMIT</c>, because the sessions it removes
+    /// are the longest-running and would fill the cap, and the fire payload needs how many it removed and which arm did it. Flagging each
+    /// over-threshold row once per arm lets the outer query keep the unflagged ones under the cap and count the flagged ones as scalars over the same
+    /// CTE, in one statement (Npgsql positional parameters do not survive a batch) and one snapshot. The counts are distinct <c>session_id</c>s, not
+    /// rows, since a MARS session with two request rows is one session. The login count is taken <c>AND NOT</c> the program flag so a session
+    /// matching both arms counts once, under the program prefix. The outer alias is <c>r</c>, like the inner's, so the pins on this text keep reading.</para>
     ///
-    /// <para><b>#3742: <c>excludedDatabases</c> is the third flag, for the same reason.</b> Until #3742 this
-    /// read applied the database list in C#, AFTER the cap — the very shape the knob's paragraph above refuses
-    /// — so an excluded database whose ETL held the five longest sessions consumed the page and the alert came
-    /// back short or empty while un-excluded long-running sessions existed. The list now rides the same CTE
-    /// as <c>excluded_by_database</c>, the outer <c>WHERE</c> drops it with the knob's two, and its count is
-    /// taken <c>AND NOT</c> both knob flags — the database arm is LAST, so a session the knob would have
-    /// removed anyway is the knob's whichever database it ran in, and the three counts sum to the sessions
-    /// removed (see the builder's doc for why last and not first).</para>
+    /// <para><b>#3742: <c>excludedDatabases</c> is the third flag, for the same reason.</b> Applying the database list in C# after the cap let an excluded
+    /// database's ETL hold the longest sessions and leave the alert short or empty. The list now rides the CTE as <c>excluded_by_database</c>, the
+    /// outer <c>WHERE</c> drops it with the knob's two, and its count is taken <c>AND NOT</c> both knob flags. The database arm is last, so a session
+    /// the knob would remove anyway is the knob's, and the three counts sum to the sessions removed (see the builder's doc).</para>
     /// </summary>
     public const string LongRunningQueriesSqlTemplate = @"
 WITH candidates AS (
@@ -1191,13 +963,11 @@ LIMIT $3";
     public const string SpServerDiagnosticsFilter =
         "AND (r.wait_type IS NULL OR r.wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')\n    AND (r.query_text IS NULL OR r.query_text NOT ILIKE '%sp_server_diagnostics%')";
     public const string WaitForFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('WAITFOR', 'BROKER_RECEIVE_WAITFOR'))";
-    /* #10169: the switch matches BACKUP and RESTORE statements as well as the two backup waits. A backup sample that is waiting on
-       something else (ASYNC_IO_COMPLETION, say) used to stay in the read, so a long backup still raised the alert and one that
-       alternated between waits left the read and came back. The statement test is anchored at the start of the text (leading
-       whitespace allowed), so a SELECT that only mentions a backup column or table is kept. NULL text is kept.
-       #10165: the request's command (sys.dm_exec_requests.command, BACKUP DATABASE or RESTORE VERIFYONLY) is matched on its first word too, so a
-       backup sample with no statement text, or in any wait, still leaves the read. NULL command (a row stored before V350) is kept: it falls
-       back to the wait and text match. */
+    /* #10169: the switch matches BACKUP and RESTORE statements as well as the two backup waits, so a backup sample waiting on something else
+       (ASYNC_IO_COMPLETION, say) leaves the read. The statement test is anchored at the start of the text (leading whitespace allowed), so a SELECT
+       that only mentions a backup column or table is kept. NULL text is kept.
+       #10165: the request's command (BACKUP DATABASE or RESTORE VERIFYONLY) is matched on its first word too, so a backup sample with no statement text,
+       or in any wait, still leaves the read. NULL command (a row stored before V350) is kept and falls back to the wait and text match. */
     public const string BackupsFilter =
         "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))\n    AND (r.query_text IS NULL OR r.query_text !~* '^\\s*(backup|restore)\\y')\n    AND (r.command IS NULL OR r.command !~* '^\\s*(backup|restore)\\y')";
     public const string MiscWaitsFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('XE_LIVE_TARGET_TVF'))";
@@ -1220,12 +990,8 @@ LIMIT $3";
         bool orderByCpu = false,
         CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetLongRunningQueriesCoreAsync(serverKey, thresholdMinutes, maxResults, excludeSpServerDiagnostics, excludeWaitFor, excludeBackups, excludeMiscWaits, excludeCdc, excludedDatabases, exclusions, orderByCpu, ct),
             serverKey,
@@ -1334,33 +1100,23 @@ LIMIT $3";
     /// <summary>
     /// Per-file current size, growth over the lookback window, and the file's volume.
     ///
-    /// <para><b>Newest per file, and a baseline from the window's far edge.</b> <c>DISTINCT ON</c> takes the
-    /// current row per (database, file); the baseline join takes the OLDEST sample inside the window for the
-    /// same key. Growth is the difference, and is 0 when the window holds a single sample — which reads as "no
-    /// rise observed" rather than as a rise of the whole file, the wrong answer for a server that just started
-    /// collecting.</para>
+    /// <para><c>DISTINCT ON</c> takes the current row per (database, file), and the baseline join takes the oldest sample inside the window
+    /// for the same key. Growth is the difference, and is 0 when the window holds a single sample, which reads as "no rise observed" and not as
+    /// a rise of the whole file on a server that just started collecting.</para>
     ///
-    /// <para>Both sides are bounded on <c>collection_time</c>, the partitioning column, so the window prunes
-    /// chunks rather than scanning retention. The reported window width is measured rather than assumed, so a
-    /// gap in collection cannot make a slow rise look fast.</para>
+    /// <para>Both sides are bounded on <c>collection_time</c>, the partitioning column, so the window prunes chunks. The reported window width
+    /// is measured, so a gap in collection cannot make a slow rise look fast.</para>
     ///
-    /// <para><b>The newest sample's <c>collection_time</c> travels with the row (#3636)</b> as <c>observed_at</c>,
-    /// the last column. The growth is a fact about two COLLECTIONS and reads byte-identical on every alert pass
-    /// until the next collection lands — and this collector's cadence is an HOUR against a 5-minute cooldown,
-    /// so the engine needs the observation's identity to fire the rise gate once per collection instead of up to
-    /// twelve times. <c>current_files</c> already carried <c>collection_time</c> for the window-width arithmetic;
-    /// it was simply never projected. Appended rather than inserted so the fourteen ordinals the reader already
-    /// binds do not move. #3579's <c>observed_at</c> on the forced-plan read is the same column for the same
-    /// reason.</para>
+    /// <para>The newest sample's <c>collection_time</c> travels with the row as <c>observed_at</c>, the last column (#3636). The growth reads
+    /// identically on every pass until the next collection lands, and this collector's cadence is an hour against a 5-minute cooldown, so the
+    /// engine needs the observation's identity to fire the rise gate once per collection. It is appended so the ordinals the reader binds do not
+    /// move. #3579's <c>observed_at</c> on the forced-plan read is the same column for the same reason.</para>
     ///
-    /// <para>A row stored before the allocated/used fix for another database on an Azure SQL Database server holds
-    /// that database's USED space as its total, where every later row holds the ALLOCATED size
-    /// (<see cref="AzureSiblingDatabaseSize"/>). Set beside a later row, it would read as a rise of the whole
-    /// allocation: 10,121 MB for a Hyperscale database that did not grow. Both CTEs leave those rows out, at read
-    /// time, so the read covers history collected before the change without rewriting it, and the newest row and
-    /// the baseline always come from the same shape. The database then reads like one with a single sample in the
-    /// window, growth 0, until a second sample in the new shape is inside it. Until the first collection after the
-    /// upgrade the window holds only old-shape rows, so the database is not listed at all.</para>
+    /// <para>A row stored before the allocated/used fix for another database on an Azure SQL Database server holds that database's used space as
+    /// its total, where later rows hold the allocated size (<see cref="AzureSiblingDatabaseSize"/>), and beside a later row it would read as a rise
+    /// of the whole allocation (10,121 MB for a Hyperscale database that did not grow). Both CTEs leave those rows out at read time, so history is
+    /// not rewritten and the newest row and baseline share a shape. The database reads as growth 0 until a second new-shape sample is in the window,
+    /// and is not listed until the first collection after the upgrade.</para>
     ///
     /// <para>$1 server_id, $2 window start (naive UTC).</para>
     /// </summary>
@@ -1411,12 +1167,8 @@ ORDER BY c.database_name, c.file_name";
     public Task<List<DatabaseFileGrowthInfo>> GetDatabaseFileGrowthAsync(
         string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetDatabaseFileGrowthCoreAsync(serverKey, lookbackMinutes, ct),
             serverKey,
@@ -1489,10 +1241,9 @@ GROUP BY " + VolumeKey.Sql + @"
 ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
 
     /// <summary>
-    /// #7017: <see cref="VolumeFreeSpaceSql"/> bounded below by <c>collection_time</c> $2, a value a previous read of the same
-    /// server returned (<see cref="NewestRowFloor"/>), never a clock, so a server whose newest snapshot is old (or that has none)
-    /// does not open every chunk between that snapshot and now on each pass. The bound sits on the newest-snapshot subquery AND
-    /// the outer filter. Same rows, same order.
+    /// #7017: <see cref="VolumeFreeSpaceSql"/> bounded below by <c>collection_time</c> $2, a value a previous read of the same server
+    /// returned (<see cref="NewestRowFloor"/>), never a clock, so a server whose newest snapshot is old or absent does not open every chunk
+    /// since on each pass. The bound sits on the newest-snapshot subquery and the outer filter.
     /// </summary>
     public const string VolumeFreeSpaceSinceSql = @"
 SELECT
@@ -1529,12 +1280,8 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
     public Task<List<VolumeFreeSpaceInfo>> GetVolumeFreeSpaceAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetVolumeFreeSpaceCoreAsync(serverKey, ct),
             serverKey,
@@ -1586,10 +1333,9 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
     /* ---------------- persistent version store (#1984) ---------------- */
 
     /// <summary>
-    /// The newest pvs_stats snapshot's ADR databases, worst (highest PVS share) first — the
-    /// latest-collection convention <see cref="VolumeFreeSpaceSql"/> uses. ADR-OFF rows are
-    /// excluded here rather than engine-side: a database that cannot have a PVS cannot breach,
-    /// and every collected server carries system databases with ADR off.
+    /// The newest pvs_stats snapshot's ADR databases, worst (highest PVS share) first, by the latest-collection convention of
+    /// <see cref="VolumeFreeSpaceSql"/>. ADR-OFF rows are excluded here because a database that cannot have a PVS cannot breach, and every
+    /// collected server carries system databases with ADR off.
     /// </summary>
     public const string PvsPressureSql = @"
 SELECT
@@ -1617,8 +1363,7 @@ ORDER BY
 
     /// <summary>
     /// #7017: <see cref="PvsPressureSql"/> bounded below by <c>collection_time</c> $2, a value a previous read of the same server
-    /// returned (<see cref="NewestRowFloor"/>), never a clock. The bound sits on the newest-snapshot subquery AND the outer
-    /// filter. Same rows, same order.
+    /// returned (<see cref="NewestRowFloor"/>), never a clock. The bound sits on the newest-snapshot subquery and the outer filter.
     /// </summary>
     public const string PvsPressureSinceSql = @"
 SELECT
@@ -1652,12 +1397,8 @@ ORDER BY
     public Task<List<PvsPressureInfo>> GetPvsPressureAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetPvsPressureCoreAsync(serverKey, ct),
             serverKey,
@@ -1747,9 +1488,8 @@ LIMIT 1";
 
     /// <summary>
     /// #6968: <see cref="TempDbSpaceSql"/> bounded below by <c>collection_time</c> $2, a value a previous read of the same server
-    /// returned (<see cref="NewestRowFloor"/>), never a clock. The planner then excludes every older chunk, so a server whose
-    /// newest row is old, or that has none, no longer opens every chunk between that row and now on each pass. Same
-    /// ordering, same row.
+    /// returned (<see cref="NewestRowFloor"/>), never a clock. The planner then excludes every older chunk, so a server whose newest row is
+    /// old or absent does not open every chunk since on each pass.
     /// </summary>
     public const string TempDbSpaceSinceSql = @"
 SELECT
@@ -1785,12 +1525,8 @@ LIMIT 1";
     public Task<TempDbSpaceInfo?> GetTempDbSpaceAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetTempDbSpaceCoreAsync(serverKey, ct),
             serverKey,
@@ -1985,25 +1721,19 @@ ORDER BY file_id";
     /* ---------------- anomalous jobs ---------------- */
 
     /// <summary>
-    /// Lite's anomalous-jobs read verbatim (running_jobs table). $2 is the threshold percent
-    /// (multiplier x 100, as numeric — percent_of_average is numeric(10,1)). $4 is the absolute limit in minutes (#10165, 0 is off): a job
-    /// whose current run is at least that long is read too, but only when it has a successful run in the last 30 days
-    /// (<c>successful_run_count</c> above zero, which a job with no successful run lacks). The test is the count and not the average, because the
+    /// Lite's anomalous-jobs read (running_jobs table). $2 is the threshold percent (multiplier x 100, as numeric, since percent_of_average is
+    /// numeric(10,1)). $4 is the absolute limit in minutes (#10165, 0 is off): a job whose current run is at least that long is read too, but only
+    /// with a successful run in the last 30 days (<c>successful_run_count</c> above zero). It tests the count and not the average, because the
     /// average is a truncated integer and a job whose runs take under a second has an average of 0. <c>percent_of_average</c> is NULL when the
-    /// average is not above 0 (RunningJobsCollector), so such a job comes back with a NULL percent and the ORDER BY says NULLS LAST, which puts it
-    /// after every job that has a percent (PostgreSQL sorts NULLs first on DESC). $3 is the newest snapshot's
-    /// <c>collection_time</c>, the one the freshness probe below resolved, bound as a literal so the planner
-    /// excludes every other chunk at plan time instead of building a subplan per retained chunk (#8013).
-    /// <para><c>start_time</c> is the monitored server's own clock, so the newest snapshot's collected UTC
-    /// offset and time zone id (one <c>server_properties</c> row, so the two describe one snapshot) are
-    /// projected beside it — NOT <c>COALESCE(..., 0)</c>: the alert body renders an absent offset as an
-    /// explicitly unconverted server-clock instant rather than as UTC (see
-    /// <c>AlertTimestamp</c>), and coalescing here would take that choice away from it. Rides on this
-    /// statement rather than a second command so the pass's command count is unchanged.</para>
-    /// <para>The reader turns that pair into the offset in force at EACH job's <c>start_time</c>
-    /// (<see cref="ServerLocalTimes.JobStartOffsetMinutes"/>, #4821), because the newest offset alone puts a
-    /// job that started before the zone's last daylight saving change an hour off in
-    /// <c>AnomalousJobInfo.StartTimeUtc</c> and in the alert's "Started" label.</para>
+    /// average is not above 0 (RunningJobsCollector), and the ORDER BY says NULLS LAST because PostgreSQL sorts NULLs first on DESC. $3 is the newest
+    /// snapshot's <c>collection_time</c>, resolved by the freshness probe below and bound as a literal so the planner excludes every other chunk at
+    /// plan time (#8013).
+    /// <para><c>start_time</c> is the monitored server's own clock, so the newest snapshot's collected UTC offset and time zone id (one
+    /// <c>server_properties</c> row) are projected beside it, not <c>COALESCE(..., 0)</c>: the alert body renders an absent offset as an unconverted
+    /// server-clock instant (see <c>AlertTimestamp</c>). They ride this statement to keep the pass's command count.</para>
+    /// <para>The reader turns that pair into the offset in force at each job's <c>start_time</c> (<see cref="ServerLocalTimes.JobStartOffsetMinutes"/>,
+    /// #4821), because the newest offset alone puts a job that started before the zone's last daylight saving change an hour off in
+    /// <c>AnomalousJobInfo.StartTimeUtc</c> and the alert's "Started" label.</para>
     /// </summary>
     public const string AnomalousJobsSql = @"
 WITH svr AS (
@@ -2046,12 +1776,8 @@ LIMIT 5";
     public Task<AnomalousJobsResult> GetAnomalousJobsAsync(
         string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetAnomalousJobsCoreAsync(serverKey, multiplier, maxMinutes, ct),
             serverKey,
@@ -2141,12 +1867,10 @@ LIMIT 5";
     private const string NewestDatabaseStateTime = "(SELECT MAX(collection_time) FROM database_states WHERE server_id = $1)";
 
     /// <summary>
-    /// #7017: <see cref="NewestDatabaseStateTime"/> bounded below by <c>collection_time</c> $2. The four upkeep statements (seed,
-    /// heal, prune, clear-recovered) read only the newest collection, and the bound is the database-state floor
-    /// (<see cref="NewestRowFloor"/>): the previous collection's time or earlier, never after the newest row, so the lookup returns
-    /// the same row while TimescaleDB leaves out the chunks older than the floor. Without it the seed alone cost about 29 s of
-    /// database time a day on a production store (147,522 calls). Each <c>...SinceSql</c> below is its unbounded statement with this
-    /// one fragment swapped in, so the two cannot drift.
+    /// #7017: <see cref="NewestDatabaseStateTime"/> bounded below by <c>collection_time</c> $2. The four upkeep statements (seed, heal, prune,
+    /// clear-recovered) read only the newest collection, and the bound is the database-state floor (<see cref="NewestRowFloor"/>): the previous
+    /// collection's time or earlier, never after the newest row, so the lookup returns the same row while TimescaleDB leaves out older chunks.
+    /// Each <c>...SinceSql</c> below is its unbounded statement with this one fragment swapped in, so the two cannot drift.
     /// </summary>
     private const string NewestDatabaseStateTimeSince = "(SELECT MAX(collection_time) FROM database_states WHERE server_id = $1 AND collection_time >= $2)";
 
@@ -2163,14 +1887,11 @@ LIMIT 5";
     public static readonly string ClearRecoveredDatabaseStateAlertsSinceSql = ClearRecoveredDatabaseStateAlertsSql.Replace(NewestDatabaseStateTime, NewestDatabaseStateTimeSince, StringComparison.Ordinal);
 
     /// <summary>
-    /// Seeds a first-observation baseline for any database in the latest snapshot that has none
-    /// (insert-if-absent; never overwrites an existing baseline or user override). A first observation in
-    /// an integrity or transient state is deliberately NOT baselined
-    /// (<see cref="DatabaseStateTokens.NeverBaselinedSqlList"/>): onboarding a server mid-outage or
-    /// mid-restore must not learn that state as expected — such a database stays pending (no row) until it
-    /// settles into a steady state, and the deviation read alerts meanwhile only if the state is critical.
-    /// config schema qualified explicitly; database_states resolves to collect through the search_path.
-    /// $1 server_id.
+    /// Seeds a first-observation baseline for any database in the latest snapshot that has none (insert-if-absent, never overwriting a
+    /// baseline or user override). A first observation in an integrity or transient state is not baselined
+    /// (<see cref="DatabaseStateTokens.NeverBaselinedSqlList"/>), so onboarding a server mid-outage or mid-restore does not learn that state as
+    /// expected. The database stays pending until it settles, and the deviation read alerts meanwhile only if the state is critical.
+    /// config schema qualified explicitly, database_states resolves to collect through the search_path. $1 server_id.
     /// </summary>
     public const string SeedDatabaseStateExpectedSql = $@"
 INSERT INTO config.database_state_expected (server_id, database_name, expected_state, is_user_override, updated_at)
@@ -2183,44 +1904,25 @@ AND   (CASE WHEN ds.is_in_standby THEN 'STANDBY' ELSE ds.state_desc END) NOT IN 
 ON CONFLICT (server_id, database_name) DO NOTHING";
 
     /// <summary>
-    /// #2189: re-learns an ILLEGITIMATE inferred baseline as ONLINE once the database reaches ONLINE. The
-    /// rule is the seed's own, applied after the fact — an expectation recording a state the seed would
-    /// refuse to learn (<see cref="DatabaseStateTokens.NeverBaselinedSqlList"/>) is not a baseline at all,
-    /// it is a snapshot of a database mid-something, and the moment that database is demonstrably healthy
-    /// the honest move is to learn the steady state rather than page about the improvement forever.
+    /// #2189: re-learns an illegitimate inferred baseline as ONLINE once the database reaches ONLINE. An expectation recording a state the seed
+    /// would refuse to learn (<see cref="DatabaseStateTokens.NeverBaselinedSqlList"/>) is a snapshot of a database mid-something, and once the
+    /// database is healthy the steady state is learned instead of paging about the improvement forever. It heals rows the old seed poisoned, and it
+    /// covers "reset to current" pressed during a restore or outage, which records whatever it sees with no state filter.
     ///
-    /// <para>This is what heals the rows the old seed already poisoned, which the widened exclusion above
-    /// cannot: a database baselined RESTORING mid-restore deviated by being healthy forever, and the only
-    /// escape was an operator noticing and re-baselining by hand. It also covers the route that is still
-    /// open and always will be — "reset to current" pressed during a restore, or during an outage, records
-    /// whatever it sees with no state filter at all, and this un-writes it on the next sweep.</para>
+    /// <para><c>is_user_override = false</c>: an operator who declared an expected state meant it (#2166's composition contract), so a database
+    /// parked at expected OFFLINE stays silent while parked and alerts when it comes back ONLINE. Only the machine's own inference is second-guessed.</para>
     ///
-    /// <para>Two gates, and both matter more than they look.</para>
+    /// <para>The state list is not "anything that is not ONLINE". OFFLINE and STANDBY are steady states the seed learns, and leaving one is real
+    /// news. A STANDBY secondary that turns up ONLINE has stopped being a secondary (somebody recovered it, or log shipping is broken), and healing it
+    /// would replace that alert with silence. An auto-baselined OFFLINE database brought up for an hour and re-parked would deviate forever against a
+    /// baseline it never had.</para>
     ///
-    /// <para><c>is_user_override = false</c>: an operator who declared an expected state MEANT it, and
-    /// #2166's composition contract depends on that — a database parked at expected OFFLINE stays silent
-    /// while parked and still alerts the moment it comes back ONLINE. Only the machine's own inference is
-    /// second-guessed, never the operator's.</para>
+    /// <para>It reads the effective state, not <c>state_desc</c>, with the same CASE as the seed and the deviation read. A standby log-shipping
+    /// secondary reports <c>state_desc = 'ONLINE'</c> with <c>is_in_standby</c> set, so the raw column would re-baseline every secondary to ONLINE
+    /// and alert it forever for being STANDBY (#1986).</para>
     ///
-    /// <para>The state list, which is deliberately NOT "anything that is not ONLINE". OFFLINE and STANDBY
-    /// are steady states the seed is happy to learn, and leaving one is real news that must still fire.
-    /// A STANDBY secondary that turns up ONLINE has stopped being a secondary — somebody recovered it, log
-    /// shipping is broken, and healing it would replace that alert with silence and then fire the moment
-    /// the operator FIXED it. An auto-baselined OFFLINE database brought up for an hour and re-parked would
-    /// come back deviating forever against a baseline it never had. Both are the reported bug's own shape,
-    /// which is why the heal only ever touches states that were never a legitimate baseline.</para>
-    ///
-    /// <para>Reads the EFFECTIVE state, not <c>state_desc</c> — the same CASE as the seed and the deviation
-    /// read. That is load-bearing rather than cosmetic: a standby log-shipping secondary reports
-    /// <c>state_desc = 'ONLINE'</c> with <c>is_in_standby</c> set, so matching on the raw column would
-    /// re-baseline every such secondary to ONLINE and then alert it forever for being STANDBY — the very
-    /// bug being fixed, re-created for the one database family #1986 went out of its way to keep quiet.</para>
-    ///
-    /// <para>The alerted-state memory is dropped with the baseline it described (#2166). A memory saying
-    /// "the operator was told about ONLINE" only meant anything against the stale expectation; carried
-    /// past it, it would judge the next episode against an announcement about a baseline that no longer
-    /// exists. Clearing is the safe direction — it can cost an extra alert, never a missed one. $1
-    /// server_id.</para>
+    /// <para>The alerted-state memory is dropped with the baseline it described (#2166), since it only meant something against the stale expectation.
+    /// Clearing can cost an extra alert and never a missed one. $1 server_id.</para>
     /// </summary>
     public const string HealDatabaseStateBaselineToOnlineSql = $@"
 UPDATE config.database_state_expected e
@@ -2256,24 +1958,15 @@ AND   NOT EXISTS (
 )";
 
     /// <summary>
-    /// #2166: clears the alerted-state memory for any database the store now shows back AT its expected
-    /// state. Runs beside the seed and the prune, on the same connection, for the same reason they do — it
-    /// is store maintenance derived from what the store holds, not from anything a process observed.
+    /// #2166: clears the alerted-state memory for any database the store now shows back at its expected state. It runs beside the seed and the
+    /// prune on the same connection, as store maintenance derived from what the store holds and not from what a process observed.
     ///
-    /// <para>That distinction is the whole point. The engine also clears on the falling edge it witnesses,
-    /// but that path is reachable only through its in-memory active set, which empties on every restart. A
-    /// service restart landing between an alert and the recovery therefore left the persisted
-    /// <c>last_alerted_state</c> sticky forever: the database was never in <c>active</c> to be noticed as
-    /// recovered, so the next parking read as already-announced and was swallowed. This statement cannot
-    /// have that gap, because it asks the store rather than remembering. The engine's clear stays as the
-    /// immediate path — a recovery inside one process should not wait for the next cycle's sweep — and this
-    /// is what actually owns the invariant.</para>
+    /// <para>The engine also clears on the falling edge it witnesses, but only through its in-memory active set, which empties on restart. A
+    /// restart between an alert and the recovery left <c>last_alerted_state</c> sticky forever and the next parking read as already announced. This
+    /// statement asks the store, so it has no such gap. The engine's clear stays as the immediate path and this owns the invariant.</para>
     ///
-    /// <para>One sample at expected is enough, deliberately, where the DEVIATION rule needs two: clearing is
-    /// the safe direction (it can only cause an extra alert, never a missed one), and a flap cannot exploit
-    /// it because a flap does not survive the two-sample deviation test to alert in the first place. The
-    /// "(ignore)" sentinel clears too — an operator silencing a database should not leave a memory behind
-    /// that outlives the silence. $1 server_id.</para>
+    /// <para>One sample at expected is enough, where the deviation rule needs two: clearing can only cause an extra alert, and a flap does not
+    /// survive the two-sample deviation test to alert in the first place. The "(ignore)" sentinel clears too. $1 server_id.</para>
     /// </summary>
     public const string ClearRecoveredDatabaseStateAlertsSql = $@"
 UPDATE config.database_state_expected e
@@ -2303,12 +1996,8 @@ AND   (e.expected_state = '(ignore)'
     public Task<List<DatabaseStateInfo>> GetDatabaseStatesAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetDatabaseStatesCoreAsync(serverKey, ct),
             serverKey,
@@ -2334,16 +2023,11 @@ AND   (e.expected_state = '(ignore)'
         var items = new List<DatabaseStateInfo>();
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken);
 
-        /* #4606: the seed/heal/prune/clear-recovered maintenance run ahead of the deviation read is wrapped
-           in its OWN deadlock retry — the narrowest seam that covers the victim statement — rather than
-           widened inside ExecuteWithOneRetryAsync above, because that seam's other eleven callers include
-           reads with no such idempotence argument and PostgresException is excluded there on purpose
-           ("an identical second attempt gets an identical answer"). This sequence is the one exception:
-           every statement in it is safe to repeat whole, the same property #2143's drop_chunks retry
-           (ExecuteDropChunksWithDeadlockRetryAsync in DarlingRetention.cs) relies on for the chunk-drop side
-           of this exact deadlock. Repeat-safety here: the seed is INSERT ... ON CONFLICT DO NOTHING; the
-           heal and prune are an UPDATE/DELETE keyed off the newest snapshot, each idempotent against its own
-           output; clear-recovered is an UPDATE to a fixed NULL. */
+        /* #4606: the seed, heal, prune and clear-recovered maintenance ahead of the deviation read has its own deadlock retry, the narrowest seam
+           covering the victim statement. ExecuteWithOneRetryAsync excludes PostgresException on purpose and its other callers have no idempotence
+           argument. Every statement here is safe to repeat whole, as in #2143's drop_chunks retry (ExecuteDropChunksWithDeadlockRetryAsync in
+           DarlingRetention.cs): the seed is INSERT ... ON CONFLICT DO NOTHING, the heal and prune are keyed off the newest snapshot, and
+           clear-recovered is an UPDATE to a fixed NULL. */
         /* #7017: the four statements read only the newest collection, so each takes the database-state floor as a lower bound on
            that lookup when there is one (the floor is the previous collection's time or earlier, so the lookup returns the same
            row). Read once for the sequence and only READ: settling the floor stays with the deviation read below, which is what
@@ -2430,19 +2114,12 @@ AND   (e.expected_state = '(ignore)'
     }
 
     /// <summary>
-    /// Runs the database-state seed/heal/prune/clear-recovered sequence with a SINGLE immediate retry on
-    /// <see cref="PostgresErrorCodes.DeadlockDetected"/> (40P01) — #4606, the same shape as
-    /// <see cref="DarlingRetention.ExecuteDropChunksWithDeadlockRetryAsync"/>. A <c>drop_chunks</c> holding
-    /// or waiting for an AccessExclusiveLock can pick this sequence's AccessShareLock as its deadlock victim
-    /// (measured on a production store, #4606); the partner clears within milliseconds, so one immediate
-    /// retry converts a wasted alert-pass cycle into a completed one. Exactly ONE retry, for the same reason
-    /// the purge takes exactly one: a second deadlock in a row is standing contention, and surfacing the
-    /// failure — propagating, this method's only other exit — is the right posture rather than camping a
-    /// retry loop on a lock queue. Any non-deadlock <see cref="PostgresException"/>, and any other
-    /// exception, propagates unchanged on the first attempt. The caller's own
-    /// <see cref="ExecuteWithOneRetryAsync{T}"/> command-timeout retry is untouched — this method sits
-    /// entirely inside the read that seam wraps, so a deadlock retried here never also counts there.
-    /// Internal, delegate-seamed like the purge's, so the retry/give-up/no-retry arms pin without a store.
+    /// Runs the database-state seed, heal, prune and clear-recovered sequence with a single immediate retry on
+    /// <see cref="PostgresErrorCodes.DeadlockDetected"/> (40P01), the shape of <see cref="DarlingRetention.ExecuteDropChunksWithDeadlockRetryAsync"/>
+    /// (#4606). A <c>drop_chunks</c> holding or waiting for an AccessExclusiveLock can pick this sequence's AccessShareLock as its victim, and the
+    /// partner clears within milliseconds. Only one retry, because a second deadlock in a row is standing contention and surfacing it is right.
+    /// Any non-deadlock exception propagates on the first attempt. The <see cref="ExecuteWithOneRetryAsync{T}"/> retry is untouched, since this sits
+    /// inside the read that seam wraps, so a deadlock retried here never counts there. Internal and delegate-seamed so the arms pin without a store.
     /// </summary>
     internal static async Task ExecuteDatabaseStateMaintenanceWithDeadlockRetryAsync(
         Func<Task> maintenance, int serverId, ILogger? logger)
@@ -2471,56 +2148,37 @@ AND   (e.expected_state = '(ignore)'
     internal static readonly TimeSpan ForcePlanFailureWindow = TimeSpan.FromHours(2);
 
     /// <summary>
-    /// Forced plans whose failure counter ROSE between the two most recent collections that carried the
-    /// plan (#2157). $1 server_id.
+    /// Forced plans whose failure counter rose between the two most recent collections that carried the plan (#2157). $1 server_id.
     ///
-    /// <para>Shape notes: query_store_stats holds one row per plan PER INTERVAL per collection, and the
-    /// forcing columns are plan-level attributes repeated across those rows — so the CTE collapses each
-    /// (plan, collection_time) to one value with MAX before any comparison. The two-hour window bounds
-    /// the hypertable scan; a plan not collected within it is by definition not failing right now, and
-    /// Query Store's own flush cadence (900s) means an active plan appears several times inside it.</para>
+    /// <para>query_store_stats holds one row per plan per interval per collection, and the forcing columns are plan-level attributes repeated
+    /// across those rows, so the CTE collapses each (plan, collection_time) to one value with MAX before any comparison. The two-hour window
+    /// bounds the hypertable scan, and a plan not collected within it is not failing now (Query Store flushes every 900s).</para>
     ///
-    /// <para>The window's lower bound is BOUND as <c>$2</c> from <see cref="NaiveUtcNow"/>, never spelled
-    /// <c>now() - interval '2 hours'</c> in the SQL. <c>collection_time</c> is
-    /// <c>timestamp without time zone</c> holding naive UTC and <c>now()</c> is <c>timestamptz</c>, so the
-    /// mixed comparison makes PostgreSQL convert the naive side at the store SESSION's TimeZone — which
-    /// initdb takes from the host OS, and which BuildConfAppend does not pin. Measured on
-    /// timescaledb:latest-pg17 seeded one row per 52s, a one-hour window returned 70 rows under
-    /// <c>TimeZone='UTC'</c> and 347 under <c>'America/New_York'</c>: the same predicate silently spanning
-    /// five hours. East of UTC it narrows instead: at <c>'Pacific/Kiritimati'</c> this read returns NOTHING,
-    /// so the forced-plan-failure alert never fires there at all. The bound is the service clock's, which is also the clock that
-    /// stamped <c>collection_time</c>, so the two cannot disagree about what "two hours ago" means.</para>
+    /// <para>The window's lower bound is bound as <c>$2</c> from <see cref="NaiveUtcNow"/>, never <c>now() - interval '2 hours'</c>.
+    /// <c>collection_time</c> is naive UTC <c>timestamp</c> and <c>now()</c> is <c>timestamptz</c>, so the comparison converts the naive side at
+    /// the session's TimeZone, which initdb takes from the host OS and BuildConfAppend does not pin. Measured on timescaledb:latest-pg17 with one row
+    /// per 52s, a one-hour window returned 70 rows under <c>TimeZone='UTC'</c> and 347 under <c>'America/New_York'</c>, and at
+    /// <c>'Pacific/Kiritimati'</c> it returns nothing, so the alert never fires there. The service clock also stamped <c>collection_time</c>, so the
+    /// two agree on "two hours ago".</para>
     ///
-    /// <para>The <c>&gt;</c> comparison is what makes this a delta read: equal counters are silence, and a
-    /// LOWER counter (unforce/re-force reset) is silence too rather than a negative delta.</para>
+    /// <para>The <c>&gt;</c> comparison makes this a delta read: equal counters and a lower counter (unforce/re-force reset) are silence.</para>
     ///
-    /// <para><b>The newer sighting's <c>collection_time</c> travels with the row (#3579)</b> as
-    /// <c>observed_at</c>, the last column. The delta is a fact about two COLLECTIONS and stays byte-identical
-    /// on every alert pass until the next collection lands — "every row here is a live failure" is true at the
-    /// collection instant and stale for the rest of the interval — so the engine needs the observation's
-    /// identity to fire once per collection instead of once per cooldown. Appended rather than inserted so
-    /// the seven ordinals the reader already binds do not move. It is <c>n.collection_time</c>, already in
-    /// <c>per_collection</c>'s GROUP BY and already carried by the covering index: no new <c>qs.</c> column,
-    /// so the access path below is untouched (the access-path pins re-derive the list from this text).</para>
+    /// <para>The newer sighting's <c>collection_time</c> is the last column <c>observed_at</c> (#3579). The delta is a fact about two collections
+    /// and reads the same on every pass until the next collection lands, so the engine needs the observation's identity to fire once per collection
+    /// and not once per cooldown. It is appended so the ordinals the reader binds do not move, and it is <c>n.collection_time</c>, already in
+    /// <c>per_collection</c>'s GROUP BY and the covering index, so the access path is untouched.</para>
     ///
-    /// <para><b>The older sighting's <c>collection_time</c> is the ninth column (#4659)</b>, <c>prior_observed_at</c>:
-    /// <c>p.collection_time</c>, another <c>per_collection</c> GROUP BY key, so no new <c>qs.</c> reference. It lets
-    /// a pass reuse the previous answer while the server's newest collection is unchanged: the window's lower
-    /// edge can only drop a row whose older collection it passes.</para>
+    /// <para>The older sighting's <c>collection_time</c> is the ninth column <c>prior_observed_at</c> (#4659), <c>p.collection_time</c>. It lets a
+    /// pass reuse the previous answer while the server's newest collection is unchanged, since the window's lower edge can only drop a row whose
+    /// older collection it passes.</para>
     ///
-    /// <para><b>The access path is a covering index, and the column list here is what it covers (#3573).</b>
-    /// <c>PgTableTuning.ForcePlanFailuresIndexName</c> is <c>(server_id, collection_time DESC) INCLUDE</c>
-    /// every other column this statement touches, so it runs as an Index Only Scan over one server's two
-    /// hours. That is not a nicety. V1's plain <c>(server_id, collection_time)</c> composite was on the
-    /// production store the whole time and the planner refused it: <c>server_id</c>'s physical correlation is
-    /// ~0.02 (forty-three servers interleaved by collection pass), so the cost model priced the composite's
-    /// heap fetches as one random page per row and preferred streaming the ENTIRE fleet's two-hour slice through
-    /// the time index — <c>Rows Removed by Filter: 691,058</c> to keep 37,878, 57,307 buffers, 422 ms warm and
-    /// a 10.3 s cold tail against the 10 s deadline. Covering deletes the heap term the model got wrong. The
-    /// consequence for anyone editing this SQL: reference a column of <c>qs</c> that the index does not carry
-    /// and nothing fails — the plan silently reverts to the fleet-wide scan. <c>ForcePlanFailuresAccessPathTests</c>
-    /// pins the two lists against each other and EXPLAINs the shipped statement against a live store; add the
-    /// column to the index in the same change or that test tells you.</para>
+    /// <para><b>The covering index lists exactly the columns here (#3573).</b> <c>PgTableTuning.ForcePlanFailuresIndexName</c> is
+    /// <c>(server_id, collection_time DESC) INCLUDE</c> every other column this statement touches, so it runs as an Index Only Scan over one server's
+    /// two hours. V1's plain composite was refused by the planner, because <c>server_id</c>'s physical correlation is ~0.02, so heap fetches were priced
+    /// as one random page per row and the whole fleet's slice was streamed through the time index (<c>Rows Removed by Filter: 691,058</c> to keep 37,878,
+    /// 57,307 buffers, a 10.3 s cold tail against the 10 s deadline). Referencing a <c>qs</c> column the index does not carry fails nothing and
+    /// silently reverts to the fleet-wide scan. <c>ForcePlanFailuresAccessPathTests</c> pins the two lists against each other and EXPLAINs the
+    /// statement on a live store, so add the column to the index in the same change.</para>
     /// </summary>
     public const string ForcePlanFailuresSql = @"
 WITH per_collection AS (
@@ -2646,11 +2304,10 @@ AND   qs.collection_time > $2";
             return info;
         }
 
-        /* #12098: a PostgreSQL target keeps no identity pair, so its restart is read from the postmaster start time its write stats rows carry. One source for
-           Aurora, RDS and a stock server alike: nothing else fires Instance Restarted for a PostgreSQL target, so the control-plane events cannot make a second
-           alert for the same restart. A SQL Server target has no pg_write_stats rows, so this finds nothing there (this method does not know the engine, and the read is
-           one indexed lookup on server_id). It runs after the state reader closes, on the same connection, so the pass holds one connection under the alert engine's
-           session name and the read keeps the pass's command timeout. */
+        /* #12098: a PostgreSQL target keeps no identity pair, so its restart is read from the postmaster start time its write stats rows carry. One
+           source for Aurora, RDS and a stock server, since nothing else fires Instance Restarted for a PostgreSQL target. A SQL Server target has no
+           pg_write_stats rows, so this finds nothing there (one indexed lookup on server_id). It runs after the state reader closes, on the same
+           connection, so the pass holds one connection under the alert engine's session name and keeps its command timeout. */
         var now = DateTime.UtcNow;
         var restarts = await DarlingPgWriteStatsReader.GetPgRestartsAsync(
             connection, serverId, now.AddMinutes(-PgRestartLookbackMinutes), now, 1, AlertPassCommandTimeoutSeconds, cancellationToken);
@@ -2664,12 +2321,12 @@ AND   qs.collection_time > $2";
     private const int PgRestartLookbackMinutes = AlertEngine.InstanceEventFreshMinutes + 45;
 
     /// <summary>
-    /// The Severe Error alert's read (#8890): the raw <c>error_reported</c> events the system_health collector FIRST stored for one server at or after
-    /// <c>$2</c>, each stored event once. A collector run can store again an event the store already holds, up to
-    /// <see cref="CollectorContext.EventFallbackWindow"/> after it, so the read looks that far back (<c>$4</c>) for the first copy and drops an event whose first
-    /// copy is older than <c>$2</c>, the same rule as Lite's <c>StoredEventCopies.SystemHealthEvents</c>. A copy is the same event time and the same XML. The
-    /// event time is also held to at most the collector's skew allowance before <c>$2</c> (<c>$3</c>, <see cref="EventWindowFloor.SkewAllowance"/>), which lets
-    /// the read use the hypertable's time index. The shred and the filter are the shared <see cref="SevereErrorAlertRule.FromStoredEvents"/>.
+    /// The Severe Error alert's read (#8890): the raw <c>error_reported</c> events the system_health collector first stored for one server at or after
+    /// <c>$2</c>, each once. A collector run can store an event again up to <see cref="CollectorContext.EventFallbackWindow"/> later, so the read looks
+    /// that far back (<c>$4</c>) for the first copy and drops an event whose first copy is older than <c>$2</c>, the rule of Lite's
+    /// <c>StoredEventCopies.SystemHealthEvents</c>. A copy is the same event time and XML. The event time is also held to the collector's skew allowance
+    /// before <c>$2</c> (<c>$3</c>, <see cref="EventWindowFloor.SkewAllowance"/>) so the read uses the hypertable's time index. The shred and the filter
+    /// are the shared <see cref="SevereErrorAlertRule.FromStoredEvents"/>.
     /// </summary>
     public const string SevereErrorEventsSql = @"
 SELECT
@@ -2741,12 +2398,8 @@ ORDER BY first_copy.collection_time";
     public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(
         string serverKey, CancellationToken cancellationToken = default)
     {
-        /* #3848: every read in this type goes out through the one retry seam, which re-asks
-           the store once two seconds later when this read crosses its own 10 s command
-           deadline — the sparse write-band transient that used to blind this condition for a
-           pass. The read below is unchanged and is what runs on both attempts; the name is the
-           same one the engine's own catch arm records a failure under, so one read has one name
-           across both counts. */
+        /* #3848: the one retry seam re-asks the store once, two seconds later, when this read crosses its 10 s deadline. The name is the one
+           the engine's catch arm records a failure under. */
         return ExecuteWithOneRetryAsync(
             ct => GetForcePlanFailuresCoreAsync(serverKey, ct),
             serverKey,
@@ -2862,15 +2515,13 @@ ORDER BY first_copy.collection_time";
     /* ---------------- wait pile-up (#10153) ---------------- */
 
     /// <summary>
-    /// The Wait Pile-up alert's collector runs (#10153): every SUCCESSFUL <c>query_snapshots</c> run that started in the lookback, from the collection log.
+    /// The Wait Pile-up alert's collector runs (#10153): every successful <c>query_snapshots</c> run that started in the lookback, from the collection log.
     /// A run that found no active request writes no snapshot row, so this is the only proof it ran. $1 server_id, $2 the naive-UTC floor.
     /// <para><b>The run's start, not its log time.</b> Darling stamps the log row when the run ends (<c>DarlingObservability.LogCollectionAsync</c>) and the
-    /// snapshot rows when it starts (<c>DarlingCollectorRunner.RunCoreAsync</c>), so the log time minus <c>duration_ms</c> is returned: Lite's log row already
-    /// carries the start. <c>duration_ms</c> is the SQL fetch plus the storage phase, not the whole run, so the result lands near the run's start, a moment
-    /// after its rows' stamp, and <see cref="WaitPileupEvaluator.Read"/> matches the two within <see cref="WaitPileupEvaluator.MatchTolerance"/>. Without it,
-    /// a run slower than half the cadence would sit nearer the NEXT run's rows than its own, and the newest run would match nothing.</para>
-    /// <para><b>Floors.</b> The log time floor finds the runs that ended in the lookback, and the start floor keeps those that also started in it, so a run
-    /// that straddles the floor is not handed to the evaluator without its rows.</para>
+    /// snapshot rows when it starts (<c>DarlingCollectorRunner.RunCoreAsync</c>), so the log time minus <c>duration_ms</c> is returned. <c>duration_ms</c> is
+    /// the SQL fetch plus the storage phase, so the result lands a moment after its rows' stamp, and <see cref="WaitPileupEvaluator.Read"/> matches the two
+    /// within <see cref="WaitPileupEvaluator.MatchTolerance"/>. Otherwise a run slower than half the cadence would sit nearer the next run's rows.</para>
+    /// <para><b>Floors.</b> The log time floor finds runs that ended in the lookback, and the start floor keeps those that also started in it.</para>
     /// </summary>
     public static readonly string WaitPileupRunsSql = $"""
 SELECT DISTINCT runs.run_start
@@ -2890,9 +2541,9 @@ ORDER BY runs.run_start DESC
     /// <summary>
     /// The Wait Pile-up alert's counts (#10153): the snapshot rows in the lookback that were waiting, per (collection_time, trimmed wait_type, database_name).
     /// The monitor's own sessions are left out (<see cref="MonitorSessionFilter"/>), and so are system sessions (<c>session_id &gt; 50</c>, the Long-Running Query
-    /// read's rule). No other filter: the excluded waits and databases are the engine's (<see cref="WaitPileupEvaluator.Read"/>). $1 server_id, $2 the floor.
-    /// <para><b>Cost.</b> One server, from <see cref="WaitPileupEvaluator.CountsFloor"/>: the oldest judged run less the match tolerance, so at the
-    /// 5-minute default about 5 minutes of <c>query_snapshots</c>, grouped to a few rows per collection, not the 60-minute lookback of the runs.</para>
+    /// read's rule). The excluded waits and databases are the engine's (<see cref="WaitPileupEvaluator.Read"/>). $1 server_id, $2 the floor.
+    /// <para><b>Cost.</b> One server, from <see cref="WaitPileupEvaluator.CountsFloor"/> (the oldest judged run less the match tolerance), grouped to a few
+    /// rows per collection.</para>
     /// </summary>
     public static readonly string WaitPileupCountsSql = $"""
 SELECT
@@ -2911,10 +2562,10 @@ GROUP BY r.collection_time, btrim(r.wait_type), r.database_name
 """;
 
     /// <summary>
-    /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection $2 (the one matched to the newest judged run)
-    /// whose trimmed wait type is in $3, longest elapsed first, at most $4 rows for EACH wait type. The same session rules as
-    /// <see cref="WaitPileupCountsSql"/>. <see cref="ExcludedDatabasesToken"/> is replaced by the excluded-database predicate (operands $5 onward),
-    /// applied ahead of the per-wait-type rank so the cap counts only rows the card can show (#10752).
+    /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection $2 (matched to the newest judged run) whose trimmed wait type is
+    /// in $3, longest elapsed first, at most $4 rows for each wait type. The same session rules as <see cref="WaitPileupCountsSql"/>.
+    /// <see cref="ExcludedDatabasesToken"/> is replaced by the excluded-database predicate (operands $5 onward), applied ahead of the per-wait-type rank so
+    /// the cap counts only rows the card can show (#10752).
     /// </summary>
     public static readonly string WaitPileupRequestsSql = $"""
 SELECT
