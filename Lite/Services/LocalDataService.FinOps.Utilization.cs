@@ -217,12 +217,9 @@ LEFT JOIN grants g ON true";
         };
     }
 
-    /// <summary>
-    /// Gets 7-day daily provisioning classification trend. Each row is one day as <paramref name="dayZone"/> counts days (see
-    /// <see cref="DisplayDays"/>): the selected time display's zone from the tab, UTC when null. The Day the row carries is that
-    /// zone's calendar day, so its label reads in the same clock as every other time on the page. The days are the seven of
-    /// <see cref="ProvisioningTrendWindow"/>: the six whole days before today and today so far, whose row is marked partial.
-    /// </summary>
+    /// <summary>Gets 7-day daily provisioning classification trend. Each row is one day as <paramref name="dayZone"/> counts days (see
+    /// <see cref="DisplayDays"/>): the tab's selected zone, UTC when null, so labels read in the same clock as the page. The days are the seven
+    /// of <see cref="ProvisioningTrendWindow"/>: the six whole days before today and today so far, whose row is marked partial.</summary>
     public async Task<List<ProvisioningTrendRow>> GetProvisioningTrendAsync(int serverId, TimeZoneInfo? dayZone = null, CancellationToken cancellationToken = default)
     {
         using var connection = await OpenConnectionAsync(null, cancellationToken);
@@ -404,12 +401,9 @@ ORDER BY c.day";
         return items;
     }
 
-    /// <summary>
-    /// Gets memory grant efficiency stats for the Optimization tab.
-    /// Shows pool-level grant vs used efficiency from resource semaphore snapshots. Each row is one day as
-    /// <paramref name="dayZone"/> counts days (see <see cref="DisplayDays"/>): the selected time display's zone from the tab,
-    /// UTC when null.
-    /// </summary>
+    /// <summary>Gets memory grant efficiency stats for the Optimization tab: pool-level grant vs used efficiency from resource semaphore
+    /// snapshots. Each row is one day as <paramref name="dayZone"/> counts days (see <see cref="DisplayDays"/>): the tab's selected zone, UTC
+    /// when null.</summary>
     public async Task<List<MemoryGrantEfficiencyRow>> GetMemoryGrantEfficiencyAsync(int serverId, int hoursBack = 24, TimeZoneInfo? dayZone = null, CancellationToken cancellationToken = default)
     {
         using var connection = await OpenConnectionAsync(null, cancellationToken);
@@ -487,12 +481,10 @@ ORDER BY d.day";
         return items;
     }
 
-    /// <summary>
-    /// The days of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>] as <paramref name="zone"/> counts them: one row per
-    /// wall-clock day of the zone, with the UTC instants its midnights fall on. Null, like UTC, gives UTC days. Adjacent days share
-    /// a bound, so every instant lands in exactly one day, on the clock-change days too. The day reads above bucket by these rows,
-    /// so a row labelled "Sun 11/08" holds the selected display's Sunday rather than UTC's, which runs to 16:00 on the US west coast.
-    /// </summary>
+    /// <summary>The days of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>] as <paramref name="zone"/> counts them: one row per wall-clock
+    /// day of the zone with the UTC instants its midnights fall on. Null, like UTC, gives UTC days. Adjacent days share a bound, so every
+    /// instant lands in exactly one day, on clock-change days too. The day reads bucket by these rows, so a row labelled "Sun 11/08" holds the
+    /// selected display's Sunday rather than UTC's.</summary>
     internal static List<(DateTime Day, DateTime StartUtc, DateTime EndUtc)> DisplayDays(DateTime fromUtc, DateTime toUtc, TimeZoneInfo? zone)
     {
         zone ??= TimeZoneInfo.Utc;

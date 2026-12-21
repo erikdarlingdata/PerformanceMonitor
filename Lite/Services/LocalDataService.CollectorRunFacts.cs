@@ -41,15 +41,11 @@ ORDER BY collection_time DESC
 LIMIT $3";
 
     /// <summary>
-    /// The successful trace_flags runs that stored ZERO rows (#5633 item 19), the empty snapshots the trace-flag change diff needs: a run
-    /// that finds no flag stores nothing, so without these the last flag being turned off never shows. Bounded like the change read: the
-    /// runs inside the window, (start, end], plus the newest one at or before its start (the baseline for a change on the window's first
-    /// capture), so a run stamped exactly on the start is the baseline. SUCCESS only, and
-    /// <c>rows_collected = 0</c> only (NULL is not recorded). Twin of <c>DarlingRetentionHorizons.EmptyTraceFlagRunsSql</c>.
-    /// The baseline run is bounded below at $4, <see cref="EmptyTraceFlagRunsFloor"/>: an empty run older than the oldest trace_flags rows
-    /// Lite still holds would pair with a later capture as a flag turned on, and the bound also lets DuckDB prune the collection log's
-    /// archive instead of scanning all of it.
-    /// $1 server_id, $2 window start, $3 window end, $4 the baseline floor.
+    /// The successful trace_flags runs that stored zero rows (#5633 item 19), so the trace-flag change diff sees the last flag turned off.
+    /// Window runs in (start, end] plus the newest run at or before the start as the baseline. SUCCESS and <c>rows_collected = 0</c> only.
+    /// The baseline is bounded below at $4 (<see cref="EmptyTraceFlagRunsFloor"/>): an older empty run would pair with a later capture
+    /// as a flag turned on, and the bound lets DuckDB prune the archive.
+    /// $1 server_id, $2 window start, $3 window end, $4 the baseline floor. Twin of <c>DarlingRetentionHorizons.EmptyTraceFlagRunsSql</c>.
     /// </summary>
     public const string EmptyTraceFlagRunsSql = @"
 (SELECT collection_time
@@ -72,11 +68,7 @@ UNION ALL
  ORDER BY collection_time DESC
  LIMIT 1)";
 
-    /// <summary>
-    /// The lower bound of the empty-run baseline (#5633 item 19): the window start minus Lite's retention. Lite has ONE horizon for every
-    /// table, <see cref="RetentionService.ArchiveRetentionMonths"/> (its per-collector <c>retention_days</c> does not purge the archive),
-    /// so that is the retention that applies to the trace_flags rows too.
-    /// </summary>
+    /// <summary>The window start minus Lite's one retention horizon, <see cref="RetentionService.ArchiveRetentionMonths"/> (#5633 item 19).</summary>
     internal static DateTime EmptyTraceFlagRunsFloor(DateTime windowStartUtc) =>
         windowStartUtc.AddMonths(-RetentionService.ArchiveRetentionMonths);
 
@@ -120,13 +112,11 @@ AND   collection_time > $3
 AND   collection_time <= $4";
 
     /// <summary>
-    /// #5633 items 3 and 19: what <c>collection_log</c> says about one collector (the Darling twin is
-    /// <c>DarlingCollectorRunFactsReader</c>; the words are shared in <see cref="CollectorRunFacts"/>). Pass
-    /// <paramref name="hoursBack"/> (with <paramref name="asOfUtc"/>) to also count the runs inside the window; leave it
-    /// null for a read with no window question. A non-null <paramref name="asOfUtc"/> also bounds the newest-run read at the anchor
-    /// (<see cref="CollectorLatestSuccessAtOrBeforeSql"/>), with or without a window. Only SUCCESS rows count. Asked only on an empty path, and a failed read
-    /// propagates to the tool's own catch rather than becoming a quiet "no runs". <paramref name="window"/> (#6651) counts the runs inside
-    /// that UTC window instead of the last <paramref name="hoursBack"/> hours.
+    /// #5633 items 3 and 19: what <c>collection_log</c> says about one collector (Darling twin: <c>DarlingCollectorRunFactsReader</c>, words
+    /// shared in <see cref="CollectorRunFacts"/>). SUCCESS rows only. <paramref name="hoursBack"/> with <paramref name="asOfUtc"/> also counts the
+    /// runs in the window, <paramref name="window"/> (#6651) counts that UTC window instead, and a non-null <paramref name="asOfUtc"/> bounds the
+    /// newest-run read at the anchor (<see cref="CollectorLatestSuccessAtOrBeforeSql"/>). Asked only on an empty path. A failed read propagates
+    /// to the tool's own catch.
     /// </summary>
     public async Task<CollectorRunFacts> GetCollectorRunFactsAsync(int serverId, string collectorName, int? hoursBack = null, DateTime? asOfUtc = null,
         (DateTime StartUtc, DateTime EndUtc)? window = null)
