@@ -22,9 +22,8 @@ using PerformanceMonitorLite.Windows;
 namespace PerformanceMonitorLite;
 
 /// <summary>
-/// The sidebar tag-tree half of #2020: binds the WPF-free <see cref="FleetView"/> projection to <c>ServerListView</c>, so the flat server list becomes a
-/// Favorites, tags, Untagged tree once tags exist, with inline assign (server rows) and tag CRUD (group headers).
-/// Lite has no read-only seat to gate (unlike the viewer's #2011 gate), so tag editing is simply enabled.
+/// Binds the WPF-free <see cref="FleetView"/> projection to <c>ServerListView</c> as a Favorites, tags, Untagged tree once
+/// tags exist, with inline assign (server rows) and tag CRUD (group headers) (#2020). Lite has no read-only seat, so tag editing is always enabled.
 /// </summary>
 public partial class MainWindow
 {
@@ -49,9 +48,8 @@ public partial class MainWindow
         s);
 
     /// <summary>
-    /// Folds the last-loaded tags (<see cref="_tags"/> / <see cref="_serverTagIds"/>) into the projection and
-    /// rebinds the sidebar, restoring persisted collapse state on the first call and re-selecting the given
-    /// server. Runs under the suppression guard so the rebind cannot re-enter the selection handler.
+    /// Folds the last-loaded tags into the projection and rebinds the sidebar, restoring collapse state on the first call and
+    /// re-selecting the given server. Runs under the suppression guard so the rebind cannot re-enter the selection handler.
     /// </summary>
     private void ApplyFleetTagsAndRebind(int? previousServerId)
     {
@@ -366,11 +364,7 @@ public partial class MainWindow
 
     // ── Server-row quick "Assign Tags" submenu ───────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Rebuilds the "Assign Tags" submenu for the server whose row was right-clicked: one checkable item per
-    /// tag (indented by depth, checked when assigned). Populated on open so it always reflects the live tag
-    /// set; empty state offers a jump to Manage Tags.
-    /// </summary>
+    /// <summary>Rebuilds the "Assign Tags" submenu for the right-clicked server on open, so it reflects the live tag set.</summary>
     private void ServerRow_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not FleetServerRow row || fe.ContextMenu is null)

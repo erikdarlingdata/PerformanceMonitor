@@ -12,28 +12,14 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The corruption chain (#12203): <c>PG_CHECKSUM_FAILURES</c> → <c>PG_CORRUPTION_LOG_EVENTS</c>. A page that fails its checksum on a
-/// read also writes an <c>XX001</c> (data_corrupted) error to the server log, so one damaged page fires both facts. With no edge
-/// between them <c>InferenceEngine.ClusterIntoIncidents</c> (which groups stories by graph edges only) made two incidents and the
-/// notifier sent two pages for one event. With the edge, the two facts are one incident and one page.
-///
-/// <para><b>Direction.</b> The checksum count is the root and the log lines are the corroboration: the counter is the server's own
-/// tally of failed pages and needs no log format, while the log fact needs a SQLSTATE-bearing log and only names the relation
-/// and block. Both score the same CRITICAL band, so the order they are rooted in is the order the collector emits them (checksum
-/// first), and a walk from the checksum fact takes the log fact as the second step of its path. If the log fact roots first (its
-/// own story), the edge still unions the two stories into one incident, so the page count is one either way. Either root
-/// pages on its own under the routing exemption in <c>FindingRouting</c>.</para>
-///
-/// <para><b>Same database only (review of #12210).</b> Each fact names one database, the one with the most failures or events, so
-/// the edge follows only when the two name the same one. The rule is the one <c>InferenceEngine.CanUnionAcrossDatabase</c> applies
-/// between stories: a fact with no database is server-scoped and links to either side. The checksum fact has none when the shared
-/// catalogs failed the most, and the log fact has none when its top group is log lines the collector could not attach to a
-/// database (<c>pg_log_events.database_name</c> is null there). Damage in database A and an error logged for database B stay two
-/// stories, because the walk never joins them and <c>CanUnionAcrossDatabase</c> then keeps the two incidents apart, so two pages.</para>
-///
-/// <para><b>What it does not do.</b> No reverse edge (a log line alone does not say a checksum failed: checksums may be off).
-/// No edge to any other fact. It does not claim the log lines are the very page the counter counted: an index-corruption
-/// error (XX002) feeds the log fact too.</para>
+/// The corruption chain (#12203): <c>PG_CHECKSUM_FAILURES</c> → <c>PG_CORRUPTION_LOG_EVENTS</c>. A page that fails its checksum on a read also writes an <c>XX001</c> error to the server log,
+/// so one damaged page fires both facts. <c>InferenceEngine.ClusterIntoIncidents</c> groups stories by graph edges only, so without the edge the notifier sent two pages for one event.
+/// <para>The checksum count is the root: the counter needs no log format, while the log fact needs a SQLSTATE-bearing log. If the log fact roots first, the edge still unions the two stories, so the page count is one either way.
+/// Either root pages on its own under the routing exemption in <c>FindingRouting</c>.</para>
+/// <para>Same database only (#12210): each fact names one database (the one with the most failures or events), so the edge follows only when the two match. A fact with no database is server-scoped and links to either side,
+/// the rule <c>InferenceEngine.CanUnionAcrossDatabase</c> applies. The checksum fact has none when the shared catalogs failed most, and the log fact has none when its top group is log lines with no database
+/// (<c>pg_log_events.database_name</c> is null). Damage in database A and an error logged for database B stay two incidents.</para>
+/// <para>No reverse edge (a log line alone does not say a checksum failed, because checksums may be off), and no edge to any other fact. The log lines are not claimed to be the very page the counter counted: XX002 feeds the log fact too.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {
