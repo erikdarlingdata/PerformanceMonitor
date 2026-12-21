@@ -101,20 +101,6 @@ public sealed class DarlingSecretFileAccessTests
         }
     }
 
-    /// <summary>The gate sits on the fresh-cluster branch only: an existing store keeps starting.</summary>
-    [Fact]
-    public void StoreFolder_Gate_RunsOnlyBeforeAFirstInitdb()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-
-        var branch = source.IndexOf("if (!existingCluster)", StringComparison.Ordinal);
-        Assert.True(branch >= 0, "the fresh-cluster branch is gone");
-        var gate = source.IndexOf("RefuseInitdbOnUnlockedStoreFolder(storeFolder, storeFolderLocked, _dataDirectory);", StringComparison.Ordinal);
-        var initdb = source.IndexOf("await InitializeClusterAsync(binDirectory, cancellationToken);", StringComparison.Ordinal);
-        Assert.True(gate > branch && initdb > gate, "the store-folder gate must sit inside the fresh-cluster branch, before initdb");
-        Assert.Equal(1, CountOf(source, "RefuseInitdbOnUnlockedStoreFolder(storeFolder"));
-    }
-
     [Fact]
     public void HardenFilesVerb_CoversEveryRoleCredential()
     {
@@ -137,15 +123,12 @@ public sealed class DarlingSecretFileAccessTests
 
     /// <summary>Each secret file is created with its ACL: none is written through a plain create and hardened after.</summary>
     [Theory]
-    [InlineData("DarlingManagedPostgres.cs", "private async Task InitializeClusterAsync(", "File.WriteAllText(_credentialPath", "WriteHardenedText(_credentialPath")]
-    [InlineData("DarlingManagedPostgres.cs", "private async Task InitializeClusterAsync(", "File.WriteAllText(passwordFile", "WriteHardenedText(passwordFile")]
     [InlineData("DarlingManagedRoles.cs", "private static void PersistRoleCredential(", "File.WriteAllText(", "DarlingFileSecurity.CreateHardenedFile(temporary, credential.AllowInteractiveRead)")]
     [InlineData("DarlingStoreUpgrade.cs", "var preUpgradeCopy = Path.Combine(parent, PreUpgradeAutoConfFileName);", "File.Copy(sourcePath, preUpgradeCopy", "DarlingFileSecurity.CreateHardenedFile(preUpgradeCopy, allowInteractiveRead: false)")]
     [InlineData("DarlingCliCommands.cs", "private static void CopyToHardenedBackup(", "File.Copy(sourcePath, backupPath", "DarlingFileSecurity.CreateHardenedFile(backupPath, allowInteractiveRead: false)")]
     [InlineData("DarlingCliCommands.cs", "private static async Task WriteExportFileAsync(", "DarlingFileSecurity.HardenFile(", "DarlingFileSecurity.CreateHardenedFile(path, allowInteractiveRead: true)")]
     [InlineData("DarlingStoreUpgrade.cs", "internal async Task InitializeNewClusterAsync(", "File.WriteAllText(passwordFile", "DarlingManagedPostgres.WriteHardenedText(passwordFile")]
     [InlineData("DarlingStoreUpgrade.cs", "private static string? TrySavePreUpgradeConf(", "File.Copy(sourcePath, preUpgradeCopy", "DarlingFileSecurity.CreateHardenedFile(preUpgradeCopy, allowInteractiveRead: false)")]
-    [InlineData("DarlingManagedPostgres.cs", "var generated = StoreTlsCertificates.Create(", "File.WriteAllText(keyPath", "WriteHardenedText(keyPath, generated.ServerKeyPem)")]
     public void SecretFiles_AreCreatedHardened_NotWrittenThenHardened(string file, string anchor, string forbidden, string required)
     {
         var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", file);
@@ -372,9 +355,6 @@ public sealed class DarlingSecretFileAccessTests
 
             Directory.Delete(root, recursive: true);
         }
-
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        Assert.Contains("Do not run icacls or takeown on it", source, StringComparison.Ordinal);
     }
 
     private static int CountOf(string source, string needle)

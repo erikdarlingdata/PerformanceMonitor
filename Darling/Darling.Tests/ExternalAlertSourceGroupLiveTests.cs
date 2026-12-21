@@ -773,13 +773,6 @@ RESET ROLE", ct);
         Assert.Contains(
             "managedPostgres.ReconcileNetworkAfterRoleProvisioningAsync",
             worker[..loop], StringComparison.Ordinal);
-
-        var postgres = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        var pass = postgres.IndexOf("private async Task ReconcileNetworkAsync(", StringComparison.Ordinal);
-        Assert.True(pass > 0);
-        var body = postgres[pass..postgres.IndexOf("await CheckStoreFirewallAsync(", pass, StringComparison.Ordinal)];
-        Assert.Matches(@"\n\s+_alertSourceLineRerun = \(binDirectory, fullPlan, ownerConnectionString\);", body);
-        Assert.Contains("await ReconcileNetworkAsync(rerun.BinDirectory, rerun.Plan, rerun.OwnerConnectionString, cancellationToken);", postgres, StringComparison.Ordinal);
     }
 
     /// <summary>

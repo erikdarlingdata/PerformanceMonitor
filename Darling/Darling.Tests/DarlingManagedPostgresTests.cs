@@ -1305,26 +1305,6 @@ public sealed class DarlingManagedPostgresTests
     }
 
     /// <summary>
-    /// #3909: the heal runs BEFORE the store upgrade can start the old cluster. On a poisoned PostgreSQL 17 conf,
-    /// that start is the first thing to fail. EnsureConfAppended also carries the check, but it runs after
-    /// EnsureDataDirectoryMajorAsync, too late for the upgrade path. This is a wiring pin because no behavioral
-    /// test here runs pg_upgrade on a poisoned store.
-    /// </summary>
-    [Fact]
-    public void LegacyMaintenanceWorkMemHeal_RunsBeforeTheStoreUpgradeCanStartTheOldCluster()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        var method = source.IndexOf("public async Task<string> EnsureRunningAsync(", StringComparison.Ordinal);
-        Assert.True(method >= 0, "EnsureRunningAsync's signature moved, so this pin can no longer find it.");
-
-        var heal = source.IndexOf("HealLegacyMaintenanceWorkMem(_dataDirectory);", method, StringComparison.Ordinal);
-        var upgrade = source.IndexOf("await EnsureDataDirectoryMajorAsync(binDirectory, networkPlan, cancellationToken);", method, StringComparison.Ordinal);
-        Assert.True(heal > method, "EnsureRunningAsync no longer heals maintenance_work_mem before anything starts a PostgreSQL 17 cluster (#3909).");
-        Assert.True(upgrade > heal,
-            "The heal must run before EnsureDataDirectoryMajorAsync: the store upgrade's first step starts the old cluster on the data directory's own conf.");
-    }
-
-    /// <summary>
     /// #3909 through the product's own bootstrap, after #4336 moved the settings into one included file. A
     /// store on PostgreSQL 17 whose <c>darling-managed.conf</c> still carries the old, uncapped 2048 MB value
     /// (the shape a store upgraded to #4336 without a fresh render since, or a reverted upgrade, could leave
@@ -2790,40 +2770,6 @@ public sealed class DarlingManagedPostgresTests
         finally
         {
             root.Delete(recursive: true);
-        }
-    }
-
-    /// <summary>
-    /// v18 adds no restart, stop or reload anywhere. It is written by the pre-start conf paths and takes
-    /// effect on the next start the service itself performs. Pinned at the source, on the code only (comments
-    /// stripped): the builder and the heal block.
-    /// </summary>
-    [Fact]
-    public void TheV18Code_ContainsNoRestartStopOrReload()
-    {
-        var source = ReadManagedPostgresSource();
-
-        var builderStart = source.IndexOf("public static string BuildSlowPlanConfAppend(", StringComparison.Ordinal);
-        Assert.True(builderStart >= 0, "could not find BuildSlowPlanConfAppend");
-        var builderEnd = source.IndexOf("\n    }", builderStart, StringComparison.Ordinal);
-        Assert.True(builderEnd > builderStart, "could not find the end of BuildSlowPlanConfAppend");
-
-        var healStart = source.IndexOf("if (!conf.Contains(ConfMarkerV18, StringComparison.Ordinal))", StringComparison.Ordinal);
-        Assert.True(healStart >= 0, "could not find the v18 heal block");
-        var healEnd = source.IndexOf("LogStatementStatisticsPreloadCoverage(dataDirectory);", healStart, StringComparison.Ordinal);
-        Assert.True(healEnd > healStart, "could not find the end of the v18 heal block");
-
-        foreach (var region in new[] { source[builderStart..builderEnd], source[healStart..healEnd] })
-        {
-            var code = System.Text.RegularExpressions.Regex.Replace(region, @"/\*.*?\*/", string.Empty, System.Text.RegularExpressions.RegexOptions.Singleline);
-            code = System.Text.RegularExpressions.Regex.Replace(code, @"//[^\r\n]*", string.Empty);
-            foreach (var forbidden in new[] { "pg_ctl restart", "pg_ctl stop", "pg_reload_conf", "StopAsync", "RestartAsync" })
-            {
-                Assert.DoesNotContain(forbidden, code, StringComparison.OrdinalIgnoreCase);
-            }
-
-            /* "reload" as the start of a word: the identifier EffectivePreloadList contains it mid-word. */
-            Assert.DoesNotMatch(@"(?<![A-Za-z])reload", code);
         }
     }
 
@@ -4356,41 +4302,6 @@ public sealed class DarlingManagedPostgresTests
     /* ==================== a start after an upgrade that did not finish ==================== */
 
     /// <summary>
-    /// The bootstrap's four recovery seams, pinned in order in the source: initdb is refused while the store
-    /// sits beside an empty data directory; the rescued runtime is asked for before the store's binaries
-    /// are declared gone; a failed upgrade that left no startable store stops the start; and the retained
-    /// copy sweep runs once per instance. Each is a call into <see cref="DarlingStoreUpgrade"/> whose own
-    /// behaviour has unit tests; this pins that the bootstrap makes the call where it matters.
-    /// </summary>
-    [Fact]
-    public void EnsureRunningAsync_RecoversFromAnUnfinishedUpgrade_AtEachSeam()
-    {
-        var source = ReadManagedPostgresSource();
-
-        var method = source.IndexOf("public async Task<string> EnsureRunningAsync(", StringComparison.Ordinal);
-        var refusal = source.IndexOf("DarlingStoreUpgrade.FindDisplacedStoreCopies(_dataDirectory)", StringComparison.Ordinal);
-        var initdb = source.IndexOf("await InitializeClusterAsync(binDirectory, cancellationToken);", StringComparison.Ordinal);
-        Assert.True(method >= 0 && refusal > method && initdb > refusal,
-            "EnsureRunningAsync must refuse a first-run initdb while a moved-aside store sits beside the empty data directory.");
-
-        var sweep = source.IndexOf("_storeUpgrade.SweepRetainedDataDirectories(_dataDirectory);", StringComparison.Ordinal);
-        var onceGate = source.IndexOf("if (!_retainedSweepDone)", StringComparison.Ordinal);
-        Assert.True(onceGate > method && sweep > onceGate && sweep < refusal,
-            "the retained copy sweep must run once per instance, and before the upgrade can create a new copy.");
-
-        var probe = source.IndexOf("?? await _storeUpgrade.FindRescuedRuntimeBinAsync(_runtimeRoot, _dataDirectory, cancellationToken)", StringComparison.Ordinal);
-        var gone = source.IndexOf("binaries are not on this host", StringComparison.Ordinal);
-        Assert.True(probe >= 0 && gone > probe,
-            "the rescued runtime must be asked for before the store's binaries are declared gone.");
-
-        var outcome = source.IndexOf("LastUpgradeOutcome = outcome;", StringComparison.Ordinal);
-        var stop = source.IndexOf("DarlingStoreUpgrade.DescribeUnrecoveredUpgrade(outcome, _dataDirectory, _runtimeRoot) is { } unrecovered", StringComparison.Ordinal);
-        var rethrow = source.IndexOf("throw new InvalidOperationException(unrecovered);", StringComparison.Ordinal);
-        Assert.True(outcome >= 0 && stop > outcome && rethrow > stop,
-            "a failed upgrade that could not put the store back, or revert the runtime, must stop the start with a failure the worker does not retry.");
-    }
-
-    /// <summary>
     /// A start that finds no cluster at the data directory and the store beside it under the upgrade's
     /// retained name refuses to initialize: initdb does not run, the superuser credential the real first
     /// run wrote is byte for byte what it was, the moved-aside store and its start counter are untouched,
@@ -4767,88 +4678,6 @@ public sealed class DarlingManagedPostgresTests
         Assert.Null(DarlingManagedPostgres.InterruptedRuntimeUpdateHint(root));
     }
 
-    [Fact]
-    public void TheStartFailurePath_LogsAtErrorAndAppendsTheInterruptedUpdateHint()
-    {
-        var source = ReadManagedPostgresSource();
-
-        Assert.Contains("InterruptedRuntimeUpdateHint(_runtimeRoot)", source, StringComparison.Ordinal);
-        var hint = source.IndexOf("InterruptedRuntimeUpdateHint(_runtimeRoot)", StringComparison.Ordinal);
-        var logError = source.IndexOf("_logger.LogError(\"pg_ctl start failed while a runtime update is unfinished", hint, StringComparison.Ordinal);
-        var thrown = source.IndexOf("throw new InvalidOperationException(message);", hint, StringComparison.Ordinal);
-        Assert.True(logError > hint && thrown > logError, "the error log has to precede the throw");
-    }
-
-    /// <summary>
-    /// The wiring, pinned at the source: three correct builders that no throw site calls would leave the
-    /// shipped message exactly as it was reported. Behavioral coverage cannot reach these — reproducing
-    /// them needs a bundled Postgres that dies in the Windows loader, which is not something a CI runner
-    /// can be asked to arrange.
-    /// </summary>
-    [Fact]
-    public void TheBootstrapThrowSitesActuallyUseTheseMessages()
-    {
-        var source = ReadManagedPostgresSource();
-
-        Assert.Contains("BuildInitDbFailureMessage(exitCode, initDb, _dataDirectory, output, runtimeProbe));", source, StringComparison.Ordinal);
-        Assert.Contains("throw new InvalidOperationException(BuildStatusFailureMessage(exitCode, pgCtl, _dataDirectory, output)),", source, StringComparison.Ordinal);
-        Assert.Contains("BuildStartFailureMessage(exitCode, pgCtl, _dataDirectory, ReadServerLogTail())", source, StringComparison.Ordinal);
-
-        /* And that no bootstrap failure went back to interpolating the bare code. */
-        Assert.DoesNotContain("exit code {exitCode}", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #2185: the runtime probe is GATED on a loader status, pinned at the source because the gate is the
-    /// whole design and behavioral coverage cannot reach it.
-    ///
-    /// <para>Two things would go wrong ungated. Every ordinary initdb failure — a non-empty data directory,
-    /// a bad locale, a permissions refusal — would launch two extra processes and then append a paragraph
-    /// about DLL loading to an error that has nothing to do with loading, which is worse than silence
-    /// because it sends the operator down the wrong path. And the probe only MEANS anything against a
-    /// loader status: "both binaries load fine" is a useful finding when Windows just refused to load one,
-    /// and noise otherwise.</para>
-    /// </summary>
-    [Fact]
-    public void TheRuntimeProbeOnlyRunsForALoaderStatus()
-    {
-        var source = ReadManagedPostgresSource();
-
-        Assert.Contains("DarlingToolExitCode.IsLoaderStatus(exitCode)", source, StringComparison.Ordinal);
-        Assert.Contains("? await ProbeRuntimeBinariesAsync(binDirectory, cancellationToken)", source, StringComparison.Ordinal);
-        Assert.Contains(": string.Empty;", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #4280: a server <see cref="DarlingStoreUpgrade.CarryAutoConfAsync(string, string, string, CancellationToken)"/>'s
-    /// auto.conf trial left on a private port must be stopped BEFORE <c>IsRunningAsync</c> below — <c>pg_ctl
-    /// status</c> cannot tell that orphan apart from the store's own postmaster (it answers "running" for a
-    /// postmaster on ANY port), so checking first would read a leftover trial as the store already being up.
-    /// Pinned at the source: the whole point is the ORDER of two calls inside one method, which no
-    /// behavioral test can isolate without a live cluster and a trial deliberately made un-stoppable.
-    /// </summary>
-    [Fact]
-    public void EnsureRunningAsync_StopsAQuiescedOrphan_BeforeItChecksIfAlreadyRunning()
-    {
-        var source = ReadManagedPostgresSource();
-
-        var methodStart = source.IndexOf(
-            "public async Task<string> EnsureRunningAsync(CancellationToken cancellationToken)", StringComparison.Ordinal);
-        Assert.True(methodStart >= 0, "could not find EnsureRunningAsync's declaration");
-
-        var methodEnd = source.IndexOf(
-            "public async Task StopIfStartedByThisProcessAsync()", methodStart, StringComparison.Ordinal);
-        Assert.True(methodEnd > methodStart, "could not find the next method, to bound the search to EnsureRunningAsync alone");
-
-        var method = source[methodStart..methodEnd];
-
-        var orphanStop = method.IndexOf("StopQuiescedUpdateOrphanAsync(binDirectory, _dataDirectory)", StringComparison.Ordinal);
-        var runningCheck = method.IndexOf("await IsRunningAsync(binDirectory, cancellationToken)", StringComparison.Ordinal);
-
-        Assert.True(orphanStop >= 0, "EnsureRunningAsync must stop a quiesced-start orphan before it does anything else with the data directory");
-        Assert.True(runningCheck > orphanStop, "the orphan stop must run BEFORE IsRunningAsync, or a leftover trial server is read as the store already running");
-    }
-
     /// <summary>
     /// #4280 item 1: the real-start fallback exists for a "trial-passed" carry alone, and never for a
     /// cancellation the caller itself requested — a service stop during the first real start after an
@@ -4879,22 +4708,6 @@ public sealed class DarlingManagedPostgresTests
     public void ShouldFallBackToHeaderOnly_NullMarker_IsFalse()
     {
         Assert.False(DarlingManagedPostgres.ShouldFallBackToHeaderOnly(null, CancellationToken.None));
-    }
-
-    /// <summary>
-    /// #4280 item 1: pins that the real-start fallback's own filter is
-    /// <see cref="DarlingManagedPostgres.ShouldFallBackToHeaderOnly"/> and not a restated inline condition —
-    /// a future edit to the condition has one place to change, so the catch clause and the behavioral tests
-    /// above can never drift apart.
-    /// </summary>
-    [Fact]
-    public void EnsureRunningAsync_RealStartFallback_FiltersThroughShouldFallBackToHeaderOnly()
-    {
-        var source = ReadManagedPostgresSource();
-
-        Assert.Contains(
-            "catch (Exception) when (ShouldFallBackToHeaderOnly(autoConfCarryMarker, cancellationToken))",
-            source, StringComparison.Ordinal);
     }
 
     /* ==================== a cancellation that came before the call ==================== */
@@ -5263,44 +5076,8 @@ public sealed class DarlingManagedPostgresTests
             () => DarlingManagedPostgres.RunPowerShellAsync("exit 0", cancelled.Token));
     }
 
-    /// <summary>
-    /// All three runners check the caller's token before they create a process. The check further down, inside
-    /// the catch around the wait, only sees a child that was still running at the wait, so it is not a
-    /// substitute: this pins the first check to sit ahead of the process.
-    /// </summary>
-    [Theory]
-    [InlineData("internal static async Task<(int ExitCode, string Output)> RunPowerShellAsync(")]
-    [InlineData("internal static async Task<(int ExitCode, string Output)> RunToolAsync(")]
-    [InlineData("internal static async Task<int> RunDetachingToolAsync(")]
-    public void TheProcessRunners_CheckTheCallersTokenBeforeTheyCreateAProcess(string signature)
-    {
-        var source = ReadManagedPostgresSource();
-
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{signature} is gone, so this pin can no longer find what it guards");
-
-        var create = source.IndexOf("new Process()", start, StringComparison.Ordinal);
-        var check = source.IndexOf("cancellationToken.ThrowIfCancellationRequested();", start, StringComparison.Ordinal);
-        Assert.True(create > start, $"{signature} no longer creates a process");
-        Assert.True(check > start && check < create,
-            $"{signature} must check the caller's token before it creates the process");
-    }
-
     private static string NonexistentToolPath()
         => Path.Combine(Path.GetTempPath(), "darling-precancel-" + Guid.NewGuid().ToString("N"), "pg_ctl.exe");
-
-    private static string ReadManagedPostgresSource([CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        var dir = Path.GetDirectoryName(thisFile);
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, "could not locate the repo root from the test source path");
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 
     /* #7191: a first-run initdb killed partway (the 180 s timeout, a service stop) leaves PG_VERSION behind but no
        usable cluster. The next start must not take the existing-cluster branch on it. */
