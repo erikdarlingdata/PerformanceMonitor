@@ -201,7 +201,8 @@ export function applySourceWording(desc, data, panel) {
    above lands (the Queries tab has 18). The class is by the kind of viz: CSS sets the `min-height` (app.css `.loading-line` and the
    others). It is dropped by mountLoaded the moment the panel draws its data, its empty line or its error, so an empty panel shrinks once,
    as it always has. A panel with its own `render` function has no known height and gets no class. */
-const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist", grid: "loading-grid", heatmap: "loading-heatmap" };
+/* #12569: "strips" holds the height of the Overview timeline's five stacked strips (app.css `.loading-strips`). */
+const LOADING_CLASS = { line: "loading-line", stat: "loading-stat", table: "loading-table", bandlist: "loading-bandlist", grid: "loading-grid", heatmap: "loading-heatmap", strips: "loading-strips" };
 
 /** The class a loading panel body carries for the height its viz will take: a viz name from the table above, else "" (nothing reserved).
  *  #11930: a line chart whose answer draws the "what a point covers" note under it (`noteKind`) also holds that note's line, so the
@@ -248,13 +249,36 @@ function mountLoaded(body, content, desc = null, empty = false) {
   return mount(body, content);
 }
 
+/* #12569: a stat panel that is loading draws its tile grid with a blank tile for each tile it will draw, in the same grid columns (balanceTiles), so
+   the tiles keep their positions when the data arrives. A stat whose tile depends on the answer is left out. */
+const PLACEHOLDER_VALUE = "\u00a0";
+
+/** The stats a loading stat panel draws a tile for: the ones the loaded panel draws before it has seen the answer. */
+export function placeholderStats(stats) {
+  return (Array.isArray(stats) ? stats : []).filter((s) => !s.pageCut && !s.sentence && !s.showWhen && !s.hideWhenEmpty && !s.hideWhenDisplayEmpty);
+}
+
+/** The loading body of a stat panel: its tile grid with a blank tile per stat, or null when the descriptor has no stat list to draw from. */
+function loadingTiles(desc) {
+  if (loadingClass(desc) !== LOADING_CLASS.stat) return null;
+  const stats = placeholderStats(desc.stats);
+  if (!stats.length) return null;
+  const tiles = stats.map((s) => el("div", { class: "stat" }, [
+    el("div", { class: "value" + (s.small ? " small" : ""), text: PLACEHOLDER_VALUE }),
+    el("div", { class: "label", text: s.label }),
+  ]));
+  const grid = el("div", { class: "stats loading", role: "status", "aria-label": "Loading" }, tiles);
+  balanceTiles(grid, tiles.length);
+  return grid;
+}
+
 /**
- * Build a panel node. It returns immediately with a loading strip and fills itself once the fetch resolves,
+ * Build a panel node. It returns immediately with a loading strip (a stat panel: its blank tiles) and fills itself once the fetch resolves,
  * mapping the API response kinds (data / empty envelope / error / aborted / auth) to the right UI.
  */
 export function renderPanel(desc, onSettled, gate = null) {
   const signal = panelSignal;
-  const body = el("div", { class: loadingBodyClass(desc) }, [gate ? waitingStrip() : loadingStrip()]);
+  const body = el("div", { class: loadingBodyClass(desc) }, [gate ? waitingStrip() : loadingTiles(desc) || loadingStrip()]);
   /* #5701: `data-panel` (the read) and `data-title` are the hooks the web UI smoke check finds a panel by. */
   const panel = el("div", { class: "panel card" + (desc.span === 2 ? " span-2" : ""), "data-panel": desc.read || desc.title, "data-title": desc.title }, [
     /* The database-scope chip (#5245): while the page's database filter is active it says whether this panel's read took it
