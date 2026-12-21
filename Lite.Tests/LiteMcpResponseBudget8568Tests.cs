@@ -96,7 +96,7 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
         var note = root.GetProperty("budget_note").GetString();
         Assert.Contains("32,768-byte response budget", note, StringComparison.Ordinal);
         Assert.Contains($"50 alerts were read; only {alerts.Count} fit", note, StringComparison.Ordinal);
-        Assert.Contains($"{50 - alerts.Count} were left out", note, StringComparison.Ordinal);
+        Assert.Contains($"{50 - alerts.Count} {(50 - alerts.Count == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
         for (var i = 0; i < alerts.Count; i++)
         {
             /* The fields that say which alert this is are whole; only the long text is a preview, and it says so. */
@@ -291,7 +291,7 @@ public sealed class LiteMcpResponseBudget8568Tests : IDisposable
         var note = root.GetProperty("budget_note").GetString();
         Assert.Contains("32,768-byte response budget", note, StringComparison.Ordinal);
         Assert.Contains($"100 tables were read; only {listed} fit", note, StringComparison.Ordinal);
-        Assert.Contains($"{100 - listed} were left out", note, StringComparison.Ordinal);
+        Assert.Contains($"{100 - listed} {(100 - listed == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
         Assert.Contains($"offset {listed}", note, StringComparison.Ordinal);
 
         /* Nothing is dropped: following next_offset reads every table exactly once, largest first, each page within the budget. */
