@@ -52,18 +52,13 @@ public sealed partial class DarlingCollectorRunner
     /// hourly deadlock re-mask reads it here (#4012's review), the one instance every log-hashing run shares.</summary>
     internal PgLogHashKey? LogHashKey => _logHashKey;
 
-    /* One ingestor for the process, so the resume marker survives between cycles - it is per-file and held in
-       memory (#2538), and a fresh instance every cycle would silently re-read the same tail forever while looking
-       like it was making progress. Each ingestor also saves its position to collect.collector_state after the rows
-       it covers are stored, and restores it before a server's first read (#4708, RdsResumeStore), so a restart
-       resumes instead of re-reading only the newest file's last lines. */
+    /* One ingestor for the process, so the per-file resume marker held in memory survives between cycles (#2538). A fresh
+       instance each cycle would re-read the same tail forever. Each ingestor also saves its position to
+       collect.collector_state after the rows it covers are stored and restores it before a server's first read (#4708). */
     private RdsPlanIngestor? _rdsPlans;
 
-    /* A SEPARATE ingestor from _rdsPlans, deliberately: RdsLogSource's resume marker is consumed per
-       (instance, file) on every read, so sharing one instance between plan capture and deadlock ingestion
-       would starve whichever of the two runs second in a cycle. Each needs its own marker to independently
-       read "the same bounded tail of the same file" - matching the pg_read_file route, where the two
-       collectors' SQL queries already read that tail independently rather than sharing a cursor. */
+    /* A separate ingestor from _rdsPlans: RdsLogSource's resume marker is consumed per (instance, file) on every read, so
+       sharing one would starve whichever of plan capture and deadlock ingestion runs second in a cycle. */
     private RdsDeadlockIngestor? _rdsDeadlocks;
     private RdsLogEventIngestor? _rdsLogEvents;
 
@@ -78,12 +73,9 @@ public sealed partial class DarlingCollectorRunner
        not once per collector, and ForgetRdsVerdicts clears both when the server's definition changes. */
     private readonly RdsEndpointVerifier _rdsVerifier = new();
 
-    /* #9522: one cache of AWS answers for the four RDS readers, built beside the verifier and handed to each. The
-       readers of one cycle ask AWS the same things about the same instance seconds apart: which instance is the
-       writer, which log files it has, what the newest one holds past a marker, and its DbiResourceId. The first to
-       ask calls AWS and the others read its answer. Each log reader still has its own ingestor and its own
-       position, for the reason on _rdsDeadlocks above. A reader gets another's download only when its own position
-       is the one that download was made from. */
+    /* #9522: one cache of AWS answers for the four RDS readers, handed to each. The readers of one cycle ask AWS the same
+       things about the same instance seconds apart, so the first to ask calls AWS and the others read its answer. A reader
+       gets another's download only when its own position is the one that download was made from. */
     private readonly RdsLookupCache _rdsLookups = new();
 
     /* #5452: the assumed-role credentials of every server that names its own AWS role, one session per (role, external ID)
@@ -101,9 +93,8 @@ public sealed partial class DarlingCollectorRunner
     internal void ForgetRdsVerdicts(int serverId) => _rdsVerifier.ClearServer(serverId);
 
     /// <summary>
-    /// #4708: where an RDS log ingestor keeps its positions across a restart - <c>collect.collector_state</c>, under
-    /// the collector <paramref name="collectorName"/> and the keys the self-hosted tail already declares
-    /// (<see cref="PgServerLogTail.ResumeStateKeys"/>), through this runner's own state helpers.
+    /// #4708: where an RDS log ingestor keeps its positions across a restart: <c>collect.collector_state</c>, under the
+    /// collector <paramref name="collectorName"/> and the keys <see cref="PgServerLogTail.ResumeStateKeys"/> declares.
     /// </summary>
     internal RdsResumeStore RdsResumeStoreFor(string collectorName)
         => new(collectorName, GetCollectorStateAsync, SaveCollectorStateAsync);
@@ -157,10 +148,9 @@ public sealed partial class DarlingCollectorRunner
     internal void UseRdsWaitsIngestorForTests(RdsWaitInsightsIngestor ingestor) => Volatile.Write(ref _rdsWaits, ingestor);
 
     /// <summary>
-    /// <paramref name="result"/> with <see cref="PgServerLogTail.ForeignZoneLinesNote"/> merged into its host note
-    /// when the run's definition recorded <see cref="PgServerLogTail.ForeignZoneLinesMeasurement"/> (#4046), so the
-    /// row that carries the count also says what it counts and names the issue; otherwise <paramref name="result"/>
-    /// unchanged. Host note, not the composed <see cref="CollectorRunResult.Note"/>, which would lose the count.
+    /// <paramref name="result"/> with <see cref="PgServerLogTail.ForeignZoneLinesNote"/> merged into its host note when the
+    /// run recorded <see cref="PgServerLogTail.ForeignZoneLinesMeasurement"/> (#4046). Merged into the host note because the
+    /// composed <see cref="CollectorRunResult.Note"/> would lose the count.
     /// </summary>
     internal static CollectorRunResult WithForeignZoneLinesNote(CollectorRunResult result)
     {
@@ -185,10 +175,9 @@ public sealed partial class DarlingCollectorRunner
         + "opened";
 
     /// <summary>
-    /// <paramref name="result"/> with the resume notes of the stderr log tail merged into its host note for each
-    /// resume measurement the run recorded above zero (#4699); otherwise unchanged. <paramref name="managedRoute"/> is
-    /// true for an Aurora or RDS target, whose log comes through the AWS API: the two measurements it records get their
-    /// own sentences (#4708) instead of the self-hosted ones, which describe a log directory and a 4 MB window.
+    /// <paramref name="result"/> with the resume notes of the stderr log tail merged into its host note for each resume
+    /// measurement the run recorded above zero (#4699). <paramref name="managedRoute"/> is true for an Aurora or RDS target,
+    /// whose log comes through the AWS API and gets its own sentences (#4708).
     /// </summary>
     internal static CollectorRunResult WithLogResumeNotes(CollectorRunResult result, bool managedRoute = false)
     {
@@ -215,10 +204,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// <paramref name="result"/> with <see cref="PgPlanCaptureCollector.ForgedCaptureNote"/> merged into its host
-    /// note when the run's definition recorded <see cref="PgPlanCaptureCollector.ForgedCaptureMeasurement"/>
-    /// (#4058 L1), following the exact pattern <see cref="WithForeignZoneLinesNote"/> sets above; otherwise
-    /// <paramref name="result"/> unchanged.
+    /// <paramref name="result"/> with <see cref="PgPlanCaptureCollector.ForgedCaptureNote"/> merged into its host note when
+    /// the run recorded <see cref="PgPlanCaptureCollector.ForgedCaptureMeasurement"/> (#4058 L1).
     /// </summary>
     internal static CollectorRunResult WithForgedCaptureNote(CollectorRunResult result)
     {
@@ -231,10 +218,8 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// <paramref name="result"/> with <see cref="PgDeadlocksCollector.RaiseShapedDeadlocksSkippedNote"/> merged
-    /// into its host note when the run's definition recorded
-    /// <see cref="PgDeadlocksCollector.RaiseShapedDeadlocksSkippedMeasurement"/> (#4058 item 1), following the
-    /// exact pattern <see cref="WithForgedCaptureNote"/> sets above; otherwise <paramref name="result"/> unchanged.
+    /// <paramref name="result"/> with <see cref="PgDeadlocksCollector.RaiseShapedDeadlocksSkippedNote"/> merged into its
+    /// host note when the run recorded <see cref="PgDeadlocksCollector.RaiseShapedDeadlocksSkippedMeasurement"/> (#4058 item 1).
     /// </summary>
     internal static CollectorRunResult WithRaiseShapedDeadlocksSkippedNote(CollectorRunResult result)
     {
@@ -247,19 +232,13 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// <paramref name="result"/> with <see cref="PgReadBinaryFileAdvisory.Sentence"/> merged into its host
-    /// note when <paramref name="server"/> is still on the text route AND has not been noted inside
-    /// <see cref="PgReadBinaryFileAdvisory.NoteInterval"/> (#4046); otherwise <paramref name="result"/>
-    /// unchanged. The caller (<c>DarlingWorker.RunOneAsync</c>) gates this to <c>pg_log_events</c> only, so a
-    /// target gets one note a day rather than whichever of the three log-tail collectors happens to run and
-    /// win the gate. Reads <see cref="PgReadBinaryFileCapability"/>'s cache rather than probing again — the
-    /// server-scoped path already resolved it for this exact target this cycle, for every collector that
-    /// reads <see cref="PgServerLogTail"/>. A managed target was never entered into that cache at all (it reaches
-    /// its log through the RDS API, never through <see cref="PgReadBinaryFileCapability.IsGrantedAsync"/>), so
-    /// <c>TryGetCachedVerdict</c> answers false for it and this never fires there. It answers false for a
-    /// database that is neither UTF8 nor SQL_ASCII too, where the grant would change nothing (#4051 review L4).
-    /// It takes the <see cref="ServerRuntime"/> rather than a key, like the other two cache helpers, so all three
-    /// key the cache the same way (#4051 round-2 review).
+    /// <paramref name="result"/> with <see cref="PgReadBinaryFileAdvisory.Sentence"/> merged into its host note when
+    /// <paramref name="server"/> is still on the text route and has not been noted inside
+    /// <see cref="PgReadBinaryFileAdvisory.NoteInterval"/> (#4046). The caller gates this to <c>pg_log_events</c> only, so a
+    /// target gets one note a day. Reads <see cref="PgReadBinaryFileCapability"/>'s cache rather than probing again. A
+    /// managed target is never in that cache (its log comes through the RDS API), and neither is a database that is neither
+    /// UTF8 nor SQL_ASCII, so this never fires for them (#4051). It takes the <see cref="ServerRuntime"/> so all three cache
+    /// helpers key the cache the same way.
     /// </summary>
     internal static CollectorRunResult WithReadBinaryFileAdvisoryNote(CollectorRunResult result, ServerRuntime server)
     {
@@ -276,12 +255,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// Plan capture for Aurora and RDS, where the log is only reachable through the AWS API (#2538).
-    ///
-    /// <para>Reported as a normal <see cref="CollectorRunResult"/> so the cycle accounts for it exactly like
-    /// a collector: same <c>collection_log</c> row, same rows-collected number, same health surface. The
-    /// TRANSPORT differs; the bookkeeping should not, or an operator would have to know which route a
-    /// target used before they could read its collection history.</para>
+    /// Plan capture for Aurora and RDS, where the log is only reachable through the AWS API (#2538). Reported as a normal
+    /// <see cref="CollectorRunResult"/> (same <c>collection_log</c> row, rows-collected number and health surface), so an
+    /// operator need not know which route a target used to read its collection history.
     /// </summary>
     public async Task<CollectorRunResult> IngestRdsPlansAsync(
         ServerRuntime server, CancellationToken cancellationToken)
@@ -325,21 +301,12 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// How one AWS-API collector run is booked (#9523): <paramref name="storeMs"/>, the time its store calls took
-    /// (<see cref="RdsIngestOutcome.StoreMs"/>, plus the readiness read for plan capture), is
-    /// <c>storage_duration_ms</c>, and the rest of <paramref name="runMs"/> is <c>sql_duration_ms</c>. The two add up
-    /// to the run.
+    /// How one AWS-API collector run is booked (#9523): <paramref name="storeMs"/>, the time its store calls took, is
+    /// <c>storage_duration_ms</c>, and the rest of <paramref name="runMs"/> is <c>sql_duration_ms</c>.
     ///
-    /// <para><b>The rest is the fetch.</b> It is the target's <c>log_timezone</c> and <c>log_destination</c> reads, the
-    /// endpoint check, the AWS calls (the RDS log listing and download, or Performance Insights) and the parse of
-    /// what came back. That is what <c>sql_duration_ms</c> holds for every other collector: the time to get the
-    /// target's data, on whatever transport reaches it. <c>collect.collector_cost</c> has the same two columns, so
-    /// its <c>total_storage_ms</c> for these four collectors is the store's own time. A whole run booked as storage
-    /// time makes a store read as slow when the time is spent waiting on AWS, which on a cycle with nothing to
-    /// store is nearly all of it.</para>
-    ///
-    /// <para>The store time is the measured term and the fetch is the remainder, so nothing is counted twice and no
-    /// part of the run is left out. It is clamped to the run because the two are read from separate clocks.</para>
+    /// <para>The rest is the fetch: the target reads, the AWS calls and the parse. Booking a whole run as storage time makes
+    /// a store look slow when the time was spent waiting on AWS. The store time is the measured term and the fetch is the
+    /// remainder, clamped to the run because the two are read from separate clocks.</para>
     /// </summary>
     internal static (long SqlMs, long StorageMs) RdsRunPhases(long runMs, long storeMs)
     {
@@ -350,10 +317,9 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #8982: how far back the newest <c>library_loaded</c> readiness row may be and still decide a plan-capture run.
-    /// Readiness runs hourly, so two days is many rows; a row older than that means readiness has stopped running
-    /// for this target, and a verdict nobody is refreshing must not keep plan capture switched off. The same
-    /// two days <c>PgTargetFactCollector.PlanStateLookbackDays</c> reads this facet over.
+    /// #8982: how far back the newest <c>library_loaded</c> readiness row may be and still decide a plan-capture run. An
+    /// older row means readiness stopped running for this target, and a stale verdict must not keep plan capture off. Matches
+    /// <c>PgTargetFactCollector.PlanStateLookbackDays</c>.
     /// </summary>
     internal static readonly TimeSpan AutoExplainReadinessLookback = TimeSpan.FromDays(2);
 
@@ -370,12 +336,10 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// #8982: the stand-down sentence for <c>pg_plan_capture</c> when the target's newest <c>library_loaded</c>
-    /// readiness row (inside <see cref="AutoExplainReadinessLookback"/>) says <c>auto_explain</c> is NOT loaded, or
-    /// null to run as before. Null for no row, a NULL verdict (unknown, not false), a TRUE verdict, and a failed
-    /// store read, which fails toward today's behaviour the way <see cref="GetCollectorStateAsync"/> does. Nothing is
-    /// cached here: each run reads the stored row, so the first run after readiness sees the library loaded
-    /// downloads again.
+    /// #8982: the stand-down sentence for <c>pg_plan_capture</c> when the newest <c>library_loaded</c> readiness row (inside
+    /// <see cref="AutoExplainReadinessLookback"/>) says <c>auto_explain</c> is NOT loaded, or null to run. Null for no row, a
+    /// NULL verdict (unknown, not false), a TRUE verdict, and a failed store read, as <see cref="GetCollectorStateAsync"/>
+    /// does. Not cached.
     /// </summary>
     internal async Task<string?> AutoExplainNotLoadedReasonAsync(int serverId, CancellationToken cancellationToken)
     {
@@ -435,11 +399,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Deadlock capture for Aurora and RDS, where the log is only reachable through the AWS API — the
-    /// dispatch this collector was missing (it dispatched unconditionally to the <c>pg_read_file</c> route
-    /// even against a managed target, which has no filesystem to read; a 100% failure across the whole
-    /// Aurora fleet, since no grant fixes what does not exist there). Mirrors
-    /// <see cref="IngestRdsPlansAsync"/> exactly, including how the run is booked (<see cref="RdsRunPhases"/>).
+    /// Deadlock capture for Aurora and RDS, where the log is only reachable through the AWS API: a managed target has no
+    /// filesystem for the <c>pg_read_file</c> route. Mirrors <see cref="IngestRdsPlansAsync"/>, including how the run is
+    /// booked (<see cref="RdsRunPhases"/>).
     /// </summary>
     public async Task<CollectorRunResult> IngestRdsDeadlocksAsync(
         ServerRuntime server, CancellationToken cancellationToken)
@@ -475,10 +437,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4046 part 1b: the managed route's own read of <c>log_timezone</c>, over a throwaway connection to
-    /// the target — the RDS ingestors reach the log through the AWS API, not SQL, so they carry no target
-    /// connection of their own. False (today's refusal on a foreign-zone line) when the setting cannot be
-    /// read, matching the self-hosted route's NULL-column fallback in <see cref="PgServerLogTail.LogTimezoneIsUtc"/>.
+    /// #4046 part 1b: the managed route's read of <c>log_timezone</c> over a throwaway connection to the target, since the
+    /// RDS ingestors reach the log through the AWS API and carry no connection. False when the setting cannot be read, as
+    /// <see cref="PgServerLogTail.LogTimezoneIsUtc"/> does.
     /// </summary>
     private async Task<(bool IsUtc, PgLogZoneCheck? ZoneCheck)> TryReadLogTimezoneAsync(
         ServerRuntime server, CancellationToken cancellationToken)
@@ -517,10 +478,9 @@ LIMIT 1";
     internal static readonly TimeSpan LogTimezoneReadWarningInterval = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// #4051 round-2 review, L-2: the level for a failed <c>log_timezone</c> read on <paramref name="serverId"/>.
-    /// Warning for the first failure, and again once <see cref="LogTimezoneReadWarningInterval"/> has passed since
-    /// the last Warning. Debug in between. A read that fails every cycle stays visible, without a stack trace on
-    /// every cycle (576 a day per managed target). The Warning is recorded on the same call that returns it.
+    /// #4051: the level for a failed <c>log_timezone</c> read on <paramref name="serverId"/>. Warning for the first failure
+    /// and again once <see cref="LogTimezoneReadWarningInterval"/> has passed, Debug in between, so a read that fails every
+    /// cycle stays visible without a stack trace each time. The Warning is recorded on the same call that returns it.
     /// </summary>
     internal static LogLevel LogTimezoneReadFailureLevel(
         ConcurrentDictionary<int, DateTime> warnedUtc, int serverId, DateTime nowUtc)
@@ -539,9 +499,8 @@ LIMIT 1";
 
     /// <summary>
     /// #4046 part 1b: the managed route's <c>log_timezone</c> read as a whole statement.
-    /// <see cref="PgServerLogTail.LogTimezoneSql"/> is an expression the self-hosted readers select beside the
-    /// tail, so on its own it needs the SELECT. Without it every call failed with 42601 and part 1b never took
-    /// effect on an RDS or Aurora target (#4051 review H1).
+    /// <see cref="PgServerLogTail.LogTimezoneSql"/> is an expression the self-hosted readers select beside the tail, so on
+    /// its own it needs the SELECT, or every call fails with 42601 (#4051).
     /// </summary>
     internal const string LogTimezoneReadSql = "SELECT " + PgServerLogTail.LogTimezoneSql;
 
@@ -564,10 +523,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// How a log reader proves the time of lines stamped in a named local zone (#6866): a connection of its own to the
-    /// target, because the log read holds the main one open while it parses, running <see cref="PgLogNamedZone"/>'s one
-    /// batched statement with the command timeout the log tail read uses (<see cref="CommandTimeoutSeconds"/>). The
-    /// pool makes the extra connection cheap, and the read only happens when a named zone has stamps to prove.
+    /// How a log reader proves the time of lines stamped in a named local zone (#6866): a connection of its own, because the
+    /// log read holds the main one open while it parses, running <see cref="PgLogNamedZone"/>'s one batched statement with
+    /// the log tail's command timeout (<see cref="CommandTimeoutSeconds"/>).
     /// </summary>
     internal static PgLogZoneResolver CreatePgLogZoneResolver(ServerRuntime server) =>
         async (setting, pairs, cancellationToken) =>
@@ -608,11 +566,9 @@ LIMIT 1";
             context.Measure(PgLogEventsCollector.CsvRecordsDiscardedMeasurement, csvRecordsDiscarded);
         }
 
-        /* #4053 part c3: the RDS plan ingestor's own forged-capture count, same measurement label the
-           self-hosted PgPlanCaptureCollector.ReadCsvAsync/ReadAsync record for their own forged skips
-           (ForgedCaptureMeasurement), reported only when > 0. DarlingWorker's WithForgedCaptureNote reads
-           this label off any collector's measurements, so this alone is what attaches the sentence to the
-           managed route's row. */
+        /* #4053 part c3: the RDS plan ingestor's forged-capture count, under the label the self-hosted collector records.
+           DarlingWorker's WithForgedCaptureNote reads that label off any collector's measurements, so this attaches the
+           sentence to the managed route's row. */
         if (forgedCaptures > 0)
         {
             context.Measure(PgPlanCaptureCollector.ForgedCaptureMeasurement, forgedCaptures);
@@ -639,8 +595,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4708: the managed route's log-resume disclosures, under the labels the self-hosted tail records for the same
-    /// two facts (<see cref="PgServerLogTail.FilesSkippedByRotationMeasurement"/> and
+    /// #4708: the managed route's log-resume disclosures, under the labels the self-hosted tail records
+    /// (<see cref="PgServerLogTail.FilesSkippedByRotationMeasurement"/> and
     /// <see cref="PgServerLogTail.ResumeFileMissingMeasurement"/>), each only when it happened.
     /// </summary>
     internal static void MeasureRdsLogResume(CollectorContext context, int filesSkipped, bool resumeFileMissing)
@@ -659,11 +615,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Classified log events for Aurora and RDS Postgres, read from the RDS log API (#3601) — the managed
-    /// half of the log-event pipeline, dispatched where <c>pg_log_events</c>' <c>pg_read_file</c> route
-    /// cannot run. Same shape, same outcome vocabulary and same note pair as
-    /// <see cref="IngestRdsDeadlocksAsync"/>; the classifier it feeds is the one the self-hosted collector
-    /// feeds, so the two transports store identical rows for identical text.
+    /// Classified log events for Aurora and RDS Postgres, read from the RDS log API (#3601), where the <c>pg_read_file</c>
+    /// route cannot run. Same outcome vocabulary and note pair as <see cref="IngestRdsDeadlocksAsync"/>, and the same
+    /// classifier as the self-hosted collector, so both transports store identical rows for identical text.
     /// </summary>
     public async Task<CollectorRunResult> IngestRdsLogEventsAsync(
         ServerRuntime server, CancellationToken cancellationToken)
@@ -681,12 +635,9 @@ LIMIT 1";
            the target fresh each cycle rather than caching it at connect. */
         var (logTimezoneIsUtc, zoneCheck) = await TryReadLogTimezoneAsync(server, cancellationToken);
 
-        /* #4053 part c1: the same target-configuration read the self-hosted pg_read_file route makes through
-           ResolvePgReadBinaryFileGrantAsync, on the managed route's own throwaway connection for the same reason
-           TryReadLogTimezoneIsUtcAsync above needs one — this ingestor reaches the log through the AWS API, not
-           SQL, so it carries no target connection of its own to probe with. Cached the same hour by
-           PgLogFormatCapability itself, keyed the same way as the binary-file grant (ReadBinaryFileCacheKey), so
-           this is a cache hit on every cycle but the first and the one after a switch. */
+        /* #4053 part c1: the same target-configuration read the self-hosted route makes through
+           ResolvePgReadBinaryFileGrantAsync, on a throwaway connection since this ingestor carries none. PgLogFormatCapability
+           caches it for an hour, keyed as ReadBinaryFileCacheKey does. */
         /* #12075: the same read also answers the target's log_error_verbosity, which the stderr route reads its SQLSTATE
            fronts by. */
         var (pgLogUsesCsvlog, logErrorVerbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
@@ -709,19 +660,13 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4053 part c1: whether this target's <c>log_destination</c> includes <c>csvlog</c>, read the same way
-    /// <see cref="TryReadLogTimezoneIsUtcAsync"/> reads <c>log_timezone</c> — over a throwaway connection, since
-    /// the RDS ingestors carry none of their own.
+    /// #4053 part c1: whether this target's <c>log_destination</c> includes <c>csvlog</c>, read as
+    /// <see cref="TryReadLogTimezoneIsUtcAsync"/> reads <c>log_timezone</c>, over a throwaway connection.
     ///
-    /// <para>#4053 review round 1 (item 5): on a probe failure, this returns the LAST GOOD verdict this
-    /// runner saw for the server (<see cref="_lastPgLogUsesCsvlogVerdict"/>), not a hardcoded false. False
-    /// used to be the fallback unconditionally, which is right for a target this runner has never read
-    /// successfully — today's stderr route, unchanged — but wrong for one it already knows is on csvlog:
-    /// flipping that verdict on a transient connection blip would make the ingestor read the stderr file
-    /// from ITS OWN marker and re-store rows the csvlog route already committed under different text. The
-    /// throttled Warning-then-Debug logging (#4051 round-2 review, L-2) is unchanged: a target whose probe
-    /// fails every cycle still logs once loudly and then quietly, on its own <see cref="_pgLogUsesCsvlogReadWarnedUtc"/>
-    /// throttle.</para>
+    /// <para>On a probe failure this returns the last good verdict for the server (<see cref="_lastPgLogUsesCsvlogVerdict"/>),
+    /// not false: flipping a known-csvlog target on a transient blip would make the ingestor read the stderr file from its own
+    /// marker and re-store rows the csvlog route already committed. Logging is throttled Warning then Debug (#4051) on
+    /// <see cref="_pgLogUsesCsvlogReadWarnedUtc"/>.</para>
     /// </summary>
     /// <param name="readErrorVerbosity">#12075: also read the target's <c>log_error_verbosity</c> on this connection, from the
     /// cache entry the csvlog answer lives in, unless that answer is true (#12078). A read that fails, or is not asked for,
@@ -759,13 +704,8 @@ LIMIT 1";
                 + "route reads the {Fallback} file this cycle, its last known-good verdict.", server.Config.DisplayName,
                 _lastPgLogUsesCsvlogVerdict.TryGetValue(server.ServerId, out var lastGood) && lastGood ? "csv" : "stderr");
 
-            /* #4053 review round 1 (item 5): the last good verdict this runner saw for this server, not a
-               hardcoded false. A connection or probe failure flipping a known-csvlog target to false would
-               make the ingestor read the stderr file from ITS marker instead, re-storing rows the csvlog
-               route already committed under different text. A target this runner has never successfully
-               probed has no last-good verdict to fall back to, so false (today's stderr route, unchanged) is
-               still the answer for first contact — the one case this dictionary cannot help with, because
-               there is nothing yet to remember. */
+            /* #4053: the last good verdict for this server, so a connection or probe failure cannot flip a known-csvlog target
+               to the stderr route and re-store rows already committed. A target never probed successfully falls back to false. */
             if (_lastPgLogUsesCsvlogVerdict.TryGetValue(server.ServerId, out var fallback))
             {
                 return (fallback, PgLogErrorVerbosityWhenTheProbeFails(readErrorVerbosity, fallback, server));
@@ -792,12 +732,9 @@ LIMIT 1";
     internal void UseAzureCpuIngestorForTests(Targets.AzureMonitorCpuIngestor ingestor) => Volatile.Write(ref _azureCpu, ingestor);
 
     /// <summary>
-    /// Instance CPU for Aurora and RDS Postgres, read from the AWS Performance Insights API (#2719) — the
-    /// third "reach the target a different way" collector alongside <see cref="IngestRdsPlansAsync"/> and
-    /// <see cref="IngestRdsDeadlocksAsync"/>, and unlike either of those, the ONLY route: PostgreSQL exposes
-    /// no instance-level CPU signal at all, so there is no <c>pg_read_file</c>-style fallback for a
-    /// self-hosted target to fall back to (see <see cref="PgCpuUtilizationCollector"/>'s doc comment).
-    /// Reported as a normal <see cref="CollectorRunResult"/> for the same reason the other two are.
+    /// Instance CPU for Aurora and RDS Postgres, read from the AWS Performance Insights API (#2719). The only route:
+    /// PostgreSQL exposes no instance-level CPU signal, so a self-hosted target has no <c>pg_read_file</c>-style fallback (see
+    /// <see cref="PgCpuUtilizationCollector"/>). Reported as a normal <see cref="CollectorRunResult"/>.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgCpuAsync(
         ServerRuntime server, CancellationToken cancellationToken)
@@ -854,9 +791,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The control-plane events of an Aurora or RDS PostgreSQL target, read from RDS <c>DescribeEvents</c> (#12056). The only route:
-    /// a failover or a restart is not visible from a database connection. Dispatched for every PostgreSQL target, and the collector's
-    /// own gate (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// The control-plane events of an Aurora or RDS PostgreSQL target, read from RDS <c>DescribeEvents</c> (#12056). The only
+    /// route, since a failover or restart is not visible from a database connection. The collector's own gate
+    /// (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceEventsAsync(
         ServerRuntime server, CancellationToken cancellationToken)
@@ -885,8 +822,7 @@ LIMIT 1";
     internal void UseRdsMetricsIngestorForTests(RdsInstanceMetricsIngestor ingestor) => Volatile.Write(ref _rdsMetrics, ingestor);
 
     /// <summary>
-    /// The CloudWatch instance signals of an Aurora or RDS target (#12056): the newest datapoint of free local storage, serverless
-    /// capacity, replica lag and billed volume I/O. The only route, and the collector's own gate
+    /// The CloudWatch instance signals of an Aurora or RDS target (#12056). The only route, and the collector's own gate
     /// (<see cref="PgInstanceMetricsCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceMetricsAsync(
@@ -916,9 +852,8 @@ LIMIT 1";
     internal void UseRdsClusterIngestorForTests(RdsInstanceClusterIngestor ingestor) => Volatile.Write(ref _rdsCluster, ingestor);
 
     /// <summary>
-    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056): the members with their roles and parameter group
-    /// status, and the maintenance actions AWS has queued. The only route, and the collector's own gate
-    /// (<see cref="PgInstanceClusterCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056). The only route, and the collector's own
+    /// gate (<see cref="PgInstanceClusterCollector.AppliesTo"/>) keeps a stock server from reaching it.
     /// </summary>
     public async Task<CollectorRunResult> IngestPgInstanceClusterAsync(
         ServerRuntime server, CancellationToken cancellationToken)
@@ -962,19 +897,10 @@ LIMIT 1";
         "this target's host is not an RDS or Aurora endpoint, so the RDS event API was not queried - "
         + CollectorHealthClassifier.DidNotLookNoteWords;
 
-    /* ── #3017: the notes an AWS-API ingest cycle leaves in collection_log ──────────────────────────────
-       Six constants, in pairs, because the two members of each pair are the whole point: one says the
-       source was read and held nothing, the other says the source was never asked. Before this there was
-       one sentence per collector and it was the first of the two, stamped on both outcomes — a claim about
-       the contents of a log nobody opened.
-
-       Named constants rather than inline strings so RdsIngestNote can be pinned without a store or an AWS
-       client, and so the pair for each collector can be asserted DIFFERENT — the failure mode of a fix like
-       this is the two arms converging back onto one sentence during a later edit, which no compiler
-       notices.
-
-       No host is interpolated into any of them. collection_log is read by operators and shipped in support
-       bundles, and the fact worth recording is the KIND of target, not its name. */
+    /* #3017: the notes an AWS-API ingest cycle leaves in collection_log, in pairs: one says the source was read and held
+       nothing, the other says it was never asked. A single sentence for both claimed things about a log nobody opened.
+       Named constants so each pair can be asserted different. No host is interpolated: collection_log ships in support
+       bundles, and the fact worth recording is the kind of target. */
 
     /// <summary>The plan log was read and no auto_explain block in it was new.</summary>
     internal const string RdsPlanLogEmptyNote = "no new auto_explain plans in the RDS log window";
@@ -1017,21 +943,9 @@ LIMIT 1";
         + "no waits by statement were attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>
-    /// The <c>collection_log</c> note for one AWS-API ingest cycle (#3017) — the three-way rendering the
-    /// bare row count could not express.
-    ///
-    /// <para><b>Not reached is asked FIRST and answers on its own.</b> A cycle that never made an AWS call
-    /// knows nothing about the source, so <paramref name="nothingNewNote"/> — which is a claim about what
-    /// the source held — must not be reachable from it. That ordering is the fix; the rest is unchanged
-    /// behaviour.</para>
-    ///
-    /// <para><b>A productive cycle still leaves no note</b>, exactly as before: the rows themselves are the
-    /// statement, and a note on every successful cycle would fill the column an operator scans for the
-    /// unusual.</para>
-    ///
-    /// <para>Pure and <c>internal static</c> so the three-way decision can be pinned directly, with no
-    /// store, no <c>ServerRuntime</c> and no AWS client — the shape #2633's own pins already use for this
-    /// family.</para>
+    /// The <c>collection_log</c> note for one AWS-API ingest cycle (#3017). Not reached is asked FIRST: a cycle that never
+    /// made an AWS call knows nothing about the source, so <paramref name="nothingNewNote"/>, a claim about what the source
+    /// held, must not be reachable from it. A productive cycle leaves no note, since the rows are the statement.
     /// </summary>
     internal static string? RdsIngestNote(RdsIngestOutcome outcome, string notReachedNote, string nothingNewNote) =>
         !outcome.SourceReached ? notReachedNote
@@ -1039,42 +953,24 @@ LIMIT 1";
         : null;
 
     /// <summary>
-    /// The per-database phase line for a database that FAULTED (#2896) — the case the #2855 split was added
-    /// to attribute and the one case it could not print, because its only log site sat on the success path
-    /// past the flush.
+    /// The per-database phase line for a database that FAULTED (#2896), the case the #2855 split could not print because its
+    /// only log site sat on the success path.
     ///
-    /// <para><b>One method rather than two call sites</b> because both fault arms need it and the three
-    /// things that are easy to get wrong here are all decided once inside it: the null test, the read-once
-    /// rule, and the gate. A copy in each arm is how the budget arm and the generic arm would drift, and a
-    /// drifted decomposition is worse than an absent one — it still looks precise.</para>
+    /// <para>One method, because both fault arms need it and the null test, the read-once rule and the gate are decided once.
+    /// The gate is <c>PerDatabasePhasesMeasured</c>, set only from the connect's <c>finally</c>, so a true flag means the
+    /// stamps are this database's and the slice was started. A false flag means the fault landed before the connect, where
+    /// there is no split to print.</para>
     ///
-    /// <para><b>The gate is the flag, and that is sufficient here rather than merely conventional.</b>
-    /// <c>PerDatabasePhasesMeasured</c> is set only from the connect's <c>finally</c>, which is downstream of
-    /// both the per-iteration clear and the stopwatch, so a true flag implies the stamps are this database's
-    /// own AND that the slice was started. A false flag means the fault landed before the connect — the
-    /// watermark read, the adaptive shrink's store write, <c>BuildQuery</c> — where there is no split to
-    /// print and no parent to print it against, and nothing is the honest answer.</para>
+    /// <para>The stopwatch is read exactly once (#2472). It is still running in the handler, so a second read returns a
+    /// larger number and the printed terms would not sum to the printed total.</para>
     ///
-    /// <para><b>The stopwatch is read exactly once</b>, the #2472 rule this path already carries on its
-    /// success side. It is still running in the handler, so a second read a few statements later returns a
-    /// larger number: the gate and the line would then disagree about the parent, the residual would have
-    /// been computed against the smaller one, and the printed terms would not sum to the printed total. A
-    /// line that does not add up is the one outcome worse than no line.</para>
+    /// <para>The line keeps the success line's decomposition substring, since tooling outside this repo parses it
+    /// (#2811/#2851). Only the tail differs: borrowing the success tail would print <c>(0 rows, pg:0ms)</c> and make a failed
+    /// database read as a quiet one. The level is the caller's: Warning when a budget ends the collector, Debug when one
+    /// database is offline or mid-restore.</para>
     ///
-    /// <para><b>Same decomposition substring as the success line</b>, deliberately. These lines are parsed
-    /// by tooling outside this repo (#2811/#2851), so a fault split an existing parser already matches beats
-    /// a second shape it has to learn. Only the tail differs, and it has to: there are no rows and there was
-    /// no flush, so borrowing the success tail would print <c>(0 rows, pg:0ms)</c> and make a failed database
-    /// read as a quiet one.</para>
-    ///
-    /// <para><b>The level is the caller's</b>, not this method's. The budget arm is a Warning because a
-    /// collector that could not finish is not routine; the generic arm is Debug because one database being
-    /// offline or mid-restore is. A phase line louder than the error it decomposes would put a timing on the
-    /// default log with no reason beside it.</para>
-    ///
-    /// <para>Nothing here is persisted and nothing here is read back — a per-database split is N:1 against
-    /// <c>collection_log</c> and shaping that is the open decision in #2860. <c>internal</c> only so the pin
-    /// can call the shipped method instead of asserting on its source text.</para>
+    /// <para>Nothing is persisted: a per-database split is N:1 against <c>collection_log</c>, the open decision in #2860.
+    /// <c>internal</c> so a test can call the shipped method.</para>
     /// </summary>
     internal static void LogPerDatabaseFaultSplit(
         ILogger? logger,
@@ -1105,18 +1001,17 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The three collectors that open <see cref="PgServerLogTail.TailCteSql"/> (#4046 part 1c) — the set
-    /// eligible for the <see cref="PgReadBinaryFileCapability"/> check and the binary route, and the same
-    /// set <c>ReadsServerLogWithPgReadFile</c> in <c>DarlingWorker</c> names for the fault message, kept as
-    /// its own copy here rather than shared across the two classes' current visibility boundary.
+    /// The three collectors that open <see cref="PgServerLogTail.TailCteSql"/> (#4046 part 1c), eligible for the
+    /// <see cref="PgReadBinaryFileCapability"/> check and the binary route. <c>ReadsServerLogWithPgReadFile</c> in
+    /// <c>DarlingWorker</c> keeps its own copy of the set for the fault message.
     /// </summary>
     private static bool ReadsPgServerLogTail(string collectorName) =>
         collectorName is "pg_log_events" or "pg_deadlocks" or "pg_plan_capture";
 
     /// <summary>
-    /// #12106: sets <see cref="CollectorContext.PgControlCheckpointGranted"/> for <c>pg_write_stats</c> on a PostgreSQL target from
-    /// <see cref="PgControlCheckpointCapability"/> (its own hourly cache), and leaves every other collector with no round trip. Aurora
-    /// is never asked, since the collector sends no timeline column there.
+    /// #12106: sets <see cref="CollectorContext.PgControlCheckpointGranted"/> for <c>pg_write_stats</c> on a PostgreSQL target
+    /// from <see cref="PgControlCheckpointCapability"/> (its own hourly cache). Every other collector costs no round trip, and
+    /// Aurora is never asked since the collector sends no timeline column there.
     /// </summary>
     internal static async ValueTask ResolvePgControlCheckpointGrantAsync(
         CollectorContext context,
@@ -1133,10 +1028,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4046 part 1c: sets <see cref="CollectorContext.PgReadBinaryFileGranted"/> for a PostgreSQL log-tail
-    /// collector from <see cref="PgReadBinaryFileCapability"/> (its own hourly cache), and leaves every other
-    /// collector on the default text route with no round trip. Its own method so the gate is testable; the
-    /// server-scoped path that calls it needs a live target.
+    /// #4046 part 1c: sets <see cref="CollectorContext.PgReadBinaryFileGranted"/> for a PostgreSQL log-tail collector from
+    /// <see cref="PgReadBinaryFileCapability"/> (its own hourly cache). Every other collector stays on the text route with no
+    /// round trip. Its own method so the gate is testable without a live target.
     /// </summary>
     internal static async ValueTask ResolvePgReadBinaryFileGrantAsync(
         CollectorContext context,
@@ -1171,12 +1065,9 @@ LIMIT 1";
                     : null;
         }
 
-        /* #4053 parts a1b, b1 and b2: the collectors in RoutedCollectors read the csvlog tail once this is on (each
-           collector's own change is in its collector file). Checked on the same
-           connection, before BuildQuery decides which tail this collector opens with, the same shape as the
-           grant check just above. RoutedCollectors (#4053 review L1 round 2) is the single source for this
-           set, shared with the invalidation arms in DarlingWorker, so the probe and the drop can never
-           disagree about which collectors this cache answers for. */
+        /* #4053: the collectors in RoutedCollectors read the csvlog tail once this is on. Checked on the same connection,
+           before BuildQuery picks the tail. RoutedCollectors is shared with the invalidation arms in DarlingWorker, so the
+           probe and the drop agree on which collectors this cache answers for. */
         if (server.Target.Engine == CollectorTargetEngine.PostgreSql
             && PgLogFormatCapability.RoutedCollectors.Contains(collectorName))
         {
@@ -1192,11 +1083,9 @@ LIMIT 1";
     /// <summary>
     /// #12075: sets <see cref="CollectorContext.PgLogErrorVerbosity"/> for <c>pg_log_events</c>, the one collector whose
     /// stderr reader takes the setting. It rides the format probe's cache entry (<see cref="PgLogFormatCapability"/>), so it
-    /// runs after <see cref="ResolvePgReadBinaryFileGrantAsync"/> on the same connection and costs one more statement per
-    /// cache miss. A read that failed is asked again on the next cycle. So is a value that was forgotten
-    /// (<see cref="ForgetPgLogErrorVerbosityIfReread"/>), at most once in the cache's lifetime. A target that routes to csvlog
-    /// or jsonlog sends nothing and stays <see cref="PgLogErrorVerbosity.Unknown"/> (#12078), since only the stderr reader reads
-    /// it. Its own method, so the grant resolver sends only its own statements.
+    /// runs after <see cref="ResolvePgReadBinaryFileGrantAsync"/> on the same connection. A failed read, or a value forgotten
+    /// by <see cref="ForgetPgLogErrorVerbosityIfReread"/>, is asked again on the next cycle. A target that routes to csvlog or
+    /// jsonlog sends nothing and stays <see cref="PgLogErrorVerbosity.Unknown"/> (#12078).
     /// </summary>
     internal static async ValueTask ResolvePgLogErrorVerbosityAsync(
         CollectorContext context,
@@ -1215,11 +1104,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #12078: when a stderr read reported that its entries were in the other format than the verbosity it was given names
+    /// #12078: when a stderr read reported its entries were in the other format than the verbosity it was given names
     /// (<see cref="CollectorContext.PgLogErrorVerbosityReread"/> on the file route, <see cref="RdsIngestOutcome.ErrorVerbosityReread"/>
-    /// on the managed route), forgets the target's cached <c>log_error_verbosity</c>, so the next cycle asks the server again,
-    /// at most once in the cache's lifetime. Nothing else in the cache entry changes. Its own method, so both routes forget
-    /// the same way and a test can call it.
+    /// on the managed route), forgets the target's cached <c>log_error_verbosity</c> so the next cycle asks the server again,
+    /// at most once in the cache's lifetime. Nothing else in the entry changes.
     /// </summary>
     internal static void ForgetPgLogErrorVerbosityIfReread(bool reread, ServerRuntime server)
     {
@@ -1231,8 +1119,7 @@ LIMIT 1";
 
     /// <summary>
     /// #12078: the <c>log_error_verbosity</c> <see cref="TryReadPgLogUsesCsvlogAsync"/> returns when its connection fails: the
-    /// cached setting when the caller asked for it and the csvlog answer it returns is false, else
-    /// <see cref="PgLogErrorVerbosity.Unknown"/>. Reads the cache only.
+    /// cached setting when asked for and the csvlog answer is false, else <see cref="PgLogErrorVerbosity.Unknown"/>.
     /// </summary>
     internal static PgLogErrorVerbosity PgLogErrorVerbosityWhenTheProbeFails(bool readErrorVerbosity, bool usesCsvlog, ServerRuntime server)
         => readErrorVerbosity && !usesCsvlog
@@ -1240,14 +1127,12 @@ LIMIT 1";
             : PgLogErrorVerbosity.Unknown;
 
     /// <summary>
-    /// #6143: every extension in the connected database and the schema it was created in, then each Aurora built-in
-    /// function (<see cref="CollectorContext.AuroraFunctionNames"/>) found in pg_catalog. The one function the
-    /// pg_stat_statements extension ships (<see cref="CollectorContext.StatementsExtensionAuroraFunction"/>) is also
-    /// returned from the schema the extension was created in, but only when <c>pg_depend</c> shows it is a member of
-    /// that extension and its argument types are the ones the collector calls it with: anyone with CREATE on that schema
-    /// can make a function of the same name there. No other schema is read, and
-    /// <see cref="CollectorContext.ChoosePgFunctionSchemas"/> checks the same rule again. Run on the monitoring
-    /// connection, whose search_path is pinned to pg_catalog; every relation and operator is named by schema all the same.
+    /// #6143: every extension in the connected database and its schema, then each Aurora built-in function
+    /// (<see cref="CollectorContext.AuroraFunctionNames"/>) found in pg_catalog. The one function pg_stat_statements ships
+    /// (<see cref="CollectorContext.StatementsExtensionAuroraFunction"/>) is also returned from the extension's schema, but
+    /// only when <c>pg_depend</c> shows it belongs to that extension and its argument types match the collector's call, since
+    /// anyone with CREATE on a schema can make a function of the same name. <see cref="CollectorContext.ChoosePgFunctionSchemas"/>
+    /// checks the same rule again. The monitoring connection pins search_path to pg_catalog, and every object is schema-named anyway.
     /// </summary>
     internal const string PgExtensionSchemasSql = @"SELECT 'extension'::text, e.extname::text, n.nspname::text, e.extversion::text
 FROM pg_catalog.pg_extension AS e
@@ -1293,15 +1178,13 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     internal const int PgExtensionSchemasTimeoutSeconds = 5;
 
     /// <summary>
-    /// #6143: sets <see cref="CollectorContext.PgExtensionSchemas"/> (and, on Aurora,
-    /// <see cref="CollectorContext.PgFunctionSchemas"/>) from <paramref name="targetConnection"/>, for a PostgreSQL
-    /// collector that declares an extension it reads (<see cref="ICollectorSchemaInfo.RequiredPgExtensions"/>) or calls
-    /// Aurora built-ins (<see cref="ICollectorSchemaInfo.ReadsAuroraFunctions"/>), so its SQL names each object by the
-    /// schema it is in. Clears both first, so a per-database loop never carries one database's answer into the next.
-    /// Returns whether it read the catalog.
-    /// <para>Not best-effort: when the read itself fails or times out, this throws, and the run (on the per-database
-    /// path, that database) fails with a message that says so. Guessing a schema instead could send the collector's SQL
-    /// to a same-named object in the guessed schema.</para>
+    /// #6143: sets <see cref="CollectorContext.PgExtensionSchemas"/> (and, on Aurora, <see cref="CollectorContext.PgFunctionSchemas"/>)
+    /// from <paramref name="targetConnection"/>, for a collector that declares an extension it reads
+    /// (<see cref="ICollectorSchemaInfo.RequiredPgExtensions"/>) or calls Aurora built-ins
+    /// (<see cref="ICollectorSchemaInfo.ReadsAuroraFunctions"/>), so its SQL names each object by its schema. Clears both
+    /// first so a per-database loop never carries one database's answer into the next. Returns whether it read the catalog.
+    /// <para>Not best-effort: a failed or timed-out read throws, because guessing a schema could send the SQL to a
+    /// same-named object elsewhere.</para>
     /// </summary>
     internal static async ValueTask<bool> ResolvePgExtensionSchemasAsync(
         CollectorContext context,
@@ -1380,13 +1263,10 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
             context.PgFunctionSchemas = CollectorContext.ChoosePgFunctionSchemas(functions, statementsSchema);
         }
 
-        /* #6888: the read above succeeded and a declared extension the query reads is not created in this database, so
-           the answer is already known and the query is not sent. Sending it would fail with 42883 / 42P01, which the host
-           classifies as a missing extension, and PostgreSQL writes that failure into the MONITORED server's own log, where
-           a DBA reads it as an error from the monitor. Raised as the same 42P01 the query would have raised, so the
-           worker's classification (PostgresFaultOutcome) records the same EXTENSION_MISSING outcome with the same advice,
-           on the server-scoped path and, stamped with the database, on the per-database path. A failed read threw above
-           and still fails the run. A collector that runs without the extension on this target (ReadsPgExtension false)
+        /* #6888: the read succeeded and a declared extension the query reads is not created in this database, so the query is
+           not sent: it would fail with 42883 / 42P01, and PostgreSQL logs that into the MONITORED server's own log, where a DBA
+           reads it as an error from the monitor. Raised as the same 42P01 so the worker's classification (PostgresFaultOutcome)
+           records the same EXTENSION_MISSING outcome. A collector that runs without the extension (ReadsPgExtension false)
            keeps running. */
         foreach (var dependency in definition.RequiredPgExtensions)
         {
@@ -1404,9 +1284,9 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     private const string ExtensionNotCreatedTail = " is not created in this database";
 
     /// <summary>
-    /// #12103: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for a database that does not have a declared extension
-    /// created, as opposed to a failure of a statement that was sent. A per-database collector for an extension created in one database (pg_cron) raises it for every
-    /// other database.
+    /// #12103: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for a database
+    /// without a declared extension, as opposed to a failure of a statement that was sent. A per-database collector for an
+    /// extension created in one database (pg_cron) raises it for every other database.
     /// </summary>
     internal static bool IsExtensionNotCreatedHere(Exception? ex) =>
         ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable } pg
@@ -1414,31 +1294,23 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
         && pg.MessageText.EndsWith(ExtensionNotCreatedTail, StringComparison.Ordinal);
 
     /// <summary>
-    /// #12103: the failure a per-database sweep keeps to classify when every database failed. The "extension is not created here" answer of the databases that do not
-    /// have pg_cron must not outrank the failure of the one that has it: with the keep-the-first rule, a refused read in the cron database (42501, which records PERMISSIONS
-    /// and names the grants) was recorded as EXTENSION_MISSING whenever any other database was enumerated before it.
+    /// #12103: the failure a per-database sweep keeps to classify when every database failed. The "extension is not created
+    /// here" answer of the databases without pg_cron must not outrank the failure of the one that has it: a refused read in the
+    /// cron database (42501, PERMISSIONS) would otherwise be recorded as EXTENSION_MISSING.
     /// </summary>
     internal static Exception PreferSentStatementFailure(Exception kept, Exception candidate) =>
         IsExtensionNotCreatedHere(kept) && !IsExtensionNotCreatedHere(candidate) ? candidate : kept;
 
     /// <summary>
     /// #4251: sets <see cref="CollectorContext.PgFileSettingsReadable"/> for <c>pg_server_config</c> from
-    /// <see cref="PgFileSettingsCapability"/> (its own hourly cache), and leaves every other collector
-    /// untouched — pg_file_settings only matters to this one read. Its own method, the
-    /// <see cref="ResolvePgReadBinaryFileGrantAsync"/> shape, so the gate is testable without a live target.
-    /// Logs ONCE per target at Information when the view turns out to be unreadable
-    /// (<see cref="PgFileSettingsCapability.ShouldLogUnreadable"/>) rather than on every cycle the fallback
-    /// query runs — the collector itself keeps collecting <c>pg_settings</c> either way, so this is
-    /// informational, never a fault.
+    /// <see cref="PgFileSettingsCapability"/> (its own hourly cache). Every other collector is untouched. Its own method, the
+    /// <see cref="ResolvePgReadBinaryFileGrantAsync"/> shape, so the gate is testable without a live target. Logs once per
+    /// target at Information when the view is unreadable (<see cref="PgFileSettingsCapability.ShouldLogUnreadable"/>). The
+    /// collector keeps collecting <c>pg_settings</c> either way, so this is informational.
     ///
-    /// <para><b>#4251 round-1 review, H1(a).</b> Both <see cref="CollectorContext.PgFileSettingsReadable"/>
-    /// and the log line are gated on the SAME probe's Windows fact, not merely on the grant. By PostgreSQL's
-    /// process model the stale <c>pending_restart</c> this capability exists to fix only happens on Windows:
-    /// on Unix the postmaster itself applies the reload and every backend it forks inherits the flag, so
-    /// <c>pg_settings</c> alone is already correct there, granting these two objects fixes nothing, and the
-    /// collector keeps today's plain query and stays silent — asking an operator to widen the role for no
-    /// gain would be the wrong trade on every non-Windows target, which is most of them (Linux, RDS, Aurora,
-    /// Azure, Cloud SQL).</para>
+    /// <para>The flag and the log line are gated on the probe's Windows fact, not just the grant. The stale
+    /// <c>pending_restart</c> this capability fixes only happens on Windows. On Unix the postmaster applies the reload and every
+    /// forked backend inherits it, so <c>pg_settings</c> alone is correct and asking an operator to widen the role gains nothing.</para>
     /// </summary>
     internal static async ValueTask ResolvePgFileSettingsReadableAsync(
         CollectorContext context,
@@ -1480,31 +1352,26 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     }
 
     /// <summary>
-    /// The one place <see cref="PgReadBinaryFileCapability"/>'s cache key comes from (#4051 round-2 review). The
-    /// helper that fills the cache, the one that reads it for the advisory note, and the one that drops a stale
-    /// verdict all take the <see cref="ServerRuntime"/> and key through here. None of them can drift to a
-    /// different key and leave an invalidation that never hits.
+    /// The one place <see cref="PgReadBinaryFileCapability"/>'s cache key comes from (#4051). The helper that fills the cache,
+    /// the one that reads it for the advisory note, and the one that drops a stale verdict all key through here, so none can
+    /// drift to a different key and leave an invalidation that never hits.
     /// </summary>
     internal static string ReadBinaryFileCacheKey(ServerRuntime server) => server.StorageName;
 
     /// <summary>
-    /// #4046 part 1c (#4051 review L1): drops <paramref name="targetKey"/>'s cached
-    /// <see cref="PgReadBinaryFileCapability"/> verdict when a log-tail collector's fault says it is stale, so the
-    /// next cycle re-checks instead of waiting out the hour.
+    /// #4046 part 1c (#4051): drops <paramref name="targetKey"/>'s cached <see cref="PgReadBinaryFileCapability"/> verdict
+    /// when a log-tail collector's fault says it is stale, so the next cycle re-checks instead of waiting out the hour.
     /// <list type="bullet">
     /// <item>A 22021 is the text route meeting a planted byte, and its message tells the operator to grant
     /// pg_read_binary_file. A grant made in answer should take effect on the next cycle.</item>
     /// <item>A 42501 while the verdict says granted means the grant was revoked, or the login changed, since the
     /// check. Every binary-route read would fail until the hour ran out.</item>
     /// </list>
-    /// The cached <see cref="PgCurrentLogFileCapability"/> verdict goes only on a 42501 that names pg_current_logfile
-    /// (#12102 review), so a login with pg_monitor and no pg_read_file is not re-probed every run.
-    /// A 42501 on the text route leaves the verdict alone, so a target that never granted pg_read_file is not
-    /// re-probed every cycle. A 22021 on a database whose encoding the binary route does not serve leaves it
-    /// alone too, since no grant changes that answer. A proven write to the STORE leaves it alone (#4051 round-2
-    /// review), because that fault says nothing about the target's log. The checks run cheapest first and
-    /// allocate nothing for a fault that is not a <see cref="PostgresException"/>, because the general handler
-    /// that calls this is also the OutOfMemoryException landing pad.
+    /// The cached <see cref="PgCurrentLogFileCapability"/> verdict goes only on a 42501 that names pg_current_logfile (#12102).
+    /// The verdict stays on a 42501 on the text route (a target that never granted pg_read_file is not re-probed every cycle),
+    /// on a 22021 for a database encoding the binary route does not serve (no grant changes that), and on a proven write to
+    /// the STORE (#4051). The checks run cheapest first and allocate nothing for a fault that is not a
+    /// <see cref="PostgresException"/>, because the caller is also the OutOfMemoryException landing pad.
     /// </summary>
     internal static void ForgetStaleReadBinaryFileVerdict(string collectorName, Exception ex, ServerRuntime server)
     {
@@ -1544,12 +1411,10 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     }
 
     /// <summary>
-    /// #4251 round-1 review, M1: drops a stale "readable" pg_file_settings verdict when pg_server_config's
-    /// file-settings query is refused (42501: the grant was revoked, or the login changed, since the check),
-    /// so the next cycle re-probes and falls back to the pg_settings-only query instead of failing until the
-    /// hour runs out — without this, every pg_server_config cycle lost the WHOLE pg_settings snapshot for up
-    /// to <see cref="PgFileSettingsCapability.CacheTtl"/>, the one outcome <see cref="PgServerConfigCollector"/>
-    /// must never have.
+    /// #4251: drops a stale "readable" pg_file_settings verdict when pg_server_config's file-settings query is refused (42501:
+    /// the grant was revoked, or the login changed, since the check), so the next cycle falls back to the pg_settings-only
+    /// query. Otherwise every cycle would lose the whole pg_settings snapshot for up to
+    /// <see cref="PgFileSettingsCapability.CacheTtl"/>, which <see cref="PgServerConfigCollector"/> must never do.
     /// </summary>
     internal static void ForgetStaleFileSettingsVerdict(string collectorName, Exception ex, ServerRuntime server)
     {
