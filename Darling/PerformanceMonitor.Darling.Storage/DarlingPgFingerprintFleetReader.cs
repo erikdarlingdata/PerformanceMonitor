@@ -19,16 +19,17 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The PostgreSQL arm of <c>get_query_fleet_summary</c> (#12050): where one statement fingerprint runs across databases and servers, from
-/// <see cref="PgStatementFingerprintHourly"/> plus the raw rows of the recent hours it has not built. A server whose older hours are not built yet is
-/// read for its built hours and its raw tail only, and counted in <see cref="PgFingerprintFleetResult.UnbuiltServers"/> (#12050).
+/// The PostgreSQL arm of <c>get_query_fleet_summary</c> (#12050): where one statement fingerprint runs across databases and servers,
+/// from <see cref="PgStatementFingerprintHourly"/> plus the raw rows of the recent hours it has not built. A server whose older
+/// hours are not built is read for its built hours and raw tail only, and counted in
+/// <see cref="PgFingerprintFleetResult.UnbuiltServers"/>.
 ///
-/// <para>The fingerprint is a lowercase UUID string (the first 16 bytes of a sha256) (<see cref="PgStatementFingerprint"/>). A SQL Server <c>query_hash</c> is <c>0x</c> and 16
-/// hex digits, so <see cref="IsFingerprint"/> cannot take one for the other.</para>
+/// <para>The fingerprint is a lowercase UUID string (the first 16 bytes of a sha256, <see cref="PgStatementFingerprint"/>). A SQL
+/// Server <c>query_hash</c> is <c>0x</c> and 16 hex digits, so <see cref="IsFingerprint"/> cannot take one for the other.</para>
 ///
-/// <para>The window starts at the hour that holds <c>start</c>: the rollup keeps whole hours, so the first partial hour is read whole. Statements with
-/// no fingerprint (withheld by the sensitive filter, or whose text the hourly fetch has not stored yet) are never rows. They are totalled apart and returned
-/// as <see cref="PgFingerprintFleetResult.WithheldCalls"/> and <see cref="PgFingerprintFleetResult.WithheldTotalExecTimeMs"/>.</para>
+/// <para>The window starts at the hour that holds <c>start</c>: the rollup keeps whole hours. Statements with no fingerprint
+/// (withheld by the sensitive filter, or text not yet fetched) are never rows and are totalled apart as
+/// <see cref="PgFingerprintFleetResult.WithheldCalls"/> and <see cref="PgFingerprintFleetResult.WithheldTotalExecTimeMs"/>.</para>
 /// </summary>
 public static class DarlingPgFingerprintFleetReader
 {
@@ -49,9 +50,9 @@ public static class DarlingPgFingerprintFleetReader
         string ServerName, string? DisplayName, long? DatabaseId, string? DatabaseName, long Calls, long TotalExecTimeMs, DateTime FirstHour, DateTime LastHour);
 
     /// <summary>
-    /// The rows (heaviest first), the window's activity with no fingerprint, the oldest hour the rollup starts at (NULL when it has built nothing),
-    /// and how many servers the rollup does not cover for the window yet (#12050): the hours of theirs that are not built and are older than the raw tail
-    /// are left out of the rows, so the count is what the answer left out.
+    /// The rows (heaviest first), the window's activity with no fingerprint, the oldest hour the rollup starts at (NULL when it has
+    /// built nothing), and how many servers the rollup does not cover for the window yet (#12050): their unbuilt hours older than the
+    /// raw tail are left out of the rows, so the count is what the answer left out.
     /// </summary>
     public sealed record PgFingerprintFleetResult(
         IReadOnlyList<PgFingerprintFleetRow> Rows, long WithheldCalls, long WithheldTotalExecTimeMs, DateTime? RollupFirstHour, int UnbuiltServers = 0);
@@ -127,10 +128,11 @@ public static class DarlingPgFingerprintFleetReader
     }
 
     /// <summary>
-    /// One database of one server that runs a statement much slower than the other databases of the fleet do (#12050): the entry
-    /// <see cref="PgFingerprintSignal"/> flags on <c>get_query_fleet_summary</c>'s PostgreSQL arm. <c>ServerFirstHour</c> (#12213) is the earliest hour the read
-    /// holds a row of the server's compared statements in, the same value on every database returned: the read leaves out the server's unbuilt rollup hours
-    /// and a server that began collecting mid-window has no rows before then, so the calls and means cover that hour to the window's end, not the whole window.
+    /// One database of one server that runs a statement much slower than the other databases of the fleet do (#12050), the entry
+    /// <see cref="PgFingerprintSignal"/> flags on <c>get_query_fleet_summary</c>'s PostgreSQL arm. <c>ServerFirstHour</c> (#12213) is
+    /// the earliest hour the read holds a row of the server's compared statements in, the same on every database returned: unbuilt
+    /// rollup hours are left out and a server that began collecting mid-window has no earlier rows, so the calls and means cover that
+    /// hour to the window's end.
     /// </summary>
     public sealed record PgSlowerDatabase(
         string Fingerprint, long? DatabaseId, string? DatabaseName, long Calls, double MeanExecTimeMs, double MedianMeanExecTimeMs,
@@ -140,13 +142,13 @@ public static class DarlingPgFingerprintFleetReader
     public const int MaxSlowerDatabaseFingerprints = 100;
 
     /// <summary>
-    /// The databases of one server that the fleet read flags as slower than the median for a statement, worst ratio first (#12050). For each of the
-    /// server's heaviest fingerprints (<see cref="MaxSlowerDatabaseFingerprints"/>, with a database of the server at
-    /// <see cref="PgFingerprintSignal.MinCalls"/> calls or more, transaction control and session housekeeping left out) it takes the same entries
-    /// <see cref="ReadAsync"/> returns, across every server, and applies <see cref="PgFingerprintSignal.Evaluate"/> to them, so the answer and the
-    /// tool's <c>slower_than_median_x</c> agree. The candidates and every entry come from ONE statement
-    /// (<see cref="PgStatementFingerprintHourly.SlowerDatabaseFleetRowsSql"/>), so a pass over many servers costs one read each, not up to 101.
-    /// A server with no built rollup hour is read from its raw tail only, as the fleet tool reads it.
+    /// The databases of one server that the fleet read flags as slower than the median for a statement, worst ratio first (#12050).
+    /// For each of the server's heaviest fingerprints (<see cref="MaxSlowerDatabaseFingerprints"/>, with a database at
+    /// <see cref="PgFingerprintSignal.MinCalls"/> calls or more, transaction control and session housekeeping left out) it takes the
+    /// entries <see cref="ReadAsync"/> returns across every server and applies <see cref="PgFingerprintSignal.Evaluate"/>, so the
+    /// answer matches the tool's <c>slower_than_median_x</c>. One statement
+    /// (<see cref="PgStatementFingerprintHourly.SlowerDatabaseFleetRowsSql"/>) supplies the candidates and every entry, so a pass costs
+    /// one read per server, not up to 101. A server with no built rollup hour is read from its raw tail only.
     /// </summary>
     public static async Task<IReadOnlyList<PgSlowerDatabase>> ReadSlowerDatabasesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
