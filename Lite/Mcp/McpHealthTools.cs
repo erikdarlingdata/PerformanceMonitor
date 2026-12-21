@@ -297,7 +297,7 @@ public sealed class McpHealthTools
                 budget_truncated = cut,
                 budget_note = cut
                     ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest days first", "days",
-                        $"The oldest {rows.Count - kept:#,0} days are not listed. Call again with as_of {beforeOldest:yyyy-MM-dd} and days_back {Math.Max(1, (beforeOldest - fromDate).Days + 1)} to read them.")
+                        $"The oldest {CountText.Plural(rows.Count - kept, "day")} {(rows.Count - kept == 1 ? "is" : "are")} not listed. Call again with as_of {beforeOldest:yyyy-MM-dd} and days_back {Math.Max(1, (beforeOldest - fromDate).Days + 1)} to read them.")
                     : null,
             }, McpHelpers.JsonOptions);
             }

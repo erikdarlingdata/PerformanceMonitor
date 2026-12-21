@@ -104,7 +104,7 @@ internal static class DarlingReadWindow
 
         if (startUtc < nowUtc.AddDays(-retentionDays))
         {
-            return McpHelpers.Refusal("window_start", $"window_start is before the {retentionDays} days of history the store keeps for this read. Use a later start.");
+            return McpHelpers.Refusal("window_start", $"window_start is before the {CountText.Plural(retentionDays, "day")} of history the store keeps for this read. Use a later start.");
         }
 
         Noted(null, (endUtc - startUtc).TotalHours, endUtc);

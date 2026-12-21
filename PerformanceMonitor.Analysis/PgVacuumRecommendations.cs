@@ -82,6 +82,10 @@ public static class PgVacuumRecommendations
     public const string NoLogRunsReason =
         "No automatic vacuum log run is stored for the tables read in this window: the server log is not being read, log_autovacuum_min_duration is off or higher than every run, or none of them was vacuumed";
 
+    /// <summary>#12504: the basis sentence when the store did not answer the log read for the tables read. That is not "no run is stored", so it names the failure and that a later read can try again.</summary>
+    public const string LogReadFailedReason =
+        "The automatic vacuum log runs of the tables read in this window could not be read, so the advice has no log runs behind it. A later read can try again";
+
     /// <summary>#12485: the basis sentence when no table meets the bar for table advice (<see cref="MinBehindSamples"/> samples over the trigger, <see cref="MinLiveTuples"/> live rows). The log is read for those tables only, so an empty list says nothing about the log.</summary>
     public static readonly string NoBehindTablesNote = string.Create(CultureInfo.InvariantCulture,
         $"No table was over its dead-tuple trigger in {MinBehindSamples} or more samples with {MinLiveTuples:N0} or more live rows at the newest sample, the bar for table advice, so no vacuum log runs were read for the trigger advice");
@@ -176,7 +180,7 @@ public static class PgVacuumRecommendations
     public static Result Build(
         IEnumerable<TableBasis> tables, IEnumerable<WraparoundBasis> wraparound, ServerBasis? server,
         IEnumerable<IndexPhaseBasis>? indexPhase, bool managedEngine, Func<string?, string?, string> qualify,
-        IEnumerable<DatabaseAgeBasis>? databaseAges = null)
+        IEnumerable<DatabaseAgeBasis>? databaseAges = null, bool logReadFailed = false)
     {
         ArgumentNullException.ThrowIfNull(tables);
         ArgumentNullException.ThrowIfNull(wraparound);
@@ -237,7 +241,7 @@ public static class PgVacuumRecommendations
             : ". Autovacuum worker progress samples are not stored for this window, so no index phase flag is given");
         basis += ". " + ConfigNote + ".";
         if (logRuns == 0)
-            basis += " " + (behindTables == 0 ? NoBehindTablesNote : NoLogRunsReason) + ".";
+            basis += " " + (behindTables == 0 ? NoBehindTablesNote : logReadFailed ? LogReadFailedReason : NoLogRunsReason) + ".";
         return new Result(items, basis, progressCollected, LargeTableCaveat, FreezeListNote(databaseAges, wraparoundList));
     }
 

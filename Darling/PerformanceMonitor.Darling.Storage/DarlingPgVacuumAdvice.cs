@@ -79,10 +79,11 @@ WHERE server_id = $1";
         var tablesTruncated = behind.Count > TableCap;
         var named = behind.Take(TableCap).ToList();
 
-        /* #12362 part B: the table's own automatic vacuum runs from the server log. A log that is not read, or has no run for these tables, leaves
-           the advice on the statistics views, and the basis says so. Vacuum runs only, one more than the cap: analyze runs would use up the cap, and
+        /* #12362 part B: the table's own automatic vacuum runs from the server log. A read that fails (#12504) or finds no run for these tables leaves
+           the advice on the statistics views, and the basis says which. Vacuum runs only, one more than the cap: analyze runs would use up the cap, and
            the extra run is what tells "at least the cap" from an exact count. */
         var runsByTable = new Dictionary<(string? Database, string Relation), List<PgVacuumRecommendations.LogRun>>();
+        var logReadFailed = false;
         try
         {
             var runs = await DarlingPgLogEventReader.GetAutovacuumVacuumRunsAsync(
@@ -104,6 +105,7 @@ WHERE server_id = $1";
         {
             debug?.Invoke("the autovacuum log runs could not be read for the recommendations", ex);
             runsByTable.Clear();
+            logReadFailed = true;
         }
 
         var tables = named
@@ -238,7 +240,7 @@ WHERE server_id = $1";
 
         var result = PgVacuumRecommendations.Build(
             tables, wraparound, server, indexPhase, managed, (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table),
-            databaseAges);
+            databaseAges, logReadFailed);
         return new Section(result, tablesTruncated);
     }
 }

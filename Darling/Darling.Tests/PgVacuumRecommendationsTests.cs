@@ -34,10 +34,10 @@ public sealed class PgVacuumRecommendationsTests
     private static PgVacuumRecommendations.Result Build(
         PgVacuumRecommendations.TableBasis[]? tables = null, PgVacuumRecommendations.WraparoundBasis[]? wraparound = null,
         PgVacuumRecommendations.ServerBasis? server = null, PgVacuumRecommendations.IndexPhaseBasis[]? indexPhase = null, bool managed = false,
-        PgVacuumRecommendations.DatabaseAgeBasis[]? databaseAges = null) =>
+        PgVacuumRecommendations.DatabaseAgeBasis[]? databaseAges = null, bool logReadFailed = false) =>
         PgVacuumRecommendations.Build(
             tables ?? [], wraparound ?? [], server, indexPhase, managed,
-            (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table), databaseAges);
+            (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table), databaseAges, logReadFailed);
 
     [Fact]
     public void ATableBehindInThreeSamples_GetsASizedAlterTable_AndOneBehindInTwoGetsNone()
@@ -146,6 +146,24 @@ public sealed class PgVacuumRecommendationsTests
             Assert.StartsWith("statistics views only", without, StringComparison.Ordinal);
             Assert.Contains("log_autovacuum_min_duration is off or higher than every run", without, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>#12504: a log read the store did not answer leaves the tables without runs, and the basis says the read failed. A read that answered with no runs keeps the no-runs reason.</summary>
+    [Fact]
+    public void AFailedLogRead_GivesTheReadFailedSentence_AndAnEmptyAnsweredReadKeepsTheNoRunsOne()
+    {
+        var failed = Build([Table()], logReadFailed: true).Basis;
+        Assert.Contains(PgVacuumRecommendations.LogReadFailedReason, failed, StringComparison.Ordinal);
+        Assert.DoesNotContain(PgVacuumRecommendations.NoLogRunsReason, failed, StringComparison.Ordinal);
+
+        var answeredEmpty = Build([Table()]).Basis;
+        Assert.Contains(PgVacuumRecommendations.NoLogRunsReason, answeredEmpty, StringComparison.Ordinal);
+        Assert.DoesNotContain(PgVacuumRecommendations.LogReadFailedReason, answeredEmpty, StringComparison.Ordinal);
+
+        /* No table meets the bar, so no log read was asked for: the bar sentence stands and the failure is not named. */
+        var noTable = Build(logReadFailed: true).Basis;
+        Assert.Contains(PgVacuumRecommendations.NoBehindTablesNote, noTable, StringComparison.Ordinal);
+        Assert.DoesNotContain(PgVacuumRecommendations.LogReadFailedReason, noTable, StringComparison.Ordinal);
     }
 
     /// <summary>#12485: the log is asked about the tables that meet the bar for advice only. With none, the basis names the bar and does not blame the log or its logging threshold. A table over its trigger in 2 samples, or with 9,999 live rows, is under the bar.</summary>
