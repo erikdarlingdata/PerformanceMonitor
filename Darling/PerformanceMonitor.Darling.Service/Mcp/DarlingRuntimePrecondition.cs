@@ -19,54 +19,33 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store half of the #2546 runtime-precondition answer: reads what collection already recorded about a
-/// collector's most recent run — or about the target's Query Store configuration — and, when it names a
-/// precondition somebody can satisfy, returns the <c>precondition</c> envelope both SKUs emit. The DECISION
-/// and the WORDS come from <see cref="CollectorRuntimePrecondition"/>; nothing about what counts as a
-/// precondition, and nothing about how it is described, lives in this file or in its Lite twin
-/// (<c>McpRuntimePrecondition</c>).
-///
-/// <para><b>Why the store and not a probe.</b> The MCP surface never touches a monitored server — every read
-/// is served from collected rows — so "is the session running right now" has to be answered from what the
-/// last collection cycle found. That is not a compromise: the runners already classify these outcomes
-/// (SESSION_MISSING for an absent capture session, the non-fatal bucket for a denied grant, a missing source
-/// object or a disabled feature) and already write the actionable sentence into
-/// <c>collection_log.error_message</c>. The store has held the answer all along; no read reported it.</para>
-///
-/// <para><b>Called after the capability answer, and only on the miss path.</b> A permanent engine gap wins:
-/// a precondition message on an engine that can never have the surface would re-introduce the defect #2511
-/// closed. And like its capability sibling, this is asked AFTER the read came back empty, never before, so a
-/// server whose recorded state disagrees with its collected rows still gets its DATA.</para>
-///
-/// <para><b>A registry or log read that FAILS answers null</b>, deliberately and for the same reason the
-/// capability probe does: this runs on a path that has already found no data, and turning a diagnostic into
-/// a read error would replace one honest miss with a worse one.</para>
+/// The store half of the #2546 runtime-precondition answer: reads what collection recorded about a collector's most recent run, or about the target's
+/// Query Store configuration, and returns the <c>precondition</c> envelope both SKUs emit when it names a precondition somebody can satisfy.
+/// The decision and the words come from <see cref="CollectorRuntimePrecondition"/>, not this file or its Lite twin (<c>McpRuntimePrecondition</c>).
+/// <para>The MCP surface never touches a monitored server, so "is the session running" is answered from the last collection cycle. The runners already
+/// classify these outcomes (SESSION_MISSING, the non-fatal bucket for a denied grant, a missing source object or a disabled feature) and write the
+/// actionable sentence into <c>collection_log.error_message</c>.</para>
+/// <para>Called after the capability answer, and only on the miss path. A permanent engine gap wins, since a precondition message on an engine that can never
+/// have the surface would reintroduce the defect #2511 closed. It is asked after the read came back empty, so a server whose recorded state disagrees with its
+/// rows still gets its data.</para>
+/// <para>A registry or log read that fails answers null: this path has already found no data, and a read error would replace one honest miss with a worse one.</para>
 /// </summary>
 internal static class DarlingRuntimePrecondition
 {
     /// <summary>
-    /// When one collector last ran for one server, beside when that server last and first collected anything
-    /// at all. All three in one round trip, because the inference needs them together and they must describe
-    /// the same instant: a collector that has gone dark while the server keeps collecting is gated off, while a
-    /// collector with no recent rows on a server that has collected nothing is just a collection outage. The
-    /// first collection feeds the first-run grace. It is read as the oldest row in time order,
-    /// <c>ORDER BY collection_time ASC LIMIT 1</c>, not as a <c>MIN</c>: <c>collection_time</c> is the
-    /// hypertable's time dimension, so the ordered read can stop in the oldest chunk, which is likely compressed
-    /// and out of reach of <c>idx_collection_log_time</c>. A read that fails or times out makes no claim:
-    /// <see cref="GatedOffStatusAsync"/> answers null, and the tool keeps its own miss.
-    ///
-    /// <para>The collector half reads the latest run's <c>collection_time</c> rather than probing for
-    /// PRESENCE, because presence is the wrong question — see
-    /// <see cref="CollectorRuntimePrecondition.GatedOffMessage"/> for why a <c>collection_log</c> row is not
-    /// proof of a run. It orders by <c>collection_time DESC</c>, the hypertable's time dimension, so the newest chunk
-    /// answers first and a collector that ran recently is found there at once. Ordering by <c>log_id</c> instead would read
-    /// the server's whole retained history on every call, because <c>collection_log</c> has no primary key and no index on
-    /// <c>log_id</c>. Only the timestamp is returned, so two runs that share one give the same answer whichever comes first;
-    /// that is why this read does not need the <c>log_id</c> tiebreak that <see cref="LatestCollectorOutcomeSql"/> keeps, where the row's status
-    /// is the answer. The server half uses <c>idx_collection_log_time (server_id, collection_time)</c>. The collector half
-    /// filters with <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>. A collector that
-    /// has never run has no row to find, so for it the read still goes through the server's whole retained history.
-    /// $1 server_id, $2 collector.</para>
+    /// When one collector last ran for one server, beside when that server last and first collected anything. All three come in one round trip because
+    /// they must describe the same instant: a collector gone dark while the server keeps collecting is gated off, while a collector with no recent rows on a
+    /// server that collected nothing is a collection outage. The first collection feeds the first-run grace. It is the oldest row in time order,
+    /// <c>ORDER BY collection_time ASC LIMIT 1</c>, not a <c>MIN</c>: <c>collection_time</c> is the hypertable's time dimension, so the ordered read can stop in the
+    /// oldest chunk, which is likely compressed and out of reach of <c>idx_collection_log_time</c>. A read that fails or times out makes no claim:
+    /// <see cref="GatedOffStatusAsync"/> answers null and the tool keeps its own miss.
+    /// <para>The collector half reads the latest run's <c>collection_time</c>, not presence, because a <c>collection_log</c> row is not proof of a run (see
+    /// <see cref="CollectorRuntimePrecondition.GatedOffMessage"/>). It orders by <c>collection_time DESC</c> so the newest chunk answers first. Ordering by
+    /// <c>log_id</c> would read the server's whole retained history, because <c>collection_log</c> has no primary key or index on <c>log_id</c>. Only the timestamp is
+    /// returned, so ties give the same answer and the <c>log_id</c> tiebreak of <see cref="LatestCollectorOutcomeSql"/> (where the row's status is the answer) is not needed.
+    /// The server half uses <c>idx_collection_log_time (server_id, collection_time)</c>. The collector half filters with
+    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>. A collector that never ran has no row to find, so for it the read
+    /// still goes through the server's whole retained history. $1 server_id, $2 collector.</para>
     /// </summary>
     public const string CollectorLastRunSql = $@"
 SELECT (
@@ -93,37 +72,24 @@ SELECT (
        ) AS server_first_collected";
 
     /// <summary>
-    /// The most recent run of one collector for one server. Ordered by <c>collection_time DESC</c> first (#4974):
-    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> serves that first key,
-    /// so ChunkAppend walks the chunks newest-first and stops at the first row the walk returns, where a
-    /// <c>log_id</c>-first order (no index on <c>log_id</c>) read every retained row of the pair. The trade: after
-    /// the wall clock steps back, this read can return a run from before the step, for as long as the step lasts.
-    ///
-    /// <para><c>, log_id DESC</c> only makes the order deterministic; two runs of one server and collector do not
-    /// share a microsecond in practice. No index carries <c>log_id</c>, so the tiebreak is a sort. In the plans a
-    /// test store gets, it sits inside each chunk the walk visits: a Sort of the pair's rows in that chunk, or an
-    /// Incremental Sort presorted on <c>collection_time</c> that reads the rows at the newest timestamp plus one
-    /// more to close that group. An Incremental Sort above the walk would instead take that extra row from the
-    /// next older chunk whenever the newest chunk holds a single row for the pair. The newest chunk answers a
-    /// collector that ran recently. A collector with no row in the newest chunk (a daily collector, or one that
-    /// never ran) walks back through older chunks, which are compressed.</para>
-    ///
-    /// <para><see cref="DarlingSelfAlertEvaluator.MissingCaptureSessionsSql"/>, a one-collector read of the same
-    /// table, leaves this tiebreak out: there it would decide nothing, and its <c>(server_id, collection_time)</c>
-    /// index cannot serve a second key, so the sort would cover the server's whole newest chunk (1,158 buffers
-    /// against 5). $1 server_id, $2 collector.</para>
+    /// The most recent run of one collector for one server, ordered by <c>collection_time DESC</c> first (#4974). <c>idx_collection_log_watermark
+    /// (server_id, collector_name, collection_time DESC)</c> serves that key, so ChunkAppend walks chunks newest-first and stops at the first row.
+    /// A <c>log_id</c>-first order has no index and reads every retained row of the pair. Trade-off: after the wall clock steps back, this read can
+    /// return a run from before the step for as long as the step lasts.
+    /// <para><c>, log_id DESC</c> only makes the order deterministic. No index carries <c>log_id</c>, so the tiebreak is a sort inside each chunk the walk
+    /// visits (a Sort, or an Incremental Sort presorted on <c>collection_time</c>). The newest chunk answers a collector that ran recently. A collector with
+    /// no row there (a daily collector, or one that never ran) walks back through older, compressed chunks.</para>
+    /// <para><see cref="DarlingSelfAlertEvaluator.MissingCaptureSessionsSql"/>, a one-collector read of the same table, omits the tiebreak: it decides nothing
+    /// there, and the <c>(server_id, collection_time)</c> index cannot serve a second key, so the sort would cover the server's whole newest chunk
+    /// (1,158 buffers against 5). $1 server_id, $2 collector.</para>
     /// </summary>
     public const string LatestCollectorOutcomeSql = CollectorOutcomeStatements.LatestCollectorOutcomeSql;
 
     /// <summary>
-    /// The latest per-database Query Store configuration snapshot, optionally narrowed to the one database a
-    /// read was scoped to. Reads <c>v_query_store_health</c> — the same relation
-    /// <c>get_query_store_health</c> answers from, so this can never claim a state that tool would not
-    /// confirm. $1 server_id, $2 database name or NULL for every database.
-    ///
-    /// <para>The database filter is part of the EVIDENCE, not a convenience: a caller who asked
-    /// <c>get_query_store_top</c> for one database and got nothing needs to know about THAT database's Query
-    /// Store, and a server-wide answer would hide an off database behind a healthy sibling.</para>
+    /// The latest per-database Query Store configuration snapshot, optionally narrowed to one database. Reads <c>v_query_store_health</c>, the relation
+    /// <c>get_query_store_health</c> answers from, so this never claims a state that tool would not confirm. $1 server_id, $2 database name or NULL for every database.
+    /// <para>The filter is part of the evidence: a caller who asked <c>get_query_store_top</c> for one database needs that database's Query Store state,
+    /// and a server-wide answer would hide an off database behind a healthy sibling.</para>
     /// </summary>
     public const string LatestQueryStoreStatesSql = @"
 SELECT database_name, actual_state, capture_time, interval_length_minutes, readonly_reason::integer
@@ -134,9 +100,8 @@ AND   ($2::text[] IS NULL OR database_name = ANY($2))
 ORDER BY lower(database_name), database_name";
 
     /// <summary>
-    /// The <c>precondition</c> envelope when the collector serving this read recorded one on its most recent
-    /// run, or <c>null</c> when it did not — in which case the caller falls through to its own
-    /// <c>empty</c>/<c>unavailable</c> miss, unchanged.
+    /// The <c>precondition</c> envelope when the collector serving this read recorded one on its most recent run, else <c>null</c>
+    /// and the caller falls through to its own <c>empty</c>/<c>unavailable</c> miss.
     /// </summary>
     public static async Task<string?> StatusAsync(
         NpgsqlDataSource postgres,
@@ -178,9 +143,8 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #8982: the status of <paramref name="collectorName"/>'s newest <c>collection_log</c> run on this server, or null when it has
-    /// none or the read fails. For a caller that has to tell one named skip from another, which <see cref="StatusAsync"/>'s
-    /// composed answer does not expose.
+    /// #8982: the status of <paramref name="collectorName"/>'s newest <c>collection_log</c> run on this server, or null when it has none or the read fails.
+    /// For a caller that must tell one named skip from another, which <see cref="StatusAsync"/>'s composed answer does not expose.
     /// </summary>
     public static async Task<string?> LatestStatusAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default)
@@ -197,9 +161,9 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #10204: the answer of a read that found nothing from a PostgreSQL target's own collector (one that runs on every PostgreSQL engine, so
-    /// there is no engine gate to ask): the <c>precondition</c> envelope when the collector's newest run recorded a named skip, else
-    /// <c>unavailable</c> with <paramref name="unavailableMessage"/>. Nothing found there is never an all-clear.
+    /// #10204: the answer of a read that found nothing from a PostgreSQL target's own collector (one that runs on every PostgreSQL engine, so there is no
+    /// engine gate to ask): the <c>precondition</c> envelope when the newest run recorded a named skip, else <c>unavailable</c> with
+    /// <paramref name="unavailableMessage"/>. Nothing found there is never an all-clear.
     /// </summary>
     public static async Task<string> StatusOrUnavailableAsync(
         NpgsqlDataSource postgres,
@@ -212,10 +176,9 @@ ORDER BY lower(database_name), database_name";
             ?? McpHelpers.Status("unavailable", unavailableMessage);
 
     /// <summary>
-    /// #10250: <paramref name="answer"/>, when it is the read's own <c>empty</c> envelope and the collector has no logged run at all for this
-    /// server, as the <c>unavailable</c> answer (nothing was collected, so it is not an all-clear). Asked AFTER the engine gate, the named skip
-    /// and the offline wrapper, so each of those keeps its own answer; any other answer comes back unchanged. A failed probe gives no verdict,
-    /// so the empty answer stands. Lite's twin is <c>McpRuntimePrecondition.NeverRanAsync</c>.
+    /// #10250: <paramref name="answer"/>, when it is the read's own <c>empty</c> envelope and the collector has no logged run at all for this server,
+    /// as the <c>unavailable</c> answer (nothing was collected, so it is not an all-clear). Asked after the engine gate, the named skip and the offline wrapper,
+    /// so each keeps its own answer. Any other answer comes back unchanged, and so does <c>empty</c> when the probe fails. Lite's twin is <c>McpRuntimePrecondition.NeverRanAsync</c>.
     /// </summary>
     public static Task<string> NeverRanAsync(
         NpgsqlDataSource postgres,
@@ -228,8 +191,8 @@ ORDER BY lower(database_name), database_name";
 
     /// <summary>
     /// <see cref="NeverRanAsync(NpgsqlDataSource, int, string, string, string, CancellationToken)"/> for a read whose own empty sentence says more than the
-    /// generic never-ran one (get_pvs_stats, #7699): <paramref name="unavailableMessage"/> is the sentence the <c>unavailable</c> answer carries. Lite's
-    /// twin takes the same text as the optional last argument of <c>McpRuntimePrecondition.NeverRanAsync</c>.
+    /// generic never-ran one (get_pvs_stats, #7699): <paramref name="unavailableMessage"/> is the sentence the <c>unavailable</c> answer carries.
+    /// Lite's twin takes the same text as the optional last argument of <c>McpRuntimePrecondition.NeverRanAsync</c>.
     /// </summary>
     public static async Task<string> NeverRanAsync(
         NpgsqlDataSource postgres,
@@ -259,10 +222,10 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #11044: the <c>empty</c> answer of a read with nothing stored, turned <c>unavailable</c> when the collector has logged runs and none of them
-    /// succeeded (every run timed out or failed), so nothing was ever read from the server. Call it after <see cref="NeverRanAsync(NpgsqlDataSource, int, string, string, string, CancellationToken)"/>:
-    /// a collector with no run at all keeps that answer, and any answer that is not <c>empty</c> (an offline server's among them) comes back
-    /// unchanged. A failed probe gives no verdict, so the empty answer stands.
+    /// #11044: the <c>empty</c> answer of a read with nothing stored, turned <c>unavailable</c> when the collector has logged runs and none succeeded
+    /// (every run timed out or failed), so nothing was ever read from the server. Call it after
+    /// <see cref="NeverRanAsync(NpgsqlDataSource, int, string, string, string, CancellationToken)"/>. Any answer that is not <c>empty</c> (an offline server's among them)
+    /// comes back unchanged, and so does <c>empty</c> when the probe fails.
     /// </summary>
     public static async Task<string> NoRunSucceededAsync(
         NpgsqlDataSource postgres,
@@ -295,14 +258,11 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #6453: the sentence for a read that found no stored rows while the collector serving it is HEALTHY: its newest
-    /// <c>collection_log</c> run is <c>SUCCESS</c> with no note, so the monitored server answered and had nothing for it. Null
-    /// when there is no run, the newest run is anything else (a fault, a denial, a missing session, a note that explains the
-    /// zero), or the log read fails; the caller then keeps its own <c>unavailable</c> text. The caller answers it with
-    /// <c>empty</c>: <c>get_collection_health</c> calls the same collector HEALTHY ("every run completed and its source returned
-    /// no rows"), and a read that said <c>unavailable</c> beside it sent the reader in a circle.
-    /// <para>Call this AFTER <see cref="StatusAsync"/> and the engine gate, never before: a recorded precondition or a
-    /// wrong-engine target is a stronger answer than a clean run.</para>
+    /// #6453: the sentence for a read that found no stored rows while the collector serving it is healthy: its newest <c>collection_log</c> run is
+    /// <c>SUCCESS</c> with no note, so the monitored server answered and had nothing. Null when there is no run, the newest run is anything else
+    /// (a fault, a denial, a missing session, a note that explains the zero), or the log read fails, and the caller keeps its own <c>unavailable</c> text.
+    /// The caller answers it with <c>empty</c>, because <c>get_collection_health</c> calls the same collector HEALTHY and an <c>unavailable</c> beside it contradicts that.
+    /// <para>Call this after <see cref="StatusAsync"/> and the engine gate: a recorded precondition or a wrong-engine target is a stronger answer than a clean run.</para>
     /// </summary>
     public static async Task<string?> HealthyEmptyMessageAsync(
         NpgsqlDataSource postgres,
@@ -331,9 +291,9 @@ ORDER BY lower(database_name), database_name";
 
     /// <summary>
     /// #12137: the newest clean run of one collector for one server inside a window. A collector that stores a row only for a finding (<c>pg_index_gaps</c>) leaves
-    /// nothing in its table when it ran and found nothing, and nothing when it has not run yet, so the read's own rows cannot tell the two apart: this log read can.
-    /// A clean run is <c>SUCCESS</c> with no note, the same test <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/> applies. Bounded by the window on both
-    /// sides, so an <c>as_of</c> replay is not answered by a run after it. The collector half of <see cref="CollectorLastRunSql"/>'s index
+    /// nothing in its table both when it ran and found nothing and when it has not run, so the read's own rows cannot tell them apart. This log read can.
+    /// A clean run is <c>SUCCESS</c> with no note, the test <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/> applies. Bounded by the window on both
+    /// sides, so an <c>as_of</c> replay is not answered by a later run. <see cref="CollectorLastRunSql"/>'s collector-half index
     /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> serves it. $1 server_id, $2 collector, $3 window start, $4 window end.
     /// </summary>
     public const string CleanRunInWindowSql = CollectorOutcomeStatements.CleanRunInWindowSql;
@@ -367,18 +327,14 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// The <c>precondition</c> envelope when the collector serving this read is not being invoked against
-    /// this server while the server is collecting normally — i.e. its <c>AppliesTo</c> gate is off — or
-    /// <c>null</c> otherwise. A collector that has never run and is not due yet gets the <c>unavailable</c>
-    /// envelope instead (see <see cref="CollectorRuntimePrecondition.GatedOffStatusWord"/>).
-    ///
-    /// <para>Call this AFTER <see cref="StatusAsync"/>, never instead of it: a collector that ran and
-    /// recorded a denial has a specific sentence from the monitored server itself, which is strictly better
-    /// evidence than this inference from an absence.</para>
+    /// The <c>precondition</c> envelope when the collector serving this read is not being invoked against this server while the server is collecting
+    /// normally (its <c>AppliesTo</c> gate is off), else <c>null</c>. A collector that never ran and is not due yet gets the <c>unavailable</c>
+    /// envelope (see <see cref="CollectorRuntimePrecondition.GatedOffStatusWord"/>).
+    /// <para>Call this after <see cref="StatusAsync"/>, never instead of it: a recorded denial carries the monitored server's own sentence, which is better evidence
+    /// than an inference from an absence.</para>
     /// </summary>
     /// <param name="gateCandidates">Operator-facing text naming what could switch this collector off. The
-    /// deciding facts are not persisted, so the caller supplies the candidates rather than this method
-    /// guessing which one applies.</param>
+    /// deciding facts are not persisted, so the caller supplies the candidates.</param>
     public static async Task<string?> GatedOffStatusAsync(
         NpgsqlDataSource postgres,
         int serverId,
@@ -416,9 +372,8 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// The <c>precondition</c> envelope when this server's recorded Query Store configuration says the
-    /// databases the read covered are not recording runtime statistics, or <c>null</c> when it says nothing
-    /// of the kind (no snapshot yet, or at least one database in scope is READ_WRITE).
+    /// The <c>precondition</c> envelope when this server's recorded Query Store configuration says the databases the read covered are not recording
+    /// runtime statistics, else <c>null</c> (no snapshot yet, or at least one database in scope is READ_WRITE).
     /// </summary>
     public static Task<string?> QueryStoreStatusAsync(
         NpgsqlDataSource postgres,
@@ -429,11 +384,9 @@ ORDER BY lower(database_name), database_name";
         QueryStoreStatusAsync(postgres, serverId, serverName, DatabaseFilter.One(databaseName), cancellationToken);
 
     /// <summary>
-    /// #5245: <see cref="QueryStoreStatusAsync(NpgsqlDataSource,int,string,string,CancellationToken)"/> over a SET of
-    /// databases. The existing rule is kept as it was, not turned into a per-database verdict: the answer is silent
-    /// (<c>null</c>) when at least one database in scope is READ_WRITE (Query Store is collecting somewhere the read could
-    /// have looked, so the emptiness has another cause), and the precondition envelope when every database in scope
-    /// reports not collecting. <see cref="DatabaseFilter.All"/> reads every database's state, as a null name did.
+    /// #5245: <see cref="QueryStoreStatusAsync(NpgsqlDataSource,int,string,string,CancellationToken)"/> over a set of databases. The answer is silent (<c>null</c>)
+    /// when at least one database in scope is READ_WRITE (Query Store collects somewhere the read could have looked, so the emptiness has another cause),
+    /// and the precondition envelope when every database in scope reports not collecting. <see cref="DatabaseFilter.All"/> reads every database's state.
     /// </summary>
     public static async Task<string?> QueryStoreStatusAsync(
         NpgsqlDataSource postgres,
@@ -460,9 +413,8 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #6554: the <c>not_collected</c> envelope for a Query Store read on a server that is a readable secondary with
-    /// <c>query_store_replica</c> off, or <c>null</c> (the caller keeps its own answer) when the evidence does not say so or the
-    /// read fails: this runs on a path that already found nothing.
+    /// #6554: the <c>not_collected</c> envelope for a Query Store read on a readable secondary with <c>query_store_replica</c> off, or <c>null</c>
+    /// (the caller keeps its own answer) when the evidence does not say so or the read fails. This runs on a path that already found nothing.
     /// </summary>
     public static async Task<string?> QueryStoreReadableSecondaryStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken = default)
@@ -472,24 +424,21 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #6554: the one-line reason a Query Store read on this server is empty because it is a readable secondary with
-    /// <c>query_store_replica</c> off, or <c>null</c> when it is not or the read fails. The one source of the wording: the
-    /// Query Store reads' <c>not_collected</c> answer, a Change Watch request's brief, the tag roll-up (#7376) and the viewer all read it
-    /// through <see cref="DarlingQueryStoreReadableSecondary"/>. #8402: the same judgment the scheduler's gate on
-    /// <c>query_store_hints</c> and <c>get_collection_health</c> reach, with the <c>query_store_health</c> collector's effective
-    /// schedule read from the store's rows (<see cref="DarlingGatedCollectorRows.QueryStoreSecondaryMessageAsync"/>), so a read
-    /// never calls a server a secondary while the gate runs the collector on it, or the reverse.
+    /// #6554: the one-line reason a Query Store read is empty because the server is a readable secondary with <c>query_store_replica</c> off,
+    /// or <c>null</c> when it is not or the read fails. The one source of the wording: the Query Store reads' <c>not_collected</c> answer, a Change Watch
+    /// request's brief, the tag roll-up (#7376) and the viewer read it through <see cref="DarlingQueryStoreReadableSecondary"/>.
+    /// #8402: it is the same judgment the scheduler's gate on <c>query_store_hints</c> and <c>get_collection_health</c> reach, using the <c>query_store_health</c>
+    /// collector's effective schedule from the store's rows (<see cref="DarlingGatedCollectorRows.QueryStoreSecondaryMessageAsync"/>), so a read never calls
+    /// a server a secondary while the gate runs the collector on it, or the reverse.
     /// </summary>
     public static Task<string?> QueryStoreReadableSecondaryMessageAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken = default) =>
         DarlingGatedCollectorRows.QueryStoreSecondaryMessageAsync(postgres, serverId, serverName, cancellationToken);
 
     /// <summary>
-    /// #6181: the message for a Query Store read that found no sample EVER stored, when the latest health snapshot says Query
-    /// Store is on and the query_store collector's latest run succeeded (see
-    /// <see cref="CollectorRuntimePrecondition.QueryStoreFirstIntervalMessage"/>), or null when it does not (state unknown,
-    /// off, read-only, in error, or a collector run that failed or is missing) and the caller keeps its "may be OFF" text.
-    /// Null as well when either read fails: this runs on a path that already found nothing.
+    /// #6181: the message for a Query Store read that found no sample ever stored, when the latest health snapshot says Query Store is on and the
+    /// query_store collector's latest run succeeded (see <see cref="CollectorRuntimePrecondition.QueryStoreFirstIntervalMessage"/>). Null otherwise
+    /// (state unknown, off, read-only, in error, or a failed or missing collector run) and the caller keeps its "may be OFF" text. Also null when either read fails.
     /// </summary>
     public static async Task<string?> QueryStoreFirstIntervalMessageAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DatabaseFilter databases, CancellationToken cancellationToken = default)
@@ -508,10 +457,8 @@ ORDER BY lower(database_name), database_name";
 
     /// <summary>
     /// #6074: the sentence a Query Store read that found nothing appends when a database it covers is not READ_WRITE
-    /// (see <see cref="CollectorRuntimePrecondition.QueryStoreNotWritingHint"/>), read from the same
-    /// <c>v_query_store_health</c> row <c>get_query_store_health</c> answers from. Null when every database in scope is collecting,
-    /// when there is no health row, and when the read fails: this runs on a path that already found nothing, and a diagnostic
-    /// must not turn that into an error.
+    /// (see <see cref="CollectorRuntimePrecondition.QueryStoreNotWritingHint"/>), from the <c>v_query_store_health</c> row <c>get_query_store_health</c> answers from.
+    /// Null when every database in scope is collecting, there is no health row, or the read fails: a diagnostic must not turn an empty answer into an error.
     /// </summary>
     public static async Task<string?> QueryStoreNotWritingHintAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, CancellationToken cancellationToken = default)
@@ -531,9 +478,9 @@ ORDER BY lower(database_name), database_name";
     public const string QueryStoreErrorNoteKey = "query_store_error_note";
 
     /// <summary>
-    /// #7675: the sentence for an answer WITH rows when a database those rows come from has a Query Store in the ERROR state
-    /// (<see cref="CollectorRuntimePrecondition.QueryStoreErrorNote"/>). Null when none is, when there is no health row, and when the
-    /// read fails: the rows are already in hand and a diagnostic must not turn them into an error.
+    /// #7675: the sentence for an answer with rows when a database those rows come from has a Query Store in the ERROR state
+    /// (<see cref="CollectorRuntimePrecondition.QueryStoreErrorNote"/>). Null when none is, there is no health row, or the read fails:
+    /// a diagnostic must not turn rows already in hand into an error.
     /// </summary>
     public static async Task<string?> QueryStoreErrorNoteAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, IEnumerable<string> rowDatabases, CancellationToken cancellationToken = default)
@@ -605,10 +552,9 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #6932: when the newest collecting service process started, from the version row each service host writes at startup
-    /// (<c>config.service_version</c>), or null when no host has recorded one. Read only for a collector with no run at all, which is
-    /// the one case that needs it: a collector an upgrade adds waits one cadence after this instant for its first slot, and the
-    /// server's first collection (long ago) cannot say so.
+    /// #6932: when the newest collecting service process started, from the <c>config.service_version</c> row each service host writes at startup,
+    /// or null when no host has recorded one. Read only for a collector with no run at all: a collector an upgrade adds waits one cadence after this
+    /// instant for its first slot, and the server's first collection (long ago) cannot say so.
     /// </summary>
     private static async Task<DateTime?> ReadServiceStartedAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
     {

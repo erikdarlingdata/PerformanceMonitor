@@ -91,11 +91,8 @@ public static partial class DarlingCliCommands
         return true;
     }
 
-    /// <summary>
-    /// Makes the list's file be written, and read, for the account the service is registered under (#2371), the way <c>--harden-files</c> does:
-    /// in this process the account the file security resolves is the console user's, so a list the service seeded would read as untrusted and
-    /// a list written here would leave the service out. Nothing changes when the service is not registered on this machine.
-    /// </summary>
+    /// <summary>Writes and reads the list's file as the account the service is registered under (#2371), like <c>--harden-files</c>.
+    /// This process resolves the console user's account, so a list the service seeded would read as untrusted.</summary>
     [SupportedOSPlatform("windows")]
     internal static void HardenForRegisteredServiceAccount(Func<string, SecurityIdentifier?> registeredServiceAccount)
     {
@@ -105,11 +102,8 @@ public static partial class DarlingCliCommands
         }
     }
 
-    /// <summary>
-    /// Loads the host's approved list into this CLI process before it resolves a reference the store holds (#11725), after hardening for the
-    /// account the service is registered under so the file is read as the service reads it. Without it every stored reference is refused
-    /// (<see cref="DarlingSecretReferenceAllowList.Current"/> is null in a CLI process).
-    /// </summary>
+    /// <summary>Loads the host's approved list into this CLI process before it resolves a stored reference (#11725), hardened for the service account first.
+    /// <see cref="DarlingSecretReferenceAllowList.Current"/> is null in a CLI process, so every reference would be refused.</summary>
     internal static DarlingSecretReferenceAllowList LoadSecretReferenceAllowListForCli(
         DarlingConfig config, string? configPath, Func<string, SecurityIdentifier?>? registeredServiceAccount = null)
     {
@@ -207,11 +201,9 @@ public static partial class DarlingCliCommands
         return ApproveForServer(rows, serverName!, reference!, directory, output, error);
     }
 
-    /// <summary>
-    /// Approves <paramref name="reference"/> for the one registry row <paramref name="serverName"/> names (its name, its host when it has no
-    /// name, or <c>id:&lt;server id&gt;</c>, capitals aside): in each password slot of that row that holds exactly that text, at the host and
-    /// port the row names now. A name that matches no row or more than one, and a row that holds no such reference, change nothing.
-    /// </summary>
+    /// <summary>Approves <paramref name="reference"/> for the one registry row <paramref name="serverName"/> names (name, host, or
+    /// <c>id:&lt;server id&gt;</c>, capitals aside), in each password slot holding exactly that text, at the host and port the row names now.
+    /// No match, more than one match, or no such reference changes nothing.</summary>
     internal static int ApproveForServer(
         IReadOnlyList<RegistryReferenceRow> rows, string serverName, string reference, string directory, TextWriter output, TextWriter error)
     {
@@ -269,14 +261,10 @@ public static partial class DarlingCliCommands
     /// the add core resolves for the entry, its defaults included.</summary>
     internal readonly record struct RequestedReference(string Host, int Port, string Reference, string EncryptMode, bool TrustServerCertificate);
 
-    /// <summary>
-    /// The approval step of <c>--add-server</c> (#11725): a row the add wrote (<paramref name="written"/>) is approved for its password
-    /// reference only when it names the host, port, encrypt mode and certificate trust of the request entry that holds that reference,
-    /// compared the way <see cref="ServerConnectionIdentity.Differ"/> compares them (host ordinally, port as a number, encrypt mode without
-    /// regard to case, trust as a flag). A store owner's trigger or poller can copy a new row to another host, rewrite its host or port, or
-    /// weaken its TLS (#11748), and such a row is never approved: the result says so and the verb exits 1, naming no reference. Returns null
-    /// when every written row that holds a requested reference is approved.
-    /// </summary>
+    /// <summary>The approval step of <c>--add-server</c> (#11725): a written row is approved only when its host, port, encrypt mode and certificate trust
+    /// match the request entry holding the reference, compared as <see cref="ServerConnectionIdentity.Differ"/> does.
+    /// A store trigger or poller can copy or rewrite a new row (#11748). Such a row is never approved, and the verb exits 1 without naming the reference.
+    /// Returns null when every such row is approved.</summary>
     internal static string? ApproveStoredReferencesOfNewRows(
         IReadOnlyList<RegistryReferenceRow> written, IReadOnlyList<RequestedReference> requested, DarlingConfig config, string? configPath)
     {

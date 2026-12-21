@@ -24,12 +24,10 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10534: the resize section of <c>get_headroom_projection</c>. The live CPU projection and its request, with the query hours
-/// <see cref="DarlingPerfCastResizeReader.ReadAsync"/> reads over the projection's window, go through
-/// <see cref="DarlingMcpHeadroomResize.BuildRequest"/> (which places each hour on the projection request's CPU count readings, not the
-/// read's) to the pure <see cref="ResizeEngine"/>: what the newest CPU count change in the
-/// lookback bought, else the capacity gap in cores, a best case. Capacity only, never cost. A quiet projection still gets the section:
-/// nothing the adapter reads is removed by a quiet answer.
+/// #10534: the resize section of <c>get_headroom_projection</c>. The live CPU projection and the query hours
+/// <see cref="DarlingPerfCastResizeReader.ReadAsync"/> reads go through <see cref="DarlingMcpHeadroomResize.BuildRequest"/> (which places each
+/// hour on the projection request's CPU count readings, not the read's) to the pure <see cref="ResizeEngine"/>: what the newest CPU count change
+/// in the lookback bought, else the capacity gap in cores, a best case. Capacity only, never cost. A quiet projection still gets the section.
 /// </summary>
 internal static class DarlingMcpHeadroomResizeSection
 {
@@ -62,10 +60,9 @@ internal static class DarlingMcpHeadroomResizeSection
 
     /// <summary>
     /// The section for one live projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past
-    /// <paramref name="commandTimeoutSeconds"/> (one deadline over all of the section's statements) answers <see cref="StateFailed"/>, and
-    /// only the caller's own cancellation propagates. <paramref name="projectionRequest"/> is the request <paramref name="projection"/> was
-    /// run on, the read covers its lookback ending at <paramref name="windowEnd"/>. <paramref name="guardrailTripped"/> is the #10531
-    /// guardrail's verdict, which makes the CPU answer low confidence, so it makes the section's low confidence too.
+    /// <paramref name="commandTimeoutSeconds"/> (one deadline over all statements) answers <see cref="StateFailed"/>, and only the caller's
+    /// cancellation propagates. <paramref name="projectionRequest"/> is the request <paramref name="projection"/> was run on.
+    /// <paramref name="guardrailTripped"/> is the #10531 guardrail's verdict, which makes the section low confidence too.
     /// <paramref name="knownEngineKind"/> is the kind the limits read found (#11048), null to read it here.
     /// </summary>
     internal static async Task<ResizeSection> ReadSectionAsync(
@@ -85,9 +82,9 @@ internal static class DarlingMcpHeadroomResizeSection
     internal sealed record ResizeStep(ResizeSection? Answered, PerfCastResizeRead? Read);
 
     /// <summary>
-    /// The store read of <see cref="ReadSectionAsync"/>, with its own deadline of <paramref name="commandTimeoutSeconds"/> over all of its
-    /// statements. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past the deadline answers
-    /// <see cref="StateFailed"/>, and only the caller's own cancellation propagates.
+    /// The store read of <see cref="ReadSectionAsync"/>, with its own deadline of <paramref name="commandTimeoutSeconds"/> over all statements.
+    /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past it answers <see cref="StateFailed"/>, and
+    /// only the caller's cancellation propagates.
     /// </summary>
     internal static async Task<ResizeStep> ReadStepAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,

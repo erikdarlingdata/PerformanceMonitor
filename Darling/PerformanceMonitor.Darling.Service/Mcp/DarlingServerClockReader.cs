@@ -15,22 +15,15 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one place the MCP readers read a monitored server's clock (#4793). Several SQL Server columns hold the
-/// server's own LOCAL wall-clock time (a blocked process's last transaction start, a Default Trace event, a
-/// running job's start, an index's last access, a version-store cleaner run), while every other timestamp the
-/// MCP surface returns is naive UTC. The readers used to turn the local value into UTC in SQL by subtracting the
-/// ONE newest <c>server_properties.utc_offset_minutes</c>, which is right only for a value from after the
-/// zone's last daylight saving change: a value from before it came back an hour off. Each reader now returns
-/// the raw local column and converts each row in C# through the <see cref="ServerClock"/> read here. Where the
-/// server reports its time zone (SQL Server 2022 and later) that clock follows the zone across a change; an
-/// older server keeps its fixed offset.
-///
-/// <para>The clock is the newest <c>server_properties</c> row that has an offset: its <c>time_zone_id</c> (a
-/// Windows zone id such as "Eastern Standard Time", collected on SQL Server 2022 and later, NULL before) and
-/// its <c>utc_offset_minutes</c> come from the SAME row, so the two describe one snapshot.
-/// <see cref="ServerClock.Resolve"/> picks the zone when one is reported and resolves on this machine, else
-/// the fixed offset, else UTC. A server with no offset collected yet reads as UTC, which is what the old
-/// single-row <c>COALESCE(..., 0)</c> did.</para>
+/// The one place the MCP readers read a monitored server's clock (#4793). Several SQL Server columns hold the server's local wall-clock time
+/// (a blocked process's last transaction start, a Default Trace event, a running job's start, an index's last access, a version-store cleaner run),
+/// while every other MCP timestamp is naive UTC. Subtracting the one newest <c>server_properties.utc_offset_minutes</c> in SQL is right only for a value from
+/// after the zone's last daylight saving change, so each reader returns the raw local column and converts each row in C# through the <see cref="ServerClock"/> read here.
+/// Where the server reports its time zone (SQL Server 2022 and later) the clock follows the zone across a change. An older server keeps its fixed offset.
+/// <para>The clock is the newest <c>server_properties</c> row with an offset. Its <c>time_zone_id</c> (a Windows zone id such as "Eastern Standard Time",
+/// NULL before SQL Server 2022) and <c>utc_offset_minutes</c> come from the same row, so they describe one snapshot.
+/// <see cref="ServerClock.Resolve"/> picks the zone when one is reported and resolves on this machine, else the fixed offset, else UTC.
+/// A server with no offset collected yet reads as UTC.</para>
 /// </summary>
 internal static class DarlingServerClockReader
 {
@@ -53,9 +46,8 @@ internal static class DarlingServerClockReader
         await ReadOrNullAsync(postgres, serverId, cancellationToken) ?? ServerClock.Utc;
 
     /// <summary>
-    /// The same clock, or null when the store has no snapshot with an offset for this server. A reader that only
-    /// shows a time may treat that as UTC; a caller that writes a server-local time to the server (<c>kill_session</c>,
-    /// #5632) must not guess, so it asks here.
+    /// The same clock, or null when the store has no snapshot with an offset for this server. A reader that only shows a time may treat that as UTC.
+    /// A caller that writes a server-local time to the server (<c>kill_session</c>, #5632) must not guess, so it asks here.
     /// </summary>
     public static async Task<ServerClock?> ReadOrNullAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
@@ -75,9 +67,8 @@ internal static class DarlingServerClockReader
     }
 
     /// <summary>
-    /// A stored server-local time as naive UTC through <paramref name="clock"/>, or null when the column is
-    /// NULL. The one conversion every reader shares, so a NULL stays a NULL and no reader converts a
-    /// different way.
+    /// A stored server-local time as naive UTC through <paramref name="clock"/>, or null when the column is NULL.
+    /// The one conversion every reader shares.
     /// </summary>
     public static DateTime? ToUtc(ServerClock clock, System.Data.Common.DbDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : clock.ToUtc(reader.GetDateTime(ordinal));

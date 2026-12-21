@@ -19,9 +19,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one place a personal MCP token is made, revoked and shown as a row (#8737, #9643). The web routes (<c>/api/mcp-tokens</c>) and the MCP
-/// tools (<c>mint_personal_token</c>, <c>revoke_personal_token</c>, <c>get_personal_tokens</c>) both call it, so the name rule, the store write, the
-/// log line and the snapshot refresh cannot drift apart. The token value is returned to the caller and appears in no log line and no row.
+/// The one place a personal MCP token is made, revoked and shown as a row (#8737, #9643). The web routes (<c>/api/mcp-tokens</c>) and
+/// the MCP tools (<c>mint_personal_token</c>, <c>revoke_personal_token</c>, <c>get_personal_tokens</c>) both call it. The token value
+/// is returned to the caller and appears in no log line and no row.
 /// </summary>
 internal static class DarlingPersonalTokenAdmin
 {

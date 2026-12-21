@@ -23,9 +23,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_setting_changes</c> (#9427): the changes to the monitoring store's own PostgreSQL settings between service starts, newest first.
-/// The service compares the store's <c>pg_settings</c> with its last capture once a minute (<see cref="StoreSettingChanges"/>). Darling only, on the
-/// central store host like the other <c>get_store_*</c> reads: Lite has no PostgreSQL store.
+/// <c>get_store_setting_changes</c> (#9427): the changes to the monitoring store's own PostgreSQL settings between service starts,
+/// newest first. The service compares the store's <c>pg_settings</c> with its last capture once a minute (<see cref="StoreSettingChanges"/>).
+/// Darling only: Lite has no PostgreSQL store.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreSettingChangesTools

@@ -23,11 +23,7 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
-/// <summary>
-/// <c>recompile_module</c> (#6569): the fourth Level 3 server action tool, beside <c>evict_cached_plan</c> and in the same shape (the gate for a
-/// dry run too, the executor's own checks, the journal, no undo). It lives in its own file of the same class so it shares the answer and
-/// refusal helpers of the plan tools without adding to that file.
-/// </summary>
+/// <summary><c>recompile_module</c> (#6569): the fourth Level 3 server action tool, shaped like <c>evict_cached_plan</c>.</summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
     internal const string RecompileToolName = "recompile_module";

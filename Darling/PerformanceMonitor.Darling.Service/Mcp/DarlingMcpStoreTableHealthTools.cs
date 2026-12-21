@@ -23,10 +23,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The health of the monitoring store's OWN tables as an MCP read (#8787): which store table carries empty space, which
-/// one autovacuum is behind on, which one would gain from a rewrite. <c>get_store_metrics</c> sizes hypertables,
-/// aggregates, the payload dimensions and jobs; this adds the plain and partitioned tables and the empty-space estimate.
-/// The read is <see cref="DarlingStoreTableHealthReader"/>, shared with the Darling Viewer.
+/// The health of the monitoring store's OWN tables (#8787): empty space, autovacuum backlog, and which table would gain from a rewrite.
+/// It adds the plain and partitioned tables and the empty-space estimate to what <c>get_store_metrics</c> sizes. The read is
+/// <see cref="DarlingStoreTableHealthReader"/>, shared with the Darling Viewer.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreTableHealthTools
@@ -150,13 +149,12 @@ public sealed class DarlingMcpStoreTableHealthTools
         GetStoreTableHealth(postgres, top, candidates_only, section, offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// The read with its response budget. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>. The web route passes null:
-    /// the Store Health page asks for one section at a time and draws every row it asked for. <paramref name="indexSource"/> is the store
-    /// the index reads use (the tool's own store when null): a test gives it a store whose statements trip the deadline. <paramref name="coverageSource"/> is
-    /// the same for the partition index coverage read alone (the index source when null). <paramref name="cache"/> holds the reads
-    /// (#8924); null is the process's cache for the store each part reads (<see cref="DarlingStoreTableHealthCache.For"/>), and a test
-    /// hands in one over a clock it steps and reads that count their calls. top, offset, candidates_only and section cut the held rows,
-    /// so two calls that differ only in those share one store read.
+    /// The read with its response budget. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>. The web route passes null,
+    /// because the Store Health page asks for one section at a time and draws every row. <paramref name="indexSource"/> is the store the
+    /// index reads use (the tool's own when null), and <paramref name="coverageSource"/> the same for the partition index coverage read
+    /// (the index source when null). Tests use them to trip the deadline. <paramref name="cache"/> holds the reads (#8924), and null is the
+    /// process's cache (<see cref="DarlingStoreTableHealthCache.For"/>). top, offset, candidates_only and section cut the held rows, so
+    /// calls that differ only in those share one store read.
     /// </summary>
     internal static async Task<string> GetStoreTableHealth(
         NpgsqlDataSource postgres, int top, bool candidates_only, string? section, int offset, int? responseByteBudget, CancellationToken cancellationToken,

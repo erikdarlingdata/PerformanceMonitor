@@ -16,9 +16,8 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The reads behind <c>get_store_connections</c> (#9437), over what <see cref="PerformanceMonitor.Darling.Storage.StoreConnectionSamples"/>
-/// records once a minute. Two statements: the minutes (one slot row each, newest first, filters and <c>LIMIT</c> in SQL) and the group rows for
-/// the minutes that came back.
+/// The reads behind <c>get_store_connections</c> (#9437), over what <see cref="PerformanceMonitor.Darling.Storage.StoreConnectionSamples"/> records once a minute.
+/// Two statements: the minutes (one slot row each, newest first, filters and <c>LIMIT</c> in SQL) and the group rows for the minutes that came back.
 /// </summary>
 internal static class DarlingStoreConnectionsReader
 {
@@ -26,10 +25,9 @@ internal static class DarlingStoreConnectionsReader
     public static readonly IReadOnlyList<string> GroupByChoices = new[] { "none", "role", "application", "state" };
 
     /// <summary>
-    /// The minutes. $1 window start (exclusive), $2 window end (inclusive), both naive UTC, so an instant row is read in (start, end] and a
-    /// one-hour window holds at most 60 one-minute samples. $3 role (or NULL), $4 application name (or NULL), $5 the fetch
-    /// size (the caller's limit plus one). With a filter, a minute is kept only when it has a group row that matches both filters, so the
-    /// filter decides which minutes the limit counts. The slot row is always the whole minute's, never filtered.
+    /// The minutes. $1 window start (exclusive), $2 window end (inclusive), both naive UTC, so a one-hour window holds at most 60 one-minute samples.
+    /// $3 role (or NULL), $4 application name (or NULL), $5 the fetch size (the caller's limit plus one). With a filter, a minute is kept only when it has a
+    /// group row matching both filters, so the filter decides which minutes the limit counts. The slot row is always the whole minute's, never filtered.
     /// </summary>
     public const string MinutesSql = @"
 SELECT

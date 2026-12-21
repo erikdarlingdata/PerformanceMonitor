@@ -22,24 +22,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for per-query OS resource usage, paired with the <c>pg_stat_kcache</c>-backed
-/// <c>pg_kernel_stats</c> collector.
-///
-/// <para>
-/// The other half of <c>get_pg_top_queries</c>. That tool reports ELAPSED time, which is CPU plus every
-/// wait; this one reports the CPU inside it, split user and system, from the operating system's own
-/// accounting rather than PostgreSQL's. A statement whose elapsed time is mostly CPU and one whose
-/// elapsed time is mostly waiting are different problems with opposite fixes, and elapsed time alone
-/// cannot separate them — which is why this pairs with <c>get_pg_wait_sampling</c> as naturally as it
-/// does with the top-queries read.
-/// </para>
-///
-/// <para>
-/// <b>The byte counters mean something narrower than they look.</b> They are bytes that reached the
-/// DEVICE, so zero means the page cache served the read, not that nothing was read — the one reading of
-/// this data that turns a healthy server into a mystery. The description says so, because a caller who
-/// takes them as logical I/O will conclude a hot, entirely-cached workload does no reads at all.
-/// </para>
+/// The MCP surface for per-query OS resource usage, from the <c>pg_stat_kcache</c>-backed <c>pg_kernel_stats</c> collector.
+/// <para>It is the CPU inside the ELAPSED time <c>get_pg_top_queries</c> reports, split user and system. Elapsed time alone cannot separate a CPU-bound
+/// statement from a waiting one, so it pairs with <c>get_pg_wait_sampling</c> as well.</para>
+/// <para>The byte counters are bytes that reached the DEVICE, so zero means the page cache served the read, not that nothing was read.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgKernelStatsTools
@@ -116,13 +102,9 @@ public sealed class DarlingMcpPgKernelStatsTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store.
-    ///
-    /// <para><b>The denominator is the window's, not the page's</b> (#3541 A7). <paramref name="page"/> carries
-    /// <c>WindowTotalCpuMs</c> from the same statement as its rows, and every <c>pct_of_total_cpu</c> divides by
-    /// THAT. The previous shape divided by the sum of the rows fetched, so at <c>limit = 3</c> the three shares
-    /// summed to 100% and read as "these three burned all the CPU". The page's own sum still travels as
-    /// <c>returned_cpu_ms</c>; the ratio of the two is <c>returned_pct_of_total</c>.</para>
+    /// The response body, split out so the wire shape can be asserted without a live store.
+    /// <para>The denominator is the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalCpuMs</c> from the same statement as
+    /// its rows. The page's own sum travels as <c>returned_cpu_ms</c> and the ratio as <c>returned_pct_of_total</c>.</para>
     /// </summary>
     internal static string BuildKernelStatsJson(
         string serverName,

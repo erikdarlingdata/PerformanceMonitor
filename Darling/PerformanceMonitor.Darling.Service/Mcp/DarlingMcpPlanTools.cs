@@ -25,25 +25,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The five plan-analysis MCP tools — the SAME tool surface the Dashboard and Lite expose
-/// (analyze_query_plan, analyze_procedure_plan, analyze_query_store_plan, analyze_plan_xml,
-/// get_plan_xml), served over Darling's Postgres store. Each tool body mirrors the Dashboard's
-/// <c>McpPlanTools</c> field-for-field (same tool names, same required parameters, the #1224 miss
-/// vocabulary via <see cref="McpHelpers.Status"/>, and the SHARED
-/// <see cref="McpPlanAnalysisFormatter"/> projection both apps already call) so an MCP client sees one
-/// consistent product across all three SKUs.
-///
-/// <para>
-/// THE SEAM: where the Dashboard fetches the plan XML from its SQL-Server store (query_hash → binary
-/// CONVERT, most-recent by last_execution_time) and Lite from DuckDB, Darling reads the plan text the
-/// collectors persisted into Postgres via <see cref="DarlingStoredPlanReader"/> — a STORED-plan read
-/// (no live monitored-server hit), keyed by the same object identity the Dashboard's tools use, with
-/// server resolution through the Postgres <c>servers</c> registry (<see cref="DarlingServerResolver"/>)
-/// instead of the Dashboard's ServerManager. Two tools additionally accept the finer store key the
-/// viewer's grids carry (database_name on the query-stats read, plan_id on the query-store read) as an
-/// OPTIONAL refinement; omitting it reproduces the Dashboard's coarse-key behavior exactly, so a client
-/// relying on the Dashboard contract works identically here.
-/// </para>
+/// The five plan-analysis MCP tools, the same surface the Dashboard and Lite expose, served over Darling's Postgres store.
+/// Plan text comes from <see cref="DarlingStoredPlanReader"/> (a stored-plan read, no live server hit), with server resolution through
+/// <see cref="DarlingServerResolver"/>. <c>database_name</c> and <c>plan_id</c> are optional refinements: omitting them keeps the Dashboard's coarse key.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanTools
@@ -392,10 +376,8 @@ public sealed class DarlingMcpPlanTools
     }
 
     /// <summary>
-    /// Where the <c>get_*_plan_xml</c> tools cut a plan for transport (500 KB of characters, the "Truncated at 500KB" in their
-    /// descriptions). #4348: the same number goes to the stored-plan read, so the statement filter stops walking a very large plan
-    /// once nothing before the cut can change, and <see cref="McpHelpers.Truncate"/> then cuts the filtered plan on a text element
-    /// and appends its marker as it always has.
+    /// Where the <c>get_*_plan_xml</c> tools cut a plan (500 KB, the "Truncated at 500KB" in their descriptions). #4348: the same
+    /// number goes to the stored-plan read so the statement filter stops walking a very large plan.
     /// </summary>
     private const int PlanXmlOutputChars = 512_000;
 
@@ -406,11 +388,9 @@ public sealed class DarlingMcpPlanTools
     internal const string WithheldPlanMessage = "This plan was withheld by the statement filter, which hides text it treats as sensitive, so it was not analysed.";
 
     /// <summary>
-    /// #4348: the one way every plan-analysis tool here turns plan XML into its result. The statement filter runs on
-    /// the XML first, because the analysis lifts parameter values and statement text out of it into fields the JSON
-    /// sweep cannot pair with their statement. A plan the filter withholds whole is answered with
-    /// <see cref="WithheldPlanMessage"/>. Kept out of <c>McpPlanAnalysisFormatter.BuildAnalysisResult</c>, which the
-    /// desktop Dashboard also calls.
+    /// #4348: how every plan-analysis tool here turns plan XML into its result. The statement filter runs on the XML first, because the
+    /// analysis lifts parameter values and statement text into fields the JSON sweep cannot pair. A plan withheld whole gets
+    /// <see cref="WithheldPlanMessage"/>.
     /// </summary>
     internal static string AnalyzeFilteredPlan(
         string xml,

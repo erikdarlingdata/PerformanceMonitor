@@ -23,30 +23,20 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The memory-grant MCP tools — get_resource_semaphore, get_memory_grants — served over Darling's Postgres
-/// store through <see cref="DarlingMemoryGrantReader"/> (STORED reads, no live monitored-server hit). The two
-/// names are two lenses on the one collector table, so Darling hosts BOTH: get_resource_semaphore is the
-/// Dashboard's semaphore/ceiling shape (per resource semaphore, with the workspace-memory target/max-target
-/// ceiling); get_memory_grants is Lite's per-pool grant-detail shape. A client familiar with either SKU finds
-/// its tool.
-///
-/// <para><b>#3541 A10 — the window is read, and the snapshot says when it was taken.</b> Each tool serves two
-/// things under one <c>hours_back</c> / <c>as_of</c> window: <c>grants</c>, the NEWEST snapshot in the window
-/// (stamped once as <c>captured_at</c>, with <c>age_seconds</c> against the window's end), and <c>window</c>,
-/// the per-semaphore / per-pool aggregate over EVERY snapshot in it — peak waiters and when, peak grant, the
-/// available-workspace floor, and the summed timeout / forced-grant deltas. Before this the tools accepted
-/// <c>hours_back</c> and read only the latest row, so a three-hour-old grant storm was invisible behind a
-/// calm snapshot while the parameter read as a window. Dropping the parameter was the other honest shape;
-/// reading the window was chosen because "was there grant pressure in the last N hours" is the question an
-/// agent brings to this tool, and the store answers it in one bounded scan.</para>
+/// <c>get_resource_semaphore</c> and <c>get_memory_grants</c>, stored reads through <see cref="DarlingMemoryGrantReader"/>.
+/// Two lenses on one collector table: the Dashboard's per-semaphore shape (with the workspace-memory ceiling) and Lite's
+/// per-pool grant-detail shape.
+/// <para>Each serves, under one <c>hours_back</c> / <c>as_of</c> window, <c>grants</c> (the newest snapshot, stamped
+/// <c>captured_at</c> with <c>age_seconds</c> against the window's end) and <c>window</c> (the per-semaphore or per-pool
+/// aggregate over every snapshot: peak waiters, peak grant, workspace floor, summed timeout and forced-grant deltas), so a
+/// grant storm hours ago is not hidden behind a calm latest snapshot (#3541 A10).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpMemoryGrantTools
 {
     /// <summary>
-    /// #7010: the window-floor notice of the raw memory_grant_stats table (the table the web's memory grants panels probe), over
-    /// [<paramref name="start"/>, <paramref name="end"/>]. A failed probe answers <see cref="McpWindowNotice.Unavailable"/>, which costs the
-    /// notice and never the rows.
+    /// #7010: the window-floor notice of the raw memory_grant_stats table over [<paramref name="start"/>, <paramref name="end"/>].
+    /// A failed probe answers <see cref="McpWindowNotice.Unavailable"/>, which costs the notice and never the rows.
     /// </summary>
     private static Task<McpWindowNotice> NoticeAsync(
         NpgsqlDataSource postgres, string serverName, DateTime start, DateTime end, bool emptyAnswer, CancellationToken cancellationToken) =>
@@ -55,8 +45,8 @@ public sealed class DarlingMcpMemoryGrantTools
             start, end, "memory_grant_stats", emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
 
     /// <summary>
-    /// #7010: the answer for a window with no snapshot. A server whose engine never collects memory grants says so first, bare (that status
-    /// carries no notice, so it stays distinguishable from a quiet window); otherwise "unavailable" carries the window-floor notice under
+    /// #7010: the answer for a window with no snapshot. An engine that never collects memory grants says so first, bare (no
+    /// notice, so it stays distinguishable from a quiet window). Otherwise "unavailable" carries the window-floor notice under
     /// <c>hints</c>, because an empty answer over a window the store does not reach back to is not a true negative.
     /// </summary>
     private static async Task<string> UnavailableAsync(
@@ -306,10 +296,8 @@ public sealed class DarlingMcpMemoryGrantTools
         "window[] peaks are sampled once per collection interval and can miss a wait or grant shorter than it; a peak of 0 does not rule out grant pressure (check RESOURCE_SEMAPHORE in get_wait_stats). A peak of 0 has a null *_at.";
 
     /// <summary>
-    /// The window half's payload shape, shared by both lenses so the same key set describes a semaphore's
-    /// window and a pool's window (the pool lens carries a null <c>resource_semaphore_id</c>, which
-    /// <see cref="McpHelpers.JsonOptions"/> writes rather than drops — the key is present on both so a
-    /// caller can read one shape).
+    /// The window half's payload shape, shared by both lenses. The pool lens carries a null <c>resource_semaphore_id</c>, which
+    /// <see cref="McpHelpers.JsonOptions"/> writes rather than drops, so one key set describes both.
     /// </summary>
     internal static object WindowShape(MemoryGrantWindowRow w) => new
     {

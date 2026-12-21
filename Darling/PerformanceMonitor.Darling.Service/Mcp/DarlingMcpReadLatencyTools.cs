@@ -22,12 +22,9 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read-latency MCP surface (#4442 scope 2) — the tool measuring its OWN read speed, so "which of our
-/// reads is really slow, and how often does it time out" is a query over stored history instead of a guess
-/// from the last slow-query log line. Reads the hourly histogram <see cref="ReadLatencyAccumulator"/> flushes
-/// into <c>collect.read_latency</c>: per (surface, route), the summed count/total/max and the element-wise
-/// summed bucket histogram over the window, from which <see cref="ReadLatencyPercentiles"/> answers
-/// p50/p95/p99 as bucket UPPER-BOUND estimates. Store-scoped by nature, so it takes no <c>server_name</c>.
+/// The read-latency MCP surface (#4442): the tool measuring its own read speed from the hourly histogram <see cref="ReadLatencyAccumulator"/>
+/// flushes into <c>collect.read_latency</c>, per (surface, route). <see cref="ReadLatencyPercentiles"/> answers p50/p95/p99 as bucket upper-bound
+/// estimates. Store-scoped, so it takes no <c>server_name</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpReadLatencyTools
@@ -36,10 +33,9 @@ public sealed class DarlingMcpReadLatencyTools
     public const int DefaultLimit = 25;
 
     /// <summary>
-    /// The caveat every row of this surface carries: percentiles here are the SMALLEST bucket upper bound
-    /// whose cumulative count reaches the target, never an interpolation — the same honesty
-    /// <see cref="ReadLatencyPercentiles.FromBuckets"/> documents. A percentile flagged <c>"≥ &lt;bound&gt;"</c>
-    /// means the true value is only proven to exceed the last finite bucket, with no bound above it to report.
+    /// The caveat every row carries: a percentile is the smallest bucket upper bound whose cumulative count reaches the target, never an
+    /// interpolation (<see cref="ReadLatencyPercentiles.FromBuckets"/>). A <c>"≥ &lt;bound&gt;"</c> flag means the value is only proven to exceed
+    /// the last finite bucket.
     /// </summary>
     internal const string BucketEstimateNote =
         "p50/p95/p99 are bucket UPPER-BOUND estimates from a fixed log-scale histogram, never an interpolation"
@@ -371,10 +367,9 @@ public sealed class DarlingMcpReadLatencyTools
     }
 
     /// <summary>
-    /// Serializes the page: the first <paramref name="limit"/> rows, further cut to fit <paramref name="budgetBytes"/>.
-    /// Rows are taken greedily in order using each row's own bytes plus a comma, then the REAL final response is
-    /// serialized and, while it is over budget with more than one row, the last row is dropped and it is
-    /// serialized again — the envelope's own digits and the true/false spelling depend on the final page.
+    /// Serializes the page: the first <paramref name="limit"/> rows, cut to fit <paramref name="budgetBytes"/>. Rows are taken greedily by their
+    /// own bytes, then the real response is serialized and, while over budget with more than one row, the last row is dropped and it is serialized
+    /// again, because the envelope's digits and the true/false spelling depend on the final page.
     /// </summary>
     internal static string BuildResponse(int hours, string? surface, string? route, IReadOnlyList<object> shaped, int limit, int budgetBytes, object? admission = null, DateTime? splitAt = null, IReadOnlyList<string>? processStarts = null)
     {

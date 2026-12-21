@@ -13,10 +13,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// The window validators every Darling read calls (#5814): each runs the shared <see cref="McpHelpers"/> check and, when it
-/// passes, notes the window the read will run with on the <see cref="ReadScope"/>. The window is the one after the
-/// arguments resolved, so a call that left <c>hours_back</c> out notes the default it reads, and the slow-read row records
-/// that window rather than none. A refused window notes nothing. Outside a read scope the note is ignored. The checks and
-/// their messages are the shared ones, word for word: these only add the note.
+/// passes, notes the resolved window on the <see cref="ReadScope"/>, so a call that left <c>hours_back</c> out notes the default it reads
+/// and the slow-read row records that window. A refused window notes nothing. Outside a read scope the note is ignored.
+/// The checks and messages are the shared ones.
 /// </summary>
 internal static class DarlingReadWindow
 {
@@ -47,11 +46,11 @@ internal static class DarlingReadWindow
     /// <summary>
     /// #12276: a window named by its two ends, for the read that lets a brushed range stand in for <c>hours_back</c> and <c>as_of</c>.
     /// <paramref name="isRange"/> is false (and the answer null) when the caller sent neither end, so the caller falls through to
-    /// <see cref="Validate(int, string, out DateTime)"/>. Both ends or neither. <c>hours_back</c> and <c>as_of</c> are refused beside
-    /// them, never read as one more bound. The range is (start, end], the half-open shape every windowed read places an instant by.
-    /// The end is after the start, the span is at most <paramref name="maxHours"/> (the read's longest <c>hours_back</c>), and the
-    /// start is not before <paramref name="nowUtc"/> minus <paramref name="retentionDays"/>, because a range the store no longer
-    /// holds is refused, not answered as an empty quiet one. A refused range notes nothing.
+    /// <see cref="Validate(int, string, out DateTime)"/>. Both ends or neither. <c>hours_back</c> and <c>as_of</c> are refused beside them.
+    /// The range is (start, end], the half-open shape every windowed read places an instant by. The end is after the start, the span is at most
+    /// <paramref name="maxHours"/> (the read's longest <c>hours_back</c>), and the start is not before <paramref name="nowUtc"/> minus
+    /// <paramref name="retentionDays"/>, because a range older than the store holds is refused, not answered as an empty quiet one.
+    /// A refused range notes nothing.
     /// </summary>
     internal static string? ValidateRange(
         string? windowStart, string? windowEnd, int? hoursBack, string? asOf, int maxHours, int retentionDays, DateTime nowUtc,

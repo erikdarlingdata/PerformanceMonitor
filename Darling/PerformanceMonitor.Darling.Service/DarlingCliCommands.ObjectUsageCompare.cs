@@ -87,12 +87,9 @@ public static partial class DarlingCliCommands
         return true;
     }
 
-    /// <summary>
-    /// <c>--object-usage-compare &lt;server&gt; &lt;database&gt; [days]</c> (#9349): reads one database's object usage window both ways, from the
-    /// stored chain and from every snapshot, and prints "identical" with both timings, or each difference. It reads only, so a login that can
-    /// read the store is enough, and it never builds or changes a chain. Exit codes: 0 identical, 1 usage or configuration, 2 the store cannot
-    /// be read, 3 the answers differ, 4 the chain cannot answer the window (nothing to compare).
-    /// </summary>
+    /// <summary><c>--object-usage-compare &lt;server&gt; &lt;database&gt; [days]</c> (#9349): reads one database's object usage window from the stored chain and from
+    /// every snapshot, and prints "identical" with both timings or each difference. Read only, and it never builds or changes a chain.
+    /// Exit codes: 0 identical, 1 usage or configuration, 2 store unreadable, 3 answers differ, 4 the chain cannot answer the window.</summary>
     public static async Task<int> ObjectUsageCompareAsync(string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
         const string Verb = "--object-usage-compare";
