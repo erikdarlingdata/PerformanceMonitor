@@ -14,23 +14,18 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Query Store Clutter sub-tab (#3797) — the desktop surface of <c>get_query_store_clutter</c>, sitting
-/// after Query Store Regressions in the Queries group because it answers the question those grids raise:
-/// which DATABASE is making the Query Store catalog expensive, and why.
+/// The Query Store Clutter sub-tab (#3797), the desktop surface of <c>get_query_store_clutter</c>: which DATABASE is making the
+/// Query Store catalog expensive, and why.
 ///
-/// <para><b>One read, three renderings.</b> The grid, the recommendation pane and the per-server overhead
-/// block all come from a single <see cref="ViewerDataService.GetQueryStoreClutterAsync"/> call over the
-/// toolbar's window — the same statements and the same composition the MCP tool and the web panel use. No
-/// slicer and no comparison: this is a verdict over the whole window, not a series over one metric, which is
-/// the same reason Query Store Regressions and Plan Corrections beside it have neither.</para>
+/// <para>The grid, the recommendation pane and the per-server overhead block all come from one
+/// <see cref="ViewerDataService.GetQueryStoreClutterAsync"/> call over the toolbar's window, the same composition the MCP tool and
+/// web panel use. It has no slicer or comparison, because it is a verdict over the whole window and not a series over one metric.</para>
 ///
-/// <para><b>Clutter is per DATABASE and overhead is per SERVER</b>, and the layout keeps them apart: the
-/// grid is databases, the expander below it is the instance-wide <c>QDS_*</c> waits and the Query Store
-/// memory clerk, labelled as per-server, and nothing attributes one to the other.</para>
+/// <para>Clutter is per DATABASE and overhead is per SERVER: the grid is databases and the expander below it is the
+/// instance-wide <c>QDS_*</c> waits and Query Store memory clerk, labelled as per-server.</para>
 ///
-/// <para><b>An excluded replica is still a row.</b> The Excluded / Excluded Because columns carry the
-/// architectural reason on the database's own line; a filtered-out replica would leave an operator who knows
-/// the database exists unable to tell "not cluttered" from "not shown" (topology ruling, 2026-09-20).</para>
+/// <para>An excluded replica is still a row. The Excluded / Excluded Because columns carry the architectural reason on the
+/// database's own line, so an operator can tell "not cluttered" from "not shown".</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -89,12 +84,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Raises or hides the "Showing since" banner of the Query Store Clutter panel (#4966), through the shared step the other server-tab
-    /// grids use: the probe's answer (<paramref name="probe"/>, started beside the read:
-    /// <see cref="ViewerDataService.GetQueryStoreClutterDataStartAsync"/>, the later of the plan churn's and the read cost's starts)
-    /// is compared with the window's start, so a range that reaches before it names where it starts and a covered range names
-    /// nothing. The probe is awaited through <see cref="DataStartOrNullAsync"/>, so a probe that throws costs this banner and nothing
-    /// after it. <c>internal static</c> so the store-backed tests run the same step as the tab.
+    /// Raises or hides the "Showing since" banner of the Query Store Clutter panel (#4966) through the shared step. The probe's
+    /// answer (<see cref="ViewerDataService.GetQueryStoreClutterDataStartAsync"/>, the later of the plan churn's and the read cost's
+    /// starts) is compared with the window's start, so a range that reaches before it names where it starts. The probe is awaited
+    /// through <see cref="DataStartOrNullAsync"/>. <c>internal static</c> so the store-backed tests run the same step as the tab.
     /// </summary>
     /// <param name="banner">The panel's banner.</param>
     /// <param name="probe">The panel's data-start probe, started beside its read.</param>

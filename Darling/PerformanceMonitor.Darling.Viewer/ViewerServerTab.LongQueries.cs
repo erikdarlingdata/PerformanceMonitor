@@ -18,9 +18,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// The disabled-trace banner for a target of <paramref name="engineEdition"/>: where the switch is, then where
-    /// the session lives (<see cref="LongQueryCompletionsCollector.SessionScopeSentence"/>). On Azure SQL Database the
-    /// session is per monitored database, so the banner must not say it is on the server.
+    /// The disabled-trace banner for a target of <paramref name="engineEdition"/>: where the switch is, then where the session
+    /// lives (<see cref="LongQueryCompletionsCollector.SessionScopeSentence"/>). On Azure SQL Database the session is per
+    /// monitored database, so the banner must not say it is on the server.
     /// </summary>
     internal static string LongQueriesDisabledText(int engineEdition) =>
         "The long-query completion trace is OFF for this server. It is opt-in because a completion trace adds overhead "
@@ -29,9 +29,8 @@ public partial class ViewerServerTab
         + LongQueryCompletionsCollector.SessionScopeSentence(engineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
 
     /// <summary>
-    /// The "trace is off" note's answer from the trace check: true when the trace is on (the note hides), false when it is off
-    /// (the note shows), null when the check failed. A failed check is logged (<paramref name="warn"/> takes the log source and
-    /// the message, <see cref="ViewerLogger.Warn"/> by default) and answers null, so the caller leaves the note as it was.
+    /// The "trace is off" note's answer: true when the trace is on, false when it is off, null when the check failed.
+    /// A failed check is logged (<paramref name="warn"/>, <see cref="ViewerLogger.Warn"/> by default) so the caller leaves the note as it was.
     /// </summary>
     internal static async Task<bool?> TraceEnabledOrNullAsync(Task<bool> check, Action<string, string>? warn = null)
     {
@@ -107,12 +106,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Long Queries inner tab (#1496): completed long-running queries (rpc/batch over the duration
-    /// threshold) plus attentions (cancels/timeouts) from the opt-in XE session, windowed on the toolbar's
-    /// range and bound through the filter manager. Because the collector is default OFF, an explicit
-    /// empty-state banner is shown while it is disabled, pointing the operator at the exact switch
-    /// (Settings → Collection Schedule → Edit Collector Schedules… → the Enabled box). The grid applies a
-    /// view-only DESCENDING-by-duration sort, never touching the reader's chronological ORDER BY.
+    /// Long Queries inner tab (#1496): completed long-running queries plus attentions (cancels/timeouts) from the opt-in XE
+    /// session, over the toolbar's range. The collector is default OFF, so a banner points the operator at the switch while it
+    /// is disabled. The grid sorts DESCENDING by duration in the view only, leaving the reader's chronological ORDER BY alone.
     /// </summary>
     private async Task LoadLongQueriesAsync(ViewerLoadTimer? timer = null)
     {

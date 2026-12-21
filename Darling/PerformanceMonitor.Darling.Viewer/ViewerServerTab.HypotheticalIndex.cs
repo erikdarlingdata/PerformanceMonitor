@@ -18,25 +18,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The one place a human can ask "would an index on this column actually help?" (#2612).
+/// "Would an index on this column help?" (#2612), asked from the predicate-statistics grid only, on demand and never
+/// scheduled, for a predicate row somebody is already looking at.
 ///
 /// <para>
-/// It hangs off the predicate-statistics grid and nowhere else, which is the shape the feature was scoped
-/// to: <b>on demand only, never scheduled</b>, driven from a specific predicate row somebody is already
-/// looking at. That grid names columns filtered on heavily with nothing supporting them; this turns each
-/// one from a candidate into an answer.
-/// </para>
-///
-/// <para>
-/// Until this existed the command had no caller at all — it shipped reachable only by hand-writing a row
-/// into the command queue, which is how it was tested and is not a feature.
-/// </para>
-///
-/// <para>
-/// <b>The row's own two reasons are not the same question.</b> Poor selectivity means an index might help.
-/// A large estimate error means the planner is working from a wrong row count, and an index will not fix a
-/// plan built on one — the experiment will usually say so, but the dialog says it first, because a "no"
-/// that arrives after a round trip teaches less than one that arrives before it.
+/// The row's two reasons are different questions. Poor selectivity means an index might help. A large estimate error means
+/// the planner works from a wrong row count, which an index will not fix, so the dialog says that before the experiment runs.
 /// </para>
 /// </summary>
 public partial class ViewerServerTab
@@ -157,8 +144,7 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// The service's own sentence, which already says whether the planner would switch and by how much.
-    /// Re-deriving a verdict here would give the Viewer and every other caller two ways to describe one
-    /// result, and they would eventually disagree.
+    /// A second verdict here could disagree with it.
     /// </summary>
     internal static string? Explanation(string? resultJson)
     {

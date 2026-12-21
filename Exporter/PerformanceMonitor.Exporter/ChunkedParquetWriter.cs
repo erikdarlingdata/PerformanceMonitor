@@ -3,18 +3,13 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Writes rows of a wide table (plan XML, query text) to one Parquet file with memory bounded by the chunk size, not
-/// by the table size. Each chunk of <see cref="ChunkRows"/> rows goes through the DuckDB appender into its own
-/// in-memory DuckDB instance, is written to a part file, and the instance is closed; <see cref="Complete"/> streams
-/// the parts into the final file.
-///
-/// A fresh instance per chunk is what bounds memory. Reusing one instance, even dropping the table and checkpointing
-/// after every chunk, grew native memory with the total rows appended (measured: 1.3 GB for 20,000 plans of 51 KB,
-/// 3.0 GB for 60,000). A fresh instance per chunk stayed at about 0.5 GB for both.
-///
-/// The final file is not sorted unless the caller passes an ORDER BY to <see cref="Complete"/>. Sorting a day of Query
-/// Store plans on a large store (hundreds of thousands of plans, tens of GB of XML) cannot be done in bounded memory,
-/// and nothing reads these tables in key order: a loader matches keys.
+/// Writes rows of a wide table (plan XML, query text) to one Parquet file with memory bounded by the chunk size. Each chunk of
+/// <see cref="ChunkRows"/> rows goes through the DuckDB appender into its own in-memory DuckDB instance, is written to a part file,
+/// and the instance is closed. <see cref="Complete"/> streams the parts into the final file.
+/// A fresh instance per chunk is what bounds memory: reusing one, even dropping the table and checkpointing after every chunk, grew
+/// native memory with the total rows appended.
+/// The final file is unsorted unless the caller passes an ORDER BY to <see cref="Complete"/>. A day of Query Store plans on a large
+/// store cannot be sorted in bounded memory, and a loader matches keys, not order.
 /// </summary>
 public sealed class ChunkedParquetWriter : IDisposable
 {
@@ -22,16 +17,14 @@ public sealed class ChunkedParquetWriter : IDisposable
     public const int ChunkRows = 1000;
 
     /// <summary>
-    /// Most bytes per part file, counted from the sizes callers pass to <see cref="RowAppended(long)"/>. A row count
-    /// alone does not bound memory: a large store's Query Store plans reach 3.6 MB, so 1,000 of them can be gigabytes,
-    /// and the first 1,000-row chunk over DuckDB's 1.8 GiB limit failed a scheduled export three times.
+    /// Most bytes per part file, counted from the sizes callers pass to <see cref="RowAppended(long)"/>. A row count alone does not
+    /// bound memory: Query Store plans can reach several MB, so 1,000 of them can pass DuckDB's memory limit and fail a scheduled export.
     /// </summary>
     public const long ChunkBytes = 64L * 1024 * 1024;
 
     /// <summary>
-    /// Row groups for these wide tables end at 1,000 rows or 64 MB, whichever comes first, so neither a part nor the
-    /// final file ever needs a gigabyte-sized row group in memory. ROW_GROUP_SIZE_BYTES needs preserve_insertion_order
-    /// off, which <see cref="DuckDbSession"/> sets on every connection.
+    /// Row groups end at 1,000 rows or 64 MB, whichever comes first, so neither a part nor the final file needs a gigabyte-sized row
+    /// group in memory. ROW_GROUP_SIZE_BYTES needs preserve_insertion_order off, which <see cref="DuckDbSession"/> sets on every connection.
     /// </summary>
     private const string WideParquetOptions = "FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1000, ROW_GROUP_SIZE_BYTES '64MB'";
 
@@ -90,10 +83,9 @@ public sealed class ChunkedParquetWriter : IDisposable
     }
 
     /// <summary>
-    /// Writes the last chunk and streams every part into <paramref name="outputPath"/>. <paramref name="orderBy"/> is an
-    /// already-quoted ORDER BY list (see <see cref="TotalOrder"/>); give it only when the sort is bounded, for example a
-    /// narrow table or a unique key. <paramref name="shape"/> may rewrite the SELECT over the parts: it gets the
-    /// completion connection and the parts relation, and returns the SELECT to write.
+    /// Writes the last chunk and streams every part into <paramref name="outputPath"/>. <paramref name="orderBy"/> is an already-quoted
+    /// ORDER BY list (<see cref="TotalOrder"/>), for a bounded sort such as a narrow table or a unique key. <paramref name="shape"/> may
+    /// rewrite the SELECT over the parts: it gets the completion connection and the parts relation and returns the SELECT to write.
     /// </summary>
     public void Complete(string outputPath, string? orderBy = null, Func<DuckDBConnection, string, string>? shape = null)
     {

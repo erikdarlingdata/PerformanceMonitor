@@ -14,16 +14,15 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// Awaits a load's main read, started beside its data-start probe, and watches the probe if that read throws (#5022). A load
-    /// awaits its probe only at the banner step, after the read; a read that throws unwinds past that step, and the probe task is then
-    /// never awaited, so a probe that fails later reaches <c>App.OnUnobservedTaskException</c> and is logged as an Error. The probe is
-    /// only the "Showing since" note, so its failure is a warning (<see cref="DataStartAnswerAsync"/> logs it as one), and the read's
-    /// own exception goes on to the shell's handler as before. A read that succeeds leaves the probe to the banner step.
+    /// Awaits a load's main read, started beside its data-start probe, and watches the probe if that read throws (#5022). A
+    /// read that throws unwinds past the banner step that awaits the probe, so a probe that fails later would reach
+    /// <c>App.OnUnobservedTaskException</c> and log an Error. The probe only drives the "Showing since" note, so its failure is
+    /// a warning (<see cref="DataStartAnswerAsync"/>) and the read's own exception goes on to the shell's handler.
     /// </summary>
     /// <param name="read">The load's main read: one read, or the join of several.</param>
     /// <param name="probe">The data-start probe the tab started beside the read.</param>
     /// <param name="surface">The surface the probe's warning names.</param>
-    /// <param name="warn">Takes the log source and message of a failed probe; <see cref="ViewerLogger.Warn"/> by default.</param>
+    /// <param name="warn">Takes the log source and message of a failed probe, <see cref="ViewerLogger.Warn"/> by default.</param>
     internal static Task AwaitReadWatchingProbeAsync(Task read, Task<DateTime?> probe, string surface, Action<string, string>? warn = null)
         => ViewerProbeWatch.AwaitReadWatchingProbeAsync(read, probe, surface, warn);
 }

@@ -17,22 +17,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-chart right-click drill-downs — a faithful port of Lite's <c>ServerTab.DrillDown.cs</c> +
-/// <c>AddChartDrillDownMenuItem</c> / <c>AddWaitDrillDownMenuItem</c> (ServerTab.xaml.cs:319-365), adapted to
-/// the viewer's already-shipped drill-down surfaces (the query heatmap already navigates through
-/// <see cref="NavigateToActiveQueriesForWindowAsync"/>). Every resource / trend chart gets a
-/// "Show Active Queries at This Time"; the Blocking / Deadlocks trend charts get
-/// "Show Blocking / Deadlocks at This Time"; the Wait Stats chart gets a wait-specific
-/// "Show Queries With &lt;wait&gt;" that opens the <see cref="WaitDrillDownWindow"/>.
-///
-/// <para>Two notes, both inherent to the viewer: (1) Like Lite, each drill-down item is Inserted at the top of
-/// the chart's copy/save/export <see cref="ContextMenu"/> (now a Darling-local port of Lite's
-/// <c>ContextMenuHelper</c>, in ViewerServerTab.ChartContextMenu.cs) — <see cref="BuildChartContextMenu"/>
-/// builds that menu and takes right-click over from ScottPlot (<see cref="RemoveScottPlotContextMenuResponses"/>),
-/// then <see cref="AddChartDrillDownMenuItem"/> adds the drill-down item to the SAME menu, so both coexist.
-/// (2) The chart X axis is the naive-UTC instant (the display zone only relabels it, #4766), so the
-/// nearest-series time the <see cref="ChartHoverHelper"/> returns is already the store's naive UTC, and the
-/// +/-30-minute window is read around it as is.</para>
+/// The per-chart right-click drill-downs, ported from Lite's <c>ServerTab.DrillDown.cs</c>. Each is inserted at the top of
+/// the chart's copy/export <see cref="ContextMenu"/> built by <see cref="BuildChartContextMenu"/>. The chart X axis is
+/// the naive-UTC instant (#4766), so the hover time is read as is for the +/-30-minute window.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -127,15 +114,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Inserts a right-click drill-down item at the TOP of a chart's existing copy/export
-    /// <paramref name="menu"/> (Lite's <c>AddChartDrillDownMenuItem</c>: <c>Insert(0, item)</c> +
-    /// <c>Insert(0, separator)</c>, so the menu reads [drill-down] [separator] [copy/save/export]). The menu's
-    /// right-click was already taken over by <see cref="BuildChartContextMenu"/>; this only adds the item +
-    /// its Opened/Click behavior, so the two coexist in one menu. The Opened handler resolves the
-    /// nearest-series time under the cursor via the chart's hover helper (disabling the item off any
-    /// series); the Click routes that time (a UTC instant) to <paramref name="handler"/>, which reads the
-    /// window around it. <paramref name="hoverAccessor"/> is read at Opened time (not captured) so
-    /// lazily-created hovers resolve.
+    /// Inserts a drill-down item and separator at the TOP of a chart's copy/export <paramref name="menu"/>.
+    /// <paramref name="hoverAccessor"/> is read at Opened time so lazily-created hovers resolve, and the item is
+    /// disabled off any series. Click routes the hovered UTC instant to <paramref name="handler"/>.
     /// </summary>
     private void AddChartDrillDownMenuItem(
         ScottPlot.WPF.WpfPlot chart, ContextMenu menu, Func<ChartHoverHelper?> hoverAccessor, string label, Action<DateTime> handler)
@@ -167,12 +148,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Wait Stats chart's specialized right-click "Show Queries With &lt;wait&gt;" (Lite's
-    /// <c>AddWaitDrillDownMenuItem</c>), inserted at the top of the chart's copy/export <paramref name="menu"/>
-    /// (same coexistence as <see cref="AddChartDrillDownMenuItem"/>). The hover's nearest series is a wait TYPE
-    /// (the series label), so the item header names it and the Click opens the <see cref="WaitDrillDownWindow"/>
-    /// for that wait over the drill window. Underscores in the wait type are doubled so WPF doesn't treat them
-    /// as an access key.
+    /// The Wait Stats chart's "Show Queries With &lt;wait&gt;" item, inserted at the top of <paramref name="menu"/>.
+    /// Underscores in the wait type are doubled so WPF does not treat them as an access key.
     /// </summary>
     private void AddWaitDrillDownMenuItem(ScottPlot.WPF.WpfPlot chart, ContextMenu menu, Func<ChartHoverHelper?> hoverAccessor)
     {
@@ -205,9 +182,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Takes right-click over from ScottPlot and shows <paramref name="menu"/> at the cursor — the ported
-    /// heatmap drill-down's exact approach (<see cref="RemoveScottPlotContextMenuResponses"/> +
-    /// PreviewMouseRightButtonDown), factored so every drill-down chart and the heatmap share one path.
+    /// Takes right-click over from ScottPlot (<see cref="RemoveScottPlotContextMenuResponses"/>) and shows <paramref name="menu"/> at the cursor.
     /// </summary>
     private static void AttachChartContextMenu(ScottPlot.WPF.WpfPlot chart, ContextMenu menu)
     {
@@ -241,19 +216,14 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The live-snapshot indicator's text while a drill-down window is shown (#4766): both ends worded as hours and
-    /// minutes of <paramref name="zone"/>, the display zone of the mode the tab is in. An end in the repeated hour
-    /// of an autumn change carries its UTC offset, so a 60-minute window that starts and ends at the same wall time
-    /// does not read as a window of no length. The same wording as Lite's <c>DrillDownIndicatorText</c>; the
-    /// generic drill and the heatmap drill both use it.
+    /// The live-snapshot indicator's text while a drill-down window is shown (#4766), in hours and minutes of <paramref name="zone"/>.
+    /// An end in the repeated hour of an autumn change carries its UTC offset, so a 60-minute window does not read as zero length.
     /// </summary>
     internal static string DrillDownIndicatorText(DateTime fromUtc, DateTime toUtc, TimeZoneInfo zone) =>
         $"Drill-down: {DisplayZone.Format(fromUtc, zone, "HH:mm")} → {DisplayZone.Format(toUtc, zone, "HH:mm")}";
 
     /// <summary>
-    /// "Show Active Queries at This Time" — navigates to Queries -> Active Queries filtered to the +/-30-minute
-    /// window around the clicked point (Lite's OnActiveQueriesDrillDown). Also the target of the Overview
-    /// lanes' <c>ShowActiveQueriesRequested</c> event.
+    /// "Show Active Queries at This Time": opens Active Queries over the +/-30-minute window around the clicked point.
     /// </summary>
     private async void OnActiveQueriesDrillDown(DateTime centreUtc)
     {
@@ -272,9 +242,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// "Show Blocking at This Time" — navigates to Blocking -> Blocked Process Reports filtered to the
-    /// +/-30-minute window (Lite's OnBlockingDrillDown, targeting Darling's existing
-    /// <see cref="LoadBlockedProcessReportsAsync"/> loader).
+    /// "Show Blocking at This Time": opens Blocking, Blocked Process Reports over the +/-30-minute window
+    /// (<see cref="LoadBlockedProcessReportsAsync"/>).
     /// </summary>
     private async void OnBlockingDrillDown(DateTime centreUtc)
     {
@@ -333,9 +302,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Opens the <see cref="WaitDrillDownWindow"/> for a wait type over the +/-30-minute drill window (Lite's
-    /// ShowQueriesForWaitType_Click). Owned by this tab's window so the shared plan window it spawns floats
-    /// above it; the drill window reads correlated snapshots from Postgres (no live SQL).
+    /// Opens the <see cref="WaitDrillDownWindow"/> for a wait type over the drill window. Owned by this tab's window
+    /// so the plan window it spawns floats above it. The window reads stored snapshots from Postgres.
     /// </summary>
     private void ShowQueriesForWaitType(string waitType, DateTime centreUtc)
     {

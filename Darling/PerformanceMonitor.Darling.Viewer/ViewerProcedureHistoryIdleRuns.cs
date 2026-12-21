@@ -13,11 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #5449: the procedure_stats collector stores no row for a procedure in a cycle where it did no work. An older store kept
-/// one (deltas 0), so its per-procedure history chart drew a 0 for the quiet minute. A newer store has a hole there, and a
-/// line drawn across the hole shows the busy minutes either side as if the procedure ran all the time. The chart adds the
-/// collector's runs that stored no row for this procedure back as 0 points, so both kinds of store draw the same.
-/// The history GRID is not changed: it lists the minutes with work. Lite's twin is <c>ProcedureHistoryIdleRuns</c>.
+/// #5449: the procedure_stats collector stores no row for a procedure in a cycle where it did no work. A line drawn across
+/// that hole shows the busy minutes either side as constant activity. The chart adds the collector's runs with no row for this
+/// procedure back as 0 points. The history grid is unchanged. Lite's twin is <c>ProcedureHistoryIdleRuns</c>.
 /// </summary>
 internal static class ViewerProcedureHistoryIdleRuns
 {
@@ -26,14 +24,10 @@ internal static class ViewerProcedureHistoryIdleRuns
 
     /// <summary>
     /// The collector runs that left no row for the procedure, between its first and last stored row, as the time to plot each
-    /// 0 at. Darling stamps a run's rows when the run starts and writes its log row after the run, so a run's rows sit just
-    /// before its log time: run k owns the rows in (the previous run's log time, its own log time]. A run is a candidate when
-    /// the previous run's log time is at or after the first row and its own is before the last (the procedure was in the cache
-    /// for the whole of its span), and idle when no row of the procedure falls in what it owns. The 0 goes at the log time minus
-    /// the logged duration, so it never lands before the run's real start. The duration is only the placement: it covers
-    /// the run's query and store time, not its wall clock, so it never decides ownership. Runs before the first row or after
-    /// the last are not returned: the procedure was not in the cache yet, or had left it, and a 0 there would be invented.
-    /// Both lists ascending.
+    /// 0 at. Darling stamps a run's rows at its start and logs it after, so run k owns the rows in (previous run's log time,
+    /// its own log time]. A run is idle when it falls inside the span and owns no row. The 0 goes at the log time minus the
+    /// logged duration, so it never lands before the run's start. The duration only places the point, it never decides
+    /// ownership. Runs outside the span are not returned, since a 0 there would be invented. Both lists ascending.
     /// </summary>
     internal static List<DateTime> IdleRunTimes(IReadOnlyList<DateTime> rowTimes, IReadOnlyList<Run> runs)
     {

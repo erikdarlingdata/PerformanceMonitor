@@ -16,14 +16,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The System Events tab's two SYSTEM-component counter-chart sub-tabs — Corruption Events and Contention
-/// Events. Both sub-tabs read the ONE SYSTEM-component feed (<see cref="ViewerDataService.GetSystemHealthAsync"/>)
-/// and select their own columns, so a single load renders all eight charts — exactly as the Dashboard's
-/// <c>RefreshSystemHealthAsync</c> feeds both tabs. Unlike the grid categories these plot EVERY collected
-/// snapshot over time (no significance filter); counts floor at 0 and the time axis is bound to the toolbar's
-/// settable window (<see cref="ViewerServerTab.GetWindowUtc"/>). The chart BODIES are the shared
-/// <see cref="SystemHealthChartRenderer"/> (byte-identical to Lite's); this partial keeps the per-app data
-/// read, the hover wiring, and the display-time projection it hands the renderer.
+/// The System Events tab's two chart sub-tabs, Corruption Events and Contention Events. Both read the one SYSTEM-component
+/// feed (<see cref="ViewerDataService.GetSystemHealthAsync"/>), so a single load draws all eight charts. They plot every
+/// collected snapshot (no significance filter) over the toolbar window (<see cref="ViewerServerTab.GetWindowUtc"/>).
+/// The chart bodies are the shared <see cref="SystemHealthChartRenderer"/>.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -67,9 +63,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads both Corruption + Contention chart sub-tabs from a single SYSTEM-component read over the
-    /// toolbar's settable window (the reads are already bounded on both ends, so no client-side end-trim
-    /// is needed unlike the start-only CPU/tempdb reads). Mirrors the Dashboard's one-refresh-feeds-both.
+    /// Loads both chart sub-tabs from one SYSTEM-component read over the toolbar window. The read is bounded on both
+    /// ends, so no client-side end-trim is needed.
     /// </summary>
     private async Task LoadSystemHealthChartsAsync(ViewerLoadTimer? timer = null)
     {
@@ -124,9 +119,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The two chart sub-tabs where the system_health_events collector cannot run (an Azure SQL Database): the charts are
-    /// hidden and its note shows in their place, since nothing can ever be plotted there. Anywhere else the charts show
-    /// and the note stays hidden.
+    /// Where system_health_events cannot run (an Azure SQL Database), hides the two chart sub-tabs' charts and shows
+    /// the note instead. Elsewhere the charts show and the note stays hidden.
     /// </summary>
     private void ShowSystemHealthChartsNote()
     {
