@@ -151,7 +151,7 @@ AND   collection_time >= $2 - INTERVAL '1 day'
 GROUP BY 1";
 
     /// <summary>
-    /// The builder's fingerprint of the days from $2 up to $4: the same columns as <see cref="FingerprintSql"/> with each day's own collection_time
+    /// The builder's fingerprint of the days from $2 on: the same columns as <see cref="FingerprintSql"/> with each day's own collection_time
     /// floor, the floor the catalog row of the day is built with.
     /// </summary>
     internal const string DueFingerprintSql = @"
@@ -165,7 +165,6 @@ SELECT
 FROM v_query_store_stats
 WHERE server_id = $1
 AND   COALESCE(interval_start_time_utc, collection_time) >= $2
-AND   COALESCE(interval_start_time_utc, collection_time) < $4
 AND   collection_time >= $2 - INTERVAL '1 day'
 AND   collection_time >= CAST(CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS TIMESTAMP) - INTERVAL '1 day'
 GROUP BY 1";
@@ -247,10 +246,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     }
 
     /// <summary>
-    /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, at most <paramref name="maxDays"/>. The
-    /// due scan takes one short hold of the read lock for each chunk of days of each server, and a build one for each slice of a day (#12495).
-    /// Returns the days built. A day whose build fails is logged and cataloged unusable, so it is read from its rows and no longer blocks
-    /// the older days. <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
+    /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, at most <paramref name="maxDays"/>, each
+    /// day in slices that each hold the read lock on their own (#12495). Returns the days built. A day whose build fails is cataloged unusable.
+    /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
@@ -261,9 +259,6 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
 
     /// <summary>The longest hold of a pass that goes to the log at information level.</summary>
     internal static readonly TimeSpan LongHoldLogThreshold = TimeSpan.FromSeconds(1);
-
-    /// <summary>Days of rows one due-scan hold covers, so a store with months of history is scanned in short holds (#12495).</summary>
-    internal const int ScanChunkDays = 14;
 
     /// <summary>Runs each step of a pass under its own read-lock hold, keeps the longest hold, lets a polling writer take the lock before the next
     /// hold asks for it, and calls the test seam once the hold has ended.</summary>
@@ -296,17 +291,6 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
         }
     }
 
-    private static long? Larger(long? a, long? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
-
-    private static IEnumerable<(DateTime From, DateTime To)> Chunks(DateTime from, DateTime to)
-    {
-        for (var start = from; start < to; start = start.AddDays(ScanChunkDays))
-        {
-            var end = start.AddDays(ScanChunkDays);
-            yield return (DateTime.SpecifyKind(start, DateTimeKind.Unspecified), DateTime.SpecifyKind(end < to ? end : to, DateTimeKind.Unspecified));
-        }
-    }
-
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
     private readonly record struct Watermark(long Rows, long? MaxCollectionId);
 
@@ -319,19 +303,18 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
 SELECT count(*), max(collection_id)
 FROM v_query_store_stats
 WHERE server_id = $1
-AND   COALESCE(interval_start_time_utc, collection_time) >= $4
+AND   COALESCE(interval_start_time_utc, collection_time) >= $2
 AND   COALESCE(interval_start_time_utc, collection_time) < $3
 AND   collection_time >= $2 - INTERVAL '1 day'";
 
-    /// <summary>The watermark of the old days from <paramref name="from"/> up to <paramref name="to"/>, under the collection floor of <paramref name="floor"/>.</summary>
-    private static Watermark ReadWatermark(DuckDBConnection connection, int serverId, DateTime floor, DateTime from, DateTime to)
+    /// <summary>The watermark of the old days from <paramref name="floor"/> up to <paramref name="to"/>.</summary>
+    private static Watermark ReadWatermark(DuckDBConnection connection, int serverId, DateTime floor, DateTime to)
     {
         using var command = connection.CreateCommand();
         command.CommandText = WatermarkSql;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = floor });
         command.Parameters.Add(new DuckDBParameter { Value = to });
-        command.Parameters.Add(new DuckDBParameter { Value = from });
         using var reader = command.ExecuteReader();
         reader.Read();
         return new Watermark(
@@ -339,8 +322,8 @@ AND   collection_time >= $2 - INTERVAL '1 day'";
             reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture));
     }
 
-    /// <summary>The closed days from <paramref name="from"/> up to <paramref name="to"/> whose rows have no equal fingerprint in the catalog. $1 server_id, $2 from, $3 today, $4 to.</summary>
-    private static List<DateTime> ReadDueDays(DuckDBConnection connection, int serverId, DateTime from, DateTime to, DateTime today)
+    /// <summary>The closed days from <paramref name="from"/> on whose rows have no equal fingerprint in the catalog. $1 server_id, $2 from, $3 today.</summary>
+    private static List<DateTime> ReadDueDays(DuckDBConnection connection, int serverId, DateTime from, DateTime today)
     {
         using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -359,7 +342,6 @@ AND   c.day < CAST($3 AS DATE)";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = from });
         command.Parameters.Add(new DuckDBParameter { Value = today });
-        command.Parameters.Add(new DuckDBParameter { Value = to });
         var days = new List<DateTime>();
         using var reader = command.ExecuteReader();
         while (reader.Read())
@@ -401,29 +383,17 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         }
 
-        /* Each server's old days are fingerprinted only when their watermark moved since the last pass that finished them. A watermark and a
-           due scan cover ScanChunkDays days a hold, so no hold grows with the history a store keeps (#12495). */
+        /* Each server's old days are fingerprinted only when their watermark moved since the last pass that finished them. */
         var due = new List<(int ServerId, DateTime Day)>();
         var oldScanned = new Dictionary<int, Watermark>();
         foreach (var serverId in serverIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var mark = new Watermark(0, null);
-            foreach (var (chunkStart, chunkEnd) in Chunks(floor, recentFrom))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var part = holds.Run("watermark", connection => ReadWatermark(connection, serverId, floor, chunkStart, chunkEnd));
-                mark = new Watermark(mark.Rows + part.Rows, Larger(mark.MaxCollectionId, part.MaxCollectionId));
-            }
-
+            var mark = holds.Run("watermark", connection => ReadWatermark(connection, serverId, floor, recentFrom));
             var rescanOld = !marks.TryGetValue(serverId, out var last) || last != mark;
-            foreach (var (chunkStart, chunkEnd) in Chunks(rescanOld ? floor : recentFrom, today))
+            foreach (var day in holds.Run("due scan", connection => ReadDueDays(connection, serverId, rescanOld ? floor : recentFrom, today)))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                foreach (var day in holds.Run("due scan", connection => ReadDueDays(connection, serverId, chunkStart, chunkEnd, today)))
-                {
-                    due.Add((serverId, day));
-                }
+                due.Add((serverId, day));
             }
 
             if (rescanOld)
@@ -444,6 +414,10 @@ AND   c.day < CAST($3 AS DATE)";
                 {
                     built++;
                     settled.Add((serverId, day));
+                }
+                else
+                {
+                    logger?.LogDebug("The object usage sums of {Day:yyyy-MM-dd} for server {ServerId} are not cataloged: the day's rows changed during the build", day, serverId);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -497,11 +471,9 @@ AND   c.day < CAST($3 AS DATE)";
     }
 
     /// <summary>
-    /// Builds one day's sums from the day's rows, replacing what the day held, in slices that each run in their own read-lock hold and
-    /// transaction (#12495): clear the day and fingerprint its rows, the statements, the modules, the texts, and last the catalog row, so a
-    /// day stopped part way has no catalog row and is read from its rows. The catalog row takes the fingerprint of the first slice, and a
-    /// day whose rows changed since then stays unbuilt (false), so the next pass builds it again and a row that lands after the first slice
-    /// makes the fingerprints differ.
+    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
+    /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
+    /// fingerprint, else the day stays unbuilt (false) and a day stopped part way has no row, so it is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {

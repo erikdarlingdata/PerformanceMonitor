@@ -365,16 +365,23 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             SeedDays(c);
         }
 
-        /* The builder holds the read lock for no longer than one step: a writer that asks as each step ends gets the lock at once. */
+        /* A writer asks as each step ends and gets the lock: no hold outlasts its step. The outcomes are checked after the build, since the
+           builder's catch blocks swallow a failure thrown from the seam. */
         var steps = new List<string>();
+        var writerFailures = new List<Exception>();
         await ObjectUsageDaySums.BuildAsync(
             _store, logger: null, maxDays: 2, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
             afterStep: step =>
             {
                 steps.Add(step);
-                Assert.Null(WriterOutcome());
+                if (WriterOutcome() is { } failure)
+                {
+                    writerFailures.Add(failure);
+                }
             });
 
+        Assert.Empty(writerFailures);
+        Assert.DoesNotContain("day unusable", steps);
         Assert.Contains("server list", steps);
         Assert.Contains("due scan", steps);
         Assert.Equal(2, steps.Count(s => s == "day catalog"));
