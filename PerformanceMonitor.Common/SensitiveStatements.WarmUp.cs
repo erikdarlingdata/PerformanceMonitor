@@ -14,16 +14,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The waiting half of the start-up warm-up (#5478, round 1 of #5484). The warm-up itself lives in
-/// <c>AlertStatementFilter.WarmUpAsync</c> (Alerting), which Common cannot see, so it registers its task here, beside
-/// the code it warms. Every path that judges a large document (an alert, an MCP or web read) asks here whether the
-/// warm-up is still running.
-/// <para><b>One deadline.</b> The warm-up records when it started. Any caller waits at most until start + 3 s, so once
-/// that moment has passed nobody waits: a hung or slow warm-up costs the process 3 s once, not 3 s per caller, and a
-/// timed-out async wait followed by a sync wait does not wait twice.</para>
-/// <para><b>Size gate.</b> The blocking wait applies only to a call that will judge at least
-/// <see cref="WarmUpWaitGateChars"/> characters in total. Below that a cold walk fits the base judging budget, so a
-/// small alert never waits, and a UI thread that fires a small alert is never held for the warm-up.</para>
+/// The waiting half of the start-up warm-up (#5478). The warm-up itself lives in <c>AlertStatementFilter.WarmUpAsync</c>
+/// (Alerting), which Common cannot see, so it registers its task here. Every path that judges a large document asks
+/// here whether the warm-up is still running.
+/// <para><b>One deadline.</b> Any caller waits at most until the warm-up's start + 3 s, so a hung warm-up costs the
+/// process 3 s once, not per caller.</para>
+/// <para><b>Size gate.</b> Only a call that will judge at least <see cref="WarmUpWaitGateChars"/> characters waits.
+/// Below that a cold walk fits the base budget, and a UI thread firing a small alert is never held.</para>
 /// </summary>
 public static partial class SensitiveStatements
 {
@@ -47,10 +44,9 @@ public static partial class SensitiveStatements
     private static readonly AsyncLocal<bool> s_insideWarmUp = new();
 
     /// <summary>
-    /// Registers a warm-up and starts <paramref name="body"/> on the thread pool. The registration (task and start time)
-    /// is written BEFORE the body can run, so nothing the body does can see an older warm-up. The task it returns always
-    /// completes normally: a body that throws is swallowed, because a warm-up that fails changes nothing (the first real
-    /// call does the same work).
+    /// Registers a warm-up and starts <paramref name="body"/> on the thread pool. The registration is written BEFORE
+    /// the body can run, so nothing the body does can see an older warm-up. The returned task always completes
+    /// normally: a body that throws is swallowed, because the first real call does the same work.
     /// </summary>
     internal static Task StartWarmUp(Func<Task> body)
     {
@@ -94,10 +90,9 @@ public static partial class SensitiveStatements
     private static long s_warmUpWaits;
 
     /// <summary>
-    /// True only while a call could still be made to wait: a warm-up is registered, it has not completed, the caller is
-    /// not the warm-up itself, and its single deadline has not passed. A cheap read (no sizing, no wait): the callers
-    /// size a document only when this is true, so after the first seconds of the process no sweep or alert pays for
-    /// sizing (#5484). Shares <see cref="IsWarmUpPending"/> with the waits, so the two never drift.
+    /// True only while a call could still be made to wait: a warm-up is registered, not completed, the caller is not
+    /// the warm-up itself, and its single deadline has not passed. A cheap read, so callers size a document only when
+    /// this is true (#5484). Shares <see cref="IsWarmUpPending"/> with the waits.
     /// </summary>
     internal static bool WarmUpPending
     {
@@ -126,8 +121,8 @@ public static partial class SensitiveStatements
 
     /// <summary>
     /// Blocks while a warm-up is running, when this call will judge <paramref name="judgedChars"/> characters in total
-    /// and that is at least <see cref="WarmUpWaitGateChars"/>; never past the single deadline. For callers that already
-    /// run on a pool thread (the MCP and web sweep) or that carry small text (an alert). Never throws.
+    /// and that is at least <see cref="WarmUpWaitGateChars"/>, never past the single deadline. For callers already on
+    /// a pool thread (the MCP and web sweep) or that carry small text (an alert). Never throws.
     /// </summary>
     internal static void WaitForWarmUp(long judgedChars)
     {
@@ -144,9 +139,9 @@ public static partial class SensitiveStatements
     }
 
     /// <summary>
-    /// The sized form: <paramref name="sizeOfCall"/> (a walk of the whole result or context, which for an MCP result can
-    /// copy megabytes) runs only while <see cref="WarmUpPending"/> is true. Otherwise there is no sizing and no wait.
-    /// Never throws from the wait; a throw from <paramref name="sizeOfCall"/> is the caller's.
+    /// The sized form: <paramref name="sizeOfCall"/> (a walk of the whole result, which for an MCP result can copy
+    /// megabytes) runs only while <see cref="WarmUpPending"/> is true. Never throws from the wait, but a throw from
+    /// <paramref name="sizeOfCall"/> is the caller's.
     /// </summary>
     internal static void WaitForWarmUp(Func<long> sizeOfCall)
     {
@@ -159,9 +154,8 @@ public static partial class SensitiveStatements
     }
 
     /// <summary>
-    /// True when there is nothing to wait for or the warm-up finished; false when the deadline (start + limit) passed
-    /// first or the wait failed. Nothing waits when there is no warm-up, it already finished, the caller is the warm-up,
-    /// or the deadline has passed. Never throws.
+    /// True when there is nothing to wait for or the warm-up finished, false when the deadline (start + limit)
+    /// passed first or the wait failed. Nothing waits when the caller is the warm-up itself. Never throws.
     /// </summary>
     internal static bool WaitForWarmUp(Task? warmUp, long startedTimestamp, TimeSpan limit)
     {
@@ -189,9 +183,9 @@ public static partial class SensitiveStatements
     }
 
     /// <summary>
-    /// The async twin, for callers on a thread that must not block (the alert engine's fire path, which Lite drives from
-    /// its UI thread). Completed when there is no warm-up, it finished, the caller is the warm-up, or the deadline has
-    /// passed; otherwise it waits for the warm-up or the deadline, whichever comes first. Never throws.
+    /// The async twin, for callers on a thread that must not block (the alert engine's fire path, which Lite drives
+    /// from its UI thread). Completed in the same cases as the sync wait, otherwise it waits for the warm-up or the
+    /// deadline, whichever comes first. Never throws.
     /// </summary>
     internal static Task WhenWarmAsync()
     {

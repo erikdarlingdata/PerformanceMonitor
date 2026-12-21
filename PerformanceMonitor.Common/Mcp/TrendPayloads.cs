@@ -75,16 +75,12 @@ internal sealed record MemoryBucketPoint(DateTime BucketStart, double TotalServe
 internal sealed record GrantBucketPoint(DateTime BucketStart, double AvgGrantedMb, double PeakGrantedMb);
 
 /// <summary>
-/// One bucket of a perfmon counter (#3960), its instances summed per collection first. The bucket carries every
-/// reading the envelope may need, because which one a point publishes depends on the counter's kind
-/// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>): the average and the largest reading for a level, the
-/// last reading for a cumulative counter, and the deltas over the seconds they accrued — the rated collections'
-/// (interval &gt; 0) where any exist, the unknowable collections' (interval 0) where only those do, and the unrecorded
-/// ones' (interval NULL, a pre-V127 row) otherwise, each the class's own sum so a caller's delta / interval stays
-/// the formula it always was.
-/// <para><c>ArtifactsSetAside</c> (#4476): how many instance rows this bucket excluded as an isolated
-/// single-sample Wait Statistics spike, before the SUMs/AVG/MAX above ran — defaulted to 0 so Lite, which
-/// does not yet carry the exclusion, constructs this record unchanged.</para>
+/// One bucket of a perfmon counter (#3960), its instances summed per collection first. Carries every reading the
+/// envelope may need, because the counter's kind picks which one a point publishes
+/// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>). Each delta is its own class's sum (rated: interval &gt; 0,
+/// unknowable: interval 0, unrecorded: interval NULL), so delta / interval stays exact.
+/// <para><c>ArtifactsSetAside</c> (#4476): instance rows excluded as an isolated single-sample Wait Statistics spike
+/// before the aggregates ran. Defaults to 0 for Lite.</para>
 /// </summary>
 internal sealed record PerfmonBucketPoint(
     DateTime BucketStart, double AvgValue, long MaxValue, long LastValue,
@@ -92,11 +88,9 @@ internal sealed record PerfmonBucketPoint(
     double? PeakPerSecond, int? CntrType, long ArtifactsSetAside = 0);
 
 /// <summary>
-/// The wire shapes of the bucketed trends both SKUs serve with the same fields — <c>get_file_io_trend</c> and
-/// <c>get_lock_wait_trend</c> (#3897), the wait, CPU, tempdb, memory and perfmon trends (#3960), and one row of
-/// <c>get_perfmon_stats</c>' latest snapshot, which states a rate the way the perfmon trend does. Built here,
-/// once, from the records above, so Lite and Darling cannot publish different keys, orders or sentences for the
-/// same read: the parity their tool bodies used to keep by copying is now kept by construction.
+/// The wire shapes of the bucketed trends both SKUs serve with the same fields: file I/O and lock wait (#3897), the wait,
+/// CPU, tempdb, memory and perfmon trends (#3960), and one row of <c>get_perfmon_stats</c>' latest snapshot. Built once
+/// here so Lite and Darling cannot publish different keys, orders or sentences for the same read.
 /// </summary>
 internal static class TrendPayloads
 {
@@ -119,12 +113,10 @@ internal static class TrendPayloads
         ChartedFor(activeSeries) + (activeSeries > ChartedFor(activeSeries) ? 1 : 0);
 
     /// <summary>
-    /// <c>get_file_io_trend</c>'s data envelope. <paramref name="scope"/> is the database the read was narrowed
-    /// to (per-file grain), null for the per-(database, file type) grain. <paramref name="databaseEcho"/> (#5244) is the
-    /// <c>database_name</c> the answer reports when it differs from <paramref name="scope"/>: Darling's "the chosen
-    /// databases" for a read limited to two or more databases, which keeps the per-database grain. The <c>series</c> legend's totals are
-    /// summed from the served points, so the legend and the lines cannot disagree about a series; its file counts
-    /// come from the ranking.
+    /// <c>get_file_io_trend</c>'s data envelope. <paramref name="scope"/> is the database the read was narrowed to
+    /// (per-file grain), null for the per-(database, file type) grain. <paramref name="databaseEcho"/> (#5244) is the
+    /// <c>database_name</c> reported when it differs from <paramref name="scope"/>: Darling's "the chosen databases" for a
+    /// read limited to two or more. The <c>series</c> legend's totals are summed from the served points.
     /// </summary>
     public static string FileIoTrend(
         string serverName, int hoursBack, string? scope, IReadOnlyList<FileIoSeries> series, IReadOnlyList<FileIoPoint> points,
@@ -248,17 +240,15 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// The empty answer for a read scoped to one database that saw no I/O in the window. The unscoped empty
-    /// answers keep their sentences (the collector-level two states); this one is about the NAME, because a
-    /// misspelt database and an idle one both land here and only a list of the real names tells them apart.
+    /// The empty answer for a read scoped to one database with no I/O in the window. It is about the NAME: a misspelt and
+    /// an idle database both land here, and only a list of the real names tells them apart.
     /// </summary>
     public static string FileIoScopeEmptyMessage(string serverName, string scope, int hoursBack) =>
         $"No read or write activity was recorded for database '{scope}' on {serverName} in the last {CountText.Plural(hoursBack, "hour")}. The name must match a collected database exactly (get_file_io_stats lists them); omit database_name for every database.";
 
     /// <summary>
-    /// <c>get_lock_wait_trend</c>'s data envelope: the family's bucketed rate, and the per-type legend that says
-    /// which LCK types made it up. <paramref name="types"/> is every LCK% type collected in the window; the ones
-    /// that never waited are counted, not listed.
+    /// <c>get_lock_wait_trend</c>'s data envelope. <paramref name="types"/> is every LCK% type collected in the window,
+    /// and the ones that never waited are counted, not listed.
     /// </summary>
     public static string LockWaitTrend(
         string serverName, int hoursBack, IReadOnlyList<LockWaitType> types, IReadOnlyList<LockWaitPoint> points,
@@ -303,14 +293,10 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// <c>get_wait_trend</c>'s answer when the asked wait type has no rows in the window (#6446), both SKUs. The caller has
-    /// already ruled out an engine that does not collect wait stats, and passes what the window did collect. A wait type
-    /// on the ignored list (<paramref name="ignoredWaitTypes"/>, the benign list the collector skips; matched the way the
-    /// collector matches it, trailing space trimmed and case ignored) is <c>not_collected</c>: the collector skips it, and
-    /// rows stored for it before it was ignored are hidden at read time, so the gap is permanent (#7880). Any
-    /// other wait type is one the collector WOULD store, so no rows means we looked and nothing waited: <c>empty</c>
-    /// (a misspelled name reads the same, which is what the <c>collected_wait_types</c> hint is for). Nothing collected
-    /// at all stays <c>unavailable</c>.
+    /// <c>get_wait_trend</c>'s answer when the asked wait type has no rows in the window (#6446). A type on
+    /// <paramref name="ignoredWaitTypes"/> (matched as the collector matches: trailing space trimmed, case ignored) is
+    /// <c>not_collected</c>, permanently (#7880). Any other type is <c>empty</c>, and a misspelling reads the same, which
+    /// the <c>collected_wait_types</c> hint covers. Nothing collected at all is <c>unavailable</c>.
     /// </summary>
     public static string WaitTrendMiss(
         string waitType, int hoursBack, IReadOnlySet<string> ignoredWaitTypes, IReadOnlyList<string> collectedWaitTypes)
@@ -341,9 +327,8 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// <c>get_wait_trend</c>'s data envelope (#3960), both SKUs: one wait type's bucketed rate, its signal share, and
-    /// the worst single collection as the peak. The keys the per-collection payload carried keep their names; a
-    /// point is now a bucket, and the disclosure block says so.
+    /// <c>get_wait_trend</c>'s data envelope (#3960): one wait type's bucketed rate, its signal share, and the worst
+    /// single collection as the peak.
     /// </summary>
     public static string WaitTrend(
         string serverName, string waitType, int hoursBack, IReadOnlyList<WaitBucketPoint> points,
@@ -399,9 +384,8 @@ internal static class TrendPayloads
         "other_process_cpu, total_cpu, idle_cpu and peak_total_cpu are null for buckets where the server cannot report host CPU (SQL Server on Linux before 2025 CU1). Only sql_server_cpu is measured there; null is not 0.";
 
     /// <summary>
-    /// <c>get_cpu_utilization</c>'s data envelope (#3960), both SKUs. The percentages are the bucket's averages,
-    /// rounded to whole percents as they always were; the peaks keep the busiest sample, so a one-minute spike
-    /// survives a ten-minute bucket. A point sits on its samples' own clock, and the first is stamped at the window's start (#11218).
+    /// <c>get_cpu_utilization</c>'s data envelope (#3960). Percentages are bucket averages rounded to whole percents, and
+    /// the peaks keep the busiest sample. A point sits on its samples' own clock, the first stamped at the window's start (#11218).
     /// </summary>
     public static string CpuUtilization(
         string serverName, int hoursBack, IReadOnlyList<CpuBucketPoint> points, int bucketMinutes, bool requested, int autoBudget,
@@ -555,10 +539,8 @@ internal static class TrendPayloads
         "total_granted_mb is the average of the memory-grant snapshots inside the bucket and peak_granted_mb the largest; both are null where no snapshot fell inside the bucket - memory_grant_stats is collected on its own schedule, so a gap means no grant measurement then, not zero granted. Use get_memory_grants for the full grant picture.";
 
     /// <summary>
-    /// <c>get_memory_trend</c>'s data envelope (#3960), both SKUs: the memory levels averaged per bucket, and the
-    /// memory-grant series gathered into the SAME buckets and joined on them (#3548's join, by bucket rather than by
-    /// the nearest snapshot within 30 seconds): average and peak granted, null — never 0 — where no grant snapshot fell
-    /// inside the bucket.
+    /// <c>get_memory_trend</c>'s data envelope (#3960): the memory levels averaged per bucket, joined by bucket to the
+    /// memory-grant series (#3548). Average and peak granted are null, never 0, where no grant snapshot fell in the bucket.
     /// </summary>
     public static string MemoryTrend(
         string serverName, int hoursBack, IReadOnlyList<MemoryBucketPoint> points, IReadOnlyList<GrantBucketPoint> grants,
@@ -602,16 +584,12 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// <c>get_perfmon_trend</c>'s data envelope (#3960), both SKUs. The series' kind decides what a point's number
-    /// is (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>): a LEVEL (a gauge) publishes the bucket's
-    /// average reading as <c>value</c> and its largest as <c>peak_value</c>, with the null delta and interval a
-    /// gauge always carried; anything cumulative publishes the bucket's LAST reading as <c>value</c> and its deltas
-    /// summed over the seconds they accrued as <c>delta_value</c> / <c>sample_interval_seconds</c>, so the
-    /// per-second figure is still delta over interval and a bucket whose every collection was unknowable still says
-    /// so with an interval of 0; a RATE adds <c>per_second</c>, that delta over those seconds through the division
-    /// both desktop charts rate a point with (<see cref="DeltaSeriesShaping.PerSecond"/>, null where the interval is
-    /// 0 or missing), and <c>peak_per_second</c>, its busiest single collection. Both rates are rounded by
-    /// <see cref="RoundRate"/>, so a nonzero delta never publishes as a rate of 0, even over a bucket a day wide.
+    /// <c>get_perfmon_trend</c>'s data envelope (#3960). The series' kind decides what a point's number is
+    /// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>). A LEVEL publishes the bucket's average as <c>value</c>
+    /// and its largest as <c>peak_value</c>, with null delta and interval. Anything cumulative publishes the LAST reading
+    /// as <c>value</c> and the deltas summed over their seconds as <c>delta_value</c> / <c>sample_interval_seconds</c>
+    /// (0 when every collection was unknowable). A RATE adds <c>per_second</c> (<see cref="DeltaSeriesShaping.PerSecond"/>,
+    /// null at interval 0 or missing) and <c>peak_per_second</c>, both rounded by <see cref="RoundRate"/>.
     /// </summary>
     public static string PerfmonTrend(
         string serverName, string counterName, int hoursBack, IReadOnlyList<PerfmonBucketPoint> points,
@@ -690,8 +668,7 @@ internal static class TrendPayloads
 
     /// <summary>
     /// The whole <c>get_perfmon_stats</c> reply, both SKUs (#6180): the leading counters that fit the shared response
-    /// target, with <c>truncated</c>, <c>counters_returned</c>, <c>counters_total</c> and a <c>size_note</c> (null when
-    /// nothing was left off).
+    /// target, with <c>truncated</c>, <c>counters_returned</c>, <c>counters_total</c> and a <c>size_note</c>.
     /// </summary>
     public static string PerfmonLatestReply(string server, string capturedAt, IReadOnlyList<Dictionary<string, object?>> counters)
     {
@@ -717,12 +694,10 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// <c>get_perfmon_stats</c>' answer when the <c>counter_name</c> / <c>instance_name</c> filter matches nothing in the latest
-    /// snapshot (#8090), both SKUs. The caller has already ruled out an engine that does not collect counters and an empty
-    /// snapshot, so <c>counters: []</c> with no word would read as "nothing to report". A counter name no counter carries is
-    /// <c>not_collected</c> and lists the snapshot's counters, the word <c>get_perfmon_trend</c> answers for the same name; a
-    /// known counter whose <paramref name="counterInstances"/> hold no match for the instance filter is <c>empty</c> and lists
-    /// them. <c>captured_at</c> rides in the hints so the answer still says when the snapshot was taken.
+    /// <c>get_perfmon_stats</c>' answer when the <c>counter_name</c> / <c>instance_name</c> filter matches nothing in the
+    /// latest snapshot (#8090). A counter name no counter carries is <c>not_collected</c> and lists the snapshot's counters.
+    /// A known counter with no instance match is <c>empty</c> and lists <paramref name="counterInstances"/>.
+    /// <c>captured_at</c> rides in the hints.
     /// </summary>
     public static string PerfmonLatestMiss(
         string? counterName, string? instanceName, string capturedAt, IReadOnlyList<string> collectedCounters, IReadOnlyList<string> counterInstances)
@@ -743,9 +718,8 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// How many names a <see cref="PerfmonLatestMiss"/> hint list carries (#8090). A busy instance holds hundreds of counters and, with
-    /// <c>instance_name</c> set and no <c>counter_name</c>, every instance of every counter, which would put the miss envelope over the
-    /// response target <see cref="PerfmonLatestReply"/> keeps (#6180). The list is cut here and its <c>*_total</c> says how many there are.
+    /// How many names a <see cref="PerfmonLatestMiss"/> hint list carries (#8090), kept under the response target
+    /// <see cref="PerfmonLatestReply"/> keeps (#6180). The list is cut here and its <c>*_total</c> says how many there are.
     /// </summary>
     public const int PerfmonMissHintNames = 100;
 
@@ -753,15 +727,12 @@ internal static class TrendPayloads
         names.Count > PerfmonMissHintNames ? $"the first {PerfmonMissHintNames} of the {names.Count} there are" : $"the {names.Count} there are";
 
     /// <summary>
-    /// One row of <c>get_perfmon_stats</c>' latest snapshot, both SKUs. <c>value</c> is the stored counter (a rate
-    /// counter's running total, a gauge's reading), <c>delta_value</c> its change over the last collection interval
-    /// (null on a gauge, which stores none), and <c>counter_kind</c> the stored type's word
+    /// One row of <c>get_perfmon_stats</c>' latest snapshot, both SKUs. <c>value</c> is the stored counter, <c>delta_value</c>
+    /// its change over the last collection interval (null on a gauge), and <c>counter_kind</c> the stored type's word
     /// (<see cref="PerfmonCounterTypes.Word"/>). A row the desktop charts plot per second
-    /// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>: a rate type, or a row with no stored type whose
-    /// name says <c>/sec</c>) adds <c>per_second</c>: its delta over the seconds since the previous collection
-    /// (<see cref="DeltaSeriesShaping.PerSecond"/>, rounded by <see cref="RoundRate"/>), null when no delta was
-    /// knowable. No other row has the key, as with <see cref="PerfmonTrend"/>'s rate-only keys, so a reader never
-    /// takes a gauge's null for an unknown rate.
+    /// (<see cref="DeltaSeriesShaping.BasisFor(string?, int?)"/>) adds <c>per_second</c>, null when no delta was knowable
+    /// (<see cref="DeltaSeriesShaping.PerSecond"/>, rounded by <see cref="RoundRate"/>). Other rows lack the key, so a
+    /// gauge's null is never read as an unknown rate.
     /// </summary>
     public static Dictionary<string, object?> PerfmonLatestRow(
         string counterName, string instanceName, long value, long? deltaValue, long? sampleIntervalSeconds, int? cntrType, string? objectName = null)
@@ -791,12 +762,9 @@ internal static class TrendPayloads
     }
 
     /// <summary>
-    /// A per-second figure as a perfmon payload publishes it: four decimals, and two significant digits where four
-    /// decimals would keep fewer. A rate under 0.001 is a count or two over a long span (one count in a day-wide bucket
-    /// of 86,400 s is 0.0000116 a second), and four decimals print it as 0.0001, or as 0 once it is under 0.00005, which
-    /// says nothing happened. Only a true 0 publishes as 0. Every rate <see cref="PerfmonTrend"/> and
-    /// <see cref="PerfmonLatestRow"/> publish is rounded here, so Lite and Darling publish the same number for the same
-    /// count over the same span.
+    /// A per-second figure as a perfmon payload publishes it: four decimals, and two significant digits where four would
+    /// keep fewer, so a count or two over a day-wide bucket does not print as 0. Only a true 0 publishes as 0. Shared by
+    /// <see cref="PerfmonTrend"/> and <see cref="PerfmonLatestRow"/> so Lite and Darling publish the same number.
     /// </summary>
     internal static double RoundRate(double rate, int minDecimals = 4)
     {
@@ -833,10 +801,9 @@ internal static class TrendPayloads
         + "Idle background waits are left out: the wait types wait statistics ignores, and any wait type with SP_SERVER_DIAGNOSTICS in its name (the engine's health-diagnostics task, which is always waiting).";
 
     /// <summary>
-    /// <c>get_current_waits_trend</c>'s data envelope (#7877, #7904), both SKUs: the waiting-task series per wait type and the
-    /// blocked-session series per database, each point one bucket stamped at the bucket's start under the existing
-    /// <c>collection_time</c> key. <paramref name="head"/> carries the keys the product puts first (its window notice fields,
-    /// the database echo); the bucket width, the figures note and the two series follow it.
+    /// <c>get_current_waits_trend</c>'s data envelope (#7877, #7904): the waiting-task series per wait type and the
+    /// blocked-session series per database, each point stamped at its bucket's start under <c>collection_time</c>.
+    /// <paramref name="head"/> carries the keys the product puts first, then the bucket width, figures note and series.
     /// </summary>
     public static string CurrentWaitsTrend(
         Dictionary<string, object?> head, IReadOnlyList<CurrentWaitsWaitPoint> waits, IReadOnlyList<CurrentWaitsBlockedPoint> blocked,
