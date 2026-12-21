@@ -59,41 +59,33 @@ internal sealed class ServiceInvestigationEventSends(
 }
 
 /// <summary>
-/// One pass of the request-event readers' service side (#6003, D5 and D8 of #5632 Phase C), run after each expiry sweep.
+/// One pass of the request-event readers' service side (#6003, #5632 Phase C), run after each expiry sweep.
 ///
-/// <para><b>Fallback (D8).</b> A request that expired with no agent holding it goes, in this order, to its agent route's
-/// <c>fallback_route_id</c> (an enabled route with a human channel), else to the agent route's own human channels (email,
-/// Teams, Slack), else to the self-monitor alert. The request's fallback mark is written first and the send made only when
-/// this pass wrote it, so a fallback goes out at most once.</para>
+/// <para>Fallback: a request that expired with no agent holding it goes to its agent route's <c>fallback_route_id</c> (an enabled route
+/// with a human channel), else to the agent route's own human channels (email, Teams, Slack), else to the self-monitor alert. The request's
+/// fallback mark is written first and the send made only when this pass wrote it, so a fallback goes out at most once.</para>
 ///
-/// <para><b>Signed POST (D5).</b> Every event (<see cref="InvestigationEvents.Kinds"/>) journaled in the last
-/// <see cref="Lookback"/> without a delivery mark is posted to its request's route's own generic URL, signed with that route's
-/// keys, with the event's <c>event_id</c> as <c>webhook-id</c>. The mark is written first, under the once key
-/// <c>delivered:&lt;event_id&gt;</c>, and the post made only when this pass wrote it: a replayed event id is never delivered
-/// twice, and a post that fails is logged and not retried (the receiver can catch up through the MCP long-poll, which reads
-/// the same journal). A route with no generic URL gets the mark with the reason and no post.</para>
+/// <para>Signed POST: every event (<see cref="InvestigationEvents.Kinds"/>) journaled in the last <see cref="Lookback"/> without a delivery
+/// mark is posted to its route's own generic URL, signed with that route's keys, with the <c>event_id</c> as <c>webhook-id</c>. The mark is
+/// written first, under the once key <c>delivered:&lt;event_id&gt;</c>, so a replayed event id is never delivered twice. A failed post is logged
+/// and not retried (the receiver can catch up through the MCP long-poll). A route with no generic URL gets the mark with the reason.</para>
 ///
-/// <para><b>Report notice (#6979).</b> A report made in the last <see cref="ReportNoticeWindow"/> whose route's
-/// <c>report_notice</c> is not <c>off</c>, and that has no notice mark, goes to the route's Slack and Teams destinations when
-/// the setting takes it: <c>all</c> takes every report, <c>needs_person_or_change</c> a <c>needs_person</c> verdict or a request
-/// with an agent change. The mark (<c>report_notice:&lt;request_id&gt;</c>) is written first and the send made only when this pass
-/// wrote it; a failed send is logged and not retried. The destinations resolve as an alert's do (<see cref="NotificationRouter"/>,
-/// the settings' own channel when the route has none); a disabled route sends nothing. The root cause and each change's object are
-/// masked at <c>mcp.dataDetail</c>.</para>
+/// <para>Report notice (#6979): a report made in the last <see cref="ReportNoticeWindow"/> whose route's <c>report_notice</c> is not <c>off</c>
+/// and that has no notice mark goes to the route's Slack and Teams destinations when the setting takes it: <c>all</c> takes every report,
+/// <c>needs_person_or_change</c> a <c>needs_person</c> verdict or a request with an agent change. The mark (<c>report_notice:&lt;request_id&gt;</c>)
+/// is written first and a failed send is not retried. Destinations resolve as an alert's do (<see cref="NotificationRouter"/>, the settings'
+/// own channel when the route has none). A disabled route sends nothing. The root cause and each change's object are masked at <c>mcp.dataDetail</c>.</para>
 ///
-/// <para><b>Report correction notice (#10345).</b> After the report notices, each correction made in the last
-/// <see cref="ReportNoticeWindow"/> to a report whose notice was sent (its mark exists) goes to the route's current report-notice
-/// destinations (Slack and Teams), oldest first, with the correction's time and its text masked at <c>mcp.dataDetail</c>. A correction has its own mark
-/// (<c>report_correction_notice:&lt;correction_id&gt;</c>), written first, so a restart or a second pass never sends it twice. A report whose notice
-/// was never sent sends no correction notice.</para>
+/// <para>Report correction notice (#10345): after the report notices, each correction made in the last <see cref="ReportNoticeWindow"/> to a
+/// report whose notice was sent goes to the route's current report-notice destinations, oldest first, with its text masked at
+/// <c>mcp.dataDetail</c>. Its own mark (<c>report_correction_notice:&lt;correction_id&gt;</c>) is written first, so a restart never sends it twice.</para>
 ///
-/// <para><b>Slack threads (#7656).</b> Last, the <see cref="Chat.SlackThreadPass"/> posts each request's new journal rows into its
-/// Slack thread on a route with a bot channel. It runs after every other send and its failure is logged, never thrown, so the agent
-/// deliveries do not wait on Slack.</para>
+/// <para>Slack threads (#7656): last, the <see cref="Chat.SlackThreadPass"/> posts each request's new journal rows into its Slack thread on a
+/// route with a bot channel. Its failure is logged, never thrown, so the agent deliveries do not wait on Slack.</para>
 ///
-/// <para><b>Wake.</b> A pass that found an undelivered event wakes every long-poll waiter, so a <c>resolved</c>,
-/// <c>expired</c>, <c>claims_exhausted</c> or <c>evidence_ready</c> event reaches a waiting agent within one pass; the
-/// dispatcher wakes the route at once for <c>opened</c> and an evented <c>joined</c>.</para>
+/// <para>Wake: a pass that found an undelivered event wakes every long-poll waiter, so a <c>resolved</c>, <c>expired</c>,
+/// <c>claims_exhausted</c> or <c>evidence_ready</c> event reaches a waiting agent within one pass. The dispatcher wakes the route at once for
+/// <c>opened</c> and an evented <c>joined</c>.</para>
 /// </summary>
 public sealed class InvestigationEventDelivery
 {
@@ -123,7 +115,7 @@ public sealed class InvestigationEventDelivery
     private readonly Chat.SlackChatSweep? _slackChat;
 
     /// <param name="reportNotices">#6979: sends a report notice to one Slack or Teams destination; null sends none.</param>
-    /// <param name="defaults">#6979: the settings' channels, the parent default a route with no channel of its own falls to.</param>
+    /// <param name="defaults">#6979: the settings' channels, the parent default for a route with none of its own.</param>
     /// <param name="dataDetail">#6979: the <c>mcp.dataDetail</c> level the notice's text is masked at; the strictest unless told.</param>
     /// <param name="baseUrl">#6979: the web dashboard's public base URL (empty for no links), read per notice.</param>
     /// <param name="slackThreads">#7656: posts each request's journal rows into its Slack thread; null posts none.</param>
@@ -239,11 +231,10 @@ public sealed class InvestigationEventDelivery
     internal const string NoProposalNoticeDestination = "no_destination";
 
     /// <summary>
-    /// #7109: one notice for each new proposal. The proposal's <c>proposal_created</c> journal row drives it (a retry that returns the
-    /// same proposal writes none), the once mark is written before the send, and a pass that finds the mark sends nothing. The notice goes to
-    /// the email, Teams and Slack destinations of the request's route and carries the kind, the server and the link, and the sentence when
-    /// nobody can approve (<see cref="ProposalNotice"/>). A route with no channel gets the mark and no send. Answers how many proposals
-    /// reached at least one channel.
+    /// #7109: one notice for each new proposal, driven by its <c>proposal_created</c> journal row (a retry that returns the same proposal writes
+    /// none). The once mark is written before the send. The notice goes to the email, Teams and Slack destinations of the request's route and
+    /// carries the kind, the server, the link, and the sentence when nobody can approve (<see cref="ProposalNotice"/>). A route with no channel
+    /// gets the mark and no send. Answers how many proposals reached at least one channel.
     /// </summary>
     private async Task<int> ProposalNoticePassAsync(IReadOnlyList<NotificationRoute> routes, CancellationToken cancellationToken)
     {
@@ -500,9 +491,8 @@ public sealed class InvestigationEventDelivery
 
     /// <summary>
     /// #10345: the correction notices this pass sends: each correction, oldest first, made in the last <see cref="ReportNoticeWindow"/> to a
-    /// report whose notice was sent, goes to the route's current report-notice destinations (Slack and Teams). Answers how many corrections reached
-    /// at least one channel. The correction's mark is written first and the send made only when this pass wrote it; a failed send is logged and
-    /// not retried, as a report notice is not. A route with nowhere to send writes a mark that says so.
+    /// report whose notice was sent goes to the route's current report-notice destinations. Answers how many reached at least one channel.
+    /// The mark is written first, and a failed send is logged and not retried. A route with nowhere to send writes a mark that says so.
     /// </summary>
     private async Task<int> CorrectionNoticePassAsync(IReadOnlyList<NotificationRoute> routes, CancellationToken cancellationToken)
     {
@@ -574,9 +564,8 @@ public sealed class InvestigationEventDelivery
     }
 
     /// <summary>
-    /// #10345: a correction's text at <paramref name="mode"/>, masked as <see cref="RootCauseFirstLine"/> masks a root cause but whole, not cut to
-    /// its first line (the sender bounds it): <c>maskLiterals</c> masks the literals, <c>metadataOnly</c> leaves the text out (null), as the MCP
-    /// tools withhold a correction's text there.
+    /// #10345: a correction's text at <paramref name="mode"/>, masked as <see cref="RootCauseFirstLine"/> masks a root cause but whole, not cut
+    /// to its first line. <c>maskLiterals</c> masks the literals, and <c>metadataOnly</c> returns null, as the MCP tools withhold it there.
     /// </summary>
     internal static string? CorrectionText(string? text, McpDataDetail mode)
     {
@@ -603,12 +592,11 @@ public sealed class InvestigationEventDelivery
     }
 
     /// <summary>
-    /// #6979: the Slack and Teams destinations of a report notice. The route's own URL answers first and the settings' channel
-    /// (<paramref name="defaults"/>, when it is switched on) is the parent for a route with none of its own, as it is for an alert.
-    /// The route is NOT matched against the request's metric, scope or tag again: a route that was edited, or a server whose tags
-    /// changed, while the request was open must not send the notice to the parent channel instead of the route's own. Nothing for a
-    /// disabled route, and nothing for a channel the route turns off (<see cref="NotificationRoute.IsOffFor"/>). Email, the generic
-    /// URL and PagerDuty carry no notice.
+    /// #6979: the Slack and Teams destinations of a report notice. The route's own URL answers first, and the settings' channel
+    /// (<paramref name="defaults"/>, when switched on) is the parent for a route with none, as for an alert. The route is not matched against
+    /// the request's metric, scope or tag again: a route edited, or a server retagged, while the request was open must not send the notice to
+    /// the parent channel instead of the route's own. Nothing for a disabled route or a channel the route turns off
+    /// (<see cref="NotificationRoute.IsOffFor"/>). Email, the generic URL and PagerDuty carry no notice.
     /// </summary>
     internal static IReadOnlyList<(string Channel, string Destination)> ReportNoticeTargets(
         NotificationRoute route, IAlertSettings defaults)
@@ -639,9 +627,8 @@ public sealed class InvestigationEventDelivery
     }
 
     /// <summary>
-    /// #6979: the first non-blank line of the root cause at <paramref name="mode"/>. <c>maskLiterals</c> masks the whole text before the
-    /// line is cut, because a quoted literal that runs over a line break is only recognised whole; <c>metadataOnly</c> leaves the root
-    /// cause out (null), as the MCP tools withhold a report's root cause there.
+    /// #6979: the first non-blank line of the root cause at <paramref name="mode"/>. <c>maskLiterals</c> masks the whole text before the line is
+    /// cut, because a quoted literal that runs over a line break is only recognised whole. <c>metadataOnly</c> returns null.
     /// </summary>
     internal static string? RootCauseFirstLine(string? rootCause, McpDataDetail mode)
     {
@@ -664,12 +651,10 @@ public sealed class InvestigationEventDelivery
     }
 
     /// <summary>
-    /// #6979: a change's object at <paramref name="mode"/>: the target id, with the database when the tool named one. Object and
-    /// database names stay in the notice at every level (the MCP tools keep them, <c>McpDataDetail</c>), but a name can carry a
-    /// literal (a plan guide's name, a threshold key), so both go through <see cref="McpDataDetailMasker.MaskProse"/> (#7106) at
-    /// <c>maskLiterals</c> and at <c>metadataOnly</c>, which never hands out more than <c>maskLiterals</c> does. An all-digit id
-    /// (a rule, plan or session id the store or the server assigned) is kept: it is no literal of collected data, and masked it
-    /// would read <c>?</c>.
+    /// #6979: a change's object at <paramref name="mode"/>: the target id, with the database when the tool named one. Names stay in the notice
+    /// at every level (as in the MCP tools), but a name can carry a literal (a plan guide's name, a threshold key), so both go through
+    /// <see cref="McpDataDetailMasker.MaskProse"/> (#7106) at <c>maskLiterals</c> and <c>metadataOnly</c>. An all-digit id (a rule, plan or
+    /// session id) is kept: it is no literal of collected data, and masked it would read <c>?</c>.
     /// </summary>
     internal static string ChangeObject(string targetId, string? database, McpDataDetail mode)
     {
@@ -689,9 +674,8 @@ public sealed class InvestigationEventDelivery
     public static string MessageId(Guid eventId) => eventId.ToString("D");
 
     /// <summary>
-    /// The event's POST body: its id, kind and time, the request and route it is about, and the journal row's detail. An
-    /// <c>evidence_ready</c> detail names the sections (<c>sections</c>, <c>not_collected</c>, <c>pending</c>) the agent
-    /// re-reads with the request id.
+    /// The event's POST body: its id, kind and time, the request and route it is about, and the journal row's detail. An <c>evidence_ready</c>
+    /// detail names the sections (<c>sections</c>, <c>not_collected</c>, <c>pending</c>) the agent re-reads with the request id.
     /// </summary>
     public static string Payload(InvestigationEventRow row)
     {
