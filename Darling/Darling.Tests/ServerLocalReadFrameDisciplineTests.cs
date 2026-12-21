@@ -135,47 +135,4 @@ public sealed class ServerLocalReadFrameDisciplineTests
 
         return new ComposeRunContext(servers, start, end, ComposeRunContext.NoVariables, RollupAvailability.All, end, RollupCoverage.Unknown);
     }
-
-    /// <summary>Comment spans out, string literals kept — the SQL under test IS a verbatim literal, and this
-    /// codebase carries its reasoning in comments that name the very tokens matched here.</summary>
-    private static string WithoutComments(string text)
-    {
-        var withoutBlocks = Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline);
-        var withoutSlashes = Regex.Replace(withoutBlocks, @"//[^\r\n]*", " ");
-
-        return Regex.Replace(withoutSlashes, @"--[^\r\n]*", " ");
-    }
-
-    private static IEnumerable<string> ProductionSourceFiles()
-    {
-        foreach (var root in new[] { RepoPath("Darling"), RepoPath("Lite") })
-        {
-            foreach (var path in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-            {
-                if (Segments(path).Any(s =>
-                        string.Equals(s, "bin", StringComparison.Ordinal)
-                        || string.Equals(s, "obj", StringComparison.Ordinal)
-                        || string.Equals(s, "Darling.Tests", StringComparison.Ordinal)
-                        || string.Equals(s, "Lite.Tests", StringComparison.Ordinal)))
-                {
-                    continue;
-                }
-
-                yield return path;
-            }
-        }
-    }
-
-    private static IEnumerable<string> Segments(string path) =>
-        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-    private static string Relative(string absolute) =>
-        Path.GetRelativePath(RepoPath("."), absolute).Replace(Path.DirectorySeparatorChar, '/');
-
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "")
-    {
-        /* This file lives at <repo>/Darling/Darling.Tests/, so the repo root is two levels up. */
-        var repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-        return Path.GetFullPath(Path.Combine(repoRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
-    }
 }
