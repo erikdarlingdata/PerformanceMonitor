@@ -390,7 +390,7 @@ internal static class McpHelpers
 
         if (resolved < 2 * hoursBack)
         {
-            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so the advice is an hours_back that fits the baseline sent or the cap. Otherwise it is a baseline_hours_back of 2 x hours_back, or the hours_back the baseline sent admits (half of it, none for a baseline of 1; #12425). */
+            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so the advice is an hours_back that fits the baseline sent or the cap. A baseline of 1 admits no hours_back, so that clause is left out (#12425). */
             var advice = 2 * hoursBack > MaxHoursBack
                 ? SmallerHoursBackAdvice(resolved)
                 : resolved / 2 >= 1

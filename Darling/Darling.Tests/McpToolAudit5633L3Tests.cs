@@ -141,7 +141,7 @@ public sealed class McpToolAudit5633L3Tests
         var routes = new System.Collections.Generic.List<(int HoursBack, int? Baseline)>();
         foreach (var clause in AdviceClausesOf(text))
         {
-            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])" + hoursName + @"\D*?(\d+)");
+            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])" + hoursName + @"(?![A-Za-z0-9_])\D*?(\d+)");
             var named = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])baseline_hours_back\D*?(\d+)");
             if (!hours.Success && !named.Success)
             {
@@ -191,6 +191,10 @@ public sealed class McpToolAudit5633L3Tests
     [InlineData(85, null)]
     [InlineData(1, 1)]
     [InlineData(4, 1)]
+    [InlineData(4, 5)]
+    [InlineData(2, 3)]
+    [InlineData(84, 100)]
+    [InlineData(84, 167)]
     public void ValidateBaselineWindow_Refusal_AdvisesOnlyRoutesTheNextCallAccepts(int hoursBack, int? baseline)
     {
         var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
