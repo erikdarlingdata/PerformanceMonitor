@@ -31,7 +31,8 @@ public sealed class PgWriteStatsWalAvailabilityTests
 {
     private const string NamePrefix = "pg-wal-avail-";
 
-    private readonly record struct Target(string Name, string? EngineKind, int? Major);
+    /// <summary><paramref name="WithWal"/> plants real WAL counters, otherwise the WAL columns are NULL as on a server with no <c>pg_stat_wal</c>.</summary>
+    private readonly record struct Target(string Name, string? EngineKind, int? Major, bool WithWal = false);
 
     [Fact]
     public async Task AStockServerBelow14_SaysItHasNoWalView_AndNamesItsMajor_AgainstDevPostgres()
@@ -80,7 +81,55 @@ public sealed class PgWriteStatsWalAvailabilityTests
         Assert.Null(AvailabilityOf(replies["kindunknown"]));
     }
 
+    [Fact]
+    public async Task ARegistryMajorBelow14_WithWalFiguresInTheRow_MakesNoClaim_AgainstDevPostgres()
+    {
+        /* A registry major that has not caught up with an upgrade sits beside real WAL figures: the reply does not say they are unavailable. */
+        var replies = await ReadAsync(
+            new Target("stock13wal", MonitoredEngineKind.Postgres, 13, WithWal: true),
+            new Target("stock16wal", MonitoredEngineKind.Postgres, 16, WithWal: true));
+
+        Assert.NotEqual(JsonValueKind.Null, replies["stock13wal"].GetProperty("wal_bytes").ValueKind);
+        Assert.Null(AvailabilityOf(replies["stock13wal"]));
+        Assert.Equal(NoteOf(replies["stock16wal"]), NoteOf(replies["stock13wal"]));
+    }
+
+    [Fact]
+    public async Task ABelow14Note_DoesNotReadLikeTheNoteOfAServerWithWalFigures_AgainstDevPostgres()
+    {
+        /* 12 and 16 sit on the same side of the PostgreSQL 17 backend-counter change, so only the WAL clause can tell their notes apart. */
+        var replies = await ReadAsync(
+            new Target("stock12", MonitoredEngineKind.Postgres, 12),
+            new Target("stock16", MonitoredEngineKind.Postgres, 16));
+
+        Assert.NotEqual(NoteOf(replies["stock16"]), NoteOf(replies["stock12"]));
+    }
+
+    [Fact]
+    public async Task ABelow14RestartNote_DoesNotEndLikeTheNoteOfAServerWithWalFigures_AgainstDevPostgres()
+    {
+        var replies = await ReadWithRestartAsync(
+            new Target("stock12", MonitoredEngineKind.Postgres, 12),
+            new Target("stock16", MonitoredEngineKind.Postgres, 16));
+
+        Assert.True(replies["stock12"].GetProperty("postmaster_restarted").GetBoolean());
+        Assert.True(replies["stock16"].GetProperty("postmaster_restarted").GetBoolean());
+
+        /* The stock restart note ends on a sentence that points at the WAL figures, which a server below 14 does not carry. */
+        Assert.NotEqual(LastSentenceOf(NoteOf(replies["stock16"])), LastSentenceOf(NoteOf(replies["stock12"])));
+    }
+
     /* ───────────────────────── fixtures ───────────────────────── */
+
+    private static string NoteOf(JsonElement reply) => reply.GetProperty("note").GetString()!;
+
+    /// <summary>The text after the last ". " of <paramref name="note"/>.</summary>
+    private static string LastSentenceOf(string note)
+    {
+        var start = note.LastIndexOf(". ", StringComparison.Ordinal);
+        Assert.True(start > 0, note);
+        return note[(start + 2)..];
+    }
 
     /// <summary>The reply's <c>wal_availability</c>, or null when the member is absent or null.</summary>
     private static string? AvailabilityOf(JsonElement reply) =>
@@ -90,7 +139,12 @@ public sealed class PgWriteStatsWalAvailabilityTests
     /// Registers each target, plants the same hour of one-minute rows for it, reads its <c>get_pg_write_stats</c> reply and hands the replies
     /// over by name. A tool error would parse as JSON too, so each reply must carry the checkpoint figures before it is handed over.
     /// </summary>
-    private static async Task<Dictionary<string, JsonElement>> ReadAsync(params Target[] targets)
+    private static Task<Dictionary<string, JsonElement>> ReadAsync(params Target[] targets) => ReadCoreAsync(withRestart: false, targets);
+
+    /// <summary>As <see cref="ReadAsync"/>, with every series carrying a postmaster restart half way through the window.</summary>
+    private static Task<Dictionary<string, JsonElement>> ReadWithRestartAsync(params Target[] targets) => ReadCoreAsync(withRestart: true, targets);
+
+    private static async Task<Dictionary<string, JsonElement>> ReadCoreAsync(bool withRestart, Target[] targets)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12416 write-stats WAL availability test.");
@@ -117,7 +171,7 @@ public sealed class PgWriteStatsWalAvailabilityTests
                 var serverName = NamePrefix + target.Name;
                 var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
                 await PgTargetFactCollectorTests.RegisterServerAsync(connection, serverId, serverName, target.EngineKind, target.Major, ct);
-                await PlantSeriesAsync(connection, serverId, serverName, seriesStart, minutes: 61, ct);
+                await PlantSeriesAsync(connection, serverId, serverName, seriesStart, minutes: 61, restartAtMinute: withRestart ? 30 : -1, target.WithWal, ct);
 
                 using var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, serverName, 1, as_of: asOf));
                 Assert.True(doc.RootElement.TryGetProperty("checkpoints_timed", out _), doc.RootElement.GetRawText());
@@ -137,10 +191,12 @@ public sealed class PgWriteStatsWalAvailabilityTests
 
     /// <summary>
     /// One-minute <c>pg_write_stats</c> rows from <paramref name="start"/> for <paramref name="minutes"/> (both ends inclusive): a timed checkpoint a
-    /// minute, and no WAL columns, which is how a target with no <c>pg_stat_wal</c> reports.
+    /// minute, and NULL WAL columns (how a target with no <c>pg_stat_wal</c> reports) unless <paramref name="withWal"/> plants rising WAL counters.
+    /// <paramref name="restartAtMinute"/> below 0 stamps no postmaster start, so no restart is read into the window. From 0 up, the rows from that minute on
+    /// carry a postmaster start later than the rows before it, which is a restart between the two.
     /// </summary>
     private static async Task PlantSeriesAsync(
-        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, CancellationToken ct)
+        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, int restartAtMinute, bool withWal, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_write_stats
@@ -152,14 +208,18 @@ INSERT INTO pg_write_stats
 SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4,
        500 + n, 1000, 1500 + n, n * 1.0, n * 1.0, 0, NULL,
        0, 0, 0, NULL, NULL, NULL,
-       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-       NULL
+       CASE WHEN $9 THEN n * 10 END, CASE WHEN $9 THEN n END, CASE WHEN $9 THEN n * 1000.0 END, NULL, NULL, NULL, NULL, NULL, NULL,
+       CASE WHEN $6 < 0 THEN NULL WHEN n >= $6 THEN $8 ELSE $7 END
 FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 4_000_000L);
         command.Parameters.AddWithValue(start);
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(serverName);
         command.Parameters.AddWithValue(minutes);
+        command.Parameters.AddWithValue(restartAtMinute);
+        command.Parameters.AddWithValue(start.AddDays(-3));
+        command.Parameters.AddWithValue(start.AddMinutes(restartAtMinute).AddSeconds(-30));
+        command.Parameters.AddWithValue(withWal);
         await command.ExecuteNonQueryAsync(ct);
     }
 
