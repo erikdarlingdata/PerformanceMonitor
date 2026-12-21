@@ -349,9 +349,25 @@ public sealed class DarlingMcpPgAutovacuumTools
             postgres, serverId, start, end,
             /* The same engine read the Viewer makes, so both decide "managed engine" alike (#12362). */
             ct => DarlingPgVacuumAdvice.ReadEngineAsync(postgres, serverId, ct),
-            (what, ex) => logger?.LogDebug(ex, "get_pg_autovacuum_health: {What}", what),
+            (what, ex, readFailed) => LogSkippedSource(logger, ReadFailureGate, serverId, TimeProvider.System.GetUtcNow().UtcDateTime, what, ex, readFailed),
             cancellationToken);
         return RecommendationsShape(section);
+    }
+
+    private static readonly VacuumReadFailureLogGate ReadFailureGate = new();
+
+    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per hour (#12514).</summary>
+    internal static void LogSkippedSource(
+        ILogger? logger, VacuumReadFailureLogGate gate, int serverId, DateTime nowUtc, string what, Exception ex, bool readFailed)
+    {
+        if (!readFailed)
+        {
+            logger?.LogDebug(ex, "get_pg_autovacuum_health: {What}", what);
+        }
+        else if (gate.IsDue(serverId, nowUtc))
+        {
+            logger?.LogWarning(ex, "get_pg_autovacuum_health: {What} (server {ServerId}), logged once per server per hour", what, serverId);
+        }
     }
 
     /// <summary>The <c>recommendations</c> section as the tool and the web page read it.</summary>
